@@ -38,6 +38,7 @@ import type {
     MJPublicEndpointEntity,
     MJPublicEndpointEntity_IPublicEndpointConfiguration,
     MJVisitorEntity,
+    MJVisitorEntity_IVisitorConfiguration,
 } from '@memberjunction/core-entities';
 import {
     EscapeSQLString,
@@ -1296,7 +1297,29 @@ interface PersistedConsentVisitor {
     IsErased: boolean;
 }
 
-/** Upserts the visitor for `rawVisitorKey` and applies the consent update (erased visitors are never revived). */
+/** Checks whether the persisted visitor row already reflects a stricter reconciled opt-out than `consent` asked for. */
+function persistedRowHasStricterOptOut(visitor: MJVisitorEntity, consent: ConsentRequestContext): boolean {
+    if (visitor.IsErased) {
+        return true;
+    }
+    if (visitor.TrackingConsentState === 'Denied' && consent.Request.ConsentState !== 'Denied') {
+        return true;
+    }
+    const cfg = readPersistedConfiguration(visitor);
+    if (cfg?.GlobalPrivacyControl === true && !consent.GlobalPrivacyControl) {
+        return true;
+    }
+    if (consent.Request.Categories && cfg?.ConsentCategories) {
+        for (const [category, requestedAllowed] of Object.entries(consent.Request.Categories)) {
+            if (requestedAllowed === true && cfg.ConsentCategories[category] === false) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/** Upserts the visitor for `rawVisitorKey` and updates consent without letting a second write undo a concurrent opt-out. */
 async function persistVisitorConsent(
     rawVisitorKey: string,
     consent: ConsentRequestContext,
@@ -1316,7 +1339,11 @@ async function persistVisitorConsent(
         deps.ContextUser,
         deps.Provider,
     );
-    if (existingOrNew.Created || existingOrNew.IsErased) {
+    if (
+        existingOrNew.Created ||
+        existingOrNew.IsErased ||
+        persistedRowHasStricterOptOut(existingOrNew.Visitor, consent)
+    ) {
         return { Visitor: existingOrNew.Visitor, IsErased: existingOrNew.IsErased };
     }
     const updatedVisitor = await visitorService.UpdateConsentState(
@@ -1327,55 +1354,59 @@ async function persistVisitorConsent(
             JurisdictionCode: jurisdiction.JurisdictionCode,
             GlobalPrivacyControl: consent.GlobalPrivacyControl,
             ConsentCategories: request.Categories,
+            PreserveConcurrentOptOut: true,
         },
         deps.ContextUser,
         deps.Provider,
     );
-    // A concurrent `/forget` can erase the visitor between the upsert and the consent update (UpdateConsentState then
-    // returns the erased row unchanged), so report the TRUE persisted erasure state — never a hardcoded `false`.
     const effectiveVisitor = updatedVisitor ?? existingOrNew.Visitor;
     return { Visitor: effectiveVisitor, IsErased: Boolean(effectiveVisitor.IsErased || existingOrNew.IsErased) };
 }
 
-/** Merged consent categories persisted on the visitor (typed accessor first, raw JSON fallback), else `null`. */
-function readPersistedConsentCategories(visitor: MJVisitorEntity): Record<string, boolean> | null {
-    if (visitor.ConfigurationObject?.ConsentCategories) {
-        return visitor.ConfigurationObject.ConsentCategories;
+/** Parsed `Visitor.Configuration` (typed accessor first, JSON fallback) or `null`. */
+function readPersistedConfiguration(visitor: MJVisitorEntity): MJVisitorEntity_IVisitorConfiguration | null {
+    if (visitor.ConfigurationObject) {
+        return visitor.ConfigurationObject;
     }
     if (typeof visitor.Configuration !== 'string' || !visitor.Configuration.trim()) {
         return null;
     }
     try {
-        const parsedCfg = JSON.parse(visitor.Configuration) as { ConsentCategories?: Record<string, boolean> };
-        return parsedCfg?.ConsentCategories ?? null;
+        return JSON.parse(visitor.Configuration) as MJVisitorEntity_IVisitorConfiguration;
     } catch {
         return null;
     }
 }
 
 /**
- * Final `/consent` decision: the persisted jurisdiction may only ADD an opt-in requirement (it is consulted when
- * the request resolved no jurisdiction code), while `RequireOptIn` stays the edge-derived policy.
+ * Final `/consent` decision evaluated against the persisted visitor row so reconciled concurrent opt-outs or
+ * erasure take precedence over the caller's request values.
  */
 async function evaluateEffectiveConsent(
     persisted: PersistedConsentVisitor,
     consent: ConsentRequestContext,
     visitorService: CoreVisitorService,
-): Promise<VisitorConsentDecision> {
+): Promise<{ ConsentState: VisitorTrackingConsentState; Decision: VisitorConsentDecision }> {
     let jurisdictionCode = consent.Jurisdiction.JurisdictionCode;
     if (!jurisdictionCode && persisted.Visitor.JurisdictionID) {
         const { ContextUser: contextUser, Provider: provider } = consent.Dependencies;
         const persistedJurisdiction = await visitorService.FindActiveJurisdiction(persisted.Visitor.JurisdictionID, null, contextUser, provider);
         jurisdictionCode = persistedJurisdiction?.Code?.trim().toUpperCase() ?? null;
     }
-    return EvaluateVisitorConsent({
-        TrackingConsentState: consent.Request.ConsentState,
+    const persistedCfg = readPersistedConfiguration(persisted.Visitor);
+    const effectiveConsentState: VisitorTrackingConsentState = persisted.IsErased
+        ? 'Denied'
+        : persisted.Visitor.TrackingConsentState ?? consent.Request.ConsentState;
+    const effectiveGpc = persistedCfg?.GlobalPrivacyControl === true || consent.GlobalPrivacyControl;
+    const decision = EvaluateVisitorConsent({
+        TrackingConsentState: effectiveConsentState,
         JurisdictionCode: jurisdictionCode,
         RequireOptIn: consent.RequireOptIn,
-        GlobalPrivacyControl: consent.GlobalPrivacyControl,
+        GlobalPrivacyControl: effectiveGpc,
         IsErased: persisted.IsErased,
-        ConsentCategories: readPersistedConsentCategories(persisted.Visitor) ?? consent.Request.Categories ?? null,
+        ConsentCategories: persistedCfg?.ConsentCategories ?? consent.Request.Categories ?? null,
     });
+    return { ConsentState: effectiveConsentState, Decision: decision };
 }
 
 function sendConsentDecision(
@@ -1408,7 +1439,7 @@ function resolveConsentVisitorKey(consent: ConsentRequestContext): { RawVisitorK
     return { RawVisitorKey: GenerateVisitorKey(), Minted: true };
 }
 
-/** Persists consent, evaluates the effective decision, and emits the bootstrap cookie for a minted key. */
+/** Persists consent, evaluates the effective decision against the saved row, and emits the bootstrap cookie for a minted key. */
 async function completeConsent(res: Response, consent: ConsentRequestContext, ctx: BeaconRouteContext): Promise<void> {
     const key = resolveConsentVisitorKey(consent);
     if (!key.RawVisitorKey) {
@@ -1416,15 +1447,15 @@ async function completeConsent(res: Response, consent: ConsentRequestContext, ct
         return;
     }
     const persisted = await persistVisitorConsent(key.RawVisitorKey, consent, ctx.VisitorService);
-    const decision = await evaluateEffectiveConsent(persisted, consent, ctx.VisitorService);
-    const mintedVisitorKey = key.Minted && decision.TrackingAllowed ? key.RawVisitorKey : undefined;
+    const evaluated = await evaluateEffectiveConsent(persisted, consent, ctx.VisitorService);
+    const mintedVisitorKey = key.Minted && evaluated.Decision.TrackingAllowed ? key.RawVisitorKey : undefined;
     if (mintedVisitorKey) {
         res.setHeader('Set-Cookie', BuildVisitorSetCookieHeader(mintedVisitorKey, ctx.CookieOptions));
     }
     sendConsentDecision(
         res,
-        consent.Request.ConsentState,
-        decision,
+        evaluated.ConsentState,
+        evaluated.Decision,
         buildVisitorKeyResponseField(mintedVisitorKey, ctx.ReturnVisitorKeyInResponse),
     );
 }

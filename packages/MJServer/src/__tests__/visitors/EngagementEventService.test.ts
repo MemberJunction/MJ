@@ -1898,4 +1898,55 @@ describe('in-flight worker racing /forget (H3 TOCTOU)', () => {
         expect(visitorRow?.FirstTouchAttribution ?? null).toBeNull();
         expect(harness.Tables.get('MJ: Engagement Events') ?? []).toHaveLength(0);
     });
+
+    it('clears VisitorID on post-insert opt-out scrub so QueryRetroactiveAttribution never surfaces skipped events', async () => {
+        const harness = createEventTestHarness();
+        const visitorID = await seedGrantedVisitor(harness);
+        await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+            {
+                VisitorID: visitorID,
+                Principal: { EntityID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', RecordID: 'contact-retro-1' },
+                ResolutionSource: 'Login',
+            },
+            harness.User,
+            harness.Provider,
+        );
+        let optedOutDuringInsert = false;
+        const insertRaceProvider = {
+            ...harness.Provider,
+            async GetEntityObject<T>(entityName: string, user?: UserInfo): Promise<T> {
+                const entity = await harness.Provider.GetEntityObject<T>(entityName, user);
+                if (entityName !== 'MJ: Engagement Events') {
+                    return entity;
+                }
+                const host = entity as T & { Save: () => Promise<boolean> };
+                const realSave = host.Save;
+                host.Save = async () => {
+                    if (!optedOutDuringInsert) {
+                        optedOutDuringInsert = true;
+                        await CoreVisitorService.Instance.UpdateConsentState(
+                            { RawVisitorKey: RACE_KEY, TrackingConsentState: 'Denied', GlobalPrivacyControl: true },
+                            harness.User,
+                            harness.Provider,
+                        );
+                    }
+                    return realSave();
+                };
+                return host;
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        const event = buildPiiEvent({ UTMSource: 'retro-optout-utm' });
+        const result = await EngagementEventService.Instance.ProcessIngestBatch([event], harness.User, insertRaceProvider);
+        expect(optedOutDuringInsert).toBe(true);
+        expect(result.PersistedCount).toBe(0);
+        expect(result.SkippedConsentOrErasedCount).toBe(1);
+
+        const retro = await EngagementEventService.Instance.QueryRetroactiveAttribution(
+            { Principal: { EntityID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', RecordID: 'contact-retro-1' } },
+            harness.User,
+            harness.Provider,
+        );
+        expect(retro).toHaveLength(0);
+    });
 });

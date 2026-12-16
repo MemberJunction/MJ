@@ -2076,4 +2076,125 @@ describe('CoreVisitorService — fail-closed visitor & jurisdiction lookups', ()
         expect(row?.IsErased).toBe(true);
         expect(row?.FirstTouchAttribution ?? null).toBeNull();
     });
+
+    it('blocks touch after analytics opt-out', async () => {
+        const { Provider, User } = createVisitorTestHarness();
+        const s = CoreVisitorService.Instance;
+        const input = {
+            RawVisitorKey: 'analytics-optout-touch-key',
+            TrackingConsentState: 'Granted',
+        } as const;
+
+        const { Visitor } = await s.GetOrCreateVisitor(input, User, Provider);
+        await s.UpdateConsentState({ ...input, ConsentCategories: { analytics: false } }, User, Provider);
+
+        expect(
+            await s.ApplyTouchAttributionIfNotErased(Visitor.ID, { UTMSource: 'late' }, new Date(), User, Provider),
+        ).toBe(false);
+    });
+
+    it('shares in-flight privacy protection across distinct CoreVisitorService instances and preserves denied categories', async () => {
+        const harness = createVisitorTestHarness();
+        const serviceA = new CoreVisitorService();
+        const serviceB = new CoreVisitorService();
+        await serviceA.GetOrCreateVisitor(
+            { RawVisitorKey: 'cross-instance-key', JurisdictionCode: 'US', TrackingConsentState: 'Unknown' },
+            harness.User,
+            harness.Provider,
+        );
+
+        let raced = false;
+        const raceProvider = {
+            ...harness.Provider,
+            async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                const res = await harness.Provider.RunView<T>(params);
+                if (params.EntityName === 'MJ: Visitors' && res.Results) {
+                    for (const item of res.Results) {
+                        const host = item as T & { Save: () => Promise<boolean> };
+                        const realSave = host.Save;
+                        host.Save = async () => {
+                            if (!raced) {
+                                raced = true;
+                                await serviceB.UpdateConsentState(
+                                    {
+                                        RawVisitorKey: 'cross-instance-key',
+                                        TrackingConsentState: 'Denied',
+                                        ConsentCategories: { analytics: false },
+                                    },
+                                    harness.User,
+                                    harness.Provider,
+                                );
+                            }
+                            return realSave();
+                        };
+                    }
+                }
+                return res;
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        await serviceA.UpdateConsentState(
+            {
+                RawVisitorKey: 'cross-instance-key',
+                TrackingConsentState: 'Granted',
+                ConsentCategories: { analytics: true },
+            },
+            harness.User,
+            raceProvider,
+        );
+        expect(raced).toBe(true);
+        const row = (harness.Tables.get('MJ: Visitors') ?? []).find(
+            (r) => r.VisitorKeyHash === HashVisitorKey('cross-instance-key'),
+        );
+        expect(row?.TrackingConsentState).toBe('Denied');
+        expect(JSON.parse(String(row?.Configuration ?? '{}'))).toMatchObject({
+            ConsentCategories: { analytics: false },
+        });
+    });
+
+    it('UpdateConsentState SQL CAS reloads and merges strict opt-out when 0 rows updated by stale snapshot', async () => {
+        const harness = createVisitorTestHarness();
+        const { Visitor } = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'sql-cas-key', JurisdictionCode: 'US', TrackingConsentState: 'Unknown' },
+            harness.User,
+            harness.Provider,
+        );
+        const sqlMock = vi.fn(async (sql: string) => {
+            if (sql.includes('SET ')) {
+                // Simulate concurrent another process committing Denied + GPC + analytics:false before CAS landed
+                await CoreVisitorService.Instance.UpdateConsentState(
+                    {
+                        VisitorID: Visitor.ID,
+                        TrackingConsentState: 'Denied',
+                        GlobalPrivacyControl: true,
+                        ConsentCategories: { analytics: false },
+                    },
+                    harness.User,
+                    harness.Provider,
+                );
+                return [{ UpdatedCount: 0 }];
+            }
+            return [];
+        });
+        const sqlProvider = {
+            ...harness.Provider,
+            PlatformKey: 'mssql',
+            QuoteSchemaAndView: (s: string, v: string) => `[${s}].[${v}]`,
+            QuoteIdentifier: (c: string) => `[${c}]`,
+            BuildParameterPlaceholder: (i: number) => `@p${i}`,
+            ExecuteSQL: sqlMock,
+        } as IMetadataProvider & IRunViewProvider;
+
+        const updated = await CoreVisitorService.Instance.UpdateConsentState(
+            { VisitorID: Visitor.ID, TrackingConsentState: 'Granted', ConsentCategories: { analytics: true } },
+            harness.User,
+            sqlProvider,
+        );
+        expect(sqlMock).toHaveBeenCalledTimes(1);
+        expect(updated?.TrackingConsentState).toBe('Denied');
+        expect(JSON.parse(String(updated?.Configuration ?? '{}'))).toMatchObject({
+            GlobalPrivacyControl: true,
+            ConsentCategories: { analytics: false },
+        });
+    });
 });

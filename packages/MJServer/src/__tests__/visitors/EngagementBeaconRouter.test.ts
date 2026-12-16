@@ -1932,4 +1932,54 @@ describe('/engagement/consent RequireOptInWhenJurisdictionUnknown', () => {
     it('reports tracking allowed for an Unknown consent state with no jurisdiction when the option is false', async () => {
         expect((await postUnknownConsent(mountConsent(false))).trackingAllowed).toBe(true);
     });
+
+    it('reflects reconciled concurrent Denied and GPC state in /consent response instead of echoing request Granted', async () => {
+        const endpoint = makeEndpoint();
+        const visitorService = new CoreVisitorService();
+        vi.spyOn(visitorService, 'GetOrCreateVisitor').mockResolvedValue({
+            Visitor: {
+                ID: 'vis-reconciled-optout',
+                TrackingConsentState: 'Denied',
+                IsErased: false,
+                Configuration: JSON.stringify({ GlobalPrivacyControl: true }),
+            } as MJVisitorEntity,
+            Created: false,
+            VisitorKeyHash: HashVisitorKey('reconciled-optout-cookie'),
+            IsErased: false,
+            ConsentDecision: { TrackingAllowed: false, EnrichmentAllowed: false, Reason: 'consent_denied' },
+        });
+        const updateSpy = vi.spyOn(visitorService, 'UpdateConsentState');
+        const app = express();
+        MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
+            ResolveProvider: () => ({ Entities: [], EntityByName: () => undefined }) as Partial<IMetadataProvider> as IMetadataProvider,
+            ResolveContextUser: async () => makeSystemUser(),
+            VisitorService: visitorService,
+            RateLimiter: new InMemoryPublicRateLimiter(),
+        });
+
+        await withServer(app, async (baseUrl) => {
+            const res = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    cookie: `${VISITOR_COOKIE_NAME}=reconciled-optout-cookie`,
+                    'cf-ipcountry': 'US',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({ TrackingConsentState: 'Granted' }),
+            });
+            expect(res.status).toBe(200);
+            const body = (await res.json()) as {
+                trackingConsentState: string;
+                trackingAllowed: boolean;
+                enrichmentAllowed: boolean;
+            };
+            expect(body.trackingConsentState).toBe('Denied');
+            expect(body.trackingAllowed).toBe(false);
+            expect(body.enrichmentAllowed).toBe(false);
+            expect(updateSpy).not.toHaveBeenCalled();
+        });
+    });
 });
