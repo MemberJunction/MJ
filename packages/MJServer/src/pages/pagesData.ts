@@ -4,6 +4,7 @@
  * `Metadata.Provider`.
  * @module @memberjunction/server/pages
  */
+import { randomUUID } from 'node:crypto';
 import { LogError, RunView, type EntityTransactionScope, type IMetadataProvider, type IRunViewProvider, type UserInfo } from '@memberjunction/core';
 import type {
     MJEngagementEventEntity,
@@ -17,13 +18,20 @@ import type { PublicEndpointRowProjection } from '../publicEdge/PublicEndpointRe
 import { ClampEngagementColumn } from './pagesRequest.js';
 
 /** Optional entity-transaction capability (present on SQL Server / PostgreSQL providers). */
+export interface PagesDirectSqlCapability {
+    ExecuteSQL?(sql: string, params?: unknown[], options?: { isMutation?: boolean }, contextUser?: UserInfo): Promise<unknown>;
+    QuoteIdentifier?(name: string): string;
+    QuoteSchemaAndView?(schema: string, name: string): string;
+    BuildParameterPlaceholder?(index: number): string;
+}
+
 export interface PagesTransactionCapability {
     SupportsEntityTransactions?: boolean;
     BeginEntityTransaction?(): Promise<EntityTransactionScope>;
 }
 
 /** A provider that can build entity objects, run views, and (usually) open entity transactions. */
-export type PagesDataProvider = IMetadataProvider & IRunViewProvider & PagesTransactionCapability;
+export type PagesDataProvider = IMetadataProvider & IRunViewProvider & PagesTransactionCapability & PagesDirectSqlCapability;
 
 /** Domain statuses that serve pages. */
 export const SERVING_DOMAIN_STATUSES: readonly MJPageDomainEntity['Status'][] = ['Active', 'Verified'];
@@ -196,6 +204,59 @@ export class PagesDataAccess {
         event.IsMachineEvent = input.IsMachineEvent;
         event.Properties = input.Properties;
         event.OccurredAt = input.OccurredAt;
+        if (
+            event.EntityInfo?.AllowCreateAPI === false &&
+            typeof this.Provider.ExecuteSQL === 'function' &&
+            typeof this.Provider.QuoteIdentifier === 'function' &&
+            typeof this.Provider.QuoteSchemaAndView === 'function' &&
+            typeof this.Provider.BuildParameterPlaceholder === 'function'
+        ) {
+            if (typeof event.Validate === 'function') {
+                const validation = event.Validate();
+                if (!validation.Success) {
+                    const details = validation.Errors.map((e) => e.Message).join('; ') || 'validation failed';
+                    LogError(`[Pages] Engagement event validation failed: ${details}`);
+                    return false;
+                }
+            }
+            const eventID = event.ID?.trim() || randomUUID();
+            const schemaName = event.EntityInfo.SchemaName || '__mj';
+            const baseTable = event.EntityInfo.BaseTable || 'EngagementEvent';
+            const tableRef = this.Provider.QuoteSchemaAndView(schemaName, baseTable);
+            const columns: ReadonlyArray<readonly [string, string | boolean | Date | null]> = [
+                ['ID', eventID],
+                ['EventType', event.EventType],
+                ['Channel', event.Channel],
+                ['VisitorID', event.VisitorID ?? null],
+                ['SourceEntityID', event.SourceEntityID ?? null],
+                ['SourceRecordID', event.SourceRecordID ?? null],
+                ['SplitTestID', event.SplitTestID ?? null],
+                ['SplitTestVariantID', event.SplitTestVariantID ?? null],
+                ['CampaignCode', event.CampaignCode ?? null],
+                ['UTMSource', event.UTMSource ?? null],
+                ['UTMMedium', event.UTMMedium ?? null],
+                ['UTMCampaign', event.UTMCampaign ?? null],
+                ['UTMTerm', event.UTMTerm ?? null],
+                ['UTMContent', event.UTMContent ?? null],
+                ['ClickID', event.ClickID ?? null],
+                ['ReferrerHost', event.ReferrerHost ?? null],
+                ['PageURL', event.PageURL ?? null],
+                ['SessionID', event.SessionID ?? null],
+                ['IsMachineEvent', Boolean(event.IsMachineEvent)],
+                ['Properties', event.Properties ?? null],
+                ['OccurredAt', event.OccurredAt instanceof Date ? event.OccurredAt : new Date(event.OccurredAt)],
+            ];
+            const colSql = columns.map(([name]) => this.Provider.QuoteIdentifier!(name)).join(', ');
+            const placeholders = columns.map((_, idx) => this.Provider.BuildParameterPlaceholder!(idx)).join(', ');
+            const params = columns.map(([, value]) => value);
+            try {
+                await this.Provider.ExecuteSQL(`INSERT INTO ${tableRef} (${colSql}) VALUES (${placeholders})`, params, { isMutation: true }, this.ContextUser);
+                return true;
+            } catch (err) {
+                LogError(`[Pages] Engagement event direct insert failed: ${err instanceof Error ? err.message : String(err)}`);
+                return false;
+            }
+        }
         const saved = await event.Save();
         if (!saved) {
             LogError(`[Pages] Engagement event save failed: ${event.LatestResult?.CompleteMessage ?? 'unknown error'}`);

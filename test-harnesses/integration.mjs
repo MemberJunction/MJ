@@ -20,6 +20,9 @@ import { runCommsV2ConsentBridgeDbCheck } from '../packages/IntegrationTests/che
 import { runVisitorEngagementLifecycleDbCheck } from '../packages/IntegrationTests/checks/visitors-engagement-lifecycle.check.mjs';
 import { runWorkflowEnrollmentSlice6DbCheck } from '../packages/IntegrationTests/checks/workflow-enrollment-slice6.check.mjs';
 import { runPagesSlice7DbCheck } from '../packages/IntegrationTests/checks/pages-slice7.check.mjs';
+import { runMarketingCoreSlice8Check, buildMarketingCoreContextUser } from '../packages/IntegrationTests/checks/marketing-core-slice8.check.mjs';
+import { createMarketingCoreWorldProvider } from '../packages/IntegrationTests/checks/marketing-core-slice8.provider.mjs';
+import { BrandKitEngine } from '../packages/MJCoreEntities/dist/index.js';
 
 const CHECKS = {
     'record-artifact-permissions': runRecordArtifactPermissionsCheck,
@@ -33,6 +36,12 @@ const CHECKS = {
     'visitors-engagement-lifecycle': runVisitorEngagementLifecycleDbCheck,
     'workflow-enrollment-slice6': () => runWorkflowEnrollmentSlice6DbCheck(),
     'pages-slice7': () => runPagesSlice7DbCheck(),
+    'marketing-core-slice8': async () => {
+        const provider = createMarketingCoreWorldProvider();
+        await BrandKitEngine.Instance.Config(true, buildMarketingCoreContextUser(), provider);
+        const report = await runMarketingCoreSlice8Check(provider);
+        return { check: 'marketing-core-slice8', platform: 'world', passed: Boolean(report.passed), stages: report.stages };
+    },
 };
 
 function parseArgs(argv) {

@@ -64,7 +64,10 @@ import {
     type IPageViewEnricher,
     type PageBrandResolution,
 } from './pagesSeams.js';
+import { DEFAULT_VISITOR_COOKIE_MAX_AGE_SECONDS } from '../visitors/CoreVisitorService.js';
 import { DefaultPagesVisitorResolver, PAGES_VISITOR_COOKIE, type IPagesVisitorResolver } from './pagesVisitor.js';
+
+export { DEFAULT_VISITOR_COOKIE_MAX_AGE_SECONDS };
 
 /** Mount path (relative to MJAPI's base path) for public MJ Pages. */
 export const PAGES_MOUNT_PATH = '/pages';
@@ -74,8 +77,6 @@ export const PAGES_BEACON_PATH = '/_beacon';
 export const PAGES_SESSION_COOKIE = 'mj_ps';
 /** Split-test assignment cookie (`<SplitTestID>:<VariantKey>`, functional). */
 export const PAGES_ASSIGNMENT_COOKIE = 'mj_stv';
-/** Visitor cookie lifetime. */
-export const DEFAULT_VISITOR_COOKIE_MAX_AGE_SECONDS = 31_536_000; // 365 days: first-party anonymous visitor key lifetime
 /** Split-test assignment cookie lifetime. */
 export const DEFAULT_ASSIGNMENT_COOKIE_MAX_AGE_SECONDS = 7_776_000; // 90 days: covers the longest typical split-test run
 /** Max beacon payload accepted. */
@@ -239,7 +240,7 @@ export class PagesEdgeRouter {
         const mutates = req.method === 'GET';
         const setCookies: string[] = [];
         const visitorID = mutates ? await this.resolveVisitor(req, state.Context, resolved, consent, isMachine, cookies, setCookies) : null;
-        const assigned = await this.assignVariant(req, state.Context, resolved.Page, { VisitorID: visitorID, IsMachine: isMachine, Mutates: mutates }, consent, cookies, setCookies);
+        const assigned = await this.assignVariant(req, state.Context, state.Data, resolved.Page, { VisitorID: visitorID, IsMachine: isMachine, Mutates: mutates }, consent, cookies, setCookies);
         const assignment = await this.resolveAssignedVariantID(state.Data, assigned);
         const sessionID = mutates ? this.resolveSession(req, consent, isMachine, cookies, setCookies) : null;
         const brand = await this.resolveBrand(state.Context, resolved);
@@ -395,6 +396,7 @@ export class PagesEdgeRouter {
     private async assignVariant(
         req: Request,
         context: PagesRequestContext,
+        data: PagesDataAccess,
         page: MJPageEntity,
         subject: { VisitorID: string | null; IsMachine: boolean; Mutates: boolean },
         consent: PageConsentDecision,
@@ -414,17 +416,55 @@ export class PagesEdgeRouter {
             return fromCookie ?? control;
         }
         try {
+            const now = this.now();
+            const execOptions = { ContextUser: context.ContextUser, Provider: context.Provider, Now: now };
             const result = await this.assigner.Assign(
                 {
                     SplitTestID: page.SplitTestID,
                     Subject: { SubjectKind: 'Visitor', VisitorID: visitorID },
                     CarryoverToken: ReadQueryString(req.query, 'mj_stg'),
-                    RecordExposureImmediately: subject.Mutates,
+                    RecordExposureImmediately: false,
                     ExposureChannel: 'Web',
                     IsMachineEvent: false,
                 },
-                { ContextUser: context.ContextUser, Provider: context.Provider, Now: this.now() },
+                execOptions,
             );
+            if (subject.Mutates && result.AssignmentID) {
+                // Increment assignment exposure without calling BaseEntity.Save() on MJ: Engagement Events (AllowCreateAPI=false),
+                // then persist the validated Split Test Expose event via PagesDataAccess.SaveEngagementEvent.
+                if (typeof this.assigner.RecordExposure === 'function') {
+                    try {
+                        await this.assigner.RecordExposure(
+                            { AssignmentID: result.AssignmentID, Channel: 'Web', IsMachineEvent: false, EmitEngagementEvent: false },
+                            execOptions,
+                        );
+                    } catch (expError) {
+                        LogError(`[Pages] Split test exposure update failed for page ${page.ID}: ${expError instanceof Error ? expError.message : String(expError)}`);
+                    }
+                }
+                await data.SaveEngagementEvent({
+                    EventType: 'Split Test Expose',
+                    Channel: 'Web',
+                    VisitorID: consent.AnalyticsAllowed ? visitorID : null,
+                    SourceEntityID: data.EntityID('MJ: Pages'),
+                    SourceRecordID: page.ID,
+                    SplitTestID: page.SplitTestID,
+                    SplitTestVariantID: result.VariantID,
+                    CampaignCode: null,
+                    UTMSource: null,
+                    UTMMedium: null,
+                    UTMCampaign: null,
+                    UTMTerm: null,
+                    UTMContent: null,
+                    ClickID: null,
+                    ReferrerHost: null,
+                    PageURL: null,
+                    SessionID: null,
+                    IsMachineEvent: false,
+                    Properties: null,
+                    OccurredAt: now,
+                });
+            }
             if (consent.FunctionalCookiesAllowed) {
                 setCookies.push(BuildPageCookie(PAGES_ASSIGNMENT_COOKIE, `${page.SplitTestID}:${result.VariantKey}`, { Secure: req.secure, MaxAgeSeconds: DEFAULT_ASSIGNMENT_COOKIE_MAX_AGE_SECONDS }));
             }

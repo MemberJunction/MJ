@@ -7,7 +7,7 @@
 import { LogError, type UserInfo } from '@memberjunction/core';
 import { BrandKitEngine, type MJPageEntity, type MJPageVersionEntity, type ResolvedBrandKit } from '@memberjunction/core-entities';
 import type { IBrandKitStyleInput, IBrandWebTokensInput } from '@memberjunction/public-pages-core';
-import type { AssignSubjectInput, AssignSubjectResult, SplitTestExecutionOptions } from '@memberjunction/split-tests';
+import type { AssignSubjectInput, AssignSubjectResult, RecordExposureInput, RecordExposureResult, SplitTestExecutionOptions } from '@memberjunction/split-tests';
 import type { PublicClientIdentity, PublicTrackingContext } from '@memberjunction/global';
 import type { PublicHttpRequestLike } from '../publicEdge/PublicClientIdentityResolver.js';
 import type { PageConsentDecision } from './pagesConsent.js';
@@ -16,6 +16,7 @@ import type { PageEngagementEventInput, PagesDataProvider } from './pagesData.js
 /** Assigns split-test variants (default: `SplitTestEngine.Instance`). */
 export interface IPagesSplitTestAssigner {
     Assign(input: AssignSubjectInput, options: SplitTestExecutionOptions): Promise<AssignSubjectResult>;
+    RecordExposure?(input: RecordExposureInput, options: SplitTestExecutionOptions): Promise<RecordExposureResult>;
 }
 
 /** Input to {@link IPagesBrandResolver.Resolve}. */

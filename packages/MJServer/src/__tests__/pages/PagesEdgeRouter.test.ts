@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { request as httpRequest, type Server } from 'node:http';
-import type { AssignSubjectInput, AssignSubjectResult } from '@memberjunction/split-tests';
+import type { AssignSubjectInput, AssignSubjectResult, RecordExposureInput, RecordExposureResult } from '@memberjunction/split-tests';
 import { PublicEdgeGuard } from '../../publicEdge/PublicEdgeGuard.js';
 import { InMemoryPublicRateLimiter } from '../../publicEdge/InMemoryPublicRateLimiter.js';
 import {
@@ -142,6 +142,7 @@ interface Harness {
     Router: PagesEdgeRouter;
     BaseURL: string;
     Assign: ReturnType<typeof vi.fn<(input: AssignSubjectInput) => Promise<AssignSubjectResult>>>;
+    RecordExposure: ReturnType<typeof vi.fn<(input: RecordExposureInput) => Promise<RecordExposureResult>>>;
     Brand: RecordingBrandResolver;
     Server: Server;
 }
@@ -151,12 +152,13 @@ let harness: Harness;
 async function startHarness(overrides: Partial<PagesEdgeRouterOptions> = {}): Promise<Harness> {
     const world = seedWorld();
     const assign = vi.fn(async (_input: AssignSubjectInput) => assignResult('B'));
+    const recordExposure = vi.fn(async (_input: RecordExposureInput): Promise<RecordExposureResult> => ({ Recorded: true, AssignmentID: 'A1', ExposureCount: 1, FirstExposedAt: new Date() }));
     const brand = new RecordingBrandResolver();
     let visitorCounter = 0;
     const router = new PagesEdgeRouter({
         CreateRequestContext: async () => ({ Provider: world.Provider, ContextUser: TEST_USER }),
         Guard: new PublicEdgeGuard({ RateLimiter: new InMemoryPublicRateLimiter() }),
-        SplitTestAssigner: { Assign: (input) => assign(input) },
+        SplitTestAssigner: { Assign: (input) => assign(input), RecordExposure: (input) => recordExposure(input) },
         BrandResolver: brand,
         VisitorResolver: { ResolveVisitor: async (input) => ({ VisitorID: `V-${++visitorCounter}`, VisitorKeyToSet: input.ExistingVisitorKey ? null : 'k'.repeat(43) }) },
         BeaconURL: '/pages/_beacon',
@@ -167,7 +169,7 @@ async function startHarness(overrides: Partial<PagesEdgeRouterOptions> = {}): Pr
     const server = app.listen(0, '127.0.0.1');
     await new Promise<void>((resolve) => server.once('listening', () => resolve()));
     const { port } = server.address() as AddressInfo;
-    return { World: world, Router: router, BaseURL: `http://127.0.0.1:${port}`, Assign: assign, Brand: brand, Server: server };
+    return { World: world, Router: router, BaseURL: `http://127.0.0.1:${port}`, Assign: assign, RecordExposure: recordExposure, Brand: brand, Server: server };
 }
 
 /** GET via node:http (fetch cannot override `Host`), wrapped as a WHATWG Response. */
@@ -424,7 +426,9 @@ describe('PagesEdgeRouter', () => {
             const res = await get('/pages/split?mj_stg=grp:B:sig');
             const html = await res.text();
             expect(harness.Assign).toHaveBeenCalledTimes(1);
-            expect(harness.Assign.mock.calls[0][0]).toMatchObject({ SplitTestID: SPLIT_TEST_ID, Subject: { SubjectKind: 'Visitor', VisitorID: 'V-1' }, CarryoverToken: 'grp:B:sig', RecordExposureImmediately: true });
+            expect(harness.Assign.mock.calls[0][0]).toMatchObject({ SplitTestID: SPLIT_TEST_ID, Subject: { SubjectKind: 'Visitor', VisitorID: 'V-1' }, CarryoverToken: 'grp:B:sig', RecordExposureImmediately: false });
+            expect(harness.RecordExposure).toHaveBeenCalledTimes(1);
+            expect(harness.RecordExposure.mock.calls[0][0]).toMatchObject({ AssignmentID: 'A1', Channel: 'Web', IsMachineEvent: false, EmitEngagementEvent: false });
             expect(html).toContain('Treatment B headline');
             expect(html).not.toContain('Control copy for split');
             expect(html).toContain('<title>Variant B title</title>');
@@ -569,9 +573,13 @@ describe('PagesEdgeRouter', () => {
             expect(res.headers.get('cache-control')).toBe('private, no-store');
         });
 
-        it('M3: a GET records exposure immediately', async () => {
+        it('M3: a GET records exposure via RecordExposure(EmitEngagementEvent: false) and validated engagement ingestion', async () => {
             await get('/pages/split');
-            expect(harness.Assign.mock.calls[0][0]).toMatchObject({ RecordExposureImmediately: true });
+            await harness.Router.WhenIdle();
+            expect(harness.Assign.mock.calls[0][0]).toMatchObject({ RecordExposureImmediately: false });
+            expect(harness.RecordExposure).toHaveBeenCalledWith(expect.objectContaining({ AssignmentID: 'A1', EmitEngagementEvent: false }));
+            const exposeRows = harness.World.Provider.Rows('MJ: Engagement Events').filter((r) => r['EventType'] === 'Split Test Expose');
+            expect(exposeRows).toHaveLength(1);
         });
     });
 

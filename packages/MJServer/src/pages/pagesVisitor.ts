@@ -9,11 +9,14 @@
  * `CreatePagesEdgeRouter({ VisitorResolver })` — the router never needs to change.
  * @module @memberjunction/server/pages
  */
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { LogError, RunView, type UserInfo } from '@memberjunction/core';
 import type { MJVisitorEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString } from '@memberjunction/global';
+import { HashVisitorKey } from '../visitors/CoreVisitorService.js';
 import type { PagesDataProvider } from './pagesData.js';
+
+export { HashVisitorKey };
 
 /** Cookie holding the raw first-party visitor key. */
 export const PAGES_VISITOR_COOKIE = 'mj_vk';
@@ -43,11 +46,6 @@ export interface PageVisitorResolution {
 /** Plug point for visitor identity (default: {@link DefaultPagesVisitorResolver}). */
 export interface IPagesVisitorResolver {
     ResolveVisitor(input: PageVisitorResolutionInput): Promise<PageVisitorResolution>;
-}
-
-/** SHA-256 hex hash of a visitor key (the only form ever stored). */
-export function HashVisitorKey(key: string): string {
-    return createHash('sha256').update(key, 'utf8').digest('hex');
 }
 
 /** True for keys this resolver minted (base64url, 43 chars for 32 bytes). */
