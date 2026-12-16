@@ -34,26 +34,29 @@ jobs:
     outputs:
       relevant: ${{ steps.filter.outputs.relevant }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           filter: blob:none
+          sparse-checkout: .github/workflows
           persist-credentials: false
       - name: Check changed paths
         id: filter
         env:
-          PR_BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          git fetch --no-tags origin "$PR_BASE_REF"
-          CHANGED="$(git diff --name-only "origin/$PR_BASE_REF...HEAD")"
-          # The old paths filter (**/package.json, pnpm-lock.yaml, this workflow), plus patches/ and
-          # pnpm-workspace.yaml: editing a patchedDependencies patch without the lockfile fails
-          # frozen-lockfile installs (ERR_PNPM_LOCKFILE_CONFIG_MISMATCH). vendor/ holds the
-          # tarballs the root overrides point at; the lockfile records each one's hash.
-          if echo "$CHANGED" | grep -qE '(^|/)package\.json$|^pnpm-lock\.yaml$|^pnpm-workspace\.yaml$|^patches/|^vendor/|^\.github/workflows/lockfile-guard\.yml$'; then
-            echo "relevant=true" >> "$GITHUB_OUTPUT"
-          else
+          # Only a verified merge and a successful empty diff can skip the guard.
+          # --no-renames also sees a manifest moved out of the watched paths.
+          if parents=$(git rev-list --parents -n 1 HEAD) &&
+             [[ "$parents" == "$GITHUB_SHA $PR_BASE_SHA $PR_HEAD_SHA" ]] &&
+             git diff --quiet --no-renames HEAD^1 HEAD -- \
+               ':(glob)**/package.json' ':(glob)**/package.json5' ':(glob)**/package.yaml' \
+               ':(glob)**/.npmrc' ':(glob)**/*pnpmfile*' pnpm-lock.yaml pnpm-workspace.yaml patches/ vendor/ \
+               .github/workflows/lockfile-guard.yml .github/scripts/lockfile-inputs.mjs; then
             echo "relevant=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "relevant=true" >> "$GITHUB_OUTPUT"
           fi
 
   lockfile-matches-manifests:
@@ -66,6 +69,18 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            **/package.json
+            /pnpm-lock.yaml
+            /pnpm-workspace.yaml
+            /patches/
+            /vendor/
+            /.github/scripts/lockfile-inputs.mjs
+      - name: Expand checkout for other pnpm inputs
+        run: node .github/scripts/lockfile-inputs.mjs || git sparse-checkout disable
 
       # pnpm 10.33 and 10.34 can write a tarball dependency's lockfile entry without its hash:
       # a `--lockfile-only` run skips the download when the store already holds an entry for the
