@@ -759,8 +759,10 @@ describe('UserInfoEngine explicit provider selection (MJ-127)', () => {
         expect((await engine.LoadWorkspacesForUser(alice, asProvider(b))).map((w) => w.ID)).toEqual(['w-b']);
         expect((await engine.LoadUserFavoritesForUser(alice, asProvider(b))).map((f) => f.ID)).toEqual(['fav-b']);
         expect((await engine.LoadUserApplicationsForUser(alice, asProvider(b))).map((r) => r.ID)).toEqual(['ua-b']);
-        // The original binding is kept: A still reads its own rows.
+        // The original binding is kept: A still reads its own rows, from the cache.
+        const readsByA = a.Reads.length;
         expect((await engine.LoadWorkspacesForUser(alice, asProvider(a))).map((w) => w.ID)).toEqual(['w-a']);
+        expect(a.Reads.length).toBe(readsByA);
     });
 
     it('breaks sequence ties using the queried catalog', async () => {

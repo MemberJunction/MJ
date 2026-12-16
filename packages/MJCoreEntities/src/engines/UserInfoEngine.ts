@@ -281,13 +281,19 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
 
     const previousLoadedUserId = this._loadedForUserId;
     const previousLoadedProvider = this._loadedForProvider;
-    if (isClientSide || forceRefresh || !this._loadedForUserId) {
+    const relabel = isClientSide || forceRefresh || !this._loadedForUserId;
+    if (relabel) {
       this._loadedForUserId = userId;
       this._loadedForProvider = md ?? null;
     }
 
     try {
       await super.Load(configsToLoad, provider, forceRefresh, contextUser);
+      if (relabel) {
+        // `SetProvider` is first-wins and a same-user Config may skip the load, so the rows came
+        // from the provider this engine is bound to, not necessarily `md`: record that one.
+        this._loadedForProvider = this.ProviderToUse ?? null;
+      }
       if (isClientSide) {
         const effectiveUser = contextUser ?? md.CurrentUser;
         await this.loadClientSensitiveEntities(md, userId, effectiveUser, Boolean(forceRefresh));
@@ -1193,9 +1199,10 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    * do not silently return rows cached from `_loadedForProvider`).
    *
    * `md` must also be the provider this engine is actually bound to: `BaseEngine.SetProvider`
-   * is first-wins and a same-user `Config` may skip loading, so `_loadedForProvider` alone can
-   * name a provider that never supplied the cached rows. Every cached row came from the bound
-   * provider, so any other provider reads its own rows directly.
+   * is first-wins and a same-user `Config` may skip loading. {@link Config} records the bound
+   * provider once its load settles; the binding check also covers a read made while a `Config`
+   * is still loading. Every cached row came from the bound provider, so any other provider reads
+   * its own rows directly.
    */
   private servesCachedRowsFor(md: IMetadataProvider, user: UserInfo): boolean {
     return (
