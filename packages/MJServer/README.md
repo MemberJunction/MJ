@@ -953,7 +953,9 @@ published, how tokens are verified and how preference data is loaded and saved; 
 only the pluggable provider webhook router independently (always under `ApiRoute('/comms/webhooks')`), use
 `MountCommsWebhookRouter(app, options)` or `new CommsWebhookRouter(options).Mount(app)`; when `ResolveWebhookKey`
 or `PublishActivity` is omitted, standalone mounts default to the shared cached `CredentialEngine` SendGrid
-verification-key resolver and `WorkQueueEngine` (`comms.activity`) publisher. Mount `/comms`
+verification-key resolver and `WorkQueueEngine` (`comms.activity`) publisher. Both dynamic provider `:credentialId`
+lookups and SendGrid `:credentialId` verification-key lookups reject deactivated (`IsActive = false`) credentials
+with `401` and resolve secrets strictly by exact `credentialId` rather than by credential name. Mount `/comms`
 before any global body parser so webhook signature verification reads exact wire bytes (or preserve the raw
 payload on `req.rawBody` via the body parser's `verify` hook). Consent bridge notifications triggered by
 `POST /comms/preferences/:token` and `POST /comms/confirm/:token` run asynchronously after the HTTP response
