@@ -19,6 +19,8 @@ const startSweeper = vi.fn();
 
 /** Intervals StartUserCacheChecks handed to the user cache. */
 const userCacheInterval: number[] = [];
+/** Reconcile intervals StartUserCacheChecks handed to the user cache. */
+const userCacheReconcile: Array<number | undefined> = [];
 
 vi.mock('@memberjunction/core', () => ({
     CacheCategory: { RunViewCache: 'RunViewCache', RunQueryCache: 'RunQueryCache', DatasetCache: 'DatasetCache', Metadata: 'Metadata', Default: 'default' },
@@ -36,7 +38,7 @@ vi.mock('@memberjunction/redis-provider', () => ({ RedisLocalStorageProvider: vi
 vi.mock('../generic/PubSubManager.js', () => ({ PubSubManager: { Instance: { Publish: (...a: unknown[]) => publish(...a) } } }));
 vi.mock('../generic/CacheInvalidationResolver.js', () => ({ CACHE_INVALIDATION_TOPIC: 'CACHE_INVALIDATION' }));
 vi.mock('@memberjunction/generic-database-provider', () => ({
-  UserCache: { AlsoWriteStamp: true, Instance: { StartStalenessChecks: (ms: number) => userCacheInterval.push(ms) } },
+  UserCache: { AlsoWriteStamp: true, Instance: { StartStalenessChecks: (ms: number, reconcileMs?: number) => { userCacheInterval.push(ms); userCacheReconcile.push(reconcileMs); } } },
 }));
 
 import {
@@ -159,6 +161,16 @@ describe('shared cache configuration', () => {
         expect(StartUserCacheChecks(undefined)).toBe(300_000);
         expect(StartUserCacheChecks(settings({ userCacheCheckIntervalSeconds: 0 }))).toBe(0);
         expect(userCacheInterval).toEqual([60_000, 300_000, 0]);
+    });
+
+    it('passes cacheSettings.userCacheReconcileIntervalSeconds to the user cache: 6 hours by default, off when 0', () => {
+        userCacheReconcile.length = 0;
+        StartUserCacheChecks(settings({ userCacheReconcileIntervalSeconds: 600 }));
+        StartUserCacheChecks(undefined);
+        StartUserCacheChecks(settings({ userCacheReconcileIntervalSeconds: 0 }));
+        expect(userCacheReconcile).toEqual([600_000, 21_600_000, 0]);
+        expect(CacheSettingsSchema.parse({}).userCacheReconcileIntervalSeconds).toBe(21_600);
+        expect(CacheSettingsSchema.safeParse({ userCacheReconcileIntervalSeconds: -1 }).success).toBe(false);
     });
 
     it('defaults cacheSettings.userCacheLegacyStampNotice to true, and accepts false', () => {

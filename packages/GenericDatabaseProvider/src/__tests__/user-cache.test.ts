@@ -112,6 +112,7 @@ function makeProviderStub(
             return [
                 { Scope: 'users', RowCount: stamp.users, MaxUpdatedAt: stamp.updatedAt },
                 { Scope: 'roles', RowCount: stamp.roles, MaxUpdatedAt: stamp.updatedAt },
+                { Scope: 'roledefs', RowCount: 0, MaxUpdatedAt: null },
             ];
         }
         queries.push(query);
@@ -952,7 +953,7 @@ describe('UserCache', () => {
             (stub.Provider as unknown as { ExecuteSQL: unknown }); // provider unchanged; the rows below are new
             const rows = [{ ID: 'id2', Name: 'Bob', Email: 'bob@example.com' }];
             stub.ExecuteSQL.mockImplementation(async (query: string) => {
-                if (query.includes('UNION ALL')) return [{ Scope: 'users', RowCount: 2, MaxUpdatedAt: '' }, { Scope: 'roles', RowCount: 0, MaxUpdatedAt: '' }];
+                if (query.includes('UNION ALL')) return [{ Scope: 'users', RowCount: 2, MaxUpdatedAt: '' }, { Scope: 'roles', RowCount: 0, MaxUpdatedAt: '' }, { Scope: 'roledefs', RowCount: 0, MaxUpdatedAt: '' }];
                 if (query.includes('vwUserRoles')) return [];
                 stub.Queries.push(query);
                 return query.includes('WHERE') ? rows : rows;
