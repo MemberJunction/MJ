@@ -1066,24 +1066,49 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
                 provider,
             );
             if (!resolution.Allowed) {
-                if (resolution.IsErased || (event.VisitorKeyHash && (await this.isVisitorOrHashErased(event.VisitorKeyHash, resolution.VisitorID, contextUser, provider)))) {
+                if (
+                    resolution.IsErased ||
+                    (await this.isVisitorDisallowedFresh(
+                        event,
+                        resolution.VisitorID,
+                        visitorContext.JurisdictionCodesByID,
+                        contextUser,
+                        provider,
+                    ))
+                ) {
                     await CoreVisitorService.Instance.AnonymizeEngagementEventIDs([eventID], contextUser, provider);
                 }
                 return { Status: 'consent_skipped' };
             }
-            // `/forget` may have committed after the batch preload resolved this visitor: re-check committed state.
-            if (await this.isVisitorOrHashErased(event.VisitorKeyHash, resolution.VisitorID, contextUser, provider)) {
+            // `/forget` or `/consent` opt-out may have committed after batch preload: re-check committed state.
+            if (
+                await this.isVisitorDisallowedFresh(
+                    event,
+                    resolution.VisitorID,
+                    visitorContext.JurisdictionCodesByID,
+                    contextUser,
+                    provider,
+                )
+            ) {
                 await CoreVisitorService.Instance.AnonymizeEngagementEventIDs([eventID], contextUser, provider);
                 return { Status: 'consent_skipped' };
             }
             if (resolution.CanonicalVisitor) {
                 const stillActive = await this.applyEventTouchAttribution(resolution.CanonicalVisitor, event, contextUser, provider);
                 if (!stillActive) {
+                    await CoreVisitorService.Instance.AnonymizeEngagementEventIDs([eventID], contextUser, provider);
                     return { Status: 'consent_skipped' };
                 }
             }
             const outcome = await this.persistSingleEvent(event, eventID, resolution.VisitorID, contextUser, provider);
-            return await this.scrubEventIfErasedDuringInsert(event, resolution.VisitorID, outcome, contextUser, provider);
+            return await this.scrubEventIfDisallowedDuringInsert(
+                event,
+                resolution.VisitorID,
+                outcome,
+                visitorContext.JurisdictionCodesByID,
+                contextUser,
+                provider,
+            );
         } catch (err) {
             const details = extractErrorDetails(err);
             LogError(`[EngagementEventService] Failed processing engagement event '${event.EventType}': ${details.Message}`);
@@ -1094,53 +1119,72 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
     }
 
     /**
-     * Fresh (`BypassCache`) erasure check for the event's key hash and resolved visitor, including the canonical
-     * visitor of a merge chain. Lookup failures throw (fail closed → the event is retried, never persisted blind).
+     * Fresh (`BypassCache`) erasure AND consent check across the event's key hash, resolved visitor, and canonical
+     * merge target. Lookup failures throw (fail closed -> event is retried, never persisted blind).
      */
-    private async isVisitorOrHashErased(
-        visitorKeyHash: string | null,
+    private async isVisitorDisallowedFresh(
+        event: NormalizedEngagementEventItem,
         visitorID: string | null,
+        jurisdictionCodesByID: UUIDMap<string>,
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<boolean> {
         const service = CoreVisitorService.Instance;
         const options = { BypassCache: true };
-        const byHash = visitorKeyHash ? await service.FindVisitorByHash(visitorKeyHash, contextUser, provider, options) : null;
-        if (byHash && (await this.isVisitorOrCanonicalErased(byHash, contextUser, provider))) {
+        const byHash = event.VisitorKeyHash
+            ? await service.FindVisitorByHash(event.VisitorKeyHash, contextUser, provider, options)
+            : null;
+        if (byHash && (await this.isFreshVisitorErasedOrOptedOut(event, byHash, jurisdictionCodesByID, contextUser, provider))) {
             return true;
         }
         const byID = visitorID ? await service.FindVisitorByID(visitorID, contextUser, provider, options) : null;
-        return Boolean(byID && (await this.isVisitorOrCanonicalErased(byID, contextUser, provider)));
+        return Boolean(
+            byID && (await this.isFreshVisitorErasedOrOptedOut(event, byID, jurisdictionCodesByID, contextUser, provider)),
+        );
     }
 
-    private async isVisitorOrCanonicalErased(
+    private async isFreshVisitorErasedOrOptedOut(
+        event: NormalizedEngagementEventItem,
         visitor: MJVisitorEntity,
+        jurisdictionCodesByID: UUIDMap<string>,
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<boolean> {
         if (visitor.IsErased) {
             return true;
         }
-        if (!visitor.MergedIntoVisitorID) {
-            return false;
+        const canonical = visitor.MergedIntoVisitorID
+            ? await CoreVisitorService.Instance.ResolveCanonicalVisitor(visitor, contextUser, provider, {
+                  BypassCache: true,
+              })
+            : visitor;
+        if (canonical.IsErased) {
+            return true;
         }
-        const canonical = await CoreVisitorService.Instance.ResolveCanonicalVisitor(visitor, contextUser, provider, {
-            BypassCache: true,
+        const config = parseVisitorConfiguration(canonical);
+        const jurisdictionCode =
+            event.JurisdictionCode ??
+            (await this.resolveCanonicalJurisdictionCode(canonical, jurisdictionCodesByID, contextUser, provider));
+        const decision = EvaluateVisitorConsent({
+            TrackingConsentState: canonical.TrackingConsentState,
+            JurisdictionCode: jurisdictionCode,
+            RequireOptIn: event.RequireOptIn === true,
+            GlobalPrivacyControl: event.GlobalPrivacyControl || config?.GlobalPrivacyControl === true,
+            IsErased: canonical.IsErased || visitor.IsErased,
+            ConsentCategories: config?.ConsentCategories ?? null,
         });
-        return canonical.IsErased;
+        return !decision.TrackingAllowed;
     }
 
     /**
-     * Closes the TOCTOU window between the pre-insert erasure check and the INSERT: when an event linked to a
-     * visitor / key hash was stored (or already existed from a prior attempt), re-check erasure; if `/forget`
-     * committed meanwhile, anonymize that event's PII exactly as erasure does and report it as skipped.
-     * If the re-check itself fails, the event is anonymized anyway (fail closed) and the error propagates so the
-     * batch retries — the retry's `duplicate` outcome re-runs this check.
+     * Closes the TOCTOU window between the pre-insert erasure/consent check and INSERT: if `/forget` or an opt-out
+     * committed meanwhile, anonymizes the event's PII and reports it as skipped; throws fail-closed if re-check fails.
      */
-    private async scrubEventIfErasedDuringInsert(
+    private async scrubEventIfDisallowedDuringInsert(
         event: NormalizedEngagementEventItem,
         visitorID: string | null,
         outcome: SingleEventPersistOutcome,
+        jurisdictionCodesByID: UUIDMap<string>,
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<BatchEventOutcome> {
@@ -1148,14 +1192,20 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         if (!stored || (!event.VisitorKeyHash && !visitorID)) {
             return outcome;
         }
-        let erased: boolean;
+        let disallowed: boolean;
         try {
-            erased = await this.isVisitorOrHashErased(event.VisitorKeyHash, visitorID, contextUser, provider);
+            disallowed = await this.isVisitorDisallowedFresh(
+                event,
+                visitorID,
+                jurisdictionCodesByID,
+                contextUser,
+                provider,
+            );
         } catch (err) {
             await CoreVisitorService.Instance.AnonymizeEngagementEventIDs([outcome.EventID], contextUser, provider);
             throw err;
         }
-        if (!erased) {
+        if (!disallowed) {
             return outcome;
         }
         await CoreVisitorService.Instance.AnonymizeEngagementEventIDs([outcome.EventID], contextUser, provider);

@@ -1927,4 +1927,153 @@ describe('CoreVisitorService — fail-closed visitor & jurisdiction lookups', ()
         });
         expect(row?.FirstTouchAttribution ?? null).toBeNull();
     });
+
+    it('UpdateConsentState does not revive a visitor erased during jurisdiction lookup', async () => {
+        const harness = createVisitorTestHarness();
+        await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'consent-jurisdiction-erase-key', JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+            harness.User,
+            harness.Provider,
+        );
+        let erasedDuringJurisdiction = false;
+        const raceProvider = {
+            ...harness.Provider,
+            async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                const res = await harness.Provider.RunView<T>(params);
+                if (!erasedDuringJurisdiction && params.EntityName === 'MJ: Jurisdictions') {
+                    erasedDuringJurisdiction = true;
+                    await CoreVisitorService.Instance.ForgetVisitor(
+                        { RawVisitorKey: 'consent-jurisdiction-erase-key' },
+                        harness.User,
+                        harness.Provider,
+                    );
+                }
+                return res;
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        await CoreVisitorService.Instance.UpdateConsentState(
+            {
+                RawVisitorKey: 'consent-jurisdiction-erase-key',
+                TrackingConsentState: 'Granted',
+                JurisdictionCode: 'US',
+                ConsentCategories: { analytics: true },
+            },
+            harness.User,
+            raceProvider,
+        );
+        expect(erasedDuringJurisdiction).toBe(true);
+        const row = (harness.Tables.get('MJ: Visitors') ?? []).find(
+            (r) => r.VisitorKeyHash === HashVisitorKey('consent-jurisdiction-erase-key'),
+        );
+        expect(row?.IsErased).toBe(true);
+        expect(row?.TrackingConsentState).toBe('Denied');
+    });
+
+    it('UpdateConsentState preserves concurrent Denied/GPC opt-out over overlapping Granted update', async () => {
+        const harness = createVisitorTestHarness();
+        await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'consent-vs-consent-key', JurisdictionCode: 'US', TrackingConsentState: 'Unknown' },
+            harness.User,
+            harness.Provider,
+        );
+        let firedOptOutDuringSave = false;
+        const raceProvider = {
+            ...harness.Provider,
+            async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                const res = await harness.Provider.RunView<T>(params);
+                if (params.EntityName === 'MJ: Visitors' && res.Results) {
+                    for (const item of res.Results) {
+                        const host = item as T & { Save: () => Promise<boolean> };
+                        const realSave = host.Save;
+                        host.Save = async () => {
+                            if (!firedOptOutDuringSave) {
+                                firedOptOutDuringSave = true;
+                                await CoreVisitorService.Instance.UpdateConsentState(
+                                    {
+                                        RawVisitorKey: 'consent-vs-consent-key',
+                                        TrackingConsentState: 'Denied',
+                                        GlobalPrivacyControl: true,
+                                    },
+                                    harness.User,
+                                    harness.Provider,
+                                );
+                            }
+                            return realSave();
+                        };
+                    }
+                }
+                return res;
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        await CoreVisitorService.Instance.UpdateConsentState(
+            { RawVisitorKey: 'consent-vs-consent-key', TrackingConsentState: 'Granted', GlobalPrivacyControl: false },
+            harness.User,
+            raceProvider,
+        );
+        expect(firedOptOutDuringSave).toBe(true);
+        const row = (harness.Tables.get('MJ: Visitors') ?? []).find(
+            (r) => r.VisitorKeyHash === HashVisitorKey('consent-vs-consent-key'),
+        );
+        expect(row?.TrackingConsentState).toBe('Denied');
+        expect(JSON.parse(String(row?.Configuration ?? '{}'))).toMatchObject({ GlobalPrivacyControl: true });
+    });
+
+    it('reconcileConcurrentPrivacySignal keeps IsErased=true if ForgetVisitor runs during reconciliation Save()', async () => {
+        const harness = createVisitorTestHarness();
+        await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'reconcile-erase-key', JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+            harness.User,
+            harness.Provider,
+        );
+        let saveCount = 0;
+        const raceProvider = {
+            ...harness.Provider,
+            async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                const res = await harness.Provider.RunView<T>(params);
+                if (params.EntityName === 'MJ: Visitors' && res.Results) {
+                    for (const item of res.Results) {
+                        const host = item as T & { Save: () => Promise<boolean> };
+                        const realSave = host.Save;
+                        host.Save = async () => {
+                            saveCount++;
+                            if (saveCount === 1) {
+                                await CoreVisitorService.Instance.UpdateConsentState(
+                                    { RawVisitorKey: 'reconcile-erase-key', TrackingConsentState: 'Denied', GlobalPrivacyControl: true },
+                                    harness.User,
+                                    harness.Provider,
+                                );
+                            } else if (saveCount === 2) {
+                                await CoreVisitorService.Instance.ForgetVisitor(
+                                    { RawVisitorKey: 'reconcile-erase-key' },
+                                    harness.User,
+                                    harness.Provider,
+                                );
+                            }
+                            return realSave();
+                        };
+                    }
+                }
+                return res;
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        const res = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            {
+                RawVisitorKey: 'reconcile-erase-key',
+                Configuration: { Locale: 'en-US' },
+                Attribution: { UTMSource: 'late-utm' },
+            },
+            harness.User,
+            raceProvider,
+        );
+        expect(res.IsErased).toBe(true);
+        expect(res.ConsentDecision.TrackingAllowed).toBe(false);
+        const row = (harness.Tables.get('MJ: Visitors') ?? []).find(
+            (r) => r.VisitorKeyHash === HashVisitorKey('reconcile-erase-key'),
+        );
+        expect(row?.IsErased).toBe(true);
+        expect(row?.FirstTouchAttribution ?? null).toBeNull();
+    });
 });

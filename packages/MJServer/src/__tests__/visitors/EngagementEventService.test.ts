@@ -1862,4 +1862,40 @@ describe('in-flight worker racing /forget (H3 TOCTOU)', () => {
             anonymizeSpy.mockRestore();
         }
     });
+
+    it('drops and does not attribute event when visitor opts out after batch preload', async () => {
+        const harness = createEventTestHarness();
+        const visitorID = await seedGrantedVisitor(harness);
+        let optedOutAfterPreload = false;
+        const preloadRaceProvider = {
+            ...harness.Provider,
+            async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                const res = await harness.Provider.RunView<T>(params);
+                if (
+                    !optedOutAfterPreload &&
+                    params.EntityName === 'MJ: Visitors' &&
+                    typeof params.ExtraFilter === 'string' &&
+                    params.ExtraFilter.includes(' IN ')
+                ) {
+                    optedOutAfterPreload = true;
+                    await CoreVisitorService.Instance.UpdateConsentState(
+                        { RawVisitorKey: RACE_KEY, TrackingConsentState: 'Denied', GlobalPrivacyControl: true },
+                        harness.User,
+                        harness.Provider,
+                    );
+                }
+                return res;
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        const event = buildPiiEvent({ RequireOptIn: true, JurisdictionCode: null, UTMSource: 'post-preload-utm' });
+        const result = await EngagementEventService.Instance.ProcessIngestBatch([event], harness.User, preloadRaceProvider);
+        expect(optedOutAfterPreload).toBe(true);
+        expect(result.PersistedCount).toBe(0);
+        expect(result.SkippedConsentOrErasedCount).toBe(1);
+        const visitorRow = (harness.Tables.get('MJ: Visitors') ?? []).find((r) => UUIDsEqual(r.ID, visitorID));
+        expect(visitorRow?.TrackingConsentState).toBe('Denied');
+        expect(visitorRow?.FirstTouchAttribution ?? null).toBeNull();
+        expect(harness.Tables.get('MJ: Engagement Events') ?? []).toHaveLength(0);
+    });
 });

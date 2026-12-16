@@ -1095,56 +1095,112 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         if (!visitor || visitor.IsErased) {
             return visitor;
         }
-        const jurisdiction = await this.resolveJurisdiction(
-            input.JurisdictionID ?? (input.JurisdictionCode ? null : visitor.JurisdictionID),
-            input.JurisdictionCode ?? null,
-            contextUser,
-            provider,
-        );
-        return this.commitConsentStateUpdate(visitor, input, jurisdiction);
-    }
-
-    /** Persists a consent-state update while notifying any concurrent visits both before and after `Save()`. */
-    private async commitConsentStateUpdate(
-        visitor: MJVisitorEntity,
-        input: UpdateVisitorConsentInput,
-        jurisdiction: MJJurisdictionEntity | null,
-    ): Promise<MJVisitorEntity> {
+        // Start tracking BEFORE resolveJurisdiction so concurrent ForgetVisitor / opt-out during lookup is observed.
         const tracker = this.trackInFlightMutation(visitor.ID);
         try {
-            const privacyFlags = {
-                Gpc: input.GlobalPrivacyControl === true,
-                Denied: input.TrackingConsentState === 'Denied',
-            };
-            if (privacyFlags.Gpc || privacyFlags.Denied) {
-                this.notifyVisitorPrivacyInFlight(visitor.ID, privacyFlags);
-            }
-            visitor.TrackingConsentState = input.TrackingConsentState;
-            this.applyConsentJurisdiction(visitor, input, jurisdiction);
-            this.assignConfiguration(visitor, this.buildConsentConfiguration(visitor, input));
-
-            if (!(await visitor.Save())) {
-                throw new Error(
-                    `Failed to update visitor consent state: ${visitor.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-                );
-            }
-            if (privacyFlags.Gpc || privacyFlags.Denied) {
-                this.notifyVisitorPrivacyInFlight(visitor.ID, privacyFlags);
-            }
-            if (tracker.State.ErasedConcurrently) {
-                this.clearVisitorPiiFields(visitor);
-                if (!(await visitor.Save())) {
-                    throw new Error(
-                        `Failed re-erasing visitor ${visitor.ID} after concurrent erasure: ${
-                            visitor.LatestResult?.CompleteMessage ?? 'unknown error'
-                        }`,
-                    );
-                }
-            }
-            return visitor;
+            const jurisdiction = await this.resolveJurisdiction(
+                input.JurisdictionID ?? (input.JurisdictionCode ? null : visitor.JurisdictionID),
+                input.JurisdictionCode ?? null,
+                contextUser,
+                provider,
+            );
+            return await this.commitConsentStateUpdate(visitor, input, jurisdiction, tracker.State, contextUser, provider);
         } finally {
             tracker.Release();
         }
+    }
+
+    /** Re-applies erasure PII scrubbing if a concurrent `ForgetVisitor` occurred during an in-flight `Save()`. */
+    private async reapplyConcurrentErasureIfNeeded(
+        visitor: MJVisitorEntity,
+        state: InFlightMutationState,
+    ): Promise<boolean> {
+        if (!state.ErasedConcurrently) {
+            return false;
+        }
+        this.clearVisitorPiiFields(visitor);
+        if (!(await visitor.Save())) {
+            throw new Error(
+                `Failed re-erasing visitor ${visitor.ID} after concurrent erasure: ${
+                    visitor.LatestResult?.CompleteMessage ?? 'unknown error'
+                }`,
+            );
+        }
+        return true;
+    }
+
+    /** Persists a consent-state update while honoring concurrent erasure and opt-out signals across `Save()`. */
+    private async commitConsentStateUpdate(
+        initialVisitor: MJVisitorEntity,
+        input: UpdateVisitorConsentInput,
+        jurisdiction: MJJurisdictionEntity | null,
+        state: InFlightMutationState,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<MJVisitorEntity> {
+        const current =
+            (await this.FindVisitorByID(initialVisitor.ID, contextUser, provider, { BypassCache: true })) ??
+            initialVisitor;
+        if (current.IsErased || state.ErasedConcurrently) {
+            return current;
+        }
+        const privacyFlags = {
+            Gpc: input.GlobalPrivacyControl === true,
+            Denied: input.TrackingConsentState === 'Denied',
+        };
+        if (privacyFlags.Gpc || privacyFlags.Denied) {
+            this.notifyVisitorPrivacyInFlight(current.ID, privacyFlags);
+        }
+        const currentCfg = readVisitorConfiguration(current);
+        const effectiveGpc =
+            input.GlobalPrivacyControl === true || (input.GlobalPrivacyControl === undefined && currentCfg?.GlobalPrivacyControl === true);
+        const mergedInput: UpdateVisitorConsentInput = effectiveGpc
+            ? { ...input, GlobalPrivacyControl: true }
+            : input;
+        current.TrackingConsentState = input.TrackingConsentState;
+        this.applyConsentJurisdiction(current, mergedInput, jurisdiction);
+        this.assignConfiguration(current, this.buildConsentConfiguration(current, mergedInput));
+
+        if (!(await current.Save())) {
+            throw new Error(
+                `Failed to update visitor consent state: ${current.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+        }
+        if (privacyFlags.Gpc || privacyFlags.Denied) {
+            this.notifyVisitorPrivacyInFlight(current.ID, privacyFlags);
+        }
+        if (await this.reapplyConcurrentErasureIfNeeded(current, state)) {
+            return current;
+        }
+        await this.reconcileConcurrentConsentOptOut(current, state);
+        return current;
+    }
+
+    /** Ensures a concurrent `Denied` or `GlobalPrivacyControl` update is never overwritten by a stale consent write. */
+    private async reconcileConcurrentConsentOptOut(
+        visitor: MJVisitorEntity,
+        state: InFlightMutationState,
+    ): Promise<void> {
+        const cfg = readVisitorConfiguration(visitor) ?? {};
+        const needsGpc = state.GpcSetConcurrently && cfg.GlobalPrivacyControl !== true;
+        const needsDenied = state.ConsentDeniedConcurrently && visitor.TrackingConsentState !== 'Denied';
+        if (!needsGpc && !needsDenied) {
+            return;
+        }
+        if (needsGpc) {
+            this.assignConfiguration(visitor, { ...cfg, GlobalPrivacyControl: true });
+        }
+        if (needsDenied) {
+            visitor.TrackingConsentState = 'Denied';
+        }
+        if (!(await visitor.Save())) {
+            throw new Error(
+                `Failed reconciling concurrent consent opt-out on visitor ${visitor.ID}: ${
+                    visitor.LatestResult?.CompleteMessage ?? 'unknown error'
+                }`,
+            );
+        }
+        await this.reapplyConcurrentErasureIfNeeded(visitor, state);
     }
 
     /**
@@ -1710,15 +1766,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                     Denied: effectiveConsentState === 'Denied',
                 });
             }
-            if (tracker.State.ErasedConcurrently) {
-                this.clearVisitorPiiFields(target);
-                if (!(await target.Save())) {
-                    throw new Error(
-                        `Failed re-erasing visitor ${target.ID} after concurrent erasure: ${
-                            target.LatestResult?.CompleteMessage ?? 'unknown error'
-                        }`,
-                    );
-                }
+            if (await this.reapplyConcurrentErasureIfNeeded(target, tracker.State)) {
                 return {
                     Visitor: target,
                     Created: false,
@@ -1728,7 +1776,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 };
             }
             if (tracker.State.GpcSetConcurrently || tracker.State.ConsentDeniedConcurrently) {
-                return this.reconcileConcurrentPrivacySignal(
+                return await this.reconcileConcurrentPrivacySignal(
                     target,
                     hash,
                     jurisdiction,
@@ -1743,7 +1791,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         }
     }
 
-    /** Re-applies concurrent GPC/Denied opt-out signals that raced `target.Save()` and returns the updated decision. */
+    /** Re-applies concurrent GPC/Denied opt-out signals that raced `target.Save()` and re-checks concurrent erasure. */
     private async reconcileConcurrentPrivacySignal(
         target: MJVisitorEntity,
         hash: string,
@@ -1769,6 +1817,15 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                     target.LatestResult?.CompleteMessage ?? 'unknown error'
                 }`,
             );
+        }
+        if (await this.reapplyConcurrentErasureIfNeeded(target, state)) {
+            return {
+                Visitor: target,
+                Created: false,
+                VisitorKeyHash: hash,
+                IsErased: true,
+                ConsentDecision: buildErasedConsentDecision(),
+            };
         }
         const reconciledCfg = readVisitorConfiguration(target);
         const reconciledDecision = EvaluateVisitorConsent({
@@ -2421,14 +2478,25 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         const tracker = this.trackInFlightMutation(visitorID);
         try {
             const fresh = await this.FindVisitorByID(visitorID, contextUser, provider, { BypassCache: true });
-            if (!fresh || fresh.IsErased || tracker.State.ErasedConcurrently) {
+            const freshCfg = fresh ? readVisitorConfiguration(fresh) : null;
+            if (
+                !fresh ||
+                fresh.IsErased ||
+                fresh.TrackingConsentState === 'Denied' ||
+                freshCfg?.GlobalPrivacyControl === true ||
+                tracker.State.ErasedConcurrently ||
+                tracker.State.GpcSetConcurrently ||
+                tracker.State.ConsentDeniedConcurrently
+            ) {
                 return false;
             }
+            const prevFirstTouch = fresh.FirstTouchAttribution;
+            const prevLastTouch = fresh.LastTouchAttribution;
             if (!ApplyVisitorTouchAttribution(fresh, attribution, seenAt)) {
                 return true;
             }
             if (hasDirectSqlUpdateProvider(provider)) {
-                return this.updateVisitorTouchConditionalSql(fresh, contextUser, provider);
+                return await this.updateVisitorTouchConditionalSql(fresh, contextUser, provider);
             }
             if (!(await fresh.Save())) {
                 LogError(
@@ -2438,38 +2506,43 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 );
                 return !tracker.State.ErasedConcurrently;
             }
-            if (tracker.State.ErasedConcurrently) {
-                this.clearVisitorPiiFields(fresh);
-                if (!(await fresh.Save())) {
-                    throw new Error(
-                        `Failed re-erasing visitor ${fresh.ID} after concurrent erasure: ${
-                            fresh.LatestResult?.CompleteMessage ?? 'unknown error'
-                        }`,
-                    );
-                }
+            if (await this.reapplyConcurrentErasureIfNeeded(fresh, tracker.State)) {
                 return false;
             }
             if (tracker.State.GpcSetConcurrently || tracker.State.ConsentDeniedConcurrently) {
-                const cfg = readVisitorConfiguration(fresh) ?? {};
-                if (tracker.State.GpcSetConcurrently) {
-                    this.assignConfiguration(fresh, { ...cfg, GlobalPrivacyControl: true });
-                }
-                if (tracker.State.ConsentDeniedConcurrently) {
-                    fresh.TrackingConsentState = 'Denied';
-                }
-                if (!(await fresh.Save())) {
-                    throw new Error(
-                        `Failed reconciling concurrent privacy opt-out on visitor ${fresh.ID}: ${
-                            fresh.LatestResult?.CompleteMessage ?? 'unknown error'
-                        }`,
-                    );
-                }
-                return false;
+                return await this.reconcileTouchAttributionOptOut(fresh, tracker.State, prevFirstTouch, prevLastTouch);
             }
             return true;
         } finally {
             tracker.Release();
         }
+    }
+
+    /** Reverts attribution written during a concurrent opt-out and re-applies `Denied` / `GlobalPrivacyControl`. */
+    private async reconcileTouchAttributionOptOut(
+        fresh: MJVisitorEntity,
+        state: InFlightMutationState,
+        prevFirstTouch: string | null,
+        prevLastTouch: string | null,
+    ): Promise<boolean> {
+        const cfg = readVisitorConfiguration(fresh) ?? {};
+        if (state.GpcSetConcurrently) {
+            this.assignConfiguration(fresh, { ...cfg, GlobalPrivacyControl: true });
+        }
+        if (state.ConsentDeniedConcurrently) {
+            fresh.TrackingConsentState = 'Denied';
+        }
+        fresh.FirstTouchAttribution = prevFirstTouch;
+        fresh.LastTouchAttribution = prevLastTouch;
+        if (!(await fresh.Save())) {
+            throw new Error(
+                `Failed reconciling concurrent privacy opt-out on visitor ${fresh.ID}: ${
+                    fresh.LatestResult?.CompleteMessage ?? 'unknown error'
+                }`,
+            );
+        }
+        await this.reapplyConcurrentErasureIfNeeded(fresh, state);
+        return false;
     }
 
     private async updateVisitorTouchConditionalSql(
@@ -2487,7 +2560,9 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         const setClause =
             `SET ${q('FirstSeenAt')} = ${p(0)}, ${q('LastSeenAt')} = ${p(1)}, ` +
             `${q('FirstTouchAttribution')} = ${p(2)}, ${q('LastTouchAttribution')} = ${p(3)}`;
-        const whereClause = `WHERE ${q('ID')} = ${p(4)} AND ${q('IsErased')} = ${isPg ? 'FALSE' : '0'}`;
+        const whereClause =
+            `WHERE ${q('ID')} = ${p(4)} AND ${q('IsErased')} = ${isPg ? 'FALSE' : '0'} ` +
+            `AND ${q('TrackingConsentState')} <> 'Denied'`;
         const sql = isPg
             ? `WITH updated AS (UPDATE ${tableRef} ${setClause} ${whereClause} RETURNING 1) SELECT COUNT(*)::int AS ${q('UpdatedCount')} FROM updated`
             : `UPDATE ${tableRef} ${setClause} ${whereClause}; SELECT @@ROWCOUNT AS ${q('UpdatedCount')};`;
