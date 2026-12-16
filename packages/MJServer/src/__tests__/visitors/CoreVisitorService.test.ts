@@ -1749,4 +1749,103 @@ describe('CoreVisitorService — fail-closed visitor & jurisdiction lookups', ()
         expect(rowA?.FirstTouchAttribution).toContain('isolated-source');
         expect(rowB?.IsErased).toBe(true);
     });
+
+    it('reconciles a concurrent GlobalPrivacyControl=true update that lands while GetOrCreateVisitor Save() is in flight', async () => {
+        const harness = createVisitorTestHarness();
+        await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'gpc-save-race-key', JurisdictionCode: 'US', TrackingConsentState: 'Unknown' },
+            harness.User,
+            harness.Provider,
+        );
+        let firedDuringSave = false;
+        const racingProvider = {
+            ...harness.Provider,
+            async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                const res = await harness.Provider.RunView<T>(params);
+                if (params.EntityName === 'MJ: Visitors' && res.Results) {
+                    for (const item of res.Results) {
+                        const host = item as T & { Save: () => Promise<boolean> };
+                        const realSave = host.Save;
+                        host.Save = async () => {
+                            if (!firedDuringSave) {
+                                firedDuringSave = true;
+                                await CoreVisitorService.Instance.GetOrCreateVisitor(
+                                    { RawVisitorKey: 'gpc-save-race-key', GlobalPrivacyControl: true },
+                                    harness.User,
+                                    harness.Provider,
+                                );
+                            }
+                            return realSave();
+                        };
+                    }
+                }
+                return res;
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        const res = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            {
+                RawVisitorKey: 'gpc-save-race-key',
+                GlobalPrivacyControl: false,
+                Configuration: { Locale: 'en-US' },
+                Attribution: { UTMSource: 'late-utm' },
+            },
+            harness.User,
+            racingProvider,
+        );
+        expect(firedDuringSave).toBe(true);
+        expect(res.ConsentDecision.TrackingAllowed).toBe(false);
+        const row = (harness.Tables.get('MJ: Visitors') ?? []).find(
+            (r) => r.VisitorKeyHash === HashVisitorKey('gpc-save-race-key'),
+        );
+        expect(JSON.parse(String(row?.Configuration ?? '{}'))).toMatchObject({ GlobalPrivacyControl: true });
+    });
+
+    it('throws loudly instead of silently leaving PII when compensating re-erasure Save() returns false', async () => {
+        const harness = createVisitorTestHarness();
+        const created = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'comp-fail-key', JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+            harness.User,
+            harness.Provider,
+        );
+        let erasedDuringTouch = false;
+        const failReeraseProvider = {
+            ...harness.Provider,
+            async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                const res = await harness.Provider.RunView<T>(params);
+                if (params.EntityName === 'MJ: Visitors' && res.Results) {
+                    for (const item of res.Results) {
+                        const host = item as T & { Save: () => Promise<boolean>; LatestResult?: { CompleteMessage?: string } };
+                        const realSave = host.Save;
+                        let calls = 0;
+                        host.Save = async () => {
+                            calls++;
+                            if (calls === 1 && !erasedDuringTouch) {
+                                erasedDuringTouch = true;
+                                await CoreVisitorService.Instance.ForgetVisitor(
+                                    { RawVisitorKey: 'comp-fail-key' },
+                                    harness.User,
+                                    harness.Provider,
+                                );
+                                return realSave();
+                            }
+                            host.LatestResult = { CompleteMessage: 'compensating save rejected' };
+                            return false;
+                        };
+                    }
+                }
+                return res;
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        await expect(
+            CoreVisitorService.Instance.ApplyTouchAttributionIfNotErased(
+                created.Visitor.ID,
+                { UTMSource: 'should-fail-loudly' },
+                new Date(),
+                harness.User,
+                failReeraseProvider,
+            ),
+        ).rejects.toThrow(/Failed re-erasing visitor .* compensating save rejected/);
+    });
 });
