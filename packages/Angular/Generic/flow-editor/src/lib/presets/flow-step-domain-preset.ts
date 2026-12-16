@@ -85,15 +85,53 @@ const WAIT_DURATION_KEYS: ReadonlyArray<string> = ['durationSeconds'];
  */
 const WAIT_UNSUPPORTED_KEYS: ReadonlyMap<string, string> = new Map([['duration', 'durationSeconds']]);
 
-/** `until` may name a value on the payload the step is reached with — the same shape the task-graph validator accepts. */
-const WAIT_UNTIL_PAYLOAD_PATH = /^payload(?:\.[^.\s]+)*$/;
+/**
+ * `until` may name a value on the payload the step is reached with: `payload.` followed by at least
+ * ONE non-empty dot-separated segment. Bare `payload` (the whole payload object — never a moment) and
+ * empty segments (`payload.`, `payload..at`, `payload.at.`) are refused.
+ */
+const WAIT_UNTIL_PAYLOAD_PATH = /^payload(?:\.[^.\s]+)+$/;
 
 /**
  * An ISO-8601 calendar date, optionally with a time and offset (`2027-01-01`, `2027-01-01T09:30:00Z`,
- * `2027-01-01T09:30:00.000+02:00`). `Date.parse` alone is too lenient — it accepts `"1"` or
- * `"March 3"` — so the shape is checked first and `Date.parse` then rejects impossible values.
+ * `2027-01-01T09:30:00.000+02:00`), with each component captured. `Date.parse` alone is too lenient —
+ * it accepts `"1"` or `"March 3"`, and silently ROLLS impossible dates over (`2027-02-30` becomes
+ * March 2) — so the shape is matched first and every calendar component is then range-checked.
  */
-const ISO_8601_TIMESTAMP = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+const ISO_8601_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-](\d{2}):?(\d{2}))?)?$/;
+
+/** Largest hour a clock time may carry — ISO-8601's `24:00` end-of-day form is refused, so 23. */
+const MAX_HOUR = 23;
+/** Largest minute a clock time may carry (0–59). */
+const MAX_MINUTE = 59;
+/** Largest second a clock time may carry — leap seconds (`:60`) are refused, so 59. */
+const MAX_SECOND = 59;
+/** Largest month number (December). */
+const MAX_MONTH = 12;
+
+/** Days in `month` (1-based) of `year`, from the proleptic Gregorian calendar (`Date.UTC` day 0 = last day of the previous month). */
+function daysInMonth(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+/**
+ * Whether `value` is an ISO-8601 timestamp whose every component names a real calendar moment:
+ * month 1–12, a day that exists in that month (leap years included), hour 0–23, minute and second
+ * 0–59, and an offset of at most 23:59.
+ */
+function isValidISOCalendarTimestamp(value: string): boolean {
+  const match = ISO_8601_TIMESTAMP.exec(value);
+  if (!match) return false;
+  const [, yearText, monthText, dayText, hourText, minuteText, secondText, offsetHourText, offsetMinuteText] = match;
+  const year = Number(yearText);
+  const month = Number(monthText);
+  const day = Number(dayText);
+  if (month < 1 || month > MAX_MONTH || day < 1 || day > daysInMonth(year, month)) return false;
+  const withinMax = (text: string | undefined, max: number) => text === undefined || Number(text) <= max;
+  if (!withinMax(hourText, MAX_HOUR) || !withinMax(minuteText, MAX_MINUTE) || !withinMax(secondText, MAX_SECOND)) return false;
+  if (!withinMax(offsetHourText, MAX_HOUR) || !withinMax(offsetMinuteText, MAX_MINUTE)) return false;
+  return !Number.isNaN(Date.parse(value));
+}
 
 /** Whether `value` is a non-blank ISO-8601 timestamp or a `payload.<path>` the runtime resolves to one. */
 function isValidWaitUntil(value: unknown): boolean {
@@ -101,7 +139,7 @@ function isValidWaitUntil(value: unknown): boolean {
   const trimmed = value.trim();
   if (!trimmed) return false;
   if (WAIT_UNTIL_PAYLOAD_PATH.test(trimmed)) return true;
-  return ISO_8601_TIMESTAMP.test(trimmed) && !Number.isNaN(Date.parse(trimmed));
+  return isValidISOCalendarTimestamp(trimmed);
 }
 
 /** Whether `value` is a usable wait length: a finite number of seconds greater than zero. */

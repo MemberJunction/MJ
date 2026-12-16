@@ -152,7 +152,7 @@ the only timing keys the compiler reads, and `ValidateFlowStepDomainPreset` (whi
 | Key | Accepted | Refused |
 |---|---|---|
 | `durationSeconds` | a finite number of seconds greater than zero (`60`) | `0`, negatives, `NaN`, `Infinity`, non-numbers |
-| `until` | an ISO-8601 timestamp (`'2027-01-01T00:00:00Z'`) or `'payload.<path>'` | empty or whitespace strings, unparseable text, non-strings |
+| `until` | an ISO-8601 timestamp naming a real calendar moment (`'2027-01-01T00:00:00Z'`) or `'payload.<path>'` with at least one non-empty segment | empty or whitespace strings, unparseable text, impossible dates (`'2027-02-30'`, hour `24`), bare `'payload'` / `'payload.'` / empty path segments, non-strings |
 | `duration` | never — the compiler ignores it, so use `durationSeconds` | always |
 
 ```typescript

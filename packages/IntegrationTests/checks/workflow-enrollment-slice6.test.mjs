@@ -24,13 +24,28 @@ import { randomUUID } from 'node:crypto';
 import { BaseEntity, BaseEntityEvent, EntityUserPermissionInfo, UserInfo } from '../../MJCore/dist/index.js';
 import { MJEngagementEventEntity } from '../../MJCoreEntities/dist/index.js';
 import { MJEventType, MJGlobal } from '../../MJGlobal/dist/index.js';
+import { TaskGraphDispatcher } from '../../TaskGraph/dist/index.js';
+import { WorkQueueTaskGraphPublisherAdapter } from '../../MJServer/dist/services/TaskGraphWorkQueueService.js';
 import { runWorkflowEnrollmentSlice6DbCheck } from './workflow-enrollment-slice6.check.mjs';
+
+/** Replaces `proto[name]` for the duration of `fn` (a deliberately BROKEN production piece), then restores it. */
+async function withBroken(proto, name, replacement, fn) {
+    const original = proto[name];
+    proto[name] = replacement;
+    try {
+        return await fn();
+    } finally {
+        proto[name] = original;
+    }
+}
 
 const ENTITY_IDS = {
     'MJ: Users': 'E6000000-0000-4000-8000-000000000001',
     'MJ: Workflow Enrollments': 'E6000000-0000-4000-8000-000000000002',
 };
 const FLOW_TYPE_ID = 'E6000000-0000-4000-8000-0000000000F1';
+/** The `AI Workflow` task type a submitted graph's root carries — the dispatcher reaches only workflow steps. */
+const WORKFLOW_TASK_TYPE_ID = 'E6000000-0000-4000-8000-0000000000F2';
 
 /**
  * The row-level security filter the world's metadata carries by default: enrollments already placed
@@ -46,12 +61,13 @@ const FULL_RUN_ASSERTIONS = [
     'chunked-workflow-enroll-dispatch-and-once-dedup',
     'legacy-mixed-case-subject-dedups-once',
     'list-delta-auto-enroll-without-duplicates',
-    'live-step-sync-waiting-only-after-durable-park',
+    'live-step-sync-dispatcher-parks-and-emits-task-waiting',
     'goal-exit-sets-exited-goal-and-cancels-waits',
     'goal-exit-cancel-recovered-by-reconcile',
     'funnel-counts-view-fallback',
     'funnel-row-filter-governance',
     'funnel-field-security-step-name-buckets',
+    'production-publisher-adapter-envelopes-enroll',
 ];
 
 /** Every entity the check seeds into; all must be empty after a run. */
@@ -179,6 +195,7 @@ function createWorld({ platformKey, rowFilters = [STEP_PLACED_RLS_FILTER], refus
         return tables.get(name);
     };
     table('MJ: AI Agent Types').push({ ID: FLOW_TYPE_ID, Name: 'Flow' });
+    table('MJ: Task Types').push({ ID: WORKFLOW_TASK_TYPE_ID, Name: 'AI Workflow', __mj_CreatedAt: new Date(0) });
 
     const uniqueViolation = (name, state) => {
         if (name !== 'MJ: Workflow Enrollments') return null;
@@ -373,7 +390,7 @@ function createWorld({ platformKey, rowFilters = [STEP_PLACED_RLS_FILTER], refus
     const graphStarter = {
         async StartEnrollmentGraph({ Enrollment }) {
             const rootID = newId();
-            table('MJ: Tasks').push({ ID: rootID, ParentID: null, Name: 'Journey', Status: 'In Progress', StepType: null, ClaimedBy: null, Configuration: null, StartedAt: new Date(), CompletedAt: null, DueAt: null, CorrelationKey: null });
+            table('MJ: Tasks').push({ ID: rootID, ParentID: null, TypeID: WORKFLOW_TASK_TYPE_ID, Name: 'Journey', Status: 'In Progress', StepType: null, ClaimedBy: null, Configuration: null, StartedAt: new Date(), CompletedAt: null, DueAt: null, CorrelationKey: null });
             for (const step of table('MJ: AI Agent Steps').filter((s) => cmp.eq('AgentID', s.AgentID, Enrollment.AgentID))) {
                 table('MJ: Tasks').push({
                     ID: newId(), ParentID: rootID, Name: `${step.Name} (task)`, Status: 'Pending', StepType: step.StepType, ClaimedBy: null,
@@ -486,7 +503,35 @@ describe('workflow-enrollment-slice6 check (in-memory, both dialect personalitie
 
     it('fails (and still cleans up) when the dispatcher park write does not land — a frame alone proves nothing', async () => {
         const world = createWorld({ platformKey: 'postgresql', refusePark: true });
-        await assert.rejects(runAgainst(world), /Reach must confirm the park/);
+        await assert.rejects(runAgainst(world), /reachWaitingStep must durably park task .* exactly one TaskWaiting frame \(got 0\)/);
+        assertCleanedUp(world);
+    });
+
+    it('M9: FAILS when the production publisher adapter is broken (it is exercised, not substituted)', async () => {
+        const world = createWorld({ platformKey: 'postgresql' });
+        await withBroken(WorkQueueTaskGraphPublisherAdapter.prototype, 'Publish', async () => {
+            throw new Error('adapter broken on purpose');
+        }, async () => {
+            await assert.rejects(runAgainst(world), /EnrollAudience through the production adapter/);
+        });
+        assertCleanedUp(world);
+    });
+
+    it('M9: FAILS when the dispatcher parks but never emits its TaskWaiting frame (the frame is not fabricated)', async () => {
+        const world = createWorld({ platformKey: 'sqlserver' });
+        await withBroken(TaskGraphDispatcher.prototype, 'emit', () => undefined, async () => {
+            await assert.rejects(runAgainst(world), /exactly one TaskWaiting frame \(got 0\)/);
+        });
+        assertCleanedUp(world);
+    });
+
+    it('M9: FAILS when the dispatcher\'s reachWaitingStep itself is broken', async () => {
+        const world = createWorld({ platformKey: 'postgresql' });
+        await withBroken(TaskGraphDispatcher.prototype, 'reachWaitingStep', async () => {
+            throw new Error('reachWaitingStep broken on purpose');
+        }, async () => {
+            await assert.rejects(runAgainst(world), /reachWaitingStep broken on purpose/);
+        });
         assertCleanedUp(world);
     });
 

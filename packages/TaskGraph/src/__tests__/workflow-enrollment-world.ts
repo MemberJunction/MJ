@@ -254,6 +254,14 @@ function presentAs<TWide extends object>(double: object): TWide {
     });
 }
 
+/**
+ * Presents any test double as the wider production type it stands in for (an entity class, a
+ * provider) — the same forwarding Proxy the world uses, so no test needs a double cast.
+ */
+export function PresentDoubleAs<TWide extends object>(double: object): TWide {
+    return presentAs<TWide>(double);
+}
+
 /** The single boundary where the provider double is presented as an `IMetadataProvider`. */
 export function AsMetadataProvider(double: EnrollmentProviderDouble): IMetadataProvider {
     return presentAs<IMetadataProvider>(double);

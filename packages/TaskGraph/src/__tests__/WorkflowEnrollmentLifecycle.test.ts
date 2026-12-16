@@ -12,13 +12,16 @@
  */
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DatabaseProviderBase, EntityInfo, RunView, type ExecuteSQLOptions, type UserInfo } from '@memberjunction/core';
-import { TaskNode, type TaskGraphSpec } from '@memberjunction/ai-core-plus';
+import { DatabaseProviderBase, EntityInfo, RunView, UserInfo, type ExecuteSQLOptions, type IMetadataProvider } from '@memberjunction/core';
+import type { MJTaskEntity } from '@memberjunction/core-entities';
+import { ParseTaskSecurityEnvelope, SuppressTaskGraphSubmission, TaskNode, type TaskGraphSpec } from '@memberjunction/ai-core-plus';
 import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine-base';
 import { UUIDsEqual } from '@memberjunction/global';
-import { AdvanceWatermark, BuildWatermarkFilter, ListDeltaEnrollmentWatcher, PageBatchID, type ListDeltaWatermark } from '../ListDeltaEnrollmentWatcher';
+import { AdvanceWatermark, BuildWatermarkFilter, ListDeltaEnrollmentWatcher, MembershipDeliveryID, PageBatchID, type ListDeltaWatermark } from '../ListDeltaEnrollmentWatcher';
 import { TaskGraphQueueRegistry, type TaskGraphWorkQueuePublishRequest, type TaskGraphWorkQueuePublishResult, type TaskGraphWorkQueuePublisher } from '../queue-dispatch';
-import { TaskGraphService } from '../TaskGraphService';
+import { TaskGraphService, type TaskGraphSubmitContext } from '../TaskGraphService';
+import { TaskGraphDispatcher } from '../TaskGraphDispatcher';
+import { ApplyRequesterScope, type WorkflowEnrollmentRequesterScope } from '../workflow-enrollment-scope';
 import type { TaskGraphFrame } from '../types';
 import { WAITING_STEP_MARKER } from '../waiting-steps';
 import { HUMAN_TASK_NOTIFIED_MARKER, IsConfirmedWaitingPark } from '../TaskGraphDispatcher';
@@ -29,11 +32,14 @@ import {
     type GoalExitEngagementEvent,
     type WorkflowEnrollChunkPayload,
     type WorkflowEnrollmentGraphCanceller,
+    type WorkflowEnrollmentGraphStartRequest,
+    type WorkflowEnrollmentGraphStartResult,
+    type WorkflowEnrollmentGraphStarter,
 } from '../workflow-enrollment-types';
 import { BuildFunnelCounts, BuildFunnelGroupBySQL, ResolveFunnelFieldAccess } from '../WorkflowEnrollmentFunnel';
 import { EvaluateTrackingConsent, HasPendingCancelMarker, WithPendingCancelMarker, WithoutPendingCancelMarker } from '../WorkflowEnrollmentGoalExit';
 import { AgentRunProblem, EnrollmentAgentPermissions, FlowAgentEnrollmentGraphStarter, WithEnrollmentInputs } from '../WorkflowEnrollmentGraphStarter';
-import { STEP_CACHE_TTL_MS, WorkflowEnrollmentProgressSync } from '../WorkflowEnrollmentProgress';
+import { CompareCurrentWork, IsStepFrameCurrent, SelectCurrentTask, STEP_CACHE_TTL_MS, WorkflowEnrollmentProgressSync } from '../WorkflowEnrollmentProgress';
 import { WorkflowEnrollmentService } from '../WorkflowEnrollmentService';
 import { CombineTaskGraphObservers, WorkflowEnrollmentTaskGraphObserver } from '../WorkflowEnrollmentTaskGraphObserver';
 import {
@@ -45,6 +51,7 @@ import {
     MakeTestUser,
     OTHER_AGENT_ID,
     PAGE_ENTITY_ID,
+    PresentDoubleAs,
     TEST_USER,
     type EnrollmentRow,
 } from './workflow-enrollment-world';
@@ -336,6 +343,72 @@ describe('Enrollment progress synchronization (RootTaskID / CurrentTaskID / Curr
         expect(world.EnrollmentByID(enrollment.ID)).toMatchObject({ CurrentTaskID: waitID, CurrentStepID: STEP_WAIT });
     });
 
+    describe('H11 — two parallel Wait steps parked at once resolve to ONE deterministic task', () => {
+        const STEP_WAIT_B = '51000000-0000-4000-8000-000000000003';
+        /** Root + two parallel Wait tasks, both started then parked: A at 1,000 ms, B at 2,000 ms. */
+        const seedParallelWaits = (startedA = 1_000, startedB = 2_000) => {
+            world.Steps.push({ ID: STEP_WAIT_B, Name: 'Wait 1 Week', AgentID: AGENT_ID });
+            const rootID = randomUUID().toUpperCase();
+            const waitA = randomUUID().toUpperCase();
+            const waitB = randomUUID().toUpperCase();
+            world.Tasks.push(
+                { ID: rootID, ParentID: null, Name: 'Nurture', Status: 'In Progress', ClaimedBy: null, Configuration: null, StartedAt: new Date(0) },
+                { ID: waitA, ParentID: rootID, Name: 'Wait 3 days (task)', Status: 'Pending', ClaimedBy: WAITING_STEP_MARKER, Configuration: JSON.stringify({ stepId: STEP_WAIT }), StartedAt: new Date(startedA) },
+                { ID: waitB, ParentID: rootID, Name: 'Wait 1 week (task)', Status: 'Pending', ClaimedBy: WAITING_STEP_MARKER, Configuration: JSON.stringify({ stepId: STEP_WAIT_B }), StartedAt: new Date(startedB) },
+            );
+            const enrollment = world.SeedEnrollment({ RootTaskID: rootID.toLowerCase() });
+            return { enrollment, rootID, waitA, waitB };
+        };
+        const waiting = (rootID: string, taskID: string) => frame({ Kind: 'TaskWaiting', ParentTaskID: rootID, TaskID: taskID });
+
+        it('review repro: frames in either order AND reconciliation in either row order all land on the later-parked task B', async () => {
+            const { enrollment, rootID, waitA, waitB } = seedParallelWaits();
+            const svc = WorkflowEnrollmentService.Instance;
+
+            await svc.ApplyGraphFrame(waiting(rootID, waitB), world.Provider, TEST_USER);
+            expect(world.EnrollmentByID(enrollment.ID)).toMatchObject({ Status: 'Waiting', CurrentTaskID: waitB, CurrentStepID: STEP_WAIT_B });
+
+            // The delayed frame for A arrives — A is the lower-ranked parked task, so it is stale.
+            await svc.ApplyGraphFrame(waiting(rootID, waitA), world.Provider, TEST_USER);
+            expect(world.EnrollmentByID(enrollment.ID)).toMatchObject({ Status: 'Waiting', CurrentTaskID: waitB, CurrentStepID: STEP_WAIT_B });
+
+            for (const order of ['as-inserted', 'reversed'] as const) {
+                if (order === 'reversed') world.Tasks.reverse();
+                // Knock the enrollment onto A so the reconcile has to DECIDE, not merely keep B.
+                const row = world.EnrollmentByID(enrollment.ID);
+                if (row) Object.assign(row, { CurrentTaskID: waitA, CurrentStepID: STEP_WAIT });
+                await svc.Progress.ReconcileFromGraph(enrollment, world.Provider, TEST_USER);
+                expect(world.EnrollmentByID(enrollment.ID), order).toMatchObject({ Status: 'Waiting', CurrentTaskID: waitB, CurrentStepID: STEP_WAIT_B });
+            }
+        });
+
+        it('frame arrival A-then-B converges on the same task as B-then-A', async () => {
+            const { enrollment, rootID, waitA, waitB } = seedParallelWaits();
+            await WorkflowEnrollmentService.Instance.ApplyGraphFrame(waiting(rootID, waitA), world.Provider, TEST_USER);
+            await WorkflowEnrollmentService.Instance.ApplyGraphFrame(waiting(rootID, waitB), world.Provider, TEST_USER);
+            expect(world.EnrollmentByID(enrollment.ID)).toMatchObject({ Status: 'Waiting', CurrentTaskID: waitB, CurrentStepID: STEP_WAIT_B });
+        });
+
+        it('equal StartedAt ties break on the normalized task ID — independent of row order and UUID casing', () => {
+            type CurrentWorkRow = Parameters<typeof IsStepFrameCurrent>[1][number];
+            const at = new Date(5_000);
+            const low: CurrentWorkRow = { ID: 'aaaaaaaa-0000-4000-8000-000000000001', Name: 'low', Status: 'Pending', ClaimedBy: WAITING_STEP_MARKER, Configuration: null, StartedAt: at };
+            const high: CurrentWorkRow = { ID: 'BBBBBBBB-0000-4000-8000-000000000002', Name: 'high', Status: 'Pending', ClaimedBy: WAITING_STEP_MARKER, Configuration: null, StartedAt: at };
+            expect(SelectCurrentTask([low, high])?.Name).toBe('high');
+            expect(SelectCurrentTask([high, low])?.Name).toBe('high');
+            expect(SelectCurrentTask([{ ...low, ID: low.ID.toUpperCase() }, { ...high, ID: high.ID.toLowerCase() }])?.Name).toBe('high');
+            expect(CompareCurrentWork(high, low)).toBeLessThan(0);
+            expect(CompareCurrentWork(low, low)).toBe(0);
+            // Frame validation uses the SAME rule: only the selected task's frame is current.
+            expect(IsStepFrameCurrent({ Kind: 'Step', Status: 'Waiting', TaskID: high.ID, TaskName: null }, [low, high])).toBe(true);
+            expect(IsStepFrameCurrent({ Kind: 'Step', Status: 'Waiting', TaskID: low.ID, TaskName: null }, [high, low])).toBe(false);
+            // A running task outranks every parked one.
+            const running: CurrentWorkRow = { ...low, ID: 'cccccccc-0000-4000-8000-000000000003', Name: 'running', Status: 'In Progress', ClaimedBy: 'dispatcher', StartedAt: new Date(1) };
+            expect(SelectCurrentTask([high, running, low])?.Name).toBe('running');
+            expect(IsStepFrameCurrent({ Kind: 'Step', Status: 'Waiting', TaskID: high.ID, TaskName: null }, [high, running])).toBe(false);
+        });
+    });
+
     it('H10: an outstanding goal-exit cancel on an IDLE graph is retried by the reconcile sweep alone (review repro A)', async () => {
         const canceller = new RecordingCanceller();
         WorkflowEnrollmentService.Instance.RegisterGraphCanceller(canceller);
@@ -614,8 +687,11 @@ describe('ListDeltaEnrollmentWatcher — MJ: Lists membership deltas auto-enroll
         world.Lists.push({ ID: LIST_ID, EntityID: CONTACT_ENTITY_ID });
     });
 
+    // The delta-semantics tests below disable the late-commit sweep; it has its own block further down.
     const run = (watermark: ListDeltaWatermark | null = null, pageSize = 2, settleLagMs = 0) =>
-        new ListDeltaEnrollmentWatcher().RunOnce({ ListID: LIST_ID, AgentID: AGENT_ID, Watermark: watermark, PageSize: pageSize, SettleLagMs: settleLagMs, Provider: world.Provider, ContextUser: TEST_USER });
+        new ListDeltaEnrollmentWatcher().RunOnce({
+            ListID: LIST_ID, AgentID: AGENT_ID, Watermark: watermark, PageSize: pageSize, SettleLagMs: settleLagMs, LateCommitLookbackMs: 0, Provider: world.Provider, ContextUser: TEST_USER,
+        });
 
     it("enrolls Active members with EnrollmentSource = 'List', SourceListID and a stable EnrollmentEventID, skipping Pending ones", async () => {
         const c1 = addMember('c1', baseMicros);
@@ -724,6 +800,126 @@ describe('ListDeltaEnrollmentWatcher — MJ: Lists membership deltas auto-enroll
         const result = await run();
         expect(result.Success).toBe(false);
         expect(result.ErrorMessage).toContain('not found');
+    });
+});
+
+describe('M2 — late commits are swept up, and a Cooldown rescan never re-enrolls an unchanged member', () => {
+    class AcceptingPublisher implements TaskGraphWorkQueuePublisher {
+        public Payloads: WorkflowEnrollChunkPayload[] = [];
+        public async Publish<TPayload>(requests: TaskGraphWorkQueuePublishRequest<TPayload>[]): Promise<TaskGraphWorkQueuePublishResult[]> {
+            return requests.map((r) => {
+                const payload: unknown = r.Payload;
+                if (r.Topic === WORKFLOW_ENROLL_TOPIC && isEnrollChunk(payload)) this.Payloads.push(payload);
+                return { WorkItemId: r.IdempotencyKey, Status: 'Accepted' };
+            });
+        }
+    }
+    class CountingStarter implements WorkflowEnrollmentGraphStarter {
+        public Started: string[] = [];
+        public async StartEnrollmentGraph(req: WorkflowEnrollmentGraphStartRequest): Promise<WorkflowEnrollmentGraphStartResult> {
+            this.Started.push(req.Enrollment.SubjectRecordID);
+            return { Success: true, RootTaskID: randomUUID() };
+        }
+    }
+    const isEnrollChunk = (value: unknown): value is WorkflowEnrollChunkPayload =>
+        !!value && typeof value === 'object' && 'Kind' in value && value.Kind === 'Workflow.EnrollChunk';
+
+    const MICROS_PER_MS = 1_000;
+    const SECOND_MS = 1_000;
+    const HOUR_MS = 3_600_000;
+    /** On an hour boundary, so every pass in one test lands in one known cooldown window. */
+    const T0_MS = Date.UTC(2026, 0, 15, 12, 0, 0);
+    const cooldown = { ReenrollmentPolicy: 'Cooldown' as const, CooldownHours: 1 };
+
+    let publisher: AcceptingPublisher;
+    let starter: CountingStarter;
+    beforeEach(() => {
+        publisher = new AcceptingPublisher();
+        starter = new CountingStarter();
+        TaskGraphQueueRegistry.Instance.RegisterPublisher(publisher);
+        WorkflowEnrollmentService.Instance.RegisterGraphStarter(starter);
+        WorkflowEnrollmentService.Instance.RegisterUserResolver({ ResolveUser: async (id: string) => (UUIDsEqual(id, TEST_USER.ID) ? TEST_USER : null) });
+        world.Lists.push({ ID: LIST_ID, EntityID: CONTACT_ENTITY_ID });
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(T0_MS);
+    });
+
+    const addMember = (recordID: string, atMs: number) => {
+        const row = { ID: world.NewID(), ListID: LIST_ID, RecordID: recordID, Status: 'Active', UpdatedAtMicros: atMs * MICROS_PER_MS };
+        world.ListDetails.push(row);
+        return row;
+    };
+    /** One pass with production defaults (settle lag, late-commit lookback) and the given cursor. */
+    const pass = (watermark: ListDeltaWatermark | null) =>
+        new ListDeltaEnrollmentWatcher().RunOnce({ ListID: LIST_ID, AgentID: AGENT_ID, Watermark: watermark, Configuration: cooldown, Provider: world.Provider, ContextUser: TEST_USER });
+    /** Runs every published chunk through the worker, then forgets them. */
+    const work = async () => {
+        const results = [];
+        for (const payload of publisher.Payloads) results.push(await WorkflowEnrollmentService.Instance.ProcessEnrollmentChunk(payload, world.Provider, TEST_USER));
+        publisher.Payloads = [];
+        return results;
+    };
+
+    it('review repro: B stamped before A but committed after the pass is enrolled by the next pass; A is never re-enrolled', async () => {
+        // 12:00:00 — A (stamped 11:59:50) is visible; B (stamped 11:59:40) is still uncommitted.
+        addMember('member-a', T0_MS - 10 * SECOND_MS);
+        const first = await pass(null);
+        expect(first).toMatchObject({ Success: true, DeltaCount: 1, QueuedCount: 1 });
+        await work();
+        expect(starter.Started).toEqual(['member-a']);
+        world.Enrollments[0].Status = 'Completed';
+        world.Enrollments[0].CompletedAt = new Date(T0_MS);
+
+        // 12:00:02 — B commits behind the watermark. The next pass resumes from the saved watermark.
+        addMember('member-b', T0_MS - 20 * SECOND_MS);
+        vi.setSystemTime(T0_MS + 10 * SECOND_MS);
+        const second = await pass(first.Watermark);
+        expect(second.Success).toBe(true);
+        expect(second.DeltaCount).toBe(0);
+        expect(second.LateCommitRescanCount).toBe(2);
+        const [swept] = await work();
+        expect(starter.Started).toEqual(['member-a', 'member-b']);
+        expect(swept.Skipped).toEqual([{ RecordID: 'member-a', Reason: 'DuplicateKey' }]);
+    });
+
+    it('review repro: a full rescan two hours later (new page composition) skips the unchanged member as a DuplicateDelivery', async () => {
+        const a = addMember('member-a', T0_MS - 10 * SECOND_MS);
+        await pass(null);
+        await work();
+        world.Enrollments[0].Status = 'Completed';
+        world.Enrollments[0].CompletedAt = new Date(T0_MS);
+        const firstDelivery = MembershipDeliveryID(LIST_ID, AGENT_ID, undefined, { ID: a.ID, __mj_UpdatedAt: new Date(T0_MS - 10 * SECOND_MS) });
+
+        // B joins the list later, so the rescan's page — and its BatchID — differ from the first pass.
+        addMember('member-b', T0_MS + 30 * SECOND_MS);
+        vi.setSystemTime(T0_MS + 2 * HOUR_MS);
+        const rescan = await pass(null);
+        expect(rescan.Success).toBe(true);
+        const rescanned = publisher.Payloads.flatMap((p) => p.Subjects);
+        expect(rescanned.find((s) => s.RecordID === 'member-a')?.DeliveryID).toBe(firstDelivery);
+        const [result] = await work();
+        expect(result.Skipped).toEqual([{ RecordID: 'member-a', Reason: 'DuplicateDelivery' }]);
+        expect(starter.Started).toEqual(['member-a', 'member-b']);
+
+        // A GENUINE re-activation (the membership row re-updated) is a new delivery: the cooldown has
+        // expired, so it enrolls again.
+        a.UpdatedAtMicros = (T0_MS + 2 * HOUR_MS - 30 * SECOND_MS) * MICROS_PER_MS;
+        vi.setSystemTime(T0_MS + 2 * HOUR_MS + 10 * SECOND_MS);
+        await pass(rescan.Watermark);
+        await work();
+        expect(starter.Started).toEqual(['member-a', 'member-b', 'member-a']);
+    });
+
+    it('the sweep is bounded: rows older than the lookback window below the cursor are not re-read', async () => {
+        addMember('member-a', T0_MS - 10 * SECOND_MS);
+        const first = await pass(null);
+        await work();
+        // Committed far behind the watermark — older than the one-minute lookback.
+        addMember('ancient', T0_MS - 10 * 60 * SECOND_MS);
+        vi.setSystemTime(T0_MS + 10 * SECOND_MS);
+        const second = await pass(first.Watermark);
+        expect(second.LateCommitRescanCount).toBe(1);
+        expect(publisher.Payloads.flatMap((p) => p.Subjects.map((s) => s.RecordID))).toEqual(['member-a']);
     });
 });
 
@@ -928,6 +1124,24 @@ describe('FlowAgentEnrollmentGraphStarter', () => {
         await expect(EnrollmentAgentPermissions.CanRun(AGENT_ID, TEST_USER)).rejects.toThrow(/not in the AI metadata cache/);
     });
 
+    it('R3-3: SuppressTaskGraphSubmission blocks the DIRECT graph start (retryably) — Submit is never reached', async () => {
+        const submit = vi.spyOn(TaskGraphService.prototype, 'Submit').mockResolvedValue({ Success: true, ParentTaskID: randomUUID() });
+        world.Steps.length = 0;
+        world.Steps.push({ ID: STEP_WAIT, Name: 'Wait 3 Days', AgentID: AGENT_ID, StepType: 'Wait', StartingStep: true, Status: 'Active', Configuration: JSON.stringify({ durationSeconds: 60 }) });
+        SuppressTaskGraphSubmission('MJ_DISABLE_TASK_GRAPH_DISPATCHER=1 is set on this host');
+        try {
+            const result = await new FlowAgentEnrollmentGraphStarter().StartEnrollmentGraph(request());
+            expect(result).toMatchObject({ Success: false, Retryable: true });
+            expect(result.ErrorMessage).toContain('MJ_DISABLE_TASK_GRAPH_DISPATCHER=1');
+            expect(submit).not.toHaveBeenCalled();
+        } finally {
+            SuppressTaskGraphSubmission('');
+        }
+        const resumed = await new FlowAgentEnrollmentGraphStarter().StartEnrollmentGraph(request());
+        expect(resumed.Success).toBe(true);
+        expect(submit).toHaveBeenCalledTimes(1);
+    });
+
     it('H7: submits as the originating requester', async () => {
         const requester = MakeTestUser({ Email: 'marketer@example.org' });
         const submit = vi.spyOn(TaskGraphService.prototype, 'Submit').mockResolvedValue({ Success: true, ParentTaskID: randomUUID() });
@@ -937,6 +1151,145 @@ describe('FlowAgentEnrollmentGraphStarter', () => {
         expect(result.Success).toBe(true);
         expect(EnrollmentAgentPermissions.CanRun).toHaveBeenCalledWith(AGENT_ID, requester);
         expect(submit.mock.calls[0][1].ContextUser).toBe(requester);
+    });
+});
+
+describe('H7 (round 3) — API-key scope survives the DURABLE graph boundary into dispatcher execution', () => {
+    const ROW_FILTER_ENTITY_ID = 'E1000000-0000-4000-8000-000000000001';
+    const ROW_FILTER_ID = 'F1000000-0000-4000-8000-000000000001';
+    const ACTING_PERSON_ID = 'A1000000-0000-4000-8000-000000000042';
+    const SCOPE: WorkflowEnrollmentRequesterScope = {
+        APIKeyRowFilters: [{ EntityID: ROW_FILTER_ENTITY_ID, PermissionType: 'Read', FilterID: ROW_FILTER_ID }],
+        APIKeyActingContext: { ActingPersonID: ACTING_PERSON_ID, ActingCompanyIDs: ['C1'] },
+    };
+
+    /** A durable `MJ: Tasks` / `MJ: Task Types` store: what `Submit` persists is what the dispatcher later loads. */
+    type StoredRow = Record<string, unknown> & { ID: string };
+    let stored: Array<{ Entity: string; Row: StoredRow }>;
+    const rowDouble = (entityName: string): StoredRow => {
+        const row: StoredRow = {
+            ID: randomUUID().toUpperCase(),
+            LatestResult: null,
+            NewRecord: () => undefined,
+            Save: async () => {
+                if (!stored.some((s) => s.Row === row)) stored.push({ Entity: entityName, Row: row });
+                return true;
+            },
+            Load: async (id: string) => {
+                const found = stored.find((s) => s.Entity === entityName && UUIDsEqual(s.Row.ID, id));
+                if (!found) return false;
+                for (const [key, value] of Object.entries(found.Row)) if (typeof value !== 'function') row[key] = value;
+                return true;
+            },
+        };
+        return row;
+    };
+    const taskStore = (): IMetadataProvider => PresentDoubleAs<IMetadataProvider>({ GetEntityObject: async (entityName: string) => PresentDoubleAs<object>(rowDouble(entityName)) });
+    const storedTasks = () => stored.filter((s) => s.Entity === 'MJ: Tasks').map((s) => s.Row);
+
+    class ChunkCapture implements TaskGraphWorkQueuePublisher {
+        public Payloads: WorkflowEnrollChunkPayload[] = [];
+        public async Publish<TPayload>(requests: TaskGraphWorkQueuePublishRequest<TPayload>[]): Promise<TaskGraphWorkQueuePublishResult[]> {
+            return requests.map((r) => {
+                const payload: unknown = r.Payload;
+                if (r.Topic === WORKFLOW_ENROLL_TOPIC && !!payload && typeof payload === 'object' && 'Kind' in payload && payload.Kind === 'Workflow.EnrollChunk') {
+                    this.Payloads.push(JSON.parse(JSON.stringify(payload)));
+                }
+                return { WorkItemId: r.IdempotencyKey, Status: 'Accepted' };
+            });
+        }
+    }
+
+    /**
+     * The dispatcher's execution principal for a stored task, via its real `graphContext`. The
+     * dispatcher's own user is the UNRESTRICTED shared user with the submitter's ID — exactly what
+     * resolving the submitter from its ID alone yields.
+     */
+    async function executionUserFor(task: StoredRow, provider: IMetadataProvider): Promise<UserInfo> {
+        const dispatcher: TaskGraphDispatcher = Object.create(TaskGraphDispatcher.prototype);
+        Reflect.set(dispatcher, 'contextUser', TEST_USER);
+        const graphContext: unknown = Reflect.get(dispatcher, 'graphContext');
+        if (typeof graphContext !== 'function') throw new Error('TaskGraphDispatcher.graphContext is gone');
+        const context: unknown = await Reflect.apply(graphContext, dispatcher, [provider, PresentDoubleAs<MJTaskEntity>(task)]);
+        const user: unknown = context && typeof context === 'object' ? Reflect.get(context, 'ExecutionUser') : undefined;
+        if (!(user instanceof UserInfo)) throw new Error('graphContext returned no ExecutionUser');
+        return user;
+    }
+
+    let capture: ChunkCapture;
+    beforeEach(() => {
+        stored = [];
+        capture = new ChunkCapture();
+        TaskGraphQueueRegistry.Instance.RegisterPublisher(capture);
+        world.Agents.push({ ID: AGENT_ID, Name: 'Nurture', Isolation: null, Status: 'Active', Type: 'Flow' });
+        world.Steps.length = 0;
+        world.Steps.push({ ID: STEP_WAIT, Name: 'Wait 3 Days', AgentID: AGENT_ID, StepType: 'Wait', StartingStep: true, Status: 'Active', Configuration: JSON.stringify({ durationSeconds: 60 }) });
+        vi.spyOn(EnrollmentAgentPermissions, 'CanRun').mockResolvedValue(true);
+        // The production starter's real Submit, persisting into the durable task store.
+        const submit = TaskGraphService.prototype.Submit;
+        vi.spyOn(TaskGraphService.prototype, 'Submit').mockImplementation(function (this: TaskGraphService, spec: TaskGraphSpec, context: TaskGraphSubmitContext) {
+            return submit.call(this, spec, { ...context, Provider: taskStore() });
+        });
+        WorkflowEnrollmentService.Instance.RegisterGraphStarter(new FlowAgentEnrollmentGraphStarter());
+        // The worker resolves the requester to the SHARED cached user, which carries no scope.
+        WorkflowEnrollmentService.Instance.RegisterUserResolver({ ResolveUser: async (id: string) => (UUIDsEqual(id, TEST_USER.ID) ? TEST_USER : null) });
+    });
+
+    async function enrollAndRun(requester: UserInfo) {
+        const queued = await WorkflowEnrollmentService.Instance.EnrollAudience({
+            AgentID: AGENT_ID, SubjectEntityID: CONTACT_ENTITY_ID, Subjects: [{ RecordID: 'contact-1' }], ContextUser: requester, Provider: world.Provider,
+        });
+        expect(queued.Success).toBe(true);
+        const [chunk] = capture.Payloads;
+        return WorkflowEnrollmentService.Instance.ProcessEnrollmentChunk(chunk, world.Provider, TEST_USER);
+    }
+
+    it('review repro: a scoped request\'s APIKeyRowFilters AND APIKeyActingContext are both on the dispatcher\'s execution user', async () => {
+        const requester = ApplyRequesterScope(TEST_USER, SCOPE, world.Provider);
+        const outcome = await enrollAndRun(requester);
+        expect(outcome.StartedGraphCount).toBe(1);
+
+        // The durable rows carry the scope: parent AND every child (a child read alone is still constrained).
+        const tasks = storedTasks();
+        const parent = tasks.find((t) => !t.ParentID);
+        const child = tasks.find((t) => !!t.ParentID);
+        if (!parent || !child) throw new Error('Submit persisted no parent/child');
+        for (const row of [parent, child]) {
+            const parsed = ParseTaskSecurityEnvelope(typeof row.SecurityEnvelope === 'string' ? row.SecurityEnvelope : null);
+            expect(parsed.Status).toBe('Valid');
+            if (parsed.Status === 'Valid') {
+                expect(parsed.Envelope.CallerAPIKeyScope).toEqual({ RowFilters: SCOPE.APIKeyRowFilters, ActingContext: SCOPE.APIKeyActingContext });
+            }
+        }
+
+        // The dispatcher rebuilds the principal from the submitter's ID — and re-applies the scope.
+        const execution = await executionUserFor(child, taskStore());
+        expect(UUIDsEqual(execution.ID, TEST_USER.ID)).toBe(true);
+        expect(execution).not.toBe(TEST_USER);
+        expect(execution.APIKeyRowFilters).toEqual(SCOPE.APIKeyRowFilters);
+        expect(execution.APIKeyActingContext).toEqual(SCOPE.APIKeyActingContext);
+        // The shared cached user is never stamped.
+        expect(TEST_USER.APIKeyRowFilters).toBeUndefined();
+        expect(TEST_USER.APIKeyActingContext).toBeUndefined();
+    });
+
+    it('a child whose parent row cannot be read is STILL executed with the scope (its own envelope copy)', async () => {
+        await enrollAndRun(ApplyRequesterScope(TEST_USER, SCOPE, world.Provider));
+        const child = storedTasks().find((t) => !!t.ParentID);
+        if (!child) throw new Error('no child');
+        stored = stored.filter((s) => s.Row === child);
+        const execution = await executionUserFor(child, taskStore());
+        expect(execution.APIKeyRowFilters).toEqual(SCOPE.APIKeyRowFilters);
+        expect(execution.APIKeyActingContext).toEqual(SCOPE.APIKeyActingContext);
+    });
+
+    it('an unscoped request stores no envelope and executes as the submitter unchanged', async () => {
+        const outcome = await enrollAndRun(TEST_USER);
+        expect(outcome.StartedGraphCount).toBe(1);
+        const child = storedTasks().find((t) => !!t.ParentID);
+        if (!child) throw new Error('no child');
+        expect(child.SecurityEnvelope ?? null).toBeNull();
+        expect(await executionUserFor(child, taskStore())).toBe(TEST_USER);
     });
 });
 

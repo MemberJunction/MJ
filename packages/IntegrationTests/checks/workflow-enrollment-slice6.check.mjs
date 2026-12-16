@@ -8,22 +8,31 @@
  *   2. a LEGACY mixed-case UUID subject row (`AaAa…`, stored verbatim) still dedups a `Once`
  *      re-enrollment of the canonical lower-case spelling — on PostgreSQL, where text compares exactly
  *   3. ListDeltaEnrollmentWatcher list-membership deltas (`EnrollmentSource = 'List'`, no duplicates),
- *      including a `Pending → Active` approval picked up by the next pass
- *   4. live step synchronization: a Wait / External task is DURABLY parked through the dispatcher's
- *      own `WaitingStepRunner.Reach` (`Pending` + `ClaimedBy = WAITING_STEP_MARKER`) before its
- *      `TaskWaiting` frame reaches the dispatcher's `WorkflowEnrollmentTaskGraphObserver`; the same
- *      frame for an UNPARKED task must change nothing (progress sync validates frames against rows)
+ *      including a `Pending → Active` approval picked up by the next pass, and the late-commit sweep
+ *      re-publishing already-enrolled members without enrolling any of them twice
+ *   4. live step synchronization: a Wait / External task is reached by a REAL `TaskGraphDispatcher`
+ *      (`loadGraphState` → `reachWaitingStep`), which durably parks it (`Pending` + `ClaimedBy =
+ *      WAITING_STEP_MARKER`) and itself emits the `TaskWaiting` frame into the production
+ *      `WorkflowEnrollmentTaskGraphObserver` — the check never fabricates the frame of a park. A frame
+ *      for an UNPARKED task (the one synthetic frame, deliberately) must change nothing
  *   5. EngagementEvent goal exit through the post-save `WorkflowEnrollmentGoalExitListener` →
  *      `'Exited Goal'` + cancellation of the graph's pending waits
  *   6. goal-exit cancel RECOVERY: a refused cancel leaves the pending-cancel marker; a later
  *      `ReconcileLiveEnrollments` — no new event, no frame — confirms the cancel and clears it
+ *   8. the PRODUCTION publisher: `RegisterTaskGraphWorkQueueBridge` registers the real
+ *      `WorkQueueTaskGraphPublisherAdapter`; its engine-level envelopes (topic, real `DeduplicationKey`
+ *      field, correlation, `handlerKey` attribute, JSON payload) are captured at the
+ *      `WorkQueueEngine.PublishAs` boundary and each one is run through the production handler
  *   7. GetStepFunnelCounts: on a `DatabaseProviderBase` it MUST answer with one GROUP BY statement
  *      (a `ViewFallback` there fails the check); a role-less reader is refused outright; a reader with
  *      an effective ROW filter sees only matching rows; a reader denied `CurrentStepID` (but not
  *      `CurrentStepName`) gets separate per-name buckets with no step IDs
  *
- * The WorkQueue transport is replaced by an in-process capturing publisher (the check drives the
- * worker itself, so it needs neither MJAPI nor a running WorkQueue host). Every seeded row carries a
+ * Steps 1–7 replace the WorkQueue transport with an in-process capturing publisher (the check drives
+ * the worker itself, so it needs neither MJAPI nor a running WorkQueue host). Step 8 proves the
+ * production adapter in front of it; it stops at the engine's `PublishAs` boundary on purpose —
+ * enqueueing for real would hand the check's chunks to whatever WorkQueue host shares the database,
+ * and the engine's own persistence is covered by the WorkQueue packages. Every seeded row carries a
  * random tag and is removed in `finally`. A sub-assertion that cannot run against the target database
  * is reported in `skipped` with its reason (and logged) — never passed silently.
  *
@@ -39,20 +48,20 @@ import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '../../Post
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '../../SQLServerDataProvider/dist/index.js';
 import {
     ApplyRequesterScope,
+    TaskGraphDispatcher,
     BuildFunnelGroupBySQL,
     GOAL_EXIT_CANCEL_PENDING_MARKER,
-    IsConfirmedWaitingPark,
     ListDeltaEnrollmentWatcher,
     ResolveFunnelFieldAccess,
-    TaskClaimStore,
     TaskGraphQueueRegistry,
     WAITING_STEP_MARKER,
-    WaitingStepRunner,
     WORKFLOW_ENROLL_TOPIC,
     WorkflowEnrollmentService,
     WorkflowEnrollmentTaskGraphObserver,
 } from '../../TaskGraph/dist/index.js';
 import { WorkflowEnrollmentGoalExitListener, WorkflowEnrollmentWorkHandler } from '../../MJServer/dist/services/WorkflowEnrollmentWorkHandler.js';
+import { RegisterTaskGraphWorkQueueBridge, WorkQueueTaskGraphPublisherAdapter } from '../../MJServer/dist/services/TaskGraphWorkQueueService.js';
+import { WorkQueueEngine } from '../../WorkQueue/Engine/dist/index.js';
 
 const require = createRequire(import.meta.url);
 
@@ -77,12 +86,15 @@ const WAITING_COUNT = 1;
 /** How long the check waits for the post-save goal-exit listener to finish evaluating an event. */
 const LISTENER_TIMEOUT_MS = 10_000;
 
+/** Subjects enrolled through the PRODUCTION publisher adapter in step 8 (after the funnel, so its totals are unaffected). */
+const PRODUCTION_PUBLISH_SUBJECT_COUNT = 2;
+
 /** The seeded Wait step's duration: one day, so the parked step is still waiting long after the check ends. */
 const WAIT_DURATION_SECONDS = 86_400;
 
 /**
- * Claim lease handed to the check's `TaskClaimStore`. Parking (`spTaskGraphMarkWaiting`) takes no
- * lease and this store never claims a task to RUN it, so zero states exactly that.
+ * Claim lease handed to the check's `TaskGraphDispatcher`. Parking (`spTaskGraphMarkWaiting`) takes no
+ * lease and the check's dispatcher never claims a task to RUN it, so zero states exactly that.
  */
 const PARK_ONLY_CLAIM_TTL_SECONDS = 0;
 
@@ -327,7 +339,13 @@ async function checkListDelta(ctx) {
 
     const idle = await watch(first.Watermark);
     assert.equal(idle.DeltaCount, 0);
-    assert.equal(publisher.Requests.length, 0);
+    assert.equal(idle.QueuedCount, 0);
+    // The late-commit sweep (production default) re-reads the window just below the cursor and
+    // re-publishes its members; against a real database the worker must absorb every one of them.
+    assert.equal(idle.LateCommitRescanCount, first.DeltaCount, 'the late-commit sweep must re-read the recently processed memberships');
+    const idleDrain = await publisher.Drain(provider, user);
+    assert.equal(sum(idleDrain, (r) => r.EnrolledIDs.length), 0, 'the late-commit sweep must never re-enroll an already-enrolled member');
+    assert.deepEqual(idleDrain.flatMap((r) => r.Failed), []);
 
     const late = await newEntity(provider, user, 'MJ: List Details', { ListID: world.list.ID, RecordID: randomUUID(), Status: 'Active' });
     track('MJ: List Details', late.ID);
@@ -360,31 +378,59 @@ async function compiledTask(ctx, enrollmentRow, stepID) {
     return task;
 }
 
-/** The frame the dispatcher emits for a task it has just parked (`TaskGraphDispatcher.reachWaitingStep`). */
-function taskWaitingFrame(task, ownerUserID) {
-    return { Kind: 'TaskWaiting', ParentTaskID: task.ParentID ?? task.ID, OwnerUserID: ownerUserID, TaskID: task.ID, TaskName: task.Name, Status: task.Status };
-}
+/** A dispatcher agent runner that must never be called: Wait / External steps run nothing. */
+const NO_AGENT_RUNNER = {
+    async RunAgentForTask() {
+        throw new Error('the slice6 check reaches only waiting steps; no agent may run');
+    },
+};
 
 /**
- * Parks a waiting task exactly as the dispatcher does — `WaitingStepRunner.Reach` over a
- * `TaskClaimStore`, i.e. the guarded `spTaskGraphMarkWaiting` write — and proves the DURABLE row is
- * parked before returning the frame the dispatcher would then emit.
+ * Reaches a waiting task through a REAL `TaskGraphDispatcher` — its own `loadGraphState` and
+ * `reachWaitingStep`, the code path a running dispatcher takes for an eligible Wait / External step —
+ * with the production `WorkflowEnrollmentTaskGraphObserver` attached as the dispatcher's observer.
+ * The dispatcher parks the row (the guarded `spTaskGraphMarkWaiting` write) and itself emits the
+ * `TaskWaiting` frame; nothing here constructs one. Proves the DURABLE row is parked and that exactly
+ * one `TaskWaiting` frame was announced for it.
  */
-async function parkLikeTheDispatcher(ctx, taskID) {
+async function reachThroughTheDispatcher(ctx, rootTaskID, taskID) {
     const { provider, user } = ctx;
     const task = await provider.GetEntityObject('MJ: Tasks', user);
     assert.equal(await task.Load(taskID), true, `task ${taskID} must load`);
     assert.equal(task.Status, 'Pending', `task ${taskID} must still be Pending before it is reached`);
     assert.equal(task.ClaimedBy ?? null, null, `task ${taskID} is already claimed — is a live dispatcher running against this database?`);
 
-    const runner = new WaitingStepRunner(new TaskClaimStore(`slice6-check-${randomUUID()}`, PARK_ONLY_CLAIM_TTL_SECONDS), () => user);
-    const statusChanged = await runner.Reach({ Task: task, Payload: {}, OwnerUserID: user.ID, InputTainted: false }, provider);
-    assert.equal(IsConfirmedWaitingPark(statusChanged, task.ClaimedBy), true, `Reach must confirm the park of ${taskID} (statusChanged=${statusChanged}, ClaimedBy=${task.ClaimedBy})`);
+    const frames = [];
+    const enrollmentObserver = new WorkflowEnrollmentTaskGraphObserver({ CreateProvider: async () => provider }, user);
+    const observer = {
+        OnFrame(frame) {
+            frames.push(frame);
+            enrollmentObserver.OnFrame(frame);
+        },
+    };
+    const dispatcher = new TaskGraphDispatcher(
+        { CreateProvider: async () => provider },
+        NO_AGENT_RUNNER,
+        user,
+        { InstanceID: `slice6-check-${randomUUID()}`, ClaimTTLSeconds: PARK_ONLY_CLAIM_TTL_SECONDS },
+        undefined,
+        observer,
+    );
+    // The dispatcher's own graph read (TS-private, reachable from JS) — the state a poll pass builds.
+    const graph = await dispatcher.loadGraphState(provider, rootTaskID);
+    const entity = Array.from(graph.entityById.values()).find((e) => eqId(e.ID, taskID));
+    assert.ok(entity, `the dispatcher's graph state for ${rootTaskID} must include task ${taskID} — is the root a workflow task?`);
+    await dispatcher.reachWaitingStep(entity, graph, provider);
+    await enrollmentObserver.Drain();
+
+    const announced = frames.filter((f) => f.Kind === 'TaskWaiting' && eqId(f.TaskID, taskID));
+    assert.equal(announced.length, 1, `the dispatcher's reachWaitingStep must durably park task ${taskID} and announce it with exactly one TaskWaiting frame (got ${announced.length})`);
+    assert.ok(eqId(announced[0].ParentTaskID, rootTaskID), 'the TaskWaiting frame must name the graph root');
 
     const [durable] = await loadRows(provider, user, 'MJ: Tasks', `ID='${taskID}'`, { Fields: ['ID', 'Status', 'ClaimedBy', 'DueAt'] });
     assert.equal(durable.Status, 'Pending', 'a parked task stays Pending');
     assert.equal(durable.ClaimedBy, WAITING_STEP_MARKER, 'a parked task carries the waiting-step marker durably');
-    return { durable, frame: taskWaitingFrame(task, user.ID) };
+    return { durable, frame: announced[0] };
 }
 
 /** Feeds frames through the dispatcher's enrollment observer and waits until they are applied. */
@@ -411,12 +457,12 @@ async function checkStepSync(ctx, waitingRow, replyRow) {
     assert.equal(unparked.Status, 'Active', 'a TaskWaiting frame for an unparked task must NOT move the enrollment to Waiting');
     assert.equal(eqId(unparked.CurrentTaskID, waitTask.ID), false, 'an unparked task must not become the enrollment\'s current task');
 
-    // 2. The dispatcher's park write lands, then its frame: Waiting on the compiled Wait step.
-    const parkedWait = await parkLikeTheDispatcher(ctx, waitTask.ID);
+    // 2. A real dispatcher reaches each step: it parks the row and announces the park itself, and its
+    //    observer moves the enrollment to Waiting on the compiled step.
+    const parkedWait = await reachThroughTheDispatcher(ctx, waitingRow.RootTaskID, waitTask.ID);
     assert.ok(timeMs(parkedWait.durable.DueAt) > Date.now(), 'a one-day Wait must be due in the future');
     const replyTask = await compiledTask(ctx, replyRow, world.replyStep.ID);
-    const parkedReply = await parkLikeTheDispatcher(ctx, replyTask.ID);
-    await deliverFrames(ctx, [parkedWait.frame, parkedReply.frame]);
+    await reachThroughTheDispatcher(ctx, replyRow.RootTaskID, replyTask.ID);
 
     // 3. The durable backstop agrees and changes nothing further.
     await WorkflowEnrollmentService.Instance.ReconcileLiveEnrollments(provider, user, world.agent.ID);
@@ -656,6 +702,64 @@ async function checkFunnel(ctx, expected) {
     return funnel.Strategy;
 }
 
+/**
+ * Step 8 — the PRODUCTION publisher. `RegisterTaskGraphWorkQueueBridge` (what every MJServer node
+ * calls) registers the real `WorkQueueTaskGraphPublisherAdapter`; `EnrollAudience` publishes through
+ * it; the adapter's ENGINE-level envelopes are captured at `WorkQueueEngine.PublishAs` and each is
+ * delivered, exactly as the engine would hand it over, to the production handler. A broken adapter
+ * (a throw, a lost `DeduplicationKey`, a wrong `handlerKey`, a payload the strict parser refuses)
+ * fails here.
+ */
+async function checkProductionPublisher(ctx) {
+    const { provider, user, world, publisher } = ctx;
+    const engine = WorkQueueEngine.Instance;
+    const engineCalls = [];
+    try {
+        RegisterTaskGraphWorkQueueBridge();
+        assert.ok(TaskGraphQueueRegistry.Instance.Publisher instanceof WorkQueueTaskGraphPublisherAdapter, 'the bridge must register the production WorkQueue publisher adapter');
+        await withIntercept(engine, 'PublishAs', () => async (topic, requests, options) => {
+            engineCalls.push({ topic, requests, options });
+            return requests.map(() => ({ MessageID: randomUUID(), Status: 'Accepted' }));
+        }, async () => {
+            const subjects = Array.from({ length: PRODUCTION_PUBLISH_SUBJECT_COUNT }, () => ({ RecordID: randomUUID() }));
+            const queued = await WorkflowEnrollmentService.Instance.EnrollAudience({
+                AgentID: world.agent.ID, SubjectEntityID: world.subjectEntityID, Subjects: subjects, ChunkSize: 1,
+                Configuration: JOURNEY_CONFIG, ContextUser: user, Provider: provider,
+            });
+            assert.equal(queued.Success, true, `EnrollAudience through the production adapter: ${queued.ErrorMessage}`);
+            assert.equal(queued.QueuedCount, PRODUCTION_PUBLISH_SUBJECT_COUNT);
+            const envelopes = engineCalls.flatMap((call) => call.requests.map((request) => ({ topic: call.topic, request, options: call.options })));
+            assert.equal(envelopes.length, PRODUCTION_PUBLISH_SUBJECT_COUNT, 'one engine envelope per chunk');
+
+            let enrolled = 0;
+            for (const { topic, request, options } of envelopes) {
+                assert.equal(topic, WORKFLOW_ENROLL_TOPIC, 'the adapter must publish on the workflow.enroll topic');
+                assert.ok(request.DeduplicationKey, 'the adapter must set the engine\'s REAL DeduplicationKey field');
+                assert.ok(eqId(request.CorrelationID, queued.BatchID), 'the adapter must carry the batch as the correlation ID');
+                assert.equal(request.Attributes?.handlerKey, WORKFLOW_ENROLL_TOPIC, 'the adapter must route to the workflow.enroll handler');
+                assert.equal(options?.ContextUser, user, 'the adapter must publish as the requesting user');
+                const wire = JSON.parse(JSON.stringify(request.Payload));
+                const handler = new WorkflowEnrollmentWorkHandler();
+                handler.BindExecutionContext({ ContextUser: user, Provider: provider });
+                let chunkResult = null;
+                const service = WorkflowEnrollmentService.Instance;
+                await withIntercept(service, 'ProcessEnrollmentChunk', (process) => async (...args) => (chunkResult = await process.apply(service, args)), async () => {
+                    const outcome = await handler.Handle(
+                        { MessageID: randomUUID(), Topic: topic, Attributes: request.Attributes, Payload: wire, PublishedAt: wire.PublishedAt },
+                        { Attempt: 1, MaxAttempts: 3, SubscriptionName: 'check', DeliveryID: randomUUID(), IsReplay: false, Signal: new AbortController().signal, Heartbeat: async () => true, Log: { Info() {}, Warn() {}, Error() {} } },
+                    );
+                    assert.equal(outcome.Kind, 'Complete', `workflow.enroll handler outcome for a production envelope: ${JSON.stringify(outcome)}`);
+                });
+                assert.ok(chunkResult, 'the handler must have processed the production envelope');
+                enrolled += chunkResult.EnrolledIDs.length;
+            }
+            assert.equal(enrolled, PRODUCTION_PUBLISH_SUBJECT_COUNT, 'every subject published through the production adapter must enroll');
+        });
+    } finally {
+        TaskGraphQueueRegistry.Instance.RegisterPublisher(publisher);
+    }
+}
+
 /** Cancels any live graphs and deletes every tracked row (children first). */
 async function cleanup(provider, user, created) {
     const enrollments = created.find((c) => c.entityName === 'MJ: AI Agents')
@@ -745,7 +849,7 @@ export async function runWorkflowEnrollmentSlice6DbCheck(providerOverride = null
         await checkListDelta(ctx);
         assertions.push('list-delta-auto-enroll-without-duplicates');
         await checkStepSync(ctx, direct[0], direct[1]);
-        assertions.push('live-step-sync-waiting-only-after-durable-park');
+        assertions.push('live-step-sync-dispatcher-parks-and-emits-task-waiting');
         await checkGoalExit(ctx, direct[0]);
         assertions.push('goal-exit-sets-exited-goal-and-cancels-waits');
         await checkGoalExitCancelRecovery(ctx, direct[3]);
@@ -759,6 +863,8 @@ export async function runWorkflowEnrollmentSlice6DbCheck(providerOverride = null
         assertions.push(`funnel-counts-${strategy === 'GroupBy' ? 'group-by' : 'view-fallback'}`);
         if (!skipped.some((s) => s.Assertion === 'funnel-row-filter-governance')) assertions.push('funnel-row-filter-governance');
         assertions.push('funnel-field-security-step-name-buckets');
+        await checkProductionPublisher(ctx);
+        assertions.push('production-publisher-adapter-envelopes-enroll');
 
         return { check: 'workflow-enrollment-slice6', platform, passed: true, assertionsPassed: assertions.length, assertions, skipped, funnelStrategy: strategy };
     } finally {

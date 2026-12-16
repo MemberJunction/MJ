@@ -40,6 +40,19 @@ describe('ValidateFlowStepDomainPreset — Wait timing', () => {
     ['unparseable', 'not-a-date'],
     ['a bare number string Date.parse would accept', '1'],
     ['an impossible calendar date', '2027-13-45T00:00:00Z'],
+    ['February 30 (Date.parse rolls it over to March 2)', '2027-02-30T00:00:00Z'],
+    ['February 29 of a non-leap year', '2027-02-29'],
+    ['April 31', '2027-04-31T09:00:00+02:00'],
+    ['day zero', '2027-01-00'],
+    ['month zero', '2027-00-10'],
+    ['hour 24', '2027-01-01T24:00:00Z'],
+    ['minute 60', '2027-01-01T09:60:00Z'],
+    ['second 60', '2027-01-01T09:30:60Z'],
+    ['an offset beyond 23:59', '2027-01-01T09:30:00+24:00'],
+    ['bare "payload" (the whole payload object, never a moment)', 'payload'],
+    ['"payload." with an empty path', 'payload.'],
+    ['a payload path with a trailing dot', 'payload.at.'],
+    ['a payload path with an empty segment', 'payload..at'],
   ])('refuses an until that is %s', (_label, until) => {
     expect(ValidateFlowStepDomainPreset(waitPreset({ until }))).toEqual([expect.stringContaining('"until" must be an ISO-8601 timestamp')]);
   });
@@ -72,6 +85,9 @@ describe('ValidateFlowStepDomainPreset — Wait timing', () => {
     ['an offset ISO until with milliseconds', { until: '2027-01-01T09:30:00.000+02:00' }],
     ['a date-only ISO until', { until: '2027-01-01' }],
     ['a payload-path until', { until: 'payload.RenewalDate' }],
+    ['a nested payload-path until', { until: 'payload.subscription.renewsAt' }],
+    ['February 29 of a leap year', { until: '2028-02-29T00:00:00Z' }],
+    ['the last second of a month', { until: '2027-04-30T23:59:59-05:00' }],
     ['no timing at all (inherits the base duration)', {}],
   ])('accepts %s', (_label, cfg) => {
     expect(ValidateFlowStepDomainPreset(waitPreset(cfg))).toEqual([]);

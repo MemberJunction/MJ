@@ -90,6 +90,7 @@ import {
     type TaskGraphDebugState,
 } from './debug-state';
 import { KickTaskGraphDispatchers } from './task-graph-kick';
+import { EnvelopeWithCallerAPIKeyScope } from './task-security';
 
 /**
  * Normalizes a caller-supplied reinvoke depth to a safe cap seed.
@@ -1004,7 +1005,19 @@ export class TaskGraphService {
      * A submitted graph therefore survives the submitting request, the submitting agent run, and
      * the submitting server — which is the entire point of Task rows over in-run state (D8).
      */
-    public async Submit(submitted: TaskGraphSpec, context: TaskGraphSubmitContext): Promise<TaskGraphSubmitResult> {
+    public async Submit(submitted: TaskGraphSpec, requestedContext: TaskGraphSubmitContext): Promise<TaskGraphSubmitResult> {
+        // 0-a. The submitter's request-level API-key scope rides in the security envelope. It lives only
+        //      on the request's `UserInfo` clone; the dispatcher later resolves the submitter from its ID
+        //      alone, so without this every node would run with the user's FULL access. Fail closed:
+        //      a scope that cannot be carried refuses the graph instead of running it unscoped.
+        const scoped = EnvelopeWithCallerAPIKeyScope(requestedContext.SecurityEnvelope, requestedContext.ContextUser);
+        if ('Refusal' in scoped) {
+            LogError(`[TaskGraphService] "${submitted.workflowName}" was not started: ${scoped.Refusal}`);
+            return { Success: false, ErrorMessage: scoped.Refusal };
+        }
+        const context: TaskGraphSubmitContext = scoped.Envelope === requestedContext.SecurityEnvelope
+            ? requestedContext
+            : { ...requestedContext, SecurityEnvelope: scoped.Envelope };
         // 0. The install's default human-task provider, stamped onto every Human step that names none.
         //    Stamped here, once, rather than looked up when the step is reached: the row then records
         //    which provider was used, and a later change to the setting does not reroute a run in flight.

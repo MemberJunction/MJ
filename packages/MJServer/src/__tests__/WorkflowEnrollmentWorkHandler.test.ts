@@ -18,10 +18,12 @@ import {
     type WorkflowEnrollChunkResult,
 } from '@memberjunction/task-graph';
 import { WorkQueueEngine } from '@memberjunction/work-queue-engine';
+import { SuppressTaskGraphSubmission } from '@memberjunction/ai-core-plus';
 import type { PublishRequest, PublishResult, WorkContext, WorkJson, WorkMessage } from '@memberjunction/work-queue-core';
 import { EnsureWorkQueueConfigured, ToTaskGraphPublishResult, WorkQueueTaskGraphPublisherAdapter } from '../services/TaskGraphWorkQueueService.js';
 import {
     ENROLLMENT_UNAVAILABLE_NO_DISPATCHER,
+    EnrollmentUnavailableReasonFor,
     StartWorkflowEnrollmentLifecycle,
     StopWorkflowEnrollmentLifecycle,
 } from '../services/WorkflowEnrollmentLifecycle.js';
@@ -128,6 +130,8 @@ describe('ParseWorkflowEnrollChunkPayload (L1 — strict, shared validation)', (
         ['a blank subject', { Subjects: [{ RecordID: ' ' }] }, 'Subjects[0]'],
         ['a non-object subject', { Subjects: [{ RecordID: 'c-1' }, 'junk'] }, 'Subjects[1]'],
         ['a non-UUID event ID', { Subjects: [{ RecordID: 'c-1', EnrollmentEventID: 'evt' }] }, 'EnrollmentEventID'],
+        ['a non-string delivery ID', { Subjects: [{ RecordID: 'c-1', DeliveryID: 7 }] }, 'DeliveryID'],
+        ['a non-UUID delivery ID', { Subjects: [{ RecordID: 'c-1', DeliveryID: 'page-1' }] }, 'DeliveryID'],
         ['an unknown policy', { Configuration: { ReenrollmentPolicy: 'Always' } }, 'ReenrollmentPolicy'],
         ['a Cooldown without hours', { Configuration: { ReenrollmentPolicy: 'Cooldown' } }, 'CooldownHours'],
         ['a rule that matches nothing', { Configuration: { GoalExitRules: [{}] } }, 'matches nothing'],
@@ -137,6 +141,15 @@ describe('ParseWorkflowEnrollChunkPayload (L1 — strict, shared validation)', (
     ])('refuses %s (the whole envelope, never a silent partial)', (_label, over, expected) => {
         const parsed = ParseWorkflowEnrollChunkPayload({ ...validPayload(), ...over });
         expect('Error' in parsed && parsed.Error).toContain(expected);
+    });
+});
+
+describe('ParseWorkflowEnrollChunkPayload — M2 per-membership DeliveryID survives the wire', () => {
+    it('carries a subject\'s stable DeliveryID through to the service payload', () => {
+        const deliveryID = 'D1000000-0000-4000-8000-0000000000AA';
+        const parsed = ParseWorkflowEnrollChunkPayload({ ...validPayload(), Subjects: [{ RecordID: 'c-1', EnrollmentEventID: 'D0000000-0000-4000-8000-000000000002', DeliveryID: deliveryID }] });
+        if ('Error' in parsed) throw new Error(parsed.Error);
+        expect(parsed.Payload.Subjects).toEqual([{ RecordID: 'c-1', EnrollmentEventID: 'D0000000-0000-4000-8000-000000000002', DeliveryID: deliveryID }]);
     });
 });
 
@@ -398,6 +411,44 @@ describe('StartWorkflowEnrollmentLifecycle (H12 — every node, any platform)', 
 
         await StopWorkflowEnrollmentLifecycle();
         expect(WorkflowEnrollmentService.Instance.EnrollmentUnavailableReason).toBeNull();
+    });
+
+    it('R3-3: MJ_DISABLE_TASK_GRAPH_DISPATCHER=1 (explicit submission suppression) REFUSES enrollment even on a SQL Server host (review repro)', async () => {
+        SuppressTaskGraphSubmission('MJ_DISABLE_TASK_GRAPH_DISPATCHER=1 is set on this host');
+        try {
+            StartWorkflowEnrollmentLifecycle({ CreateProvider: async () => PROVIDER }, TEST_USER, { RunReconciler: false, DispatcherSupported: true });
+            expect(WorkflowEnrollmentService.Instance.EnrollmentUnavailableReason).toContain('MJ_DISABLE_TASK_GRAPH_DISPATCHER=1');
+            const publish = vi.spyOn(WorkQueueEngine.Instance, 'PublishAs');
+            const refused = await WorkflowEnrollmentService.Instance.EnrollAudience({
+                AgentID: 'A0000000-0000-4000-8000-000000000001', SubjectEntityID: 'E0000000-0000-4000-8000-000000000001',
+                Subjects: [{ RecordID: 'c-1' }], ContextUser: TEST_USER,
+            });
+            expect(refused.Success).toBe(false);
+            expect(refused.ErrorMessage).toContain('suppressed');
+            expect(publish).not.toHaveBeenCalled();
+
+            // A chunk that still reaches this host's worker writes nothing and starts no graph.
+            const parsed = ParseWorkflowEnrollChunkPayload(validPayload());
+            if ('Error' in parsed) throw new Error(parsed.Error);
+            const chunk = await WorkflowEnrollmentService.Instance.ProcessEnrollmentChunk(parsed.Payload, PROVIDER, TEST_USER);
+            expect(chunk.StartedGraphCount).toBe(0);
+            expect(chunk.EnrolledIDs).toEqual([]);
+            expect(chunk.Failed.every((f) => f.Retryable)).toBe(true);
+        } finally {
+            SuppressTaskGraphSubmission('');
+            await StopWorkflowEnrollmentLifecycle();
+        }
+    });
+
+    it('R3-3: an ordinary API-only replica (dispatcher elsewhere, nothing suppressed) still accepts enrollment', () => {
+        expect(EnrollmentUnavailableReasonFor({ DispatcherSupported: true })).toBeNull();
+        SuppressTaskGraphSubmission('MJ_DISABLE_TASK_GRAPH_DISPATCHER=1 is set on this host');
+        try {
+            expect(EnrollmentUnavailableReasonFor({ DispatcherSupported: true })).toContain('suppressed');
+        } finally {
+            SuppressTaskGraphSubmission('');
+        }
+        expect(EnrollmentUnavailableReasonFor({ DispatcherSupported: false })).toBe(ENROLLMENT_UNAVAILABLE_NO_DISPATCHER);
     });
 
     it('runs the progress reconciler where asked, registered for shutdown', async () => {

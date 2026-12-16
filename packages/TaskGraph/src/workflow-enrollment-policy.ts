@@ -28,10 +28,13 @@
  *
  * A REPUBLISH of the same batch is a different story: `EnrollAudience` stamps a fresh `PublishedAt`,
  * and once the queue's de-duplication ledger has forgotten the batch nothing upstream recognizes it.
- * So every enrollment also records the `BatchID` that created it (see `ENROLLMENT_DELIVERY_IDENTITY_KEY`),
- * and a related row carrying the same batch makes the delivery a `DuplicateDelivery`, whatever window
- * it lands in. (A NEW batch is a new delivery; the list watcher's content-derived batch changes when
- * a membership row is re-updated, so a genuine re-activation is never mistaken for a replay.)
+ * So every enrollment also records the DELIVERY identity that created it (see
+ * `ENROLLMENT_DELIVERY_IDENTITY_KEY`) — the subject's own `DeliveryID` when it carries one, else the
+ * chunk's `BatchID` — and a related row carrying the same identity makes the delivery a
+ * `DuplicateDelivery`, whatever window it lands in. The list watcher stamps a per-MEMBERSHIP-VERSION
+ * `DeliveryID` (campaign + `MJ: List Details` ID + `__mj_UpdatedAt`), so a rescan whose page happens to
+ * include other rows still recognizes an unchanged member, while a re-updated membership row gets a
+ * fresh identity and is never mistaken for a replay.
  *
  * **Recovery never breaks the live-run invariant.** A row whose graph never started is RESUMED by the
  * next delivery of its key — but only when no OTHER related enrollment is running (or, under
@@ -58,6 +61,12 @@ import {
 
 /** Milliseconds per hour — unit conversion for `CooldownHours`. */
 const MS_PER_HOUR = 3_600_000;
+
+/** Infix between the base key and the cooldown window index (`<base>:cd:<window index>`). */
+const COOLDOWN_KEY_INFIX = ':cd:';
+
+/** Infix between the base key and the run identity (`<base>:run:<EnrollmentEventID ?? BatchID>`). */
+const RUN_KEY_INFIX = ':run:';
 
 /** Longest suffix a policy appends (`:run:` + a 36-char UUID); the base key must leave room for it. */
 const MAX_POLICY_KEY_SUFFIX_LENGTH = 41;
@@ -126,18 +135,38 @@ export function ValidateReenrollmentBaseKey(baseKey: string): string | null {
 export function BuildReenrollmentKey(policy: EffectiveReenrollmentPolicy, baseKey: string, nowMs: number, runIdentity: string): string {
     switch (policy.Policy) {
         case 'Cooldown':
-            return `${baseKey}:cd:${Math.floor(nowMs / policy.CooldownMs)}`;
+            return `${baseKey}${COOLDOWN_KEY_INFIX}${Math.floor(nowMs / policy.CooldownMs)}`;
         case 'Multiple':
-            return `${baseKey}:run:${NormalizeUUID(runIdentity) || runIdentity}`;
+            return `${baseKey}${RUN_KEY_INFIX}${NormalizeUUID(runIdentity) || runIdentity}`;
         case 'Once':
         default:
             return baseKey;
     }
 }
 
-/** Whether a stored key was derived from `baseKey` (the base itself, or the base plus a policy suffix). */
+/**
+ * Whether a stored key was derived from `baseKey` — the base itself, or the base plus a suffix THIS
+ * module generates (`:cd:<digits>` / `:run:<identity>`).
+ *
+ * A caller-supplied key may itself contain colons (`spring:vip`), so "any colon-prefixed descendant"
+ * is NOT a derivation: `spring:vip` is a distinct campaign from `spring`, and treating it as related
+ * would let one campaign's enrollment suppress the other's as a `DuplicateDelivery`. Only the exact
+ * policy suffix shapes count — a cooldown window index is all digits, and a run identity (a UUID or a
+ * BatchID) never contains a colon.
+ */
 export function KeyDerivesFromBase(storedKey: string, baseKey: string): boolean {
-    return storedKey === baseKey || storedKey.startsWith(`${baseKey}:`);
+    if (storedKey === baseKey) return true;
+    const cooldownPrefix = `${baseKey}${COOLDOWN_KEY_INFIX}`;
+    if (storedKey.startsWith(cooldownPrefix)) {
+        const windowIndex = storedKey.slice(cooldownPrefix.length);
+        return windowIndex.length > 0 && /^\d+$/.test(windowIndex);
+    }
+    const runPrefix = `${baseKey}${RUN_KEY_INFIX}`;
+    if (storedKey.startsWith(runPrefix)) {
+        const runIdentity = storedKey.slice(runPrefix.length);
+        return runIdentity.length > 0 && !runIdentity.includes(':');
+    }
+    return false;
 }
 
 /** Whether an enrollment status is still live. */
@@ -170,16 +199,17 @@ export function EvaluateReenrollment(
     baseKey: string,
     nowMs: number,
     runIdentity: string,
-    deliveryBatchID?: string,
+    deliveryIdentity?: string,
 ): ReenrollmentDecision {
     const key = BuildReenrollmentKey(policy, baseKey, nowMs, runIdentity);
     const related = priorRows.filter((r) => KeyDerivesFromBase(r.ReenrollmentKey, baseKey));
     const sameKey = related.find((r) => r.ReenrollmentKey === key);
     if (sameKey && !IsResumableEnrollment(sameKey)) return { Outcome: 'Skip', Reason: 'DuplicateKey' };
     const others = related.filter((r) => r !== sameKey);
-    // The same BATCH already produced an enrollment for this subject under another key (a late
-    // republish after the queue ledger expired) — the durable idempotency token says "already done".
-    if (deliveryBatchID && others.some((r) => SameDeliveryIdentity(r.DeliveryIdentity, deliveryBatchID))) {
+    // The same DELIVERY (the subject's DeliveryID, else its batch) already produced an enrollment for
+    // this subject under another key (a late republish after the queue ledger expired, a list rescan of
+    // an unchanged membership) — the durable idempotency token says "already done".
+    if (deliveryIdentity && others.some((r) => SameDeliveryIdentity(r.DeliveryIdentity, deliveryIdentity))) {
         return { Outcome: 'Skip', Reason: 'DuplicateDelivery' };
     }
     if (sameKey) {
@@ -245,6 +275,9 @@ export function ValidateEnrollmentSubject(subject: WorkflowEnrollmentSubject): s
     }
     if (subject.EnrollmentEventID !== undefined && !IsValidUUID(subject.EnrollmentEventID)) {
         return `EnrollmentEventID '${String(subject.EnrollmentEventID).slice(0, 40)}' is not a valid UUID.`;
+    }
+    if (subject.DeliveryID !== undefined && !IsValidUUID(subject.DeliveryID)) {
+        return `DeliveryID '${String(subject.DeliveryID).slice(0, 40)}' is not a valid UUID.`;
     }
     return null;
 }

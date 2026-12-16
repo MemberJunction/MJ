@@ -47,7 +47,7 @@
  */
 import { type IMetadataProvider, LogError, RunView, type UserInfo } from '@memberjunction/core';
 import type { MJAIAgentStepEntity, MJTaskEntity, MJWorkflowEnrollmentEntity } from '@memberjunction/core-entities';
-import { EscapeSQLString, IsValidUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { HUMAN_TASK_NOTIFIED_MARKER } from './TaskGraphDispatcher';
 import { ResolveServiceUser } from './queue-dispatch';
 import type { TaskGraphFrame } from './types';
@@ -407,14 +407,9 @@ export class WorkflowEnrollmentProgressSync {
         if (root && (root.Status === 'Complete' || root.Status === 'Failed' || root.Status === 'Cancelled')) {
             return { Kind: 'Settled', Status: SettledEnrollmentStatus(root.Status) };
         }
-        const running = children
-            .filter((c) => c.Status === 'In Progress')
-            .sort((a, b) => startedMs(b) - startedMs(a))[0];
-        if (running) return { Kind: 'Step', Status: 'Active', TaskID: running.ID, TaskName: running.Name };
-        const parked = children.find(
-            (c) => c.Status === 'Pending' && (c.ClaimedBy === WAITING_STEP_MARKER || c.ClaimedBy === HUMAN_TASK_NOTIFIED_MARKER),
-        );
-        return parked ? { Kind: 'Step', Status: 'Waiting', TaskID: parked.ID, TaskName: parked.Name } : null;
+        const current = SelectCurrentTask(children);
+        if (!current) return null;
+        return { Kind: 'Step', Status: current.Status === 'In Progress' ? 'Active' : 'Waiting', TaskID: current.ID, TaskName: current.Name };
     }
 
     private async loadGraphRows(provider: IMetadataProvider, user: UserInfo, rootTaskID: string): Promise<GraphTaskRow[]> {
@@ -495,25 +490,55 @@ function timeMs(value: Date | string | null | undefined): number {
     return Number.isFinite(ms) ? ms : 0;
 }
 
+/** Whether a durable task row is parked (`Pending` + a waiting / human-notified marker). */
+function isParked(row: Pick<GraphTaskRow, 'Status' | 'ClaimedBy'>): boolean {
+    return row.Status === 'Pending' && (row.ClaimedBy === WAITING_STEP_MARKER || row.ClaimedBy === HUMAN_TASK_NOTIFIED_MARKER);
+}
+
+/**
+ * THE ordering of concurrent current-work candidates — one rule, used by frame validation AND by
+ * reconciliation, so both always agree on which task an enrollment shows. Latest `StartedAt` first;
+ * on a tie (or no `StartedAt`), the larger NORMALIZED task ID first — an ordinal comparison of the
+ * lower-cased UUID, so neither the database's row order, its UUID casing, nor the host locale can
+ * change the answer. Negative when `a` ranks ahead of `b`. Exported for tests.
+ */
+export function CompareCurrentWork(a: Pick<GraphTaskRow, 'ID' | 'StartedAt'>, b: Pick<GraphTaskRow, 'ID' | 'StartedAt'>): number {
+    const byStart = startedMs(b) - startedMs(a);
+    if (byStart !== 0) return byStart;
+    const idA = NormalizeUUID(a.ID);
+    const idB = NormalizeUUID(b.ID);
+    return idA === idB ? 0 : idA > idB ? -1 : 1;
+}
+
+/**
+ * The single task an enrollment's live state is attributed to, from the graph's durable child rows:
+ * the top-ranked RUNNING task (see {@link CompareCurrentWork}); when nothing runs, the top-ranked
+ * PARKED one — a running task is newer progress than any parked one. `null` when neither exists.
+ * Several Wait steps can be parked at once (parallel branches); this picks the same one whatever
+ * order the rows or their frames arrive in. Exported for tests.
+ */
+export function SelectCurrentTask<T extends GraphTaskRow>(children: ReadonlyArray<T>): T | null {
+    const running = children.filter((c) => c.Status === 'In Progress');
+    const candidates = running.length > 0 ? running : children.filter(isParked);
+    if (candidates.length === 0) return null;
+    return candidates.slice().sort(CompareCurrentWork)[0];
+}
+
 /**
  * Whether a `Step` frame still describes the graph's current work, judged against the graph's
  * durable child rows (only `In Progress` / `Pending` children — a finished task is absent). Exported
  * for tests.
  *
- * - The frame's task must still be there (not finished, not foreign to the graph).
- * - `Active` (`TaskStarted`): the task is `In Progress` and no OTHER running task started after it.
- * - `Waiting` (`TaskWaiting` / `TaskAwaitingHuman`): the task is parked (`Pending` + a parking
- *   marker) and nothing is running — a running task is newer progress than any parked one.
+ * The frame is current only when its task IS the task {@link SelectCurrentTask} picks, in the state
+ * the frame claims: `Active` (`TaskStarted`) ↔ `In Progress`, `Waiting` (`TaskWaiting` /
+ * `TaskAwaitingHuman`) ↔ parked. Any other frame — a finished or foreign task, one superseded by a
+ * newer running task, or the lower-ranked of two concurrently parked tasks — is stale, and the
+ * enrollment is re-derived from the rows instead, which selects by the same rule.
  */
 export function IsStepFrameCurrent(transition: StepTransition, children: ReadonlyArray<GraphTaskRow>): boolean {
-    const task = children.find((c) => UUIDsEqual(c.ID, transition.TaskID));
-    if (!task) return false;
-    const running = children.filter((c) => c.Status === 'In Progress');
-    if (transition.Status === 'Active') {
-        return task.Status === 'In Progress' && !running.some((r) => r !== task && startedMs(r) > startedMs(task));
-    }
-    const parked = task.Status === 'Pending' && (task.ClaimedBy === WAITING_STEP_MARKER || task.ClaimedBy === HUMAN_TASK_NOTIFIED_MARKER);
-    return parked && running.length === 0;
+    const current = SelectCurrentTask(children);
+    if (!current || !UUIDsEqual(current.ID, transition.TaskID)) return false;
+    return transition.Status === 'Active' ? current.Status === 'In Progress' : isParked(current);
 }
 
 /**

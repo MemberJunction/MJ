@@ -18,6 +18,15 @@
  * `TaskGraphService.Submit` authorizes every agent/action/prompt node against — and records graph
  * ownership as — that user, while doing its own internal persistence with the service identity.
  *
+ * **A host that suppressed graph submission never starts one.** `MJ_DISABLE_TASK_GRAPH_DISPATCHER=1`
+ * turns submission off process-wide (`SuppressTaskGraphSubmission`) so the host neither accepts nor
+ * runs graphs. The generic submitter seam honors that by handing out no submitter; this starter calls
+ * `TaskGraphService.Submit` DIRECTLY, so it checks the same switch itself and refuses — RETRYABLY,
+ * because a host on the same database that does dispatch can take the redelivery. (The check is not
+ * pushed into `TaskGraphService.Submit` for every caller: the integration suite drives its own
+ * dispatcher through a server that runs with the flag set, and relies on that server still accepting
+ * graphs through its operations.)
+ *
  * **Failures say whether retrying helps.** An author/permission problem (agent missing, inactive, not
  * a Flow, no steps, does not compile, not runnable by the requester) is `Retryable: false`; a read
  * that FAILED (as opposed to returning nothing) throws, which the worker treats as retryable — a
@@ -32,6 +41,7 @@ import { MJEnvironmentEntityExtended } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
     CompileFlowToTaskGraph,
+    TaskGraphSubmissionSuppressedBecause,
     type FlowCompilerPath,
     type FlowCompilerStep,
     type TaskGraphSpec,
@@ -65,6 +75,10 @@ function requireSuccess<T>(result: RunViewResult<T>, what: string): T[] {
 /** Compiles the enrollment's Flow agent and submits it as a durable graph. */
 export class FlowAgentEnrollmentGraphStarter implements WorkflowEnrollmentGraphStarter {
     public async StartEnrollmentGraph(request: WorkflowEnrollmentGraphStartRequest): Promise<WorkflowEnrollmentGraphStartResult> {
+        const suppressed = TaskGraphSubmissionSuppressedBecause();
+        if (suppressed) {
+            return { Success: false, ErrorMessage: `Task-graph submission is suppressed on this host (${suppressed}); the journey was not started.`, Retryable: true };
+        }
         try {
             const spec = await this.compile(request);
             if (typeof spec === 'string') return { Success: false, ErrorMessage: spec, Retryable: false };

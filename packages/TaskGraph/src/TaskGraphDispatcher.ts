@@ -143,7 +143,7 @@ import {
     type TaskCompensationStepMetadata,
 } from './saga-compensation';
 import {
-    CloneUserWithTenantContext,
+    ExecutionUserForEnvelope,
     ComputeNodeInputTaint,
     EnvelopeConstrains,
     ResolveStoredNodeSecurity,
@@ -2495,10 +2495,10 @@ export class TaskGraphDispatcher implements IShutdownable {
         const security = ResolveStoredNodeSecurity(parentEnvelopeColumn, task.SecurityEnvelope);
         const submitter = await this.resolveGraphExecutionUser(submittedByUserID, task.ParentID ?? task.ID);
         // The submitter resolves to the process-wide UserCache instance (or this dispatcher's own
-        // user), which every other task shares: the caller's tenant goes on a per-task clone, never
-        // on that instance (see CloneUserWithTenantContext).
-        const tenant = 'Envelope' in security ? security.Envelope?.CallerTenantContext : undefined;
-        const executionUser = tenant ? CloneUserWithTenantContext(submitter, tenant, provider) : submitter;
+        // user), which every other task shares, and which carries NONE of the caller's request-level
+        // restrictions: the caller's tenant and API-key scope go on a per-task clone, never on that
+        // instance (see ExecutionUserForEnvelope).
+        const executionUser = ExecutionUserForEnvelope(submitter, 'Envelope' in security ? security.Envelope : undefined, provider);
         return {
             Depth: depth,
             SubmittingAgentRunID: submittingAgentRunID,

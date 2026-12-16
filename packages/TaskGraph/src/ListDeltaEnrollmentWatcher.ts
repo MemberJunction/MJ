@@ -36,20 +36,37 @@
  * (inside the millisecond the driver reported for its processed version) is indistinguishable at
  * millisecond precision and is not seen as a new delta.
  *
- * **Settle semantics (late commits).** A row's `__mj_UpdatedAt` is assigned when its statement runs,
- * but the row becomes visible only when its transaction commits. Every read is limited to rows
- * stamped at or before the millisecond `now − SettleLagMs` (default
- * {@link DEFAULT_LIST_DELTA_SETTLE_LAG_MS}), and a slice is never drained before that horizon has
- * passed its end. A transaction that commits MORE than `SettleLagMs` after its row's `__mj_UpdatedAt`
- * was assigned can land behind the watermark and is NOT seen by delta passes. Operators must set the
- * lag above their longest membership-write transaction (plus app/database clock skew). A periodic
- * pass from `Watermark: null` is a safe backstop: it re-reads the whole list, and every member is
- * idempotent through its `EnrollmentEventID` under every re-enrollment policy.
+ * **Settle semantics and the late-commit lookback.** A row's `__mj_UpdatedAt` is assigned when its
+ * statement runs, but the row becomes visible only when its transaction commits. Two mechanisms cover
+ * that gap:
+ * - Every read is limited to rows stamped at or before the millisecond `now − SettleLagMs` (default
+ *   {@link DEFAULT_LIST_DELTA_SETTLE_LAG_MS}), and a slice is never drained before that horizon has
+ *   passed its end — so a transaction committing within the lag lands AHEAD of the watermark.
+ * - Every pass that resumes from a watermark first runs a **late-commit sweep**: it re-reads the rows
+ *   stamped in the bounded window `[cursor lower edge − LateCommitLookbackMs, cursor lower edge)`
+ *   (default {@link DEFAULT_LIST_DELTA_LATE_COMMIT_LOOKBACK_MS}), paged by `ID` alone over that fixed
+ *   window so it always terminates, and re-publishes its Active members. A row the delta pass already
+ *   handled is absorbed by the worker (see "No duplicate enrollments" below); a row that committed
+ *   late, behind the watermark, is enrolled.
  *
- * **No duplicate enrollments, and no lost ones.**
+ * Guarantee: with passes every `I` ms, a membership whose transaction commits at most
+ * `SettleLagMs + LateCommitLookbackMs − I` after its row was stamped is always enrolled. Size the
+ * lookback above the longest membership-write transaction plus the pass interval and clock skew. A
+ * commit later than that is only recovered by a pass from `Watermark: null`, which is likewise
+ * idempotent. The sweep's cost is bounded by the membership churn inside the lookback window; an
+ * unchanged window re-publishes a byte-identical page, which the queue absorbs as a `Duplicate`.
+ *
+ * **No duplicate enrollments, and no lost ones.** A member can be read again — a replayed page (an old
+ * watermark, a crashed pass that never saved its new watermark), the late-commit sweep, a full rescan
+ * from `Watermark: null` — and each re-read is absorbed under every re-enrollment policy:
  * - Every subject carries `EnrollmentEventID` = its `MJ: List Details` row ID, a stable identity of the
- *   membership event: replaying a page (an old watermark, a crashed pass that never saved its new
- *   watermark) maps every member onto the SAME run key, so even `Multiple` absorbs it as a duplicate.
+ *   membership event, which maps the member onto the SAME `Multiple` run key (and `Once` uses the base
+ *   key itself), so the re-read is a `DuplicateKey`.
+ * - Every subject carries `DeliveryID` = a hash of the campaign plus the membership row's ID and
+ *   `__mj_UpdatedAt` — a stable identity of the membership VERSION that does not depend on which other
+ *   rows share its page. Under `Cooldown` a re-read after the window expired derives a new window key,
+ *   but its unchanged `DeliveryID` makes it a `DuplicateDelivery`; a re-activated (re-updated) membership
+ *   has a new `DeliveryID` and is evaluated against the cooldown normally.
  * - The page's `BatchID` is derived from the page's content AND the campaign (list, agent, normalized
  *   re-enrollment key), so a byte-identical replay is de-duplicated at the queue while two campaigns
  *   over the same list never collide.
@@ -89,12 +106,20 @@ export const DEFAULT_LIST_DELTA_PAGE_SIZE = 500;
 export const DEFAULT_LIST_DELTA_SETTLE_LAG_MS = 5_000;
 
 /**
+ * How far below the cursor's lower edge the late-commit sweep re-reads, in ms (see the module doc).
+ * One minute covers membership-write transactions and pass intervals of tens of seconds while keeping
+ * the re-read bounded by a minute of membership churn. Pass `LateCommitLookbackMs: 0` to disable the
+ * sweep (only where every membership write commits inside `SettleLagMs`).
+ */
+export const DEFAULT_LIST_DELTA_LATE_COMMIT_LOOKBACK_MS = 60_000;
+
+/**
  * Tolerance between a row's stored `__mj_UpdatedAt` and the millisecond `Date` a driver hands back
  * (drivers truncate or round the sub-millisecond digits). One millisecond covers either.
  */
 const UPDATED_AT_TOLERANCE_MS = 1;
 
-/** Digits of a SHA-256 hex digest consumed by {@link PageBatchID} (128 bits — one UUID). */
+/** Digits of a SHA-256 hex digest consumed by `hashToUUID` (128 bits — one UUID). */
 const BATCH_ID_HEX_LENGTH = 32;
 
 /** Cursor phase of a {@link ListDeltaWatermark}. */
@@ -142,10 +167,15 @@ export interface ListDeltaWatchRequest {
     Configuration?: WorkflowEnrollmentConfiguration | null;
     /** Base re-enrollment key (the campaign). Part of every page's `BatchID`, so campaigns never collide. */
     ReenrollmentKey?: string;
-    /** Rows per keyset page. Defaults to {@link DEFAULT_LIST_DELTA_PAGE_SIZE}. */
+    /** Rows per keyset page — a positive integer. Defaults to {@link DEFAULT_LIST_DELTA_PAGE_SIZE}. */
     PageSize?: number;
     /** Read horizon lag behind now, in ms. Defaults to {@link DEFAULT_LIST_DELTA_SETTLE_LAG_MS}. */
     SettleLagMs?: number;
+    /**
+     * Width of the late-commit sweep below the cursor, in ms (non-negative; `0` disables it). Defaults
+     * to {@link DEFAULT_LIST_DELTA_LATE_COMMIT_LOOKBACK_MS}.
+     */
+    LateCommitLookbackMs?: number;
     Provider: IMetadataProvider;
     ContextUser: UserInfo;
 }
@@ -158,6 +188,13 @@ export interface ListDeltaWatchResult {
     DeltaCount: number;
     /** Distinct Active members actually enqueued (rejected chunks never count). */
     QueuedCount: number;
+    /**
+     * Membership rows re-read by the late-commit sweep (all statuses). Not part of `DeltaCount`: most are
+     * rows an earlier pass already handled, re-published so the worker absorbs them.
+     */
+    LateCommitRescanCount: number;
+    /** Active members the late-commit sweep enqueued (already-enrolled ones are skipped by the worker). */
+    LateCommitQueuedCount: number;
     /** One entry per page handed to `EnrollAudience` (including a rejected one). */
     Batches: Array<Pick<EnrollAudienceResult, 'BatchID' | 'QueuedCount' | 'ChunkCount' | 'RejectedCount'>>;
     /** Watermark to persist for the next pass — never beyond a page that was not fully enqueued. */
@@ -185,17 +222,23 @@ type DeltaCursor =
 export class ListDeltaEnrollmentWatcher {
     /** Runs one pass: read every settled page past the watermark, enroll each page, advance the watermark. */
     public async RunOnce(request: ListDeltaWatchRequest): Promise<ListDeltaWatchResult> {
-        const result: ListDeltaWatchResult = { Success: true, DeltaCount: 0, QueuedCount: 0, Batches: [], Watermark: request.Watermark ?? null };
+        const result: ListDeltaWatchResult = {
+            Success: true, DeltaCount: 0, QueuedCount: 0, LateCommitRescanCount: 0, LateCommitQueuedCount: 0, Batches: [], Watermark: request.Watermark ?? null,
+        };
         try {
             RequireUUID(request.ListID, 'ListID');
             RequireUUID(request.AgentID, 'AgentID');
+            const pageSize = ResolveListDeltaPageSize(request.PageSize);
+            const lookbackMs = resolveLookbackMs(request.LateCommitLookbackMs);
             const startCursor = ParseWatermark(result.Watermark);
             const subjectEntityID = await this.resolveListEntityID(request);
-            const pageSize = this.pageSize(request);
             // Exclusive limit: every row stamped in or before the horizon millisecond is settled.
             const readLimitMs = Date.now() - Math.max(0, request.SettleLagMs ?? DEFAULT_LIST_DELTA_SETTLE_LAG_MS) + UPDATED_AT_TOLERANCE_MS;
             // A slice whose end the horizon has not passed yet may still gain rows below `AfterID`; wait.
             if (startCursor?.Phase === 'Slice' && startCursor.EndMs > readLimitMs) return result;
+
+            const sweepError = await this.sweepLateCommits(request, subjectEntityID, startCursor, lookbackMs, readLimitMs, pageSize, result);
+            if (sweepError !== null) return { ...result, Success: false, ErrorMessage: sweepError };
 
             for (;;) {
                 const cursor = ParseWatermark(result.Watermark);
@@ -211,9 +254,14 @@ export class ListDeltaEnrollmentWatcher {
                     result.DeltaCount += page.length;
                     result.QueuedCount += enrolled.QueuedCount;
                 }
-                result.Watermark = AdvanceWatermark(result.Watermark, page, { PageSize: pageSize, ReadLimitMs: readLimitMs });
+                const previous = result.Watermark;
+                result.Watermark = AdvanceWatermark(previous, page, { PageSize: pageSize, ReadLimitMs: readLimitMs });
                 // A short Forward page read everything settled; a short Slice page only ends the slice.
                 if ((cursor === null || cursor.Phase === 'Forward') && page.length < pageSize) break;
+                // Progress guard: an empty read that did not move the cursor can never move it — stop
+                // rather than re-read the same nothing forever (an empty Slice page DOES move it: the
+                // slice ends and the cursor turns Forward, so the loop continues past it).
+                if (page.length === 0 && JSON.stringify(result.Watermark) === JSON.stringify(previous)) break;
             }
             return result;
         } catch (e) {
@@ -221,8 +269,58 @@ export class ListDeltaEnrollmentWatcher {
         }
     }
 
-    private pageSize(request: ListDeltaWatchRequest): number {
-        return request.PageSize && request.PageSize > 0 ? Math.floor(request.PageSize) : DEFAULT_LIST_DELTA_PAGE_SIZE;
+    /**
+     * The late-commit sweep (see the module doc): re-reads `[lower edge − lookback, lower edge)` of the
+     * starting cursor, paged by `ID` over that FIXED window, and re-publishes each page's Active members.
+     * Skipped on a first pass (no watermark — the delta pass reads everything) and when disabled.
+     * Returns `null` on success, else the publish error (the pass then stops without advancing).
+     */
+    private async sweepLateCommits(
+        request: ListDeltaWatchRequest,
+        subjectEntityID: string,
+        startCursor: DeltaCursor | null,
+        lookbackMs: number,
+        readLimitMs: number,
+        pageSize: number,
+        result: ListDeltaWatchResult,
+    ): Promise<string | null> {
+        if (!startCursor || lookbackMs <= 0) return null;
+        const edgeMs = startCursor.Phase === 'Forward' ? startCursor.FromMs : startCursor.StartMs;
+        if (edgeMs === null) return null;
+        const windowEndMs = Math.min(edgeMs, readLimitMs);
+        const windowStartMs = windowEndMs - lookbackMs;
+        let afterID: string | null = null;
+        for (;;) {
+            const page = await this.readSweepPage(request, windowStartMs, windowEndMs, afterID, pageSize);
+            if (page.length > 0) {
+                const enrolled = await this.enrollPage(request, subjectEntityID, page, null, pageSize);
+                result.Batches.push({ BatchID: enrolled.BatchID, QueuedCount: enrolled.QueuedCount, ChunkCount: enrolled.ChunkCount, RejectedCount: enrolled.RejectedCount });
+                if (!enrolled.Success) return enrolled.ErrorMessage ?? 'Late-commit sweep publish failed.';
+                result.LateCommitRescanCount += page.length;
+                result.LateCommitQueuedCount += enrolled.QueuedCount;
+            }
+            if (page.length === 0 || page.length < pageSize) return null;
+            afterID = NormalizeUUID(page[page.length - 1].ID);
+        }
+    }
+
+    private async readSweepPage(request: ListDeltaWatchRequest, startMs: number, endMs: number, afterID: string | null, pageSize: number): Promise<ListDetailDeltaRow[]> {
+        const keyset = afterID ? ` AND ID > '${afterID}'` : '';
+        const result = await RunView.FromMetadataProvider(request.Provider).RunView<ListDetailDeltaRow>(
+            {
+                EntityName: 'MJ: List Details',
+                ExtraFilter: `ListID='${request.ListID}' AND __mj_UpdatedAt >= '${iso(startMs)}' AND __mj_UpdatedAt < '${iso(endMs)}'${keyset}`,
+                // Keyset by ID alone over a fixed window — the database's own ID order, as in the slice drain.
+                OrderBy: 'ID ASC',
+                Fields: ['ID', 'RecordID', 'Status', '__mj_UpdatedAt'],
+                MaxRows: pageSize,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            request.ContextUser,
+        );
+        if (!result.Success) throw new Error(`Re-reading list ${request.ListID} membership for late commits failed: ${result.ErrorMessage}`);
+        return result.Results ?? [];
     }
 
     /** The list's `EntityID` — every member record belongs to it, so it is the enrollment's subject entity. */
@@ -268,7 +366,11 @@ export class ListDeltaEnrollmentWatcher {
         return WorkflowEnrollmentService.Instance.EnrollAudience({
             AgentID: request.AgentID,
             SubjectEntityID: subjectEntityID,
-            Subjects: active.map((row) => ({ RecordID: row.RecordID, EnrollmentEventID: row.ID })),
+            Subjects: active.map((row) => ({
+                RecordID: row.RecordID,
+                EnrollmentEventID: row.ID,
+                DeliveryID: MembershipDeliveryID(request.ListID, request.AgentID, request.ReenrollmentKey, row),
+            })),
             EnrollmentSource: 'List',
             SourceListID: request.ListID,
             Configuration: request.Configuration ?? null,
@@ -304,6 +406,52 @@ export function PageBatchID(
         watermark ? JSON.stringify(watermark) : '',
         ...page.map((row) => `${NormalizeUUID(row.ID)}@${updatedMs(row)}`),
     ].join('|');
+    return hashToUUID(identity);
+}
+
+/**
+ * The stable DELIVERY identity of one membership VERSION for one campaign — list, agent, normalized
+ * re-enrollment base key, the `MJ: List Details` row ID and its `__mj_UpdatedAt` (ms). It does not
+ * depend on the page around the row, so a rescan or late-commit sweep whose page composition differs
+ * still presents an unchanged member with the identity it was first enrolled under (a
+ * `DuplicateDelivery` even under `Cooldown`), while a re-updated membership gets a fresh one.
+ * Exported for tests.
+ */
+export function MembershipDeliveryID(
+    listID: string,
+    agentID: string,
+    reenrollmentKey: string | null | undefined,
+    row: Pick<ListDetailDeltaRow, 'ID' | '__mj_UpdatedAt'>,
+): string {
+    const identity = [
+        'membership',
+        NormalizeUUID(listID),
+        NormalizeUUID(agentID),
+        JSON.stringify(reenrollmentKey?.trim() || DEFAULT_REENROLLMENT_BASE_KEY),
+        `${NormalizeUUID(row.ID)}@${updatedMs(row)}`,
+    ].join('|');
+    return hashToUUID(identity);
+}
+
+/**
+ * Validates a caller-supplied page size: absent → {@link DEFAULT_LIST_DELTA_PAGE_SIZE}; anything else
+ * must be a positive integer. A fractional or non-positive size is REFUSED rather than floored — a
+ * size that floors to zero would read empty pages that never end the pass. Exported for tests.
+ */
+export function ResolveListDeltaPageSize(pageSize: number | null | undefined): number {
+    if (pageSize === undefined || pageSize === null) return DEFAULT_LIST_DELTA_PAGE_SIZE;
+    if (!Number.isInteger(pageSize) || pageSize < 1) throw new Error(`PageSize must be a positive integer (got ${String(pageSize)}).`);
+    return pageSize;
+}
+
+function resolveLookbackMs(lookbackMs: number | null | undefined): number {
+    if (lookbackMs === undefined || lookbackMs === null) return DEFAULT_LIST_DELTA_LATE_COMMIT_LOOKBACK_MS;
+    if (!Number.isFinite(lookbackMs) || lookbackMs < 0) throw new Error(`LateCommitLookbackMs must be a non-negative number (got ${String(lookbackMs)}).`);
+    return lookbackMs;
+}
+
+/** A UUID-shaped digest of `identity` (the first 128 bits of its SHA-256). */
+function hashToUUID(identity: string): string {
     const hex = createHash('sha256').update(identity).digest('hex').slice(0, BATCH_ID_HEX_LENGTH);
     // Version-4/variant-1 bits set so the value passes every UUID validator (UUID field offsets).
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16)}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
@@ -384,7 +532,8 @@ export function AdvanceWatermark(
     options: AdvanceWatermarkOptions = {},
 ): ListDeltaWatermark | null {
     const cursor = ParseWatermark(previous);
-    const pageSize = options.PageSize && options.PageSize > 0 ? Math.floor(options.PageSize) : DEFAULT_LIST_DELTA_PAGE_SIZE;
+    // A pure helper, so it clamps instead of throwing: never below one row, never fractional.
+    const pageSize = options.PageSize && options.PageSize > 0 ? Math.max(1, Math.floor(options.PageSize)) : DEFAULT_LIST_DELTA_PAGE_SIZE;
     const readLimitMs = options.ReadLimitMs ?? Number.POSITIVE_INFINITY;
     const full = page.length >= pageSize;
 
@@ -431,7 +580,7 @@ function iso(ms: number): string {
     return new Date(ms).toISOString();
 }
 
-function updatedMs(row: ListDetailDeltaRow): number {
+function updatedMs(row: Pick<ListDetailDeltaRow, '__mj_UpdatedAt'>): number {
     const value = row.__mj_UpdatedAt;
     return value instanceof Date ? value.getTime() : Date.parse(String(value));
 }

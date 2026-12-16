@@ -33,6 +33,15 @@
  * existing enrollments correct. When PostgreSQL dispatcher parity lands, the host passes
  * `DispatcherSupported: true` and enrollment opens with no other change.
  *
+ * ## Explicit suppression (`MJ_DISABLE_TASK_GRAPH_DISPATCHER=1`)
+ *
+ * Distinct from "this node runs no dispatcher": an ordinary API-only replica relies on a dispatcher
+ * ELSEWHERE in the fleet and keeps enrolling. A host that EXPLICITLY suppressed task-graph submission
+ * (`SuppressTaskGraphSubmission`, set at startup by the flag) has said it will neither accept nor run
+ * graphs, so it marks enrollment unavailable too — otherwise its enrollment worker would start graphs
+ * by calling `TaskGraphService.Submit` directly, bypassing the suppressed submitter seam. The graph
+ * starter re-checks the same switch, so a starter used outside this lifecycle refuses as well.
+ *
  * ## Stop / restart
  *
  * {@link StopWorkflowEnrollmentLifecycle} resolves only after the listener has drained AND any
@@ -46,6 +55,7 @@
 import { LogError, LogStatus, type UserInfo } from '@memberjunction/core';
 import { ShutdownRegistry, type IShutdownable } from '@memberjunction/global';
 import { WorkflowEnrollmentService } from '@memberjunction/task-graph';
+import { TaskGraphSubmissionSuppressedBecause } from '@memberjunction/ai-core-plus';
 import { RegisterTaskGraphWorkQueueBridge } from './TaskGraphWorkQueueService.js';
 import { WorkflowEnrollmentGoalExitListener, type ReleasableProviderFactory } from './WorkflowEnrollmentWorkHandler.js';
 
@@ -74,6 +84,17 @@ export interface WorkflowEnrollmentLifecycle {
 export const ENROLLMENT_UNAVAILABLE_NO_DISPATCHER =
     'no task-graph dispatcher can run against this database (the dispatcher supports SQL Server only today), ' +
     'so enrolled journeys would never advance.';
+
+/**
+ * Why this host must refuse enrollment, or `null` when it accepts it: no dispatcher can run against
+ * its database, or task-graph submission was EXPLICITLY suppressed here (see the module doc). An
+ * ordinary API-only node (no local dispatcher, nothing suppressed) accepts. Exported for tests.
+ */
+export function EnrollmentUnavailableReasonFor(options: Pick<WorkflowEnrollmentLifecycleOptions, 'DispatcherSupported'>): string | null {
+    if (!options.DispatcherSupported) return ENROLLMENT_UNAVAILABLE_NO_DISPATCHER;
+    const suppressed = TaskGraphSubmissionSuppressedBecause();
+    return suppressed ? `task-graph submission is suppressed on this host (${suppressed}), so enrolled journeys would never start.` : null;
+}
 
 let current: WorkflowEnrollmentLifecycle | null = null;
 let currentShutdown: IShutdownable | null = null;
@@ -110,11 +131,10 @@ export function StartWorkflowEnrollmentLifecycle(
     listener.Start();
     const reconciler = options.RunReconciler ? new WorkflowEnrollmentReconciler(providerFactory, contextUser) : null;
     reconciler?.Start();
-    if (options.DispatcherSupported) {
-        WorkflowEnrollmentService.Instance.SetEnrollmentUnavailable(null);
-    } else {
-        WorkflowEnrollmentService.Instance.SetEnrollmentUnavailable(ENROLLMENT_UNAVAILABLE_NO_DISPATCHER);
-        LogStatus(`[WorkflowEnrollment] Enrollment is DISABLED on this host: ${ENROLLMENT_UNAVAILABLE_NO_DISPATCHER} EnrollAudience will refuse requests here.`);
+    const unavailable = EnrollmentUnavailableReasonFor(options);
+    WorkflowEnrollmentService.Instance.SetEnrollmentUnavailable(unavailable);
+    if (unavailable) {
+        LogStatus(`[WorkflowEnrollment] Enrollment is DISABLED on this host: ${unavailable} EnrollAudience will refuse requests here.`);
     }
     const lifecycle: WorkflowEnrollmentLifecycle = { Listener: listener, Reconciler: reconciler };
     current = lifecycle;

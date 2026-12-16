@@ -50,6 +50,16 @@ export interface WorkflowEnrollmentSubject {
      * onto the SAME run key and is absorbed as a duplicate rather than starting another journey.
      */
     EnrollmentEventID?: string;
+    /**
+     * Optional stable DELIVERY identity (UUID) of this subject's activation — the durable idempotency
+     * token recorded on the enrollment (see {@link ENROLLMENT_DELIVERY_IDENTITY_KEY}). Absent, the
+     * chunk's `BatchID` is used. A list watcher derives it from the campaign plus the membership row's
+     * ID and `__mj_UpdatedAt`, so the SAME membership version keeps the same identity however the page
+     * around it is composed: a full rescan skips an unchanged member as a `DuplicateDelivery` even
+     * under `Cooldown` after the window expired, while a re-activated (re-updated) member gets a fresh
+     * identity and is evaluated normally.
+     */
+    DeliveryID?: string;
 }
 
 /** Request accepted by `WorkflowEnrollmentService.EnrollAudience`. */

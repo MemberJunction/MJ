@@ -534,10 +534,13 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
         const recordID = SubjectIdentity(subject.RecordID);
         const baseKey = subject.ReenrollmentKey?.trim() || ctx.Payload.BaseReenrollmentKey;
         const runIdentity = subject.EnrollmentEventID ?? ctx.Payload.BatchID;
+        // The durable idempotency token: the subject's own activation identity when the source has one
+        // (a list watcher's membership version), else the chunk's batch.
+        const deliveryIdentity = subject.DeliveryID ?? ctx.Payload.BatchID;
 
         // Cheap pre-filter against the chunk's bulk-loaded rows: an obvious skip needs no lock. Only
         // the verdict re-evaluated under the lock below is ever acted on.
-        const preliminary = EvaluateReenrollment(ctx.Policy, ctx.PriorBySubject.get(recordID) ?? [], baseKey, ctx.DeliveryMs, runIdentity, ctx.Payload.BatchID);
+        const preliminary = EvaluateReenrollment(ctx.Policy, ctx.PriorBySubject.get(recordID) ?? [], baseKey, ctx.DeliveryMs, runIdentity, deliveryIdentity);
         if (preliminary.Outcome === 'Skip') {
             ctx.Result.Skipped.push({ RecordID: recordID, Reason: preliminary.Reason });
             return;
@@ -598,10 +601,11 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
     ): Promise<SubjectOutcome> {
         const p = ctx.Payload;
         const fresh = await LoadPriorEnrollments(ctx.Provider, ctx.ServiceUser, p.AgentID, p.SubjectEntityID, [recordID]);
-        const decision = EvaluateReenrollment(ctx.Policy, fresh, baseKey, ctx.DeliveryMs, runIdentity, p.BatchID);
+        const rawDeliveryIdentity = subject.DeliveryID ?? p.BatchID;
+        const decision = EvaluateReenrollment(ctx.Policy, fresh, baseKey, ctx.DeliveryMs, runIdentity, rawDeliveryIdentity);
         if (decision.Outcome === 'Skip') return { Kind: 'Skipped', Reason: decision.Reason };
 
-        const deliveryIdentity = NormalizeDeliveryIdentity(p.BatchID);
+        const deliveryIdentity = NormalizeDeliveryIdentity(rawDeliveryIdentity);
         let enrollment: MJWorkflowEnrollmentEntity;
         if (decision.Outcome === 'Resume') {
             const resumed = await this.resumeEnrollment(decision.EnrollmentID, deliveryIdentity, ctx);

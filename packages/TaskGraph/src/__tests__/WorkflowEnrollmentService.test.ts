@@ -26,6 +26,7 @@ import {
     DedupeSubjects,
     EvaluateReenrollment,
     IsUniqueConstraintViolation,
+    KeyDerivesFromBase,
     MAX_REENROLLMENT_BASE_KEY_LENGTH,
     ResolveReenrollmentPolicy,
     SerializedJSONBytes,
@@ -320,6 +321,32 @@ describe('WorkflowEnrollmentService.EnrollAudience + ProcessEnrollmentChunk — 
         const [r] = await processAll();
         expect(r.EnrolledIDs).toHaveLength(1);
         expect(world.Enrollments.map((e) => e.ReenrollmentKey).sort()).toEqual(['campaign-q1', 'default']);
+    });
+
+    it('keeps distinct Once campaign keys independent', async () => {
+        await enroll({
+            Subjects: [
+                { RecordID: 'contact-0', ReenrollmentKey: 'spring:vip' },
+                { RecordID: 'contact-0', ReenrollmentKey: 'spring' },
+            ],
+        });
+
+        const [result] = await processAll();
+        expect(result.StartedGraphCount).toBe(2);
+        expect(result.Skipped).toEqual([]);
+    });
+
+    it('R3-1: distinct Once campaign keys enroll independently in either order', async () => {
+        await enroll({
+            Subjects: [
+                { RecordID: 'contact-1', ReenrollmentKey: 'spring' },
+                { RecordID: 'contact-1', ReenrollmentKey: 'spring:vip' },
+            ],
+        });
+        const [result] = await processAll();
+        expect(result.StartedGraphCount).toBe(2);
+        expect(result.Skipped).toEqual([]);
+        expect(world.Enrollments.map((e) => e.ReenrollmentKey).sort()).toEqual(['spring', 'spring:vip']);
     });
 
     it('Multiple: blocks a second run while one is live, allows it once the first has settled', async () => {
@@ -864,6 +891,18 @@ describe('workflow-enrollment-policy (pure rules behind EnrollAudience)', () => 
         const otherCampaignLive = [prior({ Status: 'Active', ReenrollmentKey: 'other:run:x' })];
         expect(EvaluateReenrollment(multiple, otherCampaignLive, 'default', Date.now(), 'b').Outcome).toBe('Enroll');
         expect(EvaluateReenrollment(multiple, [prior({ Status: 'Active', ReenrollmentKey: 'defaultX' })], 'default', Date.now(), 'b').Outcome).toBe('Enroll');
+    });
+
+    it('R3-1: only the exact policy suffix shapes derive from a base key — a caller key with a colon does not', () => {
+        expect(KeyDerivesFromBase('spring', 'spring')).toBe(true);
+        expect(KeyDerivesFromBase('spring:cd:493827', 'spring')).toBe(true);
+        expect(KeyDerivesFromBase('spring:run:f0000000-0000-4000-8000-000000000123', 'spring')).toBe(true);
+        expect(KeyDerivesFromBase('spring:vip', 'spring')).toBe(false);
+        expect(KeyDerivesFromBase('spring:cd:', 'spring')).toBe(false);
+        expect(KeyDerivesFromBase('spring:cd:vip', 'spring')).toBe(false);
+        expect(KeyDerivesFromBase('spring:run:', 'spring')).toBe(false);
+        expect(KeyDerivesFromBase('spring:run:a:b', 'spring')).toBe(false);
+        expect(KeyDerivesFromBase('springtime', 'spring')).toBe(false);
     });
 
     it('resumes an exact-key row that never got a graph, and only such a row', () => {

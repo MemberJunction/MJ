@@ -25,7 +25,9 @@ import {
     BuildWatermarkFilter,
     DEFAULT_LIST_DELTA_PAGE_SIZE,
     ListDeltaEnrollmentWatcher,
+    MembershipDeliveryID,
     PageBatchID,
+    ResolveListDeltaPageSize,
     type ListDeltaWatermark,
     type ListDeltaWatchResult,
 } from '../ListDeltaEnrollmentWatcher';
@@ -255,14 +257,16 @@ afterEach(() => {
 
 function run(
     watermark: ListDeltaWatermark | null,
-    over: { PageSize?: number; SettleLagMs?: number; ReenrollmentKey?: string } = {},
+    over: { PageSize?: number; SettleLagMs?: number; ReenrollmentKey?: string; LateCommitLookbackMs?: number } = {},
 ): Promise<ListDeltaWatchResult> {
     return new ListDeltaEnrollmentWatcher().RunOnce({
         ListID: LIST_ID,
         AgentID: AGENT_ID,
         Watermark: watermark,
-        PageSize: over.PageSize ?? DEFAULT_LIST_DELTA_PAGE_SIZE,
+        PageSize: 'PageSize' in over ? over.PageSize : DEFAULT_LIST_DELTA_PAGE_SIZE,
         SettleLagMs: over.SettleLagMs ?? 0,
+        // The cursor tests isolate the delta keyset; the late-commit sweep has its own block below.
+        LateCommitLookbackMs: over.LateCommitLookbackMs ?? 0,
         ReenrollmentKey: over.ReenrollmentKey,
         Provider: provider,
         ContextUser: TEST_USER,
@@ -523,5 +527,84 @@ describe('ListDeltaEnrollmentWatcher — Settle horizon', () => {
         };
         const waiting = await run(freshSlice, { SettleLagMs: lagMs });
         expect(waiting).toMatchObject({ Success: true, DeltaCount: 0, Watermark: freshSlice });
+    });
+});
+
+describe('ListDeltaEnrollmentWatcher — R3-2 — page size is a positive integer and empty reads always end the pass', () => {
+    it('refuses PageSize 0.5 up front instead of looping on empty pages (review repro)', async () => {
+        const db = new FakeListDatabase('sqlserver', 'round');
+        db.Install();
+        const result = await run(null, { PageSize: 0.5 });
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toMatch(/PageSize must be a positive integer/);
+        expect(db.DetailFilters).toHaveLength(0);
+        expect(result.Watermark).toBeNull();
+    });
+
+    it('ResolveListDeltaPageSize defaults absent, accepts positive integers, refuses everything else', () => {
+        expect(ResolveListDeltaPageSize(undefined)).toBe(DEFAULT_LIST_DELTA_PAGE_SIZE);
+        expect(ResolveListDeltaPageSize(null)).toBe(DEFAULT_LIST_DELTA_PAGE_SIZE);
+        expect(ResolveListDeltaPageSize(1)).toBe(1);
+        for (const bad of [0, -1, 0.5, 2.5, Number.NaN, Number.POSITIVE_INFINITY]) expect(() => ResolveListDeltaPageSize(bad), String(bad)).toThrow(/positive integer/);
+    });
+
+    it('an empty list ends the pass after ONE read, from a fresh or a persisted cursor, with the sweep on', async () => {
+        const db = new FakeListDatabase('postgresql', 'truncate');
+        db.Install();
+        const fresh = await run(null, { PageSize: 1, LateCommitLookbackMs: 60_000 });
+        expect(fresh).toMatchObject({ Success: true, DeltaCount: 0, Watermark: null });
+        expect(db.DetailFilters).toHaveLength(1);
+
+        const forward: ListDeltaWatermark = { Phase: 'Forward', UpdatedAt: new Date(BASE_MS).toISOString(), SliceEnd: new Date(BASE_MS + 1).toISOString(), Boundary: [] };
+        db.DetailFilters = [];
+        const resumed = await run(forward, { PageSize: 1, LateCommitLookbackMs: 60_000 });
+        expect(resumed).toMatchObject({ Success: true, DeltaCount: 0, LateCommitRescanCount: 0, Watermark: forward });
+        // One sweep read + one forward read.
+        expect(db.DetailFilters).toHaveLength(2);
+    });
+
+    it('AdvanceWatermark clamps a fractional page size to at least one row', () => {
+        const row = { ID: 'A1000000-0000-4000-8000-000000000001', RecordID: 'x', Status: 'Active' as const, __mj_UpdatedAt: new Date(BASE_MS) };
+        // With a clamped size of 1 a one-row page is FULL → a slice, not a Forward watermark from a 0-size page.
+        expect(AdvanceWatermark(null, [row], { PageSize: 0.5 })).toMatchObject({ Phase: 'Slice' });
+    });
+});
+
+describe('ListDeltaEnrollmentWatcher — M2 — the late-commit sweep and stable membership delivery identity', () => {
+    for (const [dialect, driver] of MATRIX) {
+        it(`${dialect}/${driver}: the sweep pages a fixed window by ID, terminates, and re-publishes every row in it exactly once per pass`, async () => {
+            const db = new FakeListDatabase(dialect, driver);
+            db.Install();
+            const swept = 7;
+            for (let i = 0; i < swept; i++) db.Add(BASE_MICROS + i * 0.3);
+            const forward: ListDeltaWatermark = { Phase: 'Forward', UpdatedAt: new Date(BASE_MS + 10).toISOString(), SliceEnd: new Date(BASE_MS + 10).toISOString(), Boundary: [] };
+            const result = await run(forward, { PageSize: 2, LateCommitLookbackMs: 60_000 });
+            expect(result).toMatchObject({ Success: true, DeltaCount: 0, LateCommitRescanCount: swept, LateCommitQueuedCount: swept });
+            expectExactlyOnce(db);
+            expect(result.Watermark).toEqual(forward);
+        });
+    }
+
+    it('MembershipDeliveryID depends on the membership version and campaign — never on the page around it', () => {
+        const row = { ID: 'A1000000-0000-4000-8000-000000000001', __mj_UpdatedAt: new Date(BASE_MS) };
+        const id = MembershipDeliveryID(LIST_ID, AGENT_ID, undefined, row);
+        expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+        expect(MembershipDeliveryID(LIST_ID.toLowerCase(), AGENT_ID.toLowerCase(), 'default', { ...row, ID: row.ID.toLowerCase() })).toBe(id);
+        expect(MembershipDeliveryID(LIST_ID, AGENT_ID, undefined, { ...row, __mj_UpdatedAt: new Date(BASE_MS + 1) })).not.toBe(id);
+        expect(MembershipDeliveryID(LIST_ID, AGENT_ID, 'spring', row)).not.toBe(id);
+    });
+
+    it('a rescan whose page gained a neighbour keeps each unchanged member\'s DeliveryID (while the BatchID changes)', async () => {
+        const db = new FakeListDatabase('sqlserver', 'round');
+        db.Install();
+        const a = db.Add(BASE_MICROS);
+        await run(null);
+        db.Add(BASE_MICROS - 5 * MICROS_PER_MS);
+        await run(null);
+        const [first, rescan] = publisher.Accepted;
+        expect(rescan.BatchID).not.toBe(first.BatchID);
+        const deliveryOf = (payload: WorkflowEnrollChunkPayload) => payload.Subjects.find((s) => UUIDsEqual(s.EnrollmentEventID, a.ID))?.DeliveryID;
+        expect(deliveryOf(rescan)).toBeTruthy();
+        expect(deliveryOf(rescan)).toBe(deliveryOf(first));
     });
 });
