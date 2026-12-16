@@ -5,12 +5,19 @@
  * assert the page around the panel, not the panel itself.
  */
 import { describe, expect, it, vi, afterEach } from 'vitest';
-import { Component, EventEmitter, Input, NO_ERRORS_SCHEMA, Output } from '@angular/core';
+import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import type { UserInfo } from '@memberjunction/core';
 import { AnalyzeArtifactService, InteractiveFormApplyService } from '@memberjunction/ng-artifacts';
 import { NavigationService } from '@memberjunction/ng-shared';
 import { ArtifactResource } from './artifact-resource.component';
+
+@Component({ selector: 'mj-empty-state', standalone: true, template: '' })
+class StubEmptyState {
+  @Input() Icon = '';
+  @Input() Title = '';
+  @Input() Message = '';
+}
 
 @Component({ selector: 'mj-artifact-viewer-panel', standalone: true, template: '' })
 class StubArtifactViewerPanel {
@@ -38,13 +45,12 @@ describe('ArtifactResource: the artifact page (DOM)', () => {
     vi.spyOn(ArtifactResource.prototype, 'ngOnInit').mockImplementation(() => undefined);
     TestBed.configureTestingModule({
       declarations: [ArtifactResource],
-      imports: [StubArtifactViewerPanel],
+      imports: [StubEmptyState, StubArtifactViewerPanel],
       providers: [
         { provide: NavigationService, useValue: {} },
         { provide: AnalyzeArtifactService, useValue: {} },
         { provide: InteractiveFormApplyService, useValue: {} },
       ],
-      schemas: [NO_ERRORS_SCHEMA],
     });
     const f = TestBed.createComponent(ArtifactResource);
     f.componentInstance.artifactId = 'art-1';

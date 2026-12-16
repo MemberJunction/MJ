@@ -82,23 +82,41 @@ export interface SlackAppHostOptions {
     OnSlashCommand?: (entry: SlackAppEntry, fields: Record<string, string>, reply: SlackSlashReplyFunction) => Promise<void>;
 }
 
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const SLASH_COMMAND_FIELDS = [
+    'command',
+    'text',
+    'user_id',
+    'user_name',
+    'channel_id',
+    'channel_name',
+    'team_id',
+    'team_domain',
+    'response_url',
+    'trigger_id',
+    'api_app_id',
+    'enterprise_id',
+    'enterprise_name',
+    'is_enterprise_install',
+    'token',
+] as const;
 
 function logValue(value: unknown): string {
     return SanitizeForLog(String(value));
 }
 
-/** Extracts string fields from a slash command body into a null-prototype map, blocking prototype pollution keys. */
+/** Extracts known Slack slash-command string fields from the request body. */
 function slashFields(body: unknown): Record<string, string> {
-    const fields = Object.create(null) as Record<string, string>;
+    const entries: Array<[string, string]> = [];
     if (body && typeof body === 'object') {
-        for (const [key, value] of Object.entries(body)) {
-            if (!FORBIDDEN_KEYS.has(key) && typeof value === 'string') {
-                fields[key] = value;
+        const record = body as Record<string, unknown>;
+        for (const field of SLASH_COMMAND_FIELDS) {
+            const value = Object.prototype.hasOwnProperty.call(record, field) ? record[field] : undefined;
+            if (typeof value === 'string') {
+                entries.push([field, value]);
             }
         }
     }
-    return fields;
+    return Object.fromEntries(entries);
 }
 
 function keepRawBody(req: Request, _res: Response, buf: Buffer): void {

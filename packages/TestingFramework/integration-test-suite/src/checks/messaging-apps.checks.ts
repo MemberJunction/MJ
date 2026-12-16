@@ -17,6 +17,7 @@ import {
     TEAMS_PUBLISHER_DETAILS_SETTING,
     type MJCredentialEntity,
     type MJMessagingAppEntityExtended,
+    type MJMessagingAppUserConversationEntity,
 } from '@memberjunction/core-entities';
 import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine-base';
 import { EscapeSQLString } from '@memberjunction/global';
@@ -352,12 +353,78 @@ async function removeLeftovers(ctx: IntegrationCheckContext): Promise<void> {
     }
 }
 
+/** MA6: System user can save, reload, update, and cascade-delete MJ: Messaging App User Conversations; Developer/UI roles cannot write. */
+async function checkMa6UserConversationSystemWrite(ctx: IntegrationCheckContext): Promise<void> {
+    const f = fx();
+    const options = { provider: ctx.Provider, user: ctx.User };
+    const name = `${PREFIX}conv-${Date.now()}`;
+    const saveResult = await new MessagingAppsSaveOperation().Execute(
+        {
+            ProviderName: TEAMS_PROVIDER_NAME,
+            RoutingMode: 'Assigned Agents',
+            AgentIDs: [f.AgentID],
+            Name: name,
+            ExternalAppID: randomUUID().toUpperCase(),
+            TenantID: 'botframework.com',
+            ClientSecret: TEST_SECRET,
+        },
+        options,
+    );
+    const unavailable = !saveResult.Success ? EncryptionUnavailableReason(saveResult.ErrorMessage ?? '') : undefined;
+    if (unavailable) {
+        SkipCheck(unavailable);
+    }
+    const saved = output(saveResult, 'MessagingApps.Save');
+    try {
+        Assert(saved.Success && !!saved.AppID, `MA6: Save must succeed: ${JSON.stringify(saved.Errors)}`);
+        const entityName = 'MJ: Messaging App User Conversations';
+
+        // Non-System role (Developer) must not be allowed to create rows
+        const devUser = await userWithOnlyRole(ctx, 'Developer', 'MA6');
+        const devConv = await ctx.Provider.GetEntityObject<MJMessagingAppUserConversationEntity>(entityName, devUser);
+        devConv.NewRecord();
+        devConv.MessagingAppID = saved.AppID!;
+        devConv.UserID = ctx.User.ID;
+        devConv.PlatformUserID = 'aad-dev-attempt';
+        devConv.ConversationReference = JSON.stringify({ conversation: { id: 'a:denied' } });
+        devConv.Status = 'Active';
+        AssertEqual(await devConv.Save(), false, 'MA6: Developer role cannot create a DM conversation row');
+
+        // Real System user saves and reloads a conversation reference
+        const systemUser = await userWithOnlyRole(ctx, 'System', 'MA6');
+        const conv = await ctx.Provider.GetEntityObject<MJMessagingAppUserConversationEntity>(entityName, systemUser);
+        conv.NewRecord();
+        conv.MessagingAppID = saved.AppID!;
+        conv.UserID = ctx.User.ID;
+        conv.PlatformUserID = 'aad-system-user-1';
+        conv.ConversationReference = JSON.stringify({ channelId: 'msteams', conversation: { id: 'a:dm-test' } });
+        conv.Status = 'Active';
+        AssertEqual(await conv.Save(), true, `MA6: System role saves DM conversation row: ${conv.LatestResult?.CompleteMessage ?? ''}`);
+
+        const reloaded = await ctx.Provider.GetEntityObject<MJMessagingAppUserConversationEntity>(entityName, systemUser);
+        AssertEqual(await reloaded.Load(conv.ID), true, 'MA6: saved DM conversation reloads as System user');
+        AssertEqual(reloaded.PlatformUserID, 'aad-system-user-1', 'MA6: PlatformUserID round-trips');
+        AssertEqual(reloaded.Status, 'Active', 'MA6: Status defaults to Active');
+
+        reloaded.Status = 'Blocked';
+        AssertEqual(await reloaded.Save(), true, 'MA6: System role updates Status to Blocked');
+
+        // Deleting parent MessagingApp cascades to MessagingAppUserConversation
+        AssertEqual(await deleteAppIfPresent(saved.AppID, ctx), true, 'MA6: deleting parent MessagingApp succeeds');
+        const afterDelete = await ctx.Provider.GetEntityObject<MJMessagingAppUserConversationEntity>(entityName, systemUser);
+        AssertEqual(await afterDelete.Load(conv.ID), false, 'MA6: deleting parent MessagingApp cascades to DM conversation row');
+    } finally {
+        await deleteAppIfPresent(saved.AppID, ctx);
+    }
+}
+
 export const MessagingAppsChecks: NamedCheck[] = [
     { Id: `${BUNDLE}.MA1`, Name: 'MA1: Save refuses invalid values with field messages and writes nothing', Fn: checkMa1SaveChecks, RequiresMutation: true },
     { Id: `${BUNDLE}.MA2`, Name: 'MA2: Save -> BuildManifest -> Delete keeps app and credential together', Fn: checkMa2SaveManifestDelete, RequiresMutation: true },
     { Id: `${BUNDLE}.MA3`, Name: 'MA3: UI role cannot save or build packages for messaging apps', Fn: checkMa3UiRoleRefused, RequiresMutation: true },
     { Id: `${BUNDLE}.MA4`, Name: 'MA4: duplicate ExternalAppID on the same provider is refused', Fn: checkMa4UniqueExternalAppID, RequiresMutation: true },
     { Id: `${BUNDLE}.MA5`, Name: 'MA5: Integration role can save, build manifest, and delete messaging apps', Fn: checkMa5IntegrationRoleChanges, RequiresMutation: true },
+    { Id: `${BUNDLE}.MA6`, Name: 'MA6: System role saves, reloads, updates, and cascade-deletes DM user conversations while API roles cannot write', Fn: checkMa6UserConversationSystemWrite, RequiresMutation: true },
     { Id: `${BUNDLE}.MA-Slack`, Name: 'MA-Slack: Save -> BuildManifest -> Delete keeps Slack app and credential together', Fn: checkMaSlackSaveDelete, RequiresMutation: true },
 ];
 

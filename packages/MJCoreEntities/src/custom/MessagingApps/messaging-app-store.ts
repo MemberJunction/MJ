@@ -154,6 +154,13 @@ async function syncAgentAssignments(
         }
     }
     const existingByAgent = IndexByUUID(existing, (row) => row.AgentID);
+    // Clear any previous default before setting a new one so UQ_MessagingAppAgent_DefaultPerApp never collides.
+    for (const row of existing) {
+        if (desiredSet.Has(row.AgentID) && row.IsDefault && (effectiveDefault === null || !UUIDsEqual(row.AgentID, effectiveDefault))) {
+            row.IsDefault = false;
+            await saveOrThrow(row, 'agent assignment');
+        }
+    }
     for (const agentID of dedupedDesired) {
         const shouldBeDefault = effectiveDefault !== null && UUIDsEqual(agentID, effectiveDefault);
         const current = existingByAgent.Get(agentID);

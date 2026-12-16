@@ -166,5 +166,19 @@
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Messaging App User Conversations&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
     }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Messaging App User Conversations",
+      "RoleID": "@lookup:MJ: Roles.Name=System",
+      "Type": "Allow",
+      "CanRead": true,
+      "CanCreate": true,
+      "CanUpdate": true,
+      "CanDelete": true
+    },
+    "primaryKey": {
+      "ID": "7A3C9E21-4B8F-4D15-9E6A-2C8F0D1B4E93"
+    }
   }
 ]

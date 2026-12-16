@@ -423,7 +423,7 @@ function addPngContentType(entries: Map<string, string | Uint8Array>): void {
   if (!xml.includes('Extension="png"')) {
     entries.set(
       CONTENT_TYPES_PATH,
-      xml.replace(CONTENT_TYPES_OPEN_TAG, `${CONTENT_TYPES_OPEN_TAG}\n  <Default Extension="png" ContentType="image/png"/>`),
+      xml.replace(CONTENT_TYPES_OPEN_TAG, () => `${CONTENT_TYPES_OPEN_TAG}\n  <Default Extension="png" ContentType="image/png"/>`),
     );
   }
 }
