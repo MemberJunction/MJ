@@ -89,7 +89,6 @@
     "@types/luxon": "^3.4.2",
     "@types/react": "^19.2.13",
     "@types/topojson-client": "^3.1.5",
-    "@types/uuid": "^9.0.8",
     "typescript": "~5.9.0",
     "vitest": "^4.0.18"
   }
