@@ -447,8 +447,24 @@ function renderExternalWidget(
     displayName: string,
 ): string {
     const headline = ReadJsonString(ctx.Props, 'Headline');
-    const headlineHtml = headline ? `<h2>${EscapeHtml(headline)}</h2>` : '';
+    const subheadline = ReadJsonString(ctx.Props, 'Subheadline');
+    const hasExternalScript = typeof widget.IslandScriptPath === 'string' && widget.IslandScriptPath.trim().length > 0;
     const fallbackText = ReadJsonString(ctx.Props, 'FallbackText') ?? `Loading ${displayName}…`;
+
+    // External island scripts (e.g. /forms/page-island.js, /checkout/page-island.js) render
+    // Config.Headline / Config.Subheadline themselves on hydration. Keep them inside the island's
+    // fallback HTML so pre-hydration shows the heading once and hydration replaces it without
+    // leaving a duplicate outer <h2> above the hydrated island.
+    const outerHeadlineHtml = !hasExternalScript && headline ? `<h2>${EscapeHtml(headline)}</h2>` : '';
+    const fallbackParts: string[] = [];
+    if (hasExternalScript && headline) {
+        fallbackParts.push(`<h2>${EscapeHtml(headline)}</h2>`);
+    }
+    if (hasExternalScript && subheadline) {
+        fallbackParts.push(`<p>${EscapeHtml(subheadline)}</p>`);
+    }
+    fallbackParts.push(`<p>${EscapeHtml(fallbackText)}</p>`);
+
     const island = ctx.RenderIsland({
         Kind: widget.IslandKind,
         BlockID: ctx.Block.ID,
@@ -459,7 +475,7 @@ function renderExternalWidget(
         SlotText: fallbackText,
         Config: ctx.Props,
         ConfigAlreadySanitized: true,
-        FallbackHtml: `<p>${EscapeHtml(fallbackText)}</p>`,
+        FallbackHtml: fallbackParts.join(''),
     });
-    return `<section class="mjp-block mjp-widget mjp-widget-${EscapeAttribute(code)}" id="mjp-block-${EscapeAttribute(ctx.Block.ID)}" data-block-type="${EscapeAttribute(code)}"><div class="mjp-container">${headlineHtml}${island}</div></section>`;
+    return `<section class="mjp-block mjp-widget mjp-widget-${EscapeAttribute(code)}" id="mjp-block-${EscapeAttribute(ctx.Block.ID)}" data-block-type="${EscapeAttribute(code)}"><div class="mjp-container">${outerHeadlineHtml}${island}</div></section>`;
 }

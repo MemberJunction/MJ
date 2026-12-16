@@ -280,3 +280,72 @@ describe('PageWidgetType CSP frame-src coverage across all island kinds', () => 
         },
     );
 });
+
+describe('External widget island Headline placement (no duplicate headings on hydration)', () => {
+    it('places Headline and Subheadline inside <mj-page-island> fallback when IslandScriptPath is set (not duplicated outside)', () => {
+        const scriptWidget: PageWidgetTypeDefinition = {
+            ...EVENT_WIDGET,
+            Code: 'scripted-form-widget',
+            Aliases: null,
+            IslandScriptPath: '/forms/page-island.js',
+            PropsSchemaJSON: JSON.stringify({
+                Headline: { Kind: 'string', Label: 'Headline' },
+                Subheadline: { Kind: 'string', Label: 'Subheadline' },
+                FallbackText: { Kind: 'string', Label: 'Fallback' },
+            }),
+        };
+        const registry = BuildBlockRegistryWithWidgets([scriptWidget]);
+        const doc = RenderPageDocument({
+            Spec: {
+                SchemaVersion: 1,
+                Blocks: [
+                    {
+                        ID: 'form-1',
+                        Type: 'scripted-form-widget',
+                        Props: {
+                            Headline: 'Register for Congress 2027',
+                            Subheadline: 'Reserve your spot today',
+                            FallbackText: 'Loading form…',
+                        },
+                    },
+                ],
+            },
+            Title: 'Congress 2027',
+            Registry: registry,
+        });
+
+        // Must NOT render an outer <h2> before <mj-page-island>
+        const islandStart = doc.Html.indexOf('<mj-page-island ');
+        const islandEnd = doc.Html.indexOf('</mj-page-island>');
+        expect(islandStart).toBeGreaterThan(-1);
+        expect(islandEnd).toBeGreaterThan(islandStart);
+
+        const beforeIsland = doc.Html.slice(0, islandStart);
+        const insideIsland = doc.Html.slice(islandStart, islandEnd);
+        expect(beforeIsland).not.toContain('<h2>Register for Congress 2027</h2>');
+        expect(insideIsland).toContain('<div class="mjp-island-fallback"><h2>Register for Congress 2027</h2><p>Reserve your spot today</p><p>Loading form…</p></div>');
+    });
+
+    it('keeps outer <h2> when IslandScriptPath is absent (no external script replacing fallback)', () => {
+        const inlineWidget: PageWidgetTypeDefinition = {
+            ...EVENT_WIDGET,
+            Code: 'inline-widget',
+            Aliases: null,
+            IslandScriptPath: null,
+            PropsSchemaJSON: JSON.stringify({
+                Headline: { Kind: 'string', Label: 'Headline' },
+            }),
+        };
+        const registry = BuildBlockRegistryWithWidgets([inlineWidget]);
+        const doc = RenderPageDocument({
+            Spec: {
+                SchemaVersion: 1,
+                Blocks: [{ ID: 'w-inline', Type: 'inline-widget', Props: { Headline: 'Inline Heading' } }],
+            },
+            Title: 'Inline',
+            Registry: registry,
+        });
+        const islandStart = doc.Html.indexOf('<mj-page-island ');
+        expect(doc.Html.slice(0, islandStart)).toContain('<h2>Inline Heading</h2>');
+    });
+});
