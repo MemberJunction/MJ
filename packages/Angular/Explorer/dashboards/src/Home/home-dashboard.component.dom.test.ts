@@ -400,6 +400,16 @@ const DATA_EXPLORER_APP = {
   ],
 } as unknown as BaseApplication;
 
+/** The Chat app, as an ApplicationManager lists it: Name is capitalized. */
+const CHAT_APP = {
+  ID: '7A873E1A-0000-4000-8000-000000000003',
+  Name: 'Chat',
+  Description: '',
+  Icon: 'fa-solid fa-comments',
+  GetColor: () => '',
+  GetNavItems: async () => [{ Label: 'Conversations', Icon: 'fa-solid fa-comments' }],
+} as unknown as BaseApplication;
+
 const dashboard = (n: number, Name: string, UserID: string, Type = 'Config'): MJDashboardEntity =>
   ({
     ID: `D1000000-0000-4000-8000-00000000000${n}`,
@@ -1290,6 +1300,32 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(pins.UpdatePin).toHaveBeenCalledExactlyOnceWith(legacyAppPage.Id, { Icon: 'fa-solid fa-database' });
     });
 
+    it("opens a seeded app page pin whose appName is lowercase ('chat') in the Chat app", async () => {
+      const conversationsPin: HomeAppPinnedItem = {
+        ...pinOf(7, 'Conversations', 'Custom', { appName: 'chat', navItemName: 'Conversations' }),
+        ApplicationName: 'Chat',
+      };
+      const { fixture, navigation } = await renderHome({ pins: [conversationsPin], apps: [CHAT_APP] });
+
+      Click(fixture, '.pin-card');
+      await settleAndRender(fixture);
+
+      expect(navigation.SwitchToApp).toHaveBeenCalledExactlyOnceWith(CHAT_APP.ID, 'Conversations', undefined);
+    });
+
+    it('opens an app page pin by its ApplicationID when its stored app name no longer matches', async () => {
+      const renamedPin: HomeAppPinnedItem = {
+        ...pinOf(8, 'Conversations', 'Custom', { appName: 'Old Chat Name', navItemName: 'Conversations' }),
+        ApplicationID: CHAT_APP.ID.toLowerCase(),
+      };
+      const { fixture, navigation } = await renderHome({ pins: [renamedPin], apps: [CHAT_APP] });
+
+      Click(fixture, '.pin-card');
+      await settleAndRender(fixture);
+
+      expect(navigation.SwitchToApp).toHaveBeenCalledExactlyOnceWith(CHAT_APP.ID, 'Conversations', undefined);
+    });
+
     it('opens a query pin as before: in a query tab, then in Data Explorer once the Add Pin panel finds that app', async () => {
       const { fixture, navigation } = await renderHome({ pins: [QUERY_PIN], apps: [DATA_EXPLORER_APP] });
 
@@ -2114,9 +2150,8 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(notifications.CreateSimpleNotification).toHaveBeenCalledExactlyOnceWith('That dashboard is not available', 'warning', 3000);
     });
 
-    it("follows links from the dashboard's parts: records, dashboards (in a tab) and queries", async () => {
-      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-      const { fixture, navigation } = await renderHome({ pins: [REVENUE_PIN], queryParams: { dashboard: REVENUE.ID } });
+    it("follows links from the dashboard's parts: records, dashboards (in a tab), queries and apps", async () => {
+      const { fixture, navigation } = await renderHome({ pins: [REVENUE_PIN], queryParams: { dashboard: REVENUE.ID }, apps: [DATA_EXPLORER_APP] });
       const parts = shownEditor(fixture).NavigationRequested;
 
       parts.emit({ request: { type: 'OpenEntityRecord', sourcePanelId: 'panel-1', entityName: 'MJ: Users', recordId: 'ID|U-1' }, panel: PANEL });
@@ -2130,9 +2165,34 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(key.ToURLSegment()).toBe('ID|U-1');
       expect(navigation.OpenDashboard).toHaveBeenCalledExactlyOnceWith(QUOTA.ID.toLowerCase(), 'Quota');
       expect(navigation.OpenQuery).toHaveBeenCalledExactlyOnceWith('Q-1', 'Query');
-      expect(navigation.SwitchToApp).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('OpenApplication'));
+      // An app named rather than identified resolves to its ID
+      expect(navigation.SwitchToApp).toHaveBeenCalledExactlyOnceWith(DATA_EXPLORER_APP.ID, undefined);
       expect(editor(fixture)?.Id).toBe(REVENUE.ID);
+    });
+
+    it("opens a nav item a dashboard part asks for, matching the app name case-insensitively (a Pinned Shortcuts widget's seeded Conversations pin)", async () => {
+      const { fixture, navigation } = await renderHome({ pins: [REVENUE_PIN], queryParams: { dashboard: REVENUE.ID }, apps: [CHAT_APP] });
+      const parts = shownEditor(fixture).NavigationRequested;
+
+      parts.emit({ request: { type: 'OpenNavItem', sourcePanelId: 'panel-1', appName: 'chat', navItemName: 'Conversations' }, panel: PANEL });
+      parts.emit({ request: { type: 'OpenApplication', sourcePanelId: 'panel-1', applicationId: CHAT_APP.ID.toLowerCase() }, panel: PANEL });
+
+      expect(navigation.SwitchToApp).toHaveBeenCalledTimes(2);
+      expect(navigation.SwitchToApp).toHaveBeenNthCalledWith(1, CHAT_APP.ID, 'Conversations', undefined);
+      expect(navigation.SwitchToApp).toHaveBeenNthCalledWith(2, CHAT_APP.ID, undefined);
+    });
+
+    it('warns, and opens nothing, when a dashboard part asks for a nav item of an app the user does not have', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const { fixture, navigation } = await renderHome({ pins: [REVENUE_PIN], queryParams: { dashboard: REVENUE.ID }, apps: [CHAT_APP] });
+
+      shownEditor(fixture).NavigationRequested.emit({
+        request: { type: 'OpenNavItem', sourcePanelId: 'panel-1', appName: 'No Such App', navItemName: 'Anything' },
+        panel: PANEL,
+      });
+
+      expect(navigation.SwitchToApp).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('No Such App'));
     });
 
     it('the switchers follow a rename the editor saved', async () => {
@@ -3676,6 +3736,18 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(editor(fixture)).toBeNull();
       expect(Query(fixture, '.home-overview--card-grid')).not.toBeNull();
       expect(navigation.OpenDashboard).toHaveBeenCalledExactlyOnceWith(CUSTOM_CODE.ID, 'Custom Code');
+    });
+
+    it("opens a Card Grid widget's nav item whose app name differs only in case ('chat' for Chat)", async () => {
+      const { fixture, navigation } = await renderHome({ useCardGridLayout: true, apps: [CHAT_APP] });
+      const viewerStub = fixture.debugElement.query(By.directive(HomeDashboardViewerStub)).componentInstance as HomeDashboardViewerStub;
+
+      viewerStub.NavigationRequested.emit({
+        request: { type: 'OpenNavItem', sourcePanelId: 'home-pinned-shortcuts', appName: 'chat', navItemName: 'Conversations' },
+        panel: PANEL,
+      });
+
+      expect(navigation.SwitchToApp).toHaveBeenCalledExactlyOnceWith(CHAT_APP.ID, 'Conversations', undefined);
     });
 
     describe('in-place Edit Dashboard for selected Home dashboards', () => {

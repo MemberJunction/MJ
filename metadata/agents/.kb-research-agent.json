@@ -3,12 +3,13 @@
     "fields": {
       "Name": "Knowledge Base Research Agent",
       "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Research and Analysis",
-      "Description": "Specialized agent for querying organizational knowledge bases and curated internal knowledge systems. Expert at conversational knowledge retrieval, policy interpretation, and connecting related organizational information. Handles tools like Betty and other knowledge management platforms to access company policies, procedures, documentation, and institutional knowledge.",
+      "Description": "Specialized agent for querying organizational knowledge bases and curated internal knowledge systems. Expert at conversational knowledge retrieval, policy interpretation, and connecting related organizational information using Scoped Search and any configured knowledge management actions.",
       "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
       "Status": "Active",
       "ModelSelectionMode": "Agent",
       "InvocationMode": "Sub-Agent",
       "ExposeAsAction": false,
+      "SearchScopeAccess": "All",
       "IconClass": "fa-solid fa-brain"
     },
     "relatedEntities": {
@@ -34,7 +35,7 @@
           "fields": {
             "AgentID": "@parent:ID",
             "ActionID": "@lookup:MJ: Actions.Name=Betty",
-            "Status": "Active"
+            "Status": "Revoked"
           },
           "primaryKey": {
             "ID": "21D2E6E0-3331-4DAF-B401-E0D5545CDE34"
@@ -42,6 +43,16 @@
           "sync": {
             "lastModified": "2026-02-13T21:09:23.421Z",
             "checksum": "9efe4320881d6a1b52a2919fe6143d3ec3ce03b5fde5a0548e5ab8dbd7c273d9"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Scoped Search",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "D9715697-EA63-4EE2-BC9C-743119685A9E"
           }
         }
       ],

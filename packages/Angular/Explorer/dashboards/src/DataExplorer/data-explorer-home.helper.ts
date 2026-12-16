@@ -1,4 +1,5 @@
 import { ApplicationInfo, EntityInfo } from '@memberjunction/core';
+import { UUIDSet } from '@memberjunction/global';
 import { AppEntityGroup, DataExplorerFilter, RecentRecordAccess } from './models/explorer-state.interface';
 
 /** Summary item for the quick-access recent record entity filter pills. */
@@ -83,8 +84,9 @@ export function BuildAppEntityGroupsFromApplications(
     });
   }
 
+  const expandedSet = new UUIDSet(expandedAppGroups);
   for (const group of groups) {
-    group.isExpanded = expandedAppGroups.includes(group.applicationId);
+    group.isExpanded = expandedSet.Has(group.applicationId);
   }
 
   return groups;

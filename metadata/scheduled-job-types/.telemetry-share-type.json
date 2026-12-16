@@ -1,0 +1,13 @@
+[
+  {
+    "fields": {
+      "Name": "Telemetry Share",
+      "Description": "Builds the shared telemetry package for the last full hour, queues it, and delivers queued packages to the MJ telemetry receiver. Does nothing while the consent tier is Off.",
+      "DriverClass": "TelemetryShareScheduledJobDriver",
+      "DomainRunEntity": null,
+      "DomainRunEntityFKey": null,
+      "NotificationsAvailable": false
+    },
+    "primaryKey": { "ID": "201BAD36-9EB2-4363-8DEB-4CF3FD8C9608" }
+  }
+]

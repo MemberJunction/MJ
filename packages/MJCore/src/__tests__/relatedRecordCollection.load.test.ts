@@ -32,7 +32,8 @@ function makeOwner(): BaseEntity {
         IsSaved: true,
         ContextCurrentUser: undefined,
         ProviderToUse: {
-            RunView: async () => ({ Success: true, Results: PERSISTED.map(r => makeRecord(r.ID, false, true)) }),
+            RunViews: async (params: unknown[]) =>
+                params.map(() => ({ Success: true, Results: PERSISTED.map(r => makeRecord(r.ID, false, true)) })),
         },
     } as unknown as BaseEntity;
 }
@@ -142,7 +143,9 @@ describe('RelatedRecordCollection — loaded rows from a frozen (cached) result'
             PrimaryKey: { ToString: () => 'A1' },
             IsSaved: true,
             ContextCurrentUser: undefined,
-            ProviderToUse: { RunView: async () => ({ Success: true, Results: Object.freeze([...rows]) }) },
+            ProviderToUse: {
+                RunViews: async (params: unknown[]) => params.map(() => ({ Success: true, Results: Object.freeze([...rows]) })),
+            },
         } as unknown as BaseEntity;
     }
 

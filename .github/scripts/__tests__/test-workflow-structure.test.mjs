@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync, mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -40,6 +40,33 @@ describe('test.yml — job graph', () => {
         const needs = readJobNeeds('unit-tests');
         for (const lane of LANES) {
             expect(needs, `"unit-tests" must declare needs: ${lane}`).toContain(lane);
+        }
+    });
+
+    it.each([
+        ['skipped', 'skipped', 'skipped', 0],
+        ['success', 'skipped', 'success', 0],
+        ['success', 'success', 'success', 0],
+        ['success', 'success', 'skipped', 1],
+        ['success', 'skipped', 'failure', 1],
+        ['success', 'success', 'cancelled', 1],
+        ['success', 'failure', 'success', 1],
+        ['failure', 'skipped', 'skipped', 1],
+    ])('checks the verdict for build %s, shards %s and ESM %s', (build, test, esm, expected) => {
+        const step = readJobSteps('unit-tests').find((s) => s.name === 'Collect lane results');
+        const script = step.body.slice(step.body.indexOf('        run: |') + 1).join('\n');
+        const lanes = { build: { result: build }, test: { result: test }, 'esm-guard': { result: esm } };
+        const dir = mkdtempSync(join(tmpdir(), 'unit-verdict-'));
+        try {
+            const output = join(dir, 'result');
+            const res = spawnSync('bash', ['-e', '-c', script], {
+                encoding: 'utf8',
+                env: { ...process.env, GITHUB_OUTPUT: output, LANES: JSON.stringify(lanes) },
+            });
+            expect(res.status, res.stderr).toBe(expected);
+            expect(readFileSync(output, 'utf8').trim()).toBe('failed=' + (expected === 1));
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
         }
     });
 
@@ -161,6 +188,74 @@ describe('test.yml — the ESM guard mirrors the build job', () => {
         // The specific regression: an unfiltered turbo build is not the root build script.
         expect(body).not.toMatch(/npx turbo run build --log-order=stream\s*$/m);
     });
+
+    it('checks specs in ESM after materialization on every event', () => {
+        const build = readJobSteps('build').find((s) => s.name === 'Build').body.join('\n');
+        const steps = readJobSteps('esm-guard');
+        const check = steps.find((s) => s.name === 'Type-check affected tests').body.join('\n');
+        const full = steps.find((s) => s.name === 'Type-check all tests').body.join('\n');
+        expect(build).not.toContain('test:types');
+        expect(full).toMatch(/^        if: needs.build.outputs.turbo_filter == ''$/m);
+        expect(full).toMatch(/^        run: npx turbo run test:types --summarize$/m);
+        expect(full).not.toContain('continue-on-error');
+        expect(steps.findIndex((s) => s.name === 'Type-check all tests')).toBeGreaterThan(
+            steps.findIndex((s) => s.name === 'Materialize dist/ from the build cache')
+        );
+        expect(check).toContain("if: needs.build.outputs.turbo_filter != ''");
+        expect(check).toContain('TURBO_FILTER: ${{ needs.build.outputs.turbo_filter }}');
+        expect(check).toMatch(/^        run: npx turbo run test:types "\$TURBO_FILTER"$/m);
+        expect(check).not.toContain('continue-on-error');
+        expect(readJobNeeds('esm-guard')).toEqual(['changes', 'build']);
+        expect(readJobNeeds('unit-tests')).toContain('esm-guard');
+    });
+
+    it('publishes only current spec checks and extra dependencies from successful next checks', () => {
+        const steps = readJobSteps('esm-guard');
+        const body = name => steps.find(s => s.name === name).body.join('\n');
+        const collect = body('Collect current spec check entries');
+        const save = body('Save next spec check cache');
+        expect(collect).toContain("if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref_name == 'next'");
+        expect(save).toContain("if: steps.type_seed.outcome == 'success'");
+        for (const step of [save, body('Restore next spec check cache')]) {
+            expect(step).toContain('path: .turbo/type-seed');
+            expect(step).toContain('key: turbo-types-v1-${{ runner.os }}-${{ github.sha }}');
+        }
+        expect(body('Restore next spec check cache')).toContain('restore-keys:');
+        expect(body('Merge cached spec checks')).toContain("if: steps.restore_types.outcome == 'success'");
+        expect(body('Restore next spec check cache')).toContain('continue-on-error: true');
+        expect(collect).toContain("steps.merge_types.outcome == 'success'");
+        expect(WORKFLOW_TEXT).toContain('"turbo-types-v1-Linux-"');
+
+        const dir = mkdtempSync(join(tmpdir(), 'spec-seed-'));
+        try {
+            const run = script => {
+                const result = spawnSync('bash', ['-e', '-c', script.split('run: |')[1]], {
+                    cwd: dir, env: { ...process.env, RUNNER_TEMP: dir }, encoding: 'utf8',
+                });
+                expect(result.status, result.stderr).toBe(0);
+            };
+            const [base, warm, extra, stale, fresh] = ['1', '2', '3', '4', '5'].map(c => c.repeat(16));
+            const files = hash => [hash + '.tar.zst', hash + '-meta.json'];
+            function put(folder, hash) {
+                const path = join(dir, '.turbo', folder);
+                mkdirSync(path, { recursive: true });
+                for (const file of files(hash)) writeFileSync(join(path, file), hash);
+            }
+            put('cache', base);
+            for (const hash of [warm, extra, stale]) put('type-seed', hash);
+            run(body('Merge cached spec checks'));
+            put('cache', fresh);
+            const tasks = [base, warm, extra, fresh].map(hash => ({
+                hash, task: [warm, fresh].includes(hash) ? 'test:types' : 'build',
+            }));
+            mkdirSync(join(dir, '.turbo/runs'));
+            writeFileSync(join(dir, '.turbo/runs/check.json'), JSON.stringify({ tasks }));
+            run(collect);
+            expect(readdirSync(join(dir, '.turbo/type-seed')).sort()).toEqual([warm, extra, fresh].flatMap(files).sort());
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
 });
 
 describe('test.yml — generated host artifacts reach the shards', () => {
@@ -230,10 +325,54 @@ describe('test.yml — checkout cost', () => {
         const checkouts = WORKFLOW_TEXT.split(/uses: actions\/checkout@\S+/).slice(1).map((block) => block.split(/\n {6}- /)[0]);
         expect(checkouts.length).toBeGreaterThanOrEqual(5);
         const fullHistory = checkouts.filter((c) => /fetch-depth: 0/.test(c));
-        expect(fullHistory.length).toBeGreaterThanOrEqual(4);
+        expect(fullHistory).toHaveLength(1);
+        expect(checkoutsOf('guards')[0]).toContain('fetch-depth: 0');
+        expect(checkoutsOf('esm-guard')[0]).toContain("fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}");
         for (const [i, withBlock] of fullHistory.entries()) {
             expect(withBlock, `full-history checkout #${i + 1} must set filter: blob:none`).toMatch(/filter: blob:none/);
         }
+    });
+
+    it.each([
+        ['merge refreshed head', 'packages/MJServer/test.ts', 'tested_base=refreshed\nrelevant=true'],
+        ['merge refreshed head', 'README.md', 'tested_base=refreshed\nrelevant=false'],
+        ['merge refreshed other', 'README.md', 'relevant=true'],
+        ['merge refreshed head extra', 'README.md', 'relevant=true'],
+        ['merge refreshed', 'README.md', 'relevant=true'],
+        ['other refreshed head', 'README.md', 'relevant=true'],
+        ['merge refreshed head', '', 'relevant=true'],
+    ])('verifies the tested merge before narrowing scope (%s, %s)', (parents, path, expected) => {
+        const step = readJobSteps('changes').find((s) => s.name === 'Check changed paths');
+        const script = step.body.slice(step.body.indexOf('        run: |') + 1)
+            .filter((line) => line.startsWith('          ')).map((line) => line.slice(10)).join('\n');
+        const dir = mkdtempSync(join(tmpdir(), 'mj-changes-'));
+        try {
+            const output = join(dir, 'out');
+            const git = `git() {
+                if [[ "$1" == rev-list ]]; then echo "$PARENTS"; return; fi
+                [[ "$*" == 'diff --name-only --no-renames refreshed HEAD' && -n "$CHANGED_PATH" ]] || return 1
+                echo "$CHANGED_PATH"
+            }`;
+            const res = spawnSync('bash', ['-e', '-c', git + '\n' + script], {
+                encoding: 'utf8',
+                env: { ...process.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: output, GITHUB_SHA: 'merge', PR_HEAD_SHA: 'head',
+                    EVENT_NAME: 'pull_request', PARENTS: parents, CHANGED_PATH: path },
+            });
+            expect(res.status, res.stderr).toBe(0);
+            expect(readFileSync(output, 'utf8').trim()).toBe(expected);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('the build fetches the merge parents only for PRs and checks the verified merge base', () => {
+        const [checkout] = checkoutsOf('build');
+        expect(checkout).toContain("fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}");
+        expect(checkout).not.toMatch(/filter:/);
+        const scope = readJobSteps('build').find((s) => s.name === 'Determine test scope').body.join('\n');
+        expect(scope).toContain('PR_BASE_SHA: ${{ needs.changes.outputs.tested_base }}');
+        expect(scope).toContain('git rev-parse --verify HEAD^1');
+        expect(scope).not.toContain('git fetch');
     });
 
     // A one-commit checkout needs every file of that commit. With a blobless filter the files
@@ -337,34 +476,35 @@ describe('test.yml — backstop integrity', () => {
         expect(body).toMatch(/FULL suite \(backstop\)/);
     });
 
-    it('sweeps every package in the ESM guard on backstop runs', () => {
-        const steps = readJobSteps('esm-guard');
-        const guard = steps.find((s) => s.name === 'Native-ESM import guard');
-        const body = guard.body.join('\n');
-        // A pull_request scopes to its own diff; everything else — the push and nightly
-        // backstops — falls through to the unscoped sweep. That sweep is what covers the
-        // residue a scoped scan cannot see (a tsconfig or build-tool change that shifts emit
-        // repo-wide), so it is the part worth pinning.
-        //
-        // This asserts the BEHAVIOUR, not the exact boolean. It previously pinned
-        // `-n "$TURBO_FILTER"`, which made scoping conditional on the build job's filter: any
-        // PR touching a root path (package.json, turbo.json, a root tsconfig, or this workflow)
-        // swept all ~220 type:module packages at ~3s each for no coverage gain. Pinning the
-        // expression rather than the behaviour made removing that look like a regression.
-        expect(body).toMatch(/"pull_request"/);
-        expect(body).toMatch(/--changed-since "origin\/\$PR_BASE_REF"/);
-        expect(body).toMatch(/node \.github\/scripts\/check-esm-imports\.mjs packages\s*$/m);
-    });
-
-    it('still sweeps everything when the guard script itself is what changed', () => {
-        const steps = readJobSteps('esm-guard');
-        const guard = steps.find((s) => s.name === 'Native-ESM import guard');
-        const body = guard.body.join('\n');
-        // The one change that most needs the real sweep rather than a narrowed subset — the
-        // same reasoning the `changes` job applies when it lists gate scripts in its paths
-        // filter. Without this, editing the guard would scope the guard to whatever unrelated
-        // packages the PR happened to touch, which on a script-only PR is nothing at all.
-        expect(body).toMatch(/grep -qx '\.github\/scripts\/check-esm-imports\.mjs'/);
+    it.each([
+        ['pull_request', 'base', 0, ' --changed-since base'],
+        ['pull_request', 'base', 1, ''],   // guard itself changed
+        ['pull_request', 'base', 128, ''], // diff failure
+        ['pull_request', 'other', 0, ''],
+        ['pull_request', '', 0, ''],
+        ['push', 'base', 0, ''],
+        ['schedule', 'base', 0, ''],
+    ])('scopes ESM only for a verified PR with unchanged guard (%s, %s, %s)', (event, base, diffExit, scope) => {
+        const { body } = readJobSteps('esm-guard').find((s) => s.name === 'Native-ESM import guard');
+        expect(body.join('\n')).toContain('TESTED_BASE: ${{ needs.changes.outputs.tested_base }}');
+        const script = body.slice(body.indexOf('        run: |') + 1)
+            .filter((line) => line.startsWith('          ')).map((line) => line.slice(10))
+            .join('\n').replaceAll('${{ github.event_name }}', event);
+        const stubs = `
+            git() {
+                case "$*" in
+                    'rev-parse --verify HEAD^1') echo base ;;
+                    'diff --quiet --no-renames base HEAD -- .github/scripts/check-esm-imports.mjs') return "$DIFF_EXIT" ;;
+                    *) return 125 ;;
+                esac
+            }
+            node() { echo "$*"; return 17; }
+        `;
+        const res = spawnSync('bash', ['-e', '-c', stubs + script], {
+            encoding: 'utf8', env: { ...process.env, TESTED_BASE: base, DIFF_EXIT: String(diffExit) },
+        });
+        expect(res.stdout.trim()).toBe('.github/scripts/check-esm-imports.mjs packages' + scope);
+        expect(res.status, res.stderr).toBe(17); // the guard's failure still fails the job
     });
 
     it('still files and resolves the backstop alarm', () => {
@@ -388,6 +528,27 @@ describe('test.yml — intra-package sharding & read-only next test cache seed (
         expect(body).toMatch(/npx turbo run test --continue --only --filter="\$pkg" -- --shard="\$shard_arg"/);
     });
 
+    it('allows conditional expansion only for affected PRs and preserves Turbo filter arguments', () => {
+        const plan = readJobSteps('build').find((s) => s.name === 'Plan test shards');
+        expect(plan.body.join('\n')).toContain("COLD_PR: ${{ github.event_name == 'pull_request' && steps.scope.outputs.is_full_suite == 'true' }}");
+        const start = plan.body.indexOf('        run: |');
+        expect(start).toBeGreaterThan(-1);
+        const shell = plan.body.slice(start + 1).filter((line) => line.startsWith('          ')).join('\n');
+        for (const [cold, filter] of [['true', ''], ['false', ''], ['false', '--filter=...[abc123]']]) {
+            const result = spawnSync('bash', ['-e', '-c', `node() { printf '%s\\n' "$@"; }\n${shell}`], {
+                encoding: 'utf8',
+                env: { ...process.env, RUNNER_TEMP: '/tmp/runner', COLD_PR: cold, COLD_PR_SHARDS: '18', SHARD_COUNT: '8', TURBO_FILTER: filter },
+            });
+            expect(result.status, result.stderr).toBe(0);
+            const args = result.stdout.trim().split('\n');
+            expect(args).toContain('--restored-builds=/tmp/runner/restored-builds.txt');
+            expect(args).toContain('--shards=8');
+            expect(args).toContain(`--turbo-args=${filter}`);
+            expect(args.filter((arg) => arg.startsWith('--broad-if-cold='))).toEqual(filter ? ['--broad-if-cold=18'] : []);
+            expect(args.filter((arg) => arg.startsWith('--broad-shards='))).toEqual(cold === 'true' ? ['--broad-shards=18'] : []);
+        }
+    });
+
     it('a split package builds its graph without pass-through args before running only its own test task', () => {
         // turbo hashes `-- --shard=j/k` into every task of the run, so without the separate build
         // and `--only` every dependency build of a split package misses the cache and recompiles.
@@ -397,6 +558,65 @@ describe('test.yml — intra-package sharding & read-only next test cache seed (
         expect(build).toBeGreaterThan(-1);
         expect(test).toBeGreaterThan(build);
         expect(body.slice(build, test)).not.toMatch(/--shard/);
+    });
+
+    function runSplitStep(env) {
+        const body = readJobSteps('test').find((s) => s.name === 'Run unit tests').body;
+        expect(body.join('\n')).toContain("SHARD_SPLIT_BUILDS: ${{ matrix.shard.splitBuildPackages || '' }}");
+        const start = body.indexOf('        run: |');
+        expect(start).toBeGreaterThan(-1);
+        const dir = mkdtempSync(join(tmpdir(), 'mj-split-'));
+        try {
+            const script = body.slice(start + 1).filter((line) => line.startsWith('          ')).join('\n')
+                .replaceAll('/tmp/shard-test.log', join(dir, 'test.log'))
+                .replaceAll('${{ matrix.shard.index }}', '4').replaceAll('${{ matrix.shard.total }}', '16');
+            return spawnSync('bash', ['-e', '-c', `
+                nproc() { echo "$CPUS"; }
+                npx() { echo "$*"; [[ "$*" != *--filter=@mj/fail* ]]; }
+                ${script}`], {
+                encoding: 'utf8',
+                env: { ...process.env, SHARD_PACKAGES: '', SHARD_SPLIT_BUILDS: '', COLLECT_TIMINGS: 'false', ...env },
+            });
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    }
+
+    it('materializes test-only builds for a standalone split and never passes their filters to Vitest', () => {
+        for (const builds of ['', '@mj/extra,@mj/other', '@mj/fail']) {
+            const result = runSplitStep({ SHARD_SPLIT_PACKAGES: '@mj/app:2/2', SHARD_SPLIT_BUILDS: builds });
+            const extra = builds.split(',').filter(Boolean).map((p) => ' --filter=' + p).join('');
+            const expected = [`turbo run build --filter=@mj/app${extra}`];
+            if (builds !== '@mj/fail') expected.push('turbo run test --continue --only --filter=@mj/app -- --shard=2/2');
+            expect(result.status, result.stderr).toBe(builds === '@mj/fail' ? 1 : 0);
+            expect(result.stdout.split('\n').filter((line) => line.startsWith('turbo '))).toEqual(expected);
+        }
+    });
+
+    it('runs the assigned half after a whole suite fails and keeps the shard red', () => {
+        const result = runSplitStep({
+            CPUS: '4',
+            SHARD_PACKAGES: '@mj/fail',
+            SHARD_SPLIT_PACKAGES: '@memberjunction/ai-agents:2/2',
+        });
+        expect(result.status, result.stderr).toBe(1);
+        expect(result.stdout).toContain('turbo run test --continue --only --filter=@memberjunction/ai-agents -- --shard=2/2 --maxWorkers=4');
+    });
+
+    it.each([2, 4, 8])('only expands AI Agents split workers within the four-worker budget on %i CPUs', (cpus) => {
+        const result = runSplitStep({
+            CPUS: String(cpus),
+            SHARD_PACKAGES: '@mj/whole',
+            SHARD_SPLIT_PACKAGES: '@memberjunction/ai-agents:1/2,@memberjunction/sql-parser:2/3',
+        });
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout.split('\n').filter((line) => line.startsWith('turbo '))).toEqual([
+            'turbo run test --continue --concurrency=2 --filter=@mj/whole',
+            'turbo run build --filter=@memberjunction/ai-agents',
+            'turbo run test --continue --only --filter=@memberjunction/ai-agents -- --shard=1/2' + (cpus >= 4 ? ' --maxWorkers=4' : ''),
+            'turbo run build --filter=@memberjunction/sql-parser',
+            'turbo run test --continue --only --filter=@memberjunction/sql-parser -- --shard=2/3',
+        ]);
     });
 
     it('a red shard still runs every task it was given, then fails', () => {
@@ -411,7 +631,7 @@ describe('test.yml — intra-package sharding & read-only next test cache seed (
 
     describe('Determine test scope computes is_full_suite / turbo_filter', () => {
         /** Run the step's real script with a stub `git` that reports `changed` as the PR diff. */
-        const runScope = (eventName, changed) => {
+        const runScope = (eventName, changed, baseSha = '0123456789abcdef') => {
             const step = readJobSteps('build').find((s) => s.name === 'Determine test scope');
             const runAt = step.body.findIndex((l) => /^ {8}run: \|\s*$/.test(l));
             const script = step.body
@@ -433,7 +653,7 @@ describe('test.yml — intra-package sharding & read-only next test cache seed (
                 writeFileSync(output, '');
                 const res = spawnSync('bash', ['-e', '-c', script], {
                     encoding: 'utf8',
-                    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_OUTPUT: output, PR_BASE_REF: 'next' },
+                    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_OUTPUT: output, PR_BASE_SHA: baseSha },
                 });
                 expect(res.status, res.stderr).toBe(0);
                 return Object.fromEntries(
@@ -450,10 +670,16 @@ describe('test.yml — intra-package sharding & read-only next test cache seed (
         it('a PR touching only package files is scoped (is_full_suite=false)', () => {
             const out = runScope('pull_request', ['packages/MJCore/src/index.ts']);
             expect(out.is_full_suite).toBe('false');
-            expect(out.turbo_filter).toBe('--filter=...[origin/next]');
+            expect(out.turbo_filter).toBe('--filter=...[0123456789abcdef]');
         });
 
-        it.each(['vitest.shared.ts', 'pnpm-lock.yaml', 'turbo.json', 'tsconfig.json', '.github/workflows/test.yml'])(
+        it.each(['', 'different-parent'])('runs everything when the base cannot be confirmed (%s)', (base) => {
+            const out = runScope('pull_request', ['packages/MJCore/src/index.ts'], base);
+            expect(out.is_full_suite).toBe('true');
+            expect(out.turbo_filter).toBe('');
+        });
+
+        it.each(['scripts/run-class-manifests.mjs', 'vitest.shared.ts', 'pnpm-lock.yaml', 'turbo.json', 'tsconfig.json', '.github/workflows/test.yml'])(
             'a PR touching %s runs the full suite (is_full_suite=true)',
             (file) => {
                 const out = runScope('pull_request', ['packages/MJCore/src/index.ts', file]);
@@ -500,5 +726,65 @@ describe('test.yml — intra-package sharding & read-only next test cache seed (
         // Guards job runs the Vitest threads safety guard
         const guardSteps = readJobSteps('guards');
         expect(guardSteps.some((s) => s.name === 'Vitest threads safety guard')).toBe(true);
+    });
+});
+
+describe('Area 1 CI bug fixes and cache hygiene', () => {
+    it('MJExplorer removes its placeholder test script', () => {
+        const explorerPkg = JSON.parse(readFileSync(join(REPO_ROOT, 'packages/MJExplorer/package.json'), 'utf8'));
+        expect(explorerPkg.scripts?.test).toBeUndefined();
+    });
+
+    it('Guard-script unit tests runs inside job:guards rather than waiting on build in job:esm-guard', () => {
+        const guardNames = readJobSteps('guards').map((s) => s.name);
+        const esmNames = readJobSteps('esm-guard').map((s) => s.name);
+        expect(guardNames).toContain('Guard-script unit tests');
+        expect(esmNames).not.toContain('Guard-script unit tests');
+    });
+
+    it('lowers --split-above to 240 or less for scoped PR shard balance', () => {
+        const planStep = readJobSteps('build').find((s) => s.name === 'Plan test shards');
+        const m = planStep.body.join('\n').match(/--split-above=(\d+)/);
+        expect(m).not.toBeNull();
+        expect(Number(m[1])).toBeLessThanOrEqual(240);
+    });
+
+    it('mj-setup uses prefix restore-keys on pnpm-store-v1 and skips saving on pull_request', () => {
+        const setup = readFileSync(join(REPO_ROOT, '.github/actions/mj-setup/action.yml'), 'utf8');
+        expect(setup).toMatch(/restore-keys:\s*\|\s*\n\s*pnpm-store-v1-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-/);
+        expect(setup).toMatch(/github\.event_name != 'pull_request'/);
+    });
+
+    it('no workflow uses legacy setup-node cache: pnpm', () => {
+        const workflowsDir = join(REPO_ROOT, '.github/workflows');
+        const offenders = [];
+        for (const file of readdirSync(workflowsDir).filter((f) => f.endsWith('.yml'))) {
+            const text = readFileSync(join(workflowsDir, file), 'utf8');
+            if (/^\s*cache:\s*'?pnpm'?\s*$/m.test(text)) {
+                offenders.push(file);
+            }
+        }
+        expect(offenders).toEqual([]);
+    });
+
+    it('Source guards runs package repository.url and zero-build PG R__RefreshMetadata checks on PRs', () => {
+        const guardSteps = readJobSteps('guards');
+        const repoUrlStep = guardSteps.find((s) => s.name === 'Package repository.url provenance guard');
+        expect(repoUrlStep, 'Source guards must validate repository.url on PRs').toBeDefined();
+        expect(repoUrlStep.body.join('\n')).toMatch(/\.\/\.github\/scripts\/validate-package-repository\.sh/);
+
+        const pgSupportStep = guardSteps.find((s) => s.name === 'PG R__RefreshMetadata support objects guard');
+        expect(pgSupportStep, 'Source guards must verify PG R__RefreshMetadata support objects on PRs').toBeDefined();
+        expect(pgSupportStep.body.join('\n')).toMatch(/scripts\/sync-pg-metadata-support-objects\.mjs --check/);
+
+        const changesBody = readJobSteps('changes').find((s) => s.name === 'Check changed paths').body.join('\n');
+        expect(changesBody).toContain('.github/scripts/validate-package-repository.sh');
+        expect(changesBody).toContain('scripts/sync-pg-metadata-support-objects.mjs');
+        expect(changesBody).toContain('migrations-pg/v5/R__RefreshMetadata.pg-only.sql');
+    });
+
+    it('changes.yml runs validate-migration-filenames.sh on PRs with migrations', () => {
+        const changesYml = readFileSync(join(REPO_ROOT, '.github/workflows/changes.yml'), 'utf8');
+        expect(changesYml).toMatch(/\.\/\.github\/scripts\/validate-migration-filenames\.sh/);
     });
 });

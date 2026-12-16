@@ -115,6 +115,7 @@ describe('SystemHealthWidgetComponent & HealthObservatory Primitives (DOM)', () 
                 Cache: { events: 20, avgMs: 1 },
                 Coalesce: { events: 5, avgMs: 2 },
                 Custom: { events: 5, avgMs: 3 },
+                Integration: { events: 0, avgMs: 0 },
             },
         });
         vi.spyOn(telemetry, 'GetInsights').mockReturnValue([
