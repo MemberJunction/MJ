@@ -8,6 +8,7 @@ import type { UserInfo } from '@memberjunction/core';
 import type { MJPageEntity, MJPageVersionEntity } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 import {
+    type BlockRegistry,
     IsPageJsonObject,
     IsValidPageSlug,
     MAX_PAGE_SLUG_LENGTH,
@@ -62,12 +63,18 @@ export class CreatePageFromBriefAction extends BasePagesAction {
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
         try {
             this.RequireContextUser(params);
-            const inputs = this.readInputs(params);
-            if ('Result' in inputs) {
-                return inputs.Result;
+            const baseInputs = this.readBaseInputs(params);
+            if ('Result' in baseInputs) {
+                return baseInputs.Result;
             }
             const provider = await this.ResolveProvider(params);
             const data = new PagesDataAccess(provider, params.ContextUser);
+            const registry = await data.BuildHydratedBlockRegistry();
+            const spec = this.readSpec(params, registry);
+            if ('Result' in spec) {
+                return spec.Result;
+            }
+            const inputs: CreatePageInputs = { ...baseInputs, Spec: spec.Spec, GenerationBrief: spec.Brief };
             if (await data.FindPageBySlug(inputs.Slug, inputs.PageDomainID)) {
                 return this.Fail('SLUG_CONFLICT', `A page with slug '${inputs.Slug}' already exists on this domain.`);
             }
@@ -82,7 +89,7 @@ export class CreatePageFromBriefAction extends BasePagesAction {
         }
     }
 
-    private readInputs(params: RunActionParams): CreatePageInputs | { Result: ActionResultSimple } {
+    private readBaseInputs(params: RunActionParams): Omit<CreatePageInputs, 'Spec' | 'GenerationBrief'> | { Result: ActionResultSimple } {
         const name = this.GetStringParam(params, 'Name');
         if (!name) return { Result: this.MissingParameter('Name') };
         const slug = this.GetStringParam(params, 'Slug') ? this.GetStringParam(params, 'Slug')!.toLowerCase() : NormalizePageSlug(name);
@@ -94,8 +101,6 @@ export class CreatePageFromBriefAction extends BasePagesAction {
         const robots = this.GetChoiceParam(params, 'RobotsPolicy', PAGE_ROBOTS_POLICIES, 'Index, Follow');
         const choiceError = this.ParamError(kind) ?? this.ParamError(goal) ?? this.ParamError(robots);
         if (choiceError) return { Result: this.InvalidParameter(choiceError) };
-        const spec = this.readSpec(params);
-        if ('Result' in spec) return spec;
         const configuration = this.GetJsonParam(params, 'Configuration');
         if (configuration.Provided && (!configuration.Ok || !IsPageJsonObject(configuration.Value))) {
             return { Result: this.InvalidParameter("Parameter 'Configuration' must be a JSON object.") };
@@ -113,13 +118,11 @@ export class CreatePageFromBriefAction extends BasePagesAction {
             PageDomainID: this.GetStringParam(params, 'PageDomainID') ?? null,
             ParentPageID: this.GetStringParam(params, 'ParentPageID') ?? null,
             Configuration: configuration.Provided && configuration.Ok && IsPageJsonObject(configuration.Value) ? (configuration.Value as IPageConfiguration) : null,
-            Spec: spec.Spec,
-            GenerationBrief: spec.Brief,
         };
     }
 
     /** Builds the spec from `Blocks` (+ `VariantOverrides`, `Layout`) or `Brief`, then validates and sanitizes it. */
-    private readSpec(params: RunActionParams): { Spec: IPageSpec; Brief: string | null } | { Result: ActionResultSimple } {
+    private readSpec(params: RunActionParams, registry: BlockRegistry): { Spec: IPageSpec; Brief: string | null } | { Result: ActionResultSimple } {
         const blocks = this.GetJsonParam(params, 'Blocks');
         const brief = this.GetJsonParam(params, 'Brief');
         const overrides = this.GetJsonParam(params, 'VariantOverrides');
@@ -137,12 +140,12 @@ export class CreatePageFromBriefAction extends BasePagesAction {
         if (IsPageJsonObject(candidate) && overrides.Provided && overrides.Ok) {
             candidate['VariantOverrides'] = overrides.Value;
         }
-        const validation = ValidatePageSpec(candidate);
+        const validation = ValidatePageSpec(candidate, { Registry: registry });
         if (!validation.Valid || !validation.Spec) {
             return { Result: this.SpecValidationFailed(params, validation.Errors) };
         }
         const briefText = brief.Provided && brief.Ok ? (typeof brief.Value === 'string' ? brief.Value : JSON.stringify(brief.Value)) : null;
-        return { Spec: SanitizePageSpec(validation.Spec), Brief: briefText };
+        return { Spec: SanitizePageSpec(validation.Spec, { Registry: registry }), Brief: briefText };
     }
 
     /**
