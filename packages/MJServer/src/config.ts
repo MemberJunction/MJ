@@ -443,6 +443,15 @@ export const CacheSettingsSchema = z.object({
    */
   userCacheCheckIntervalSeconds: z.number().int().nonnegative().optional().default(300),
   /**
+   * How often, in seconds, the user cache reloads every user on one of its staleness checks. This
+   * bounds staleness from changes made outside MJ that no check can name — such as raw SQL committed
+   * beyond the check's lookback — to six hours by default. Each run costs one full read per replica
+   * (13–21 s at 341k users); replicas spread out by a random offset of up to one check interval. It
+   * runs only where the staleness check does (peers share the cache, or users may change without an
+   * event), so a single-process, trusted cache is never woken. 0 = disabled. Default: 21600 (6 hours).
+   */
+  userCacheReconcileIntervalSeconds: z.number().int().nonnegative().optional().default(21600),
+  /**
    * Whether a user change this server announces to its peers by user ID is ALSO announced with the
    * legacy reload notice (the user-cache stamp). Default: true, so servers running an earlier 6.2.x
    * release — which understand only the stamp — still reload during a rolling upgrade; this release

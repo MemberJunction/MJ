@@ -45,11 +45,29 @@ type UserRow = Record<string, unknown> & { ID: string };
  */
 type UserRoleRow = Record<string, unknown> & { UserID: string };
 
-/** What the database reports for the two views this cache is built from. */
+/**
+ * What the database reports for the two views this cache is built from, and for the role
+ * definitions whose names those views carry. The role-definition fields are kept apart: they say
+ * nothing about how many entries the cache holds, so only {@link UserCache.stampsMatch} compares them.
+ */
 interface UserDatabaseStamp {
     UserCount: number;
+    /** Rows in `vwUserRoles`: the role assignments the cache holds, summed over its users. */
     RoleCount: number;
+    /** Newest `__mj_UpdatedAt` of `vwUsers` and `vwUserRoles`: the staleness watermark. */
     MaxUpdatedAt: string;
+    /** Rows in `vwRoles`. */
+    RoleDefCount: number;
+    /** Newest `__mj_UpdatedAt` of `vwRoles`. A rename moves it without touching either view above. */
+    RoleDefMaxUpdatedAt: string;
+}
+
+/** What the delta read of the staleness check found. */
+interface ChangedSinceResult {
+    /** Users whose user or role-assignment rows changed. */
+    UserIDs: string[];
+    /** Whether a role definition changed: its name may be on any number of users. */
+    RoleDefinitionsChanged: boolean;
 }
 
 /**
@@ -63,6 +81,13 @@ export const USER_CACHE_STAMP_KEY = '__MJ_UserCache_Stamp__';
 const USERS_ENTITY = 'MJ: Users';
 const USER_ROLES_ENTITY = 'MJ: User Roles';
 const USER_ENTITY_NAMES: ReadonlySet<string> = new Set([USERS_ENTITY.toLowerCase(), USER_ROLES_ENTITY.toLowerCase()]);
+/**
+ * Role definitions. Each cached role assignment carries its role's name (`UserRoles[].Role`), so a
+ * renamed or deleted role makes the cache stale for every holder. Roles are renamed rarely, by an
+ * administrator, and a common role has more holders than {@link UserCache.MaxUsersPerPartialRefresh},
+ * so such a change reloads every user rather than naming them.
+ */
+const ROLES_ENTITY = 'MJ: Roles';
 
 /**
  * Compacts `items` in place, moving kept items forward with read/write cursors and truncating
@@ -181,6 +206,24 @@ export class UserCache extends BaseSingleton<UserCache> {
     private _lastStamp: UserDatabaseStamp | null = null;
     /** Lookups that missed both the cache and the database recently, so a retry storm cannot form. */
     private readonly _recentMisses = new Map<string, number>();
+    /** Set when the pending reload stopped waiting for an open transaction; read by the run it lets through. */
+    private _transactionWaitGaveUp: boolean = false;
+    /**
+     * Users reloaded while their writer's transaction was still open (the wait gave up). The write
+     * may commit later, so they are re-read once on the next staleness tick. Kept only where that
+     * tick runs ({@link stalenessCheckWarranted}).
+     */
+    private readonly _deferredAfterTimeout = new Set<string>();
+    /** Users being re-read from {@link _deferredAfterTimeout}; if that wait gives up too, they are dropped. */
+    private readonly _retriedAfterTimeout = new Set<string>();
+    /** When the last successful full reload started reading (epoch ms); undefined before the first. */
+    private _lastFullReloadAt: number | undefined = undefined;
+    /** The staleness tick's interval, which also bounds the reconcile's random offset. */
+    private _stalenessIntervalMs: number = 0;
+    /** The periodic full reload riding the staleness tick ({@link reconcileDue}); 0 = off. */
+    private _reconcileIntervalMs: number = 0;
+    /** Fraction of one staleness interval added to the reconcile interval, drawn once so replicas spread out. */
+    private readonly _reconcileOffsetFraction: number = Math.random();
 
     /** Keyed hint index over {@link _users} and change counter incremented on non-append mutations. */
     private readonly _index = new UserCacheIndex();
@@ -837,15 +880,59 @@ export class UserCache extends BaseSingleton<UserCache> {
         return;
       }
       const entityName = event.baseEntity?.EntityInfo?.Name ?? event.entityName;
-      if (!entityName || !USER_ENTITY_NAMES.has(entityName.trim().toLowerCase())) {
+      const key = entityName?.trim().toLowerCase();
+      if (key === ROLES_ENTITY.toLowerCase()) {
+        this.handleRoleEvent(event);
         return;
       }
+      if (!entityName || !key || !USER_ENTITY_NAMES.has(key)) {
+        return;
+      }
+      this.notePendingWriter(event);
+      this._pending.Note(ChangedUserIDsFromEvent(event, entityName), true, `${entityName} ${event.type} names no single user`);
+      this.scheduleRefresh(UserCache.ChangeDebounceMs);
+    }
+
+    /**
+     * A role definition changed in THIS process. A rename or a delete changes the role name every
+     * holder's cached assignment carries, so it reloads every user and tells peers everything
+     * changed. Any other role save (a new role has no holders yet; a description edit) is ignored.
+     */
+    private handleRoleEvent(event: BaseEntityEvent): void {
+      if (!this.roleRenamedOrDeleted(event)) {
+        return;
+      }
+      this.notePendingWriter(event);
+      this._pending.Note(null, true, `role ${this.roleIDOf(event)} was renamed or deleted`);
+      this.scheduleRefresh(UserCache.ChangeDebounceMs);
+    }
+
+    /**
+     * Reads `ChangedFieldNames`: the entity's own dirty state is already reset when the save event
+     * fires. An update that carries no field names cannot be ruled out, so it counts as a rename.
+     */
+    private roleRenamedOrDeleted(event: BaseEntityEvent): boolean {
+      if (event.type === 'delete') {
+        return true;
+      }
+      if (event.saveSubType === 'create') {
+        return false;
+      }
+      const changed = event.ChangedFieldNames;
+      return !changed || changed.length === 0 || changed.some((name) => name.trim().toLowerCase() === 'name');
+    }
+
+    /** The role's primary key, for the log line only. */
+    private roleIDOf(event: BaseEntityEvent): string {
+      return event.baseEntity?.PrimaryKey?.ToString() || '(unknown)';
+    }
+
+    /** Remembers the provider an event's write ran on, so the reload waits for its transaction. */
+    private notePendingWriter(event: BaseEntityEvent): void {
       const writer = this.writerOf(event);
       if (writer) {
         this._pendingWriters.add(writer);
       }
-      this._pending.Note(ChangedUserIDsFromEvent(event, entityName), true, `${entityName} ${event.type} names no single user`);
-      this.scheduleRefresh(UserCache.ChangeDebounceMs);
     }
 
     /**
@@ -908,7 +995,9 @@ export class UserCache extends BaseSingleton<UserCache> {
         }
         this._transactionWaits = 0;
         this._pendingWriters.clear();
-        this.runPendingChanges();
+        const gaveUp = this._transactionWaitGaveUp;
+        this._transactionWaitGaveUp = false;
+        this.runPendingChanges(gaveUp);
       }, delayMs);
       if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
         (timer as { unref(): void }).unref();
@@ -921,8 +1010,9 @@ export class UserCache extends BaseSingleton<UserCache> {
      * so a later event cannot be cleared by an earlier announcement finishing. A run that fails puts
      * its changes back and retries on a doubling delay.
      */
-    private runPendingChanges(): void {
+    private runPendingChanges(waitGaveUp: boolean = false): void {
       const batch = this._pending.Take(UserCache.MaxUsersPerPartialRefresh);
+      this.trackTimedOutUsers(batch, waitGaveUp);
       this.applyPendingBatch(batch)
         .then(() => {
           this._retryDelayMs = 0;
@@ -944,6 +1034,41 @@ export class UserCache extends BaseSingleton<UserCache> {
       if (batch.Announce !== undefined) {
         await this.publishStamp(batch.Announce);
       }
+    }
+
+    /**
+     * A batch let through by a wait that gave up reads its users before their writer committed. Its
+     * user IDs are kept for one more read on the next staleness tick ({@link renoteDeferredUsers}) —
+     * only where that tick runs; a single-process trusted cache applies them once, and
+     * {@link FindUser} reading the database is its fallback. Users that were already that retry are
+     * dropped and left to the periodic reconcile, so a write is retried at most twice in all.
+     */
+    private trackTimedOutUsers(batch: PendingUserChangeBatch, waitGaveUp: boolean): void {
+      if (batch.Reload === null) {
+        this._retriedAfterTimeout.clear(); // every user is being read
+        return;
+      }
+      const keep = waitGaveUp && this.stalenessCheckWarranted();
+      for (const id of batch.Reload ?? []) {
+        const wasRetry = this._retriedAfterTimeout.delete(id);
+        if (keep && !wasRetry) {
+          this._deferredAfterTimeout.add(id);
+        }
+      }
+    }
+
+    /** Re-notes the users {@link trackTimedOutUsers} kept, once; they are announced again, as peers read early too. */
+    private renoteDeferredUsers(): void {
+      if (this._deferredAfterTimeout.size === 0) {
+        return;
+      }
+      const ids = [...this._deferredAfterTimeout];
+      this._deferredAfterTimeout.clear();
+      for (const id of ids) {
+        this._retriedAfterTimeout.add(id);
+      }
+      this._pending.Note(ids, true, 'users whose writer transaction outlived the wait');
+      this.scheduleRefresh(UserCache.ChangeDebounceMs);
     }
 
     /**
@@ -1004,6 +1129,7 @@ export class UserCache extends BaseSingleton<UserCache> {
         LogWarning(`UserCache waited ${this._transactionWaits} windows for an open transaction before reloading anyway; the writing unit of work has not settled`, 'Cache');
         this._transactionWaits = 0;
         this._pendingWriters.clear();
+        this._transactionWaitGaveUp = true;
         return false;
       }
       return true;
@@ -1072,6 +1198,7 @@ export class UserCache extends BaseSingleton<UserCache> {
       await this.reconcileReloadedUsers(provider, before, users, readSeq);
       this._recentMisses.clear();
       this._lastStamp = stamp;
+      this._lastFullReloadAt = started;
       LogStatusEx({ message: `UserCache: reloaded all ${this._users.length} users in ${Date.now() - started} ms (${caller})`, verboseOnly: false });
       return true;
     }
@@ -1491,6 +1618,11 @@ export class UserCache extends BaseSingleton<UserCache> {
         return false;
       }
       const provider = this._provider;
+      // Before the stamp comparison: neither of these is visible in the stamp.
+      this.renoteDeferredUsers();
+      if (this.reconcileDue()) {
+        return this.runReconcile();
+      }
       try {
         const stamp = await this.readDatabaseStamp(provider);
         if (!stamp || (this._lastStamp && this.stampsMatch(stamp, this._lastStamp))) {
@@ -1513,10 +1645,17 @@ export class UserCache extends BaseSingleton<UserCache> {
     private async reloadWhatChangedSince(provider: DatabaseProviderBase, stamp: UserDatabaseStamp): Promise<void> {
       const last = this._lastStamp;
       const since = this.watermarkWithLookback(last);
-      if (!since) {
+      if (!since || !last) {
         return this.fullReloadFor('staleness check: no usable watermark from the last reload');
       }
-      const ids = await this.readChangedSince(provider, since);
+      if (!this.roleDefinitionsMatch(stamp, last)) {
+        return this.fullReloadFor('staleness check: a role was added, renamed or deleted');
+      }
+      const changed = await this.readChangedSince(provider, since);
+      if (changed.RoleDefinitionsChanged) {
+        return this.fullReloadFor('staleness check: a role definition changed since the watermark');
+      }
+      const ids = changed.UserIDs;
       if (ids.length === 0) {
         return this.fullReloadFor('staleness check: the database changed, and no changed row names a user');
       }
@@ -1568,9 +1707,10 @@ export class UserCache extends BaseSingleton<UserCache> {
 
     /**
      * The users named by every user row and user-role row stamped at or after `since`, in one round
-     * trip: `ID` for users, `UserID` for roles. `since` is an ISO timestamp, escaped as a literal.
+     * trip: `ID` for users, `UserID` for roles — and whether any role definition was stamped after
+     * it (a role ID is never taken for a user ID). `since` is an ISO timestamp, escaped as a literal.
      */
-    private async readChangedSince(provider: DatabaseProviderBase, since: string): Promise<string[]> {
+    private async readChangedSince(provider: DatabaseProviderBase, since: string): Promise<ChangedSinceResult> {
       const updatedAt = provider.QuoteIdentifier('__mj_UpdatedAt');
       const scope = provider.QuoteIdentifier('Scope');
       const id = provider.QuoteIdentifier('ID');
@@ -1578,7 +1718,9 @@ export class UserCache extends BaseSingleton<UserCache> {
       const sql =
         `SELECT 'users' AS ${scope}, ${id} AS ${id} FROM ${this.viewFor(provider, USERS_ENTITY, 'vwUsers')} WHERE ${updatedAt} >= ${literal}` +
         ` UNION ALL ` +
-        `SELECT 'roles' AS ${scope}, ${provider.QuoteIdentifier('UserID')} AS ${id} FROM ${this.viewFor(provider, USER_ROLES_ENTITY, 'vwUserRoles')} WHERE ${updatedAt} >= ${literal}`;
+        `SELECT 'roles' AS ${scope}, ${provider.QuoteIdentifier('UserID')} AS ${id} FROM ${this.viewFor(provider, USER_ROLES_ENTITY, 'vwUserRoles')} WHERE ${updatedAt} >= ${literal}` +
+        ` UNION ALL ` +
+        `SELECT 'roledefs' AS ${scope}, ${id} AS ${id} FROM ${this.viewFor(provider, ROLES_ENTITY, 'vwRoles')} WHERE ${updatedAt} > ${literal}`;
       // As in LoadUsers: the read runs as the System user, never the request's ambient identity.
       const systemUser = await this.resolveSystemUserForCacheLoad(provider);
       const rows = await RLSSessionContext.Instance.RunWithUser(systemUser, () =>
@@ -1589,11 +1731,16 @@ export class UserCache extends BaseSingleton<UserCache> {
           systemUser
         ));
       const ids = new Set<string>();
+      let roleDefinitionsChanged = false;
       for (const row of rows ?? []) {
+        if (row?.Scope === 'roledefs') {
+          roleDefinitionsChanged = true;
+          continue;
+        }
         const key = typeof row?.ID === 'string' ? UserIDKey(row.ID) : '';
         if (key && IsUserIDShape(key)) ids.add(key);
       }
-      return [...ids];
+      return { UserIDs: [...ids], RoleDefinitionsChanged: roleDefinitionsChanged };
     }
 
     /**
@@ -1676,12 +1823,51 @@ export class UserCache extends BaseSingleton<UserCache> {
         .some(name => provider.EntityByName(name)?.TrustServerCacheCompletely === false);
     }
 
-    /** Runs {@link RefreshIfChangedInDatabase} on an interval. `intervalMs <= 0` stops it. */
-    public StartStalenessChecks(intervalMs: number): void {
+    /**
+     * Whether the periodic full reload is due: the last one started more than the reconcile
+     * interval, plus this process's offset of up to one staleness interval, ago. It bounds how long
+     * a change no event, stamp or delta read can name (raw SQL committed beyond the lookback) stays
+     * cached. It rides the staleness tick, so it never runs where that tick does not.
+     */
+    private reconcileDue(): boolean {
+      if (this._reconcileIntervalMs <= 0) {
+        return false;
+      }
+      if (this._lastFullReloadAt === undefined) {
+        return true;
+      }
+      const offset = Math.floor(this._reconcileOffsetFraction * this._stalenessIntervalMs);
+      return Date.now() - this._lastFullReloadAt > this._reconcileIntervalMs + offset;
+    }
+
+    /**
+     * Runs the periodic full reload through the instance's {@link RefreshNow}, so a host that
+     * replaced it with a queued wrapper is honoured. A failure is logged; the next tick tries again,
+     * as only a successful reload moves {@link _lastFullReloadAt}.
+     */
+    private async runReconcile(): Promise<boolean> {
+      try {
+        this._fullReloadReason = `periodic reconciliation (every ${Math.round(this._reconcileIntervalMs / 1000)} s)`;
+        await this.RefreshNow();
+        return true;
+      } catch (e) {
+        LogError(`UserCache periodic reconciliation failed; the next staleness tick retries it: ${e instanceof Error ? e.message : String(e)}`);
+        return false;
+      }
+    }
+
+    /**
+     * Runs {@link RefreshIfChangedInDatabase} on an interval. `intervalMs <= 0` stops it.
+     * @param reconcileIntervalMs - optional; a full reload at most this often, on one of those ticks
+     *        (see {@link reconcileDue}). Omitted or `0`: none.
+     */
+    public StartStalenessChecks(intervalMs: number, reconcileIntervalMs?: number): void {
       this.StopStalenessChecks();
       if (!intervalMs || intervalMs <= 0) {
         return;
       }
+      this._stalenessIntervalMs = intervalMs;
+      this._reconcileIntervalMs = reconcileIntervalMs && reconcileIntervalMs > 0 ? reconcileIntervalMs : 0;
       this._stalenessTimer = setInterval(() => {
         this.RefreshIfChangedInDatabase().catch(() => undefined); // already logged
       }, intervalMs);
@@ -1695,15 +1881,23 @@ export class UserCache extends BaseSingleton<UserCache> {
         clearInterval(this._stalenessTimer);
         this._stalenessTimer = null;
       }
+      this._stalenessIntervalMs = 0;
+      this._reconcileIntervalMs = 0;
     }
 
     private stampsMatch(a: UserDatabaseStamp, b: UserDatabaseStamp): boolean {
-      return a.UserCount === b.UserCount && a.RoleCount === b.RoleCount && a.MaxUpdatedAt === b.MaxUpdatedAt;
+      return a.UserCount === b.UserCount && a.RoleCount === b.RoleCount && a.MaxUpdatedAt === b.MaxUpdatedAt
+        && this.roleDefinitionsMatch(a, b);
+    }
+
+    private roleDefinitionsMatch(a: UserDatabaseStamp, b: UserDatabaseStamp): boolean {
+      return a.RoleDefCount === b.RoleDefCount && a.RoleDefMaxUpdatedAt === b.RoleDefMaxUpdatedAt;
     }
 
     /**
-     * Row counts and the newest update timestamp across both views. A user row's own
-     * `__mj_UpdatedAt` covers edits and deactivations; the counts cover creates and deletes.
+     * Row counts and the newest update timestamp across both views, plus the same for `vwRoles`.
+     * A user row's own `__mj_UpdatedAt` covers edits and deactivations; the counts cover creates
+     * and deletes; the role-definition pair covers renames, which reach no user or assignment row.
      */
     private async readDatabaseStamp(provider: DatabaseProviderBase): Promise<UserDatabaseStamp | null> {
       const systemUser = await this.resolveSystemUserForCacheLoad(provider);
@@ -1717,26 +1911,36 @@ export class UserCache extends BaseSingleton<UserCache> {
           const rows = await provider.ExecuteSQL<{ Scope: string; RowCount: number; MaxUpdatedAt: Date | string | null }>(
             `SELECT 'users' AS ${scope}, COUNT(*) AS ${count}, MAX(${updatedAt}) AS ${newest} FROM ${this.viewFor(provider, USERS_ENTITY, 'vwUsers')}` +
             ` UNION ALL ` +
-            `SELECT 'roles' AS ${scope}, COUNT(*) AS ${count}, MAX(${updatedAt}) AS ${newest} FROM ${this.viewFor(provider, USER_ROLES_ENTITY, 'vwUserRoles')}`,
+            `SELECT 'roles' AS ${scope}, COUNT(*) AS ${count}, MAX(${updatedAt}) AS ${newest} FROM ${this.viewFor(provider, USER_ROLES_ENTITY, 'vwUserRoles')}` +
+            ` UNION ALL ` +
+            `SELECT 'roledefs' AS ${scope}, COUNT(*) AS ${count}, MAX(${updatedAt}) AS ${newest} FROM ${this.viewFor(provider, ROLES_ENTITY, 'vwRoles')}`,
             undefined,
             { description: 'UserCache.readDatabaseStamp', ignoreLogging: true },
             systemUser
           );
           const users = rows?.find(r => r.Scope === 'users');
           const roles = rows?.find(r => r.Scope === 'roles');
+          const roleDefs = rows?.find(r => r.Scope === 'roledefs');
           if (!users || !roles) {
             return null;
           }
-          const latest = [users.MaxUpdatedAt, roles.MaxUpdatedAt]
-            .map(v => (v instanceof Date ? v.toISOString() : v ? new Date(v).toISOString() : ''))
-            .sort()
-            .at(-1) ?? '';
-          return { UserCount: Number(users.RowCount), RoleCount: Number(roles.RowCount), MaxUpdatedAt: latest };
+          const latest = [users.MaxUpdatedAt, roles.MaxUpdatedAt].map(v => this.isoOrBlank(v)).sort().at(-1) ?? '';
+          return {
+            UserCount: Number(users.RowCount),
+            RoleCount: Number(roles.RowCount),
+            MaxUpdatedAt: latest,
+            RoleDefCount: Number(roleDefs?.RowCount ?? 0),
+            RoleDefMaxUpdatedAt: this.isoOrBlank(roleDefs?.MaxUpdatedAt ?? null),
+          };
         } catch (e) {
           LogError(`UserCache could not read the user/role stamp: ${e instanceof Error ? e.message : String(e)}`);
           return null;
         }
       });
+    }
+
+    private isoOrBlank(value: Date | string | null): string {
+      return value instanceof Date ? value.toISOString() : value ? new Date(value).toISOString() : '';
     }
 
     /** Stops the timers and event subscriptions this cache owns. For tests and clean shutdown. */
@@ -1762,6 +1966,9 @@ export class UserCache extends BaseSingleton<UserCache> {
       this._pending.Take(UserCache.MaxUsersPerPartialRefresh); // drop what was pending
       this._retryDelayMs = 0;
       this._fullReloadReason = undefined;
+      this._transactionWaitGaveUp = false;
+      this._deferredAfterTimeout.clear();
+      this._retriedAfterTimeout.clear();
       this._wired = false;
     }
 }

@@ -25,6 +25,7 @@ const D = '44444444-4444-4444-8444-444444444444';
 const E_UPPER = 'EEEEEEEE-EEEE-4EEE-8EEE-EEEEEEEEEEEE';
 const MEMBER_ROLE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const STAFF_ROLE = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const ADMIN_ROLE = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const CHANNEL = 'mj-user-cache-users-changed';
 const STAMP_KEY = '__MJ_UserCache_Stamp__';
 /** Rows are written a minute apart, so the 15 s staleness lookback reaches only the newest row of a burst. */
@@ -32,12 +33,15 @@ const TICK_MS = 60_000;
 
 interface UserRow { ID: string; Email: string; Name: string; Type: string; IsActive: boolean; __mj_UpdatedAt: Date }
 interface RoleRow { ID: string; UserID: string; RoleID: string; Role: string; __mj_UpdatedAt: Date }
+interface RoleDefinitionRow { ID: string; Name: string; __mj_UpdatedAt: Date }
 type Row = Record<string, string | number | boolean | Date | null | string[] | Record<string, string>>;
 
 /** The two views, and every statement run against them. */
 class FakeDatabase {
     Users = new Map<string, UserRow>();
     Roles: RoleRow[] = [];
+    /** `vwRoles`: the role definitions. Admin is held by nobody, so this count never equals the user-role count. */
+    RoleDefinitions = new Map<string, RoleDefinitionRow>();
     Statements: string[] = [];
     FailFilteredUserReads = 0;
     FailFullUserReads = 0;
@@ -55,6 +59,13 @@ class FakeDatabase {
     private clock = Date.UTC(2026, 11, 1);
     private roleSeq = 0;
 
+    constructor() {
+        const seeded = new Date(this.clock);
+        for (const [id, name] of [[MEMBER_ROLE, 'Member'], [STAFF_ROLE, 'Staff'], [ADMIN_ROLE, 'Admin']] as const) {
+            this.RoleDefinitions.set(id, { ID: id, Name: name, __mj_UpdatedAt: seeded });
+        }
+    }
+
     Tick(): Date { this.clock += TICK_MS; return new Date(this.clock); }
     PutUser(id: string, email: string, isActive = true): void {
         this.PutUserAt(id, email, isActive, this.Tick());
@@ -69,6 +80,17 @@ class FakeDatabase {
     }
     Revoke(userID: string, roleID: string): void {
         this.Roles = this.Roles.filter((r) => !(r.UserID === userID && r.RoleID === roleID));
+    }
+    /** Renames a role at `at`: `vwRoles` gets the new time; `vwUserRoles` shows the new label with its rows' times unchanged (a join). */
+    RenameRoleAt(roleID: string, name: string, at: Date): void {
+        this.RoleDefinitions.set(roleID, { ID: roleID, Name: name, __mj_UpdatedAt: at });
+        for (const row of this.Roles) if (row.RoleID === roleID) row.Role = name;
+    }
+    RenameRole(roleID: string, name: string): void { this.RenameRoleAt(roleID, name, this.Tick()); }
+    /** Deletes a role and every assignment of it. */
+    DeleteRole(roleID: string): void {
+        this.RoleDefinitions.delete(roleID);
+        this.Roles = this.Roles.filter((r) => r.RoleID !== roleID);
     }
     get Newest(): Date | null {
         const all: ReadonlyArray<{ __mj_UpdatedAt: Date }> = [...this.Users.values(), ...this.Roles];
@@ -110,6 +132,7 @@ class FakeDatabase {
         return [
             { Scope: 'users', RowCount: this.Users.size, MaxUpdatedAt: newest([...this.Users.values()]) },
             { Scope: 'roles', RowCount: this.Roles.length, MaxUpdatedAt: newest(this.Roles) },
+            { Scope: 'roledefs', RowCount: this.RoleDefinitions.size, MaxUpdatedAt: newest([...this.RoleDefinitions.values()]) },
         ];
     }
 
@@ -121,6 +144,7 @@ class FakeDatabase {
         return [
             ...[...this.Users.values()].filter((u) => u.__mj_UpdatedAt >= since).map((u) => ({ Scope: 'users', ID: u.ID })),
             ...this.Roles.filter((r) => r.__mj_UpdatedAt >= since).map((r) => ({ Scope: 'roles', ID: r.UserID })),
+            ...(sql.includes('vwRoles') ? [...this.RoleDefinitions.values()].filter((r) => r.__mj_UpdatedAt > since).map((r) => ({ Scope: 'roledefs', ID: r.ID })) : []),
         ];
     }
 }
@@ -199,8 +223,8 @@ const emails = (): string[] => cache.Users.map((u) => u.Email);
 const publishedIDs = (i = 0): string[] => (JSON.parse(store.Published[i].Payload) as { UserIDs: string[] }).UserIDs;
 
 /** Raises the event `BaseEntity.RaiseEvent` raises for a save or delete. */
-function raise(entityName: string, type: 'save' | 'delete', fields: Row, extra: { OldValues?: Row; SaveSubType?: 'create' | 'update'; ChangedFieldNames?: string[] } = {}): void {
-    const baseEntity = { EntityInfo: { Name: entityName }, GetAll: (): Row => ({ ...fields }) };
+function raise(entityName: string, type: 'save' | 'delete', fields: Row, extra: { OldValues?: Row; SaveSubType?: 'create' | 'update'; ChangedFieldNames?: string[]; Writer?: { TransactionDepth: number } } = {}): void {
+    const baseEntity = { EntityInfo: { Name: entityName }, GetAll: (): Row => ({ ...fields }), ProviderToUse: extra.Writer };
     MJGlobal.Instance.RaiseEvent({
         component: baseEntity as unknown as BaseEntity, // test double: the members handleEntityEvent reads
         event: MJEventType.ComponentEvent,
@@ -977,12 +1001,13 @@ describe('UserCache staleness check after per-user reloads (MJ-126)', () => {
         expect(UserCache.StalenessLookbackMs).toBe(UserCache.MaxTransactionWaits * UserCache.TransactionWaitMs);
         const watermark = db.Newest as Date;
         // Stamped inside a transaction before the last tick's watermark, committed after it.
-        db.PutUserAt(B, 'grace@example.org', false, new Date(watermark.getTime() - UserCache.StalenessLookbackMs + 1000));
+        // C, not B: B's role row sits exactly at the watermark, so B is re-read with no lookback at all.
+        db.PutUserAt(C, 'linus@example.org', false, new Date(watermark.getTime() - UserCache.StalenessLookbackMs + 1000));
         db.PutUser(D, 'new@example.org');
         raise('MJ: Users', 'save', { ID: D }, { SaveSubType: 'create' });
         await until(() => store.Published.length === 1, 'local publish');
         expect(await cache.RefreshIfChangedInDatabase()).toBe(true);
-        expect(cache.UserByID(B)?.IsActive).toBe(false);
+        expect(cache.UserByID(C)?.IsActive).toBe(false);
         expect(db.FullUserReads).toBe(0);
     });
 
@@ -1213,5 +1238,200 @@ describe('An e-mail the cache does not hold (MJ-126)', () => {
         db.PutUser(D, 'late@example.org'); // created on another server a moment later
         expect(await cache.FindUser({ Email: 'late@example.org' })).toBeUndefined();
         expect((await cache.FindUser({ Email: 'late@example.org' }, { IgnoreRecentMiss: true }))?.ID).toBe(D);
+    });
+});
+
+/**
+ * Changes the per-user path cannot name (MJ-126): a renamed or deleted role, a write whose transaction outlived the
+ * wait, and a change made outside MJ that commits beyond the lookback. A rename or delete reloads every user; a timed-out
+ * write is re-read once on the next staleness tick; the rest is bounded by a periodic full reload that rides the
+ * staleness tick and never runs where that tick does not.
+ */
+describe('UserCache catches up on changes it cannot name (MJ-126)', () => {
+    /** The staleness tick interval these cases configure; the reconcile's random offset is at most one of these. */
+    const CHECK_MS = 60_000;
+    /** The reconcile interval these cases configure: the default, six hours. */
+    const RECONCILE_MS = 6 * 60 * 60 * 1000;
+    const savedWaits = { Max: UserCache.MaxTransactionWaits, Ms: UserCache.TransactionWaitMs };
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+        UserCache.MaxTransactionWaits = savedWaits.Max;
+        UserCache.TransactionWaitMs = savedWaits.Ms;
+    });
+
+    /** Moves the wall clock past the reconcile interval plus the largest offset, then runs the staleness tick. */
+    async function tickAfterReconcileInterval(): Promise<boolean> {
+        vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + RECONCILE_MS + CHECK_MS + 1 });
+        return cache.RefreshIfChangedInDatabase();
+    }
+
+    it('catches up a renamed role label after an unrelated write (the rename event)', async () => {
+        for (const row of db.Roles) row.Role = 'New label';
+        raise('MJ: Roles', 'save', { ID: MEMBER_ROLE, Name: 'New label' }, { SaveSubType: 'update', ChangedFieldNames: ['Name'] });
+        await settle();
+        db.PutUser(D, 'd@example.org');
+        await cache.RefreshIfChangedInDatabase(true);
+        expect(roleNames(cache.UserByID(A))).toEqual(['New label']);
+    });
+
+    it('catches up a renamed role label after an unrelated write (no event: the role stamp moved)', async () => {
+        db.RenameRole(MEMBER_ROLE, 'New label');
+        db.PutUser(D, 'd@example.org');
+        await cache.RefreshIfChangedInDatabase(true);
+        expect(roleNames(cache.UserByID(A))).toEqual(['New label']);
+    });
+
+    it('catches up a renamed role label after an unrelated write (no event: a late commit found by readChangedSince)', async () => {
+        // The newest role definition is far ahead, so a late-committed rename moves neither the role count nor its newest time.
+        db.RenameRoleAt(ADMIN_ROLE, 'Admin', new Date(Date.UTC(2027, 0, 1)));
+        await cache.RefreshNow();
+        const watermark = db.Newest as Date;
+        db.PutUser(D, 'd@example.org');
+        db.RenameRoleAt(MEMBER_ROLE, 'New label', new Date(watermark.getTime() - UserCache.StalenessLookbackMs + 1000));
+        db.Statements = [];
+        await cache.RefreshIfChangedInDatabase(true);
+        expect(db.DeltaReads).toHaveLength(1);
+        expect(roleNames(cache.UserByID(A))).toEqual(['New label']);
+    });
+
+    it('eventually sees a late profile edit after an unrelated write', async () => {
+        cache.StartStalenessChecks(CHECK_MS, RECONCILE_MS);
+        const at = (db.Newest as Date).getTime() - UserCache.StalenessLookbackMs - 1000;
+        db.PutUserAt(C, 'new-name@example.org', true, new Date(at));
+        db.PutUser(D, 'd@example.org');
+        await cache.RefreshIfChangedInDatabase(true);
+        await cache.RefreshIfChangedInDatabase(true); // the stamp has settled: this tick and the next see no change
+        db.Statements = [];
+        await tickAfterReconcileInterval();
+        expect(cache.UserByID(C)?.Email).toBe('new-name@example.org');
+        expect(db.FullUserReads).toBe(1);
+    });
+
+    it('a deleted role reloads every user', async () => {
+        db.DeleteRole(MEMBER_ROLE);
+        raise('MJ: Roles', 'delete', { ID: MEMBER_ROLE, Name: 'Member' }, { OldValues: { ID: MEMBER_ROLE, Name: 'Member' } });
+        await until(() => store.StampWrites === 1, 'the reload-everything notice');
+        expect(db.FullUserReads).toBe(1);
+        expect(roleNames(cache.UserByID(A))).toEqual([]);
+        expect(store.Published).toHaveLength(0);
+    });
+
+    it('a role save without a Name change does not reload every user', async () => {
+        raise('MJ: Roles', 'save', { ID: MEMBER_ROLE, Name: 'Member', Description: 'x' }, { SaveSubType: 'update', ChangedFieldNames: ['Description'] });
+        raise('MJ: Roles', 'save', { ID: D, Name: 'Brand new' }, { SaveSubType: 'create' });
+        await settle();
+        expect(db.Statements).toHaveLength(0);
+        expect(store.StampWrites).toBe(0);
+    });
+
+    it('a role update that carries no changed field names is treated as a rename', async () => {
+        db.RenameRoleAt(MEMBER_ROLE, 'New label', new Date(0)); // stamped long ago: only the event can tell
+        raise('MJ: Roles', 'save', { ID: MEMBER_ROLE, Name: 'New label' }, { SaveSubType: 'update' });
+        await until(() => db.FullUserReads === 1, 'the full reload');
+        expect(roleNames(cache.UserByID(A))).toEqual(['New label']);
+    });
+
+    it('an unchanged role table causes no full reload on the staleness tick (F-008)', async () => {
+        db.PutUser(B, 'grace@example.org', false);
+        expect(await cache.RefreshIfChangedInDatabase()).toBe(true);
+        expect(await cache.RefreshIfChangedInDatabase()).toBe(false);
+        expect(db.FullUserReads).toBe(0);
+        expect(cache.UserByID(B)?.IsActive).toBe(false);
+    });
+
+    it('an ID whose writer transaction timed out is retried once on the next staleness tick, then dropped', async () => {
+        UserCache.MaxTransactionWaits = 2;
+        UserCache.TransactionWaitMs = 5;
+        const writer = { TransactionDepth: 1 }; // never settles: a leaked handle
+        const committedAt = db.Users.get(B)?.__mj_UpdatedAt as Date; // the commit keeps an old time: the stamp does not move
+        raise('MJ: Users', 'save', { ID: B }, { SaveSubType: 'update', Writer: writer });
+        await until(() => store.Published.length === 1, 'the reload after the wait gave up');
+        expect(db.FilteredUserReads).toHaveLength(1);
+        db.PutUserAt(B, 'grace@example.org', false, committedAt); // commits after that read
+        expect(cache.UserByID(B)?.IsActive).toBe(true);
+
+        db.Statements = [];
+        expect(await cache.RefreshIfChangedInDatabase()).toBe(false); // the stamp has not moved
+        await until(() => cache.UserByID(B)?.IsActive === false, 'the retried reload');
+        expect(db.FilteredUserReads).toHaveLength(1);
+        expect(db.FullUserReads).toBe(0);
+
+        db.Statements = [];
+        await cache.RefreshIfChangedInDatabase();
+        await settle();
+        expect(db.FilteredUserReads).toHaveLength(0); // retried once only
+
+        // A retry whose wait gives up again is dropped, not deferred a second time.
+        const provider = fakeProvider();
+        await cache.Refresh(provider);
+        db.Statements = [];
+        const published = store.Published.length;
+        raise('MJ: Users', 'save', { ID: C }, { SaveSubType: 'update', Writer: writer });
+        await until(() => store.Published.length === published + 1, 'the second reload after the wait gave up');
+        expect(db.FilteredUserReads).toHaveLength(1);
+        (provider as unknown as { TransactionDepth: number }).TransactionDepth = 1; // test double: the retry's wait gives up too
+        db.Statements = [];
+        await cache.RefreshIfChangedInDatabase();
+        await until(() => store.Published.length === published + 2, 'the retry, after its wait gave up');
+        expect(db.FilteredUserReads).toHaveLength(1);
+        (provider as unknown as { TransactionDepth: number }).TransactionDepth = 0;
+        db.Statements = [];
+        await cache.RefreshIfChangedInDatabase();
+        await settle();
+        expect(db.FilteredUserReads).toHaveLength(0);
+    });
+
+    it('an ordinary single-user edit triggers no full reload', async () => {
+        cache.StartStalenessChecks(CHECK_MS, RECONCILE_MS);
+        db.PutUser(B, 'grace@example.org', false);
+        raise('MJ: Users', 'save', { ID: B }, { SaveSubType: 'update', ChangedFieldNames: ['IsActive'] });
+        await until(() => store.Published.length === 1, 'local publish');
+        await cache.RefreshIfChangedInDatabase();
+        expect(db.FullUserReads).toBe(0);
+        expect(cache.UserByID(B)?.IsActive).toBe(false);
+    });
+
+    it('reconcile 0 disables the sweep', async () => {
+        cache.StartStalenessChecks(CHECK_MS, 0);
+        expect(await tickAfterReconcileInterval()).toBe(false);
+        expect(db.FullUserReads).toBe(0);
+    });
+
+    it('the reconcile does not run before its interval', async () => {
+        cache.StartStalenessChecks(CHECK_MS, RECONCILE_MS);
+        vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + RECONCILE_MS - 1 });
+        expect(await cache.RefreshIfChangedInDatabase()).toBe(false);
+        expect(db.FullUserReads).toBe(0);
+    });
+
+    it("the reconcile calls the instance's RefreshNow, so a host wrapper is used", async () => {
+        cache.StartStalenessChecks(CHECK_MS, RECONCILE_MS);
+        const wrapper = vi.spyOn(cache, 'RefreshNow').mockResolvedValue(undefined);
+        await tickAfterReconcileInterval();
+        expect(wrapper).toHaveBeenCalledTimes(1);
+        expect(db.FullUserReads).toBe(0);
+    });
+
+    it('a failed reconcile run is retried at the next tick', async () => {
+        cache.StartStalenessChecks(CHECK_MS, RECONCILE_MS);
+        db.PutUserAt(C, 'new-name@example.org', true, new Date(0)); // outside any lookback: only the reconcile finds it
+        db.FailFullUserReads = 1;
+        expect(await tickAfterReconcileInterval()).toBe(false);
+        expect(db.FullUserReads).toBe(1);
+        expect(await cache.RefreshIfChangedInDatabase()).toBe(true);
+        expect(db.FullUserReads).toBe(2);
+        expect(cache.UserByID(C)?.Email).toBe('new-name@example.org');
+        db.Statements = [];
+        expect(await cache.RefreshIfChangedInDatabase()).toBe(false); // done: the next reconcile is an interval away
+        expect(db.FullUserReads).toBe(0);
+    });
+
+    it('a single-process trusted cache never runs the reconcile', async () => {
+        store.SharedAcrossProcesses = false;
+        cache.StartStalenessChecks(CHECK_MS, RECONCILE_MS);
+        expect(await tickAfterReconcileInterval()).toBe(false);
+        expect(db.Statements).toHaveLength(0);
     });
 });
