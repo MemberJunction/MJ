@@ -755,12 +755,31 @@ describe('Marketing Core cross-pillar check: 6-arm team-pass bandit', () => {
     const template = traffic.Events.find((e) => e.EventType === 'Custom' && e.Channel === 'Product' && UUIDsEqual(e.SplitTestVariantID, teamPassArmID('F')));
     const exposed = teamPassAssignments(traffic, 'F').filter((a) => a.ExposureCount > 0).slice(0, 20);
     for (const a of exposed) traffic.Events.push({ ...template, ID: DeterministicUUID(`tamper:error:${a.ID}`), VisitorID: a.VisitorID, OccurredAt: new Date(a.FirstExposedAt.getTime() + 60_000) });
-    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: traffic }), /Team Pass Checkout Errors F: .* armed and below the 0\.03 kill threshold/);
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: traffic }), /Team Pass Checkout Errors F: .* armed, positive, and below the 0\.03 kill threshold/);
   });
 
   it('fails when the weakest arm falls back into burn-in', async () => {
     const traffic = crossPillarTraffic();
     for (const a of teamPassAssignments(traffic, 'F').slice(0, 200)) Object.assign(a, { ExposureCount: 0, FirstExposedAt: null, LastExposedAt: null });
     await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: traffic }), /F: \d+ exposed ≥ MinSampleSizePerVariant 120/);
+  });
+
+  it('fails when teamPasses bounce, checkout-error, Split Test Expose, or Checkout Start telemetry is stripped', async () => {
+    const testID = WEB_STUDIO_WORLD.teamPassesSplitTest.ID;
+    const withoutBounce = crossPillarTraffic();
+    withoutBounce.Events = withoutBounce.Events.filter((e) => !(UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Custom' && e.Channel === 'Web'));
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: withoutBounce }), /Team Pass Bounce Rate .* armed, positive/);
+
+    const withoutErrors = crossPillarTraffic();
+    withoutErrors.Events = withoutErrors.Events.filter((e) => !(UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Custom' && e.Channel === 'Product'));
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: withoutErrors }), /Team Pass Checkout Errors .* armed, positive/);
+
+    const withoutExpose = crossPillarTraffic();
+    withoutExpose.Events = withoutExpose.Events.filter((e) => !(UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Split Test Expose'));
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: withoutExpose }), /Split Test Expose count \(0\) matches assignment exposures/);
+
+    const withoutStart = crossPillarTraffic();
+    withoutStart.Events = withoutStart.Events.filter((e) => !(UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Checkout Start'));
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: withoutStart }), /Checkout Start funnel \(0\) covers completes \+ errors/);
   });
 });

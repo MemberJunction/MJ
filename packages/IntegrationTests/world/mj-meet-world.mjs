@@ -293,6 +293,17 @@ async function setActiveRun(db, transcript, runID) {
   );
 }
 
+function isConstraintError(error) {
+  if (!error || typeof error !== 'object') return false;
+  const code = String(error.code ?? '');
+  const number = Number(error.number ?? error.errcode ?? NaN);
+  if (code.startsWith('23')) return true;
+  if ([2627, 2601, 547, 515].includes(number)) return true;
+  if (code === 'ERR_SQLITE_ERROR' && [19, 275, 531, 787, 1043, 1299, 1555, 1811, 2067, 2579, 2835, 3091].includes(number)) return true;
+  const message = String(error.message ?? '');
+  return /UNIQUE constraint failed|PRIMARY KEY constraint failed|FOREIGN KEY constraint failed|CHECK constraint failed|NOT NULL constraint failed|duplicate key|violates (?:unique|foreign key|check|not-null) constraint|Violation of (?:PRIMARY|UNIQUE) KEY constraint/i.test(message);
+}
+
 // A check borrows existing rows read-only. Standalone seeding can still repair
 // changed fixtures. Keep the same ledger through both idempotency passes.
 export async function SeedMjMeetWorld(db, now = MJ_MEET_NOW, run = null) {
@@ -306,11 +317,18 @@ export async function SeedMjMeetWorld(db, now = MJ_MEET_NOW, run = null) {
       if (previous && run) continue;
       const fields = Object.keys(row).filter(f => f !== 'ActiveTranscriptionRunID');
       if (!previous) {
-        if (run) (run.inserted[key] ??= []).push(row);
-        await db.query(
-          `INSERT INTO ${table(name)} (${fields.map(quote).join(', ')}) VALUES (${list(fields)})`,
-          fields.map(f => row[f]),
-        );
+        try {
+          await db.query(
+            `INSERT INTO ${table(name)} (${fields.map(quote).join(', ')}) VALUES (${list(fields)})`,
+            fields.map(f => row[f]),
+          );
+          if (run) (run.inserted[key] ??= []).push(row);
+        } catch (error) {
+          // Record the row for compensation only when the write may have committed
+          // (e.g. a post-insert transport drop); never delete a row another writer owns.
+          if (run && !isConstraintError(error)) (run.inserted[key] ??= []).push(row);
+          throw error;
+        }
       } else {
         const changed = fields.filter(f => f !== 'ID' && previous[f] !== row[f]);
         if (!changed.length) continue;

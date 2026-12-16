@@ -406,11 +406,11 @@ export const WEB_STUDIO_WORLD = Object.freeze({
             Custom: { UniformExplorationDays: 14, RampExponent: 0.5, ExposeRate: 0.96 },
         },
         Variants: [
-            { ID: id('variant:teamPasses:A'), VariantKey: 'A', Name: 'Standard Team Seat Grid', IsControl: true, IsHoldout: false, TrafficWeight: 7, ConversionRate: 0.065, BounceRate: 0.44, CheckoutErrorRate: 0.01 },
-            { ID: id('variant:teamPasses:B'), VariantKey: 'B', Name: 'Volume Tier Calculator', IsControl: false, IsHoldout: false, TrafficWeight: 10, ConversionRate: 0.095, BounceRate: 0.39, CheckoutErrorRate: 0.012 },
-            { ID: id('variant:teamPasses:C'), VariantKey: 'C', Name: 'Executive ROI Brief + 5-Pack', IsControl: false, IsHoldout: false, TrafficWeight: 24, ConversionRate: 0.132, BounceRate: 0.35, CheckoutErrorRate: 0.009 },
-            { ID: id('variant:teamPasses:D'), VariantKey: 'D', Name: 'Interactive Seat Bundler + Priority Workshop', IsControl: false, IsHoldout: false, TrafficWeight: 47, ConversionRate: 0.185, BounceRate: 0.28, CheckoutErrorRate: 0.008 },
-            { ID: id('variant:teamPasses:E'), VariantKey: 'E', Name: 'All-Inclusive VIP Team Pass', IsControl: false, IsHoldout: false, TrafficWeight: 7, ConversionRate: 0.082, BounceRate: 0.41, CheckoutErrorRate: 0.014 },
+            { ID: id('variant:teamPasses:A'), VariantKey: 'A', Name: 'Standard Team Seat Grid', IsControl: true, IsHoldout: false, TrafficWeight: 5, ConversionRate: 0.065, BounceRate: 0.44, CheckoutErrorRate: 0.01 },
+            { ID: id('variant:teamPasses:B'), VariantKey: 'B', Name: 'Volume Tier Calculator', IsControl: false, IsHoldout: false, TrafficWeight: 5.035, ConversionRate: 0.095, BounceRate: 0.39, CheckoutErrorRate: 0.012 },
+            { ID: id('variant:teamPasses:C'), VariantKey: 'C', Name: 'Executive ROI Brief + 5-Pack', IsControl: false, IsHoldout: false, TrafficWeight: 8.528, ConversionRate: 0.139, BounceRate: 0.35, CheckoutErrorRate: 0.009 },
+            { ID: id('variant:teamPasses:D'), VariantKey: 'D', Name: 'Interactive Seat Bundler + Priority Workshop', IsControl: false, IsHoldout: false, TrafficWeight: 71.437, ConversionRate: 0.185, BounceRate: 0.28, CheckoutErrorRate: 0.008 },
+            { ID: id('variant:teamPasses:E'), VariantKey: 'E', Name: 'All-Inclusive VIP Team Pass', IsControl: false, IsHoldout: false, TrafficWeight: 5, ConversionRate: 0.082, BounceRate: 0.41, CheckoutErrorRate: 0.014 },
             { ID: id('variant:teamPasses:F'), VariantKey: 'F', Name: 'Early-Bird Invoice Request Path', IsControl: false, IsHoldout: false, TrafficWeight: 5, ConversionRate: 0.052, BounceRate: 0.47, CheckoutErrorRate: 0.018 },
         ],
         Goals: [
@@ -1458,47 +1458,54 @@ function addTeamPassesTraffic(ctx) {
 
 function addTeamPassesVisitor(ctx, r) {
     const t = WEB_STUDIO_WORLD.teamPassesSplitTest;
+    const v = r.variant;
     const key = `teams-${r.i}`;
     const visitorID = id(`visitor:${key}`);
     const utm = pickUtm(r.rand());
     const url = WebStudioPageURL('teams');
     const firstExposedAt = r.assignedAt + TEAM_PASSES_EXPOSE_DELAY_MS;
-    const exposureTimes = r.exposed ? (r.rand() < TEAM_PASSES_REPEAT_EXPOSURE_SHARE ? [firstExposedAt, firstExposedAt + REPEAT_EXPOSURE_GAP_MS] : [firstExposedAt]) : [];
+    const outcome = r.exposed ? quota(r.j) : 1;
+    const willConvert = r.exposed && outcome < v.ConversionRate;
+    const willError = r.exposed && !willConvert && outcome < v.ConversionRate + v.CheckoutErrorRate;
+    const willBounce = r.exposed && !willConvert && !willError && r.rand() < v.BounceRate / (1 - v.ConversionRate - v.CheckoutErrorRate);
+    // Bounced visitors leave after 9 seconds and never emit a repeat exposure 4 minutes later.
+    const repeatExposure = r.exposed && !willBounce && r.rand() < TEAM_PASSES_REPEAT_EXPOSURE_SHARE;
+    const exposureTimes = r.exposed ? (repeatExposure ? [firstExposedAt, firstExposedAt + REPEAT_EXPOSURE_GAP_MS] : [firstExposedAt]) : [];
+    const lastSeenAt = willBounce ? firstExposedAt + 9 * SECOND_MS : r.assignedAt + 20 * MINUTE_MS;
     const first = touch(r.assignedAt, `${url}?utm_source=${utm.UTMSource}&utm_medium=${utm.UTMMedium}&utm_campaign=${t.CampaignCode}`, utm, t.CampaignCode);
     ctx.visitors.push(visitorRow({
         ID: visitorID, VisitorKeyHash: visitorKeyHash(key), FirstTouchAttribution: JSON.stringify(first), LastTouchAttribution: JSON.stringify({ ...first, PageURL: url }),
-        Configuration: JSON.stringify(consentedConfiguration(pickJurisdiction(r.rand()))), FirstSeenAt: new Date(r.assignedAt), LastSeenAt: new Date(r.assignedAt + 20 * MINUTE_MS),
+        Configuration: JSON.stringify(consentedConfiguration(pickJurisdiction(r.rand()))), FirstSeenAt: new Date(r.assignedAt), LastSeenAt: new Date(lastSeenAt),
     }));
-    ctx.assignments.push(assignmentRow(ctx, 'teamPasses', r.variant.VariantKey, key, visitorID, {
+    ctx.assignments.push(assignmentRow(ctx, 'teamPasses', v.VariantKey, key, visitorID, {
         AssignedAt: new Date(r.assignedAt), FirstExposedAt: r.exposed ? new Date(exposureTimes[0]) : null, LastExposedAt: r.exposed ? new Date(exposureTimes.at(-1)) : null, ExposureCount: exposureTimes.length,
     }));
     const base = {
-        VisitorID: visitorID, SourceEntityID: ctx.ids.pagesEntity, SourceRecordID: ctx.ids.pages.teams, PageURL: url, SplitTestID: ctx.ids.tests.teamPasses, SplitTestVariantID: ctx.ids.arms.teamPasses[r.variant.VariantKey],
+        VisitorID: visitorID, SourceEntityID: ctx.ids.pagesEntity, SourceRecordID: ctx.ids.pages.teams, PageURL: url, SplitTestID: ctx.ids.tests.teamPasses, SplitTestVariantID: ctx.ids.arms.teamPasses[v.VariantKey],
         CampaignCode: t.CampaignCode, UTMSource: utm.UTMSource, UTMMedium: utm.UTMMedium, UTMCampaign: t.CampaignCode, ReferrerHost: utm.ReferrerHost, SessionID: `ws-teams-${r.i}`,
     };
     ctx.events.push(eventRow(ctx, `${key}:view`, { ...base, EventType: 'Page View', OccurredAt: new Date(r.assignedAt) }));
-    exposureTimes.forEach((at, k) => ctx.events.push(eventRow(ctx, k === 0 ? `${key}:expose` : `${key}:expose:${k}`, { ...base, EventType: 'Split Test Expose', Properties: { ExposureNumber: k + 1, Path: r.variant.Name }, OccurredAt: new Date(at) })));
-    if (r.exposed) addTeamPassesOutcome(ctx, r, key, base, firstExposedAt);
+    exposureTimes.forEach((at, k) => ctx.events.push(eventRow(ctx, k === 0 ? `${key}:expose` : `${key}:expose:${k}`, { ...base, EventType: 'Split Test Expose', Properties: { ExposureNumber: k + 1, Path: v.Name }, OccurredAt: new Date(at) })));
+    if (r.exposed) addTeamPassesOutcome(ctx, r, key, base, firstExposedAt, { willConvert, willError, willBounce });
 }
 
 /**
  * An exposed visitor's outcome from an exact per-arm quota (designed rates, no clumping): checkout
  * (`ConversionRate`), a failed checkout (`CheckoutErrorRate`), otherwise a bounce at the arm's
- * `BounceRate` (or a plain browse).
+ * `BounceRate` (or a plain browse). Arm C is the fixed 5-pack offer so its checkouts always buy 5 seats.
  */
-function addTeamPassesOutcome(ctx, r, key, base, exposedAt) {
+function addTeamPassesOutcome(ctx, r, key, base, exposedAt, flags) {
     const v = r.variant;
-    const outcome = quota(r.j);
     const checkout = { ...base, Channel: 'Product' };
-    if (outcome < v.ConversionRate + v.CheckoutErrorRate) {
+    if (flags.willConvert || flags.willError) {
         ctx.events.push(eventRow(ctx, `${key}:checkout-start`, { ...checkout, EventType: 'Checkout Start', Properties: { Path: v.Name }, OccurredAt: new Date(exposedAt + 4 * MINUTE_MS) }));
     }
-    if (outcome < v.ConversionRate) {
-        const seats = 3 + Math.floor(r.rand() * 10);
+    if (flags.willConvert) {
+        const seats = v.VariantKey === 'C' ? 5 : 3 + Math.floor(r.rand() * 10);
         ctx.events.push(eventRow(ctx, `${key}:checkout-complete`, { ...checkout, EventType: 'Checkout Complete', Properties: { Item: 'Enterprise team pass', Seats: seats, Path: v.Name }, OccurredAt: new Date(exposedAt + 9 * MINUTE_MS) }));
-    } else if (outcome < v.ConversionRate + v.CheckoutErrorRate) {
+    } else if (flags.willError) {
         ctx.events.push(eventRow(ctx, `${key}:checkout-error`, { ...checkout, EventType: 'Custom', Properties: { EventName: 'checkout-error', Code: v.VariantKey === 'F' ? 'invoice_validation_failed' : 'card_declined' }, OccurredAt: new Date(exposedAt + 6 * MINUTE_MS) }));
-    } else if (r.rand() < v.BounceRate / (1 - v.ConversionRate - v.CheckoutErrorRate)) {
+    } else if (flags.willBounce) {
         ctx.events.push(eventRow(ctx, `${key}:bounce`, { ...base, EventType: 'Custom', Properties: { EventName: 'bounce', DwellSeconds: Math.round(3 + r.rand() * 9) }, OccurredAt: new Date(exposedAt + 9 * SECOND_MS) }));
     }
 }
@@ -1631,19 +1638,18 @@ function addUnconsentedVisitors(ctx) {
 
 // ── Outcome counting (mirrors the server engine's matching rules) ────────────────────────────
 
-function eventName(e) {
-    if (!e.Properties) return null;
-    try {
-        return JSON.parse(e.Properties).EventName ?? null;
-    } catch {
-        return null;
-    }
-}
-
+// Mirrors SplitTestEngine.matchesEngagementGoalConfig exactly (no Custom.EventName filter).
 function goalMatches(goal, e) {
     const cfg = goal.Configuration;
-    if (e.EventType !== cfg.EventType || e.Channel !== cfg.Channel) return false;
-    return !cfg.Custom?.EventName || eventName(e) === cfg.Custom.EventName;
+    const explicitEventType = cfg?.EventType?.trim() || null;
+    if (e.EventType === 'Split Test Expose' && explicitEventType !== 'Split Test Expose') return false;
+    const requiredEventType = explicitEventType ?? 'Split Test Goal';
+    if (e.EventType !== requiredEventType) return false;
+    if (!cfg) return true;
+    if (cfg.Channel && e.Channel !== cfg.Channel) return false;
+    if (cfg.SourceEntityID && !UUIDsEqual(e.SourceEntityID ?? '', cfg.SourceEntityID)) return false;
+    if (cfg.SourceRecordID && e.SourceRecordID !== cfg.SourceRecordID) return false;
+    return true;
 }
 
 /** True when an assignment was exposed at least once (SplitTestEngine: `ExposureCount > 0`). */
@@ -1741,9 +1747,9 @@ export function CountGoalOutcomes(traffic, ids) {
     return CountSplitTestOutcomes(traffic, 'hero', ids);
 }
 
-/** Truncates one test's rows to what existed at `cutoff`: later assignments, exposures and events vanish. */
+/** Truncates one test's rows to `[start, cutoff)` so cumulative counts match daily intervals. */
 function trafficAsOf(assignments, events, cutoff) {
-    const before = (date) => date != null && new Date(date).getTime() <= cutoff;
+    const before = (date) => date != null && new Date(date).getTime() < cutoff;
     return {
         Assignments: assignments.filter((a) => before(a.AssignedAt)).map((a) => (before(a.FirstExposedAt) ? a : { ...a, FirstExposedAt: null, LastExposedAt: null, ExposureCount: 0 })),
         Events: events.filter((e) => before(e.OccurredAt)),
@@ -2088,18 +2094,20 @@ async function seedTraffic(db, refs, now) {
     const traffic = BuildTraffic(now, ids);
     await upsert(db, 'Visitor', traffic.Visitors);
     const existingAssignments = await loadExistingAssignments(db, Object.values(refs.tests).map((t) => t.testID), traffic.Assignments.map((a) => a.ID));
-    await upsert(db, 'SplitTestAssignment', ReconcileSeedAssignments(traffic.Assignments, existingAssignments));
+    const reconciledAssignments = ReconcileSeedAssignments(traffic.Assignments, existingAssignments);
+    await upsert(db, 'SplitTestAssignment', reconciledAssignments);
     await upsert(db, 'EngagementEvent', traffic.Events);
     await pruneStaleEvents(db, traffic);
-    const outcomes = Object.fromEntries(ListWebStudioSplitTests().map((t) => [t.Key, CountSplitTestOutcomes(traffic, t.Key, ids)]));
+    const reconciledTraffic = { ...traffic, Assignments: reconciledAssignments };
+    const outcomes = Object.fromEntries(ListWebStudioSplitTests().map((t) => [t.Key, CountSplitTestOutcomes(reconciledTraffic, t.Key, ids)]));
     await seedSnapshots(db, refs, outcomes, now);
-    return { traffic, outcomes };
+    return { traffic: reconciledTraffic, outcomes };
 }
 
 /** Every existing assignment of the seed's split tests OR carrying one of the seed's deterministic IDs. */
 async function loadExistingAssignments(db, testIDs, plannedIDs) {
     const rows = await db.exec(
-        `SELECT ID, SplitTestID, SubjectKind, SubjectKey, VisitorID, EntityID, RecordID, PromotedFromVisitorID FROM ${db.table('SplitTestAssignment')}
+        `SELECT ID, SplitTestID, SubjectKind, SubjectKey, VisitorID, EntityID, RecordID, PromotedFromVisitorID, SplitTestVariantID, ExposureCount, FirstExposedAt, LastExposedAt FROM ${db.table('SplitTestAssignment')}
          WHERE SplitTestID IN (SELECT CAST([value] AS UNIQUEIDENTIFIER) FROM OPENJSON(@tests))
             OR ID IN (SELECT CAST([value] AS UNIQUEIDENTIFIER) FROM OPENJSON(@ids))`,
         { tests: JSON.stringify(testIDs), ids: JSON.stringify(plannedIDs) },
@@ -2112,14 +2120,25 @@ const sameSubjectKey = (a, b) => a != null && b != null && String(a).toLowerCase
 /** True when `existing` is the planned row after SplitTestEngine promoted its visitor to a principal / user. */
 const isPromotionOf = (existing, planned) => existing.SubjectKind !== 'Visitor' && UUIDsEqual(existing.SplitTestID, planned.SplitTestID) && existing.PromotedFromVisitorID != null && UUIDsEqual(existing.PromotedFromVisitorID, planned.VisitorID);
 
+/** True when `owned` is a secondary visitor row retained & aligned as a zero-exposure alias to an already-promoted principal. */
+function isAlignedAliasOf(owned, planned, promotedPrincipalsForTest) {
+    if (owned.SubjectKind !== 'Visitor' || !sameSubjectKey(owned.SubjectKey, planned.SubjectKey)) return false;
+    if (owned.ExposureCount == null || Number(owned.ExposureCount) !== 0 || owned.FirstExposedAt != null || owned.LastExposedAt != null || owned.SplitTestVariantID == null) return false;
+    const wasMutatedByEngine = (planned.ExposureCount ?? 0) > 0 || !UUIDsEqual(owned.SplitTestVariantID, planned.SplitTestVariantID);
+    return wasMutatedByEngine && promotedPrincipalsForTest.some((p) => !UUIDsEqual(p.PromotedFromVisitorID, planned.VisitorID) && UUIDsEqual(p.SplitTestVariantID, owned.SplitTestVariantID));
+}
+
 /** Reconciles one planned assignment against the row (if any) that already carries its deterministic ID. */
-function reconcileByID(planned, owned) {
+function reconcileByID(planned, owned, promotedPrincipalsForTest) {
     if (!UUIDsEqual(owned.SplitTestID, planned.SplitTestID)) {
         throw new Error(`Refusing to overwrite non-seed SplitTestAssignment row '${owned.ID}': it belongs to split test '${owned.SplitTestID}', not '${planned.SplitTestID}'.`);
     }
     if (isPromotionOf(owned, planned)) {
         // Keep the engine's promotion (principal identity) — reseeding refreshes only the measured columns.
         return { ...planned, SubjectKind: owned.SubjectKind, SubjectKey: owned.SubjectKey, EntityID: owned.EntityID, RecordID: owned.RecordID, PromotedFromVisitorID: owned.PromotedFromVisitorID };
+    }
+    if (isAlignedAliasOf(owned, planned, promotedPrincipalsForTest)) {
+        return { ...planned, SplitTestVariantID: owned.SplitTestVariantID, ExposureCount: 0, FirstExposedAt: null, LastExposedAt: null };
     }
     if (sameSubjectKey(owned.SubjectKey, planned.SubjectKey) || sameSubjectKey(owned.SubjectKey, LegacyVisitorSubjectKey(planned.VisitorID))) return planned;
     throw new Error(`Refusing to overwrite SplitTestAssignment row '${owned.ID}': its subject '${owned.SubjectKey}' is not the seed's visitor '${planned.SubjectKey}'.`);
@@ -2131,12 +2150,14 @@ function reconcileByID(planned, owned) {
  *   - a legacy row (`visitor:<uuid>` SubjectKey from an earlier seed) with the same ID is rewritten to
  *     the canonical `v:<uuid>` key in place — never a second row, never a unique-key collision;
  *   - a row the SplitTestEngine has since PROMOTED to a principal keeps its promoted subject;
+ *   - a secondary visitor row retained & aligned (`ExposureCount = 0`) keeps its aligned variant & zero exposures;
  *   - a row with a different ID that already owns the planned `(SplitTestID, SubjectKey)` natural key,
  *     or a same-ID row for another test / subject, is foreign: the seed refuses to touch it.
  */
 export function ReconcileSeedAssignments(planned, existing) {
     const byID = new Map(existing.map((row) => [String(row.ID).toLowerCase(), row]));
     const byNaturalKey = new Map(existing.map((row) => [`${String(row.SplitTestID).toLowerCase()}|${String(row.SubjectKey).toLowerCase()}`, row]));
+    const promotedByTest = GroupByUUID(existing.filter((row) => row.SubjectKind !== 'Visitor' && row.PromotedFromVisitorID != null), (row) => row.SplitTestID);
     const mergedPrincipalByTestAndVisitor = new Map(
         existing
             .filter((row) => row.SubjectKind !== 'Visitor' && row.PromotedFromVisitorID != null)
@@ -2149,7 +2170,7 @@ export function ReconcileSeedAssignments(planned, existing) {
                 throw new Error(`Refusing to overwrite non-seed SplitTestAssignment row '${owner.ID}' that owns (${row.SplitTestID}, ${row.SubjectKey}). Run the Web Studio seed against an isolated database.`);
             }
             const owned = byID.get(String(row.ID).toLowerCase());
-            if (owned) return reconcileByID(row, owned);
+            if (owned) return reconcileByID(row, owned, promotedByTest.Get(row.SplitTestID) ?? []);
             // If SplitTestEngine merged this visitor into an already-existing principal assignment and deleted
             // the original visitor row, do not resurrect the deleted visitor assignment on reseed.
             const merged = mergedPrincipalByTestAndVisitor.get(`${String(row.SplitTestID).toLowerCase()}|${String(row.VisitorID).toLowerCase()}`);
@@ -2159,13 +2180,15 @@ export function ReconcileSeedAssignments(planned, existing) {
 }
 
 const LEGACY_ORIGIN_NEXT_EVENT_SUFFIXES = ['view', 'expose', 'form-start', 'form-submit', 'checkout-start', 'checkout-error', 'checkout-complete', 'bounce', 'agenda'];
+const LEGACY_ORIGIN_NEXT_PROPERTY_KEYS = new Set(['FormKey', 'EventName', 'Code', 'Item', 'DwellSeconds', 'UserAgentClass']);
+const LEGACY_ORIGIN_NEXT_EVENT_NAMES = new Set(['bounce', 'checkout-error']);
 let cachedLegacyOriginNextEventIDs = null;
 
 function legacyOriginNextEventIDs() {
     if (cachedLegacyOriginNextEventIDs) return cachedLegacyOriginNextEventIDs;
     const keys = [];
     for (let i = 0; i < 1100; i++) keys.push(`traffic-${i}`);
-    for (let i = 1; i <= 6; i++) keys.push(`anon-${i}`);
+    for (let i = 1; i <= 5; i++) keys.push(`anon-${i}`);
     keys.push('elena', 'marcus', 'priya', 'theo', 'ana');
     const set = new Set([id('event:crawler:view').toLowerCase(), id('event:crawler:expose').toLowerCase()]);
     for (const k of keys) {
@@ -2175,9 +2198,19 @@ function legacyOriginNextEventIDs() {
     return set;
 }
 
-/** True when `id` is one of the deterministic `origin/next` Web Studio seed event IDs (before the marker existed). */
+/** True when `event` matches one of the deterministic `origin/next` Web Studio seed events (before the marker existed) without foreign properties. */
 export function IsLegacyOriginNextSeedEvent(event) {
-    return event?.ID != null && legacyOriginNextEventIDs().has(String(event.ID).toLowerCase());
+    if (event?.ID == null || !legacyOriginNextEventIDs().has(String(event.ID).toLowerCase())) return false;
+    if (event.Properties == null || event.Properties === '') return true;
+    let parsed;
+    try {
+        parsed = typeof event.Properties === 'string' ? JSON.parse(event.Properties) : event.Properties;
+    } catch {
+        return false;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    if (!Object.keys(parsed).every((k) => LEGACY_ORIGIN_NEXT_PROPERTY_KEYS.has(k))) return false;
+    return parsed.EventName == null || LEGACY_ORIGIN_NEXT_EVENT_NAMES.has(parsed.EventName);
 }
 
 /**

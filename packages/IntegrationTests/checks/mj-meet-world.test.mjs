@@ -411,5 +411,25 @@ for (const platform of ['sqlserver', 'postgresql']) {
       assert.equal(threw, true);
       assert.equal(countMjMeetWorldRecords(await readMjMeetWorld(db)), 0);
     });
+
+    it('never deletes a row inserted concurrently before INSERT collides on primary key', async t => {
+      const db = database(t);
+      const query = db.query;
+      let userInserts = 0;
+      let collided = false;
+      db.query = async (sql, params) => {
+        if (sql.startsWith('INSERT INTO') && /\.(?:\[User\]|"User") /.test(sql) && ++userInserts === 2 && !collided) {
+          collided = true;
+          // Simulate a concurrent writer committing Users[1] between readMjMeetWorld and INSERT.
+          await query(sql, params);
+        }
+        return query(sql, params);
+      };
+      await assert.rejects(runMjMeetWorldCheck(db), /UNIQUE constraint failed/);
+      assert.equal(collided, true);
+      const surviving = await readMjMeetWorld(db);
+      assert.equal(surviving.Users.length, 1, 'concurrently committed User row must not be deleted');
+      assert.equal(surviving.Users[0].ID, world.Users[1].ID);
+    });
   });
 }

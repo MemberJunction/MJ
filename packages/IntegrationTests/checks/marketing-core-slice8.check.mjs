@@ -23,7 +23,7 @@ import {
   MJVisitorEntity,
 } from '../../MJCoreEntities/dist/index.js';
 import { CommsSurfaceAdapter, ExtractCarryoverTokenFromURL } from '../../SplitTestsClient/dist/index.js';
-import { ComputeGoalStatistics, EvaluateGuardrailBreaches, SplitTestEngine, VerifyCarryoverToken } from '../../SplitTests/dist/index.js';
+import { ComputeBanditWeights, ComputeGoalStatistics, EvaluateGuardrailBreaches, SplitTestEngine, VerifyCarryoverToken } from '../../SplitTests/dist/index.js';
 import { MARKETING_CORE_DEMO_DOMAIN, MARKETING_CORE_WORLD } from '../world/marketing-core-world.mjs';
 import { CompileBrandKitCssVariables } from '../../PublicPagesCore/dist/index.js';
 // The classifier's own leaf module: `visitors/index.js` also loads the server config (needs a database).
@@ -1799,10 +1799,23 @@ function assertTeamPassesStatistics(engine, entry, summary) {
   const observedOrder = [...stats].sort((a, b) => b.ConversionRate - a.ConversionRate).map((s) => s.VariantKey);
   assert.deepEqual(observedOrder, designedOrder, 'observed conversion rates keep the designed separation across all six arms');
   assert.equal(new Set(stats.map((s) => s.ConversionRate)).size, stats.length, 'no two arms tie on conversion rate');
-  return { Leader: leader.VariantKey, LeaderPBest: leader.BayesianProbBeatBest, PBestSum: pBestSum, RateOrder: observedOrder };
+  const bandit = ComputeBanditWeights(
+    entry.Variants.map((v, i) => ({
+      VariantID: v.ID, VariantKey: v.VariantKey, IsHoldout: v.IsHoldout === true, TrafficWeight: v.TrafficWeight,
+      ExposedCount: engine.Metrics[primary.Name][i].ExposedCount, ConversionsCount: engine.Metrics[primary.Name][i].ConversionsCount,
+      BayesianProbBeatBest: stats[i].BayesianProbBeatBest,
+    })),
+    {
+      Strategy: entry.Test.PartitionStrategy, Direction: primary.Direction, MinSampleSizePerVariant: entry.Test.MinSampleSizePerVariant,
+      MinWeightFloor: entry.Test.Configuration.BanditMinWeightFloor, Seed: WEB_STUDIO_WORLD.rngSeed,
+    },
+  );
+  assert.equal(bandit.InBurnIn, false);
+  assert.equal(bandit.WeightsShifted, false, 'teamPasses TrafficWeight matches real ComputeBanditWeights');
+  return { Leader: leader.VariantKey, LeaderPBest: leader.BayesianProbBeatBest, PBestSum: pBestSum, RateOrder: observedOrder, WeightsShifted: bandit.WeightsShifted };
 }
 
-/** Every arm has exited burn-in (fixture AND engine), and both guardrails are armed and healthy on every arm. */
+/** Every arm has exited burn-in (fixture AND engine), and both guardrails have positive sub-threshold telemetry on every arm. */
 function assertTeamPassesGuardrails(traffic, engine, entry) {
   const outcomes = CountSplitTestOutcomes(traffic, 'teamPasses');
   const minSample = entry.Test.MinSampleSizePerVariant;
@@ -1811,9 +1824,31 @@ function assertTeamPassesGuardrails(traffic, engine, entry) {
   assert.equal(engine.InBurnIn, false, 'real SplitTestEngine: InBurnIn === false on the 6-arm test');
   const guardrails = EvaluateGuardrails(outcomes, entry.Goals, minSample);
   assert.equal(guardrails.length, 2 * TEAM_PASSES_ARM_KEYS.length, 'two guardrails × six arms');
-  for (const g of guardrails) assert.ok(g.Armed && !g.Breach && !g.Warning, `${g.Goal} ${g.Key}: ${g.Rate} armed and below the ${g.KillThreshold} kill threshold`);
+  for (const g of guardrails) assert.ok(g.Armed && !g.Breach && !g.Warning && g.Rate > 0, `${g.Goal} ${g.Key}: ${g.Rate} armed, positive, and below the ${g.KillThreshold} kill threshold`);
   assert.deepEqual(EvaluateEngineGuardrails(engine), [], 'the real engine finds no guardrail breach on any of the six arms');
+  for (const goal of entry.Goals.filter((g) => g.Configuration?.Custom?.EventName)) {
+    const collisions = traffic.Events.filter((e) => !e.IsMachineEvent && UUIDsEqual(e.SplitTestID, entry.Test.ID) && e.EventType === goal.Configuration.EventType && e.Channel === goal.Configuration.Channel && parseConfig(e.Properties)?.EventName !== goal.Configuration.Custom.EventName);
+    assert.equal(collisions.length, 0, `${goal.Name}: zero unrelated human Custom events on (${goal.Configuration.EventType}, ${goal.Configuration.Channel})`);
+  }
   return guardrails;
+}
+
+/** Positive funnel & exposure telemetry presence for teamPasses (catches stripped Expose / Checkout Start / guardrail rows). */
+function assertTeamPassesTelemetry(traffic, entry) {
+  const testEvents = traffic.Events.filter((e) => !e.IsMachineEvent && UUIDsEqual(e.SplitTestID, entry.Test.ID));
+  const exposes = testEvents.filter((e) => e.EventType === 'Split Test Expose');
+  const exposedAssignments = traffic.Assignments.filter((a) => UUIDsEqual(a.SplitTestID, entry.Test.ID) && (a.ExposureCount ?? 0) > 0);
+  const expectedExposeEvents = exposedAssignments.reduce((n, a) => n + a.ExposureCount, 0);
+  assert.ok(exposes.length > 0 && exposes.length === expectedExposeEvents, `teamPasses Split Test Expose count (${exposes.length}) matches assignment exposures (${expectedExposeEvents})`);
+  const starts = testEvents.filter((e) => e.EventType === 'Checkout Start' && e.Channel === 'Product');
+  const completes = testEvents.filter((e) => e.EventType === 'Checkout Complete' && e.Channel === 'Product');
+  const errors = testEvents.filter((e) => e.EventType === 'Custom' && e.Channel === 'Product' && parseConfig(e.Properties)?.EventName === 'checkout-error');
+  const bounces = testEvents.filter((e) => e.EventType === 'Custom' && e.Channel === 'Web' && parseConfig(e.Properties)?.EventName === 'bounce');
+  assert.ok(starts.length > 0 && starts.length >= completes.length + errors.length, `teamPasses Checkout Start funnel (${starts.length}) covers completes + errors (${completes.length + errors.length})`);
+  assert.ok(errors.length > 0 && bounces.length > 0, 'teamPasses carries positive bounce and checkout-error telemetry');
+  const startedVisitors = new UUIDSet(starts.map((e) => e.VisitorID));
+  for (const e of [...completes, ...errors]) assert.ok(startedVisitors.Has(e.VisitorID), `${e.ID} is preceded by a Checkout Start`);
+  return { ExposeEvents: exposes.length, CheckoutStarts: starts.length, Bounces: bounces.length, CheckoutErrors: errors.length };
 }
 
 /** Pooled new-assignment share per arm across `days`. */
@@ -1871,10 +1906,11 @@ export async function RunTeamPassesBanditCheck(traffic, now) {
   const summary = MARKETING_CORE_WORLD.adaptiveMultiArmSplitTest;
   assertTeamPassesDesign(entry, summary);
   const engine = await ComputeWebStudioEngineGoalMetrics(traffic, 'teamPasses');
-  const statistics = assertTeamPassesStatistics(engine, entry, summary);
   const guardrails = assertTeamPassesGuardrails(traffic, engine, entry);
+  const telemetry = assertTeamPassesTelemetry(traffic, entry);
+  const statistics = assertTeamPassesStatistics(engine, entry, summary);
   const ramp = assertTeamPassesTrajectories(traffic, now, entry, summary);
-  return { ...statistics, InBurnIn: engine.InBurnIn, Guardrails: guardrails, Ramp: ramp };
+  return { ...statistics, InBurnIn: engine.InBurnIn, Guardrails: guardrails, Telemetry: telemetry, Ramp: ramp };
 }
 
 /**
