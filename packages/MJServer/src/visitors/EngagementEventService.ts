@@ -1106,7 +1106,7 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
                         provider,
                     );
                     await CoreVisitorService.Instance.AnonymizeEngagementEventIDs([eventID], contextUser, provider, {
-                        ClearVisitorLink: attrBlock === 'opted_out',
+                        ClearVisitorLink: attrBlock !== 'erased',
                     });
                     return { Status: 'consent_skipped' };
                 }
