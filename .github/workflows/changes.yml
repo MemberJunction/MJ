@@ -238,6 +238,7 @@ jobs:
               exit 1
             fi
           done
+          ./.github/scripts/validate-migration-filenames.sh
 
       - name: Check migration timestamps are newer than existing
         if: steps.check_migrations.outputs.has_migrations == 'true'
