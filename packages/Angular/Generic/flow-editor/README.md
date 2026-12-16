@@ -136,6 +136,44 @@ export class YourModule {}
 - `FlowPosition` / `FlowSize` -- Position and size types
 - `FlowSnapshot` -- Serializable snapshot of the entire flow state
 - `FlowLayoutDirection` -- `'vertical' | 'horizontal'`
+- `FlowStepDomainPreset` / `FlowStepDomainPresetProvider` / `FlowStepDomainPresetRegistry` -- the domain step preset seam (see below)
+
+## Domain Step Presets (`FlowStepDomainPreset`)
+
+Any package can add ready-made steps to the Flow Agent editor's palette without the editor knowing
+that package exists. A preset is a named, pre-configured instance of an existing runtime step type
+(never `Decision`), so the compiler and dispatcher can always run it.
+
+```typescript
+import { RegisterClass } from '@memberjunction/global';
+import { FlowStepDomainPresetProvider, type FlowStepDomainPreset } from '@memberjunction/ng-flow-editor';
+
+@RegisterClass(FlowStepDomainPresetProvider, 'Marketing')
+export class MarketingFlowPresets extends FlowStepDomainPresetProvider {
+  public GetPresets(): FlowStepDomainPreset[] {
+    return [{
+      Key: 'marketing.wait-for-reply',
+      Domain: 'Marketing',
+      Label: 'Wait for Reply',
+      Icon: 'fa-reply',
+      Color: 'var(--mj-brand-primary)',   // a semantic token; tints use color-mix, so it follows the theme
+      BaseStepType: 'External',
+      DefaultConfiguration: { domain: 'email-reply' },
+    }];
+  }
+}
+```
+
+- `FlowStepDomainPresetRegistry.Instance` merges ClassFactory providers with imperative
+  `Register(preset)` calls (an imperative registration overrides a provider preset with the same key).
+- The palette shows presets under their `Domain` (`AgentFlowTransformerService.GetNodeTypeConfigs()`);
+  a preset entry's node type is `preset:<Key>`.
+- Dropping or clicking a preset creates a step of `BaseStepType` named `DefaultStepName ?? Label`,
+  whose `Configuration` is the base type's defaults overlaid with `DefaultConfiguration`, plus
+  `domainPreset: <Key>`. The canvas node and the properties panel show the preset's icon, accent and
+  domain. A step whose preset is later unregistered renders as its base type and keeps working.
+- `FlowAgentEditorComponent.ApplyDomainPreset(step, preset)` is a protected extension point for
+  host-specific wiring.
 
 ## Services
 

@@ -17,7 +17,12 @@
  * @module @memberjunction/server
  */
 import { UserInfo } from '@memberjunction/core';
-import { LoadTaskGraphOperations, TaskGraphDispatcher } from '@memberjunction/task-graph';
+import {
+    CombineTaskGraphObservers,
+    LoadTaskGraphOperations,
+    TaskGraphDispatcher,
+    WorkflowEnrollmentTaskGraphObserver,
+} from '@memberjunction/task-graph';
 import { TaskGraphPromptRunner } from './TaskGraphPromptRunner.js';
 import sql from 'mssql';
 import { DurableEntityActionRegistry } from '@memberjunction/actions-base';
@@ -31,6 +36,7 @@ import { PubSubManager } from '../generic/PubSubManager.js';
 import { TaskGraphFrameBroadcaster } from '../resolvers/TaskGraphFrameResolver.js';
 import { CreateDefaultIsolationRunners } from './isolation/index.js';
 import { RecoverQueuedGraphCallerNotifications, RegisterTaskGraphWorkQueueBridge } from './TaskGraphWorkQueueService.js';
+import { WorkflowEnrollmentGoalExitListener } from './WorkflowEnrollmentWorkHandler.js';
 import { TaskGraphDispatcherOverrides, type TaskGraphDispatcherSettings } from '../backgroundSweepConfigUnits.js';
 
 /**
@@ -87,9 +93,14 @@ export async function StartTaskGraphDispatcher(
         // Without this the dispatcher had nowhere to deliver: a finished graph logged its outcome,
         // marked itself delivered, and said nothing to the conversation that asked for it.
         new TaskGraphContinuationDeliverer(providerFactory, contextUser, pubSub),
-        // Live signal. Supplied only when a PubSub engine exists — in a worker or a test there is
-        // nobody to publish to, and the dispatcher runs identically without one.
-        pubSub ? new TaskGraphFrameBroadcaster(pubSub, true) : undefined,
+        // Live signal. The broadcaster is supplied only when a PubSub engine exists — in a worker or
+        // a test there is nobody to publish to. The workflow-enrollment observer is always present:
+        // it keeps `MJ: Workflow Enrollments` (current step, Waiting/Active, settled status) in step
+        // with the graphs journeys run, and costs nothing for graphs no enrollment owns.
+        CombineTaskGraphObservers(
+            pubSub ? new TaskGraphFrameBroadcaster(pubSub, true) : undefined,
+            new WorkflowEnrollmentTaskGraphObserver(providerFactory, contextUser),
+        ),
         // Action nodes — the third execution shape, beside agents and people. Durable After* entity
         // actions land as these.
         new TaskGraphActionRunner(),
@@ -100,6 +111,10 @@ export async function StartTaskGraphDispatcher(
     );
     await dispatcher.Start();
     RegisterTaskGraphWorkQueueBridge();
+    // EngagementEvent post-persist goal exits: a converted contact leaves its journey and the
+    // journey's pending waits are cancelled. Lives beside the dispatcher because the exit cancels
+    // graph work this host is the one executing.
+    new WorkflowEnrollmentGoalExitListener(providerFactory, contextUser).Start();
     void RecoverQueuedGraphCallerNotifications(await providerFactory.CreateProvider(), contextUser).catch((err) => {
         console.warn(`[TaskGraphWorkQueue] Notification recovery skipped: ${err instanceof Error ? err.message : String(err)}`);
     });

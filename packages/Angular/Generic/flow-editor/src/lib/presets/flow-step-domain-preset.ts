@@ -1,0 +1,247 @@
+/**
+ * @fileoverview Domain step presets — the extension seam that lets any package (an Open App, a
+ * vertical module, a host) add ready-made steps to the Flow editor's palette without the editor
+ * knowing that package exists.
+ *
+ * A preset is NOT a new step type. It is a named, pre-configured instance of one of the runtime's
+ * existing step types ("Send Nurture Email" = an `Action` step with its configuration filled in,
+ * "Wait For Reply" = an `External` step with its domain set). That is deliberate: the compiler,
+ * dispatcher and validator only know the base types, so a preset can never produce a step the
+ * runtime cannot run.
+ *
+ * ## Contributing presets
+ *
+ * Either register a provider class through MJ's ClassFactory (discovered automatically, the usual
+ * pattern for anything an Open App contributes):
+ *
+ * ```typescript
+ * @RegisterClass(FlowStepDomainPresetProvider, 'Marketing')
+ * export class MarketingFlowPresets extends FlowStepDomainPresetProvider {
+ *   public GetPresets(): FlowStepDomainPreset[] {
+ *     return [{ Key: 'marketing.wait-for-reply', Domain: 'Marketing', Label: 'Wait for Reply',
+ *               Icon: 'fa-reply', Color: 'var(--mj-brand-primary)', BaseStepType: 'External',
+ *               DefaultConfiguration: { domain: 'email-reply' } }];
+ *   }
+ * }
+ * ```
+ *
+ * or register individual presets imperatively with {@link FlowStepDomainPresetRegistry.Register}.
+ *
+ * ## Persistence
+ *
+ * A step created from a preset stores the preset's key under `Configuration.domainPreset`. Every
+ * runtime reader of step configuration ignores keys it does not know, and the editor uses the key
+ * only to restore the preset's icon, colour and label badge. A preset that is later unregistered
+ * simply renders as its base step type — the step keeps working.
+ *
+ * @module @memberjunction/ng-flow-editor
+ */
+import type { MJAIAgentStepEntity } from '@memberjunction/core-entities';
+import { BaseSingleton, MJGlobal } from '@memberjunction/global';
+import type { FlowNodePort, FlowNodeTypeConfig } from '../interfaces/flow-types';
+
+/**
+ * The runtime step types a preset may specialize. `Decision` is excluded: its configuration (keys,
+ * questions, state) is validated strictly and is unique per flow, so a palette template cannot
+ * pre-fill it safely.
+ */
+export type FlowStepDomainPresetBaseType = Exclude<MJAIAgentStepEntity['StepType'], 'Decision'>;
+
+/** A ready-made, pre-configured step contributed to the palette. */
+export interface FlowStepDomainPreset {
+  /** Globally unique key, namespaced by the contributor (e.g. `marketing.send-nurture-email`). */
+  Key: string;
+  /** Palette category the preset appears under (e.g. `Marketing`). */
+  Domain: string;
+  /** Palette label, and the default name of a step created from it. */
+  Label: string;
+  /** Tooltip / properties-panel description. */
+  Description?: string;
+  /** Font Awesome icon class (e.g. `fa-envelope-open-text`). */
+  Icon: string;
+  /** Accent colour — a semantic token such as `var(--mj-brand-primary)` (hex is accepted but discouraged). */
+  Color: string;
+  /** The runtime step type this preset specializes. */
+  BaseStepType: FlowStepDomainPresetBaseType;
+  /** Name given to a newly created step; defaults to {@link Label}. */
+  DefaultStepName?: string;
+  /** Configuration merged into the new step's `Configuration` JSON (over the base type's defaults). */
+  DefaultConfiguration?: Record<string, unknown>;
+  /** Palette ordering inside its domain (ascending); ties fall back to label order. */
+  Sequence?: number;
+}
+
+/**
+ * Base class for ClassFactory-registered preset providers. Register a subclass with
+ * `@RegisterClass(FlowStepDomainPresetProvider, '<unique key>')`.
+ */
+export abstract class FlowStepDomainPresetProvider {
+  /** The presets this provider contributes. Called each time the registry is read. */
+  public abstract GetPresets(): FlowStepDomainPreset[];
+}
+
+/** Prefix that marks a palette node type as a preset (`preset:<Key>`). */
+export const FLOW_STEP_PRESET_TYPE_PREFIX = 'preset:';
+
+/** `Configuration` key under which a preset-created step remembers its preset. */
+export const FLOW_STEP_PRESET_CONFIG_KEY = 'domainPreset';
+
+/** Ports every preset node starts with — the same shape every built-in step type uses. */
+const PRESET_DEFAULT_PORTS: FlowNodePort[] = [
+  { ID: 'input', Direction: 'input', Side: 'top', Multiple: true },
+  { ID: 'output', Direction: 'output', Side: 'bottom', Multiple: true },
+];
+
+/** The fields of a step a preset decides. */
+export interface FlowStepPresetApplication {
+  StepType: FlowStepDomainPresetBaseType;
+  Name: string;
+  /** Pretty-printed JSON for `MJ: AI Agent Steps.Configuration`. */
+  Configuration: string;
+}
+
+/**
+ * Process-wide registry of domain step presets: imperatively registered presets plus every preset
+ * returned by ClassFactory-registered {@link FlowStepDomainPresetProvider}s.
+ */
+export class FlowStepDomainPresetRegistry extends BaseSingleton<FlowStepDomainPresetRegistry> {
+  private registered = new Map<string, FlowStepDomainPreset>();
+
+  protected constructor() {
+    super();
+  }
+
+  /** The singleton registry. */
+  public static get Instance(): FlowStepDomainPresetRegistry {
+    return super.getInstance<FlowStepDomainPresetRegistry>();
+  }
+
+  /** Registers (or replaces, by key) one preset. Returns `false` and registers nothing for an invalid preset. */
+  public Register(preset: FlowStepDomainPreset): boolean {
+    if (ValidateFlowStepDomainPreset(preset).length > 0) return false;
+    this.registered.set(preset.Key, preset);
+    return true;
+  }
+
+  /** Removes an imperatively registered preset. */
+  public Unregister(key: string): boolean {
+    return this.registered.delete(key);
+  }
+
+  /** Clears imperatively registered presets (test isolation). ClassFactory providers are unaffected. */
+  public Clear(): void {
+    this.registered.clear();
+  }
+
+  /**
+   * Every valid preset, ordered by domain, then sequence, then label. Imperative registrations win
+   * over a provider preset with the same key (a host can override what an app ships).
+   */
+  public GetPresets(): FlowStepDomainPreset[] {
+    const byKey = new Map<string, FlowStepDomainPreset>();
+    for (const preset of this.providerPresets()) {
+      if (ValidateFlowStepDomainPreset(preset).length === 0 && !byKey.has(preset.Key)) byKey.set(preset.Key, preset);
+    }
+    for (const [key, preset] of this.registered) byKey.set(key, preset);
+    return Array.from(byKey.values()).sort(comparePresets);
+  }
+
+  /** One preset by key, or `null`. */
+  public GetPreset(key: string | null | undefined): FlowStepDomainPreset | null {
+    if (!key) return null;
+    return this.GetPresets().find(p => p.Key === key) ?? null;
+  }
+
+  /** The presets as palette node types (`Type = preset:<Key>`, `Category = Domain`). */
+  public ToNodeTypeConfigs(): FlowNodeTypeConfig[] {
+    return this.GetPresets().map(PresetToNodeTypeConfig);
+  }
+
+  private providerPresets(): FlowStepDomainPreset[] {
+    const factory = MJGlobal.Instance.ClassFactory;
+    const presets: FlowStepDomainPreset[] = [];
+    for (const registration of factory.GetAllRegistrations(FlowStepDomainPresetProvider)) {
+      const provider = factory.CreateInstance<FlowStepDomainPresetProvider>(FlowStepDomainPresetProvider, registration.Key);
+      if (!provider) continue;
+      try {
+        presets.push(...provider.GetPresets());
+      } catch (e) {
+        console.warn(`[FlowStepDomainPresetRegistry] Provider '${registration.Key}' threw: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    return presets;
+  }
+}
+
+function comparePresets(a: FlowStepDomainPreset, b: FlowStepDomainPreset): number {
+  return a.Domain.localeCompare(b.Domain) || (a.Sequence ?? 0) - (b.Sequence ?? 0) || a.Label.localeCompare(b.Label);
+}
+
+/** The problems with a preset, empty when valid. */
+export function ValidateFlowStepDomainPreset(preset: FlowStepDomainPreset): string[] {
+  const problems: string[] = [];
+  if (!preset.Key?.trim()) problems.push('Key is required.');
+  if (!preset.Domain?.trim()) problems.push('Domain is required.');
+  if (!preset.Label?.trim()) problems.push('Label is required.');
+  if (!preset.Icon?.trim()) problems.push('Icon is required.');
+  if (!preset.BaseStepType || (preset.BaseStepType as string) === 'Decision') problems.push('BaseStepType must be a non-Decision step type.');
+  if (preset.DefaultConfiguration && (typeof preset.DefaultConfiguration !== 'object' || Array.isArray(preset.DefaultConfiguration))) {
+    problems.push('DefaultConfiguration must be a JSON object.');
+  }
+  return problems;
+}
+
+/** Converts a preset to a palette node type. */
+export function PresetToNodeTypeConfig(preset: FlowStepDomainPreset): FlowNodeTypeConfig {
+  return {
+    Type: `${FLOW_STEP_PRESET_TYPE_PREFIX}${preset.Key}`,
+    Label: preset.Label,
+    Icon: preset.Icon,
+    Color: preset.Color,
+    Category: preset.Domain,
+    Description: preset.Description,
+    PresetKey: preset.Key,
+    DefaultPorts: PRESET_DEFAULT_PORTS.map(p => ({ ...p })),
+  };
+}
+
+/** The preset key a palette node type stands for, or `null` for a built-in type. */
+export function PresetKeyFromNodeType(nodeType: string | null | undefined): string | null {
+  return nodeType?.startsWith(FLOW_STEP_PRESET_TYPE_PREFIX) ? nodeType.slice(FLOW_STEP_PRESET_TYPE_PREFIX.length) : null;
+}
+
+/** The preset key a step was created from, read from its `Configuration`, or `null`. */
+export function ReadStepPresetKey(configuration: string | null | undefined): string | null {
+  if (!configuration) return null;
+  try {
+    const parsed: unknown = JSON.parse(configuration);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const key = (parsed as Record<string, unknown>)[FLOW_STEP_PRESET_CONFIG_KEY];
+    return typeof key === 'string' && key.trim() ? key : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What a new step created from `preset` looks like. `baseConfiguration` is the base step type's own
+ * starting configuration (a Wait's duration, an External's domain), which the preset's defaults
+ * override field by field; the preset key is stamped last so nothing can overwrite it.
+ */
+export function ApplyFlowStepDomainPreset(preset: FlowStepDomainPreset, baseConfiguration: string | null): FlowStepPresetApplication {
+  let base: Record<string, unknown> = {};
+  if (baseConfiguration) {
+    try {
+      const parsed: unknown = JSON.parse(baseConfiguration);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) base = parsed as Record<string, unknown>;
+    } catch {
+      base = {};
+    }
+  }
+  const configuration = { ...base, ...(preset.DefaultConfiguration ?? {}), [FLOW_STEP_PRESET_CONFIG_KEY]: preset.Key };
+  return {
+    StepType: preset.BaseStepType,
+    Name: preset.DefaultStepName?.trim() || preset.Label,
+    Configuration: JSON.stringify(configuration, null, 2),
+  };
+}

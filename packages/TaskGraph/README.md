@@ -221,6 +221,28 @@ section](../../guides/WORKFLOW_AND_TASK_GRAPH_GUIDE.md#cost-and-tokens-the-seam)
 
 ---
 
+## Workflow enrollment (journeys)
+
+A **workflow enrollment** (`MJ: Workflow Enrollments`) is one subject record (a contact, member,
+account) running through one Flow AI Agent as exactly one durable root graph.
+`WorkflowEnrollmentService` (`src/WorkflowEnrollmentService.ts`) owns the lifecycle:
+
+| Concern | API | Notes |
+|---|---|---|
+| Enroll an audience | `EnrollAudience(request)` → `{ BatchID, QueuedCount, ChunkCount, … }` | Splits subjects into chunks and publishes one `workflow.enroll` WorkQueue message per chunk through `TaskGraphQueueRegistry` (the host's publisher — no WorkQueue or MJServer dependency here). |
+| Worker | `ProcessEnrollmentChunk(payload, provider, user)` | One prior-row query per chunk, re-enrollment policy per subject, insert, start + link the root graph. Idempotent under redelivery; a `UQ_WorkflowEnrollment_Dedup` collision from a concurrent chunk is a `ConcurrentInsert` skip, not a failure. MJServer's `WorkflowEnrollmentWorkHandler` is the `workflow.enroll` handler. |
+| Re-enrollment | `Configuration.ReenrollmentPolicy` | `Once` (default) stores `<key>`; `Cooldown` stores `<key>:cd:<window>` and blocks live runs and runs inside `CooldownHours`; `Multiple` stores `<key>:run:<BatchID>` and blocks only while a run is live. The unique constraint enforces each policy under concurrency. |
+| Graph start | `RegisterGraphStarter(starter)` | Default `FlowAgentEnrollmentGraphStarter` compiles the agent with `CompileFlowToTaskGraph` and submits a durable graph; the subject rides on root nodes as `payload.WorkflowEnrollment`. |
+| Step sync | `ApplyGraphFrame(frame, …)` / `WorkflowEnrollmentTaskGraphObserver` | `TaskStarted` → Active, `TaskWaiting` / `TaskAwaitingHuman` → Waiting, `GraphResumed` → Active, `GraphSettled` → Completed / Failed / Cancelled. `CurrentStepID` comes from the task's `Configuration.stepId` (the Flow step ID) and is set only for the enrollment's own agent's steps. Linking reconciles from the graph's rows, so frames that landed before the link are not lost. |
+| List deltas | `ListDeltaEnrollmentWatcher.RunOnce(request)` | Reads only `MJ: List Details` added past a caller-persisted watermark (precision-safe for `DATETIMEOFFSET(7)`), enrolls `Active` members with `EnrollmentSource = 'List'` and `SourceListID`. |
+| Goal exits | `HandleEngagementEvent(event, …)` | A new `MJ: Engagement Events` row matching a live enrollment's `GoalExitRules` sets `'Exited Goal'` and cancels the graph's pending/waiting tasks. Machine events and visitors with `TrackingConsentState = 'Denied'` never trigger an exit. MJServer wires it as a post-save listener. |
+| Funnel | `GetStepFunnelCounts(agentID, …)` | One `GROUP BY CurrentStepID, CurrentStepName, Status` over the base view on SQL providers (permission + RLS applied; covered by `IX_WorkflowEnrollment_Agent_Funnel`), with a `RunView` fallback of identical shape. |
+
+The dispatcher announces a reached waiting step with the `TaskWaiting` frame (distinct from
+`TaskAwaitingHuman`). `CombineTaskGraphObservers` lets a host give the dispatcher several observers.
+
+---
+
 ## Testing
 
 ```bash
@@ -234,6 +256,12 @@ The dispatcher driving **real rows against SQL Server** is covered by `IT74` (co
 agent-submitted `Tasks` settlement against `ActionEngineServer`), and `IT148` (live native
 tool-calling LLM providers emitting and settling durable task graphs) in
 `@memberjunction/integration-test-suite`.
+
+Workflow enrollment is covered by `WorkflowEnrollmentService.test.ts` (chunked dispatch and
+re-enrollment policy) and `WorkflowEnrollmentLifecycle.test.ts` (step sync, list deltas, goal exits,
+funnel counts), and against SQL Server / PostgreSQL by
+`packages/IntegrationTests/checks/workflow-enrollment-slice6.check.mjs`
+(`node test-harnesses/integration.mjs --check workflow-enrollment-slice6`).
 
 ---
 

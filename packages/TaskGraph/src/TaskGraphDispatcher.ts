@@ -214,7 +214,7 @@ type SubmittingRunReadiness = {
  * place to record a fact that must survive a restart. Reconciliation already exempts human tasks
  * from reclamation, so this value is never mistaken for a live claim.
  */
-const HUMAN_TASK_NOTIFIED_MARKER = '__human-notified__';
+export const HUMAN_TASK_NOTIFIED_MARKER = '__human-notified__';
 
 /**
  * The run-query capability of a provider, when it has one.
@@ -3444,6 +3444,16 @@ export class TaskGraphDispatcher implements IShutdownable {
             { Task: entity, Payload: payload, OwnerUserID: owner, InputTainted: this.inputTaintOf(envelope) },
             provider,
         );
+        // Announced once per reach (the marker guard above stops repeats), so a viewer — and an
+        // enrollment funnel — sees the run park on a clock or a system instead of appearing to stall.
+        this.emit({
+            Kind: 'TaskWaiting',
+            ParentTaskID: entity.ParentID ?? entity.ID,
+            OwnerUserID: owner,
+            TaskID: entity.ID,
+            TaskName: entity.Name,
+            Status: entity.Status,
+        });
     }
 
     /**

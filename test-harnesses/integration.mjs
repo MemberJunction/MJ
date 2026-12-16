@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Dual-DBMS integration test harness for Phase 0 MJ Docs Unification checks.
+ * Dual-DBMS integration test harness for Phase 0 MJ Docs Unification checks (and later slices,
+ * e.g. `workflow-enrollment-slice6`).
  *
  * Usage:
  *   node test-harnesses/integration.mjs --check record-artifact-permissions
@@ -15,6 +16,7 @@ import { runS1LibsComponentResolutionCheck } from '../packages/IntegrationTests/
 import { runDataExplorerUserViewsCheck } from '../packages/IntegrationTests/checks/data-explorer-user-views.check.mjs';
 import { runBrandCoreSlice1DbCheck } from '../packages/IntegrationTests/checks/brand-core-slice1.check.mjs';
 import { runPublicEdgeSecurityDbCheck } from '../packages/IntegrationTests/checks/public-edge-security.check.mjs';
+import { runWorkflowEnrollmentSlice6DbCheck } from '../packages/IntegrationTests/checks/workflow-enrollment-slice6.check.mjs';
 
 const CHECKS = {
     'record-artifact-permissions': runRecordArtifactPermissionsCheck,
@@ -24,6 +26,7 @@ const CHECKS = {
     'data-explorer-user-views': runDataExplorerUserViewsCheck,
     'brand-core-slice1': runBrandCoreSlice1DbCheck,
     'public-edge-security': runPublicEdgeSecurityDbCheck,
+    'workflow-enrollment-slice6': () => runWorkflowEnrollmentSlice6DbCheck(),
 };
 
 function parseArgs(argv) {

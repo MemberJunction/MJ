@@ -40,6 +40,7 @@ import {
 } from '@memberjunction/work-queue-core';
 import { BaseSingleton, RegisterClass } from '@memberjunction/global';
 import { CreateDefaultIsolationRunners } from './isolation/index.js';
+import { WorkflowEnrollmentWorkHandler } from './WorkflowEnrollmentWorkHandler.js';
 
 /** Execution callback used by {@link TaskGraphRunWorkHandler} after materializing a queued graph. */
 export type QueuedGraphExecutor = (params: {
@@ -338,6 +339,9 @@ export class TaskGraphEnqueueItemWorkHandler extends BaseWorkHandler<WorkJson> {
 export function RegisterTaskGraphWorkQueueBridge(publisher?: TaskGraphWorkQueuePublisher): void {
     void TaskGraphRunWorkHandler;
     void TaskGraphEnqueueItemWorkHandler;
+    // `workflow.enroll` chunks published by WorkflowEnrollmentService.EnrollAudience ride the same
+    // publisher bridge, so their worker is kept live alongside the graph handlers.
+    void WorkflowEnrollmentWorkHandler;
     TaskGraphQueueRegistry.Instance.RegisterPublisher(publisher ?? new WorkQueueTaskGraphPublisherAdapter());
 }
 

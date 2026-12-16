@@ -3173,6 +3173,11 @@ export type {
 export { CommunicationSubscriptionRenewalDriver } from './services/CommunicationSubscriptionRenewalDriver.js';
 export type { CommunicationSubscriptionRenewalConfig } from './services/CommunicationSubscriptionRenewalDriver.js';
 export {
+    WorkflowEnrollmentWorkHandler,
+    WorkflowEnrollmentGoalExitListener,
+    ParseWorkflowEnrollChunkPayload,
+} from './services/WorkflowEnrollmentWorkHandler.js';
+export {
     CommsActivityWorkHandler,
     CommsDispatchWorkHandler,
     CommsInboundWorkHandler,

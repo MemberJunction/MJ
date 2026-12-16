@@ -8,24 +8,31 @@
 
   @if (!Collapsed) {
     <div class="mj-flow-palette-content">
-      @for (category of categories; track category) {
+      @for (category of Categories; track category) {
         <div class="mj-flow-palette-category">
           <div class="mj-flow-palette-category-label">{{ category }}</div>
-          @for (nodeType of GetTypesForCategory(category); track nodeType) {
+          @for (nodeType of GetTypesForCategory(category); track nodeType.Type) {
             <!-- A real <button>, not a <div>: clicking a palette entry is the gesture most people
                  try first, and it used to do literally nothing. The button also brings keyboard
                  activation and a focus ring with it. fExternalItem still supplies drag-to-place. -->
             <button
               type="button"
               class="mj-flow-palette-item"
+              [class.mj-flow-palette-item--preset]="!!nodeType.PresetKey"
+              [attr.data-preset-key]="nodeType.PresetKey ?? null"
               fExternalItem
               [fData]="nodeType.Type"
-              [title]="'Click to add a ' + nodeType.Label + ', or drag it onto the canvas'"
+              [title]="GetItemTitle(nodeType)"
               (click)="OnNodeTypeActivated(nodeType)">
               <span class="mj-flow-palette-item-icon" [style.backgroundColor]="GetBgColor(nodeType.Color, 0.08)" [style.color]="nodeType.Color">
                 <i class="fa-solid" [ngClass]="nodeType.Icon"></i>
               </span>
               <span class="mj-flow-palette-item-label">{{ nodeType.Label }}</span>
+              @if (nodeType.PresetKey) {
+                <span class="mj-flow-palette-item-preset-mark" aria-label="Domain preset" title="Domain preset">
+                  <i class="fa-solid fa-wand-magic-sparkles"></i>
+                </span>
+              }
             </button>
           }
         </div>
