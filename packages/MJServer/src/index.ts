@@ -3281,3 +3281,37 @@ export {
   COLUMNAR_OMITTED_SENTINEL,
 };
 export * from './visitors/index.js';
+export {
+  MEETING_RECORDING_STORAGE_PROVIDER_ENV,
+  ResolveMeetingRecordingStorage,
+  BuildEgressSink,
+  GetMeetingRecordingStorageStatus,
+  StartMeetingRoomRecording,
+  PauseMeetingRoomRecording,
+  ResumeMeetingRoomRecording,
+  StartAudioOnlyRoomRecording,
+  StartTrackEgressRecording,
+  StopAndRegisterEgressRecording,
+  RecordingKeySegment,
+  type MeetingRecordingStorage,
+  type StartMeetingRecordingOptions,
+  type StartAudioOnlyRecordingStorageParams,
+  type StartTrackRecordingStorageParams,
+  type StopAndRegisterEgressRecordingParams,
+  type MeetingRecordingSegmentStartResult,
+} from './resolvers/meetingRecordingStorage.js';
+export {
+  ResolveRecordingContentType,
+  RegisterEgressRecordingFile,
+  RegisterMeetingRecordingFile,
+  CorrelateRecordingStart,
+  ResolveMeetingConversation,
+  CopyEgressOutputToCanonical,
+  ResolveStorageAccountForProvider,
+  type EgressRecordingResult,
+  type MeetingRecordingEgressResult,
+  type MeetingRecordingRegistrationConfig,
+  type EgressRecordingRegistrationOptions,
+  type EgressRecordingRegistrationResult,
+  type MeetingRecordingRegistrationResult,
+} from './resolvers/meetingRecordingRegistration.js';

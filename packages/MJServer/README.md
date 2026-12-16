@@ -372,6 +372,13 @@ Operators running an API server strictly as a headless GraphQL/REST backend with
 
 When disabled, the `/realtime/sdp-exchange` Express route is not mounted, and incoming requests to that path return standard 404 responses.
 
+### LiveKit Egress & Canonical Recording Registration
+
+MJServer integrates LiveKit egress recording (`@memberjunction/livekit-room-server`) with `@memberjunction/storage` (`MJ: Files`) through `src/resolvers/meetingRecordingStorage.ts` and `src/resolvers/meetingRecordingRegistration.ts`:
+
+- **Storage resolution & start helpers (`meetingRecordingStorage.ts`)**: `ResolveMeetingRecordingStorage` and `BuildEgressSink` build the LiveKit egress upload sink (`AWS S3 Storage`, `Google Cloud Storage`, `Azure Blob Storage`, or `ServerConfigured`) from the `MJ: File Storage Providers` record referenced by `MJ_MEETING_RECORDING_STORAGE_PROVIDER`. `StartMeetingRoomRecording` (harmonized onto canonical `MeetingRecordingMode`: `'Composite' | 'AudioOnly' | 'PerTrack'` with multi-segment pause/resume via `PauseMeetingRoomRecording`, `ResumeMeetingRoomRecording`, and `GetMeetingRecordingStorageStatus`), `StartAudioOnlyRoomRecording`, and `StartTrackEgressRecording` generate storage-driver-aligned object keys so egress outputs match MJStorage reads, and `StopAndRegisterEgressRecording` stops and registers an active egress in one step.
+- **Canonical file registration (`meetingRecordingRegistration.ts`)**: `RegisterEgressRecordingFile` registers composite, audio-only, and per-track egress artifacts (classified by `MeetingRecordingMode`) into `MJ: Files` (inferring MIME types via `ResolveRecordingContentType` and returning `RecordingFileID`, `ProviderID`, `ProviderKey`, and `ContentType`), with optional direct-sink pointing or copy-to-canonical transfer when `MJ_MEETING_RECORDING_CANONICAL_STORAGE_PROVIDER` differs from the sink provider. `RegisterMeetingRecordingFile` delegates directly to `RegisterEgressRecordingFile` with `ResolveMeetingConversation: true` to resolve or create the room's Meeting-Room Conversation, update `MJ: Meeting Recording Segments`, and stamp `Conversation.RecordingFileID`.
+
 
 
 ## Usage
@@ -763,6 +770,7 @@ The server includes resolvers for the following domains:
 | `RunTestResolver` | Test execution |
 | `RunTemplateResolver` | Template execution |
 | `TaskResolver` | Task orchestration |
+| `HumanHandoffResolver` | Human handoff console surface (`MyHandoffOffers`, `AcceptHandoffOffer`, `DeclineHandoffOffer`, `HandoffOfferChanges` subscription) with optional non-duplicative `HandoffContext` (`EscalationTrigger`, `Verified`, `PersonID`, `OrganizationID`, `ConversationID`) validated against raw transcript arrays |
 
 ### Transaction Management
 

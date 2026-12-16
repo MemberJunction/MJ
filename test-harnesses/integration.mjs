@@ -26,6 +26,12 @@ import { runWorkflowEnrollmentSlice6DbCheck } from '../packages/IntegrationTests
 import { runPagesSlice7DbCheck } from '../packages/IntegrationTests/checks/pages-slice7.check.mjs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { runRealtimeWaitForReadyCheck } from '../packages/IntegrationTests/checks/realtime-wait-for-ready.check.mjs';
+import { runCoAgentPromptRunRlsCheck } from '../packages/IntegrationTests/checks/coagent-prompt-run-rls.check.mjs';
+import { runRealtimeGreetingAndRoomCloseCheck } from '../packages/IntegrationTests/checks/realtime-greeting-and-room-close.check.mjs';
+import { runRoomObservationInterventionCheck } from '../packages/IntegrationTests/checks/room-observation-intervention.check.mjs';
+import { runRoomHandoffContextCheck } from '../packages/IntegrationTests/checks/room-handoff-context.check.mjs';
+import { runEgressRecordingRegistrationCheck } from '../packages/IntegrationTests/checks/egress-recording-registration.check.mjs';
 
 const CHECKS = {
     'record-artifact-permissions': runRecordArtifactPermissionsCheck,
@@ -51,6 +57,12 @@ const CHECKS = {
         const stdout = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', cwd: fileURLToPath(new URL('..', import.meta.url)) });
         return JSON.parse(stdout.trim().split('\n').pop());
     },
+    'realtime-wait-for-ready': runRealtimeWaitForReadyCheck,
+    'coagent-prompt-run-rls': runCoAgentPromptRunRlsCheck,
+    'realtime-greeting-and-room-close': runRealtimeGreetingAndRoomCloseCheck,
+    'room-observation-intervention': runRoomObservationInterventionCheck,
+    'room-handoff-context': runRoomHandoffContextCheck,
+    'egress-recording-registration': runEgressRecordingRegistrationCheck,
 };
 
 function parseArgs(argv) {

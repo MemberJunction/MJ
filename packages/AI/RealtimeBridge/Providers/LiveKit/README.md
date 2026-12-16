@@ -38,10 +38,11 @@ itself is the shared media plane.
 
 - **`LiveKitBridge`** — `@RegisterClass(BaseRealtimeBridge, 'LiveKitBridge')`. The `MJ: AI Bridge
   Providers` row with `DriverClass = 'LiveKitBridge'` resolves to this driver via the `ClassFactory`.
-  Implements the four `BaseRealtimeBridge` abstracts (`Connect` / `Disconnect` / `SendMedia` / `OnMedia`)
-  and the capability-gated virtuals LiveKit supports (`GetParticipants`, `OnParticipantChange`), plus
-  `GetMeetingControlsEventSource` for the facilitator channel, the video hooks `OnVideoSourceEnded` and
-  `OnAvatarUnavailable`, and a `SendDataMessage` helper.
+  Implements the four `BaseRealtimeBridge` abstracts (`Connect` / `Disconnect` / `SendMedia` / `OnMedia`),
+  inherits and overrides `WaitForReady(timeoutMs?, signal?)` + `IsReady` to await room-join + initial
+  roster readiness, and implements the capability-gated virtuals LiveKit supports (`GetParticipants`,
+  `OnParticipantChange`), plus `GetMeetingControlsEventSource` for the facilitator channel, the video hooks
+  `OnVideoSourceEnded` and `OnAvatarUnavailable`, and a `SendDataMessage` helper.
 - **`ILiveKitRoomSdk`** — the **injectable seam** the driver depends on instead of the real SDK.
 - **`FakeLiveKitRoomSdk`** — exported in-memory SDK implementation (`fake-livekit-sdk.ts`) for deterministic unit and integration testing.
 - **`LiveKitMeetingControlsEventSource`** — adapts the seam's roster, speaking, `mj.handRaised` data events, and server-side mute actuator (`RoomServiceClient.mutePublishedTrack` via the room coordinator) into `IBridgeMeetingControlsEventSource`.
@@ -111,6 +112,16 @@ throws an explicit "load the native LiveKit module" error.
 LiveKit is the recommended **internal proving ground** (pair with the `mj-livekit-room` Explorer tab or the
 LiveKit Agents Playground) — see
 [`plans/complete/realtime/native-bridge-buildout-plan.md`](../../../../../plans/complete/realtime/native-bridge-buildout-plan.md) §6.
+
+## Readiness (`WaitForReady`)
+
+`LiveKitBridge.WaitForReady(timeoutMs?, signal?)` waits for `Connect` to establish the room connection and
+seed the initial roster:
+
+- Resolves immediately when `IsReady` is `true`.
+- Waits asynchronously while `Connect` is in flight and resolves when the room join and initial roster refresh complete.
+- Rejects with a timeout `Error` when `timeoutMs` expires, an `AbortError` when `signal` aborts (either before or during the wait), or the underlying failure/disconnect error when `Connect` fails or `Disconnect` / room disconnect occurs before becoming ready.
+- Cleans up timers and `AbortSignal` listeners on every settlement path.
 
 ## Echo / self-audio
 
@@ -192,7 +203,8 @@ the [Multi-party section of the guide](../../../../../guides/REALTIME_BRIDGES_GU
 capture sinks — connect/disconnect, audio in→`OnMedia` (speaker labels) + out→track, camera and screen frames in and
 their ended sources, the avatar out and the dropped raw video and screen frames, participant join/leave→roster, speaking
 attribution, canonical `mj.chat`/`mj.handRaised`/`lk.agent.state` protocol packets and attributes, RPC invocation, and capability gating. `livekit-native-sdk.test.ts` tests `LiveKitNativeMeetingSdk`
-against a fake native room client. **No network required.** Run with `pnpm test`.
+against a fake native room client, and `livekitWaitForReady.test.ts` verifies `WaitForReady(timeoutMs?, signal?)`
+readiness lifecycle, timeout rejection, `AbortSignal` cancellation, and cleanup. **No network required.** Run with `pnpm test`.
 
 ## License
 

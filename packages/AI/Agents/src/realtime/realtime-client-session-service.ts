@@ -2351,7 +2351,7 @@ export class RealtimeClientSessionService {
         if (!coAgentRunID) {
             return null;
         }
-        const promptRunID = await this.createCoAgentPromptRun(coAgent, promptID, modelID, vendorID, coAgentRunID, contextUser, provider);
+        const promptRunID = await this.createCoAgentPromptRun(coAgent, promptID, modelID, vendorID, coAgentRunID, contextUser, provider, userID);
         const runStepID = await this.createCoAgentRunStep(coAgentRunID, promptID, promptRunID, contextUser, provider);
         return { CoAgentRunID: coAgentRunID, PromptRunID: promptRunID ?? undefined, CoAgentRunStepID: runStepID ?? undefined };
     }
@@ -2450,42 +2450,43 @@ export class RealtimeClientSessionService {
     }
 
     /**
-     * Creates the co-agent `AIPromptRun` row (Status `Running`) linked to the co-agent run via
-     * `AgentRunID` AND to the co-agent itself via `AgentID` — so the run shows up both on the
-     * prompt's run history (`PromptID`) and in agent-scoped prompt-run views. Returns its id, or
-     * `null` when `promptID` is absent (skipped) or the save fails (logged).
+     * Creates the co-agent `AIPromptRun` row (Status `Running`) via {@link GetPromptRunLogEntityObject} so
+     * INSERT + read-back succeed under sensitive RLS before `createCoAgentRunStep` links `TargetLogID`,
+     * while preserving `UserID` attribution via {@link ResolvePromptRunUserID}. Returns `null` on skip/error.
      */
     private async createCoAgentPromptRun(
         coAgent: MJAIAgentEntityExtended,
         promptID: string | null,
         modelID: string,
         vendorID: string,
-        coAgentRunID: string,
+        _coAgentRunID: string,
         contextUser: UserInfo,
         provider: IMetadataProvider,
+        userID?: string,
     ): Promise<string | null> {
         if (!promptID) {
             return null;
         }
-        const promptRun = await GetPromptRunLogEntityObject(provider, contextUser);
-        promptRun.NewRecord();
-        promptRun.PromptID = promptID;
-        promptRun.ModelID = modelID;
-        // VendorID is required on AIPromptRun ("Vendor cannot be null") — without it the prompt run
-        // save fails and the whole co-agent observability chain (transcript/tool-turn/usage) is dropped.
-        if (vendorID) {
-            promptRun.VendorID = vendorID;
+        try {
+            const promptRun = await GetPromptRunLogEntityObject(provider, contextUser);
+            promptRun.NewRecord();
+            promptRun.PromptID = promptID;
+            promptRun.ModelID = modelID;
+            if (vendorID) promptRun.VendorID = vendorID; // Required on AIPromptRun
+            promptRun.AgentID = coAgent.ID;
+            promptRun.UserID = ResolvePromptRunUserID({ UserID: userID, ContextUser: contextUser });
+            promptRun.RunAt = new Date();
+            promptRun.RunType = 'Single';
+            promptRun.Status = 'Running';
+            if (await promptRun.Save()) {
+                return promptRun.ID;
+            }
+            LogError(`RealtimeClientSessionService.createCoAgentPromptRun save failed: ${promptRun.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+            return null;
+        } catch (error) {
+            LogError(`RealtimeClientSessionService.createCoAgentPromptRun failed: ${error instanceof Error ? error.message : String(error)}`);
+            return null;
         }
-        promptRun.AgentID = coAgent.ID;
-        promptRun.UserID = ResolvePromptRunUserID({ ContextUser: contextUser });
-        promptRun.RunAt = new Date();
-        promptRun.RunType = 'Single';
-        promptRun.Status = 'Running';
-        if (await promptRun.Save()) {
-            return promptRun.ID;
-        }
-        LogError(`RealtimeClientSessionService.createCoAgentPromptRun save failed: ${promptRun.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-        return null;
     }
 
     /**
