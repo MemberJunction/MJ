@@ -1,4 +1,5 @@
 import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, inject } from '@angular/core';
+import { takeUntil } from 'rxjs';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { ConversationEngine, ResourceData } from '@memberjunction/core-entities';
 import { MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
@@ -6,7 +7,11 @@ import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { RunView } from '@memberjunction/core';
 import { GraphQLLiveKitClient, GraphQLDataProvider, RealtimeModelVoices, RealtimeVoiceOption } from '@memberjunction/graphql-dataprovider';
 import { ConversationsRuntime } from '@memberjunction/conversations-runtime';
-import type { MeetActiveSessionService } from '@memberjunction/ng-base-application';
+import {
+  CreateMeetSessionOwnerToken,
+  type MeetActiveSessionRegistration,
+  type MeetActiveSessionService,
+} from '@memberjunction/ng-base-application';
 import {
   IsAgentModelOverrideAllowed,
   ResolveAgentDefaultModelId,
@@ -60,9 +65,19 @@ interface InviteeChoice {
   template: `
     @switch (phase) {
       @case ('live') {
+        @if (Minimized) {
+          <!-- Minimized to the PiP (same contract as Meet): the stage is hidden, the call keeps running. -->
+          <div class="mj-livekit-room-resource__message" role="status" data-testid="lk-resource-minimized">
+            <i class="fa-solid fa-phone-volume" aria-hidden="true"></i>
+            <span>Your call is running in the picture-in-picture.</span>
+            <button mjButton type="button" Variant="primary" Size="sm" data-testid="lk-resource-return-btn" (click)="RestoreImmersiveCall()">Return to call</button>
+          </div>
+        }
         <mj-livekit-agent-room
           #liveAgentRoom
           class="mj-livekit-room-resource"
+          [class.mj-livekit-room-resource--minimized]="Minimized"
+          [attr.aria-hidden]="Minimized"
           [Mode]="roomMode"
           [RoomName]="joinRoomName"
           [AgentID]="agentId"
@@ -81,6 +96,11 @@ interface InviteeChoice {
           [ShowWhiteboard]="true"
           [EnableLayoutSwitcher]="true"
           [EnablePinning]="true"
+          [EnableRecording]="false"
+          [ShortcutsActive]="!Minimized && IsTabForeground"
+          [ShowExplorerBack]="true"
+          ExplorerBackLabel="Explorer"
+          (ExplorerBackRequested)="OnExplorerBackRequested()"
           (Connected)="OnRoomConnected($event, liveAgentRoom)"
           (StateChanged)="OnRoomStateSync($event, liveAgentRoom)"
           (Disconnected)="onRoomLeft()"
@@ -144,6 +164,12 @@ interface InviteeChoice {
       @case ('landing') {
         <div class="mj-lk-prejoin">
           <div class="mj-lk-prejoin__card mj-lk-prejoin__card--wide">
+            @if (CallBlockedMessage) {
+              <div class="mj-livekit-room-resource__message" role="alert" data-testid="lk-resource-call-blocked">
+                <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+                <span>{{ CallBlockedMessage }}</span>
+              </div>
+            }
             <div class="mj-lk-prejoin__icon"><i class="fa-solid fa-video"></i></div>
             <h2 class="mj-lk-prejoin__title">Meet</h2>
             <p class="mj-lk-prejoin__subtitle">Start a live room with agents and people, join one that's in progress, or review a past meeting.</p>
@@ -316,6 +342,10 @@ interface InviteeChoice {
       .mj-livekit-room-resource {
         display: block;
         height: 100%;
+      }
+      /* Minimized to the PiP: the room stays mounted (the call keeps running) but takes no space. */
+      .mj-livekit-room-resource--minimized {
+        display: none;
       }
       .mj-livekit-room-resource__message {
         display: flex;
@@ -636,7 +666,15 @@ interface InviteeChoice {
   ],
 })
 export class LiveKitRoomResource extends BaseResourceComponent implements OnInit, OnDestroy, AfterViewInit {
-  private activeMeetSessionId: string | null = null;
+  /**
+   * This instance's proof of ownership of the global Meet session. Only the holder may update, minimize or clear the
+   * call it registered, so the Meetings resource (or another Live Room tab) can never hijack this call's PiP.
+   */
+  private readonly sessionOwnerToken = CreateMeetSessionOwnerToken('livekit-room-resource');
+  /** The live room component (known once it reports state) that the PiP's controls drive. */
+  private liveRoomComp: MJLiveKitRoomComponent | null = null;
+  /** Why the room could not open (another call is connected elsewhere in Explorer); shown on the landing. */
+  public CallBlockedMessage: string | null = null;
   /** Render phase: spinner while resolving → landing (new/existing/history) → picker/existing/history → live room. */
   public Phase: 'loading' | 'landing' | 'picking' | 'existing' | 'history' | 'live' | 'error' = 'loading';
 
@@ -1102,6 +1140,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
 
   override ngOnInit(): void {
     super.ngOnInit();
+    this.observeTabForeground();
     this.resolve();
   }
 
@@ -1115,7 +1154,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
     if (invitedRoom) {
       this.RoomMode = 'join';
       this.JoinRoomName = invitedRoom;
-      this.Phase = 'live';
+      this.enterLiveRoom();
       this.cdr.markForCheck();
       return;
     }
@@ -1140,7 +1179,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
     if (invitedRoom) {
       this.RoomMode = 'join';
       this.JoinRoomName = invitedRoom;
-      this.Phase = 'live';
+      this.enterLiveRoom();
       this.NotifyLoadComplete();
       return;
     }
@@ -1254,49 +1293,137 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
     if (state.Status !== 'connected') {
       return;
     }
+    this.liveRoomComp = roomComp;
     const meetSession = this.resolveMeetSession();
-    const sessionId = state.RoomName || this.JoinRoomName || 'live-room';
+    if (!meetSession) {
+      return;
+    }
     const activeSpeakerId = state.ActiveSpeakerIdentities?.[0] ?? null;
     const all = state.Local ? [state.Local, ...state.Remote] : [...state.Remote];
     const speaker = activeSpeakerId ? all.find((p) => p.Identity === activeSpeakerId) : null;
-    if (this.activeMeetSessionId !== sessionId) {
-      this.activeMeetSessionId = sessionId;
-      meetSession?.StartSession(
-        {
-          SessionId: sessionId,
-          RoomName: state.RoomName || this.JoinRoomName || 'live-room',
-          MeetingId: null,
-          Title: this.TargetAgentName ? `Call with ${this.TargetAgentName}` : 'Live Room',
-          SourceDriverClass: 'LiveKitRoomResource',
-          MicrophoneEnabled: state.LocalMedia.MicrophoneEnabled,
-          CameraEnabled: state.LocalMedia.CameraEnabled,
-          ScreenShareEnabled: state.LocalMedia.ScreenShareEnabled,
-          ActiveSpeakerName: speaker?.DisplayName ?? null,
-          ParticipantCount: all.length,
-          PreviewVideoStream: null,
-        },
-        {
-          ToggleMicrophone: () => roomComp.ToggleMicrophone(),
-          ToggleCamera: () => roomComp.ToggleCamera(),
-          LeaveCall: () => roomComp.LeaveRoom(),
-        }
-      );
-      return;
-    }
-    meetSession?.UpdateSession({
+    const patch: Partial<MeetActiveSessionRegistration> = {
+      RoomName: state.RoomName || this.JoinRoomName || 'live-room',
       MicrophoneEnabled: state.LocalMedia.MicrophoneEnabled,
       CameraEnabled: state.LocalMedia.CameraEnabled,
       ScreenShareEnabled: state.LocalMedia.ScreenShareEnabled,
       ActiveSpeakerName: speaker?.DisplayName ?? null,
       ParticipantCount: all.length,
+    };
+    if (meetSession.UpdateSession(patch, this.sessionOwnerToken)) {
+      return;
+    }
+    // Not (or no longer) the owner: re-claim, or leave rather than run a second call under another resource's PiP.
+    if (!this.claimMeetSession(patch)) {
+      void roomComp.LeaveRoom();
+    }
+  }
+
+  /**
+   * Moves to the live room only after this instance owns the global Meet session (returns `false`, staying on the
+   * landing with a visible reason, when another resource's call is connected).
+   */
+  private enterLiveRoom(): boolean {
+    if (!this.claimMeetSession()) {
+      return false;
+    }
+    this.CallBlockedMessage = null;
+    this.Phase = 'live';
+    return true;
+  }
+
+  /** Registers this resource's call under {@link sessionOwnerToken}; `false` when a different owner holds a call. */
+  private claimMeetSession(patch: Partial<MeetActiveSessionRegistration> = {}): boolean {
+    const meetSession = this.resolveMeetSession();
+    if (!meetSession) {
+      return true; // no shell-level coordinator (embedded host): nothing to conflict with
+    }
+    const registered = meetSession.RegisterSession({ ...this.buildSessionRegistration(), ...patch }, this.sessionOwnerToken, {
+      ToggleMicrophone: () => this.liveRoomComp?.ToggleMicrophone(),
+      ToggleCamera: () => this.liveRoomComp?.ToggleCamera(),
+      LeaveCall: () => this.liveRoomComp?.LeaveRoom(),
+      RestoreCall: () => this.RestoreImmersiveCall(),
     });
+    if (registered) {
+      // The live call is on screen: Explorer collapses its chrome (header, tab strip, chat FAB) around it.
+      meetSession.SetImmersive(!this.Minimized, this.sessionOwnerToken);
+      return true;
+    }
+    const title = meetSession.Current?.Title || 'another meeting';
+    this.CallBlockedMessage = `You're already in "${title}". Leave that call before starting another room.`;
+    if (this.Phase === 'live' || this.Phase === 'loading') {
+      this.Phase = 'landing';
+    }
+    this.cdr.markForCheck();
+    return false;
+  }
+
+  /** The PiP snapshot for this room, before it reports live media state. */
+  private buildSessionRegistration(): MeetActiveSessionRegistration {
+    const roomName = this.JoinRoomName || 'live-room';
+    return {
+      SessionId: roomName,
+      RoomName: roomName,
+      MeetingId: null,
+      Title: this.TargetAgentName ? `Call with ${this.TargetAgentName}` : 'Live Room',
+      SourceDriverClass: 'LiveKitRoomResource',
+      SourceTabId: (typeof this.getTabId === 'function' ? this.getTabId() : '') || null,
+      MicrophoneEnabled: false,
+      CameraEnabled: false,
+      ScreenShareEnabled: false,
+      ActiveSpeakerName: null,
+      ParticipantCount: 1,
+      PreviewVideoStream: null,
+    };
+  }
+
+  /**
+   * The room's `← Explorer`: give the call's tab back Explorer's chrome (header, tab strip, chat FAB) without dropping
+   * the call; the compact PiP then offers Return. A call in this tab cannot leave the page without ending, so the stage
+   * stays rendered.
+   */
+  public OnExplorerBackRequested(): void {
+    // Same contract as Meet: minimize to the PiP (stage hidden, call alive, shortcuts off) and give Explorer its chrome.
+    this.Minimized = true;
+    this.resolveMeetSession()?.SetImmersive(false, this.sessionOwnerToken);
+    this.cdr.markForCheck();
+  }
+
+  /** The PiP's Return (or the minimized banner's): the call comes back on screen in immersive mode. */
+  public RestoreImmersiveCall(): void {
+    this.Minimized = false;
+    if (this.Phase === 'live') {
+      this.resolveMeetSession()?.SetImmersive(true, this.sessionOwnerToken);
+    }
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Whether this ad-hoc room is minimized to the PiP. Recording stays off here on purpose: an ad-hoc agent room has no
+   * MJ meeting to carry a recording policy, consent and segments, so the control is hidden rather than offered broken.
+   */
+  public Minimized = false;
+  /** Whether this resource's tab is in front (keyboard shortcuts only act then). */
+  public IsTabForeground = true;
+
+  /** Follows the workspace's active tab so a background call never acts on keys typed elsewhere. */
+  private observeTabForeground(): void {
+    const tabId = typeof this.getTabId === 'function' ? this.getTabId() : '';
+    const nav = this.navigationService;
+    if (!tabId || typeof nav?.ObserveTabActive !== 'function') {
+      return;
+    }
+    nav
+      .ObserveTabActive(tabId)
+      .pipe(takeUntil(this.destroy$))
+      .subscribe((active) => {
+        this.IsTabForeground = active;
+        this.cdr.markForCheck();
+      });
   }
 
   public OnRoomLeft(): void {
-    if (this.activeMeetSessionId) {
-      this.resolveMeetSession()?.ClearSession(this.activeMeetSessionId);
-      this.activeMeetSessionId = null;
-    }
+    this.Minimized = false;
+    this.releaseMeetSession();
     this.RoomMode = 'agent';
     this.JoinRoomName = null;
     this.Phase = 'landing';
@@ -1316,7 +1443,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
   public OpenPreviewRoom(): void {
     this.RoomMode = 'preview';
     this.JoinRoomName = null;
-    this.Phase = 'live';
+    this.enterLiveRoom();
   }
 
   /** Go to the "start a new room" picker. */
@@ -1374,8 +1501,9 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
     }
     this.RoomMode = 'join';
     this.JoinRoomName = name;
-    this.Phase = 'live';
-    this.UpdateQueryParams({ room: name, phase: null });
+    if (this.enterLiveRoom()) {
+      this.UpdateQueryParams({ room: name, phase: null });
+    }
   }
 
   /** @deprecated Use {@link JoinExistingRoom}. */
@@ -1556,7 +1684,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
     }
     this.TargetAgentId = this.SelectedTargetId;
     this.TargetAgentName = this.Agents.find((a) => UUIDsEqual(a.ID, this.SelectedTargetId))?.Name ?? null;
-    this.Phase = 'live';
+    this.enterLiveRoom();
   }
 
   /** @deprecated Use {@link StartCall}. */
@@ -1729,16 +1857,19 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
   }
 
   override ngOnDestroy(): void {
-    if (this.activeMeetSessionId) {
-      this.resolveMeetSession()?.ClearSession(this.activeMeetSessionId);
-      this.activeMeetSessionId = null;
-    }
+    this.releaseMeetSession();
     super.ngOnDestroy();
+  }
+
+  /** Clears the global session — a strict no-op unless THIS instance owns it (never another resource's call). */
+  private releaseMeetSession(): void {
+    this.resolveMeetSession()?.UnregisterSession(this.sessionOwnerToken);
+    this.liveRoomComp = null;
   }
 
   private resolveMeetSession(): MeetActiveSessionService | null {
     const candidate = MJGlobal.Instance.GetGlobalObjectStore()?.['___SINGLETON__MeetActiveSessionService'];
-    return candidate && typeof (candidate as MeetActiveSessionService).StartSession === 'function'
+    return candidate && typeof (candidate as MeetActiveSessionService).RegisterSession === 'function'
       ? (candidate as MeetActiveSessionService)
       : null;
   }

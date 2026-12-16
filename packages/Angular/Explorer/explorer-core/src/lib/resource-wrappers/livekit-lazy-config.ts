@@ -16,4 +16,5 @@ export const LIVEKIT_LAZY_FEATURE_CONFIG: Record<string, LazyFeatureChunk> = {
   'BaseResourceComponent::HumanHandoffConsoleResource': loadLiveKitResourcesChunk,
   'BaseResourceComponent::LiveKitRoomResource': loadLiveKitResourcesChunk,
   'BaseResourceComponent::MeetingsResource': loadLiveKitResourcesChunk,
+  'BaseResourceComponent::MeetLibraryResource': loadLiveKitResourcesChunk,
 };
