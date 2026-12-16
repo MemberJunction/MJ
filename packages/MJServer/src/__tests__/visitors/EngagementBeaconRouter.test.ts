@@ -21,6 +21,7 @@ import {
     type RunViewParams,
     type RunViewResult,
 } from '@memberjunction/core';
+import { IsValidUUID } from '@memberjunction/global';
 import type { MJVisitorEntity } from '@memberjunction/core-entities';
 import {
     CoreVisitorService,
@@ -2447,5 +2448,88 @@ describe('EngagementBeaconRouter — header-keyed credentialed CORS OPTIONS pref
             expect(deniedPreflight.headers.get('access-control-allow-origin')).toBeNull();
             expect(deniedPreflight.headers.get('access-control-allow-credentials')).toBeNull();
         });
+    });
+});
+
+describe('UUID boundary validation on /engagement/consent, /engagement/forget, and CoreVisitorService (TestRatchet)', () => {
+    it('rejects non-UUID JurisdictionID and ApplicationID with 400 without opening transactions or issuing invalid UUID SQL', async () => {
+        const beginTx = vi.fn(async () => ({ IsNested: false, Commit: vi.fn(async () => {}), Rollback: vi.fn(async () => {}) }));
+        const runView = vi.fn(async <T>(p: RunViewParams): Promise<RunViewResult<T>> => {
+            const filter = p.ExtraFilter ?? '';
+            if (p.EntityName === 'MJ: Jurisdictions') {
+                const idMatch = /ID\s*=\s*'([^']*)'/i.exec(filter);
+                if (idMatch && !IsValidUUID(idMatch[1])) {
+                    return { Success: false, Results: [], UserViewRunID: '', RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '22P02: invalid input syntax for type uuid' };
+                }
+                if (/Code\s*=\s*'DE'/i.test(filter)) {
+                    return { Success: true, Results: [{ ID: '10000000-0000-4000-8000-000000000001', Code: 'DE', Status: 'Active' } as unknown as T], UserViewRunID: '', RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '' };
+                }
+            }
+            if (p.EntityName === 'MJ: Conversations') {
+                const appMatch = /ApplicationID\s*=\s*'([^']*)'/i.exec(filter);
+                if (appMatch && !IsValidUUID(appMatch[1])) {
+                    return { Success: false, Results: [], UserViewRunID: '', RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '22P02: invalid input syntax for type uuid' };
+                }
+            }
+            return { Success: true, Results: [], UserViewRunID: '', RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' };
+        });
+        const provider = {
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: beginTx,
+            EntityByName: () => undefined,
+            GetEntityObject: async <T>() => ({ ID: '20000000-0000-4000-8000-000000000001', LatestResult: { CompleteMessage: '' }, NewRecord: () => {}, Save: async () => true } as unknown as T),
+            RunView: runView,
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider;
+        const user = new UserInfo(null, { ID: 'u-1', Name: 'Sys', Email: 'sys@example.com', IsActive: true, Type: 'Owner' });
+
+        const app = express();
+        app.use('/engagement', CreateEngagementBeaconRouter({
+            PublicEdgeGuard: (_req, _res, next) => next(),
+            ResolveProvider: () => provider,
+            ResolveContextUser: () => user,
+        }));
+
+        await withServer(app, async (baseUrl) => {
+            const consentRes = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', cookie: `${VISITOR_COOKIE_NAME}=bad-jur-key` },
+                body: JSON.stringify({ TrackingConsentState: 'Denied', JurisdictionID: 'not-a-uuid' }),
+            });
+            expect(consentRes.status).toBe(400);
+            expect(await consentRes.json()).toMatchObject({ success: false, errorCode: 'invalid_jurisdiction_id' });
+
+            const consentNonStringRes = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', cookie: `${VISITOR_COOKIE_NAME}=bad-jur-key` },
+                body: JSON.stringify({ TrackingConsentState: 'Denied', jurisdictionId: 12345 }),
+            });
+            expect(consentNonStringRes.status).toBe(400);
+            expect(await consentNonStringRes.json()).toMatchObject({ success: false, errorCode: 'invalid_jurisdiction_id' });
+
+            const forgetRes = await fetch(`${baseUrl}/engagement/forget`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', cookie: `${VISITOR_COOKIE_NAME}=bad-app-key` },
+                body: JSON.stringify({ ApplicationID: 'marketing-app-slug' }),
+            });
+            expect(forgetRes.status).toBe(400);
+            expect(await forgetRes.json()).toMatchObject({ success: false, errorCode: 'invalid_application_id' });
+
+            const forgetNonStringRes = await fetch(`${baseUrl}/engagement/forget`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', cookie: `${VISITOR_COOKIE_NAME}=bad-app-key` },
+                body: JSON.stringify({ applicationId: { nested: true } }),
+            });
+            expect(forgetNonStringRes.status).toBe(400);
+            expect(await forgetNonStringRes.json()).toMatchObject({ success: false, errorCode: 'invalid_application_id' });
+            expect(beginTx).not.toHaveBeenCalled();
+        });
+
+        const fallbackDe = await CoreVisitorService.Instance.FindActiveJurisdiction('not-a-uuid', 'DE', user, provider);
+        expect(fallbackDe?.Code).toBe('DE');
+        await expect(CoreVisitorService.Instance.FindActiveJurisdiction('not-a-uuid', null, user, provider)).resolves.toBeNull();
+
+        const directForget = await CoreVisitorService.Instance.ForgetVisitor({ RawVisitorKey: 'bad-app-key', ApplicationID: 'not-a-uuid' }, user, provider);
+        expect(directForget.Success).toBe(false);
+        expect(beginTx).not.toHaveBeenCalled();
     });
 });

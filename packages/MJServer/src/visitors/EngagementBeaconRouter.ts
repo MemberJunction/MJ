@@ -42,6 +42,7 @@ import type {
 } from '@memberjunction/core-entities';
 import {
     EscapeSQLString,
+    IsValidUUID,
     type PublicRateLimitDecision,
     type PublicRateLimitPolicy,
 } from '@memberjunction/global';
@@ -709,6 +710,25 @@ function readStringField(primary: unknown, fallback?: unknown): string | null {
     return null;
 }
 
+/** Validates an optional UUID request field: absent/null/empty yields `null`; non-strings or non-UUIDs fail validation. */
+function parseOptionalUuidField(
+    primary: unknown,
+    fallback?: unknown,
+): { Valid: true; Value: string | null } | { Valid: false } {
+    const raw = primary ?? fallback;
+    if (raw === undefined || raw === null) {
+        return { Valid: true, Value: null };
+    }
+    if (typeof raw !== 'string') {
+        return { Valid: false };
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        return { Valid: true, Value: null };
+    }
+    return IsValidUUID(trimmed) ? { Valid: true, Value: trimmed } : { Valid: false };
+}
+
 function resolveEffectiveMaxBodyBytes(configuredMaxBodyBytes: number | undefined): number {
     if (
         typeof configuredMaxBodyBytes === 'number' &&
@@ -1283,10 +1303,19 @@ function parseConsentRequest(req: Request, res: Response): ParsedConsentRequest 
         sendMissingVisitorKey(res);
         return null;
     }
+    const parsedJurisdictionID = parseOptionalUuidField(body.JurisdictionID, body.jurisdictionId);
+    if (!parsedJurisdictionID.Valid) {
+        res.status(400).json({
+            success: false,
+            errorCode: 'invalid_jurisdiction_id',
+            error: 'JurisdictionID must be a valid UUID.',
+        });
+        return null;
+    }
     return {
         ConsentState: consentState,
         RawVisitorKey: key.RawVisitorKey,
-        BodyJurisdictionID: readStringField(body.JurisdictionID, body.jurisdictionId),
+        BodyJurisdictionID: parsedJurisdictionID.Value,
         BodyJurisdictionCode: readStringField(body.JurisdictionCode, body.jurisdictionCode),
         Categories: readConsentCategories(body),
     };
@@ -1576,12 +1605,21 @@ function createForgetHandler(ctx: BeaconRouteContext): (req: Request, res: Respo
                 sendMissingVisitorKey(res);
                 return;
             }
+            const parsedApplicationID = parseOptionalUuidField(body.ApplicationID, body.applicationId);
+            if (!parsedApplicationID.Valid) {
+                res.status(400).json({
+                    success: false,
+                    errorCode: 'invalid_application_id',
+                    error: 'ApplicationID must be a valid UUID.',
+                });
+                return;
+            }
             const deps = await resolveHandlerDependencies(req, ctx);
             if (!deps) {
                 sendServiceUnavailable(res);
                 return;
             }
-            const applicationID = readStringField(body.ApplicationID, body.applicationId) ?? undefined;
+            const applicationID = parsedApplicationID.Value ?? undefined;
             const result = await ctx.VisitorService.ForgetVisitor(
                 { RawVisitorKey: key.RawVisitorKey, ApplicationID: applicationID },
                 deps.ContextUser,

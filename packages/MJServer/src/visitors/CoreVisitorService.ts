@@ -2035,11 +2035,27 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<ForgetVisitorResult> {
+        const rawAppID = input.ApplicationID;
+        let normalizedAppID: string | undefined;
+        if (rawAppID !== undefined && rawAppID !== null) {
+            if (typeof rawAppID !== 'string') {
+                return buildEmptyForgetVisitorResult(false, ['ApplicationID must be a valid UUID.']);
+            }
+            const trimmedAppID = rawAppID.trim();
+            if (trimmedAppID) {
+                if (!IsValidUUID(trimmedAppID)) {
+                    return buildEmptyForgetVisitorResult(false, ['ApplicationID must be a valid UUID.']);
+                }
+                normalizedAppID = trimmedAppID;
+            }
+        }
+        const effectiveInput: ForgetVisitorInput =
+            normalizedAppID === input.ApplicationID ? input : { ...input, ApplicationID: normalizedAppID };
         try {
-            const visitorsToErase = await this.collectVisitorClusterForErasure(input, contextUser, provider);
+            const visitorsToErase = await this.collectVisitorClusterForErasure(effectiveInput, contextUser, provider);
             const tombstoneHash =
-                visitorsToErase.length === 0 ? this.resolveErasureTombstoneHash(input, provider) : null;
-            if (visitorsToErase.length === 0 && !tombstoneHash && !input.ApplicationID) {
+                visitorsToErase.length === 0 ? this.resolveErasureTombstoneHash(effectiveInput, provider) : null;
+            if (visitorsToErase.length === 0 && !tombstoneHash && !effectiveInput.ApplicationID) {
                 // Nothing to erase, no tombstone possible, no widget cleanup: never open a transaction for a no-op.
                 return buildEmptyForgetVisitorResult(true, []);
             }
@@ -2047,7 +2063,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 if (tombstoneHash) {
                     await this.saveErasureTombstone(tombstoneHash, contextUser, provider);
                 }
-                return this.eraseVisitorCluster(visitorsToErase, input, contextUser, provider);
+                return this.eraseVisitorCluster(visitorsToErase, effectiveInput, contextUser, provider);
             });
             for (const erasedID of txResult.ErasedVisitorIDs) {
                 this.notifyVisitorPrivacyInFlight(erasedID, { Erased: true });
@@ -2711,13 +2727,16 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<MJJurisdictionEntity | null> {
-        if (!jurisdictionID && !jurisdictionCode) {
+        const trimmedID = typeof jurisdictionID === 'string' ? jurisdictionID.trim() : '';
+        const validJurisdictionID = trimmedID && IsValidUUID(trimmedID) ? trimmedID : null;
+        const normalizedCode = typeof jurisdictionCode === 'string' ? jurisdictionCode.trim().toUpperCase() : '';
+        if (!validJurisdictionID && !normalizedCode) {
             return null;
         }
         const rv = createRunViewForProvider(provider);
-        const filter = jurisdictionID
-            ? `ID = '${EscapeSQLString(jurisdictionID.trim())}' AND Status = 'Active'`
-            : `Code = '${EscapeSQLString((jurisdictionCode ?? '').trim().toUpperCase())}' AND Status = 'Active'`;
+        const filter = validJurisdictionID
+            ? `ID = '${EscapeSQLString(validJurisdictionID)}' AND Status = 'Active'`
+            : `Code = '${EscapeSQLString(normalizedCode)}' AND Status = 'Active'`;
         const result = await rv.RunView<MJJurisdictionEntity>(
             {
                 EntityName: JURISDICTIONS_ENTITY,
@@ -3521,6 +3540,13 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         provider: IMetadataProvider,
         throwOnError: boolean = false,
     ): Promise<MJConversationEntity[]> {
+        const trimmedAppID = typeof applicationID === 'string' ? applicationID.trim() : '';
+        if (!trimmedAppID || !IsValidUUID(trimmedAppID)) {
+            if (throwOnError) {
+                throw new Error('ApplicationID must be a valid UUID.');
+            }
+            return [];
+        }
         const uniqueKeys = Array.from(
             new Set(visitorKeys.map((k) => k.trim()).filter((k) => k.length > 0)),
         );
@@ -3535,7 +3561,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             const result = await rv.RunView<MJConversationEntity>(
                 {
                     EntityName: CONVERSATIONS_ENTITY,
-                    ExtraFilter: `VisitorKey IN (${inList}) AND ApplicationID = '${EscapeSQLString(applicationID)}'`,
+                    ExtraFilter: `VisitorKey IN (${inList}) AND ApplicationID = '${EscapeSQLString(trimmedAppID)}'`,
                     ResultType: 'entity_object',
                 },
                 contextUser,
