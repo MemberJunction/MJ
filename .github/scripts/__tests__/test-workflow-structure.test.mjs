@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync, mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -40,6 +40,33 @@ describe('test.yml — job graph', () => {
         const needs = readJobNeeds('unit-tests');
         for (const lane of LANES) {
             expect(needs, `"unit-tests" must declare needs: ${lane}`).toContain(lane);
+        }
+    });
+
+    it.each([
+        ['skipped', 'skipped', 'skipped', 0],
+        ['success', 'skipped', 'success', 0],
+        ['success', 'success', 'success', 0],
+        ['success', 'success', 'skipped', 1],
+        ['success', 'skipped', 'failure', 1],
+        ['success', 'success', 'cancelled', 1],
+        ['success', 'failure', 'success', 1],
+        ['failure', 'skipped', 'skipped', 1],
+    ])('checks the verdict for build %s, shards %s and ESM %s', (build, test, esm, expected) => {
+        const step = readJobSteps('unit-tests').find((s) => s.name === 'Collect lane results');
+        const script = step.body.slice(step.body.indexOf('        run: |') + 1).join('\n');
+        const lanes = { build: { result: build }, test: { result: test }, 'esm-guard': { result: esm } };
+        const dir = mkdtempSync(join(tmpdir(), 'unit-verdict-'));
+        try {
+            const output = join(dir, 'result');
+            const res = spawnSync('bash', ['-e', '-c', script], {
+                encoding: 'utf8',
+                env: { ...process.env, GITHUB_OUTPUT: output, LANES: JSON.stringify(lanes) },
+            });
+            expect(res.status, res.stderr).toBe(expected);
+            expect(readFileSync(output, 'utf8').trim()).toBe('failed=' + (expected === 1));
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
         }
     });
 
@@ -162,11 +189,18 @@ describe('test.yml — the ESM guard mirrors the build job', () => {
         expect(body).not.toMatch(/npx turbo run build --log-order=stream\s*$/m);
     });
 
-    it('keeps the full spec type check in build and the filtered one in the required ESM job', () => {
+    it('checks PR specs after ESM materialization and seeds backstop checks in build', () => {
         const build = readJobSteps('build').find((s) => s.name === 'Build').body.join('\n');
         const steps = readJobSteps('esm-guard');
         const check = steps.find((s) => s.name === 'Type-check affected tests').body.join('\n');
-        expect(build).toMatch(/else\s+pnpm run build\s+npx turbo run test:types\s+fi/);
+        const full = steps.find((s) => s.name === 'Type-check all tests').body.join('\n');
+        expect(build).toMatch(/else\s+pnpm run build\s+if \[ "\$GITHUB_EVENT_NAME" != "pull_request" \]; then\s+npx turbo run test:types\s+fi\s+fi/);
+        expect(full).toContain("if: github.event_name == 'pull_request' && needs.build.outputs.turbo_filter == ''");
+        expect(full).toMatch(/^        run: npx turbo run test:types$/m);
+        expect(full).not.toContain('continue-on-error');
+        expect(steps.findIndex((s) => s.name === 'Type-check all tests')).toBeGreaterThan(
+            steps.findIndex((s) => s.name === 'Materialize dist/ from the build cache')
+        );
         expect(build).not.toContain('test:types "$TURBO_FILTER"');
         expect(check).toContain("if: needs.build.outputs.turbo_filter != ''");
         expect(check).toContain('TURBO_FILTER: ${{ needs.build.outputs.turbo_filter }}');
@@ -612,5 +646,65 @@ describe('test.yml — intra-package sharding & read-only next test cache seed (
         // Guards job runs the Vitest threads safety guard
         const guardSteps = readJobSteps('guards');
         expect(guardSteps.some((s) => s.name === 'Vitest threads safety guard')).toBe(true);
+    });
+});
+
+describe('Area 1 CI bug fixes and cache hygiene', () => {
+    it('MJExplorer removes its placeholder test script', () => {
+        const explorerPkg = JSON.parse(readFileSync(join(REPO_ROOT, 'packages/MJExplorer/package.json'), 'utf8'));
+        expect(explorerPkg.scripts?.test).toBeUndefined();
+    });
+
+    it('Guard-script unit tests runs inside job:guards rather than waiting on build in job:esm-guard', () => {
+        const guardNames = readJobSteps('guards').map((s) => s.name);
+        const esmNames = readJobSteps('esm-guard').map((s) => s.name);
+        expect(guardNames).toContain('Guard-script unit tests');
+        expect(esmNames).not.toContain('Guard-script unit tests');
+    });
+
+    it('lowers --split-above to 240 or less for scoped PR shard balance', () => {
+        const planStep = readJobSteps('build').find((s) => s.name === 'Plan test shards');
+        const m = planStep.body.join('\n').match(/--split-above=(\d+)/);
+        expect(m).not.toBeNull();
+        expect(Number(m[1])).toBeLessThanOrEqual(240);
+    });
+
+    it('mj-setup uses prefix restore-keys on pnpm-store-v1 and skips saving on pull_request', () => {
+        const setup = readFileSync(join(REPO_ROOT, '.github/actions/mj-setup/action.yml'), 'utf8');
+        expect(setup).toMatch(/restore-keys:\s*\|\s*\n\s*pnpm-store-v1-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-/);
+        expect(setup).toMatch(/github\.event_name != 'pull_request'/);
+    });
+
+    it('no workflow uses legacy setup-node cache: pnpm', () => {
+        const workflowsDir = join(REPO_ROOT, '.github/workflows');
+        const offenders = [];
+        for (const file of readdirSync(workflowsDir).filter((f) => f.endsWith('.yml'))) {
+            const text = readFileSync(join(workflowsDir, file), 'utf8');
+            if (/^\s*cache:\s*'?pnpm'?\s*$/m.test(text)) {
+                offenders.push(file);
+            }
+        }
+        expect(offenders).toEqual([]);
+    });
+
+    it('Source guards runs package repository.url and zero-build PG R__RefreshMetadata checks on PRs', () => {
+        const guardSteps = readJobSteps('guards');
+        const repoUrlStep = guardSteps.find((s) => s.name === 'Package repository.url provenance guard');
+        expect(repoUrlStep, 'Source guards must validate repository.url on PRs').toBeDefined();
+        expect(repoUrlStep.body.join('\n')).toMatch(/\.\/\.github\/scripts\/validate-package-repository\.sh/);
+
+        const pgSupportStep = guardSteps.find((s) => s.name === 'PG R__RefreshMetadata support objects guard');
+        expect(pgSupportStep, 'Source guards must verify PG R__RefreshMetadata support objects on PRs').toBeDefined();
+        expect(pgSupportStep.body.join('\n')).toMatch(/scripts\/sync-pg-metadata-support-objects\.mjs --check/);
+
+        const changesBody = readJobSteps('changes').find((s) => s.name === 'Check changed paths').body.join('\n');
+        expect(changesBody).toContain('.github/scripts/validate-package-repository.sh');
+        expect(changesBody).toContain('scripts/sync-pg-metadata-support-objects.mjs');
+        expect(changesBody).toContain('migrations-pg/v5/R__RefreshMetadata.pg-only.sql');
+    });
+
+    it('changes.yml runs validate-migration-filenames.sh on PRs with migrations', () => {
+        const changesYml = readFileSync(join(REPO_ROOT, '.github/workflows/changes.yml'), 'utf8');
+        expect(changesYml).toMatch(/\.\/\.github\/scripts\/validate-migration-filenames\.sh/);
     });
 });
