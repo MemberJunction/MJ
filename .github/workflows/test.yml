@@ -126,6 +126,11 @@ jobs:
             .github/scripts/plan-test-shards.mjs
             .github/scripts/shard-timings.mjs
             .github/scripts/test-shard-weights.json
+            .github/scripts/ci-performance.mjs
+            .github/workflows/ci-performance.yml
+            .github/scripts/integration-shard-audit.mjs
+            .github/scripts/ci-build-split.mjs
+            .github/workflows/ci-cold-build-trial.yml
             # The backstop alarm this workflow fires; its vitest suite runs in the guard step below.
             .github/scripts/backstop-alarm.mjs
             .github/scripts/vitest.config.mts
