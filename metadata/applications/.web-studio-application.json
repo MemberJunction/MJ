@@ -1,0 +1,48 @@
+{
+  "fields": {
+    "Name": "Web Studio",
+    "Path": "web-studio",
+    "Description": "Author and publish public pages, govern brand kits and WCAG contrast, run split tests, and monitor visitor engagement.",
+    "Icon": "fa-solid fa-globe",
+    "DefaultForNewUser": false,
+    "Color": "#1d4ed8",
+    "DefaultSequence": 270,
+    "Status": "Active",
+    "DefaultNavItems": [
+      {
+        "Label": "Pages",
+        "Icon": "fa-solid fa-file-lines",
+        "ResourceType": "Custom",
+        "DriverClass": "PagesResource",
+        "isDefault": true
+      },
+      {
+        "Label": "Brand Kits",
+        "Icon": "fa-solid fa-palette",
+        "ResourceType": "Custom",
+        "DriverClass": "BrandKitsResource",
+        "isDefault": false
+      },
+      {
+        "Label": "Split Tests",
+        "Icon": "fa-solid fa-flask",
+        "ResourceType": "Custom",
+        "DriverClass": "SplitTestsResource",
+        "isDefault": false
+      },
+      {
+        "Label": "Visitors",
+        "Icon": "fa-solid fa-users",
+        "ResourceType": "Custom",
+        "DriverClass": "VisitorsResource",
+        "isDefault": false
+      }
+    ]
+  },
+  "relatedEntities": {
+    "MJ: Application Entities": []
+  },
+  "primaryKey": {
+    "ID": "9BB3C4DA-062B-49A2-B11F-65807FC3C226"
+  }
+}

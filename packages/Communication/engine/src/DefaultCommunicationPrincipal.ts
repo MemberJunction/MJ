@@ -12,7 +12,14 @@ import type {
   MJCommunicationEndpointPrincipalEntity,
   MJCommunicationPrincipalEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import {
+  EscapeSQLString,
+  IsValidUUID,
+  NormalizeUUID,
+  RegisterClass,
+  UUIDMap,
+  UUIDsEqual,
+} from '@memberjunction/global';
 
 const LAST_SEEN_REFRESH_INTERVAL_MS = 86_400_000; // 24 hours
 
@@ -34,11 +41,163 @@ interface NormalizedAddress {
 }
 
 /**
- * Returns the map key used for a principal record throughout the compliance send pipeline: `<EntityID
- * lower-cased>:<RecordID>`.
+ * Returns `true` when `entityInfo` declares a single-column UUID primary key (`uniqueidentifier`
+ * on SQL Server or `uuid` on PostgreSQL). Returns `false` for composite keys or non-UUID PKs.
  */
-export function PrincipalRecordKey(ref: Pick<PrincipalRecordRef, 'EntityID' | 'RecordID'>): string {
-  return `${ref.EntityID.toLowerCase()}:${ref.RecordID}`;
+export function IsSingleUuidPrimaryKeyEntity(
+  entityInfo: Pick<EntityInfo, 'PrimaryKeys'> | undefined,
+): boolean {
+  if (!entityInfo || !Array.isArray(entityInfo.PrimaryKeys) || entityInfo.PrimaryKeys.length !== 1) {
+    return false;
+  }
+  return entityInfo.PrimaryKeys.every((pkField) => {
+    if (typeof pkField.IsUniqueIdentifier === 'boolean') {
+      return pkField.IsUniqueIdentifier;
+    }
+    const typeName = typeof pkField.Type === 'string' ? pkField.Type.trim().toLowerCase() : '';
+    return typeName === 'uniqueidentifier' || typeName === 'uuid';
+  });
+}
+
+function resolvePrincipalEntityInfo(
+  entityID: string | null | undefined,
+  provider?: IMetadataProvider,
+): EntityInfo | undefined {
+  if (!entityID) {
+    return undefined;
+  }
+  const md = provider ?? CommunicationEngineBase.Instance?.ProviderToUse ?? Metadata.Provider;
+  if (!md) {
+    return undefined;
+  }
+  if (typeof md.EntityByID === 'function') {
+    const found = md.EntityByID(entityID);
+    if (found) {
+      return found;
+    }
+  }
+  return md.Entities?.find((e) => UUIDsEqual(e.ID, entityID));
+}
+
+function shouldNormalizePrincipalUuid(
+  entityID: string | null | undefined,
+  recordID: string,
+  provider?: IMetadataProvider,
+): boolean {
+  if (typeof recordID !== 'string' || !IsValidUUID(recordID)) {
+    return false;
+  }
+  const entityInfo = resolvePrincipalEntityInfo(entityID, provider);
+  if (entityInfo) {
+    return IsSingleUuidPrimaryKeyEntity(entityInfo);
+  }
+  return true;
+}
+
+/**
+ * Canonicalizes a principal `RecordID` for storage, map keys, and comparisons.
+ *
+ * - When `entityID`'s `EntityInfo` on the active metadata provider declares a non-UUID or
+ *   composite primary key, `recordID` is returned unchanged (strictly case-sensitive).
+ * - When `entityID` has a single UUID primary key (or `EntityInfo` is unavailable in standalone
+ *   harnesses) and `recordID` is a valid UUID string, returns `NormalizeUUID(recordID)`.
+ */
+export function NormalizePrincipalRecordID(
+  entityID: string | null | undefined,
+  recordID: string,
+  provider?: IMetadataProvider,
+): string {
+  return shouldNormalizePrincipalUuid(entityID, recordID, provider)
+    ? NormalizeUUID(recordID)
+    : recordID;
+}
+
+/**
+ * Compares two principal `RecordID` values for `entityID`. Uses case-insensitive UUID comparison
+ * when `entityID` has a single UUID PK (or when `EntityInfo` is absent and the values are valid
+ * UUIDs), and strict case-sensitive equality for non-UUID and composite primary keys.
+ */
+export function PrincipalRecordIdsEqual(
+  entityID: string | null | undefined,
+  a: string | null | undefined,
+  b: string | null | undefined,
+  provider?: IMetadataProvider,
+): boolean {
+  if (a == null && b == null) return true;
+  if (a == null || b == null) return false;
+  if (a === b) return true;
+  return (
+    NormalizePrincipalRecordID(entityID, a, provider) ===
+    NormalizePrincipalRecordID(entityID, b, provider)
+  );
+}
+
+/**
+ * Returns the SQL literal variants needed to match a principal `RecordID` across SQL Server
+ * (`uniqueidentifier` / CI collation) and PostgreSQL (case-sensitive `VARCHAR` index seeks).
+ * Expands valid UUIDs on single-UUID entities (or when `EntityInfo` is absent) to
+ * `[lowercase, uppercase]`; leaves non-UUID / composite PKs exact (`[recordID]`).
+ */
+export function ExpandPrincipalRecordIdSqlVariants(
+  entityID: string | null | undefined,
+  recordID: string,
+  provider?: IMetadataProvider,
+): string[] {
+  if (!shouldNormalizePrincipalUuid(entityID, recordID, provider)) {
+    return [recordID];
+  }
+  const lower = NormalizeUUID(recordID);
+  const upper = lower.toUpperCase();
+  return lower === upper ? [lower] : [lower, upper];
+}
+
+/**
+ * Builds a SQL equality or `IN (...)` predicate on `column` matching `recordID` (and its
+ * opposite-case UUID variant when the entity has a single UUID PK).
+ */
+export function BuildPrincipalRecordIdSqlFilter(
+  column: string,
+  entityID: string | null | undefined,
+  recordID: string,
+  provider?: IMetadataProvider,
+): string {
+  const variants = ExpandPrincipalRecordIdSqlVariants(entityID, recordID, provider);
+  if (variants.length === 1) {
+    return `${column}='${EscapeSQLString(variants[0])}'`;
+  }
+  const quoted = variants.map((v) => `'${EscapeSQLString(v)}'`).join(',');
+  return `${column} IN (${quoted})`;
+}
+
+/**
+ * Builds a deduplicated, SQL-escaped comma-separated literal list for `RecordID IN (...)`
+ * queries across a batch of principals, expanding single-UUID `RecordID`s to both lowercase
+ * and uppercase variants so PostgreSQL `VARCHAR` index seeks match either stored casing.
+ */
+export function BuildPrincipalRecordIdSqlInList(
+  principals: ReadonlyArray<Pick<PrincipalRecordRef, 'EntityID' | 'RecordID'>>,
+  provider?: IMetadataProvider,
+): string {
+  const literals = new Set<string>();
+  for (const p of principals) {
+    for (const variant of ExpandPrincipalRecordIdSqlVariants(p.EntityID, p.RecordID, provider)) {
+      literals.add(variant);
+    }
+  }
+  return Array.from(literals)
+    .map((v) => `'${EscapeSQLString(v)}'`)
+    .join(',');
+}
+
+/**
+ * Returns the map key used for a principal record throughout the compliance send pipeline:
+ * `<EntityID lower-cased>:<canonical RecordID>`.
+ */
+export function PrincipalRecordKey(
+  ref: Pick<PrincipalRecordRef, 'EntityID' | 'RecordID'>,
+  provider?: IMetadataProvider,
+): string {
+  return `${NormalizeUUID(ref.EntityID)}:${NormalizePrincipalRecordID(ref.EntityID, ref.RecordID, provider)}`;
 }
 
 /** Returns the SHA-256 hex digest of a normalized address: the `ValueHash` of an endpoint. */
@@ -46,19 +205,51 @@ export function ComputeEndpointHash(normalizedValue: string): string {
   return createHash('sha256').update(normalizedValue, 'utf8').digest('hex');
 }
 
+const URL_CHANNEL_TYPES = new Set(['webhook', 'mcp', 'a2a', 'url']);
+
+function normalizeUrlEndpointAddress(trimmed: string): NormalizedAddress | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+    return null;
+  }
+  const pathname = parsed.pathname === '/' ? '' : parsed.pathname;
+  const normalized = `${parsed.protocol}//${parsed.host}${pathname}${parsed.search}${parsed.hash}`;
+  return {
+    RawValue: trimmed,
+    NormalizedValue: normalized,
+    ValueHash: ComputeEndpointHash(normalized),
+    Domain: parsed.hostname.toLowerCase(),
+  };
+}
+
 /**
- * Normalizes a raw address. A value containing `@` (or any value when `channelType` is `'email'`)
- * is lower-cased as an email; anything else is reduced to its digits, keeping a leading `+`.
- * Returns `null` for an empty value.
+ * Normalizes a raw address:
+ * - Scheme-qualified HTTP(S) URLs (or any address on a `Webhook`/`MCP`/`A2A`/`URL` channel) are
+ *   parsed with `new URL(...)`, lower-casing scheme and host/authority while preserving path,
+ *   query, and fragment casing and omitting a bare root `/` so creation and lookup match.
+ * - Values containing `@` (or any non-URL value when `channelType` is `'Email'`) are lower-cased
+ *   as emails.
+ * - Anything else is reduced to its digits, keeping a leading `+` (phone/SMS).
+ * Returns `null` for an empty value or an invalid HTTP(S) URL.
  *
  * @param raw - The address as entered.
- * @param channelType - The base message type's `Type`, such as `Email` or `SMS`.
+ * @param channelType - The base message type's `Type`, such as `Email`, `SMS`, `Webhook`, `MCP`, or `A2A`.
  */
 export function NormalizeEndpointAddress(raw: string, channelType?: string): NormalizedAddress | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  const isEmail = channelType?.toLowerCase() === 'email' || trimmed.includes('@');
+  const normalizedChannelType = channelType?.trim().toLowerCase();
+  if (/^https?:\/\//i.test(trimmed) || (normalizedChannelType != null && URL_CHANNEL_TYPES.has(normalizedChannelType))) {
+    return normalizeUrlEndpointAddress(trimmed);
+  }
+
+  const isEmail = normalizedChannelType === 'email' || trimmed.includes('@');
   if (isEmail) {
     const normalized = trimmed.toLowerCase();
     const atIndex = normalized.lastIndexOf('@');
@@ -117,14 +308,16 @@ export class DefaultCommunicationPrincipal extends BaseCommunicationPrincipal {
     const extracted = new Map<string, NormalizedAddress[]>();
     const allHashes = new Set<string>();
 
+    const md = this.getMetadataProvider();
     for (const [entityID, group] of byEntity) {
       const fields = this.getAddressFieldsForEntity(entityID, channelID);
       if (fields.length === 0) continue;
 
       const rowMap = await this.ensureRecordData(entityID, group, fields, contextUser);
       for (const ref of group) {
-        const key = PrincipalRecordKey(ref);
-        const data = ref.RecordData ?? rowMap.get(ref.RecordID) ?? {};
+        const key = PrincipalRecordKey(ref, md);
+        const lookupId = NormalizePrincipalRecordID(entityID, ref.RecordID, md);
+        const data = ref.RecordData ?? rowMap.get(lookupId) ?? {};
         const addrs = this.extractAddresses(data, fields, channelType);
         if (addrs.length > 0) {
           extracted.set(key, addrs);
@@ -144,7 +337,7 @@ export class DefaultCommunicationPrincipal extends BaseCommunicationPrincipal {
     await this.upsertEndpointPrincipals(records, extracted, endpointsByHash, contextUser);
 
     for (const ref of records) {
-      const key = PrincipalRecordKey(ref);
+      const key = PrincipalRecordKey(ref, md);
       const addrs = extracted.get(key) ?? [];
       const resolved: ResolvedEndpoint[] = [];
       for (const a of addrs) {
@@ -180,6 +373,7 @@ export class DefaultCommunicationPrincipal extends BaseCommunicationPrincipal {
     const result = new Map<string, string | null>();
     if (records.length === 0) return result;
 
+    const md = this.getMetadataProvider();
     const byEntity = this.groupByEntity(records);
     for (const [entityID, group] of byEntity) {
       const slots = this.getPrincipalSlots(entityID);
@@ -190,9 +384,10 @@ export class DefaultCommunicationPrincipal extends BaseCommunicationPrincipal {
         : new Map<string, Record<string, unknown>>();
 
       for (const ref of group) {
-        const data = ref.RecordData ?? rowMap.get(ref.RecordID) ?? {};
+        const lookupId = NormalizePrincipalRecordID(entityID, ref.RecordID, md);
+        const data = ref.RecordData ?? rowMap.get(lookupId) ?? {};
         const val = path ? this.readPath(data, path) : undefined;
-        result.set(PrincipalRecordKey(ref), typeof val === 'string' && val.trim() ? val.trim() : null);
+        result.set(PrincipalRecordKey(ref, md), typeof val === 'string' && val.trim() ? val.trim() : null);
       }
     }
 
@@ -210,6 +405,7 @@ export class DefaultCommunicationPrincipal extends BaseCommunicationPrincipal {
     const result = new Map<string, PrincipalAttributes>();
     if (records.length === 0) return result;
 
+    const md = this.getMetadataProvider();
     const byEntity = this.groupByEntity(records);
     for (const [entityID, group] of byEntity) {
       const slots = this.getPrincipalSlots(entityID);
@@ -228,8 +424,9 @@ export class DefaultCommunicationPrincipal extends BaseCommunicationPrincipal {
           : new Map<string, Record<string, unknown>>();
 
       for (const ref of group) {
-        const data = ref.RecordData ?? rowMap.get(ref.RecordID) ?? {};
-        result.set(PrincipalRecordKey(ref), {
+        const lookupId = NormalizePrincipalRecordID(entityID, ref.RecordID, md);
+        const data = ref.RecordData ?? rowMap.get(lookupId) ?? {};
+        result.set(PrincipalRecordKey(ref, md), {
           FullName: this.readStringSlot(data, slots.FullName ?? 'FullName'),
           Timezone: this.readStringSlot(data, slots.Timezone ?? 'Timezone'),
           PreferredLanguage: this.readStringSlot(
@@ -287,8 +484,16 @@ export class DefaultCommunicationPrincipal extends BaseCommunicationPrincipal {
     return map;
   }
 
+  private getMetadataProvider(): IMetadataProvider | undefined {
+    return this.provider ?? CommunicationEngineBase.Instance.ProviderToUse ?? Metadata.Provider;
+  }
+
   private getRunView(): RunView {
-    return new RunView(this.runViewProvider);
+    if (this.runViewProvider) {
+      return new RunView(this.runViewProvider);
+    }
+    const md = this.provider ?? CommunicationEngineBase.Instance.ProviderToUse;
+    return md ? RunView.FromMetadataProvider(md) : new RunView();
   }
 
   private async ensureRecordData(
@@ -298,18 +503,19 @@ export class DefaultCommunicationPrincipal extends BaseCommunicationPrincipal {
     contextUser: UserInfo,
   ): Promise<Map<string, Record<string, unknown>>> {
     const rowMap = new Map<string, Record<string, unknown>>();
-    const missingIds = group
-      .filter((r) => !r.RecordData)
-      .map((r) => r.RecordID);
-    if (missingIds.length === 0) return rowMap;
+    const missingRefs = group.filter((r) => !r.RecordData);
+    if (missingRefs.length === 0) return rowMap;
 
-    const md = this.provider ?? Metadata.Provider;
-    const entityInfo: EntityInfo | undefined = md.Entities.find((e) => UUIDsEqual(e.ID, entityID));
+    const md = this.getMetadataProvider();
+    const entityInfo: EntityInfo | undefined = resolvePrincipalEntityInfo(entityID, md);
     if (!entityInfo) return rowMap;
 
     const pkName = entityInfo.FirstPrimaryKey.Name; // first-pk-ok: single-column principal record PK lookup
     const uniqueFields = Array.from(new Set([pkName, ...fields]));
-    const quotedIds = missingIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+    const quotedIds = BuildPrincipalRecordIdSqlInList(
+      missingRefs.map((r) => ({ EntityID: entityID, RecordID: r.RecordID })),
+      md,
+    );
 
     const rv = this.getRunView();
     const res = await rv.RunView<Record<string, unknown>>(
@@ -331,7 +537,7 @@ export class DefaultCommunicationPrincipal extends BaseCommunicationPrincipal {
       for (const row of res.Results) {
         const pkVal = row[pkName];
         if (typeof pkVal === 'string') {
-          rowMap.set(pkVal, row);
+          rowMap.set(NormalizePrincipalRecordID(entityID, pkVal, md), row);
         }
       }
     }
@@ -382,7 +588,8 @@ export class DefaultCommunicationPrincipal extends BaseCommunicationPrincipal {
       }
     }
 
-    const md = this.provider ?? Metadata.Provider;
+    const md = this.getMetadataProvider();
+    if (!md) return byHash;
     const writeUser = CommunicationEngineBase.Instance.ContextUser ?? contextUser;
     for (const addrs of extracted.values()) {
       for (const addr of addrs) {
@@ -428,25 +635,28 @@ export class DefaultCommunicationPrincipal extends BaseCommunicationPrincipal {
       contextUser,
     );
 
+    const md = this.getMetadataProvider();
     const existingLinks = new Map<string, MJCommunicationEndpointPrincipalEntity>();
     if (res.Success && res.Results) {
       for (const link of res.Results) {
         existingLinks.set(
-          `${link.CommunicationEndpointID.toLowerCase()}:${link.EntityID.toLowerCase()}:${link.RecordID}`,
+          `${NormalizeUUID(link.CommunicationEndpointID)}:${PrincipalRecordKey({ EntityID: link.EntityID, RecordID: link.RecordID }, md)}`,
           link,
         );
       }
     }
 
     const now = new Date();
-    const md = this.provider ?? Metadata.Provider;
+    if (!md) return;
 
     for (const ref of records) {
-      const addrs = extracted.get(PrincipalRecordKey(ref)) ?? [];
+      const principalKey = PrincipalRecordKey(ref, md);
+      const canonicalRecordId = NormalizePrincipalRecordID(ref.EntityID, ref.RecordID, md);
+      const addrs = extracted.get(principalKey) ?? [];
       for (const addr of addrs) {
         const ep = endpointsByHash.get(addr.ValueHash);
         if (!ep) continue;
-        const linkKey = `${ep.ID.toLowerCase()}:${ref.EntityID.toLowerCase()}:${ref.RecordID}`;
+        const linkKey = `${NormalizeUUID(ep.ID)}:${principalKey}`;
         const existing = existingLinks.get(linkKey);
 
         if (existing) {
@@ -463,7 +673,7 @@ export class DefaultCommunicationPrincipal extends BaseCommunicationPrincipal {
           );
           link.CommunicationEndpointID = ep.ID;
           link.EntityID = ref.EntityID;
-          link.RecordID = ref.RecordID;
+          link.RecordID = canonicalRecordId;
           link.FirstSeenAt = now;
           link.LastSeenAt = now;
           if (await link.Save()) {

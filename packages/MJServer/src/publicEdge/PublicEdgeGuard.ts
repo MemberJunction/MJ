@@ -121,6 +121,12 @@ export interface PublicEdgeGuardRequestOptions {
     HoneypotSecret?: string;
     /** Optional metadata provider forwarded to endpoint resolution and principal lookup. */
     Provider?: IMetadataProvider;
+    /**
+     * Optional lazy metadata provider factory invoked only on `PublicEndpointResolver` cache miss
+     * or when resolving a public session token principal (never on cached requests or `OPTIONS`
+     * preflights that do not need a provider).
+     */
+    ResolveProvider?: () => Promise<IMetadataProvider | null | undefined> | IMetadataProvider | null | undefined;
     /** Override clock (epoch ms) for deterministic tests. */
     NowMs?: number;
 }
@@ -174,6 +180,37 @@ export interface PublicEdgeGuardResult {
     SessionClaims?: PublicSessionClaims;
     ScopedPrincipal?: UserInfo;
     ErrorCode?: PublicEdgeErrorCode;
+    ErrorMessage?: string;
+}
+
+/**
+ * Options for deferred post-body write-bot enforcement via
+ * {@link PublicEdgeGuard.EvaluatePostBodyWriteBotChecks}.
+ */
+export interface PublicEdgeWriteBotCheckOptions {
+    /** Optional expected Turnstile hostnames (defaults to hostnames derived from `AllowedOrigins` and `ServerOrigin`). */
+    ExpectedTurnstileHostnames?: readonly string[];
+    /** Explicit canonical origin of MJAPI itself for Turnstile hostname derivation. */
+    ServerOrigin?: string;
+    /** Explicit HMAC secret used when endpoint enables `Configuration.Honeypot`. */
+    HoneypotSecret?: string;
+    /** Override clock (epoch ms) for deterministic tests. */
+    NowMs?: number;
+    /**
+     * When `true` and no `HoneypotSecret` (option, guard, or `MJ_PUBLIC_EDGE_HONEYPOT_SECRET`) is configured,
+     * still rejects populated traps across all canonical trap locations without requiring a signed timestamp token.
+     * Defaults to `false` (fail-closed signed honeypot verification).
+     */
+    AllowUnsignedTrapOnlyWhenSecretUnset?: boolean;
+}
+
+/**
+ * Decision returned by {@link PublicEdgeGuard.EvaluatePostBodyWriteBotChecks}.
+ */
+export interface PublicEdgeWriteBotCheckResult {
+    Allowed: boolean;
+    StatusCode: number;
+    ErrorCode?: Extract<PublicEdgeErrorCode, 'turnstile_failed' | 'honeypot_failed'>;
     ErrorMessage?: string;
 }
 
@@ -390,55 +427,19 @@ export class PublicEdgeGuard {
 
         // Write-path Turnstile and signed-timestamp honeypot enforcement
         if (isWrite && !options.SkipWriteBotChecks) {
-            if (endpoint.RequireTurnstile) {
-                const turnstileToken = this.extractTurnstileToken(req);
-                const expectedHostnames = this.resolveExpectedTurnstileHostnames(endpoint, options);
-                const tsResult = await this.turnstileVerifier.Verify({
-                    Token: turnstileToken,
-                    RemoteIp: clientIdentity.ClientIp,
-                    ExpectedHostnames: expectedHostnames,
-                    NowMs: options.NowMs,
-                });
-                if (!tsResult.Valid) {
-                    return {
-                        Allowed: false,
-                        StatusCode: 403,
-                        Headers: headers,
-                        Endpoint: endpoint,
-                        ClientIdentity: clientIdentity,
-                        TrackingContext: trackingContext,
-                        RateLimitDecision: rlDecision,
-                        ErrorCode: 'turnstile_failed',
-                        ErrorMessage: tsResult.ErrorMessage ?? 'Turnstile verification failed.',
-                    };
-                }
-            }
-
-            if (endpoint.Configuration.Honeypot?.Enabled) {
-                const hpPolicy = endpoint.Configuration.Honeypot;
-                const hpFieldName = hpPolicy.FieldName?.trim() || DEFAULT_HONEYPOT_FIELD_NAME;
-                const hpInput = this.extractHoneypotInput(req, hpFieldName);
-                const secret = (options.HoneypotSecret ?? this.honeypotSecret).trim();
-                const hpResult = await VerifyHoneypot(hpInput, {
-                    Secret: secret,
-                    MinFillDurationMs: hpPolicy.MinFillDurationMs,
-                    NowMs: options.NowMs,
-                    ExpectedEndpointKey: endpoint.PublicKey,
-                    ReplayStore: this.honeypotReplayStore,
-                });
-                if (!hpResult.Valid) {
-                    return {
-                        Allowed: false,
-                        StatusCode: 403,
-                        Headers: headers,
-                        Endpoint: endpoint,
-                        ClientIdentity: clientIdentity,
-                        TrackingContext: trackingContext,
-                        RateLimitDecision: rlDecision,
-                        ErrorCode: 'honeypot_failed',
-                        ErrorMessage: `Honeypot validation failed (${hpResult.Reason ?? 'invalid'}).`,
-                    };
-                }
+            const botCheck = await this.evaluateEndpointWriteBotChecks(req, endpoint, clientIdentity, options);
+            if (!botCheck.Allowed) {
+                return {
+                    Allowed: false,
+                    StatusCode: botCheck.StatusCode,
+                    Headers: headers,
+                    Endpoint: endpoint,
+                    ClientIdentity: clientIdentity,
+                    TrackingContext: trackingContext,
+                    RateLimitDecision: rlDecision,
+                    ErrorCode: botCheck.ErrorCode,
+                    ErrorMessage: botCheck.ErrorMessage,
+                };
             }
         }
 
@@ -465,8 +466,11 @@ export class PublicEdgeGuard {
                     ErrorMessage: 'Valid scope-confined public session token is required.',
                 };
             }
+            const sessionProvider =
+                options.Provider ??
+                (options.ResolveProvider ? ((await options.ResolveProvider()) ?? undefined) : undefined);
             const principal = this.sessionTokenService.ResolveScopedPrincipal(verified, {
-                Provider: options.Provider,
+                Provider: sessionProvider,
             });
             if (!principal) {
                 return {
@@ -496,6 +500,22 @@ export class PublicEdgeGuard {
             SessionClaims: sessionClaims,
             ScopedPrincipal: scopedPrincipal,
         };
+    }
+
+    /**
+     * Runs Turnstile and honeypot write-bot enforcement after deferred request-body parsing for
+     * middleware flows that call {@link EvaluateRequest} with `SkipWriteBotChecks: true` pre-body.
+     */
+    public async EvaluatePostBodyWriteBotChecks(
+        req: PublicHttpRequestLike,
+        guardResult: PublicEdgeGuardResult,
+        options: PublicEdgeWriteBotCheckOptions = {},
+    ): Promise<PublicEdgeWriteBotCheckResult> {
+        const method = (req.method ?? 'GET').trim().toUpperCase();
+        if (!WRITE_METHODS.has(method) || !guardResult.Endpoint) {
+            return { Allowed: true, StatusCode: 200 };
+        }
+        return this.evaluateEndpointWriteBotChecks(req, guardResult.Endpoint, guardResult.ClientIdentity, options);
     }
 
     /**
@@ -556,6 +576,7 @@ export class PublicEdgeGuard {
         }
         return this.endpointResolver.ResolveByPublicKey(endpointKey, {
             Provider: options.Provider,
+            ResolveProvider: options.ResolveProvider,
         });
     }
 
@@ -806,6 +827,87 @@ export class PublicEdgeGuard {
             default:
                 return `ep:${endpoint.PublicKey}:${identity.ClientIp}`;
         }
+    }
+
+    private async evaluateEndpointWriteBotChecks(
+        req: PublicHttpRequestLike,
+        endpoint: ResolvedPublicEndpoint,
+        clientIdentity: PublicClientIdentity | undefined,
+        options: PublicEdgeWriteBotCheckOptions,
+    ): Promise<PublicEdgeWriteBotCheckResult> {
+        if (endpoint.RequireTurnstile) {
+            const turnstileResult = await this.verifyTurnstileForEndpoint(req, endpoint, clientIdentity, options);
+            if (!turnstileResult.Allowed) {
+                return turnstileResult;
+            }
+        }
+        if (endpoint.Configuration.Honeypot?.Enabled) {
+            return this.verifyHoneypotForEndpoint(req, endpoint, options);
+        }
+        return { Allowed: true, StatusCode: 200 };
+    }
+
+    private async verifyTurnstileForEndpoint(
+        req: PublicHttpRequestLike,
+        endpoint: ResolvedPublicEndpoint,
+        clientIdentity: PublicClientIdentity | undefined,
+        options: PublicEdgeWriteBotCheckOptions,
+    ): Promise<PublicEdgeWriteBotCheckResult> {
+        const turnstileToken = this.extractTurnstileToken(req);
+        const expectedHostnames = this.resolveExpectedTurnstileHostnames(endpoint, options);
+        const tsResult = await this.turnstileVerifier.Verify({
+            Token: turnstileToken,
+            RemoteIp: clientIdentity?.ClientIp,
+            ExpectedHostnames: expectedHostnames,
+            NowMs: options.NowMs,
+        });
+        if (!tsResult.Valid) {
+            return {
+                Allowed: false,
+                StatusCode: 403,
+                ErrorCode: 'turnstile_failed',
+                ErrorMessage: tsResult.ErrorMessage ?? 'Turnstile verification failed.',
+            };
+        }
+        return { Allowed: true, StatusCode: 200 };
+    }
+
+    private async verifyHoneypotForEndpoint(
+        req: PublicHttpRequestLike,
+        endpoint: ResolvedPublicEndpoint,
+        options: PublicEdgeWriteBotCheckOptions,
+    ): Promise<PublicEdgeWriteBotCheckResult> {
+        const hpPolicy = endpoint.Configuration.Honeypot;
+        const hpFieldName = hpPolicy?.FieldName?.trim() || DEFAULT_HONEYPOT_FIELD_NAME;
+        const hpInput = this.extractHoneypotInput(req, hpFieldName);
+        if (IsHoneypotTrapPopulated(hpInput.TrapValue)) {
+            return {
+                Allowed: false,
+                StatusCode: 403,
+                ErrorCode: 'honeypot_failed',
+                ErrorMessage: 'Honeypot validation failed (trap_filled).',
+            };
+        }
+        const secret = (options.HoneypotSecret ?? this.honeypotSecret).trim();
+        if (!secret && options.AllowUnsignedTrapOnlyWhenSecretUnset) {
+            return { Allowed: true, StatusCode: 200 };
+        }
+        const hpResult = await VerifyHoneypot(hpInput, {
+            Secret: secret,
+            MinFillDurationMs: hpPolicy?.MinFillDurationMs,
+            NowMs: options.NowMs,
+            ExpectedEndpointKey: endpoint.PublicKey,
+            ReplayStore: this.honeypotReplayStore,
+        });
+        if (!hpResult.Valid) {
+            return {
+                Allowed: false,
+                StatusCode: 403,
+                ErrorCode: 'honeypot_failed',
+                ErrorMessage: `Honeypot validation failed (${hpResult.Reason ?? 'invalid'}).`,
+            };
+        }
+        return { Allowed: true, StatusCode: 200 };
     }
 
     private extractTurnstileToken(req: PublicHttpRequestLike): string | undefined {

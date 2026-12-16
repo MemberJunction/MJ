@@ -256,6 +256,15 @@ export type TaskGraphFrameKind =
     | 'TaskSkipped'
     /** A human task became actionable and is waiting on its assignee. */
     | 'TaskAwaitingHuman'
+    /**
+     * A waiting step (`Wait`, `External`, `Enqueue`, or a provider-owned `Human`) was reached and is
+     * now parked until its deadline, its outside caller, or its provider completes it.
+     *
+     * Distinct from `TaskAwaitingHuman` (the built-in inbox) so a consumer can tell "waiting on a
+     * clock or a system" from "waiting on a person", and so enrollment funnels can count a contact
+     * parked in a Wait step as Waiting rather than Active.
+     */
+    | 'TaskWaiting'
     /** Every node has reached a terminal state; `Status` is the graph's rolled-up outcome. */
     | 'GraphSettled'
     /**

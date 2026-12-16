@@ -149,7 +149,12 @@ import { RegisterAudienceActionHostBindings } from './services/HostGrantedWorkfl
 import { InitializeConversationDetailWritePermissionProviders } from './services/ConversationDetailWritePermissionWiring.js';
 import { RegisterSemanticGraphExpansionService } from './services/RegisterSemanticGraphExpansion.js';
 import { MJServerWorkQueueProviderSource, StartWorkQueueHost } from './services/WorkQueueHostService.js';
+import { StartWorkflowEnrollmentLifecycle } from './services/WorkflowEnrollmentLifecycle.js';
 import { ConfigureCommsWorkQueue } from './services/CommsWorkQueueHandlers.js';
+import {
+  ConfigureEngagementWorkQueue,
+  ENGAGEMENT_BEACON_MOUNT_PATH,
+} from './visitors/index.js';
 import { GetAttachmentService } from '@memberjunction/aiengine';
 import { MJStorageBlobStore } from './services/MJStorageBlobStore.js';
 import { CACHE_INVALIDATION_TOPIC, MayBroadcastRecordData, ConfigureRecordDataBroadcast } from './generic/CacheInvalidationResolver.js';
@@ -183,7 +188,7 @@ import type { ProvisioningPrincipalSetting } from './auth/principals.js';
 import { CreateExtensionOwnedPreflightFallback, CreateGlobalCorsMiddleware } from './globalCors.js';
 import { CoreReservedServerExtensionRoots } from './serverExtensionReservedRoots.js';
 import { ApiRoute, ApiRootPath, ConfiguredPublicUrl } from './apiRoot.js';
-import { MountHealthcheckRoute, MountPublicCoreRoutes, MountExtensionHealthRoute, MountAuthCatalogRoute, MountAuthenticatedCoreRoutes } from './coreRoutes.js';
+import { MountHealthcheckRoute, MountPublicCoreRoutes, MountEngagementBeaconPublicRoute, MountExtensionHealthRoute, MountAuthCatalogRoute, MountAuthenticatedCoreRoutes } from './coreRoutes.js';
 import { MetadataCacheRefreshIntervalSeconds } from './providerConfigUnits.js';
 import { CreateMetadataRefreshSignalHandler, METADATA_REFRESH_SIGNAL } from './metadataRefreshSignal.js';
 import { CacheInvalidationBroadcastManager, RedisStreamBroadcastProvider } from './broadcast/index.js';
@@ -1898,13 +1903,14 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   }
 
   // ─── Public core routes (unauthenticated, registered BEFORE auth) ─────
-  // OAuth callback, eSignature, media, realtime SDP broker, magic-link, widget, realtime verify — see
+  // OAuth callback, eSignature, media, realtime SDP broker, magic-link, widget, realtime verify, engagement beacon — see
   // coreRoutes.ts. New custom routes belong in Server Extensions, never in serve().
   // oauthPublicUrl is the configured public URL, derived as it always was; it is also the magic-link JWT
   // issuer, so it stays untrimmed. Outward links use ApiRoute(…, { absolute: true }) instead.
   const oauthPublicUrl = ConfiguredPublicUrl();
   startupLog.LogIf('verbose', `[OAuth] publicUrl: ${oauthPublicUrl}`);
   const coreAuthenticatedRouters = MountPublicCoreRoutes(app, oauthPublicUrl, startupLog);
+  MountEngagementBeaconPublicRoute(app, startupLog, { ResolveContextUser: () => getSystemUser() });
 
   // ─── Server extensions loader & shared service registry ───────────────────
   const extensionLoader = new ServerExtensionLoader();
@@ -2018,7 +2024,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   if (corsOwnedExtensionRoots.length > 0) {
     LogStatus(`Global CORS skips extension-owned roots: ${corsOwnedExtensionRoots.join(', ')}`);
   }
-  app.use(CreateGlobalCorsMiddleware(configInfo.cors, corsOwnedExtensionRoots, [ApiRoute('/oauth/connected-accounts')]));
+  app.use(CreateGlobalCorsMiddleware(configInfo.cors, corsOwnedExtensionRoots, [ApiRoute('/oauth/connected-accounts'), ApiRoute(ENGAGEMENT_BEACON_MOUNT_PATH)]));
 
   // ─── Pre-auth server extensions (before auth — extensions handle their own auth) ─────
   // Slack uses HMAC signature verification, Teams uses Bot Framework JWT validation.
@@ -2446,8 +2452,27 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   // Not awaited: a slow engine load must not delay readiness, and a failure never stops the API.
   // Configure Communications tracking URL, HMAC secret, and WorkQueue enqueue hook on all nodes (including API-only nodes)
   ConfigureCommsWorkQueue(ApiRoute('/comms', { absolute: true }), undefined, Boolean(configInfo.workQueue?.enabled));
+  ConfigureEngagementWorkQueue(Boolean(configInfo.workQueue?.enabled));
 
   const workQueueProvider = Metadata.Provider; // global-provider-ok: server startup — the work-queue host runs on the server's own provider
+
+  // Workflow enrollment on EVERY node — API-only replicas and PostgreSQL hosts included, not only
+  // where the SQL-Server-only task-graph dispatcher boots: the WorkQueue publisher bridge (so
+  // EnrollAudience can publish here), the `workflow.enroll` handler, and the EngagementEvent
+  // goal-exit listener (events are saved on whichever node took the request). Background-worker
+  // nodes also run the periodic progress reconciler. Everything registers with ShutdownRegistry.
+  if (resumeUser && workQueueProvider instanceof DatabaseProviderBase) {
+    const enrollmentPool = dataSources[0]?.dataSource;
+    StartWorkflowEnrollmentLifecycle(
+      new MJServerWorkQueueProviderSource(enrollmentPool instanceof sql.ConnectionPool ? enrollmentPool : null, workQueueProvider),
+      resumeUser,
+      {
+        RunReconciler: runBackgroundWorkers && !taskGraphDispatcherDisabled,
+        DispatcherSupported: taskGraphPool instanceof sql.ConnectionPool,
+      },
+    );
+  }
+
   if (runBackgroundWorkers && configInfo.workQueue?.enabled && workQueueProvider instanceof DatabaseProviderBase) {
     const workQueuePool = dataSources[0]?.dataSource;
     const providerSource = new MJServerWorkQueueProviderSource(workQueuePool instanceof sql.ConnectionPool ? workQueuePool : null, workQueueProvider);
@@ -3153,6 +3178,7 @@ export type {
   RedeemErrorCode,
 } from './auth/magicLink/index.js';
 export * from './publicEdge/index.js';
+export * from './pages/index.js';
 export { VerifyHostAssertion } from './realtimeWidget/host-identity.js';
 export type { HostAssertedIdentity, HostAssertionResult } from './realtimeWidget/host-identity.js';
 export { IsScopeLimitedPrincipal } from './auth/scopeLimitedPrincipal.js';
@@ -3160,6 +3186,19 @@ export const GetServerStartupSummary = () => StartupLogger.GetLastStartupSnapsho
 export type { StartupSummarySnapshot } from './logging/StartupLogger.js';
 export { CreateCommsWebhookHandler } from './rest/CommsWebhookHandler.js';
 export type { CommsActivityWorkPayload, CommsWebhookHandlerOptions } from './rest/CommsWebhookHandler.js';
+export {
+    COMMS_WEBHOOKS_MOUNT_PATH,
+    CommsWebhookRouter,
+    CreateCommsWebhookRouter,
+    MountCommsWebhookRouter,
+} from './comms/CommsWebhookRouter.js';
+export type {
+    CommsWebhookDispatchResponse,
+    CommsWebhookProviderAdapter,
+    CommsWebhookRequestContext,
+    CommsWebhookRouterOptions,
+    DynamicWebhookProviderResolution,
+} from './comms/CommsWebhookRouter.js';
 export {
     COMMS_INBOUND_TOPIC,
     ComputeClientStateHash,
@@ -3173,6 +3212,20 @@ export type {
 } from './rest/CommsInboundHandler.js';
 export { CommunicationSubscriptionRenewalDriver } from './services/CommunicationSubscriptionRenewalDriver.js';
 export type { CommunicationSubscriptionRenewalConfig } from './services/CommunicationSubscriptionRenewalDriver.js';
+export {
+    WorkflowEnrollmentWorkHandler,
+    WorkflowEnrollmentGoalExitListener,
+    ParseWorkflowEnrollChunkPayload,
+    EnrollmentChunkOutcome,
+} from './services/WorkflowEnrollmentWorkHandler.js';
+export type { ReleasableProviderFactory } from './services/WorkflowEnrollmentWorkHandler.js';
+export {
+    StartWorkflowEnrollmentLifecycle,
+    StopWorkflowEnrollmentLifecycle,
+    WorkflowEnrollmentReconciler,
+    WORKFLOW_ENROLLMENT_RECONCILE_INTERVAL_MS,
+} from './services/WorkflowEnrollmentLifecycle.js';
+export type { WorkflowEnrollmentLifecycle, WorkflowEnrollmentLifecycleOptions } from './services/WorkflowEnrollmentLifecycle.js';
 export {
     CommsActivityWorkHandler,
     CommsDispatchWorkHandler,
@@ -3227,3 +3280,4 @@ export {
   SerializeRowsColumnar,
   COLUMNAR_OMITTED_SENTINEL,
 };
+export * from './visitors/index.js';

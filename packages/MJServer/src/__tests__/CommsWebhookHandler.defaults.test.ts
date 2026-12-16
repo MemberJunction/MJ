@@ -15,7 +15,14 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunViewParams, UserInfo } from '@memberjunction/core';
-import { CommunicationEngineBase } from '@memberjunction/communication-types';
+import {
+  BaseCommunicationConsentBridge,
+  CommunicationEngineBase,
+  type ConsentChangeEvent,
+  type ExternalConsentDecision,
+  type ExternalConsentEvalContext,
+} from '@memberjunction/communication-types';
+import { RegisterClass } from '@memberjunction/global';
 import type {
   MJCommunicationEndpointPrincipalEntity,
   MJCommunicationLogEntity,
@@ -50,7 +57,36 @@ const state = vi.hoisted(() => ({
   queueConfig: [] as Array<{ Args: RecordedArg[] }>,
   publishCalls: [] as Array<{ Topic: string; Requests: Array<{ Payload: object }> }>,
   publishImpl: undefined as ((requests: object[]) => Promise<object[]>) | undefined,
+  bridgeEnabled: false,
+  bridgeEvents: [] as ConsentChangeEvent[],
+  bridgeDelayMs: 0,
 }));
+
+@RegisterClass(BaseCommunicationConsentBridge, 'comms-webhook-defaults-test-bridge')
+class CommsWebhookDefaultsTestBridge extends BaseCommunicationConsentBridge {
+  public get BridgeKey(): string {
+    return 'comms-webhook-defaults-test-bridge';
+  }
+
+  public AppliesToEntity(entityID: string): boolean {
+    return state.bridgeEnabled && entityID.toLowerCase() === CONTACTS_ENTITY_ID.toLowerCase();
+  }
+
+  public async EvaluateExternalConsent(_ctx: ExternalConsentEvalContext, _contextUser: UserInfo): Promise<ExternalConsentDecision> {
+    return { State: 'Unknown' };
+  }
+
+  public async OnConsentChanged(event: ConsentChangeEvent, _contextUser: UserInfo): Promise<void> {
+    if (state.bridgeDelayMs > 0) {
+      await new Promise((resolve) => {
+        const t = setTimeout(resolve, state.bridgeDelayMs);
+        if (typeof t.unref === 'function') t.unref();
+      });
+    }
+    state.bridgeEvents.push(event);
+  }
+}
+void CommsWebhookDefaultsTestBridge;
 
 vi.mock('@memberjunction/core', async () => {
   const actual = await vi.importActual<typeof import('@memberjunction/core')>('@memberjunction/core');
@@ -437,6 +473,9 @@ beforeEach(() => {
   state.queueConfig = [];
   state.publishCalls = [];
   state.publishImpl = undefined;
+  state.bridgeEnabled = false;
+  state.bridgeEvents = [];
+  state.bridgeDelayMs = 0;
 });
 
 afterEach(() => {
@@ -1752,6 +1791,96 @@ describe('POST /preferences/:token with the default save', () => {
       });
     });
   });
+
+  describe('consent bridge notifications', () => {
+    it('notifies registered consent bridges for each changed per-topic preference after commit, and not on rollback', async () => {
+      state.bridgeEnabled = true;
+
+      await withDefaults(async (baseUrl) => {
+        // pref-news defaults to Opted In -> Opted Out changes; pref-offers defaults to Opted Out -> Opted Out is unchanged
+        const { status, result } = await save(baseUrl, {
+          Preferences: [choice('pref-news', 'Opted Out'), choice('pref-offers', 'Opted Out')],
+        });
+
+        expect(status).toBe(200);
+        expect(result.Success).toBe(true);
+        await vi.waitFor(() => expect(state.bridgeEvents).toHaveLength(1));
+        expect(state.bridgeEvents[0]).toMatchObject({
+          Principal: { EntityID: CONTACTS_ENTITY_ID, RecordID: 'contact-7' },
+          PreferenceID: 'pref-news',
+          SenderID: 'sender-1',
+          State: 'Opted Out',
+          Source: 'Preference Center',
+          CommunicationLogID: 'log-1',
+        });
+        expect(state.bridgeEvents[0].ConsentAt).toBeInstanceOf(Date);
+      });
+
+      // When audit fails and the transaction rolls back, bridges must NOT be notified
+      state.bridgeEvents = [];
+      db.NewRowBehaviour.set('MJ: Communication Consent Audit Logs', { SaveSucceeds: false, SaveError: 'audit rollback' });
+
+      await withDefaults(async (baseUrl) => {
+        const res = await postJson(`${baseUrl}/preferences/${UNSUB_TOKEN}`, {
+          Preferences: [choice('pref-offers', 'Opted In')],
+        });
+        expect(res.status).toBe(500);
+        expect(state.bridgeEvents).toHaveLength(0);
+      });
+    });
+
+    it('notifies registered consent bridges on Unsubscribe All with one global event (PreferenceID: null) plus each offered preference', async () => {
+      state.bridgeEnabled = true;
+
+      await withDefaults(async (baseUrl) => {
+        const { status, result } = await save(baseUrl, { UnsubscribeAll: true });
+
+        expect(status).toBe(200);
+        expect(result.Success).toBe(true);
+        expect(result.UnsubscribedAll).toBe(true);
+
+        await vi.waitFor(() => expect(state.bridgeEvents).toHaveLength(3));
+        const globalEvent = state.bridgeEvents.find((e) => e.PreferenceID === null);
+        expect(globalEvent).toBeDefined();
+        expect(globalEvent).toMatchObject({
+          Principal: { EntityID: CONTACTS_ENTITY_ID, RecordID: 'contact-7' },
+          PreferenceID: null,
+          SenderID: 'sender-1',
+          State: 'Opted Out',
+          Source: 'Preference Center',
+          CommunicationLogID: 'log-1',
+        });
+
+        const topicIds = state.bridgeEvents
+          .filter((e) => e.PreferenceID !== null)
+          .map((e) => e.PreferenceID)
+          .sort();
+        expect(topicIds).toEqual(['pref-news', 'pref-offers']);
+        expect(state.bridgeEvents.every((e) => e.State === 'Opted Out' && e.Source === 'Preference Center')).toBe(true);
+      });
+    });
+
+    it('returns the HTTP response immediately without waiting for slow consent bridge notifications', async () => {
+      state.bridgeEnabled = true;
+      state.bridgeDelayMs = 350;
+
+      await withDefaults(async (baseUrl) => {
+        const start = Date.now();
+        const { status, result } = await save(baseUrl, {
+          Preferences: [choice('pref-news', 'Opted Out')],
+        });
+        const elapsedMs = Date.now() - start;
+
+        expect(status).toBe(200);
+        expect(result.Success).toBe(true);
+        // Response returns before the 350ms bridge delay completes
+        expect(elapsedMs).toBeLessThan(250);
+        // Post-response notification still completes in the background
+        await vi.waitFor(() => expect(state.bridgeEvents).toHaveLength(1), { timeout: 2_000 });
+        expect(state.bridgeEvents[0].PreferenceID).toBe('pref-news');
+      });
+    });
+  });
 });
 
 // ─── Double opt-in confirmation ──────────────────────────────────────────────
@@ -1932,6 +2061,68 @@ describe('POST /confirm/:token with the default confirmation', () => {
       expect(pref.State).toBe('Pending');
       expect(db.AuditLogs).toHaveLength(0);
       expect(provider.Transactions.map((t) => t.Outcome)).toEqual(['RolledBack']);
+    });
+  });
+
+  it('notifies registered consent bridges with State=Opted In, OptInMethod=Double, and ConsentAt=ConfirmedAt after commit, and not on rollback', async () => {
+    state.bridgeEnabled = true;
+    const pref = pending();
+    pref.CommunicationSenderID = 'sender-1';
+
+    await withDefaults(async (baseUrl) => {
+      const { status, result } = await confirm(baseUrl);
+
+      expect(status).toBe(200);
+      expect(result.Confirmed).toBe(true);
+      await vi.waitFor(() => expect(state.bridgeEvents).toHaveLength(1));
+      expect(state.bridgeEvents[0]).toMatchObject({
+        Principal: { EntityID: CONTACTS_ENTITY_ID, RecordID: 'contact-7' },
+        PreferenceID: 'pref-news',
+        SenderID: 'sender-1',
+        State: 'Opted In',
+        OptInMethod: 'Double',
+        Source: 'Preference Center',
+        CommunicationLogID: 'log-1',
+      });
+      expect(state.bridgeEvents[0].ConsentAt.toISOString()).toBe(result.ConfirmedAt);
+
+      // Re-confirming an already-confirmed preference must NOT emit duplicate bridge events
+      const second = await confirm(baseUrl);
+      expect(second.status).toBe(200);
+      expect(second.result.AlreadyConfirmed).toBe(true);
+      expect(state.bridgeEvents).toHaveLength(1);
+    });
+
+    // When the transaction rolls back (audit failure), bridges must NOT be notified
+    state.bridgeEvents = [];
+    db.PrincipalPreferences.length = 0;
+    db.AuditLogs.length = 0;
+    pending();
+    db.NewRowBehaviour.set('MJ: Communication Consent Audit Logs', { SaveSucceeds: false, SaveError: 'audit rollback' });
+
+    await withDefaults(async (baseUrl) => {
+      const { status } = await confirm(baseUrl);
+      expect(status).toBe(500);
+      expect(state.bridgeEvents).toHaveLength(0);
+    });
+  });
+
+  it('returns POST /confirm/:token immediately without waiting for slow consent bridge notifications', async () => {
+    state.bridgeEnabled = true;
+    state.bridgeDelayMs = 350;
+    const pref = pending();
+    pref.CommunicationSenderID = 'sender-1';
+
+    await withDefaults(async (baseUrl) => {
+      const start = Date.now();
+      const { status, result } = await confirm(baseUrl);
+      const elapsedMs = Date.now() - start;
+
+      expect(status).toBe(200);
+      expect(result.Confirmed).toBe(true);
+      expect(elapsedMs).toBeLessThan(250);
+      await vi.waitFor(() => expect(state.bridgeEvents).toHaveLength(1), { timeout: 2_000 });
+      expect(state.bridgeEvents[0].State).toBe('Opted In');
     });
   });
 
