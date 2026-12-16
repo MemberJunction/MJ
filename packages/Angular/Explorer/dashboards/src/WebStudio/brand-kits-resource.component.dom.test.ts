@@ -1,7 +1,7 @@
 import { ComponentFixture } from '@angular/core/testing';
 import { EMPTY } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RunViewParams } from '@memberjunction/core';
+import { RunView, RunViewParams } from '@memberjunction/core';
 import {
     BrandKitEngine,
     MJBrandEntity,
@@ -214,6 +214,36 @@ describe('BrandKitsResourceComponent (DOM)', () => {
         expect(component.SelectedKit?.Name).toBe('Northstar Labs Brand Kit');
         component.OnKitSelected(OTHER_KIT_ID);
         expect(nav.UpdateTabQueryParams).toHaveBeenCalledWith('tab-1', { kit: OTHER_KIT_ID }, expect.anything());
+    });
+
+    it('never lets a stale failed load overwrite a newer successful one', async () => {
+        const { fixture, component } = await render();
+        const real = RunView.FromMetadataProvider(component.ProviderToUse);
+        let rejectStale: (err: Error) => void = () => undefined;
+        const stale = new Promise<never>((_resolve, reject) => { rejectStale = reject; });
+        const runViews = vi.fn()
+            .mockImplementationOnce(() => stale)
+            .mockImplementation((params: RunViewParams[], user?: Parameters<RunView['RunViews']>[1]) => real.RunViews(params, user));
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunViews: runViews } as object as RunView);
+
+        const first = component.LoadData();
+        await component.LoadData();
+        rejectStale(new Error('stale network failure'));
+        await first;
+        await settle(fixture);
+
+        expect(component.ErrorMessage).toBeNull();
+        expect(component.IsLoading).toBe(false);
+        expect(component.SelectedKit?.Name).toBe('Northstar Labs Brand Kit');
+    });
+
+    it('embeds <mj-brand-kit-overview> with the selected kit, and its Open kit button opens the record', async () => {
+        const { fixture, nav } = await render();
+        expect(Query(fixture, 'mj-page-body mj-brand-kit-overview [data-testid="bk-grid"]')).not.toBeNull();
+        (Query(fixture, 'mj-brand-kit-overview [data-testid="bk-open-kit"]') as HTMLElement | null)?.click();
+        expect(nav.OpenEntityRecord).toHaveBeenCalledTimes(1);
+        expect(nav.OpenEntityRecord.mock.calls[0][0]).toBe('MJ: Brand Kits');
+        expect(nav.OpenEntityRecord.mock.calls[0][1].GetValueByFieldName('ID')).toBe(KIT_ID);
     });
 
     it('opens the kit record through NavigationService', async () => {

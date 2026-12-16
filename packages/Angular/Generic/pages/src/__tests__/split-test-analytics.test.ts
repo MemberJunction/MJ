@@ -17,9 +17,10 @@ import {
     SplitTestSnapshotRow,
     SplitTestVariantRow,
     TestDayNumber,
+    GoalSupportsLiveConversions,
     TwoProportionPValue,
-} from '../split-tests-analytics';
-import { UUIDMap } from '@memberjunction/global';
+} from '../lib/split-test-analytics';
+import { UUIDMap, UUIDsEqual } from '@memberjunction/global';
 
 const TEST_ID = 'AAAA0000-0000-4000-8000-000000000001';
 const A = 'AAAA0000-0000-4000-8000-0000000000A0';
@@ -137,7 +138,7 @@ describe('ComputeSplitTestAnalytics — live', () => {
     it('evaluates guardrails against their kill threshold with the min-sample floor', () => {
         const w = world(200, 0, 200, 0);
         w.Assignments.forEach((as, i) => {
-            if (as.SplitTestVariantID === B && i % 10 < 7) {
+            if (UUIDsEqual(as.SplitTestVariantID, B) && i % 10 < 7) {
                 w.Events.push({ ID: `G${i}`, VisitorID: as.VisitorID, EventType: 'Custom', Channel: 'Web', SourceEntityID: null, SourceRecordID: null, SplitTestID: TEST_ID, SplitTestVariantID: B, IsMachineEvent: false, OccurredAt: new Date((as.FirstExposedAt as Date).getTime() + 1000) });
             }
         });
@@ -189,5 +190,68 @@ describe('helpers', () => {
         const a = ComputeSplitTestAnalytics(input({ Goals: [GOALS[1]] }));
         expect(a.Source).toBe('none');
         expect(a.Variants).toEqual([]);
+    });
+});
+
+describe('ComputeSplitTestAnalytics — unsupported goal kinds', () => {
+    it.each(['Manual', 'Comms Activity', 'Entity Condition'] as const)('never infers %s conversions from engagement events and recommends no winner', (kind) => {
+        const goals: SplitTestGoalRow[] = [{ ...GOALS[0], GoalKind: kind }, GOALS[1]];
+        const a = ComputeSplitTestAnalytics(input({ Goals: goals }));
+        expect(GoalSupportsLiveConversions(goals[0])).toBe(false);
+        expect(a.Variants.map((v) => v.Conversions)).toEqual([0, 0]);
+        expect(a.Variants.map((v) => v.Exposed)).toEqual([300, 600]); // exposure is still real
+        expect(a.TotalConversions).toBe(0);
+        expect(a.RecommendedWinner).toBeNull();
+        expect(a.ProbChallengerBeatsControl).toBeNull();
+        expect(a.Variants.every((v) => v.ProbBeatBest == null && v.CredibleLow == null && v.PValue == null)).toBe(true);
+        expect(a.Series).toEqual({ Days: [], Lines: [] });
+        expect(a.DataNote).toContain(`Snapshot required for ${kind} goals`);
+    });
+
+    it('still uses complete snapshots for a non-event goal', () => {
+        const goals: SplitTestGoalRow[] = [{ ...GOALS[0], GoalKind: 'Manual' }];
+        const snap = (variant: string, conv: number, pBest: number): SplitTestSnapshotRow => ({
+            SplitTestID: TEST_ID, SplitTestVariantID: variant, SplitTestGoalID: PRIMARY, AssignedCount: 400, ExposedCount: 400, ConversionsCount: conv,
+            ConversionRate: conv / 400, BayesianProbBeatBest: pBest, FrequentistPValue: null, CredibleIntervalLow: 0.05, CredibleIntervalHigh: 0.2, SnapshotAt: new Date(START),
+        });
+        const a = ComputeSplitTestAnalytics(input({ Goals: goals, Snapshots: [snap(A, 20, 0.02), snap(B, 60, 0.98)] }));
+        expect(a.Source).toBe('snapshot');
+        expect(a.DataNote).toBeNull();
+        expect(a.TotalConversions).toBe(80);
+        expect(a.RecommendedWinner?.VariantKey).toBe('B');
+    });
+
+    it('keeps engagement-event goals (and stubs without a GoalKind) on live inference', () => {
+        expect(GoalSupportsLiveConversions({ GoalKind: 'Engagement Event' })).toBe(true);
+        expect(GoalSupportsLiveConversions({})).toBe(true);
+        expect(GoalSupportsLiveConversions({ GoalKind: null })).toBe(true);
+        expect(ComputeSplitTestAnalytics(input()).DataNote).toBeNull();
+    });
+});
+
+describe('ComputeSplitTestAnalytics — exposure guard', () => {
+    const C = 'AAAA0000-0000-4000-8000-0000000000C0';
+    const withC: SplitTestVariantRow[] = [...VARIANTS, { ID: C, SplitTestID: TEST_ID, VariantKey: 'C', Name: 'Unseen', IsControl: false, IsHoldout: false, TrafficWeight: 10, AlphaPrior: 50, BetaPrior: 1 }];
+
+    it('never recommends an unexposed challenger, even when its prior dominates P(best)', () => {
+        // C has no assignments at all, but a Beta(50, 1) prior makes its posterior P(best) ≈ 1.
+        const a = ComputeSplitTestAnalytics(input({ Variants: withC }));
+        const c = a.Variants.find((v) => v.VariantKey === 'C');
+        expect(c?.Exposed).toBe(0);
+        expect(c?.ProbBeatBest ?? 0).toBeGreaterThan(TEST.ConfidenceThreshold);
+        expect(a.RecommendedWinner).toBeNull();
+    });
+
+    it('recommends nothing while the control is unexposed', () => {
+        const w = world(300, 0, 600, 81);
+        for (const as of w.Assignments) {
+            if (UUIDsEqual(as.SplitTestVariantID, A)) {
+                as.FirstExposedAt = null;
+                as.ExposureCount = 0;
+            }
+        }
+        const a = ComputeSplitTestAnalytics(input(w));
+        expect(a.Variants[0].Exposed).toBe(0);
+        expect(a.RecommendedWinner).toBeNull();
     });
 });
