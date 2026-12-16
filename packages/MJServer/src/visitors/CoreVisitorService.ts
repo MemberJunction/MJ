@@ -1210,7 +1210,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         const currentCfg = readVisitorConfiguration(current);
         let mergedInput: UpdateVisitorConsentInput = input;
         if (input.PreserveConcurrentOptOut) {
-            this.mergeStrictConsentOverFreshRow(current, input, jurisdiction);
+            this.mergeStrictConsentOverFreshRow(current, input, jurisdiction, true);
         } else {
             const effectiveGpc =
                 input.GlobalPrivacyControl === true ||
@@ -1953,8 +1953,9 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             const touched = decision.TrackingAllowed && this.applyVisitTouch(target, input.Attribution ?? null, seenAt);
             if (stateChanged || touched) {
                 if (contextUser && provider && hasDirectSqlUpdateProvider(provider)) {
-                    const casResult = await this.commitVisitViaConditionalSql(
+                    return await this.commitVisitViaConditionalSql(
                         target,
+                        decision,
                         prevConsentState,
                         prevConfigRaw,
                         input,
@@ -1964,9 +1965,6 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                         contextUser,
                         provider,
                     );
-                    if (casResult) {
-                        return casResult;
-                    }
                 } else if (!(await target.Save())) {
                     throw new Error(
                         `Failed to update visitor ${target.ID}: ${target.LatestResult?.CompleteMessage ?? 'unknown error'}`,
@@ -2019,6 +2017,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
     /** Bounded SQL CAS visit update so concurrent cross-process opt-outs/erasures never lose to an older visit snapshot. */
     private async commitVisitViaConditionalSql(
         target: MJVisitorEntity,
+        initialDecision: VisitorConsentDecision,
         prevConsentState: MJVisitorEntity['TrackingConsentState'],
         prevConfigRaw: string | null,
         input: GetOrCreateVisitorInput,
@@ -2027,19 +2026,16 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         seenAt: Date,
         contextUser: UserInfo,
         provider: IMetadataProvider & DirectSqlUpdateProvider,
-    ): Promise<GetOrCreateVisitorResult | null> {
+    ): Promise<GetOrCreateVisitorResult> {
         // Bounded CAS retries before failing closed under extreme write contention.
         const maxCasAttempts = 3;
         let candidate = target;
-        let candidateDecision: VisitorConsentDecision | null = null;
+        let candidateDecision: VisitorConsentDecision = initialDecision;
         let expectedConsent = prevConsentState;
         let expectedConfig = prevConfigRaw;
 
         for (let attempt = 1; attempt <= maxCasAttempts; attempt++) {
             if (await this.updateVisitorVisitCasSql(candidate, expectedConsent, expectedConfig, contextUser, provider)) {
-                if (attempt === 1 || !candidateDecision) {
-                    return null;
-                }
                 const candidateCfg = readVisitorConfiguration(candidate);
                 const candidateDenied = collectDeniedCategoryKeys(candidateCfg?.ConsentCategories);
                 if (candidateCfg?.GlobalPrivacyControl === true || candidate.TrackingConsentState === 'Denied' || candidateDenied.length > 0) {

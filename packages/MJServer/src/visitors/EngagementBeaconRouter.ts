@@ -1319,7 +1319,10 @@ function persistedRowHasStricterOptOut(visitor: MJVisitorEntity, consent: Consen
             }
         }
     }
-    if (visitor.TrackingConsentState === 'Denied' && consent.Request.ConsentState !== 'Denied') {
+    if (
+        (visitor.TrackingConsentState === 'Denied' || visitor.TrackingConsentState === 'Unknown') &&
+        consent.Request.ConsentState === 'Granted'
+    ) {
         return true;
     }
     if (cfg?.GlobalPrivacyControl === true && !consent.GlobalPrivacyControl) {
