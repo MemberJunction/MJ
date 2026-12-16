@@ -1627,4 +1627,29 @@ describe('CoreVisitorService — fail-closed visitor & jurisdiction lookups', ()
             CoreVisitorService.Instance.FindActiveJurisdiction(null, 'ZZ', harness.User, harness.Provider),
         ).resolves.toBeNull();
     });
+
+    it('preserves persisted GlobalPrivacyControl=true when a subsequent GetOrCreateVisitor call passes GlobalPrivacyControl=false', async () => {
+        const harness = createVisitorTestHarness();
+        await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'gpc-sticky-key', JurisdictionCode: 'US', GlobalPrivacyControl: true },
+            harness.User,
+            harness.Provider,
+        );
+        const followUp = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            {
+                RawVisitorKey: 'gpc-sticky-key',
+                JurisdictionCode: 'US',
+                GlobalPrivacyControl: false,
+                Attribution: { UTMSource: 'late-campaign' },
+            },
+            harness.User,
+            harness.Provider,
+        );
+        expect(followUp.ConsentDecision.TrackingAllowed).toBe(false);
+        expect(followUp.ConsentDecision.Reason).toBe('global_privacy_control');
+        const row = (harness.Tables.get('MJ: Visitors') ?? []).find(
+            (r) => r.VisitorKeyHash === HashVisitorKey('gpc-sticky-key'),
+        );
+        expect(JSON.parse(String(row?.Configuration ?? '{}'))).toMatchObject({ GlobalPrivacyControl: true });
+    });
 });

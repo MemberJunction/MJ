@@ -1788,4 +1788,78 @@ describe('in-flight worker racing /forget (H3 TOCTOU)', () => {
         ).rejects.toThrow(/jurisdiction lookup failed: jurisdiction table locked/);
         expect(harness.Tables.get('MJ: Engagement Events') ?? []).toHaveLength(0);
     });
+
+    it('never restores erased attribution when /forget commits between erasure check and visitor touch save', async () => {
+        const harness = createEventTestHarness();
+        const visitorID = await seedGrantedVisitor(harness);
+        const service = CoreVisitorService.Instance;
+        const realApply = service.ApplyTouchAttributionIfNotErased.bind(service);
+        const applySpy = vi.spyOn(service, 'ApplyTouchAttributionIfNotErased').mockImplementation(async (...args) => {
+            // `/forget` commits right as the worker enters attribution touch update.
+            await service.ForgetVisitor({ RawVisitorKey: RACE_KEY }, harness.User, harness.Provider);
+            return realApply(...args);
+        });
+        try {
+            const event = buildPiiEvent({ UTMSource: 'rehydrated-source' });
+            const result = await EngagementEventService.Instance.ProcessIngestBatch([event], harness.User, harness.Provider);
+            expect(result.PersistedCount).toBe(0);
+            expect(result.SkippedConsentOrErasedCount).toBe(1);
+            const visitorRow = (harness.Tables.get('MJ: Visitors') ?? []).find((r) => UUIDsEqual(r.ID, visitorID));
+            expect(visitorRow?.IsErased).toBe(true);
+            expect(visitorRow?.FirstTouchAttribution ?? null).toBeNull();
+            expect(visitorRow?.LastTouchAttribution ?? null).toBeNull();
+            expect(harness.Tables.get('MJ: Engagement Events') ?? []).toHaveLength(0);
+        } finally {
+            applySpy.mockRestore();
+        }
+    });
+
+    it('scrubs leftover event PII on retry when post-insert anonymization transiently failed on the first attempt', async () => {
+        const harness = createEventTestHarness();
+        await seedGrantedVisitor(harness);
+        const service = CoreVisitorService.Instance;
+        const realAnonymize = service.AnonymizeEngagementEventIDs.bind(service);
+        let anonymizeCalls = 0;
+        const anonymizeSpy = vi.spyOn(service, 'AnonymizeEngagementEventIDs').mockImplementation(async (ids, user, provider) => {
+            anonymizeCalls++;
+            if (anonymizeCalls === 1) {
+                throw new Error('ETIMEDOUT transient scrub failure');
+            }
+            return realAnonymize(ids, user, provider);
+        });
+        const racingProvider = {
+            ...harness.Provider,
+            async GetEntityObject<T>(entityName: string, user?: UserInfo): Promise<T> {
+                const entity = await harness.Provider.GetEntityObject<T>(entityName, user);
+                if (entityName !== 'MJ: Engagement Events') {
+                    return entity;
+                }
+                const host = entity as T & { Save: () => Promise<boolean> };
+                const realSave = host.Save;
+                host.Save = async () => {
+                    await service.ForgetVisitor({ RawVisitorKey: RACE_KEY }, harness.User, harness.Provider);
+                    return realSave();
+                };
+                return host;
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        const event = buildPiiEvent({ PageURL: 'https://marketing.example.com/demo?token=secret', ClickID: 'click-pii' });
+        try {
+            const attempt1 = await EngagementEventService.Instance.ProcessIngestBatch([event], harness.User, racingProvider, {
+                BatchID: 'retry-scrub-batch',
+            });
+            expect(attempt1.TransientErrorCount).toBe(1);
+            // Attempt 1 inserted the row before scrub threw; Attempt 2 sees IsErased=true and scrubs the leftover PII.
+            const attempt2 = await EngagementEventService.Instance.ProcessIngestBatch([event], harness.User, harness.Provider, {
+                BatchID: 'retry-scrub-batch',
+                IsRetry: true,
+            });
+            expect(attempt2.TransientErrorCount).toBe(0);
+            expect(attempt2.SkippedConsentOrErasedCount).toBe(1);
+            expectNoPiiBearingEventSurvives(harness);
+        } finally {
+            anonymizeSpy.mockRestore();
+        }
+    });
 });

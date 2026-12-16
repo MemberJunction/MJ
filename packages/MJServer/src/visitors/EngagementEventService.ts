@@ -53,7 +53,6 @@ import {
     type BotClassificationSignals,
 } from './BotEventClassifier.js';
 import {
-    ApplyVisitorTouchAttribution,
     CoreVisitorService,
     EvaluateVisitorConsent,
     HashVisitorKey,
@@ -269,6 +268,8 @@ export interface EngagementBatchProcessResult {
 export interface ProcessIngestBatchOptions {
     BatchID?: string;
     SkipIndexes?: ReadonlySet<number>;
+    /** True on WorkQueue retries (`Attempt > 1`) so any event from an earlier failed post-insert scrub is anonymized. */
+    IsRetry?: boolean;
 }
 
 /** Configuration options for {@link EngagementEventService.Configure}. */
@@ -865,6 +866,7 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
     private autoCreateVisitors = true;
     private publishBatch: ((payload: EngagementIngestWorkPayload) => Promise<void>) | undefined;
     private pending: NormalizedEngagementEventItem[] = [];
+    private readonly pendingScrubEventIDs = new Set<string>();
     private timer: ReturnType<typeof setTimeout> | undefined;
     private draining: Promise<void> | undefined;
     private overflowDroppedCount = 0;
@@ -913,6 +915,7 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
     public ResetBufferForTesting(): void {
         this.clearTimer();
         this.pending = [];
+        this.pendingScrubEventIDs.clear();
         this.overflowDroppedCount = 0;
         this.draining = undefined;
         this.batchSequence = 0;
@@ -1018,7 +1021,7 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         for (let i = 0; i < events.length; i++) {
             const outcome: BatchEventOutcome = options?.SkipIndexes?.has(i)
                 ? { Status: 'duplicate', EventID: events[i].EventID ?? '' }
-                : await this.processBatchEvent(events[i], i, visitorContext, contextUser, provider, options?.BatchID);
+                : await this.processBatchEvent(events[i], i, visitorContext, contextUser, provider, options);
             recordBatchEventOutcome(result, outcome, i);
         }
         result.ErrorCount = result.PermanentErrorCount + result.TransientErrorCount;
@@ -1052,9 +1055,10 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         visitorContext: BatchVisitorContext,
         contextUser: UserInfo,
         provider: IMetadataProvider,
-        batchID: string | undefined,
+        options: ProcessIngestBatchOptions | undefined,
     ): Promise<BatchEventOutcome> {
         try {
+            const eventID = deriveDeterministicEventID(event, options?.BatchID, index);
             const resolution = await this.resolveVisitorForEvent(
                 event,
                 visitorContext.VisitorsByHash,
@@ -1063,16 +1067,20 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
                 provider,
             );
             if (!resolution.Allowed) {
+                await this.scrubPriorAttemptIfErased(event, eventID, resolution.VisitorID, options?.IsRetry === true, contextUser, provider);
                 return { Status: 'consent_skipped' };
             }
             // `/forget` may have committed after the batch preload resolved this visitor: re-check committed state.
             if (await this.isVisitorOrHashErased(event.VisitorKeyHash, resolution.VisitorID, contextUser, provider)) {
+                await this.scrubPriorAttemptIfErased(event, eventID, resolution.VisitorID, options?.IsRetry === true, contextUser, provider);
                 return { Status: 'consent_skipped' };
             }
             if (resolution.CanonicalVisitor) {
-                await this.applyEventTouchAttribution(resolution.CanonicalVisitor, event);
+                const stillActive = await this.applyEventTouchAttribution(resolution.CanonicalVisitor, event, contextUser, provider);
+                if (!stillActive) {
+                    return { Status: 'consent_skipped' };
+                }
             }
-            const eventID = deriveDeterministicEventID(event, batchID, index);
             const outcome = await this.persistSingleEvent(event, eventID, resolution.VisitorID, contextUser, provider);
             return await this.scrubEventIfErasedDuringInsert(event, resolution.VisitorID, outcome, contextUser, provider);
         } catch (err) {
@@ -1082,6 +1090,28 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
                 ? { Status: 'permanent_error', Message: details.Message }
                 : { Status: 'transient_error', Message: details.Message };
         }
+    }
+
+    /**
+     * On a retry (or when a prior in-process post-insert anonymization threw), ensures any event row persisted by an
+     * earlier attempt for a now-erased visitor has its PII scrubbed before skipping.
+     */
+    private async scrubPriorAttemptIfErased(
+        event: NormalizedEngagementEventItem,
+        eventID: string,
+        visitorID: string | null,
+        isRetry: boolean,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<void> {
+        if (!event.VisitorKeyHash && !visitorID) {
+            return;
+        }
+        if (!isRetry && !this.pendingScrubEventIDs.has(eventID)) {
+            return;
+        }
+        await CoreVisitorService.Instance.AnonymizeEngagementEventIDs([eventID], contextUser, provider);
+        this.pendingScrubEventIDs.delete(eventID);
     }
 
     /**
@@ -1143,13 +1173,17 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         try {
             erased = await this.isVisitorOrHashErased(event.VisitorKeyHash, visitorID, contextUser, provider);
         } catch (err) {
+            this.pendingScrubEventIDs.add(outcome.EventID);
             await CoreVisitorService.Instance.AnonymizeEngagementEventIDs([outcome.EventID], contextUser, provider);
+            this.pendingScrubEventIDs.delete(outcome.EventID);
             throw err;
         }
         if (!erased) {
             return outcome;
         }
+        this.pendingScrubEventIDs.add(outcome.EventID);
         await CoreVisitorService.Instance.AnonymizeEngagementEventIDs([outcome.EventID], contextUser, provider);
+        this.pendingScrubEventIDs.delete(outcome.EventID);
         return { Status: 'consent_skipped' };
     }
 
@@ -1386,22 +1420,24 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         return jurisdictionCodesByID.Get(canonical.JurisdictionID) ?? null;
     }
 
-    /** Applies first/last touch attribution from a human event onto the canonical visitor (best effort). */
+    /** Applies first/last touch attribution conditionally so a concurrent `/forget` is never overwritten. */
     private async applyEventTouchAttribution(
         canonical: MJVisitorEntity,
         event: NormalizedEngagementEventItem,
-    ): Promise<void> {
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<boolean> {
         const attribution = event.IsMachineEvent ? null : buildAttributionFromEvent(event);
-        if (!attribution || !ApplyVisitorTouchAttribution(canonical, attribution, new Date(event.OccurredAt))) {
-            return;
+        if (!attribution) {
+            return true;
         }
-        if (!(await canonical.Save())) {
-            LogError(
-                `[EngagementEventService] Failed updating attribution on visitor ${canonical.ID}: ${
-                    canonical.LatestResult?.CompleteMessage ?? 'unknown error'
-                }`,
-            );
-        }
+        return CoreVisitorService.Instance.ApplyTouchAttributionIfNotErased(
+            canonical.ID,
+            attribution,
+            new Date(event.OccurredAt),
+            contextUser,
+            provider,
+        );
     }
 
     private async persistSingleEvent(
@@ -1674,6 +1710,7 @@ export class EngagementIngestWorkHandler extends BaseWorkHandler<EngagementInges
             {
                 BatchID: payload.BatchID,
                 SkipIndexes: settledIndexes,
+                IsRetry: context.Attempt > 1,
             },
         );
 

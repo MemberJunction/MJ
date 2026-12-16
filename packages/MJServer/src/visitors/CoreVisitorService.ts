@@ -740,8 +740,15 @@ export function ApplyVisitorTouchAttribution(
  * to guarantee multi-provider and per-request transaction safety.
  */
 export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
+    private erasureSequence = 0;
+
     public constructor() {
         super();
+    }
+
+    /** Monotonic counter bumped on every GDPR erasure so concurrent touch updates can detect in-flight erasures. */
+    public get ErasureSequence(): number {
+        return this.erasureSequence;
     }
 
     /** Returns the process-global singleton instance backed by `BaseSingleton`. */
@@ -1437,6 +1444,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 }
                 return this.eraseVisitorCluster(visitorsToErase, input, contextUser, provider);
             });
+            this.erasureSequence++;
             return {
                 Success: true,
                 Errors: [],
@@ -1571,11 +1579,18 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
     ): Promise<GetOrCreateVisitorResult> {
         const existingConfig = readVisitorConfiguration(existing);
         const mergedConsentCategories = mergeConsentCategories(existingConfig, input.Configuration);
+        // Conservative privacy precedence: an existing GlobalPrivacyControl=true or TrackingConsentState='Denied'
+        // is never downgraded by a later request/event that lacks Sec-GPC or specifies 'Unknown'.
+        const effectiveGpc = existingConfig?.GlobalPrivacyControl === true || input.GlobalPrivacyControl === true;
+        const effectiveConsentState: VisitorTrackingConsentState =
+            existing.TrackingConsentState === 'Denied' && input.TrackingConsentState !== 'Granted'
+                ? 'Denied'
+                : (input.TrackingConsentState ?? existing.TrackingConsentState);
         const decision = EvaluateVisitorConsent({
-            TrackingConsentState: input.TrackingConsentState ?? existing.TrackingConsentState,
+            TrackingConsentState: effectiveConsentState,
             JurisdictionCode: jurisdiction?.Code ?? input.JurisdictionCode ?? null,
             RequireOptIn: input.RequireOptIn === true,
-            GlobalPrivacyControl: input.GlobalPrivacyControl ?? existingConfig?.GlobalPrivacyControl ?? false,
+            GlobalPrivacyControl: effectiveGpc,
             IsErased: existing.IsErased,
             ConsentCategories: mergedConsentCategories,
         });
@@ -1590,7 +1605,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             // Erased visitors (including `/forget` tombstones) are never re-hydrated or touched.
             return result;
         }
-        const stateChanged = this.applyVisitStateUpdates(existing, input, jurisdiction, existingConfig, mergedConsentCategories);
+        const stateChanged = this.applyVisitStateUpdates(existing, input, jurisdiction, existingConfig, mergedConsentCategories, effectiveGpc);
         const touched = decision.TrackingAllowed && this.applyVisitTouch(existing, input.Attribution ?? null, seenAt);
         if ((stateChanged || touched) && !(await existing.Save())) {
             throw new Error(
@@ -1607,9 +1622,14 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         jurisdiction: MJJurisdictionEntity | null,
         existingConfig: VisitorConfiguration | null,
         mergedConsentCategories: Record<string, boolean> | null,
+        effectiveGpc: boolean,
     ): boolean {
         let dirty = false;
-        if (input.TrackingConsentState && input.TrackingConsentState !== existing.TrackingConsentState) {
+        const canUpdateConsent =
+            input.TrackingConsentState &&
+            input.TrackingConsentState !== existing.TrackingConsentState &&
+            !(existing.TrackingConsentState === 'Denied' && input.TrackingConsentState !== 'Granted');
+        if (canUpdateConsent && input.TrackingConsentState) {
             existing.TrackingConsentState = input.TrackingConsentState;
             dirty = true;
         }
@@ -1617,12 +1637,13 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             existing.JurisdictionID = jurisdiction.ID;
             dirty = true;
         }
-        if (input.GlobalPrivacyControl !== undefined || input.Configuration) {
+        const gpcEnabledNewly = effectiveGpc && existingConfig?.GlobalPrivacyControl !== true;
+        if (gpcEnabledNewly || input.Configuration) {
             this.assignConfiguration(existing, {
                 ...(existingConfig ?? {}),
                 ...(input.Configuration ?? {}),
                 ...(mergedConsentCategories ? { ConsentCategories: mergedConsentCategories } : {}),
-                ...(input.GlobalPrivacyControl !== undefined ? { GlobalPrivacyControl: input.GlobalPrivacyControl } : {}),
+                ...(effectiveGpc ? { GlobalPrivacyControl: true } : {}),
             });
             dirty = true;
         }
@@ -2213,6 +2234,79 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             return { NotesArchived: 0, ConversationsCleared: 0 };
         }
         return this.forgetWidgetConversationsAndNotes(clusterWidgetKeys, input.ApplicationID, contextUser, provider);
+    }
+
+    /**
+     * Atomically applies first/last-touch attribution onto `visitorID` ONLY when the visitor is not erased.
+     * Uses a conditional `WHERE IsErased = 0` SQL update on SQL providers so a concurrent `ForgetVisitor` can
+     * never have its `IsErased = 1` overwritten; on entity-only providers reloads with `BypassCache: true`, checks
+     * `ErasureSequence`, and re-clears PII if an erasure completed concurrently during `Save()`.
+     * Returns `false` if the visitor was found to be erased (caller should drop the event).
+     */
+    public async ApplyTouchAttributionIfNotErased(
+        visitorID: string,
+        attribution: VisitorAttributionSnapshot,
+        seenAt: Date,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<boolean> {
+        const seqBefore = this.erasureSequence;
+        const fresh = await this.FindVisitorByID(visitorID, contextUser, provider, { BypassCache: true });
+        if (!fresh || fresh.IsErased) {
+            return false;
+        }
+        if (!ApplyVisitorTouchAttribution(fresh, attribution, seenAt)) {
+            return true;
+        }
+        if (hasDirectSqlUpdateProvider(provider)) {
+            return this.updateVisitorTouchConditionalSql(fresh, contextUser, provider);
+        }
+        if (!(await fresh.Save())) {
+            LogError(
+                `[CoreVisitorService] Failed updating attribution on visitor ${fresh.ID}: ${
+                    fresh.LatestResult?.CompleteMessage ?? 'unknown error'
+                }`,
+            );
+            return true;
+        }
+        const seqChanged = this.erasureSequence !== seqBefore;
+        const postSave = seqChanged
+            ? await this.FindVisitorByID(visitorID, contextUser, provider, { BypassCache: true })
+            : null;
+        if (seqChanged || postSave?.IsErased) {
+            this.clearVisitorPiiFields(fresh);
+            await fresh.Save();
+            return false;
+        }
+        return true;
+    }
+
+    private async updateVisitorTouchConditionalSql(
+        visitor: MJVisitorEntity,
+        contextUser: UserInfo,
+        provider: IMetadataProvider & DirectSqlUpdateProvider,
+    ): Promise<boolean> {
+        const entityInfo = provider.EntityByName(VISITORS_ENTITY);
+        const schema = entityInfo?.SchemaName ?? provider.ConfigData?.MJCoreSchemaName ?? '__mj';
+        const baseTable = entityInfo?.BaseTable ?? 'Visitor';
+        const tableRef = provider.QuoteSchemaAndView(schema, baseTable);
+        const q = (col: string): string => provider.QuoteIdentifier(col);
+        const p = (idx: number): string => provider.BuildParameterPlaceholder(idx);
+        const isPg = provider.PlatformKey === 'postgresql' || provider.BuildParameterPlaceholder(0).startsWith('$');
+        const setClause =
+            `SET ${q('FirstSeenAt')} = ${p(0)}, ${q('LastSeenAt')} = ${p(1)}, ` +
+            `${q('FirstTouchAttribution')} = ${p(2)}, ${q('LastTouchAttribution')} = ${p(3)}`;
+        const whereClause = `WHERE ${q('ID')} = ${p(4)} AND ${q('IsErased')} = ${isPg ? 'FALSE' : '0'}`;
+        const sql = isPg
+            ? `WITH updated AS (UPDATE ${tableRef} ${setClause} ${whereClause} RETURNING 1) SELECT COUNT(*)::int AS ${q('UpdatedCount')} FROM updated`
+            : `UPDATE ${tableRef} ${setClause} ${whereClause}; SELECT @@ROWCOUNT AS ${q('UpdatedCount')};`;
+        const rows = await provider.ExecuteSQL<{ UpdatedCount?: number }>(
+            sql,
+            [visitor.FirstSeenAt, visitor.LastSeenAt, visitor.FirstTouchAttribution, visitor.LastTouchAttribution, visitor.ID],
+            { isMutation: true },
+            contextUser,
+        );
+        return Number(rows?.[0]?.UpdatedCount ?? 0) > 0;
     }
 
     private clearVisitorPiiFields(visitor: MJVisitorEntity): void {
