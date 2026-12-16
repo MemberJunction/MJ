@@ -35,7 +35,7 @@ import {
 } from './whiteboard-context-menu';
 import { WhiteboardTool, WhiteboardToolRoster } from './whiteboard-tool-roster';
 import {
-  CanUserApply, HoldsUndeletableItem, NormalizeWhiteboardItemProtection,
+  CanUserApply, CanUserDelete, HoldsUndeletableItem, NormalizeWhiteboardItemProtection,
   WhiteboardItemOperation, WhiteboardItemProtection
 } from './whiteboard-item-protection';
 import { RealtimeWhiteboardPagesComponent, WhiteboardPageChipContextMenuEvent } from './whiteboard-pages.component';
@@ -327,9 +327,26 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   /**
    * May the USER apply `op` to `item` here: the board is not read-only AND the host's
    * {@link ItemProtection} allows it. The board's single gesture gate — every door reads it.
+   * A `delete` also counts the connectors it would move (their anchored ends freeze in place):
+   * one that may not move refuses the delete, so the user is never left with an Undo they
+   * cannot apply (see {@link CanUserDelete}).
    */
   public CanUser(item: WhiteboardItem, op: WhiteboardItemOperation): boolean {
-    return !this.ReadOnly && CanUserApply(this._itemProtection, item, op);
+    if (this.ReadOnly) {
+      return false;
+    }
+    if (op === 'delete') {
+      return CanUserDelete(this._itemProtection, item, this.deletePageItems());
+    }
+    return CanUserApply(this._itemProtection, item, op);
+  }
+
+  /**
+   * The items a user delete on the active page could touch (where `RemoveItem` re-anchors
+   * connectors). Empty with no policy, so the unprotected path never builds the page list.
+   */
+  private deletePageItems(): readonly WhiteboardItem[] {
+    return this._itemProtection == null ? [] : this.State.Items;
   }
 
   /** Requests a tool switch decided by a board gesture (e.g. Esc → select). */
@@ -1987,12 +2004,12 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   }
 
   private openContextMenu(event: MouseEvent, item: WhiteboardItem | null): void {
-    this.showContextMenu(event, BuildWhiteboardContextMenu(item, this.ToolRoster, this._itemProtection), item ? item.ID : null, null);
+    this.showContextMenu(event, BuildWhiteboardContextMenu(item, this.ToolRoster, this._itemProtection, this.deletePageItems()), item ? item.ID : null, null);
   }
 
   /** The item menu under the current roster and protection. */
   private itemMenuActions(item: WhiteboardItem): WhiteboardContextMenuAction[] {
-    return BuildWhiteboardContextMenu(item, this.ToolRoster, this._itemProtection);
+    return BuildWhiteboardContextMenu(item, this.ToolRoster, this._itemProtection, this.deletePageItems());
   }
 
   /**

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { WhiteboardItem, WhiteboardState } from '../lib/whiteboard-state';
 import {
-  CanUserApply, CanUserApplyStateStep, HoldsUndeletableItem, IsItemProtected,
+  CanUserApply, CanUserApplyStateStep, CanUserDelete, HoldsUndeletableItem, IsItemProtected, UserDeletableItems,
   NormalizeWhiteboardItemProtection, WHITEBOARD_ITEM_OPERATIONS, ClassifyWhiteboardItemChange,
   WhiteboardItemOperation, WhiteboardItemProtection, WhiteboardItemProtectionRule
 } from '../lib/whiteboard-item-protection';
@@ -284,6 +284,90 @@ describe('protection edges found in review', () => {
     expect((viaSubset.state.GetItem(viaSubset.widgetId) as { X: number }).X).toBe(0);
     viaSubset.state.Undo(); // one undo step reverts the whole subset move
     expect((viaSubset.state.GetItem(viaSubset.connId) as { ToPoint: { X: number } }).ToPoint.X).toBe(500);
+  });
+});
+
+describe('deleting an item a protected connector is anchored to (the delete and its Undo agree)', () => {
+  /** The user's sticky, the agent's box, and the agent's connector anchored to both. */
+  const build = (): { s: WhiteboardState; sticky: WhiteboardItem; box: WhiteboardItem; conn: WhiteboardItem } => {
+    const s = new WhiteboardState();
+    const sticky = s.AddItem({ Kind: 'sticky', X: 0, Y: 0, Text: 'mine' }, 'user')!;
+    const box = s.AddItem({ Kind: 'shape', Shape: 'rect', X: 300, Y: 0, W: 100, H: 60, Label: 'b' }, 'agent')!;
+    const conn = s.AddItem({ Kind: 'connector', FromItemID: sticky.ID, ToItemID: box.ID }, 'agent')!;
+    return { s, sticky, box, conn };
+  };
+
+  it('re-anchoring a connector end (FromItemID / ToItemID) is a MOVE, not an edit', () => {
+    const { conn } = build();
+    expect([...ClassifyWhiteboardItemChange(conn, { ...conn, FromItemID: null, FromPoint: { X: 1, Y: 2 } } as WhiteboardItem)]).toEqual(['move']);
+    expect([...ClassifyWhiteboardItemChange(conn, { ...conn, ToItemID: 'other' } as WhiteboardItem)]).toEqual(['move']);
+  });
+
+  it('the reviewer\'s repro: the user deletes their own sticky (allowed), and its Undo is allowed', () => {
+    const { s, sticky } = build();
+    const rules = NormalizeWhiteboardItemProtection([{ Author: 'agent' }]);
+    expect(CanUserDelete(rules, sticky, s.Items)).toBe(true);
+    s.RemoveItem(sticky.ID, 'user');
+    expect(CanUserApplyStateStep(rules, s.AllItems, s.PeekUndoItems())).toBe(true);
+    s.Undo();
+    // Redo is the same delete again, and is allowed the same way
+    expect(CanUserApplyStateStep(rules, s.AllItems, s.PeekRedoItems())).toBe(true);
+  });
+
+  it('Allow: [] on the connector refuses the delete itself (the Undo it would leave is unappliable)', () => {
+    const { s, sticky, box, conn } = build();
+    const rules = NormalizeWhiteboardItemProtection([{ Author: 'agent', Allow: [] }]);
+    expect(CanUserApply(rules, sticky, 'delete')).toBe(true); // the sticky's OWN rules allow it...
+    expect(CanUserDelete(rules, sticky, s.Items)).toBe(false); // ...the connector it would move does not
+    // ...and that is exactly the Undo the gesture would have left behind
+    s.RemoveItem(sticky.ID, 'user');
+    expect(CanUserApplyStateStep(rules, s.AllItems, s.PeekUndoItems())).toBe(false);
+    expect(UserDeletableItems(rules, [box], s.Items)).toEqual([]); // the box itself is protected
+    void conn;
+  });
+
+  it('a connector deleted in the same gesture does not block; one that is not, does', () => {
+    const { s, sticky, conn } = build();
+    const rules = NormalizeWhiteboardItemProtection([{ Kind: 'connector', Allow: ['delete'] }]);
+    expect(UserDeletableItems(rules, [sticky], s.Items)).toEqual([]);
+    expect(UserDeletableItems(rules, [sticky, conn], s.Items).map((i) => i.ID)).toEqual([sticky.ID, conn.ID]);
+  });
+
+  it('a connector anchored to a connector: dropping the inner one keeps its anchored ends\' targets too', () => {
+    const { s, sticky, conn } = build();
+    // the agent hangs a second, frozen connector off the first one
+    const outer = s.AddItem({ Kind: 'connector', FromItemID: conn.ID, ToPoint: { X: 900, Y: 900 }, Tag: 'frozen' }, 'agent')!;
+    const rules = NormalizeWhiteboardItemProtection([{ Kind: 'connector', Allow: ['delete'] }, { Tag: 'frozen', Allow: [] }]);
+    // sticky + conn would be fine together, but deleting conn moves the frozen outer one, so conn
+    // stays — and then deleting the sticky would move conn after all
+    expect(UserDeletableItems(rules, [sticky, conn], s.Items)).toEqual([]);
+    void outer;
+  });
+
+  it('control: no protected connector attached — the answer is CanUserApply\'s, exactly as before', () => {
+    const s = new WhiteboardState();
+    const free = makeItem(s, 'sticky', 'user');
+    const widget = makeItem(s, 'html', 'agent');
+    makeItem(s, 'connector', 'agent'); // floating both ends: anchored to nothing
+    for (const rules of [null, AGENT_WIDGETS, NormalizeWhiteboardItemProtection([{ Author: 'agent', Allow: [] }])]) {
+      for (const item of [free, widget]) {
+        expect(CanUserDelete(rules, item, s.Items)).toBe(CanUserApply(rules, item, 'delete'));
+      }
+    }
+  });
+
+  it('a null policy returns every target without looking at the page (today\'s behaviour)', () => {
+    const { s, sticky, box, conn } = build();
+    expect(UserDeletableItems(null, [sticky, box, conn], s.Items)).toEqual([sticky, box, conn]);
+    expect(CanUserDelete(null, sticky, s.Items)).toBe(true);
+  });
+
+  it('the context menu omits Delete when it would move a frozen connector — only when given the page', () => {
+    const { s, sticky } = build();
+    const rules = NormalizeWhiteboardItemProtection([{ Author: 'agent', Allow: [] }]);
+    expect(BuildWhiteboardContextMenu(sticky, null, rules, s.Items).map((a) => a.ID)).not.toContain('delete');
+    expect(BuildWhiteboardContextMenu(sticky, null, rules).map((a) => a.ID)).toContain('delete');
+    expect(BuildWhiteboardContextMenu(sticky, null, null, s.Items)).toEqual(BuildWhiteboardContextMenu(sticky));
   });
 });
 

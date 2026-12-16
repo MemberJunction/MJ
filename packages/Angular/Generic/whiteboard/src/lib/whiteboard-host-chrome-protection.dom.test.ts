@@ -491,6 +491,124 @@ describe('RealtimeWhiteboardHostComponent — chrome inputs and item protection 
       expect(q(f, '.rich-editor')).toBeNull();
     });
 
+    it('placing a markdown panel under a rule that matches it: the placement editor still commits (creation is not gated)', () => {
+      const state = new WhiteboardState();
+      const f = render({ ItemProtection: [{ Kind: 'markdown' }] }, state);
+      focusHost(f);
+      pressKey(f, 'm'); // the markdown tool
+      fire(f, q(f, '.board-canvas')!, 'pointerdown', { clientX: 300, clientY: 300 });
+      const board = f.componentInstance.Board!;
+      expect(q(f, '.rich-editor')).not.toBeNull();
+      const placed = state.Items.find((i) => i.Kind === 'markdown')!;
+      board.OnRichEditorDraftChange('## my notes');
+      board.RichEditorDone();
+      expect((state.GetItem(placed.ID) as { Markdown: string }).Markdown).toBe('## my notes');
+      // ...and once that creation session is over, the rule applies: no editor re-opens
+      f.detectChanges();
+      fire(f, q(f, '.bi.md-card')!, 'dblclick');
+      expect(q(f, '.rich-editor')).toBeNull();
+    });
+
+    // ── deleting an item a protected connector is attached to ──────────────────────────
+    // RemoveItem freezes the attached end of every connector anchored to the removed item,
+    // which is a MOVE of that connector (and its Undo moves it back). The delete and its Undo
+    // must agree: allowed when the connector may move, refused up front when it may not.
+
+    /** The user's sticky, the agent's box, and the agent's connector between them. */
+    const anchored = (): { state: WhiteboardState; sticky: WhiteboardItem; box: WhiteboardItem; conn: WhiteboardItem } => {
+      const state = new WhiteboardState();
+      const sticky = state.AddItem({ Kind: 'sticky', X: 40, Y: 400, Text: 'mine' }, 'user')!;
+      const box = state.AddItem({ Kind: 'shape', Shape: 'rect', X: 400, Y: 400, W: 100, H: 60, Label: 'b' }, 'agent')!;
+      const conn = state.AddItem({ Kind: 'connector', FromItemID: sticky.ID, ToItemID: box.ID }, 'agent')!;
+      return { state, sticky, box, conn };
+    };
+    const AGENT_ITEMS: WhiteboardItemProtection = [{ Author: 'agent' }];
+    const AGENT_ITEMS_FROZEN: WhiteboardItemProtection = [{ Author: 'agent', Allow: [] }];
+
+    it('deleting my sticky under a protected connector (move allowed): Delete removes it, and Ctrl+Z restores it AND re-anchors the connector', () => {
+      const { state, sticky, conn } = anchored();
+      const f = render({ ItemProtection: AGENT_ITEMS }, state);
+      state.Select(sticky.ID);
+      focusHost(f);
+      pressKey(f, 'Delete');
+      expect(state.GetItem(sticky.ID)).toBeUndefined();
+      expect((state.GetItem(conn.ID) as { FromItemID: string | null }).FromItemID).toBeNull();
+      expect(f.componentInstance.UndoRefused).toBe(false);
+      pressKey(f, 'z', { ctrlKey: true });
+      expect(state.GetItem(sticky.ID)).toBeDefined();
+      expect((state.GetItem(conn.ID) as { FromItemID: string | null }).FromItemID).toBe(sticky.ID);
+      // Redo is the same delete again: allowed, and the connector detaches again
+      expect(f.componentInstance.RedoRefused).toBe(false);
+      pressKey(f, 'y', { ctrlKey: true });
+      expect(state.GetItem(sticky.ID)).toBeUndefined();
+      expect((state.GetItem(conn.ID) as { FromItemID: string | null }).FromItemID).toBeNull();
+    });
+
+    it('Allow: [] on the connector refuses deleting my sticky on EVERY door, and nothing changes', () => {
+      const { state, sticky, conn } = anchored();
+      const f = render({ ItemProtection: AGENT_ITEMS_FROZEN }, state);
+      const before = JSON.stringify(state.AllItems);
+      const undoTop = JSON.stringify(state.PeekUndoItems());
+      const stickyEl = (): HTMLElement => q(f, '.bi.sticky')!;
+      // context menu: no Delete entry; the dispatcher refuses too
+      fire(f, stickyEl(), 'contextmenu');
+      expect(menuLabels(f)).not.toContain('Delete');
+      expect(menuLabels(f)).toContain('Edit'); // the sticky itself is not protected
+      f.componentInstance.Board!.OnContextMenuAction('delete');
+      // Delete / Backspace
+      state.Select(sticky.ID);
+      focusHost(f);
+      pressKey(f, 'Delete');
+      pressKey(f, 'Backspace');
+      // the eraser
+      pressKey(f, 'e');
+      fire(f, stickyEl(), 'pointerdown');
+      expect(state.GetItem(sticky.ID)).toBeDefined();
+      expect((state.GetItem(conn.ID) as { FromItemID: string | null }).FromItemID).toBe(sticky.ID);
+      expect(JSON.stringify(state.AllItems)).toBe(before);
+      expect(JSON.stringify(state.PeekUndoItems())).toBe(undoTop); // no undo step was recorded
+    });
+
+    it('Allow: [] on the connector: a mixed selection drops only the members whose delete would move it', () => {
+      const { state, sticky, box, conn } = anchored();
+      const other = state.AddItem({ Kind: 'sticky', X: 700, Y: 40, Text: 'unrelated' }, 'user')!;
+      const f = render({ ItemProtection: AGENT_ITEMS_FROZEN }, state);
+      state.SelectMany([sticky.ID, other.ID, box.ID, conn.ID]);
+      focusHost(f);
+      pressKey(f, 'Delete');
+      expect(state.GetItem(other.ID)).toBeUndefined(); // nothing attached: deleted as before
+      expect(state.GetItem(sticky.ID)).toBeDefined();
+      expect(state.GetItem(box.ID)).toBeDefined();
+      expect(state.GetItem(conn.ID)).toBeDefined();
+    });
+
+    it('a connector that may be DELETED but not moved does not block when it is deleted in the same gesture', () => {
+      const { state, sticky, conn } = anchored();
+      const f = render({ ItemProtection: [{ Kind: 'connector', Allow: ['delete'] }] }, state);
+      state.Select(sticky.ID);
+      focusHost(f);
+      pressKey(f, 'Delete'); // alone it would move the connector: refused
+      expect(state.GetItem(sticky.ID)).toBeDefined();
+      state.SelectMany([sticky.ID, conn.ID]);
+      pressKey(f, 'Delete'); // with the connector: both go, one undo step
+      expect(state.GetItem(sticky.ID)).toBeUndefined();
+      expect(state.GetItem(conn.ID)).toBeUndefined();
+      expect(f.componentInstance.UndoRefused).toBe(false);
+      pressKey(f, 'z', { ctrlKey: true });
+      expect(state.GetItem(sticky.ID)).toBeDefined();
+      expect(state.GetItem(conn.ID)).toBeDefined();
+    });
+
+    it('control: with no policy, deleting my sticky detaches the agent\'s connector exactly as today', () => {
+      const { state, sticky, conn } = anchored();
+      const f = render({}, state);
+      fire(f, q(f, '.bi.sticky')!, 'contextmenu');
+      expect(menuLabels(f)).toEqual(['Edit', 'Restyle…', 'Duplicate', 'Bring to front', 'Send to back', 'Delete']);
+      f.componentInstance.Board!.OnContextMenuAction('delete');
+      expect(state.GetItem(sticky.ID)).toBeUndefined();
+      expect((state.GetItem(conn.ID) as { FromItemID: string | null }).FromItemID).toBeNull();
+    });
+
     it('junk policy input (a string, as a static attribute would pass) reads as no protection', () => {
       const { state } = seeded();
       const f = render({ ItemProtection: 'html' }, state);

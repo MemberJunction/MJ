@@ -11,7 +11,7 @@ import {
   WhiteboardItem, WhiteboardWidgetStateChangedEventArgs
 } from './whiteboard-state';
 import {
-  CanUserApply, CanUserApplyStateStep, NormalizeWhiteboardItemProtection, WhiteboardItemProtection
+  CanUserApplyStateStep, NormalizeWhiteboardItemProtection, UserDeletableItems, WhiteboardItemProtection
 } from './whiteboard-item-protection';
 import { WhiteboardTool, WhiteboardToolRoster, ClampToolToRoster, IsToolAllowed, SameRoster } from './whiteboard-tool-roster';
 import {
@@ -233,12 +233,14 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
    * agent's widgets from being edited, restyled, resized, duplicated or deleted by the user,
    * while they can still move it, change its z-order and use it.
    *
-   * Every user-gesture door reads the same predicate ({@link CanUserApply}): the board's
+   * Every user-gesture door reads the same predicate (`CanUserApply`): the board's
    * (context menu, editors, widget header buttons, handles, drag, eraser, highlight dismissal,
    * toolbar style picks, page deletion) plus the host's own — Delete / Backspace remove only the
    * unprotected part of a selection, and Undo / Redo (keys, toolbar, the agent toast's Undo)
    * refuse a step that would delete or change a protected item (the toolbar buttons disable and
-   * the toast's Undo is hidden while that is so).
+   * the toast's Undo is hidden while that is so). Deleting an item moves the connectors
+   * anchored to it, so every delete door also refuses when one of those is protected against
+   * `move` ({@link UserDeletableItems}) — a delete the user can make is one they can undo.
    *
    * The engine is NOT gated: {@link ApplyAgentTool} and any code calling {@link WhiteboardState}
    * still update and remove protected items — a host saving a learner's answer into the agent's
@@ -879,14 +881,16 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
 
   /**
    * Delete / Backspace: remove the selection as ONE undo step, minus any member whose
-   * {@link ItemProtection} forbids `delete` (it stays, still selected). With no protected
-   * member — always, when no policy is set — this is exactly the engine's `RemoveSelected`.
+   * {@link ItemProtection} forbids `delete` or whose removal would move a protected connector
+   * that may not move (it stays, still selected — see {@link UserDeletableItems}). With no
+   * refused member — always, when no policy is set — this is exactly the engine's `RemoveSelected`.
    */
   private removeSelectionByUser(): void {
     const selected = this.State.SelectedIDs
       .map((id) => this.State.GetItem(id))
       .filter((item): item is WhiteboardItem => !!item);
-    const removable = selected.filter((item) => CanUserApply(this._itemProtection, item, 'delete'));
+    const pageItems = this._itemProtection == null ? [] : this.State.Items;
+    const removable = UserDeletableItems(this._itemProtection, selected, pageItems);
     if (removable.length === selected.length) {
       this.State.RemoveSelected('user');
       return;

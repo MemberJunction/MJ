@@ -22,7 +22,10 @@ const WHITEBOARD_ITEM_KINDS = Object.keys(KNOWN_KINDS) as WhiteboardItem['Kind']
  *  - `resize`    — the selection handles;
  *  - `duplicate` — the context menu's Duplicate;
  *  - `delete`    — eraser, Delete / Backspace, context menu Delete, the widget header's Remove,
- *                  clicking a highlight to dismiss it, and deleting the page that holds it;
+ *                  clicking a highlight to dismiss it, and deleting the page that holds it.
+ *                  Deleting an item also MOVES the connectors anchored to it (their ends freeze
+ *                  in place), so it is refused when one of those may not move
+ *                  ({@link UserDeletableItems});
  *  - `move`      — dragging it (alone or as part of a group);
  *  - `reorder`   — Bring to front / Send to back.
  *
@@ -209,7 +212,8 @@ export function IsItemProtected(rules: WhiteboardItemProtection, item: Whiteboar
  * This is the ONE predicate every user-gesture door on the board reads — the context menu, the
  * dblclick editors, the widget header buttons, the resize handles, drag, the eraser, the Delete
  * key, highlight dismissal, toolbar style picks, page deletion and Undo / Redo — so a door
- * cannot be protected in one place and open in another.
+ * cannot be protected in one place and open in another. The item delete doors read it through
+ * {@link CanUserDelete} / {@link UserDeletableItems}, which add the connectors a delete would move.
  */
 export function CanUserApply(rules: WhiteboardItemProtection, item: WhiteboardItem, op: WhiteboardItemOperation): boolean {
   if (rules == null || rules.length === 0) {
@@ -225,8 +229,15 @@ export function CanUserApply(rules: WhiteboardItemProtection, item: WhiteboardIt
 
 /** Fields that are not the user's to change and never differ between versions of one item. */
 const IDENTITY_FIELDS: ReadonlySet<string> = new Set(['ID', 'Kind', 'Author']);
-/** Fields whose change is a MOVE (ink and floating connector ends move by their points). */
-const MOVE_FIELDS: ReadonlySet<string> = new Set(['X', 'Y', 'Points', 'FromPoint', 'ToPoint']);
+/**
+ * Fields whose change is a MOVE: position, ink points, and a connector's ends — whether an end
+ * floats at a point or is anchored to an item. Re-anchoring an end (`FromItemID` / `ToItemID`)
+ * changes where it sits, not what the connector says; removing the anchored item does exactly
+ * that, so the Undo of deleting the user's own item re-anchors a protected connector as a move.
+ */
+const MOVE_FIELDS: ReadonlySet<string> = new Set(['X', 'Y', 'Points', 'FromPoint', 'ToPoint', 'FromItemID', 'ToItemID']);
+/** The MOVE fields that position by points or anchors rather than X / Y (never part of a resize). */
+const POINT_FIELDS: readonly string[] = ['Points', 'FromPoint', 'ToPoint', 'FromItemID', 'ToItemID'];
 const REORDER_FIELDS: ReadonlySet<string> = new Set(['Z']);
 const RESIZE_FIELDS: ReadonlySet<string> = new Set(['W', 'H']);
 const RESTYLE_FIELDS: ReadonlySet<string> = new Set([
@@ -290,7 +301,7 @@ export function ClassifyWhiteboardItemChange(from: WhiteboardItem, to: Whiteboar
 
 /** Whether a POINT-based position (ink points, connector ends) changed — a real move, never a resize. */
 function pointsChanged(from: Map<string, unknown>, to: Map<string, unknown>): boolean {
-  return ['Points', 'FromPoint', 'ToPoint'].some((f) => !sameFieldValue(from.get(f), to.get(f)));
+  return POINT_FIELDS.some((f) => !sameFieldValue(from.get(f), to.get(f)));
 }
 
 /**
@@ -335,6 +346,69 @@ export function CanUserApplyStateStep(
     }
   }
   return true;
+}
+
+/**
+ * Which of `targets` the USER may delete together, as ONE gesture, from a page holding `pageItems`.
+ *
+ * A target is deletable when its own rules allow `delete` AND deleting it would not move a
+ * protected connector that may not be moved. Removing an item re-anchors every connector end
+ * attached to it to a fixed point (see `WhiteboardState.RemoveItem`), which is a `move` of that
+ * connector — and its Undo is a move back. Checking it here keeps the gesture and its Undo in
+ * agreement: a delete the user can make is a delete the user can undo. A connector that is
+ * itself among the deletable targets is removed, not moved, so it does not block.
+ *
+ * Every user delete door reads this (through `CanUserDelete` or directly): the eraser, the
+ * Delete / Backspace key (mixed selections drop the members it refuses), the context menu, the
+ * widget header's Remove and highlight dismissal. With no policy every target is returned.
+ */
+export function UserDeletableItems(
+  rules: WhiteboardItemProtection,
+  targets: readonly WhiteboardItem[],
+  pageItems: readonly WhiteboardItem[]
+): WhiteboardItem[] {
+  if (rules == null || rules.length === 0) {
+    return [...targets];
+  }
+  let kept = targets.filter((item) => CanUserApply(rules, item, 'delete'));
+  if (kept.length === 0) {
+    return kept;
+  }
+  // The connectors a delete could move — protected ones whose rules forbid `move` — indexed by
+  // the item each end is anchored to (the same exact-ID match `RemoveItem` re-anchors by).
+  const pinnedByAnchor = new Map<string, string[]>();
+  for (const c of pageItems) {
+    if (c.Kind !== 'connector' || CanUserApply(rules, c, 'move')) {
+      continue;
+    }
+    for (const anchor of new Set([c.FromItemID, c.ToItemID])) {
+      if (anchor) {
+        pinnedByAnchor.set(anchor, [...(pinnedByAnchor.get(anchor) ?? []), c.ID]);
+      }
+    }
+  }
+  if (pinnedByAnchor.size === 0) {
+    return kept;
+  }
+  // Repeat until nothing more drops: a dropped target STAYS on the board, so a pinned connector
+  // that was only exempt because it was being removed with it (a connector anchored to a
+  // connector the agent drew) now moves after all, and its other end's target must drop too.
+  for (;;) {
+    const removing = new Set(kept.map((item) => item.ID));
+    const next = kept.filter((item) => (pinnedByAnchor.get(item.ID) ?? []).every((connId) => removing.has(connId)));
+    if (next.length === kept.length) {
+      return kept;
+    }
+    kept = next;
+  }
+}
+
+/**
+ * May the USER delete `item` from a page holding `pageItems`? Its rules allow `delete`, and no
+ * protected connector that may not move is anchored to it — see {@link UserDeletableItems}.
+ */
+export function CanUserDelete(rules: WhiteboardItemProtection, item: WhiteboardItem, pageItems: readonly WhiteboardItem[]): boolean {
+  return UserDeletableItems(rules, [item], pageItems).length === 1;
 }
 
 /**

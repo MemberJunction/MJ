@@ -1,7 +1,7 @@
 import { WhiteboardItem, WhiteboardPageInfo } from './whiteboard-state';
 import type { WhiteboardTool } from './whiteboard-tool-roster';
 import { WhiteboardToolRoster, IsToolAllowed } from './whiteboard-tool-roster';
-import { CanUserApply, WhiteboardItemOperation, WhiteboardItemProtection } from './whiteboard-item-protection';
+import { CanUserApply, CanUserDelete, WhiteboardItemOperation, WhiteboardItemProtection } from './whiteboard-item-protection';
 
 /**
  * LIVE WHITEBOARD — right-click CONTEXT MENU model (pure, Angular-free).
@@ -63,12 +63,15 @@ const NON_DUPLICABLE_KINDS: ReadonlySet<WhiteboardItem['Kind']> = new Set(['conn
  *    flyout), Duplicate (not connectors/highlights), Bring to front / Send to back,
  *    and Delete;
  *  - under `protection`, every item action the item's rules forbid is omitted (an item whose
- *    rules forbid everything gets `[]`, and the board then opens no menu).
+ *    rules forbid everything gets `[]`, and the board then opens no menu). Delete is also
+ *    omitted when deleting the item would move a protected connector anchored to it; pass the
+ *    item's page as `pageItems` for that check (the board does — see {@link CanUserDelete}).
  */
 export function BuildWhiteboardContextMenu(
   item: WhiteboardItem | null,
   roster: WhiteboardToolRoster = null,
-  protection: WhiteboardItemProtection = null
+  protection: WhiteboardItemProtection = null,
+  pageItems: readonly WhiteboardItem[] = []
 ): WhiteboardContextMenuAction[] {
   if (item === null) {
     // Each "add … here" action is the context-menu door to a TOOL, so it follows the roster the
@@ -85,7 +88,8 @@ export function BuildWhiteboardContextMenu(
   // Item protection (the host's `ItemProtection`): an action the item's rules forbid is
   // OMITTED, not disabled — the same "absent, not inert" treatment the roster gets. The board's
   // dispatcher re-checks the same predicate, so a menu opened before the policy changed cannot act.
-  const may = (op: WhiteboardItemOperation): boolean => CanUserApply(protection, item, op);
+  const may = (op: WhiteboardItemOperation): boolean =>
+    op === 'delete' ? CanUserDelete(protection, item, pageItems) : CanUserApply(protection, item, op);
   if (item.Kind === 'highlight') {
     return may('delete') ? [{ ID: 'delete', Label: 'Delete', Icon: 'fa-solid fa-trash-can', Danger: true }] : [];
   }
