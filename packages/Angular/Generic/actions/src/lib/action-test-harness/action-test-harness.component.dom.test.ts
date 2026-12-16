@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { Component, Directive, EventEmitter, Input, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import type { MJActionEntity, MJActionParamEntity } from '@memberjunction/core-entities';
@@ -177,9 +177,53 @@ describe('ActionTestHarnessComponent output parameter values', () => {
     expect(valueOf('{"Value":53}')).toBe('53');
   });
 
-  it('matches the param name without regard to case when no exact match exists', () => {
+  it('matches the param name without regard to case when no exact match exists, in every shape', () => {
     const valueOf = reader();
     expect(valueOf('{"0":{"Name":"value","Value":53,"Type":"Output"}}')).toBe('53');
+    expect(valueOf('{"value":53}')).toBe('53');
+    expect(valueOf('{"value":1,"Value":53}')).toBe('53');
+  });
+
+  it('reads a name-keyed value that is itself a record with a Name field', () => {
+    const valueOf = reader();
+    const account = { ID: '1', Name: 'Acme Corp' };
+    expect(valueOf(JSON.stringify({ Account: account }), 'Account')).toBe(JSON.stringify(account, null, 2));
+  });
+
+  it('reads a name-keyed object that has an empty Params list and no chat receipt', () => {
+    const valueOf = reader();
+    expect(valueOf('{"Params":[],"Value":53}')).toBe('53');
+    expect(valueOf('{"Params":[],"Value":53}', 'Params')).toBe('[]');
+  });
+
+  it('shows 0, false and an empty string as they are', () => {
+    const valueOf = reader();
+    expect(valueOf('[{"Name":"Value","Value":0,"Type":"Output"}]')).toBe('0');
+    expect(valueOf('[{"Name":"Value","Value":false,"Type":"Output"}]')).toBe('false');
+    expect(valueOf('[{"Name":"Value","Value":"","Type":"Output"}]')).toBe('');
+  });
+
+  it('never returns an inherited property such as toString or an array length', () => {
+    const valueOf = reader();
+    expect(valueOf('{}', 'toString')).toBe('null');
+    expect(valueOf('[]', 'length')).toBe('null');
+    expect(valueOf('{"ChatReceipt":{"Summary":"done"},"Params":[]}')).toBe('null');
+  });
+
+  it('parses ResultData once while it is unchanged, and again when it changes', () => {
+    const c = withResultData('[{"Name":"Value","Value":53,"Type":"Output"}]').componentInstance;
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      c.GetOutputParamValue('Value');
+      c.GetOutputParamValue('Value');
+      const before = parse.mock.calls.length;
+      c.ExecutionResult = { Success: true, ResultData: '[{"Name":"Value","Value":54,"Type":"Output"}]' };
+      expect(c.GetOutputParamValue('Value')).toBe('54');
+      expect(c.GetOutputParamValue('Value')).toBe('54');
+      expect(parse.mock.calls.length).toBe(before + 1);
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it('prints an object value as indented JSON', () => {

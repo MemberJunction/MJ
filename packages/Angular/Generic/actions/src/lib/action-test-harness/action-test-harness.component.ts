@@ -45,18 +45,39 @@ function findByName(params: ResultDataParam[], paramName: string): ResultDataPar
     return params.find(p => p.Name === paramName) ?? params.find(p => p.Name.toLowerCase() === lower);
 }
 
+function hasOwn(record: object, key: string): boolean {
+    return Object.prototype.hasOwnProperty.call(record, key);
+}
+
+/** The record's own key for the name: exact first, then without regard to case. Never an inherited property. */
+function findOwnKey(record: Record<string, unknown>, paramName: string): string | undefined {
+    if (hasOwn(record, paramName)) return paramName;
+    const lower = paramName.toLowerCase();
+    return Object.keys(record).find(k => k.toLowerCase() === lower);
+}
+
 /**
- * Finds an output parameter's value in parsed ResultData: a list of params (an array, or an object keyed by
- * index), that list under Params (chat receipt), or a name-keyed object. Undefined when it is not there.
+ * Finds an output parameter's value in parsed ResultData. Undefined when it is not there. Shapes, in order:
+ * - an array of params;
+ * - an object keyed only by index (0, 1, ...): RunAction's list of params after CopyScalarsAndArrays;
+ * - a chat-receipt result, { ChatReceipt, Params: [...] };
+ * - a name-keyed object, { ParamName: value }, whose values may themselves carry a Name field.
  */
 function findOutputParamValue(data: unknown, paramName: string): unknown {
+    if (Array.isArray(data)) return data.every(isResultDataParam) ? findByName(data, paramName)?.Value : undefined;
     if (typeof data !== 'object' || data === null) return undefined;
-    const entries = Object.values(data);
-    if (entries.length > 0 && entries.every(isResultDataParam)) return findByName(entries, paramName)?.Value;
     const record = data as Record<string, unknown>;
+    const keys = Object.keys(record);
+    if (keys.length > 0 && keys.every(k => /^\d+$/.test(k))) {
+        const entries = Object.values(record);
+        if (entries.every(isResultDataParam)) return findByName(entries, paramName)?.Value;
+    }
     const wrapped = record['Params'];
-    if (Array.isArray(wrapped) && wrapped.every(isResultDataParam)) return findByName(wrapped, paramName)?.Value;
-    return record[paramName];
+    if (hasOwn(record, 'ChatReceipt') && Array.isArray(wrapped) && wrapped.every(isResultDataParam)) {
+        return findByName(wrapped, paramName)?.Value;
+    }
+    const key = findOwnKey(record, paramName);
+    return key === undefined ? undefined : record[key];
 }
 
 @Component({
@@ -519,7 +540,21 @@ export class ActionTestHarnessComponent extends BaseAngularComponent implements 
      */
     public GetOutputParamValue(paramName: string): string {
         if (!this.ExecutionResult?.ResultData) return 'null';
-        return this.FormatResultData(findOutputParamValue(parseResultData(this.ExecutionResult.ResultData), paramName));
+        return this.FormatResultData(findOutputParamValue(this.getParsedResultData(), paramName));
+    }
+
+    // The template calls GetOutputParamValue once per output param on every change detection, so the parse of
+    // ResultData is kept until ResultData itself changes.
+    private parsedResultDataSource: unknown = undefined;
+    private parsedResultData: unknown = undefined;
+
+    private getParsedResultData(): unknown {
+        const raw = this.ExecutionResult?.ResultData;
+        if (raw !== this.parsedResultDataSource) {
+            this.parsedResultDataSource = raw;
+            this.parsedResultData = parseResultData(raw);
+        }
+        return this.parsedResultData;
     }
 
     public FormatResultData(data: unknown): string {
