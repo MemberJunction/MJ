@@ -611,7 +611,8 @@ export class CommsActivityWorker {
     const hash =
       event.ValueHash ??
       (event.NormalizedAddress
-        ? ComputeEndpointHash(event.NormalizedAddress.trim().toLowerCase())
+        ? (NormalizeEndpointAddress(event.NormalizedAddress)?.ValueHash ??
+            ComputeEndpointHash(event.NormalizedAddress.trim().toLowerCase()))
         : undefined);
     if (!hash) return undefined;
 
@@ -1389,7 +1390,10 @@ export class CommsActivityWorker {
       }
     }
 
-    const norm = NormalizeEndpointAddress(trimmed);
+    const channelType = CommunicationEngineBase.Instance.BaseMessageTypes.find((t) =>
+      UUIDsEqual(t.ID, channelID),
+    )?.Type;
+    const norm = NormalizeEndpointAddress(trimmed, channelType);
     const hash = norm?.ValueHash ?? ComputeEndpointHash(trimmed.toLowerCase());
     const byHash = await rv.RunView<MJCommunicationEndpointEntity>(
       {

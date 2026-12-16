@@ -205,19 +205,54 @@ export function ComputeEndpointHash(normalizedValue: string): string {
   return createHash('sha256').update(normalizedValue, 'utf8').digest('hex');
 }
 
+const URL_CHANNEL_TYPES = new Set(['webhook', 'mcp', 'a2a', 'url']);
+
+function normalizeUrlEndpointAddress(trimmed: string): NormalizedAddress | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+    return null;
+  }
+  const authority = parsed.username
+    ? `${parsed.username}${parsed.password ? `:${parsed.password}` : ''}@${parsed.host}`
+    : parsed.host;
+  const pathname = parsed.pathname === '/' ? '' : parsed.pathname;
+  const normalized = `${parsed.protocol}//${authority}${pathname}${parsed.search}${parsed.hash}`;
+  return {
+    RawValue: trimmed,
+    NormalizedValue: normalized,
+    ValueHash: ComputeEndpointHash(normalized),
+    Domain: parsed.hostname.toLowerCase(),
+  };
+}
+
 /**
- * Normalizes a raw address. A value containing `@` (or any value when `channelType` is `'email'`)
- * is lower-cased as an email; anything else is reduced to its digits, keeping a leading `+`.
- * Returns `null` for an empty value.
+ * Normalizes a raw address:
+ * - Scheme-qualified HTTP(S) URLs (or any address on a `Webhook`/`MCP`/`A2A`/`URL` channel) are
+ *   parsed with `new URL(...)`, lower-casing scheme and host/authority while preserving path,
+ *   query, and fragment casing and omitting a bare root `/` so creation and lookup match.
+ * - Values containing `@` (or any non-URL value when `channelType` is `'Email'`) are lower-cased
+ *   as emails.
+ * - Anything else is reduced to its digits, keeping a leading `+` (phone/SMS).
+ * Returns `null` for an empty value or an invalid HTTP(S) URL.
  *
  * @param raw - The address as entered.
- * @param channelType - The base message type's `Type`, such as `Email` or `SMS`.
+ * @param channelType - The base message type's `Type`, such as `Email`, `SMS`, `Webhook`, `MCP`, or `A2A`.
  */
 export function NormalizeEndpointAddress(raw: string, channelType?: string): NormalizedAddress | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  const isEmail = channelType?.toLowerCase() === 'email' || trimmed.includes('@');
+  const normalizedChannelType = channelType?.trim().toLowerCase();
+  if (/^https?:\/\//i.test(trimmed) || (normalizedChannelType != null && URL_CHANNEL_TYPES.has(normalizedChannelType))) {
+    return normalizeUrlEndpointAddress(trimmed);
+  }
+
+  const isEmail = normalizedChannelType === 'email' || trimmed.includes('@');
   if (isEmail) {
     const normalized = trimmed.toLowerCase();
     const atIndex = normalized.lastIndexOf('@');

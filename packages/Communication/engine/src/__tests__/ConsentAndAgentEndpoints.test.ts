@@ -19,6 +19,8 @@ import {
 } from './helpers/CommsDispatchHarness';
 import { CommunicationEngine } from '../Engine';
 import { CommunicationSendService } from '../CommunicationSendService';
+import { CommsActivityWorker } from '../CommsActivityWorker';
+import { ComputeEndpointHash, NormalizeEndpointAddress } from '../DefaultCommunicationPrincipal';
 import { BulkImportConsent, InitiateDoubleOptIn, RecordPublicConsent, SyncExternalConsent } from '../ConsentService';
 
 describe('BulkImportConsent, RecordPublicConsent & Agent Endpoints (REQ-2.2.4)', () => {
@@ -1231,6 +1233,107 @@ describe('BulkImportConsent, RecordPublicConsent & Agent Endpoints (REQ-2.2.4)',
       expect(res.BlockedCount).toBe(1);
       expect(res.Outcomes?.[0]?.Reason).toBe('Admin Block');
       expect(localProvider.Delivered).toHaveLength(0);
+    });
+  });
+
+  describe('URL-addressed AI Agent endpoint normalization & compliance gate', () => {
+    it('preserves URL endpoints without stripping digits and enforces CheckComplianceGate + EraseEndpointPII + ad-hoc Send', async () => {
+      const urlA = 'https://Agent-A.Example.test/a2a/v1';
+      const urlB = 'https://Agent-B.Other.test/a2a/v1';
+      const urlNoDigits = 'https://agent.example.test/mcp';
+      const urlCasePath = 'https://Agent-A.Example.test/A2A/V1?Token=AbC#Frag';
+      const urlRoot = 'https://Agent-Root.Example.test';
+      const urlRootSlash = 'https://Agent-Root.Example.test/';
+
+      const normA = NormalizeEndpointAddress(urlA);
+      const normB = NormalizeEndpointAddress(urlB);
+      const normNoDigits = NormalizeEndpointAddress(urlNoDigits);
+      const normCasePath = NormalizeEndpointAddress(urlCasePath);
+      const normRoot = NormalizeEndpointAddress(urlRoot);
+      const normRootSlash = NormalizeEndpointAddress(urlRootSlash);
+
+      expect(normA?.NormalizedValue).toBe('https://agent-a.example.test/a2a/v1');
+      expect(normA?.Domain).toBe('agent-a.example.test');
+      expect(normA?.ValueHash).not.toBe(normB?.ValueHash);
+      expect(normNoDigits?.NormalizedValue).toBe('https://agent.example.test/mcp');
+      expect(normCasePath?.NormalizedValue).toBe('https://agent-a.example.test/A2A/V1?Token=AbC#Frag');
+      expect(normRoot?.NormalizedValue).toBe('https://agent-root.example.test');
+      expect(normRootSlash?.NormalizedValue).toBe('https://agent-root.example.test');
+      expect(NormalizeEndpointAddress('https://not a valid url')).toBeNull();
+      expect(NormalizeEndpointAddress('not-a-url', 'webhook')).toBeNull();
+
+      const localDb = new FakeCommsDb();
+      const localUsers = InstallCommsEngine(localDb);
+      SeedSender(localDb);
+      const agentEpId = '77777777-7777-4777-8777-777777777777';
+      const storedUrl = 'https://agent-a.example.test/a2a/v1';
+      localDb.Seed(ENTITY.Endpoints, {
+        ID: agentEpId,
+        BaseMessageTypeID: IDS.ChannelEmail,
+        NormalizedValue: storedUrl,
+        ValueHash: ComputeEndpointHash(storedUrl),
+        Domain: 'agent-a.example.test',
+        Status: 'Hard Bounced',
+        EndpointKind: 'Agent',
+        AgentProtocol: 'A2A',
+        SoftBounceCount: 0,
+      });
+      SeedSuppression(localDb, {
+        CommunicationEndpointID: agentEpId,
+        Reason: 'Admin Block',
+      });
+
+      const svc = new CommunicationSendService();
+      const gate = await svc.CheckComplianceGateBatch(
+        IDS.ChannelEmail,
+        ['https://Agent-A.Example.test/a2a/v1'],
+        'Marketing',
+        localUsers.CallerUser,
+      );
+      expect(gate.Allowed).toBe(false);
+
+      // Verify ad-hoc Send() resolves digitless URL endpoint and delivers with per-recipient CorrelationData
+      const activeUrlEpId = '77777777-7777-4777-8777-777777777778';
+      const activeUrl = 'https://agent.example.test/mcp';
+      localDb.Seed(ENTITY.Endpoints, {
+        ID: activeUrlEpId,
+        BaseMessageTypeID: IDS.ChannelEmail,
+        NormalizedValue: activeUrl,
+        ValueHash: ComputeEndpointHash(activeUrl),
+        Domain: 'agent.example.test',
+        Status: 'Active',
+        EndpointKind: 'Agent',
+        AgentProtocol: 'MCP',
+        SoftBounceCount: 0,
+      });
+      const localProvider = new FakeSendProvider();
+      const adHocSend = await svc.Send(
+        {
+          Envelope: {
+            SenderID: IDS.Sender,
+            ProviderID: IDS.Provider,
+            ChannelID: IDS.ChannelEmail,
+            MessageClass: 'Operational',
+          },
+          Payload: { Subject: 'Agent Ping', Body: 'Ping' },
+          Recipients: [
+            {
+              Endpoint: { Address: 'https://Agent.Example.test/mcp' },
+              CorrelationData: { AgentTaskId: 'task-url-1' },
+            },
+          ],
+        },
+        localUsers.CallerUser,
+        () => localProvider.AsProvider(),
+      );
+      expect(adHocSend.Success).toBe(true);
+      expect(adHocSend.QueuedCount).toBe(1);
+      expect(localProvider.Delivered).toHaveLength(1);
+      expect(localDb.Rows(ENTITY.Logs)[0]?.CorrelationData).toContain('task-url-1');
+
+      const worker = new CommsActivityWorker();
+      const erased = await worker.EraseEndpointPII('https://Agent-A.Example.test/a2a/v1', IDS.ChannelEmail, localUsers.CallerUser);
+      expect(erased.Found).toBe(true);
     });
   });
 });

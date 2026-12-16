@@ -1068,9 +1068,10 @@ export class CommunicationSendService {
     }> = [];
 
     const matchedIndices = new Set<number>();
+    const channelType = this.resolveChannelType(params.Envelope.ChannelID);
     for (let i = 0; i < eligibility.Sendable.length; i++) {
       const target = eligibility.Sendable[i];
-      const rawRecipient = findMatchingRecipient(params.Recipients, target, matchedIndices);
+      const rawRecipient = findMatchingRecipient(params.Recipients, target, matchedIndices, channelType);
 
       if (target.Decision === 'Deferred' || scheduledInFuture) {
         if (delegatedContext) {
@@ -2508,6 +2509,10 @@ export class CommunicationSendService {
     return Array.from(ids);
   }
 
+  private resolveChannelType(channelID: string): string | undefined {
+    return CommunicationEngineBase.Instance.BaseMessageTypes.find((t) => UUIDsEqual(t.ID, channelID))?.Type;
+  }
+
   private async batchLoadAdHocEndpoints(
     recipients: EvaluateEligibilityParams['Recipients'],
     channelID: string,
@@ -2517,15 +2522,16 @@ export class CommunicationSendService {
     const out = new Map<string, MJCommunicationEndpointEntity>();
     const ids = new UUIDSet(additionalEndpointIds);
     const hashes = new Set<string>();
+    const channelType = this.resolveChannelType(channelID);
 
     for (const rec of recipients) {
       if (rec.Endpoint?.CommunicationEndpointID) {
         ids.Add(rec.Endpoint.CommunicationEndpointID);
       }
       if (rec.Endpoint?.Address) {
-        const norm = NormalizeEndpointAddress(rec.Endpoint.Address);
+        const norm = NormalizeEndpointAddress(rec.Endpoint.Address, channelType);
         if (norm) {
-          hashes.add(ComputeEndpointHash(norm.NormalizedValue));
+          hashes.add(norm.ValueHash);
         }
       }
     }
@@ -2592,9 +2598,10 @@ export class CommunicationSendService {
     }
 
     if (rec.Endpoint?.Address) {
-      const norm = NormalizeEndpointAddress(rec.Endpoint.Address);
+      const channelType = this.resolveChannelType(channelID);
+      const norm = NormalizeEndpointAddress(rec.Endpoint.Address, channelType);
       if (!norm) return undefined;
-      const hash = ComputeEndpointHash(norm.NormalizedValue);
+      const hash = norm.ValueHash;
       const cachedEp = adHocEndpointMap?.get(`hash:${hash}`);
       if (cachedEp) {
         return {
@@ -3254,11 +3261,12 @@ export class CommunicationSendService {
     messageClass: MessageClass,
     contextUser: UserInfo,
   ): Promise<{ Allowed: boolean; Reason?: string; Detail?: string }> {
+    const channelType = this.resolveChannelType(channelID);
     const hashes = new Set<string>();
     for (const raw of recipientAddresses) {
       const trimmed = raw.trim();
       if (!trimmed) continue;
-      const norm = NormalizeEndpointAddress(trimmed, channelID);
+      const norm = NormalizeEndpointAddress(trimmed, channelType);
       hashes.add(norm?.ValueHash ?? ComputeEndpointHash(trimmed.toLowerCase()));
     }
     if (hashes.size === 0) {
@@ -4250,6 +4258,7 @@ function findMatchingRecipient(
   recipients: ReadonlyArray<RecipientSendTarget>,
   target: SendableRecipient,
   matchedIndices: Set<number>,
+  channelType?: string,
 ): RecipientSendTarget | undefined {
   for (let idx = 0; idx < recipients.length; idx++) {
     if (matchedIndices.has(idx)) {
@@ -4269,7 +4278,7 @@ function findMatchingRecipient(
       );
       const addrMatches = Boolean(
         r.Endpoint.Address &&
-          NormalizeEndpointAddress(r.Endpoint.Address)?.NormalizedValue === target.Endpoint.NormalizedValue,
+          NormalizeEndpointAddress(r.Endpoint.Address, channelType)?.NormalizedValue === target.Endpoint.NormalizedValue,
       );
       if (!idMatches && !addrMatches) {
         continue;
