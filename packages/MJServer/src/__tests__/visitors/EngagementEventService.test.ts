@@ -1850,10 +1850,10 @@ describe('in-flight worker racing /forget (H3 TOCTOU)', () => {
                 BatchID: 'retry-scrub-batch',
             });
             expect(attempt1.TransientErrorCount).toBe(1);
-            // Attempt 1 inserted the row before scrub threw; Attempt 2 sees IsErased=true and scrubs the leftover PII.
+            // Attempt 1 inserted the row before scrub threw; Attempt 2 (even redelivered as Attempt = 1 after a
+            // worker restart without IsRetry) sees IsErased=true and still scrubs the leftover PII.
             const attempt2 = await EngagementEventService.Instance.ProcessIngestBatch([event], harness.User, harness.Provider, {
                 BatchID: 'retry-scrub-batch',
-                IsRetry: true,
             });
             expect(attempt2.TransientErrorCount).toBe(0);
             expect(attempt2.SkippedConsentOrErasedCount).toBe(1);

@@ -1652,4 +1652,101 @@ describe('CoreVisitorService — fail-closed visitor & jurisdiction lookups', ()
         );
         expect(JSON.parse(String(row?.Configuration ?? '{}'))).toMatchObject({ GlobalPrivacyControl: true });
     });
+
+    it('never overwrites a concurrent GlobalPrivacyControl=true update that lands during GetOrCreateVisitor jurisdiction lookup', async () => {
+        const harness = createVisitorTestHarness();
+        await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'gpc-concurrent-key', JurisdictionCode: 'US', TrackingConsentState: 'Unknown' },
+            harness.User,
+            harness.Provider,
+        );
+        let injectedConcurrentGpc = false;
+        const racingProvider = {
+            ...harness.Provider,
+            async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                if (params.EntityName === 'MJ: Jurisdictions' && !injectedConcurrentGpc) {
+                    injectedConcurrentGpc = true;
+                    await CoreVisitorService.Instance.GetOrCreateVisitor(
+                        { RawVisitorKey: 'gpc-concurrent-key', GlobalPrivacyControl: true },
+                        harness.User,
+                        harness.Provider,
+                    );
+                }
+                return harness.Provider.RunView<T>(params);
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        const staleResult = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            {
+                RawVisitorKey: 'gpc-concurrent-key',
+                GlobalPrivacyControl: false,
+                Configuration: { Locale: 'en-US' },
+                Attribution: { UTMSource: 'should-not-track' },
+            },
+            harness.User,
+            racingProvider,
+        );
+        expect(injectedConcurrentGpc).toBe(true);
+        expect(staleResult.ConsentDecision.TrackingAllowed).toBe(false);
+        expect(staleResult.ConsentDecision.Reason).toBe('global_privacy_control');
+        const row = (harness.Tables.get('MJ: Visitors') ?? []).find(
+            (r) => r.VisitorKeyHash === HashVisitorKey('gpc-concurrent-key'),
+        );
+        expect(JSON.parse(String(row?.Configuration ?? '{}'))).toMatchObject({ GlobalPrivacyControl: true, Locale: 'en-US' });
+    });
+
+    it('erasing Visitor B concurrently never triggers erasure of Visitor A during ApplyTouchAttributionIfNotErased', async () => {
+        const harness = createVisitorTestHarness();
+        const visitorA = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'visitor-a-key', JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+            harness.User,
+            harness.Provider,
+        );
+        await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'visitor-b-key', JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+            harness.User,
+            harness.Provider,
+        );
+        let erasedVisitorB = false;
+        const concurrentProvider = {
+            ...harness.Provider,
+            async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                const res = await harness.Provider.RunView<T>(params);
+                if (params.EntityName === 'MJ: Visitors' && res.Results) {
+                    for (const item of res.Results) {
+                        const host = item as T & { Save: () => Promise<boolean> };
+                        const realSave = host.Save;
+                        host.Save = async () => {
+                            if (!erasedVisitorB) {
+                                erasedVisitorB = true;
+                                await CoreVisitorService.Instance.ForgetVisitor(
+                                    { RawVisitorKey: 'visitor-b-key' },
+                                    harness.User,
+                                    harness.Provider,
+                                );
+                            }
+                            return realSave();
+                        };
+                    }
+                }
+                return res;
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        const ok = await CoreVisitorService.Instance.ApplyTouchAttributionIfNotErased(
+            visitorA.Visitor.ID,
+            { UTMSource: 'isolated-source' },
+            new Date(),
+            harness.User,
+            concurrentProvider,
+        );
+        expect(erasedVisitorB).toBe(true);
+        expect(ok).toBe(true);
+        const rows = harness.Tables.get('MJ: Visitors') ?? [];
+        const rowA = rows.find((r) => UUIDsEqual(r.ID, visitorA.Visitor.ID));
+        const rowB = rows.find((r) => r.VisitorKeyHash === HashVisitorKey('visitor-b-key'));
+        expect(rowA?.IsErased).toBe(false);
+        expect(rowA?.FirstTouchAttribution).toContain('isolated-source');
+        expect(rowB?.IsErased).toBe(true);
+    });
 });

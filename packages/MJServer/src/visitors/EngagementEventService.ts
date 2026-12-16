@@ -702,6 +702,7 @@ function recordBatchEventOutcome(result: EngagementBatchProcessResult, outcome: 
 interface EventVisitorResolution {
     Allowed: boolean;
     VisitorID: string | null;
+    IsErased?: boolean;
     CanonicalVisitor?: MJVisitorEntity;
 }
 
@@ -866,7 +867,6 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
     private autoCreateVisitors = true;
     private publishBatch: ((payload: EngagementIngestWorkPayload) => Promise<void>) | undefined;
     private pending: NormalizedEngagementEventItem[] = [];
-    private readonly pendingScrubEventIDs = new Set<string>();
     private timer: ReturnType<typeof setTimeout> | undefined;
     private draining: Promise<void> | undefined;
     private overflowDroppedCount = 0;
@@ -915,7 +915,6 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
     public ResetBufferForTesting(): void {
         this.clearTimer();
         this.pending = [];
-        this.pendingScrubEventIDs.clear();
         this.overflowDroppedCount = 0;
         this.draining = undefined;
         this.batchSequence = 0;
@@ -1067,12 +1066,14 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
                 provider,
             );
             if (!resolution.Allowed) {
-                await this.scrubPriorAttemptIfErased(event, eventID, resolution.VisitorID, options?.IsRetry === true, contextUser, provider);
+                if (resolution.IsErased || (event.VisitorKeyHash && (await this.isVisitorOrHashErased(event.VisitorKeyHash, resolution.VisitorID, contextUser, provider)))) {
+                    await CoreVisitorService.Instance.AnonymizeEngagementEventIDs([eventID], contextUser, provider);
+                }
                 return { Status: 'consent_skipped' };
             }
             // `/forget` may have committed after the batch preload resolved this visitor: re-check committed state.
             if (await this.isVisitorOrHashErased(event.VisitorKeyHash, resolution.VisitorID, contextUser, provider)) {
-                await this.scrubPriorAttemptIfErased(event, eventID, resolution.VisitorID, options?.IsRetry === true, contextUser, provider);
+                await CoreVisitorService.Instance.AnonymizeEngagementEventIDs([eventID], contextUser, provider);
                 return { Status: 'consent_skipped' };
             }
             if (resolution.CanonicalVisitor) {
@@ -1090,28 +1091,6 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
                 ? { Status: 'permanent_error', Message: details.Message }
                 : { Status: 'transient_error', Message: details.Message };
         }
-    }
-
-    /**
-     * On a retry (or when a prior in-process post-insert anonymization threw), ensures any event row persisted by an
-     * earlier attempt for a now-erased visitor has its PII scrubbed before skipping.
-     */
-    private async scrubPriorAttemptIfErased(
-        event: NormalizedEngagementEventItem,
-        eventID: string,
-        visitorID: string | null,
-        isRetry: boolean,
-        contextUser: UserInfo,
-        provider: IMetadataProvider,
-    ): Promise<void> {
-        if (!event.VisitorKeyHash && !visitorID) {
-            return;
-        }
-        if (!isRetry && !this.pendingScrubEventIDs.has(eventID)) {
-            return;
-        }
-        await CoreVisitorService.Instance.AnonymizeEngagementEventIDs([eventID], contextUser, provider);
-        this.pendingScrubEventIDs.delete(eventID);
     }
 
     /**
@@ -1173,17 +1152,13 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         try {
             erased = await this.isVisitorOrHashErased(event.VisitorKeyHash, visitorID, contextUser, provider);
         } catch (err) {
-            this.pendingScrubEventIDs.add(outcome.EventID);
             await CoreVisitorService.Instance.AnonymizeEngagementEventIDs([outcome.EventID], contextUser, provider);
-            this.pendingScrubEventIDs.delete(outcome.EventID);
             throw err;
         }
         if (!erased) {
             return outcome;
         }
-        this.pendingScrubEventIDs.add(outcome.EventID);
         await CoreVisitorService.Instance.AnonymizeEngagementEventIDs([outcome.EventID], contextUser, provider);
-        this.pendingScrubEventIDs.delete(outcome.EventID);
         return { Status: 'consent_skipped' };
     }
 
@@ -1368,7 +1343,7 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         );
         visitorsByHash.set(visitorKeyHash, created.Visitor);
         const allowed = !created.IsErased && created.ConsentDecision.TrackingAllowed;
-        return { Allowed: allowed, VisitorID: created.Visitor.ID };
+        return { Allowed: allowed, VisitorID: created.Visitor.ID, IsErased: created.IsErased };
     }
 
     /** Consent / erasure check against the canonical visitor (following merges), then touch attribution. */
@@ -1394,10 +1369,11 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
             IsErased: canonical.IsErased || visitor.IsErased,
             ConsentCategories: config?.ConsentCategories ?? null,
         });
+        const isErased = canonical.IsErased || visitor.IsErased;
         if (!consentDecision.TrackingAllowed) {
-            return { Allowed: false, VisitorID: canonical.ID };
+            return { Allowed: false, VisitorID: canonical.ID, IsErased: isErased };
         }
-        return { Allowed: true, VisitorID: visitor.ID, CanonicalVisitor: canonical };
+        return { Allowed: true, VisitorID: visitor.ID, IsErased: false, CanonicalVisitor: canonical };
     }
 
     /** Looks up the canonical visitor's persisted jurisdiction code, caching it in `jurisdictionCodesByID`. */

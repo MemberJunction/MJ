@@ -739,16 +739,41 @@ export function ApplyVisitorTouchAttribution(
  * All data access is explicitly parameterized by `contextUser` and `provider` (`IMetadataProvider`)
  * to guarantee multi-provider and per-request transaction safety.
  */
+interface InFlightMutationState {
+    Count: number;
+    ErasedConcurrently: boolean;
+}
+
 export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
-    private erasureSequence = 0;
+    private readonly inFlightVisitorMutations = new UUIDMap<InFlightMutationState>();
 
     public constructor() {
         super();
     }
 
-    /** Monotonic counter bumped on every GDPR erasure so concurrent touch updates can detect in-flight erasures. */
-    public get ErasureSequence(): number {
-        return this.erasureSequence;
+    /** Tracks an active visitor mutation (`ApplyTouchAttributionIfNotErased` / `updateExistingVisitorVisit`) with deterministic `finally` cleanup. */
+    private trackInFlightMutation(visitorID: string): { State: InFlightMutationState; Release: () => void } {
+        const existing = this.inFlightVisitorMutations.Get(visitorID);
+        const state: InFlightMutationState = existing ?? { Count: 0, ErasedConcurrently: false };
+        state.Count++;
+        this.inFlightVisitorMutations.Set(visitorID, state);
+        return {
+            State: state,
+            Release: () => {
+                state.Count--;
+                if (state.Count <= 0) {
+                    this.inFlightVisitorMutations.Delete(visitorID);
+                }
+            },
+        };
+    }
+
+    /** Flags any in-flight mutation for `visitorID` so it cannot restore PII after a concurrent `ForgetVisitor`. */
+    private notifyVisitorErasedInFlight(visitorID: string): void {
+        const state = this.inFlightVisitorMutations.Get(visitorID);
+        if (state) {
+            state.ErasedConcurrently = true;
+        }
     }
 
     /** Returns the process-global singleton instance backed by `BaseSingleton`. */
@@ -1016,19 +1041,23 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         provider: IMetadataProvider,
     ): Promise<GetOrCreateVisitorResult> {
         const keyResolution = this.resolveInputVisitorHash(input);
+        const inputJurisdiction =
+            input.JurisdictionID || input.JurisdictionCode
+                ? await this.resolveJurisdiction(input.JurisdictionID, input.JurisdictionCode, contextUser, provider)
+                : null;
         const existing = await this.FindVisitorByHash(keyResolution.Hash, contextUser, provider, {
             FollowMergeChain: true,
+            BypassCache: true,
         });
-        const jurisdiction = await this.resolveJurisdiction(
-            input.JurisdictionID ?? (input.JurisdictionCode ? null : existing?.JurisdictionID ?? null),
-            input.JurisdictionCode ?? null,
-            contextUser,
-            provider,
-        );
+        const jurisdiction =
+            inputJurisdiction ??
+            (existing?.JurisdictionID
+                ? await this.resolveJurisdiction(existing.JurisdictionID, null, contextUser, provider)
+                : null);
         const seenAt = input.SeenAt ?? new Date();
 
         if (existing) {
-            return this.updateExistingVisitorVisit(existing, input, keyResolution.Hash, jurisdiction, seenAt);
+            return this.updateExistingVisitorVisit(existing, input, keyResolution.Hash, jurisdiction, seenAt, contextUser, provider);
         }
 
         return this.createNewVisitor(input, keyResolution, jurisdiction, seenAt, contextUser, provider);
@@ -1444,7 +1473,9 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 }
                 return this.eraseVisitorCluster(visitorsToErase, input, contextUser, provider);
             });
-            this.erasureSequence++;
+            for (const erasedID of txResult.ErasedVisitorIDs) {
+                this.notifyVisitorErasedInFlight(erasedID);
+            }
             return {
                 Success: true,
                 Errors: [],
@@ -1576,43 +1607,58 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         hash: string,
         jurisdiction: MJJurisdictionEntity | null,
         seenAt: Date,
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider,
     ): Promise<GetOrCreateVisitorResult> {
-        const existingConfig = readVisitorConfiguration(existing);
-        const mergedConsentCategories = mergeConsentCategories(existingConfig, input.Configuration);
-        // Conservative privacy precedence: an existing GlobalPrivacyControl=true or TrackingConsentState='Denied'
-        // is never downgraded by a later request/event that lacks Sec-GPC or specifies 'Unknown'.
-        const effectiveGpc = existingConfig?.GlobalPrivacyControl === true || input.GlobalPrivacyControl === true;
-        const effectiveConsentState: VisitorTrackingConsentState =
-            existing.TrackingConsentState === 'Denied' && input.TrackingConsentState !== 'Granted'
-                ? 'Denied'
-                : (input.TrackingConsentState ?? existing.TrackingConsentState);
-        const decision = EvaluateVisitorConsent({
-            TrackingConsentState: effectiveConsentState,
-            JurisdictionCode: jurisdiction?.Code ?? input.JurisdictionCode ?? null,
-            RequireOptIn: input.RequireOptIn === true,
-            GlobalPrivacyControl: effectiveGpc,
-            IsErased: existing.IsErased,
-            ConsentCategories: mergedConsentCategories,
-        });
-        const result: GetOrCreateVisitorResult = {
-            Visitor: existing,
-            Created: false,
-            VisitorKeyHash: hash,
-            IsErased: existing.IsErased,
-            ConsentDecision: decision,
-        };
-        if (existing.IsErased) {
-            // Erased visitors (including `/forget` tombstones) are never re-hydrated or touched.
-            return result;
+        const tracker = this.trackInFlightMutation(existing.ID);
+        try {
+            // Re-read committed state right before merging Configuration/Consent so a concurrent GPC/Denied/Forget
+            // during resolveJurisdiction is never overwritten by a stale snapshot.
+            const target =
+                contextUser && provider
+                    ? (await this.FindVisitorByID(existing.ID, contextUser, provider, { BypassCache: true })) ?? existing
+                    : existing;
+            const existingConfig = readVisitorConfiguration(target);
+            const mergedConsentCategories = mergeConsentCategories(existingConfig, input.Configuration);
+            const effectiveGpc = existingConfig?.GlobalPrivacyControl === true || input.GlobalPrivacyControl === true;
+            const effectiveConsentState: VisitorTrackingConsentState =
+                target.TrackingConsentState === 'Denied' && input.TrackingConsentState !== 'Granted'
+                    ? 'Denied'
+                    : (input.TrackingConsentState ?? target.TrackingConsentState);
+            const decision = EvaluateVisitorConsent({
+                TrackingConsentState: effectiveConsentState,
+                JurisdictionCode: jurisdiction?.Code ?? input.JurisdictionCode ?? null,
+                RequireOptIn: input.RequireOptIn === true,
+                GlobalPrivacyControl: effectiveGpc,
+                IsErased: target.IsErased,
+                ConsentCategories: mergedConsentCategories,
+            });
+            if (target.IsErased) {
+                // Erased visitors (including `/forget` tombstones) are never re-hydrated or touched.
+                return { Visitor: target, Created: false, VisitorKeyHash: hash, IsErased: true, ConsentDecision: decision };
+            }
+            const stateChanged = this.applyVisitStateUpdates(target, input, jurisdiction, existingConfig, mergedConsentCategories, effectiveGpc);
+            const touched = decision.TrackingAllowed && this.applyVisitTouch(target, input.Attribution ?? null, seenAt);
+            if ((stateChanged || touched) && !(await target.Save())) {
+                throw new Error(
+                    `Failed to update visitor ${target.ID}: ${target.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+            }
+            if (tracker.State.ErasedConcurrently) {
+                this.clearVisitorPiiFields(target);
+                await target.Save();
+                return {
+                    Visitor: target,
+                    Created: false,
+                    VisitorKeyHash: hash,
+                    IsErased: true,
+                    ConsentDecision: buildErasedConsentDecision(),
+                };
+            }
+            return { Visitor: target, Created: false, VisitorKeyHash: hash, IsErased: false, ConsentDecision: decision };
+        } finally {
+            tracker.Release();
         }
-        const stateChanged = this.applyVisitStateUpdates(existing, input, jurisdiction, existingConfig, mergedConsentCategories, effectiveGpc);
-        const touched = decision.TrackingAllowed && this.applyVisitTouch(existing, input.Attribution ?? null, seenAt);
-        if ((stateChanged || touched) && !(await existing.Save())) {
-            throw new Error(
-                `Failed to update visitor ${existing.ID}: ${existing.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-            );
-        }
-        return result;
     }
 
     /** Applies consent state, jurisdiction, and configuration changes from a visit; returns true when anything changed. */
@@ -2205,6 +2251,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
     ): Promise<{ ErasedVisitorIDs: string[]; EventsAnonymized: number; NotesArchived: number; ConversationsCleared: number }> {
         const erasedIDs: string[] = [];
         for (const visitor of visitorsToErase) {
+            this.notifyVisitorErasedInFlight(visitor.ID);
             this.clearVisitorPiiFields(visitor);
             if (!(await visitor.Save())) {
                 const msg = `Failed to save erased visitor ${visitor.ID}: ${visitor.LatestResult?.CompleteMessage ?? 'unknown'}`;
@@ -2250,35 +2297,35 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<boolean> {
-        const seqBefore = this.erasureSequence;
-        const fresh = await this.FindVisitorByID(visitorID, contextUser, provider, { BypassCache: true });
-        if (!fresh || fresh.IsErased) {
-            return false;
-        }
-        if (!ApplyVisitorTouchAttribution(fresh, attribution, seenAt)) {
+        const tracker = this.trackInFlightMutation(visitorID);
+        try {
+            const fresh = await this.FindVisitorByID(visitorID, contextUser, provider, { BypassCache: true });
+            if (!fresh || fresh.IsErased || tracker.State.ErasedConcurrently) {
+                return false;
+            }
+            if (!ApplyVisitorTouchAttribution(fresh, attribution, seenAt)) {
+                return true;
+            }
+            if (hasDirectSqlUpdateProvider(provider)) {
+                return this.updateVisitorTouchConditionalSql(fresh, contextUser, provider);
+            }
+            if (!(await fresh.Save())) {
+                LogError(
+                    `[CoreVisitorService] Failed updating attribution on visitor ${fresh.ID}: ${
+                        fresh.LatestResult?.CompleteMessage ?? 'unknown error'
+                    }`,
+                );
+                return !tracker.State.ErasedConcurrently;
+            }
+            if (tracker.State.ErasedConcurrently) {
+                this.clearVisitorPiiFields(fresh);
+                await fresh.Save();
+                return false;
+            }
             return true;
+        } finally {
+            tracker.Release();
         }
-        if (hasDirectSqlUpdateProvider(provider)) {
-            return this.updateVisitorTouchConditionalSql(fresh, contextUser, provider);
-        }
-        if (!(await fresh.Save())) {
-            LogError(
-                `[CoreVisitorService] Failed updating attribution on visitor ${fresh.ID}: ${
-                    fresh.LatestResult?.CompleteMessage ?? 'unknown error'
-                }`,
-            );
-            return true;
-        }
-        const seqChanged = this.erasureSequence !== seqBefore;
-        const postSave = seqChanged
-            ? await this.FindVisitorByID(visitorID, contextUser, provider, { BypassCache: true })
-            : null;
-        if (seqChanged || postSave?.IsErased) {
-            this.clearVisitorPiiFields(fresh);
-            await fresh.Save();
-            return false;
-        }
-        return true;
     }
 
     private async updateVisitorTouchConditionalSql(
