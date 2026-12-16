@@ -2,6 +2,7 @@ import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunctio
 import { BaseAction } from '@memberjunction/actions';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { LogError, Metadata, ProjectEntityValueRowsForUser, type BaseEntity, type RecordChangeMetadataSource, type UserInfo } from '@memberjunction/core';
+import type { MJConversationDetailEntityExtended } from '@memberjunction/core-entities';
 import { ChatMessage } from '@memberjunction/ai';
 import { ExecuteAgentResult, MJAIAgentEntityExtended, type AgentRunAudience, type ExecuteAgentParams } from '@memberjunction/ai-core-plus';
 import { AgentRunner } from '@memberjunction/ai-agents';
@@ -70,6 +71,15 @@ export class ExecuteAgentAction extends BaseAction {
             const conversationDetailId = this.getStringParam(params, 'conversationdetailid');
             const lastRunId = this.getStringParam(params, 'lastrunid');
             const maxExecutionTimeMs = this.getNumericParam(params, 'maxexecutiontimems');
+
+            // A run is linked only to a conversation message the caller may write.
+            if (conversationDetailId && !(await this.callerMayWriteConversationDetail(params, conversationDetailId))) {
+                return {
+                    Success: false,
+                    ResultCode: 'CONVERSATION_ACCESS_DENIED',
+                    Message: 'You do not have access to this conversation.'
+                };
+            }
 
             const runner = new AgentRunner();
             // Never TrustReservedRunData: Data is caller- or model-authored (see the class doc).
@@ -181,6 +191,25 @@ export class ExecuteAgentAction extends BaseAction {
      * the calling run's validated tenant and secondary dimensions; nulls become absent) and the audience
      * ({@link nestedRunAudience}). Outside an agent run there is no `RunScope`, and the nested run is unscoped as before.
      */
+    /**
+     * Whether the caller may write the conversation message `detailId`: it loads as the caller, and the caller owns
+     * its conversation or holds an `Edit` or `Owner` grant on it (the conversation message save rule).
+     */
+    private async callerMayWriteConversationDetail(params: RunActionParams, detailId: string): Promise<boolean> {
+        if (!params.ContextUser) {
+            return false;
+        }
+        const md = params.Provider ?? new Metadata();
+        const detail = await md.GetEntityObject<MJConversationDetailEntityExtended>(
+            'MJ: Conversation Details',
+            params.ContextUser
+        );
+        if (!(await detail.Load(detailId))) {
+            return false;
+        }
+        return detail.CurrentUserMayWrite();
+    }
+
     private callerRunBounds(
         params: RunActionParams
     ): Pick<ExecuteAgentParams, 'PrimaryScopeEntityName' | 'PrimaryScopeRecordID' | 'SecondaryScopes' | 'SearchScopeIDs' | 'Audience'> {
