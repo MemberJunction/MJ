@@ -2264,3 +2264,98 @@ describe('Direct SQL EngagementEvent insert cache invalidation (TestRatchet)', (
         expect(await LocalCacheManager.Instance.GetRunViewResult(fp)).toBeNull();
     });
 });
+
+describe('EngagementEventService.Flush() microtask drain safety (TestRatchet)', () => {
+    it('drains events enqueued in the microtask between drain() completion and Flush() settlement without stranding PendingCount', async () => {
+        const service = EngagementEventService.Instance;
+        service.ResetBufferForTesting();
+        let resolveFirstPublish!: () => void;
+        const published: EngagementIngestWorkPayload[] = [];
+        service.Configure({
+            MaxBatchSize: 2,
+            FlushIntervalMs: 20,
+            PublishBatch: (payload) => {
+                published.push(payload);
+                if (published.length === 1) {
+                    return new Promise<void>((resolve) => {
+                        resolveFirstPublish = resolve;
+                    });
+                }
+                return Promise.resolve();
+            },
+        });
+
+        service.EnqueueEvent({ EventType: 'Page View' });
+        const firstFlush = service.Flush();
+        await Promise.resolve();
+        resolveFirstPublish();
+
+        let secondFlush!: Promise<void>;
+        Promise.resolve().then(() => {
+            service.EnqueueEvent({ EventType: 'Page View' });
+            service.EnqueueEvent({ EventType: 'Page CTA' });
+            secondFlush = service.Flush();
+        });
+
+        await firstFlush;
+        await secondFlush;
+        expect(service.PendingCount).toBe(0);
+        expect(published).toHaveLength(2);
+        expect(published[1]?.Events).toHaveLength(2);
+    });
+
+    it('drains below-threshold events enqueued during Shutdown() and recovers cleanly when PublishBatch throws synchronously', async () => {
+        const service = EngagementEventService.Instance;
+        service.ResetBufferForTesting();
+        let resolveFirstPublish!: () => void;
+        const published: EngagementIngestWorkPayload[] = [];
+        service.Configure({
+            MaxBatchSize: 5,
+            FlushIntervalMs: 60_000,
+            PublishBatch: (payload) => {
+                published.push(payload);
+                if (published.length === 1) {
+                    return new Promise<void>((resolve) => {
+                        resolveFirstPublish = resolve;
+                    });
+                }
+                return Promise.resolve();
+            },
+        });
+
+        service.EnqueueEvent({ EventType: 'Page View' });
+        const shutdownPromise = service.Shutdown();
+        await Promise.resolve();
+        resolveFirstPublish();
+
+        Promise.resolve().then(() => {
+            service.EnqueueEvent({ EventType: 'Page CTA' });
+        });
+
+        await shutdownPromise;
+        expect(service.PendingCount).toBe(0);
+        expect(published).toHaveLength(2);
+        expect(published[1]?.Events).toHaveLength(1);
+
+        // Synchronous throw in PublishBatch must not leave draining stuck or hang subsequent Flush() calls
+        let calls = 0;
+        service.Configure({
+            MaxBatchSize: 2,
+            FlushIntervalMs: 60_000,
+            PublishBatch: () => {
+                calls++;
+                if (calls === 1) {
+                    throw new Error('sync publish boom');
+                }
+                return Promise.resolve();
+            },
+        });
+        service.EnqueueEvent({ EventType: 'Page View' });
+        await service.Flush();
+        expect(service.PendingCount).toBe(0);
+        service.EnqueueEvent({ EventType: 'Page CTA' });
+        await service.Flush();
+        expect(service.PendingCount).toBe(0);
+        expect(calls).toBe(2);
+    });
+});

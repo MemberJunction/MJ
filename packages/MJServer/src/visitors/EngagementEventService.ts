@@ -890,6 +890,7 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
     private pending: NormalizedEngagementEventItem[] = [];
     private timer: ReturnType<typeof setTimeout> | undefined;
     private draining: Promise<void> | undefined;
+    private drainSequence = 0;
     private overflowDroppedCount = 0;
     private batchSequence = 0;
 
@@ -937,6 +938,7 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         this.clearTimer();
         this.pending = [];
         this.overflowDroppedCount = 0;
+        this.drainSequence++;
         this.draining = undefined;
         this.batchSequence = 0;
     }
@@ -1009,12 +1011,13 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
     }
 
     /** Immediately publishes all buffered events onto `engagement.ingest`. Never rejects. */
-    public Flush(): Promise<void> {
+    public async Flush(): Promise<void> {
         this.clearTimer();
-        this.draining ??= this.drain().finally(() => {
-            this.draining = undefined;
-        });
-        return this.draining;
+        while (this.pending.length > 0 || this.draining) {
+            this.clearTimer();
+            const activeDrain = this.draining ?? this.startDrain();
+            await activeDrain;
+        }
     }
 
     /** Flushes pending buffered events during graceful process shutdown. */
@@ -1728,44 +1731,63 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         }
     }
 
-    private async drain(): Promise<void> {
-        while (this.pending.length > 0) {
-            const batch = this.pending.splice(0, this.maxBatchSize);
-            this.batchSequence++;
-            const payload: EngagementIngestWorkPayload = {
-                Events: batch,
-                BatchID: `eng-${Date.now()}-${this.batchSequence}`,
-                EnqueuedAt: new Date().toISOString(),
-            };
-            try {
-                if (this.publishBatch) {
-                    await this.publishBatch(payload);
-                } else {
-                    const results = await WorkQueueEngine.Instance.Publish(ENGAGEMENT_INGEST_TOPIC, [
-                        { Payload: payload as WorkJson },
-                    ]);
-                    const rejected = results.find((r) => r.Status === 'Rejected');
-                    if (rejected) {
-                        throw new Error(
-                            `WorkQueue publish rejected (${rejected.Error?.Code ?? 'Unknown'}): ${
-                                rejected.Error?.Message ?? ''
-                            }`,
-                        );
-                    }
-                }
-            } catch (err) {
-                LogError(
-                    `[EngagementEventService] Dropped ${batch.length} engagement event(s); WorkQueue publish failed: ${
-                        err instanceof Error ? err.message : String(err)
-                    }`,
-                );
-            }
+    private startDrain(): Promise<void> {
+        const drainRun = ++this.drainSequence;
+        let completed = false;
+        const promise = this.drain(drainRun, () => {
+            completed = true;
+        });
+        if (!completed && this.drainSequence === drainRun) {
+            this.draining = promise;
         }
-        if (this.overflowDroppedCount > 0) {
-            LogError(
-                `[EngagementEventService] Dropped ${this.overflowDroppedCount} engagement event(s) due to buffer backpressure.`,
-            );
-            this.overflowDroppedCount = 0;
+        return promise;
+    }
+
+    private async drain(drainRun: number, markCompleted: () => void): Promise<void> {
+        try {
+            while (this.pending.length > 0) {
+                const batch = this.pending.splice(0, this.maxBatchSize);
+                this.batchSequence++;
+                const payload: EngagementIngestWorkPayload = {
+                    Events: batch,
+                    BatchID: `eng-${Date.now()}-${this.batchSequence}`,
+                    EnqueuedAt: new Date().toISOString(),
+                };
+                try {
+                    if (this.publishBatch) {
+                        await this.publishBatch(payload);
+                    } else {
+                        const results = await WorkQueueEngine.Instance.Publish(ENGAGEMENT_INGEST_TOPIC, [
+                            { Payload: payload as WorkJson },
+                        ]);
+                        const rejected = results.find((r) => r.Status === 'Rejected');
+                        if (rejected) {
+                            throw new Error(
+                                `WorkQueue publish rejected (${rejected.Error?.Code ?? 'Unknown'}): ${
+                                    rejected.Error?.Message ?? ''
+                                }`,
+                            );
+                        }
+                    }
+                } catch (err) {
+                    LogError(
+                        `[EngagementEventService] Dropped ${batch.length} engagement event(s); WorkQueue publish failed: ${
+                            err instanceof Error ? err.message : String(err)
+                        }`,
+                    );
+                }
+            }
+            if (this.overflowDroppedCount > 0) {
+                LogError(
+                    `[EngagementEventService] Dropped ${this.overflowDroppedCount} engagement event(s) due to buffer backpressure.`,
+                );
+                this.overflowDroppedCount = 0;
+            }
+        } finally {
+            markCompleted();
+            if (this.drainSequence === drainRun) {
+                this.draining = undefined;
+            }
         }
     }
 }
