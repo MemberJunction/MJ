@@ -1848,4 +1848,83 @@ describe('CoreVisitorService — fail-closed visitor & jurisdiction lookups', ()
             ),
         ).rejects.toThrow(/Failed re-erasing visitor .* compensating save rejected/);
     });
+
+    it('preserves an opt-out whose Save began before a concurrent visit and commits during the visit Save', async () => {
+        const harness = createVisitorTestHarness();
+        await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'consent-save-overlap-key', JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+            harness.User,
+            harness.Provider,
+        );
+
+        let consentSaveEntered!: () => void;
+        const waitForConsentSaveEntered = new Promise<void>((resolve) => {
+            consentSaveEntered = resolve;
+        });
+        let releaseConsentSave!: () => void;
+        const waitForConsentRelease = new Promise<void>((resolve) => {
+            releaseConsentSave = resolve;
+        });
+        let phase: 'consent' | 'visit' = 'consent';
+        let consentPromise: Promise<unknown> | null = null;
+
+        const overlappingProvider = {
+            ...harness.Provider,
+            async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                const res = await harness.Provider.RunView<T>(params);
+                if (params.EntityName === 'MJ: Visitors' && res.Results) {
+                    for (const item of res.Results) {
+                        const host = item as T & { Save: () => Promise<boolean> };
+                        const realSave = host.Save;
+                        const capturedPhase = phase;
+                        host.Save = async () => {
+                            if (capturedPhase === 'consent') {
+                                consentSaveEntered();
+                                await waitForConsentRelease;
+                                return realSave();
+                            }
+                            releaseConsentSave();
+                            await consentPromise;
+                            return realSave();
+                        };
+                    }
+                }
+                return res;
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        consentPromise = CoreVisitorService.Instance.UpdateConsentState(
+            {
+                RawVisitorKey: 'consent-save-overlap-key',
+                TrackingConsentState: 'Denied',
+                GlobalPrivacyControl: true,
+            },
+            harness.User,
+            overlappingProvider,
+        );
+        await waitForConsentSaveEntered;
+
+        phase = 'visit';
+        const visitResult = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            {
+                RawVisitorKey: 'consent-save-overlap-key',
+                Configuration: { Locale: 'en-US' },
+                TrackingConsentState: 'Unknown',
+                Attribution: { UTMSource: 'should-not-stick' },
+            },
+            harness.User,
+            overlappingProvider,
+        );
+
+        expect(visitResult.ConsentDecision.TrackingAllowed).toBe(false);
+        const row = (harness.Tables.get('MJ: Visitors') ?? []).find(
+            (r) => r.VisitorKeyHash === HashVisitorKey('consent-save-overlap-key'),
+        );
+        expect(row?.TrackingConsentState).toBe('Denied');
+        expect(JSON.parse(String(row?.Configuration ?? '{}'))).toMatchObject({
+            Locale: 'en-US',
+            GlobalPrivacyControl: true,
+        });
+        expect(row?.FirstTouchAttribution ?? null).toBeNull();
+    });
 });

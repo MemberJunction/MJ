@@ -1101,23 +1101,50 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             contextUser,
             provider,
         );
-        if (input.GlobalPrivacyControl === true || input.TrackingConsentState === 'Denied') {
-            this.notifyVisitorPrivacyInFlight(visitor.ID, {
+        return this.commitConsentStateUpdate(visitor, input, jurisdiction);
+    }
+
+    /** Persists a consent-state update while notifying any concurrent visits both before and after `Save()`. */
+    private async commitConsentStateUpdate(
+        visitor: MJVisitorEntity,
+        input: UpdateVisitorConsentInput,
+        jurisdiction: MJJurisdictionEntity | null,
+    ): Promise<MJVisitorEntity> {
+        const tracker = this.trackInFlightMutation(visitor.ID);
+        try {
+            const privacyFlags = {
                 Gpc: input.GlobalPrivacyControl === true,
                 Denied: input.TrackingConsentState === 'Denied',
-            });
-        }
-        visitor.TrackingConsentState = input.TrackingConsentState;
-        this.applyConsentJurisdiction(visitor, input, jurisdiction);
-        this.assignConfiguration(visitor, this.buildConsentConfiguration(visitor, input));
+            };
+            if (privacyFlags.Gpc || privacyFlags.Denied) {
+                this.notifyVisitorPrivacyInFlight(visitor.ID, privacyFlags);
+            }
+            visitor.TrackingConsentState = input.TrackingConsentState;
+            this.applyConsentJurisdiction(visitor, input, jurisdiction);
+            this.assignConfiguration(visitor, this.buildConsentConfiguration(visitor, input));
 
-        const saved = await visitor.Save();
-        if (!saved) {
-            throw new Error(
-                `Failed to update visitor consent state: ${visitor.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-            );
+            if (!(await visitor.Save())) {
+                throw new Error(
+                    `Failed to update visitor consent state: ${visitor.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+            }
+            if (privacyFlags.Gpc || privacyFlags.Denied) {
+                this.notifyVisitorPrivacyInFlight(visitor.ID, privacyFlags);
+            }
+            if (tracker.State.ErasedConcurrently) {
+                this.clearVisitorPiiFields(visitor);
+                if (!(await visitor.Save())) {
+                    throw new Error(
+                        `Failed re-erasing visitor ${visitor.ID} after concurrent erasure: ${
+                            visitor.LatestResult?.CompleteMessage ?? 'unknown error'
+                        }`,
+                    );
+                }
+            }
+            return visitor;
+        } finally {
+            tracker.Release();
         }
-        return visitor;
     }
 
     /**
@@ -1676,6 +1703,12 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 throw new Error(
                     `Failed to update visitor ${target.ID}: ${target.LatestResult?.CompleteMessage ?? 'unknown error'}`,
                 );
+            }
+            if (effectiveGpc || effectiveConsentState === 'Denied') {
+                this.notifyVisitorPrivacyInFlight(target.ID, {
+                    Gpc: effectiveGpc,
+                    Denied: effectiveConsentState === 'Denied',
+                });
             }
             if (tracker.State.ErasedConcurrently) {
                 this.clearVisitorPiiFields(target);
