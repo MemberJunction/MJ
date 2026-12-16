@@ -23,7 +23,7 @@
 -- stored procedures, EntityField rows, and value-list metadata derived from
 -- CHECK constraints.
 --
--- PostgreSQL counterpart is produced by the release build.
+-- PostgreSQL counterpart: migrations-pg/v6/V202612161200__v6.3.x__Guided_Tours.pg.sql
 -- ============================================================================
 
 
@@ -22812,6 +22812,45 @@ BEGIN
     CLOSE cascade_update_MJInteractionOffers_OfferedByAgentID_cursor
     DEALLOCATE cascade_update_MJInteractionOffers_OfferedByAgentID_cursor
     
+    -- Cascade update on MeetingChatMessage using cursor to call spUpdateMeetingChatMessage
+    DECLARE @MJMeetingChatMessages_SenderAgentIDID uniqueidentifier
+    DECLARE @MJMeetingChatMessages_SenderAgentID_MeetingID uniqueidentifier
+    DECLARE @MJMeetingChatMessages_SenderAgentID_SenderUserID uniqueidentifier
+    DECLARE @MJMeetingChatMessages_SenderAgentID_SenderAgentID uniqueidentifier
+    DECLARE @MJMeetingChatMessages_SenderAgentID_SenderIdentity nvarchar(255)
+    DECLARE @MJMeetingChatMessages_SenderAgentID_SenderDisplayName nvarchar(255)
+    DECLARE @MJMeetingChatMessages_SenderAgentID_Scope nvarchar(20)
+    DECLARE @MJMeetingChatMessages_SenderAgentID_RecipientUserID uniqueidentifier
+    DECLARE @MJMeetingChatMessages_SenderAgentID_RecipientIdentity nvarchar(255)
+    DECLARE @MJMeetingChatMessages_SenderAgentID_ParentMessageID uniqueidentifier
+    DECLARE @MJMeetingChatMessages_SenderAgentID_Body nvarchar(MAX)
+    DECLARE @MJMeetingChatMessages_SenderAgentID_AttachmentsJSON nvarchar(MAX)
+    DECLARE @MJMeetingChatMessages_SenderAgentID_ReactionsJSON nvarchar(MAX)
+    DECLARE @MJMeetingChatMessages_SenderAgentID_SentAt datetimeoffset
+    DECLARE @MJMeetingChatMessages_SenderAgentID_EditedAt datetimeoffset
+    DECLARE @MJMeetingChatMessages_SenderAgentID_IsDeleted bit
+    DECLARE cascade_update_MJMeetingChatMessages_SenderAgentID_cursor CURSOR FOR
+        SELECT [ID], [MeetingID], [SenderUserID], [SenderAgentID], [SenderIdentity], [SenderDisplayName], [Scope], [RecipientUserID], [RecipientIdentity], [ParentMessageID], [Body], [AttachmentsJSON], [ReactionsJSON], [SentAt], [EditedAt], [IsDeleted]
+        FROM [${flyway:defaultSchema}].[MeetingChatMessage]
+        WHERE [SenderAgentID] = @ID
+
+    OPEN cascade_update_MJMeetingChatMessages_SenderAgentID_cursor
+    FETCH NEXT FROM cascade_update_MJMeetingChatMessages_SenderAgentID_cursor INTO @MJMeetingChatMessages_SenderAgentIDID, @MJMeetingChatMessages_SenderAgentID_MeetingID, @MJMeetingChatMessages_SenderAgentID_SenderUserID, @MJMeetingChatMessages_SenderAgentID_SenderAgentID, @MJMeetingChatMessages_SenderAgentID_SenderIdentity, @MJMeetingChatMessages_SenderAgentID_SenderDisplayName, @MJMeetingChatMessages_SenderAgentID_Scope, @MJMeetingChatMessages_SenderAgentID_RecipientUserID, @MJMeetingChatMessages_SenderAgentID_RecipientIdentity, @MJMeetingChatMessages_SenderAgentID_ParentMessageID, @MJMeetingChatMessages_SenderAgentID_Body, @MJMeetingChatMessages_SenderAgentID_AttachmentsJSON, @MJMeetingChatMessages_SenderAgentID_ReactionsJSON, @MJMeetingChatMessages_SenderAgentID_SentAt, @MJMeetingChatMessages_SenderAgentID_EditedAt, @MJMeetingChatMessages_SenderAgentID_IsDeleted
+
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        -- Set the FK field to NULL
+        SET @MJMeetingChatMessages_SenderAgentID_SenderAgentID = NULL
+
+        -- Call the update SP for the related entity
+        EXEC [${flyway:defaultSchema}].[spUpdateMeetingChatMessage] @ID = @MJMeetingChatMessages_SenderAgentIDID, @MeetingID = @MJMeetingChatMessages_SenderAgentID_MeetingID, @SenderUserID = @MJMeetingChatMessages_SenderAgentID_SenderUserID, @SenderAgentID_Clear = 1, @SenderAgentID = @MJMeetingChatMessages_SenderAgentID_SenderAgentID, @SenderIdentity = @MJMeetingChatMessages_SenderAgentID_SenderIdentity, @SenderDisplayName = @MJMeetingChatMessages_SenderAgentID_SenderDisplayName, @Scope = @MJMeetingChatMessages_SenderAgentID_Scope, @RecipientUserID = @MJMeetingChatMessages_SenderAgentID_RecipientUserID, @RecipientIdentity = @MJMeetingChatMessages_SenderAgentID_RecipientIdentity, @ParentMessageID = @MJMeetingChatMessages_SenderAgentID_ParentMessageID, @Body = @MJMeetingChatMessages_SenderAgentID_Body, @AttachmentsJSON = @MJMeetingChatMessages_SenderAgentID_AttachmentsJSON, @ReactionsJSON = @MJMeetingChatMessages_SenderAgentID_ReactionsJSON, @SentAt = @MJMeetingChatMessages_SenderAgentID_SentAt, @EditedAt = @MJMeetingChatMessages_SenderAgentID_EditedAt, @IsDeleted = @MJMeetingChatMessages_SenderAgentID_IsDeleted
+
+        FETCH NEXT FROM cascade_update_MJMeetingChatMessages_SenderAgentID_cursor INTO @MJMeetingChatMessages_SenderAgentIDID, @MJMeetingChatMessages_SenderAgentID_MeetingID, @MJMeetingChatMessages_SenderAgentID_SenderUserID, @MJMeetingChatMessages_SenderAgentID_SenderAgentID, @MJMeetingChatMessages_SenderAgentID_SenderIdentity, @MJMeetingChatMessages_SenderAgentID_SenderDisplayName, @MJMeetingChatMessages_SenderAgentID_Scope, @MJMeetingChatMessages_SenderAgentID_RecipientUserID, @MJMeetingChatMessages_SenderAgentID_RecipientIdentity, @MJMeetingChatMessages_SenderAgentID_ParentMessageID, @MJMeetingChatMessages_SenderAgentID_Body, @MJMeetingChatMessages_SenderAgentID_AttachmentsJSON, @MJMeetingChatMessages_SenderAgentID_ReactionsJSON, @MJMeetingChatMessages_SenderAgentID_SentAt, @MJMeetingChatMessages_SenderAgentID_EditedAt, @MJMeetingChatMessages_SenderAgentID_IsDeleted
+    END
+
+    CLOSE cascade_update_MJMeetingChatMessages_SenderAgentID_cursor
+    DEALLOCATE cascade_update_MJMeetingChatMessages_SenderAgentID_cursor
+    
     -- Cascade update on MeetingParticipant using cursor to call spUpdateMeetingParticipant
     DECLARE @MJMeetingParticipants_AgentIDID uniqueidentifier
     DECLARE @MJMeetingParticipants_AgentID_MeetingID uniqueidentifier
@@ -22990,7 +23029,7 @@ BEGIN
     DEALLOCATE cascade_update_MJTasks_AgentID_cursor
     
 
-    -- Cascade update on Tour using cursor to call spUpdateTour
+        -- Cascade update on Tour using cursor to call spUpdateTour
     DECLARE @MJTours_GuideAgentIDID uniqueidentifier
     DECLARE @MJTours_GuideAgentID_Name nvarchar(255)
     DECLARE @MJTours_GuideAgentID_TourKey nvarchar(150)
@@ -23034,7 +23073,6 @@ BEGIN
 
     CLOSE cascade_update_MJTours_GuideAgentID_cursor
     DEALLOCATE cascade_update_MJTours_GuideAgentID_cursor
-    
 
     DELETE FROM
         [${flyway:defaultSchema}].[AIAgent]
@@ -23421,7 +23459,7 @@ BEGIN
     DEALLOCATE cascade_delete_MJUserApplications_ApplicationID_cursor
     
 
-    -- Cascade update on TourLearningPath using cursor to call spUpdateTourLearningPath
+        -- Cascade update on TourLearningPath using cursor to call spUpdateTourLearningPath
     DECLARE @MJTourLearningPaths_ApplicationIDID uniqueidentifier
     DECLARE @MJTourLearningPaths_ApplicationID_Name nvarchar(255)
     DECLARE @MJTourLearningPaths_ApplicationID_PathKey nvarchar(150)
@@ -23451,52 +23489,6 @@ BEGIN
 
     CLOSE cascade_update_MJTourLearningPaths_ApplicationID_cursor
     DEALLOCATE cascade_update_MJTourLearningPaths_ApplicationID_cursor
-    
-    -- Cascade update on Tour using cursor to call spUpdateTour
-    DECLARE @MJTours_ApplicationIDID uniqueidentifier
-    DECLARE @MJTours_ApplicationID_Name nvarchar(255)
-    DECLARE @MJTours_ApplicationID_TourKey nvarchar(150)
-    DECLARE @MJTours_ApplicationID_Description nvarchar(MAX)
-    DECLARE @MJTours_ApplicationID_ApplicationID uniqueidentifier
-    DECLARE @MJTours_ApplicationID_RunInAuthenticatedHosts bit
-    DECLARE @MJTours_ApplicationID_Status nvarchar(20)
-    DECLARE @MJTours_ApplicationID_CurrentVersionID uniqueidentifier
-    DECLARE @MJTours_ApplicationID_EstimatedMinutes int
-    DECLARE @MJTours_ApplicationID_AudienceFilter nvarchar(MAX)
-    DECLARE @MJTours_ApplicationID_LaunchPolicy nvarchar(MAX)
-    DECLARE @MJTours_ApplicationID_Priority int
-    DECLARE @MJTours_ApplicationID_ThrottleTags nvarchar(500)
-    DECLARE @MJTours_ApplicationID_DefaultGuideMode nvarchar(20)
-    DECLARE @MJTours_ApplicationID_AllowAgentActions bit
-    DECLARE @MJTours_ApplicationID_GuideAgentID uniqueidentifier
-    DECLARE @MJTours_ApplicationID_DriverClass nvarchar(255)
-    DECLARE @MJTours_ApplicationID_PresenterClass nvarchar(255)
-    DECLARE @MJTours_ApplicationID_Goal nvarchar(MAX)
-    DECLARE @MJTours_ApplicationID_StartLocation nvarchar(MAX)
-    DECLARE @MJTours_ApplicationID_VersionTag nvarchar(50)
-    DECLARE @MJTours_ApplicationID_Configuration nvarchar(MAX)
-    DECLARE cascade_update_MJTours_ApplicationID_cursor CURSOR FOR
-        SELECT [ID], [Name], [TourKey], [Description], [ApplicationID], [RunInAuthenticatedHosts], [Status], [CurrentVersionID], [EstimatedMinutes], [AudienceFilter], [LaunchPolicy], [Priority], [ThrottleTags], [DefaultGuideMode], [AllowAgentActions], [GuideAgentID], [DriverClass], [PresenterClass], [Goal], [StartLocation], [VersionTag], [Configuration]
-        FROM [${flyway:defaultSchema}].[Tour]
-        WHERE [ApplicationID] = @ID
-
-    OPEN cascade_update_MJTours_ApplicationID_cursor
-    FETCH NEXT FROM cascade_update_MJTours_ApplicationID_cursor INTO @MJTours_ApplicationIDID, @MJTours_ApplicationID_Name, @MJTours_ApplicationID_TourKey, @MJTours_ApplicationID_Description, @MJTours_ApplicationID_ApplicationID, @MJTours_ApplicationID_RunInAuthenticatedHosts, @MJTours_ApplicationID_Status, @MJTours_ApplicationID_CurrentVersionID, @MJTours_ApplicationID_EstimatedMinutes, @MJTours_ApplicationID_AudienceFilter, @MJTours_ApplicationID_LaunchPolicy, @MJTours_ApplicationID_Priority, @MJTours_ApplicationID_ThrottleTags, @MJTours_ApplicationID_DefaultGuideMode, @MJTours_ApplicationID_AllowAgentActions, @MJTours_ApplicationID_GuideAgentID, @MJTours_ApplicationID_DriverClass, @MJTours_ApplicationID_PresenterClass, @MJTours_ApplicationID_Goal, @MJTours_ApplicationID_StartLocation, @MJTours_ApplicationID_VersionTag, @MJTours_ApplicationID_Configuration
-
-    WHILE @@FETCH_STATUS = 0
-    BEGIN
-        -- Set the FK field to NULL
-        SET @MJTours_ApplicationID_ApplicationID = NULL
-
-        -- Call the update SP for the related entity
-        EXEC [${flyway:defaultSchema}].[spUpdateTour] @ID = @MJTours_ApplicationIDID, @Name = @MJTours_ApplicationID_Name, @TourKey = @MJTours_ApplicationID_TourKey, @Description = @MJTours_ApplicationID_Description, @ApplicationID_Clear = 1, @ApplicationID = @MJTours_ApplicationID_ApplicationID, @RunInAuthenticatedHosts = @MJTours_ApplicationID_RunInAuthenticatedHosts, @Status = @MJTours_ApplicationID_Status, @CurrentVersionID = @MJTours_ApplicationID_CurrentVersionID, @EstimatedMinutes = @MJTours_ApplicationID_EstimatedMinutes, @AudienceFilter = @MJTours_ApplicationID_AudienceFilter, @LaunchPolicy = @MJTours_ApplicationID_LaunchPolicy, @Priority = @MJTours_ApplicationID_Priority, @ThrottleTags = @MJTours_ApplicationID_ThrottleTags, @DefaultGuideMode = @MJTours_ApplicationID_DefaultGuideMode, @AllowAgentActions = @MJTours_ApplicationID_AllowAgentActions, @GuideAgentID = @MJTours_ApplicationID_GuideAgentID, @DriverClass = @MJTours_ApplicationID_DriverClass, @PresenterClass = @MJTours_ApplicationID_PresenterClass, @Goal = @MJTours_ApplicationID_Goal, @StartLocation = @MJTours_ApplicationID_StartLocation, @VersionTag = @MJTours_ApplicationID_VersionTag, @Configuration = @MJTours_ApplicationID_Configuration
-
-        FETCH NEXT FROM cascade_update_MJTours_ApplicationID_cursor INTO @MJTours_ApplicationIDID, @MJTours_ApplicationID_Name, @MJTours_ApplicationID_TourKey, @MJTours_ApplicationID_Description, @MJTours_ApplicationID_ApplicationID, @MJTours_ApplicationID_RunInAuthenticatedHosts, @MJTours_ApplicationID_Status, @MJTours_ApplicationID_CurrentVersionID, @MJTours_ApplicationID_EstimatedMinutes, @MJTours_ApplicationID_AudienceFilter, @MJTours_ApplicationID_LaunchPolicy, @MJTours_ApplicationID_Priority, @MJTours_ApplicationID_ThrottleTags, @MJTours_ApplicationID_DefaultGuideMode, @MJTours_ApplicationID_AllowAgentActions, @MJTours_ApplicationID_GuideAgentID, @MJTours_ApplicationID_DriverClass, @MJTours_ApplicationID_PresenterClass, @MJTours_ApplicationID_Goal, @MJTours_ApplicationID_StartLocation, @MJTours_ApplicationID_VersionTag, @MJTours_ApplicationID_Configuration
-    END
-
-    CLOSE cascade_update_MJTours_ApplicationID_cursor
-    DEALLOCATE cascade_update_MJTours_ApplicationID_cursor
-    
 
     DELETE FROM
         [${flyway:defaultSchema}].[Application]

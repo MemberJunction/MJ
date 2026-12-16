@@ -550,7 +550,7 @@ importers:
         specifier: 6.3.0-edge.5
         version: link:../../MJGlobal
       '@memberjunction/graph':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../Graph
       '@memberjunction/rubrics':
         specifier: 6.3.0-edge.5
@@ -802,7 +802,7 @@ importers:
         specifier: 6.3.0-edge.5
         version: link:../../MJGlobal
       '@memberjunction/graph':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../Graph
       '@memberjunction/templates-base-types':
         specifier: 6.3.0-edge.5
@@ -4785,7 +4785,7 @@ importers:
         specifier: 6.3.0-edge.5
         version: link:../Generic/shared
       '@memberjunction/ng-tours':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../Generic/tours
       '@memberjunction/rubrics-base':
         specifier: 6.3.0-edge.5
@@ -4794,7 +4794,7 @@ importers:
         specifier: 6.3.0-edge.5
         version: link:../../AI/Knowledge/TagEngineBase
       '@memberjunction/tours-runtime':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../Tours/Runtime
       rxjs:
         specifier: ^7.8.2
@@ -4910,13 +4910,13 @@ importers:
         specifier: 6.3.0-edge.5
         version: link:../Generic/shared
       '@memberjunction/ng-tours':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../Generic/tours
       '@memberjunction/rubrics-base':
         specifier: 6.3.0-edge.5
         version: link:../../Rubrics/Base
       '@memberjunction/tours-runtime':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../Tours/Runtime
       rxjs:
         specifier: ^7.8.2
@@ -5255,7 +5255,7 @@ importers:
         specifier: 6.3.0-edge.5
         version: link:../../../MJGlobal
       '@memberjunction/graph':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../../Graph
       '@memberjunction/graphql-dataprovider':
         specifier: 6.3.0-edge.5
@@ -5405,7 +5405,7 @@ importers:
         specifier: 6.3.0-edge.5
         version: link:../../Generic/Testing
       '@memberjunction/ng-tours':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../Generic/tours
       '@memberjunction/ng-trees':
         specifier: 6.3.0-edge.5
@@ -5444,7 +5444,7 @@ importers:
         specifier: 6.3.0-edge.5
         version: link:../../../ThemeEngine
       '@memberjunction/tours-runtime':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../../Tours/Runtime
       '@memberjunction/ui-primitives-core':
         specifier: 6.3.0-edge.5
@@ -5672,7 +5672,7 @@ importers:
         specifier: 6.3.0-edge.5
         version: link:../../../ThemeEngine
       '@memberjunction/tours-runtime':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../../Tours/Runtime
       '@memberjunction/ui-primitives-core':
         specifier: 6.3.0-edge.5
@@ -5879,11 +5879,8 @@ importers:
       '@memberjunction/ng-shared-generic':
         specifier: 6.3.0-edge.5
         version: link:../../Generic/shared
-      '@memberjunction/ng-tabstrip':
-        specifier: 6.3.0-edge.4
-        version: link:../../Generic/tab-strip
       '@memberjunction/ng-tours':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../Generic/tours
       '@memberjunction/ng-ui-components':
         specifier: 6.3.0-edge.5
@@ -5901,7 +5898,7 @@ importers:
         specifier: 6.3.0-edge.5
         version: link:../../../ThemeEngine
       '@memberjunction/tours-runtime':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../../Tours/Runtime
       '@memberjunction/viewing-core':
         specifier: 6.3.0-edge.5
@@ -10598,7 +10595,7 @@ importers:
         specifier: 6.3.0-edge.5
         version: link:../../../MJGlobal
       '@memberjunction/graph':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../../Graph
       '@memberjunction/ng-base-types':
         specifier: 6.3.0-edge.5
@@ -10749,37 +10746,37 @@ importers:
   packages/Angular/Generic/tours:
     dependencies:
       '@memberjunction/core':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../../MJCore
       '@memberjunction/core-entities':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../../MJCoreEntities
       '@memberjunction/global':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../../MJGlobal
       '@memberjunction/graphql-dataprovider':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../../GraphQLDataProvider
       '@memberjunction/interactive-component-types':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../../InteractiveComponents
       '@memberjunction/ng-base-forms':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../base-forms
       '@memberjunction/ng-base-types':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../base-types
       '@memberjunction/ng-react':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../react
       '@memberjunction/ng-shared-generic':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../shared
       '@memberjunction/ng-ui-components':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../ui-components
       '@memberjunction/tours-runtime':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../../Tours/Runtime
       rxjs:
         specifier: ^7.8.2
@@ -10818,11 +10815,8 @@ importers:
       '@babel/core':
         specifier: 7.29.7
         version: 7.29.7
-      '@fortawesome/fontawesome-free':
-        specifier: 6.7.2
-        version: 6.7.2
       '@memberjunction/ng-test-utils':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../test-utils
       axe-core:
         specifier: ^4.12.1
@@ -14070,7 +14064,7 @@ importers:
         specifier: 6.3.0-edge.5
         version: link:../ThemeEngine
       '@memberjunction/tours-runtime':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../Tours/Runtime
       rxjs:
         specifier: ^7.8.2
@@ -15085,7 +15079,7 @@ importers:
         specifier: 6.3.0-edge.5
         version: link:../ThemeEngine
       '@memberjunction/tours-server':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../Tours/Server
       '@memberjunction/version-history':
         specifier: 6.3.0-edge.5
@@ -17348,10 +17342,10 @@ importers:
         specifier: 6.3.0-edge.5
         version: link:../TestingFramework/testing-integration
       '@memberjunction/tours-runtime':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../Tours/Runtime
       '@memberjunction/tours-server':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../Tours/Server
       '@memberjunction/video-studio':
         specifier: 6.3.0-edge.5
@@ -17658,10 +17652,10 @@ importers:
         specifier: 6.3.0-edge.5
         version: link:../TestingFramework/Engine
       '@memberjunction/tours-runtime':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../Tours/Runtime
       '@memberjunction/tours-server':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../Tours/Server
       '@memberjunction/video-studio':
         specifier: 6.3.0-edge.5
@@ -17750,7 +17744,7 @@ importers:
         specifier: 6.3.0-edge.5
         version: link:../MJGlobal
       '@memberjunction/graph':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../Graph
       '@memberjunction/notifications':
         specifier: 6.3.0-edge.5
@@ -18364,10 +18358,10 @@ importers:
         specifier: 6.3.0-edge.5
         version: link:../testing-integration
       '@memberjunction/tours-runtime':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../Tours/Runtime
       '@memberjunction/tours-server':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../Tours/Server
       '@memberjunction/unit-testing':
         specifier: 6.3.0-edge.5
@@ -18484,13 +18478,13 @@ importers:
   packages/Tours/Runtime:
     dependencies:
       '@memberjunction/core':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../MJCore
       '@memberjunction/global':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../MJGlobal
       '@memberjunction/graph':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../Graph
       rxjs:
         specifier: ^7.8.2
@@ -18506,28 +18500,28 @@ importers:
   packages/Tours/Server:
     dependencies:
       '@memberjunction/actions':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../Actions/Engine
       '@memberjunction/actions-base':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../Actions/Base
       '@memberjunction/core':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../MJCore
       '@memberjunction/core-entities':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../MJCoreEntities
       '@memberjunction/generic-database-provider':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../GenericDatabaseProvider
       '@memberjunction/global':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../MJGlobal
       '@memberjunction/graph':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../Graph
       '@memberjunction/tours-runtime':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../Runtime
     devDependencies:
       typescript:
@@ -18549,10 +18543,10 @@ importers:
         specifier: ^21.2.22
         version: 21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))
       '@memberjunction/ng-tours':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../../Angular/Generic/tours
       '@memberjunction/tours-runtime':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../Runtime
       rxjs:
         specifier: ^7.8.2

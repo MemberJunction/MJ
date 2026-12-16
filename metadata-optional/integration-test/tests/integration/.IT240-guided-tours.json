@@ -1,7 +1,7 @@
 {
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
-    "Name": "IT239 - Guided Tours Server Lifecycle and Persistence",
+    "Name": "IT240 - Guided Tours Server Lifecycle and Persistence",
     "Description": "Exercises the Guided Tours server seams directly against the live database: seeded tours/step types/learning paths and default Sage flag (GT1), Tour + Step CRUD and TourPublisherService canonical SHA-256 idempotency + v1->v2 bump (GT2), MJTourVersionEntityServer immutability and FK delete guards (GT3), Tours.RecordEvents authenticated UI-role persistence + cross-user FORBIDDEN isolation (GT4), synthetic non-UUID TourVersionId rejection + automatic v1 snapshot on first run (GT5), and Tours.ClaimGuestRuns guest attribution + guest caller refusal (GT6). Deterministic server tier; all fixtures removed in teardown.",
     "InputDefinition": {},
     "ExpectedOutcomes": {

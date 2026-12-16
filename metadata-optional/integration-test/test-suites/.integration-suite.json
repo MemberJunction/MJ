@@ -3114,7 +3114,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT239 - Guided Tours Server Lifecycle and Persistence",
+            "TestID": "@lookup:MJ: Tests.Name=IT240 - Guided Tours Server Lifecycle and Persistence",
             "Sequence": 50,
             "Status": "Active"
           },
