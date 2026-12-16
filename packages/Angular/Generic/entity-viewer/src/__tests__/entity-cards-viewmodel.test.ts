@@ -65,6 +65,15 @@ function change(previousValue: unknown, currentValue: unknown, firstChange = fal
   return { previousValue, currentValue, firstChange, isFirstChange: () => firstChange } as SimpleChange;
 }
 
+// Intl constructors can also be called as ordinary functions. Delegate
+// explicitly so a spy created with 'new' still has the native internal slots.
+function trackDateFormatters() {
+  const NativeDate = Intl.DateTimeFormat;
+  return vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function(locales, options) {
+    return new NativeDate(locales, options);
+  });
+}
+
 describe('EntityCardsComponent.buildCardViewModel — view-model shape', () => {
   let component: EntityCardsComponent;
 
@@ -114,6 +123,68 @@ describe('EntityCardsComponent.buildCardViewModel — view-model shape', () => {
     const due = byName.get('DueOn');
     expect(due?.field.type).toBe('date');
     expect(due?.dateValue).not.toBe('-'); // a real date formats to something non-empty
+  });
+
+  it('shares date and currency formatters for one rebuild while preserving every display value', () => {
+    component.MetricField = 'Amount';
+    component.MetricFormat = 'currency';
+    const amounts = [0, -999.9, 999.99, 1000, -1000.99, 1000.99];
+    const midnight = new Date('2026-01-01T00:00:00Z');
+    const dates = [midnight, midnight, 'not-a-date', null, midnight, midnight];
+    component.records = amounts.map((Amount, i) => ({
+      ID: String(i), Name: 'Entry', IsActive: i % 2 === 0, Amount, DueOn: dates[i],
+    }));
+    const expected = amounts.map(n => new Intl.NumberFormat('en-US', {
+      style: 'currency', currency: 'USD', maximumFractionDigits: Math.abs(n) >= 1000 ? 0 : 2,
+    }).format(n));
+    const options: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', year: 'numeric' };
+    const NativeNumber = Intl.NumberFormat;
+    const currency = vi.spyOn(Intl, 'NumberFormat').mockImplementation(function(locales, options) {
+      return new NativeNumber(locales, options);
+    });
+    const date = trackDateFormatters();
+    try {
+      for (let pass = 1; pass <= 2; pass++) {
+        component.ngOnChanges({ records: change(null, component.records) });
+        // Two precision choices plus calendar days and local timestamps.
+        expect(currency).toHaveBeenCalledTimes(2 * pass);
+        expect(date).toHaveBeenCalledTimes(2 * pass);
+        expect(component.CardViewModels.map(vm => vm.metricValue)).toEqual(expected);
+        const due = component.CardViewModels.map(vm => vm.displayFields.find(d => d.field.name === 'DueOn')?.dateValue);
+        const calendar = midnight.toLocaleDateString(undefined, { ...options, timeZone: 'UTC' });
+        expect(due).toEqual([calendar, calendar, 'not-a-date', '-', calendar, calendar]);
+        const amount = component.CardViewModels[0].displayFields.find(d => d.field.name === 'Amount');
+        expect(amount?.dateValue).toBe(new Date(0).toLocaleDateString(undefined, options));
+        expect(amount?.booleanValue).toBe(false);
+        expect(amount?.highlightedText).toBe('0');
+      }
+    } finally {
+      currency.mockRestore();
+      date.mockRestore();
+    }
+  });
+
+  it('releases the date formatter after an interrupted build and uses fresh options next time', () => {
+    const format = trackDateFormatters();
+    const read = vi.spyOn(component, 'GetDateValue');
+    const getDate = EntityCardsComponent.prototype.GetDateValue.bind(component);
+    try {
+      read.mockImplementationOnce((row, field) => {
+        getDate(row, field);
+        throw new Error('Interrupted build');
+      });
+      const rebuild = () => component.ngOnChanges({ records: change(null, component.records) });
+      expect(rebuild).toThrow('Interrupted build');
+      expect(format).toHaveBeenCalledTimes(1);
+      expect(component.GetDateValue({ DueOn: 'invalid' }, 'DueOn')).toBe('invalid');
+      component.GetDateValue({ DueOn: '2026-01-01' }, 'DueOn');
+      expect(format).toHaveBeenCalledTimes(1);
+      rebuild();
+      expect(format).toHaveBeenCalledTimes(3);
+    } finally {
+      read.mockRestore();
+      format.mockRestore();
+    }
   });
 
   it('handles null/zero values in display fields gracefully', () => {

@@ -7,6 +7,7 @@ import { CreateImpersonationApolloPlugin } from '../auth/impersonationGuard.js';
 import { AppContext } from '../types.js';
 import { Metadata } from '@memberjunction/core';
 import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
+import { StringifyGraphQLResult } from '../generic/columnarWireFormat.js';
 import { StripSQLFromGraphQLError } from './formatError.js';
 
 /**
@@ -100,6 +101,7 @@ const buildApolloServer = (
 
   return new ApolloServer<AppContext>({
     csrfPrevention: true,
+    stringifyResult: StringifyGraphQLResult,
     cache: 'bounded',
     plugins: allPlugins,
     introspection: enableIntrospection,

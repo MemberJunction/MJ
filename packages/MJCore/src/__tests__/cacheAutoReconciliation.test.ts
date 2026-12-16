@@ -62,6 +62,10 @@ class MetadataReconcileTestProvider extends ProviderBase {
         this.registerMetadataDatasetMembership(dataset);
     }
 
+    public async LoadDatasetMetadata(): Promise<AllMetadata> {
+        return this.GetAllMetadata();
+    }
+
     public async InvokeAdoptServerMetadata(md: AllMetadata): Promise<void> {
         const adoptFn = (this as unknown as { adoptServerMetadata: (res: AllMetadata) => Promise<void> }).adoptServerMetadata;
         await adoptFn.call(this, md);
@@ -238,6 +242,37 @@ describe('Part 4: ProviderBase.adoptServerMetadata Row-Count Reconciliation', ()
 
         expect(warnSpy).not.toHaveBeenCalled();
         expect(provider.LocalMetadataObsolete()).toBe(false);
+    });
+
+    it('keeps an equal-count older dataset eligible for refresh after a same-second edit', async () => {
+        const provider = new MetadataReconcileTestProvider();
+        const prior = new Date('2026-04-20T12:00:00.432Z');
+        const now = new Date('2026-04-20T12:00:00.857Z');
+        const record = { ID: 'ent-1', Type: 'MJ: Entities', RowCount: 1 };
+        provider.SetLocalTimestamps([{ ...record, UpdatedAt: prior }]);
+        provider.SetRemoteTimestamps([{ ...record, UpdatedAt: now }]);
+        provider.RegisterDatasetMembership({
+            DatasetID: 'dataset', DatasetName: 'MJ_Metadata', Success: true, Status: 'OK', LatestUpdateDate: prior,
+            Results: [{ Code: 'Entities', EntityID: record.ID, EntityName: record.Type, Results: [{ ID: 'e' }], LatestUpdateDate: prior }],
+        });
+        await provider.InvokeAdoptServerMetadata(new AllMetadata());
+        expect(provider.LocalMetadataObsolete()).toBe(true);
+    });
+
+    it('rejects a repeated older graph before it can replace the last good metadata', async () => {
+        const provider = new MetadataReconcileTestProvider();
+        const prior = new Date('2026-04-20T12:00:00.432Z');
+        const now = new Date('2026-04-20T12:00:00.857Z');
+        provider.SetRemoteTimestamps([{ ID: 'ent-1', Type: 'MJ: Entities', RowCount: 1, UpdatedAt: now }]);
+        provider.MockDatasetResult.Results = [
+            { Code: 'Entities', EntityName: 'MJ: Entities', EntityID: 'ent-1', Results: [{ ID: 'e' }], LatestUpdateDate: prior },
+        ];
+        const read = vi.spyOn(provider, 'GetDatasetByName');
+        const write = vi.spyOn(provider, 'CacheDataset');
+        expect(await provider.LoadDatasetMetadata()).toBeUndefined();
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(write).not.toHaveBeenCalled();
+        expect(provider.LastMetadataLoadError?.message).toContain('older rows');
     });
 
     it('logs a warning and preserves unadvanced local timestamp for a dataset item whose received row count disagrees with remote status', async () => {

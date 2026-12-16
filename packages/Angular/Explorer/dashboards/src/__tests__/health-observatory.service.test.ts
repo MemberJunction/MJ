@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { HealthObservatoryService } from '../HealthObservatory/services/health-observatory.service';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
+import type { IMetadataProvider } from '@memberjunction/core';
 
 describe('HealthObservatoryService (Remotable Operations)', () => {
     let service: HealthObservatoryService;
@@ -196,6 +197,20 @@ describe('HealthObservatoryService (Remotable Operations)', () => {
         expect(routeOperationMock).toHaveBeenCalledWith('Health.PreviewSharePackage', {
             ConsentTier: 'Tier2_AggregatedUsage',
         });
+    });
+
+    it('previews through the given provider and maps the section row counts', async () => {
+        const providerRoute = vi.fn().mockResolvedValueOnce({
+            Success: true,
+            Output: { ConsentTier: 'HealthOnly', PayloadJson: '{}', SectionRowCounts: { HealthSignals: 3 } },
+        });
+        const provider = { RouteOperation: providerRoute } as unknown as IMetadataProvider;
+
+        const preview = await service.PreviewSharePackage('HealthOnly', provider);
+
+        expect(preview.sectionRowCounts).toEqual({ HealthSignals: 3 });
+        expect(providerRoute).toHaveBeenCalledWith('Health.PreviewSharePackage', { ConsentTier: 'HealthOnly' });
+        expect(routeOperationMock).not.toHaveBeenCalled();
     });
 
     it('throws structured error when operation fails', async () => {

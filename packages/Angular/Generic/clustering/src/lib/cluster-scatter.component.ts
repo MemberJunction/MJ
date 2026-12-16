@@ -699,6 +699,12 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
     public Yaw = 0.6;
     public Pitch = 0.45;
 
+    // The template passes the current dimension once per check. Keep unary callbacks
+    // working when Array.map supplies a numeric index as the second argument.
+    private in3D(dimension?: boolean): boolean {
+        return typeof dimension === 'boolean' ? dimension : this.Is3D;
+    }
+
     /** Rotate a centered (x,y,z) by the current yaw (around Y) then pitch (around X). */
     private rotate(point: ClusterPoint): { x: number; y: number; z: number } {
         const x0 = point.X - 500;
@@ -717,20 +723,24 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
     }
 
     /** Project a point's (X,Y,Z) to a screen X in the SVG coordinate space. */
-    public PX(point: ClusterPoint): number {
-        if (!this.Is3D || point.Z == null) return point.X;
+    public PX(point: ClusterPoint, is3D: boolean): number;
+    public PX(point: ClusterPoint): number;
+    public PX(point: ClusterPoint, is3D?: boolean): number {
+        if (point.Z == null || !this.in3D(is3D)) return point.X;
         return 500 + this.rotate(point).x;
     }
 
     /** Project a point's (X,Y,Z) to a screen Y in the SVG coordinate space. */
-    public PY(point: ClusterPoint): number {
-        if (!this.Is3D || point.Z == null) return point.Y;
+    public PY(point: ClusterPoint, is3D: boolean): number;
+    public PY(point: ClusterPoint): number;
+    public PY(point: ClusterPoint, is3D?: boolean): number {
+        if (point.Z == null || !this.in3D(is3D)) return point.Y;
         return 350 + this.rotate(point).y;
     }
 
     /** Normalized depth [0=far, 1=near] for a point, used for size/opacity cues. */
     private depthNorm(point: ClusterPoint): number {
-        if (!this.Is3D || point.Z == null) return 1;
+        if (point.Z == null) return 1;
         const depth = this.rotate(point).z;
         // centered coords span roughly ±440 per axis; combined depth ~[-760, 760]
         return Math.max(0, Math.min(1, (depth + 600) / 1200));
@@ -759,8 +769,8 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
         const palette = this.getActivePalette();
         const out: Array<{ X: number; Y: number; ClusterId: number; Color: string }> = [];
         for (const [cid, pts] of groups) {
-            const sx = pts.reduce((s, p) => s + this.PX(p), 0) / pts.length;
-            const sy = pts.reduce((s, p) => s + this.PY(p), 0) / pts.length;
+            const sx = pts.reduce((s, p) => s + this.PX(p, true), 0) / pts.length;
+            const sy = pts.reduce((s, p) => s + this.PY(p, true), 0) / pts.length;
             const cluster = this.Clusters.find(c => c.Id === cid);
             out.push({ X: sx, Y: sy, ClusterId: cid, Color: cluster?.Color ?? palette[cid % palette.length] });
         }
@@ -773,7 +783,11 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
      */
     public get RenderPoints(): ClusterPoint[] {
         if (!this.Is3D) return this.Points;
-        return [...this.Points].sort((a, b) => this.depthNorm(a) - this.depthNorm(b));
+        // Compute depth once per point. Keep the public point objects and stable tie order.
+        return this.Points
+            .map(point => ({ point, depth: this.depthNorm(point) }))
+            .sort((a, b) => a.depth - b.depth)
+            .map(item => item.point);
     }
 
     /**
@@ -784,11 +798,13 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
      * @param point  The point to size.
      * @returns Radius in SVG units.
      */
-    public GetPointRadius(point: ClusterPoint): number {
+    public GetPointRadius(point: ClusterPoint, is3D: boolean): number;
+    public GetPointRadius(point: ClusterPoint): number;
+    public GetPointRadius(point: ClusterPoint, is3D?: boolean): number {
         if (this.SelectedPointIds.has(point.VectorKey)) {
             return this.HighlightRadius;
         }
-        if (this.Is3D) {
+        if (this.in3D(is3D)) {
             // Nearer points (depth→1) render larger to convey depth.
             return this.DotRadius * (0.6 + 0.7 * this.depthNorm(point));
         }
@@ -803,14 +819,16 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
      * @param point  The point to evaluate.
      * @returns Opacity value between 0 and 1.
      */
-    public GetPointOpacity(point: ClusterPoint): number {
+    public GetPointOpacity(point: ClusterPoint, is3D: boolean): number;
+    public GetPointOpacity(point: ClusterPoint): number;
+    public GetPointOpacity(point: ClusterPoint, is3D?: boolean): number {
         if (this.HoveredPoint && this.HoveredPoint.VectorKey !== point.VectorKey) {
             if (this.HoveredNeighborIds.has(point.VectorKey)) {
                 return Math.min(1, this.DotOpacity + 0.2);
             }
             return this.DotOpacity * 0.5;
         }
-        if (this.Is3D) {
+        if (this.in3D(is3D)) {
             // Fade far points slightly for depth perception.
             return this.DotOpacity * (0.55 + 0.45 * this.depthNorm(point));
         }
@@ -1438,10 +1456,11 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
             this.HoveredNeighborLines = [];
             return;
         }
+        const is3D = this.Is3D;
         const points2D: ClusterPoint2D[] = this.Points.map(p => ({
             Id: p.VectorKey,
-            X: this.PX(p),
-            Y: this.PY(p),
+            X: this.PX(p, is3D),
+            Y: this.PY(p, is3D),
             ClusterId: p.ClusterId,
         }));
         const neighbors = ClusterGeometryUtil.FindNearestNeighbors(
@@ -1452,8 +1471,8 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
         const byKey = new Map<string, ClusterPoint>(this.Points.map(p => [p.VectorKey, p]));
         const ids = new Set<string>();
         const lines: NeighborConnectorLine[] = [];
-        const x1 = this.PX(point);
-        const y1 = this.PY(point);
+        const x1 = this.PX(point, is3D);
+        const y1 = this.PY(point, is3D);
 
         for (const n of neighbors) {
             ids.add(n.Id);
@@ -1463,8 +1482,8 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
                     Key: `${point.VectorKey}_${n.Id}`,
                     X1: x1,
                     Y1: y1,
-                    X2: this.PX(target),
-                    Y2: this.PY(target),
+                    X2: this.PX(target, is3D),
+                    Y2: this.PY(target, is3D),
                 });
             }
         }

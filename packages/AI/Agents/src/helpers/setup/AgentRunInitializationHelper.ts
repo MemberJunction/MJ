@@ -238,6 +238,7 @@ export class AgentRunInitializationHelper {
                 {
                     EntityName: 'MJ: AI Agent Runs',
                     ExtraFilter: `ID='${currentRunId}'`,
+                    Fields: ['LastRunID'],
                     ResultType: 'simple',
                 },
                 contextUser
@@ -369,6 +370,8 @@ export class AgentRunInitializationHelper {
                 {
                     EntityName: 'MJ: AI Agent Runs',
                     ExtraFilter: `ID='${params.lastRunId}'`,
+                    // Keep the fresh link for chain validation even if the caller already supplied the payload.
+                    Fields: params.payload ? ['LastRunID'] : ['LastRunID', 'FinalPayload'],
                     ResultType: 'simple',
                     BypassCache: true,
                 },
@@ -380,15 +383,12 @@ export class AgentRunInitializationHelper {
             }
             if (lastRunResult.Success && lastRunResult.Results.length > 0) {
                 const lastRun = lastRunResult.Results[0];
-                if (lastRun.FinalPayload) {
+                if (!params.payload && lastRun.FinalPayload) {
                     try {
-                        const lastPayload = JSON.parse(lastRun.FinalPayload);
-                        if (!params.payload) {
-                            modifiedParams = {
-                                ...params,
-                                payload: lastPayload,
-                            };
-                        }
+                        modifiedParams = {
+                            ...params,
+                            payload: JSON.parse(lastRun.FinalPayload),
+                        };
                     } catch (e) {
                         ctx.Hooks.LogError(`Failed to parse FinalPayload from last run: ${e}`, {
                             category: 'LastRunPayload',

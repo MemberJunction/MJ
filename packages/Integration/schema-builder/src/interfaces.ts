@@ -130,6 +130,8 @@ export interface SchemaDiff {
     Warnings: string[];
     /** Soft PK, Soft FK, and Organic Key indexes to ensure on the table. */
     AddedIndexes?: Array<{ IndexName: string; Columns: string[] }>;
+    /** Column names omitted from AddedColumns by the dialect row-size or column-count budget. */
+    DeferredColumns?: string[];
 }
 
 /** Describes a column type/nullability change. */
@@ -209,6 +211,11 @@ export interface SchemaBuilderInput {
     ExistingTables: ExistingTableInfo[];
     /** EntitySettings for any __mj target entities (keyed by entity name). */
     EntitySettingsForTargets: Record<string, Array<{ Name: string; Value: string }>>;
+    /**
+     * Optional map of schemaName → EntityNamePrefix to register idempotently in `__mj.SchemaInfo`
+     * right after `CREATE SCHEMA` (used for 'Per Instance' schemas so entity names stay distinct across instances).
+     */
+    SchemaInfoPrefixes?: Record<string, string>;
 }
 
 /** Complete output of the SchemaBuilder orchestrator. */

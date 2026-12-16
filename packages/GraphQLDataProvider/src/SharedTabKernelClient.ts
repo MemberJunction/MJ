@@ -8,6 +8,8 @@ import type { SocketConnectionState } from './graphQLDataProvider';
 import {
     AttachTabPortMessageListener,
     CloneKernelValue,
+    PostKernelClientMessage,
+    KernelStorageOperationError,
     WrapNativeSharedWorkerForKernel,
     type KernelAuthErrorMessage,
     type KernelCatchUpDelegateMessage,
@@ -278,6 +280,7 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
                 MJAPIKey: this._kernelOptions.MJAPIKey,
                 UserAPIKey: this._kernelOptions.UserAPIKey,
                 CanRefreshToken: this._canRefreshToken,
+                SupportsRunViewPromotionBatch: true,
                 LastSequence: this._kernelOptions.Callbacks.GetCurrentSequence(),
                 ServerProcessId: this._kernelOptions.Callbacks.GetServerProcessId(),
             });
@@ -496,9 +499,23 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
 
         const requestId = uuidv4();
         let ack: KernelRunViewAcquireAckMessage;
+        let followUp: Promise<KernelRunViewAcquireAckMessage | Error>;
         try {
             ack = await new Promise<KernelRunViewAcquireAckMessage>((resolve, reject) => {
-                this._pendingRunViewAcquires.set(requestId, { Resolve: resolve, Reject: reject });
+                this._pendingRunViewAcquires.set(requestId, {
+                    Resolve: reply => {
+                        if (reply.Outcome === 'wait') {
+                            // The owner can finish while the caller is still acquiring other slots.
+                            // Re-arm synchronously. Record disposal as a value until the caller awaits
+                            // the reply, so teardown cannot cause an unhandled promise rejection.
+                            followUp = new Promise(settle => {
+                                this._pendingRunViewAcquires.set(requestId, { Resolve: settle, Reject: settle });
+                            });
+                        }
+                        resolve(reply);
+                    },
+                    Reject: reject,
+                });
                 this._port!.PostMessage({
                     Type: 'kernel_rv_acquire',
                     RequestId: requestId,
@@ -511,6 +528,7 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
                 });
             });
         } catch {
+            this._pendingRunViewAcquires.delete(requestId);
             return { Outcome: 'execute', RequestId: requestId, Epoch: 0 };
         }
 
@@ -533,37 +551,28 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
             throw new Error(ack.ErrorMessage || 'Coalesced RunView execution failed');
         }
 
-        // Outcome === 'wait': register follow-up listener for either coalesced_result or execute failover
-        const waitForFollowUp = (): Promise<KernelRunViewSlotFollowUp<T>> => {
-            return new Promise<KernelRunViewSlotFollowUp<T>>((resolve, reject) => {
-                this._pendingRunViewAcquires.set(requestId, {
-                    Resolve: (followAck) => {
-                        if (followAck.Outcome === 'coalesced_result' || followAck.Outcome === 'l1_hit') {
-                            resolve({
-                                Outcome: 'coalesced_result',
-                                Epoch: followAck.Epoch ?? 0,
-                                Data: CloneKernelValue(followAck.Data) as T,
-                            });
-                        } else if (followAck.Outcome === 'execute') {
-                            resolve({
-                                Outcome: 'execute',
-                                Epoch: followAck.Epoch ?? 0,
-                            });
-                        } else {
-                            reject(new Error(followAck.ErrorMessage || 'Coalesced RunView execution failed'));
-                        }
-                    },
-                    Reject: reject,
-                });
-            });
-        };
-
         return {
             Outcome: 'wait',
             RequestId: requestId,
             Epoch: 0,
-            WaitForCoalescedOrFailover: waitForFollowUp,
+            WaitForCoalescedOrFailover: () => this.readRunViewFollowUp<T>(followUp),
         };
+    }
+
+    private async readRunViewFollowUp<T>(
+        reply: Promise<KernelRunViewAcquireAckMessage | Error>
+    ): Promise<KernelRunViewSlotFollowUp<T>> {
+        const ack = await reply;
+        if (ack instanceof Error) {
+            throw ack;
+        }
+        if (ack.Outcome === 'execute') {
+            return { Outcome: 'execute', Epoch: ack.Epoch ?? 0 };
+        }
+        if (ack.Outcome === 'coalesced_result' || ack.Outcome === 'l1_hit') {
+            return { Outcome: 'coalesced_result', Epoch: ack.Epoch ?? 0, Data: CloneKernelValue(ack.Data) as T };
+        }
+        throw new Error(ack.ErrorMessage || 'Coalesced RunView execution failed');
     }
 
     /**
@@ -580,14 +589,7 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
         if (!this.IsKernelConnected || !this._port) {
             return;
         }
-        let dataPayload: T | undefined;
-        let errorMessage: string | undefined;
-        if (outcome.Success) {
-            dataPayload = CloneKernelValue(outcome.Data);
-        } else {
-            errorMessage = (outcome as { Success: false; ErrorMessage: string }).ErrorMessage;
-        }
-        this._port.PostMessage({
+        PostKernelClientMessage(this._port, {
             Type: 'kernel_rv_complete',
             RequestId: requestId,
             TabId: this.TabId,
@@ -597,8 +599,8 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
             AllowL1Write: allowL1Write,
             Epoch: epoch,
             Success: outcome.Success,
-            Data: dataPayload,
-            ErrorMessage: errorMessage,
+            Data: outcome.Success ? outcome.Data : undefined,
+            ErrorMessage: 'ErrorMessage' in outcome ? outcome.ErrorMessage : undefined,
         });
     }
 
@@ -709,17 +711,22 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
         const requestId = uuidv4();
         return new Promise<KernelStorageResponseMessage>((resolve, reject) => {
             this._pendingStorageRequests.set(requestId, { Resolve: resolve, Reject: reject });
-            this._port!.PostMessage({
-                Type: 'kernel_storage_request',
-                RequestId: requestId,
-                TabId: this.TabId,
-                ScopeKey: this.ScopeKey,
-                Operation: operation,
-                Key: params.Key,
-                Keys: params.Keys,
-                Category: params.Category,
-                Value: params.Value !== undefined ? CloneKernelValue(params.Value) : undefined,
-            });
+            try {
+                PostKernelClientMessage(this._port!, {
+                    Type: 'kernel_storage_request',
+                    RequestId: requestId,
+                    TabId: this.TabId,
+                    ScopeKey: this.ScopeKey,
+                    Operation: operation,
+                    Key: params.Key,
+                    Keys: params.Keys,
+                    Category: params.Category,
+                    Value: params.Value,
+                });
+            } catch (error) {
+                this._pendingStorageRequests.delete(requestId);
+                reject(error);
+            }
         });
     }
 
@@ -1016,10 +1023,15 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
             }
             case 'kernel_rv_acquire_ack': {
                 const rvMsg = msg as KernelRunViewAcquireAckMessage;
-                const pending = this._pendingRunViewAcquires.get(rvMsg.RequestId);
-                if (pending) {
-                    this._pendingRunViewAcquires.delete(rvMsg.RequestId);
-                    pending.Resolve(rvMsg);
+                this.resolveRunViewAck(rvMsg);
+                if (rvMsg.Outcome === 'execute' && rvMsg.AdditionalPromotions) {
+                    // Resolve all promotions in one task so each waiting batch retries once.
+                    for (const promotion of rvMsg.AdditionalPromotions) {
+                        this.resolveRunViewAck({
+                            Type: 'kernel_rv_acquire_ack', ScopeKey: rvMsg.ScopeKey, Outcome: 'execute',
+                            RequestId: promotion.RequestId, Epoch: promotion.Epoch,
+                        });
+                    }
                 }
                 break;
             }
@@ -1031,7 +1043,7 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
                     if (stMsg.Success) {
                         pending.Resolve(stMsg);
                     } else {
-                        pending.Reject(new Error(stMsg.ErrorMessage || 'Storage operation failed'));
+                        pending.Reject(new KernelStorageOperationError(stMsg.ErrorMessage || 'Storage operation failed'));
                     }
                 }
                 break;
@@ -1045,6 +1057,14 @@ export class SharedTabKernelClient extends ClientTabInvalidationMultiplexer {
                 }
                 break;
             }
+        }
+    }
+
+    private resolveRunViewAck(msg: KernelRunViewAcquireAckMessage): void {
+        const pending = this._pendingRunViewAcquires.get(msg.RequestId);
+        if (pending) {
+            this._pendingRunViewAcquires.delete(msg.RequestId);
+            pending.Resolve(msg);
         }
     }
 

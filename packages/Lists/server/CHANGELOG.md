@@ -1,5 +1,56 @@
 # @memberjunction/lists
 
+## 6.3.0-edge.5
+
+### Minor Changes
+
+- d0917fe: Fix Lists GraphQL delta-token startup configuration and case-insensitive UUID matching, and add the IT238 full-stack GraphQL Lists & User Views integration test suite:
+  - Initialize `MJ_LIST_DELTA_SECRET` during `MJServer` boot via `ConfigureListDeltaSecret()` (honoring `MJ_LIST_DELTA_SECRET` when set, generating a per-process ephemeral 256-bit key in non-production single-instance dev/CI, and failing closed in production when unset) so `ComposeLists`, `PreviewListDelta`, `PreviewListRefresh`, and `ApplyListDelta` work out of the box in dev and CI.
+  - Replace case-sensitive `Set`/`Map`/`===` UUID comparisons with `UUIDSet`, `UUIDMap`, and `UUIDsEqual` in `ListOperations` (`ComputeDelta`, `ComputeSetOp`, `applySetOp`, `verifyTargetNotDrifted`) and `ListSharing` (`ResolveEffectivePermission`, `GetListsSharedWithUser`).
+  - Add `IT238 - Lists & User Views Full Stack (GraphQL)` (`lists-and-views-graphql`, `LVG1`–`LVG6`) covering multi-entity User Views CRUD + `RunView` + `UserViewEngine` cache coherence, Lists & Categories CRUD, `MJ: List Details` single/bulk/duplicate/status/remove operations, GraphQL set operations (`ComposeLists` / `ApplyListDelta` with drop-guard), view-backed list materialization & `ApproveSource` Sync reconciliation, and cross-user sharing + RLS enforcement via a secondary `UI`-role API key.
+- 57852d7: Validate key values before they go into server-built SQL. A record load refuses a value for a UUID key that is not a well-formed UUID. List member reads, Template.Run, skill export and the List Detail duplicate check build their filters from the loaded record's ID or from validated, escaped values, and do not return database error text. Record comparison and record clone Plan and Describe accept only the entity's primary key fields in a key, and build the clause from those field names. `CompositeKey.ToWhereClause` accepts only field names in identifier form (plain, `[bracketed]` or `"quoted"` parts joined by `.`) and only string, number, bigint, boolean, Date or empty values, and throws for any other key before it builds text.
+
+### Patch Changes
+
+- Updated dependencies [d1ee189]
+- Updated dependencies [0d6674c]
+- Updated dependencies [cdbe74b]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [c3d8b49]
+- Updated dependencies [8d98e72]
+- Updated dependencies [8bd7a1d]
+- Updated dependencies [0dff249]
+- Updated dependencies [1084584]
+- Updated dependencies [8032d59]
+- Updated dependencies [26f4e93]
+- Updated dependencies [b2d3c8e]
+- Updated dependencies [f1a1e37]
+- Updated dependencies [a49cb28]
+- Updated dependencies [57852d7]
+- Updated dependencies [1ec9030]
+- Updated dependencies [ff4f26e]
+- Updated dependencies [30e7f45]
+- Updated dependencies [c61bb75]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [f683a69]
+- Updated dependencies [e8ca954]
+- Updated dependencies [d445f8c]
+- Updated dependencies [7ba0ca6]
+- Updated dependencies [c72a3e3]
+- Updated dependencies [8ac2001]
+- Updated dependencies [3d22d7c]
+- Updated dependencies [5623123]
+- Updated dependencies [ed2e38b]
+- Updated dependencies [529da2b]
+- Updated dependencies [57852d7]
+- Updated dependencies [20fe755]
+- Updated dependencies [57852d7]
+- Updated dependencies [8894a30]
+  - @memberjunction/core@6.3.0-edge.5
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/core-entities@6.3.0-edge.5
+  - @memberjunction/lists-base@6.3.0-edge.5
+
 ## 6.3.0-edge.4
 
 ### Minor Changes

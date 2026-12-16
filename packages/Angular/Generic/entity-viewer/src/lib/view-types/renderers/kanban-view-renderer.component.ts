@@ -38,7 +38,7 @@ import {
     KanbanSummaryOp,
     PivotNumberFormat,
     ResolveSmartViewDefaults,
-    SafeFormatCurrency,
+    CreateCurrencyFormatter,
     SaveInlineRecordPatch,
     ViewingFieldValue,
     ViewingRecord,
@@ -55,6 +55,24 @@ const COLUMN_ACCENT_PALETTE = [
     'var(--mj-viz-5)',
     'var(--mj-viz-6)',
 ] as const;
+
+/** Built once for the current entity, user and board settings. */
+interface CardDisplay {
+    Title: string;
+    Subtitle?: string;
+    Badge?: string;
+    DueDate?: string;
+    Avatar?: string;
+    DateFormat?: Intl.DateTimeFormat;
+    Numbers: SummaryFormatters;
+}
+
+interface SummaryFormatters {
+    LargeCurrency?: (value: number) => string;
+    SmallCurrency?: (value: number) => string;
+    Number?: Intl.NumberFormat;
+    Compact?: Intl.NumberFormat;
+}
 
 interface KanbanCardPayload {
     Record: ViewingRecord;
@@ -74,6 +92,7 @@ interface KanbanCardPayload {
     encapsulation: ViewEncapsulation.None,
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
+        @let boardReadOnly = IsBoardReadOnly;
         <div class="kanban-view-shell">
             <div class="kanban-view-toolbar">
                 <div class="kanban-toolbar-left">
@@ -111,7 +130,7 @@ interface KanbanCardPayload {
                             Saving...
                         </span>
                     }
-                    @if (IsBoardReadOnly && EffectiveGroupByField) {
+                    @if (boardReadOnly && EffectiveGroupByField) {
                         <span
                             class="kanban-readonly-badge"
                             title="Group field is read-only for the current user">
@@ -124,9 +143,10 @@ interface KanbanCardPayload {
                 <div class="kanban-toolbar-right">
                     <span class="kanban-kpi-chip">
                         <span>{{ Projection.TotalRecords }} records</span>
-                        @if (FormattedBoardSummary) {
+                        @let boardSummary = FormattedBoardSummary;
+                        @if (boardSummary) {
                             <span class="kanban-kpi-sep">·</span>
-                            <strong>{{ FormattedBoardSummary }}</strong>
+                            <strong>{{ boardSummary }}</strong>
                         }
                     </span>
 
@@ -230,8 +250,8 @@ interface KanbanCardPayload {
                         [Columns]="BoardColumns"
                         [Cards]="BoardCards"
                         [Swimlanes]="BoardSwimlanes"
-                        [ReadOnly]="IsBoardReadOnly"
-                        [EnableSelection]="!IsBoardReadOnly"
+                        [ReadOnly]="boardReadOnly"
+                        [EnableSelection]="!boardReadOnly"
                         [SelectedIDs]="SelectedCardIDs"
                         [CollapsedColumns]="EffectiveCollapsedColumns"
                         [CollapsedSwimlanes]="EffectiveCollapsedSwimlanes"
@@ -259,7 +279,7 @@ interface KanbanCardPayload {
                                             <span class="kv-pill kv-pill--neutral">{{ card.BadgeText }}</span>
                                         }
                                     </div>
-                                    @if (!IsBoardReadOnly) {
+                                    @if (!boardReadOnly) {
                                         <input
                                             type="checkbox"
                                             class="mj-kanban-card-checkbox"
@@ -313,7 +333,7 @@ interface KanbanCardPayload {
                         </ng-template>
                     </mj-kanban-board>
 
-                    @if (SelectedCardIDs.length > 0 && !IsBoardReadOnly) {
+                    @if (SelectedCardIDs.length > 0 && !boardReadOnly) {
                         <div class="kanban-batch-bar" role="region" aria-label="Bulk actions">
                             <span class="kanban-batch-count">
                                 <strong>{{ SelectedCardIDs.length }}</strong> selected
@@ -856,15 +876,17 @@ export class KanbanViewRendererComponent
      * permission on the entity or the active grouping field fails FLS/readonly checks.
      */
     get IsBoardReadOnly(): boolean {
-        if (this._config.allowCardDrag === false || !this._entity || !this.EffectiveGroupByField) {
+        if (this._config.allowCardDrag === false || !this._entity) {
             return true;
         }
+        const groupByField = this.EffectiveGroupByField;
+        if (!groupByField) return true;
         const user = this.currentUser;
         if (!user) {
             return false;
         }
         const cache = this.ensureEligibilityCache(this._entity, user);
-        return !CanInlineEditField(cache, this.EffectiveGroupByField).editable;
+        return !CanInlineEditField(cache, groupByField).editable;
     }
 
     /** True when the active swimlane field is editable under FLS/entity permissions. */
@@ -1311,6 +1333,8 @@ export class KanbanViewRendererComponent
         );
 
         const summaryLabel = this.EffectiveSummaryPillText || undefined;
+        // Column, lane and cell summaries share this rebuild's format and currency.
+        const numbers: SummaryFormatters = {};
         this.BoardColumns = this.Projection.Columns.map((col, idx) => ({
             Key: col.Key,
             Label: col.Label,
@@ -1320,13 +1344,13 @@ export class KanbanViewRendererComponent
             HollowDot: idx === 0 && !col.IsUnassigned,
             WipLimit: col.WipLimit,
             Collapsed: col.IsCollapsed,
-            Summary: this.buildSummaryDescriptor(col.SummaryValue, summaryLabel),
+            Summary: this.buildSummaryDescriptor(col.SummaryValue, numbers, summaryLabel),
         }));
 
         this.BoardSwimlanes = this.Projection.Swimlanes.map((lane, idx) => {
             const columnSummaries: Record<string, KanbanColumnSummary> = {};
             for (const laneCol of lane.Columns) {
-                const desc = this.buildSummaryDescriptor(laneCol.SummaryValue, summaryLabel);
+                const desc = this.buildSummaryDescriptor(laneCol.SummaryValue, numbers, summaryLabel);
                 if (desc) {
                     columnSummaries[laneCol.Key] = desc;
                 }
@@ -1338,7 +1362,7 @@ export class KanbanViewRendererComponent
                     ? 'var(--mj-border-strong)'
                     : COLUMN_ACCENT_PALETTE[idx % COLUMN_ACCENT_PALETTE.length],
                 Collapsed: lane.IsCollapsed,
-                Summary: this.buildSummaryDescriptor(lane.SummaryValue, summaryLabel),
+                Summary: this.buildSummaryDescriptor(lane.SummaryValue, numbers, summaryLabel),
                 ColumnSummaries: Object.keys(columnSummaries).length > 0 ? columnSummaries : undefined,
             };
         });
@@ -1347,15 +1371,28 @@ export class KanbanViewRendererComponent
         this.Cdr.markForCheck();
     }
 
+    private resolveCardDisplay(entity: EntityInfo): CardDisplay {
+        const titleField = this.resolveTitleField(entity);
+        const subtitleField = this.resolveEffectiveSubtitleField(entity, titleField);
+        const badgeField = this.resolveEffectiveBadgeField(entity, titleField, subtitleField);
+        const dueDateField = this.resolveEffectiveDueDateField(entity);
+        const avatarField = this.resolveEffectiveAvatarField(entity, titleField, subtitleField);
+
+        return { Title: titleField, Subtitle: subtitleField, Badge: badgeField, DueDate: dueDateField, Avatar: avatarField, Numbers: {} };
+    }
+
     private buildBoardCards(entity: EntityInfo): KanbanCardData<KanbanCardPayload>[] {
         const cards: KanbanCardData<KanbanCardPayload>[] = [];
+        if (this.Projection.TotalRecords === 0) return cards;
+        // The next rebuild rechecks field permissions, config and the local time zone.
+        const display = this.resolveCardDisplay(entity);
         const hasSwimlanes = this.Projection.Swimlanes.length > 0;
 
         if (hasSwimlanes) {
             this.Projection.Swimlanes.forEach((lane, laneIdx) => {
                 lane.Columns.forEach((col, colIdx) => {
                     col.Records.forEach((rec, recIdx) => {
-                        cards.push(this.mapRecordToCard(rec, entity, col.Key, colIdx, laneIdx * 1000 + recIdx, lane.Key));
+                        cards.push(this.mapRecordToCard(rec, entity, display, col.Key, colIdx, laneIdx * 1000 + recIdx, lane.Key));
                     });
                 });
             });
@@ -1364,7 +1401,7 @@ export class KanbanViewRendererComponent
 
         this.Projection.Columns.forEach((col, colIdx) => {
             col.Records.forEach((rec, recIdx) => {
-                cards.push(this.mapRecordToCard(rec, entity, col.Key, colIdx, recIdx));
+                cards.push(this.mapRecordToCard(rec, entity, display, col.Key, colIdx, recIdx));
             });
         });
         return cards;
@@ -1373,6 +1410,7 @@ export class KanbanViewRendererComponent
     private mapRecordToCard(
         rec: ViewingRecord,
         entity: EntityInfo,
+        display: CardDisplay,
         colKey: string,
         colIdx: number,
         recIdx: number,
@@ -1381,20 +1419,14 @@ export class KanbanViewRendererComponent
         const cardId = this.resolveCardId(rec, entity, colIdx, recIdx);
         this.cardRecordMap.set(cardId, rec);
 
-        const titleField = this.resolveTitleField(entity);
-        const subtitleField = this.resolveEffectiveSubtitleField(entity, titleField);
-        const badgeField = this.resolveEffectiveBadgeField(entity, titleField, subtitleField);
-        const dueDateField = this.resolveEffectiveDueDateField(entity);
-        const avatarField = this.resolveEffectiveAvatarField(entity, titleField, subtitleField);
-
-        const titleStr = this.readNonEmptyString(rec, titleField) || cardId;
-        const subtitleStr = this.readNonEmptyString(rec, subtitleField);
-        const badgeStr = this.readNonEmptyString(rec, badgeField);
+        const titleStr = this.readNonEmptyString(rec, display.Title) || cardId;
+        const subtitleStr = this.readNonEmptyString(rec, display.Subtitle);
+        const badgeStr = this.readNonEmptyString(rec, display.Badge);
         const priorityStr = this.readNonEmptyString(rec, this._config.priorityField);
-        const avatarRaw = this.readNonEmptyString(rec, avatarField);
-        const dueDateInfo = this.formatDueDate(dueDateField ? rec[dueDateField] : undefined);
+        const avatarRaw = this.readNonEmptyString(rec, display.Avatar);
+        const dueDateInfo = this.formatDueDate(display.DueDate ? rec[display.DueDate] : undefined, display);
         const progressNum = this.readNumericValue(rec, this._config.progressField);
-        const summaryMetricText = this.formatRecordMetric(rec);
+        const summaryMetricText = this.formatRecordMetric(rec, display.Numbers);
         const colColor =
             colKey === KANBAN_UNASSIGNED_KEY
                 ? 'var(--mj-border-strong)'
@@ -1523,38 +1555,38 @@ export class KanbanViewRendererComponent
 
     private buildSummaryDescriptor(
         value: number | null | undefined,
+        numbers: SummaryFormatters,
         label?: string,
     ): KanbanColumnSummary | undefined {
         if (value == null) return undefined;
         return {
             Label: label,
-            FormattedValue: this.formatSummaryNumber(value),
+            FormattedValue: this.formatSummaryNumber(value, numbers),
             RawValue: value,
         };
     }
 
-    private formatSummaryNumber(value: number): string {
+    private formatSummaryNumber(value: number, numbers: SummaryFormatters = {}): string {
         const format: PivotNumberFormat = this._config.summaryFormat ?? this.inferSummaryFormat();
         const configCurrencyCode = (this._config as KanbanViewConfig & { currencyCode?: string }).currencyCode;
         switch (format) {
-            case 'currency':
-                return SafeFormatCurrency(
-                    value,
-                    configCurrencyCode,
-                    'en-US',
-                    Math.abs(value) >= 100 ? 0 : 2,
-                );
+            case 'currency': {
+                if (!Number.isFinite(value)) return '—';
+                const large = Math.abs(value) >= 100;
+                const key = large ? 'LargeCurrency' : 'SmallCurrency';
+                numbers[key] ??= CreateCurrencyFormatter(configCurrencyCode, 'en-US', large ? 0 : 2);
+                return numbers[key]?.(value) ?? value.toLocaleString('en-US');
+            }
             case 'percent':
                 return `${(value * (Math.abs(value) <= 1 ? 100 : 1)).toFixed(1)}%`;
             case 'integer':
                 return Math.round(value).toLocaleString('en-US');
             case 'compact':
-                return new Intl.NumberFormat('en-US', {
-                    notation: 'compact',
-                    maximumFractionDigits: 1,
-                }).format(value);
+                numbers.Compact ??= new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
+                return numbers.Compact.format(value);
             default:
-                return value.toLocaleString('en-US', { maximumFractionDigits: 2 });
+                numbers.Number ??= new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+                return numbers.Number.format(value);
         }
     }
 
@@ -1574,11 +1606,11 @@ export class KanbanViewRendererComponent
         return 'compact';
     }
 
-    private formatRecordMetric(rec: ViewingRecord): string | undefined {
+    private formatRecordMetric(rec: ViewingRecord, numbers: SummaryFormatters): string | undefined {
         const summaryField = this._config.summaryField ?? this.Projection.SummaryField;
         if (!summaryField) return undefined;
         const num = this.readNumericValue(rec, summaryField);
-        return num !== null ? this.formatSummaryNumber(num) : undefined;
+        return num !== null ? this.formatSummaryNumber(num, numbers) : undefined;
     }
 
     private readNonEmptyString(rec: ViewingRecord, fieldName?: string | null): string | undefined {
@@ -1597,11 +1629,12 @@ export class KanbanViewRendererComponent
         return Number.isFinite(num) ? num : null;
     }
 
-    private formatDueDate(raw: ViewingRecord[string]): { Text: string; IsOverdue: boolean } | null {
+    private formatDueDate(raw: ViewingRecord[string], display: CardDisplay): { Text: string; IsOverdue: boolean } | null {
         if (raw == null || raw === '') return null;
         const date = raw instanceof Date ? raw : new Date(String(raw));
         if (Number.isNaN(date.getTime())) return null;
-        const text = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+        display.DateFormat ??= new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
+        const text = display.DateFormat.format(date);
         return { Text: text, IsOverdue: date.getTime() < Date.now() };
     }
 
