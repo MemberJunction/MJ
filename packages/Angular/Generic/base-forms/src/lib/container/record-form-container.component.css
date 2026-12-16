@@ -610,13 +610,198 @@ mj-collapsible-panel.mj-form-role-more {
 }
 
 .mj-forms-chrome-rail-more-tree {
-  margin-left: 22px;
+  margin-left: 16px;
   padding-left: 6px;
   border-left: 1px solid var(--mj-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mj-forms-chrome-rail-more-controls {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 4px;
+}
+
+.mj-forms-chrome-rail-more-filter {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 6px;
+  background: var(--mj-bg-surface-sunken);
+  border: 1px solid var(--mj-border-subtle);
+  border-radius: var(--mj-radius-sm);
+  transition: border-color var(--mj-transition-base, 0.15s) ease, box-shadow var(--mj-transition-base, 0.15s) ease;
+}
+
+.mj-forms-chrome-rail-more-filter:focus-within {
+  border-color: var(--mj-border-focus);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mj-border-focus) 20%, transparent);
+}
+
+.mj-forms-chrome-rail-more-filter-icon {
+  font-size: 10px;
+  color: var(--mj-text-muted);
+  flex-shrink: 0;
+}
+
+.mj-forms-chrome-rail-more-filter-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  border: 0;
+  padding: 1px 0;
+  background: transparent;
+  color: var(--mj-text-primary);
+  font: inherit;
+  font-size: var(--mj-text-xs);
+  outline: none;
+}
+
+.mj-forms-chrome-rail-more-filter-input::placeholder {
+  color: var(--mj-text-disabled);
+}
+
+.mj-forms-chrome-rail-more-filter-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--mj-radius-full);
+  background: transparent;
+  color: var(--mj-text-muted);
+  font-size: 10px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.mj-forms-chrome-rail-more-filter-clear:hover {
+  background: var(--mj-bg-surface-hover);
+  color: var(--mj-text-primary);
+}
+
+.mj-forms-chrome-rail-more-filter-clear:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 1px;
+}
+
+.mj-forms-chrome-rail-more-empty-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--mj-border-subtle);
+  border-radius: var(--mj-radius-sm);
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-muted);
+  font: inherit;
+  font-size: var(--mj-text-xs);
+  cursor: pointer;
+  transition: background var(--mj-transition-base, 0.15s) ease, color var(--mj-transition-base, 0.15s) ease, border-color var(--mj-transition-base, 0.15s) ease;
+}
+
+.mj-forms-chrome-rail-more-empty-toggle:hover {
+  background: var(--mj-bg-surface-hover);
+  color: var(--mj-text-primary);
+  border-color: var(--mj-border-default);
+}
+
+.mj-forms-chrome-rail-more-empty-toggle.is-hiding {
+  background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+  border-color: color-mix(in srgb, var(--mj-brand-primary) 24%, var(--mj-border-subtle));
+  color: var(--mj-brand-primary);
+}
+
+.mj-forms-chrome-rail-more-empty-toggle:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 1px;
+}
+
+.mj-forms-chrome-rail-more-group-header {
+  padding: 8px 8px 2px;
+  color: var(--mj-text-muted);
+  font-size: 10px;
+  font-weight: var(--mj-font-semibold);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mj-forms-chrome-rail-more-tree > .mj-forms-chrome-rail-more-group-header:first-child,
+.mj-forms-chrome-rail-more-controls + .mj-forms-chrome-rail-more-group-header {
+  padding-top: 4px;
+}
+
+.mj-forms-chrome-rail-more-divider {
+  height: 1px;
+  margin: 6px 8px;
+  background: var(--mj-border-subtle);
+}
+
+.mj-forms-chrome-rail-more-empty-state {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px;
+  color: var(--mj-text-muted);
+  font-size: var(--mj-text-xs);
+}
+
+.mj-forms-chrome-rail-more-empty-clear {
+  padding: 1px 6px;
+  border: 0;
+  border-radius: var(--mj-radius-sm);
+  background: transparent;
+  color: var(--mj-text-link);
+  font: inherit;
+  font-size: var(--mj-text-xs);
+  font-weight: var(--mj-font-medium);
+  cursor: pointer;
+}
+
+.mj-forms-chrome-rail-more-empty-clear:hover {
+  background: var(--mj-bg-surface-hover);
+  text-decoration: underline;
+}
+
+.mj-forms-chrome-rail-more-empty-clear:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 1px;
 }
 
 .mj-forms-chrome-rail-item.is-more-child {
-  padding-left: 8px;
+  padding: 7px 10px 7px 8px;
+}
+
+.mj-forms-chrome-rail-item.is-more-child.is-empty:not(.is-active) {
+  color: var(--mj-text-disabled);
+  opacity: 0.78;
+}
+
+.mj-forms-chrome-rail-item.is-more-child.is-empty:not(.is-active):hover {
+  color: var(--mj-text-secondary);
+  opacity: 1;
+}
+
+.mj-forms-chrome-rail-item.is-more-child.is-always-more:not(.is-active) {
+  color: var(--mj-text-muted);
 }
 
 .mj-forms-chrome-rail-label {
@@ -883,6 +1068,17 @@ mj-collapsible-panel.mj-form-role-more {
   font-weight: var(--mj-font-semibold);
   text-transform: uppercase;
   letter-spacing: 0.04em;
+}
+
+.mj-forms-section-sheet-divider {
+  height: 1px;
+  margin: var(--mj-space-1, 4px) var(--mj-space-3, 12px);
+  background: var(--mj-border-subtle);
+}
+
+.mj-forms-section-sheet-item.is-empty:not(.is-active) {
+  color: var(--mj-text-muted);
+  opacity: 0.78;
 }
 
 .mj-forms-section-sheet-item {
