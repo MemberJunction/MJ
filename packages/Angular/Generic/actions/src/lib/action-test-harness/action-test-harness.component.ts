@@ -19,6 +19,46 @@ export interface ActionResult {
     ResultData?: unknown;
 }
 
+/** One output parameter as RunAction returns it in ResultData. */
+interface ResultDataParam {
+    Name: string;
+    Value?: unknown;
+}
+
+function isResultDataParam(value: unknown): value is ResultDataParam {
+    return typeof value === 'object' && value !== null && typeof (value as { Name?: unknown }).Name === 'string';
+}
+
+/** ResultData parsed when it is a JSON string; anything else is returned unchanged, and unparseable text as null. */
+function parseResultData(data: unknown): unknown {
+    if (typeof data !== 'string') return data;
+    try {
+        return JSON.parse(data);
+    } catch {
+        return null;
+    }
+}
+
+/** Exact name first, then the name without regard to case. */
+function findByName(params: ResultDataParam[], paramName: string): ResultDataParam | undefined {
+    const lower = paramName.toLowerCase();
+    return params.find(p => p.Name === paramName) ?? params.find(p => p.Name.toLowerCase() === lower);
+}
+
+/**
+ * Finds an output parameter's value in parsed ResultData: a list of params (an array, or an object keyed by
+ * index), that list under Params (chat receipt), or a name-keyed object. Undefined when it is not there.
+ */
+function findOutputParamValue(data: unknown, paramName: string): unknown {
+    if (typeof data !== 'object' || data === null) return undefined;
+    const entries = Object.values(data);
+    if (entries.length > 0 && entries.every(isResultDataParam)) return findByName(entries, paramName)?.Value;
+    const record = data as Record<string, unknown>;
+    const wrapped = record['Params'];
+    if (Array.isArray(wrapped) && wrapped.every(isResultDataParam)) return findByName(wrapped, paramName)?.Value;
+    return record[paramName];
+}
+
 @Component({
   standalone: false,
     selector: 'mj-action-test-harness',
@@ -471,10 +511,15 @@ export class ActionTestHarnessComponent extends BaseAngularComponent implements 
         return this._actionParams.filter(p => p.Type === 'Output' || p.Type === 'Both');
     }
 
+    /**
+     * The value an output parameter came back with, for the Formatted View. RunAction sends ResultData as a JSON
+     * string; the output params in it are a list of {Name, Value, Type} (an object keyed by index once the server's
+     * CopyScalarsAndArrays has copied it), or that list under Params when the action returns a chat receipt. A
+     * name-keyed object is read too. ResultData itself is left as received for Raw JSON, Copy and ExecutionComplete.
+     */
     public GetOutputParamValue(paramName: string): string {
         if (!this.ExecutionResult?.ResultData) return 'null';
-        const data = this.ExecutionResult.ResultData as Record<string, unknown>;
-        return this.FormatResultData(data[paramName]);
+        return this.FormatResultData(findOutputParamValue(parseResultData(this.ExecutionResult.ResultData), paramName));
     }
 
     public FormatResultData(data: unknown): string {
