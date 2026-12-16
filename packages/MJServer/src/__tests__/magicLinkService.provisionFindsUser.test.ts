@@ -318,7 +318,7 @@ interface Provision { success: boolean; userId?: string; email?: string; firstNa
 interface ServiceInternals {
     provisionUser(invite: MJMagicLinkInviteEntity, role: RoleInfo, contextUser: UserInfo, provider: DatabaseProviderBase): Promise<Provision>;
     ensureAppAccess(roleId: string, applicationId: string, contextUser: UserInfo): Promise<void>;
-    ensureRoleAndApp(userId: string, roleId: string, applicationId: string, contextUser: UserInfo, provider: DatabaseProviderBase): Promise<boolean>;
+    ensureRoleAndApp(userId: string, roleId: string, applicationId: string, contextUser: UserInfo, provider: DatabaseProviderBase): Promise<{ Ok: boolean; LostInsertRace: boolean }>;
     createScopedUser(invite: MJMagicLinkInviteEntity, role: RoleInfo, contextUser: UserInfo, provider: DatabaseProviderBase): Promise<Provision>;
     resolveProvisioningContextUser(): UserInfo | null;
     isInviterActive(id: string | null | undefined): boolean;
@@ -419,7 +419,7 @@ describe('MJ-132 MagicLinkService.provisionUser finds the invitee in the databas
         internals = newService().Internals;
         iso = asProvider(new FakeTransactionalProvider());
         vi.spyOn(internals, 'ensureAppAccess').mockResolvedValue(undefined);
-        ensureRoleAndApp = vi.spyOn(internals, 'ensureRoleAndApp').mockResolvedValue(true);
+        ensureRoleAndApp = vi.spyOn(internals, 'ensureRoleAndApp').mockResolvedValue({ Ok: true, LostInsertRace: false });
         createScopedUser = vi.spyOn(internals, 'createScopedUser').mockResolvedValue(created);
     });
 
@@ -530,12 +530,12 @@ describe('MJ-132 ensureRoleAndApp', () => {
     it.each([
         ['the role read', [failed(), ok([])]],
         ['the application read', [ok([]), failed()]],
-    ])('returns false when %s fails, and writes nothing', async (_label, results) => {
+    ])('reports a failure, not a lost race, when %s fails, and writes nothing', async (_label, results) => {
         const iso = new FakeTransactionalProvider();
         vi.spyOn(RunView.prototype, 'RunViews').mockResolvedValue(results as Awaited<ReturnType<RunView['RunViews']>>);
         const { Internals } = newService();
 
-        expect(await Internals.ensureRoleAndApp(A, ROLE_ID, APP_ID, contextUser, asProvider(iso))).toBe(false);
+        expect(await Internals.ensureRoleAndApp(A, ROLE_ID, APP_ID, contextUser, asProvider(iso))).toEqual({ Ok: false, LostInsertRace: false });
         expect(events.filter((e) => e.startsWith('save:'))).toEqual([]);
     });
 
@@ -548,7 +548,7 @@ describe('MJ-132 ensureRoleAndApp', () => {
         });
         const { Internals } = newService();
 
-        expect(await Internals.ensureRoleAndApp(A, ROLE_ID, APP_ID, contextUser, asProvider(iso))).toBe(true);
+        expect(await Internals.ensureRoleAndApp(A, ROLE_ID, APP_ID, contextUser, asProvider(iso))).toEqual({ Ok: true, LostInsertRace: false });
         expect(providers).toEqual([iso]);
         expect(events).toEqual(['save:MJ: User Roles', 'save:MJ: User Applications']);
     });
@@ -889,6 +889,15 @@ describe('MJ-132 RedeemInvite spends the use only when provisioning succeeds', (
             .toEqual(['lookup-finished', 'begin']);
     });
 
+    it('the redemption lookup asks for the invite e-mail with IgnoreRecentMiss and ReportReadErrors', async () => {
+        const findUser = vi.spyOn(cache, 'FindUser');
+        await redeem();
+        expect(findUser).toHaveBeenCalled();
+        for (const call of findUser.mock.calls) {
+            expect(call).toEqual([{ Email: NEW_EMAIL }, { IgnoreRecentMiss: true, ReportReadErrors: true }]);
+        }
+    });
+
     it('a failed invitee lookup returns server_error and opens no transaction', async () => {
         vi.spyOn(cache, 'FindUser').mockRejectedValueOnce(new Error('database read failed'));
 
@@ -956,6 +965,65 @@ describe('MJ-132 RedeemInvite spends the use only when provisioning succeeds', (
         expect(isoProviders[0].ReleaseIndependentInstance).toHaveBeenCalledTimes(1);
         expect(isoProviders[1].RollbackTransaction).toHaveBeenCalledTimes(1);
         expect(isoProviders[1].ReleaseIndependentInstance).toHaveBeenCalledTimes(1);
+    });
+
+    it('a PostgreSQL unique failure, recognised only by its typed violation, also triggers the single retry', async () => {
+        onSave = async (entityName, entity) => {
+            if (entityName !== 'MJ: Users') {
+                return undefined;
+            }
+            db.PutUser(D, NEW_EMAIL);
+            db.Grant(D, INVITED_ROLE);
+            inviteRow.UseCount = 1;
+            // PostgreSQL's caller-safe message names no key, so only the typed violation reads as a lost race.
+            entity.LatestResult = {
+                CompleteMessage: 'A User with this Email already exists.',
+                ConstraintViolation: { Kind: 'unique', EntityName: 'MJ: Users', FieldNames: ['Email'], RelatedEntityName: null },
+            };
+            return false;
+        };
+
+        const result = await redeem();
+
+        expect(result).toEqual(expect.objectContaining({ success: false, errorCode: 'consumed' }));
+        expect(isoProviders).toHaveLength(2);
+    });
+
+    it('a double submit for an existing user lacking the role redeems both uses of a two-use link', async () => {
+        inviteRow.MaxUses = 2;
+        db.PutUser(D, NEW_EMAIL); // exists, without the invited role
+        roleAndAppResults = [ok([]), ok([{ ID: 'ua-1' }])];
+        let firstCommitDone!: () => void;
+        const firstCommitted = new Promise<void>((resolve) => {
+            firstCommitDone = resolve;
+        });
+        let roleSaves = 0;
+        afterCommit = () => {
+            roleAndAppResults = [ok([{ ID: 'ur-1' }]), ok([{ ID: 'ua-1' }])];
+            firstCommitDone();
+        };
+        onSave = async (entityName, entity) => {
+            if (entityName !== 'MJ: User Roles') {
+                return undefined;
+            }
+            roleSaves += 1;
+            if (roleSaves === 1) {
+                return undefined;
+            }
+            await firstCommitted; // the unique index lock holds the second insert until the first commits
+            entity.LatestResult = {
+                CompleteMessage: 'A User Role with this User and Role already exists.',
+                ConstraintViolation: { Kind: 'unique', EntityName: 'MJ: User Roles', FieldNames: ['UserID', 'RoleID'], RelatedEntityName: null },
+            };
+            return false;
+        };
+
+        const results = await Promise.all([redeem(), redeem()]);
+
+        expect(results.map((r) => (r.success ? 'success' : r.errorCode))).toEqual(['success', 'success']);
+        expect(inviteRow.UseCount).toBe(2);
+        expect(isoProviders).toHaveLength(3); // the winner, the loser's rolled-back attempt, the loser's retry
+        expect(isoProviders.every((p) => p.TransactionDepth === 0)).toBe(true);
     });
 
     it('a deadlock-victim failure on the new-user insert also triggers the single retry', async () => {
