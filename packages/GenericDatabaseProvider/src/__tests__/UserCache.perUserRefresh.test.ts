@@ -52,6 +52,8 @@ class FakeDatabase {
     AfterNextStampRead: (() => void) | null = null;
     /** While set, an unfiltered user read returns what the table held when it was issued, but only once this settles. */
     HoldFullUserRead: Promise<void> | null = null;
+    /** While set, an unfiltered `vwUserRoles` read returns what the table held when it was issued, but only once this settles. */
+    HoldFullRoleRead: Promise<void> | null = null;
     /** One-shot: the next filtered `vwUserRoles` read is taken when issued and delivered once this settles. */
     HoldNextFilteredRoleRead: Promise<void> | null = null;
     /** Set when a read is being held by {@link HoldNextFilteredRoleRead}. */
@@ -204,6 +206,7 @@ function fakeProvider(options?: { untrusted?: boolean }): RefreshProvider {
             sqlCalls.push({ Sql: sql, ContextUser: contextUser });
             const rows = db.Execute(sql); // the snapshot is taken now
             if (db.HoldFullUserRead !== null && /vwUsers\]?$/.test(sql)) await db.HoldFullUserRead; // and delivered later, as a long read is
+            if (db.HoldFullRoleRead !== null && /vwUserRoles\]?$/.test(sql)) await db.HoldFullRoleRead;
             const roleHold = db.HoldNextFilteredRoleRead;
             if (roleHold !== null && /vwUserRoles\]? WHERE /.test(sql)) {
                 db.HoldNextFilteredRoleRead = null;
@@ -1599,6 +1602,175 @@ describe('UserCache catches up on changes it cannot name (MJ-126)', () => {
             vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 48 * 3600000 });
             await cache.RefreshIfChangedInDatabase(true);
             expect(cache.UserByID(C)?.Email).toBe('linus@example.org');
+        });
+    });
+
+    describe('a change that needs a full reload while an older one is reading', () => {
+        /** Releases whatever hold a case left in place, so a failing case cannot stall the ones after it. */
+        let releaseHold: (() => void) | null = null;
+        afterEach(() => {
+            releaseHold?.();
+            releaseHold = null;
+        });
+
+        /** Holds the next unfiltered user read after its snapshot; returns the release. */
+        function holdFullUserRead(): () => void {
+            let finish!: () => void;
+            db.HoldFullUserRead = new Promise<void>((resolve) => { finish = resolve; });
+            releaseHold = () => { db.HoldFullUserRead = null; finish(); };
+            return releaseHold;
+        }
+
+        it('keeps a bulk update that arrives after a prior full snapshot', async () => {
+            store.SharedAcrossProcesses = false;
+            const release = holdFullUserRead();
+            const pending = cache.RefreshNow();
+            try {
+                await until(() => db.FullUserReads > 0, 'held full snapshot');
+                for (let i = 0; i <= UserCache.MaxUsersPerPartialRefresh; i++) {
+                    const id = crowdID(i);
+                    db.PutUser(id, 'bulk' + i + '@example.org');
+                    raise('MJ: Users', 'save', { ID: id }, { SaveSubType: 'create' });
+                }
+                await settle();
+            } finally {
+                release();
+                await pending;
+            }
+            await until(() => cache.UserByID(crowdID(0))?.Email === 'bulk0@example.org', 'the trailing full reload');
+            for (let i = 0; i <= UserCache.MaxUsersPerPartialRefresh; i++) {
+                expect(cache.UserByID(crowdID(i))?.Email).toBe('bulk' + i + '@example.org');
+            }
+            expect(db.FullUserReads).toBe(2);
+        });
+
+        it.each([200, 201])('explicitly refreshes a batch of %i after a prior full snapshot', async (size) => {
+            store.SharedAcrossProcesses = false;
+            const release = holdFullUserRead();
+            const pending = cache.RefreshNow();
+            let requested: Promise<void> | undefined;
+            try {
+                await until(() => db.FullUserReads > 0, 'held full snapshot');
+                for (let i = 0; i < size; i++) {
+                    db.PutUser(crowdID(i), 'bulk' + i + '@example.org');
+                }
+                requested = cache.RefreshUsers(Array.from({ length: size }, (_, i) => crowdID(i)));
+                await settle();
+            } finally {
+                release();
+                await pending;
+                await requested;
+            }
+            await settle();
+            expect(cache.UserByID(crowdID(0))?.Email).toBe('bulk0@example.org');
+            expect(cache.UserByID(crowdID(size - 1))?.Email).toBe('bulk' + (size - 1) + '@example.org');
+        });
+
+        it('a second bulk deactivation during the first one\'s reload is applied too, without Redis', async () => {
+            store.SharedAcrossProcesses = false;
+            const group = (g: number): string[] => Array.from({ length: 201 }, (_, i) => crowdID(g * 1000 + i));
+            for (const id of [...group(1), ...group(2)]) db.PutUser(id, id + '@example.org');
+            await cache.RefreshNow();
+            db.Statements = [];
+            const release = holdFullUserRead();
+            try {
+                for (const id of group(1)) {
+                    db.PutUser(id, id + '@example.org', false);
+                    raise('MJ: Users', 'save', { ID: id }, { SaveSubType: 'update' });
+                }
+                await until(() => db.FullUserReads === 1, 'the first bulk reload is reading');
+                for (const id of group(2)) {
+                    db.PutUser(id, id + '@example.org', false);
+                    raise('MJ: Users', 'save', { ID: id }, { SaveSubType: 'update' });
+                }
+                await settle();
+            } finally {
+                release();
+            }
+            await until(() => db.FullUserReads === 2, 'the trailing reload');
+            await until(() => group(2).every((id) => cache.UserByID(id)?.IsActive === false), 'the second group inactive');
+            expect(group(1).filter((id) => cache.UserByID(id)?.IsActive !== false)).toEqual([]);
+        });
+
+        it('a role renamed while a full reload reads the role assignments is picked up', async () => {
+            store.SharedAcrossProcesses = false;
+            let finish!: () => void;
+            db.HoldFullRoleRead = new Promise<void>((resolve) => { finish = resolve; });
+            const pending = cache.RefreshNow();
+            try {
+                await until(() => db.FullRoleReads > 0, 'held role snapshot');
+                db.RenameRole(MEMBER_ROLE, 'New label');
+                raise('MJ: Roles', 'save', { ID: MEMBER_ROLE, Name: 'New label' }, { SaveSubType: 'update', ChangedFieldNames: ['Name'] });
+                await settle();
+            } finally {
+                db.HoldFullRoleRead = null;
+                finish();
+                await pending;
+            }
+            await until(() => roleNames(cache.UserByID(A))[0] === 'New label', 'the trailing full reload');
+        });
+
+        it('requests arriving during one held read share one trailing read; plain RefreshNow callers still join', async () => {
+            store.SharedAcrossProcesses = false;
+            const release = holdFullUserRead();
+            const pending = cache.RefreshNow();
+            await until(() => db.FullUserReads > 0, 'held full snapshot');
+            const joined = cache.RefreshNow();
+            const first = cache.RefreshUsers(Array.from({ length: 201 }, (_, i) => crowdID(i)));
+            const second = cache.RefreshUsers(Array.from({ length: 201 }, (_, i) => crowdID(500 + i)));
+            release();
+            await Promise.all([pending, joined, first, second]);
+            expect(db.FullUserReads).toBe(2);
+        });
+
+        it('a request before the read in flight issued its user query joins it', async () => {
+            store.SharedAcrossProcesses = false;
+            let releaseRoles!: () => void;
+            db.HoldNextFilteredRoleRead = new Promise<void>((resolve) => { releaseRoles = resolve; });
+            const perUser = cache.RefreshUsers([B]); // the full reload waits for this per-user read first
+            await until(() => db.FilteredRoleReadHeld, 'held per-user read');
+            const full = cache.RefreshNow();
+            const fresh = cache.RefreshUsers(Array.from({ length: 201 }, (_, i) => crowdID(i)));
+            releaseRoles();
+            await Promise.all([perUser, full, fresh]);
+            expect(db.FullUserReads).toBe(1);
+        });
+
+        it('a trailing read that fails rejects, so the batch is retried and applied', async () => {
+            store.SharedAcrossProcesses = false;
+            const release = holdFullUserRead();
+            const pending = cache.RefreshNow();
+            await until(() => db.FullUserReads > 0, 'held full snapshot');
+            for (let i = 0; i <= UserCache.MaxUsersPerPartialRefresh; i++) {
+                db.PutUser(crowdID(i), 'bulk' + i + '@example.org');
+                raise('MJ: Users', 'save', { ID: crowdID(i) }, { SaveSubType: 'create' });
+            }
+            await settle();
+            db.FailFullUserReads = 1; // the trailing read fails
+            release();
+            await pending;
+            await until(() => cache.UserByID(crowdID(0))?.Email === 'bulk0@example.org', 'the retried reload');
+            expect(db.FullUserReads).toBe(3);
+        });
+
+        it('a host reloadAll is called once the older read settles, not joined to it', async () => {
+            store.SharedAcrossProcesses = false;
+            const release = holdFullUserRead();
+            const pending = cache.RefreshNow();
+            await until(() => db.FullUserReads > 0, 'held full snapshot');
+            let calledWhileReading: boolean | undefined;
+            const reloadAll = vi.fn(async () => {
+                calledWhileReading = db.HoldFullUserRead !== null;
+                await cache.RefreshNow();
+            });
+            const requested = cache.RefreshUsers(Array.from({ length: 201 }, (_, i) => crowdID(i)), reloadAll);
+            await settle();
+            expect(reloadAll).not.toHaveBeenCalled();
+            release();
+            await Promise.all([pending, requested]);
+            expect(reloadAll).toHaveBeenCalledOnce();
+            expect(calledWhileReading).toBe(false);
+            expect(db.FullUserReads).toBe(2);
         });
     });
 
