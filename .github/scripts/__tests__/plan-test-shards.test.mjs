@@ -408,7 +408,8 @@ describe('planShards — intra-package Vitest splitting', () => {
         const workflow = readFileSync(join(SCRIPTS_DIR, '..', 'workflows', 'test.yml'), 'utf8');
         const threshold = workflow.match(/plan-test-shards\.mjs\s+[^\n]*--split-above=(\d+)/);
         expect(threshold).not.toBeNull();
-        const options = { ...table, splitThresholdSeconds: Number(threshold[1]), commands: allCmds };
+        const splitThresholdSeconds = Number(threshold[1]);
+        const options = { ...table, splitThresholdSeconds, commands: allCmds };
 
         for (const shardCount of [6, 8]) {
             const full = planShards(allNames, shardCount, options);
@@ -416,11 +417,14 @@ describe('planShards — intra-package Vitest splitting', () => {
         }
 
         // Exercise the checked-in workflow and timing table together. A single slow package
-        // should use two idle runners without also running the whole package via Turbo.
+        // should split across idle runners without also running the whole package via Turbo.
         for (const name of ['@memberjunction/ng-conversations', '@memberjunction/server']) {
             const scoped = planShards([name, '@memberjunction/ng-shared'], 8, options);
             const splitShards = scoped.filter((s) => s.splitPackages);
-            expect(splitShards.map((s) => s.splitPackages).sort()).toEqual([`${name}:1/2`, `${name}:2/2`]);
+            const expectedCount = Math.ceil((table.packages[name] + 3) / splitThresholdSeconds);
+            expect(expectedCount).toBeGreaterThanOrEqual(2);
+            const expectedSplits = Array.from({ length: expectedCount }, (_, i) => `${name}:${i + 1}/${expectedCount}`);
+            expect(splitShards.map((s) => s.splitPackages).sort()).toEqual(expectedSplits);
             expect(allPackages(scoped)).toEqual(['@memberjunction/ng-shared']);
         }
     });

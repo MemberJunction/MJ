@@ -620,6 +620,11 @@ export class RunViewParams {
      *
      * Cost is `1 + K` queries for K named collections, regardless of row count.
      *
+     * Each collection's query reads **every** child of **every** parent in the result set, unpaged:
+     * the child entity's `UserViewMaxRows` cap does not apply, because a collection either holds all
+     * of its children or the load throws. When child sets are large, limit the number of parents
+     * (`MaxRows`, a narrower `ExtraFilter`, or keyset pages with `AfterKey`) rather than relying on a cap.
+     *
      * @remarks
      * Omitted by default. Nothing loads children unless you ask, which keeps grids and pickers —
      * the overwhelming majority of view usage — free of any child-loading cost.

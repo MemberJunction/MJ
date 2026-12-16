@@ -44,6 +44,12 @@ On green pushes and scheduled runs on `next`, CI saves successful uncached whole
 
 The provisional estimate only affects where a whole package runs. Selection, worker count and split eligibility remain independent. Already split suites do not produce whole-package timings. Review their actual legs separately. A local dry run found 19 unweighted packages among 372 test tasks. That alone does not say any of them are slow.
 
+### Unit test cache inputs
+
+On [the push after #7845](https://github.com/MemberJunction/MJ/actions/runs/49695508448/job/153081591180), 332 of 333 test tasks hit the cache. AI Agents alone took 539 seconds of the 550-second step. Its [Turbo inputs](../../../packages/AI/Agents/turbo.json) now name the limits inventory CSV and sweep script individually. A local `pnpm exec turbo run test --filter=@memberjunction/ai-agents --dry=json` showed that editing the twelve unrelated documentation and CI files together kept the same test hash. Editing either limits file changed it.
+
+The [root input guard](../../../.github/scripts/check-turbo-root-inputs.mjs) checks literal paths under `docs/` and `.github/`. Use a recursive directory input for scans or computed filenames. If the sweep starts loading local helpers, include them in the test inputs and update the guard test that checks its imports. The live sweep still scans package sources and runs independently in CI.
+
 ## Integration test distribution
 
 The [offline replay](../../../.github/scripts/integration-shard-audit.mjs) calls the production partitioner. It checks exact historical server test identities and order, keeps explicit overrides and excludes ordered client work and the isolated benchmark. It learns from earlier SQL Server timings and scores later runs on both databases. Run the committed example on this suite revision with Node 24.
