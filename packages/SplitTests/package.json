@@ -1,0 +1,43 @@
+{
+  "name": "@memberjunction/split-tests",
+  "type": "module",
+  "version": "6.3.0-edge.4",
+  "description": "MemberJunction: Core Split Tests Engine — deterministic stratified audience partitioning with MJ: Lists write-back, sticky assignment, anonymous-to-principal promotion, HMAC-signed cross-channel carryover tokens, Bayesian & frequentist statistics, multi-armed bandits with burn-in floors and guardrail kill-switches, Predictive Studio and Guided Tours hooks, and Core Actions.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "/dist"
+  ],
+  "scripts": {
+    "build": "tsc && tsc-alias -f",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "author": "MemberJunction.com",
+  "license": "BUSL-1.1",
+  "dependencies": {
+    "@memberjunction/actions": "6.3.0-edge.4",
+    "@memberjunction/actions-base": "6.3.0-edge.4",
+    "@memberjunction/core": "6.3.0-edge.4",
+    "@memberjunction/core-entities": "6.3.0-edge.4",
+    "@memberjunction/global": "6.3.0-edge.4",
+    "@memberjunction/lists": "6.3.0-edge.4",
+    "@memberjunction/lists-base": "6.3.0-edge.4",
+    "@memberjunction/split-tests-client": "6.3.0-edge.4"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  }
+}
