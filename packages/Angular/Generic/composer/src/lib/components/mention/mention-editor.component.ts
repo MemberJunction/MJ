@@ -717,6 +717,14 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
    * Handle keydown events
    */
   OnKeyDown(event: KeyboardEvent): void {
+    // While an open menu is awaiting a scope refresh, MentionSuggestions has been cleared to block
+    // stale selection; consume plain Enter here so it cannot fall through to the empty-menu send
+    // branch and submit an unfinished draft before replacement suggestions arrive.
+    if (event.key === 'Enter' && !event.shiftKey && this.ShowMentionDropdown && this.scopeRefreshPending) {
+      event.preventDefault();
+      return;
+    }
+
     // Enter alone: Send message. The dropdown only earns Enter when it has something to pick. A
     // button-opened menu stays open on an empty result set (so the press is not a silent no-op),
     // which made "showing but empty" reachable for the first time — and there Enter was neither

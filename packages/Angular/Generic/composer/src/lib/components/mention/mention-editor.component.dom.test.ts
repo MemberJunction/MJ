@@ -641,7 +641,7 @@ describe('HasMyAgentsInScope evaluation and reset (MJ-P1-3)', () => {
         expect(f.componentInstance.MentionSuggestions).toEqual([alpine]);
     });
 
-    it('clears stale rows immediately on TriggerProviders replacement so Tab cannot insert a previous-scope suggestion while replacement is pending', async () => {
+    it('clears stale rows immediately on TriggerProviders replacement so Tab cannot select and Enter cannot send while replacement is pending', async () => {
         const alpha: MentionSuggestion = {
             type: 'agent',
             id: 'alpha-id',
@@ -679,6 +679,8 @@ describe('HasMyAgentsInScope evaluation and reset (MJ-P1-3)', () => {
         }
 
         const f = mount([new InitialProvider()]);
+        const enterSpy = vi.fn();
+        f.componentInstance.EnterPressed.subscribe(enterSpy);
         await typeText(f, '@Al');
         expect(f.componentInstance.ShowMentionDropdown).toBe(true);
         expect(f.componentInstance.MentionSuggestions).toEqual([alpha]);
@@ -697,6 +699,17 @@ describe('HasMyAgentsInScope evaluation and reset (MJ-P1-3)', () => {
         expect(onSelectedSpy).not.toHaveBeenCalled();
         expect(f.componentInstance.getMentionChipsData()).toEqual([]);
 
+        // Pressing plain Enter in the editor while the scope refresh is pending must be consumed
+        // rather than falling through to the empty-menu send path and submitting '@Al'
+        const editorEl = f.componentInstance.EditorRef.nativeElement;
+        const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+        editorEl.dispatchEvent(enterEvent);
+        f.detectChanges();
+        expect(enterEvent.defaultPrevented).toBe(true);
+        expect(enterSpy).not.toHaveBeenCalled();
+        expect(f.componentInstance.ShowMentionDropdown).toBe(true);
+        expect(editorEl.textContent).toBe('@Al');
+
         // Once the replacement resolves, Alpine becomes visible and selectable
         pendingReplacement.resolve?.([alpine]);
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -705,6 +718,27 @@ describe('HasMyAgentsInScope evaluation and reset (MJ-P1-3)', () => {
 
         expect(f.componentInstance.ShowMentionDropdown).toBe(true);
         expect(f.componentInstance.MentionSuggestions).toEqual([alpine]);
+
+        // Once a subsequent refresh finishes empty (keeping the menu open via an active filter),
+        // plain Enter still sends as before.
+        const emptyProvider = new (class extends ComposerTriggerProvider {
+            public override readonly TriggerChar = '@';
+            public override readonly Key = 'empty-after-refresh';
+            public override async GetSuggestions(): Promise<MentionSuggestion[]> {
+                return [];
+            }
+        })();
+        f.componentRef.setInput('TriggerProviders', [emptyProvider]);
+        f.detectChanges();
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        await f.whenStable();
+        f.detectChanges();
+
+        const sendEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+        editorEl.dispatchEvent(sendEvent);
+        f.detectChanges();
+        expect(enterSpy).toHaveBeenCalledTimes(1);
+        expect(enterSpy).toHaveBeenCalledWith('@Al');
     });
 
     it('mixed @ providers negative case: probes empty fallback provider on non-empty @Al under my-agents and switches to All with Alpine visible', async () => {
