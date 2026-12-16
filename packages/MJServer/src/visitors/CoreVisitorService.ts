@@ -913,22 +913,23 @@ function mergeConsentCategoriesConservatively(
     if (persistedIsMalformed || incomingIsMalformed) {
         return { analytics: false, enrichment: false };
     }
-    const merged: Record<string, boolean> = {};
+    const merged = new Map<string, boolean>();
     const applyEntries = (source: Record<string, boolean> | null | undefined): void => {
         if (!source) {
             return;
         }
         for (const [category, rawAllowed] of Object.entries(source)) {
-            if (rawAllowed === undefined) {
+            if (rawAllowed === undefined || category === '__proto__' || category === 'constructor' || category === 'prototype') {
                 continue;
             }
             const normalized = rawAllowed === true;
-            merged[category] = merged[category] === false || !normalized ? false : true;
+            const prev = merged.get(category);
+            merged.set(category, prev === false || !normalized ? false : true);
         }
     };
     applyEntries(persisted);
     applyEntries(incoming);
-    return merged;
+    return Object.fromEntries(merged);
 }
 
 /**

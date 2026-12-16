@@ -1,6 +1,6 @@
 import { ComponentFixture } from '@angular/core/testing';
 import { EMPTY } from 'rxjs';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, Mock, vi } from 'vitest';
 import { RunViewParams } from '@memberjunction/core';
 import { MJPageEntity, MJSplitTestEntity, MJSplitTestGoalEntity, MJSplitTestVariantEntity, ResourceData } from '@memberjunction/core-entities';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -29,13 +29,13 @@ interface AgentTool {
     Handler: (params: Record<string, unknown>) => Promise<unknown>;
 }
 
-type TestRow = Partial<MJSplitTestEntity> & { Save: ReturnType<typeof vi.fn>; Revert: ReturnType<typeof vi.fn> };
+type TestRow = Partial<MJSplitTestEntity> & { Save: Mock<() => Promise<boolean>>; Revert: Mock<() => boolean> };
 
 function testRow(id: string, name: string, status: MJSplitTestEntity['Status'], saveOk = true): TestRow {
     return {
         ID: id, Name: name, Slug: name.toLowerCase().replace(/\s+/g, '-'), Status: status, TargetKind: 'Page', PartitionStrategy: 'Thompson Sampling', MinSampleSizePerVariant: 1000,
         ConfidenceThreshold: 0.95, AttributionWindowHours: 168, StartedAt: new Date(START), EndedAt: null, WinnerVariantID: null,
-        Save: vi.fn(async () => saveOk), Revert: vi.fn(),
+        Save: vi.fn(async () => saveOk), Revert: vi.fn(() => true),
     };
 }
 
@@ -71,7 +71,8 @@ function createProvider(tests: TestRow[]) {
     const world = buildWorld();
     return CreateFakeProvider<object>({
         runViewResults: (params: RunViewParams) => {
-            const forTest = (params.ExtraFilter ?? '').includes(TEST_ID);
+            const filterText = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
+            const forTest = filterText.includes(TEST_ID);
             switch (params.EntityName) {
                 case 'MJ: Split Tests': return tests;
                 case 'MJ: Pages': return PAGES;

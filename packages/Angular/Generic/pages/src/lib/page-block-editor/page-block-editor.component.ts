@@ -284,14 +284,25 @@ export class PageBlockEditorComponent {
     }
 
     public OnObjectListItemInput(key: string, index: number, itemKey: string, value: PageJsonValue | undefined): void {
+        if (itemKey === '__proto__' || itemKey === 'constructor' || itemKey === 'prototype') {
+            return;
+        }
         const items = PropValueAsObjectList(this.SelectedBlock?.Props[key]).map((item) => ({ ...item }));
-        if (!items[index]) {
+        const target = items[index];
+        if (!target) {
             return;
         }
         if (value === undefined) {
-            delete items[index][itemKey];
+            if (Object.prototype.hasOwnProperty.call(target, itemKey)) {
+                delete target[itemKey];
+            }
         } else {
-            items[index][itemKey] = value;
+            Object.defineProperty(target, itemKey, {
+                value,
+                writable: true,
+                enumerable: true,
+                configurable: true,
+            });
         }
         this.updateSelectedProp(key, items);
     }

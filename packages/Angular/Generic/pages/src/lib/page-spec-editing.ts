@@ -198,11 +198,16 @@ export function RemoveBlockFromSpec(spec: IPageSpec, blockID: string): IPageSpec
         if (override.HiddenBlockIDs) {
             override.HiddenBlockIDs = override.HiddenBlockIDs.filter((id) => !IsSameBlockID(id, blockID));
         }
-        if (override.BlockPropOverrides) {
+        if (override.BlockPropOverrides && isSafePropertyKey(blockID) && Object.prototype.hasOwnProperty.call(override.BlockPropOverrides, blockID)) {
             delete override.BlockPropOverrides[blockID];
         }
     }
     return next;
+}
+
+/** Rejects prototype-polluting keys before bracket indexing or deletion. */
+function isSafePropertyKey(key: string | null | undefined): key is string {
+    return typeof key === 'string' && key.length > 0 && key !== '__proto__' && key !== 'constructor' && key !== 'prototype';
 }
 
 function removeBlockRecursive(blocks: IPageBlock[], blockID: string): IPageBlock[] {
@@ -214,14 +219,24 @@ function removeBlockRecursive(blocks: IPageBlock[], blockID: string): IPageBlock
 /** Sets one prop on a block; `undefined` removes the prop. */
 export function SetBlockProp(spec: IPageSpec, blockID: string, key: string, value: PageJsonValue | undefined): IPageSpec {
     const next = ClonePageSpec(spec);
+    if (!isSafePropertyKey(key)) {
+        return next;
+    }
     const block = FindBlock(next.Blocks, blockID);
     if (!block) {
         return next;
     }
     if (value === undefined) {
-        delete block.Props[key];
+        if (Object.prototype.hasOwnProperty.call(block.Props, key)) {
+            delete block.Props[key];
+        }
     } else {
-        block.Props[key] = value;
+        Object.defineProperty(block.Props, key, {
+            value,
+            writable: true,
+            enumerable: true,
+            configurable: true,
+        });
     }
     return next;
 }
@@ -323,18 +338,20 @@ export function IsValidVariantKey(key: string | null | undefined): key is string
 /** Adds an empty override for `key` (no-op if it exists or the key is invalid). */
 export function AddVariantOverride(spec: IPageSpec, key: string): IPageSpec {
     const next = ClonePageSpec(spec);
-    if (!IsValidVariantKey(key)) {
+    if (!isSafePropertyKey(key) || !IsValidVariantKey(key)) {
         return next;
     }
     next.VariantOverrides = next.VariantOverrides ?? {};
-    next.VariantOverrides[key] = next.VariantOverrides[key] ?? {};
+    if (!Object.prototype.hasOwnProperty.call(next.VariantOverrides, key)) {
+        next.VariantOverrides[key] = {};
+    }
     return next;
 }
 
 /** Removes the override for `key`; drops `VariantOverrides` entirely when it becomes empty. */
 export function RemoveVariantOverride(spec: IPageSpec, key: string): IPageSpec {
     const next = ClonePageSpec(spec);
-    if (next.VariantOverrides) {
+    if (next.VariantOverrides && isSafePropertyKey(key) && Object.prototype.hasOwnProperty.call(next.VariantOverrides, key)) {
         delete next.VariantOverrides[key];
         if (Object.keys(next.VariantOverrides).length === 0) {
             delete next.VariantOverrides;
@@ -343,12 +360,18 @@ export function RemoveVariantOverride(spec: IPageSpec, key: string): IPageSpec {
     return next;
 }
 
-/** Applies a patch function to one variant override (created on demand). */
+/** Applies a patch function to a fresh copy of one variant override (created on demand). */
 function patchVariant(spec: IPageSpec, key: string, patch: (override: IPageVariantOverride) => void): IPageSpec {
+    if (!isSafePropertyKey(key) || !IsValidVariantKey(key)) {
+        return ClonePageSpec(spec);
+    }
     const next = AddVariantOverride(spec, key);
-    const override = next.VariantOverrides?.[key];
-    if (override) {
-        patch(override);
+    const overrides = next.VariantOverrides;
+    const existing = overrides && Object.prototype.hasOwnProperty.call(overrides, key) ? overrides[key] : undefined;
+    const updated: IPageVariantOverride = existing ? { ...existing } : {};
+    patch(updated);
+    if (overrides) {
+        overrides[key] = updated;
     }
     return next;
 }
@@ -381,11 +404,19 @@ export function SetVariantBlockHidden(spec: IPageSpec, key: string, blockID: str
 
 /** Sets (or clears, for `null`/empty) a block's prop overrides in one variant. */
 export function SetVariantBlockPropOverrides(spec: IPageSpec, key: string, blockID: string, overrides: PageJsonObject | null): IPageSpec {
+    if (!isSafePropertyKey(blockID)) {
+        return ClonePageSpec(spec);
+    }
     return patchVariant(spec, key, (override) => {
-        const map = override.BlockPropOverrides ?? {};
+        const map: Record<string, PageJsonObject> = { ...(override.BlockPropOverrides ?? {}) };
         if (overrides && Object.keys(overrides).length > 0) {
-            map[blockID] = overrides;
-        } else {
+            Object.defineProperty(map, blockID, {
+                value: overrides,
+                writable: true,
+                enumerable: true,
+                configurable: true,
+            });
+        } else if (Object.prototype.hasOwnProperty.call(map, blockID)) {
             delete map[blockID];
         }
         if (Object.keys(map).length) {

@@ -175,7 +175,11 @@ export function MatchDomainRedirect(redirects: readonly IPageDomainRedirect[] | 
 function normalizeRedirectPath(path: string): string {
     const trimmed = (path ?? '').trim().toLowerCase().split('?')[0];
     const withSlash = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
-    return withSlash.length > 1 ? withSlash.replace(/\/+$/, '') : withSlash;
+    let end = withSlash.length;
+    while (end > 1 && withSlash[end - 1] === '/') {
+        end--;
+    }
+    return end === withSlash.length ? withSlash : withSlash.slice(0, end);
 }
 
 /**

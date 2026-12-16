@@ -54,7 +54,7 @@ describe('LoadAllWithKeyset', () => {
             Success: false,
             ErrorMessage: 'denied',
             Results: [],
-            UserViewID: '',
+            UserViewRunID: '',
             ExecutionTime: 0,
             RowCount: 0,
             TotalRowCount: 0,
