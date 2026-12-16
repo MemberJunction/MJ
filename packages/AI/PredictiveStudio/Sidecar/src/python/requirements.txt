@@ -7,7 +7,7 @@ fastapi==0.111.0
 uvicorn[standard]==0.30.1
 pydantic==2.7.4
 xgboost==2.0.3
-lightgbm==4.3.0
+lightgbm==4.6.0
 scikit-learn==1.4.2
 numpy==1.26.4
 pandas==2.2.2
