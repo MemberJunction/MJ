@@ -104,6 +104,17 @@ function createVisitorWorldProvider(platformKey = 'sqlserver') {
             async Save() {
                 const rows = tables[entityName] ?? [];
                 if (!state.ID) state.ID = formatUuid(randomUUID());
+                if (entityName === 'MJ: Visitors' && typeof state.VisitorKeyHash === 'string') {
+                    const dup = rows.find(
+                        (r) =>
+                            String(r.ID).toLowerCase() !== String(state.ID).toLowerCase() &&
+                            String(r.VisitorKeyHash ?? '').toLowerCase() === state.VisitorKeyHash.toLowerCase(),
+                    );
+                    if (dup) {
+                        entity.LatestResult = { CompleteMessage: 'UQ_Visitor_VisitorKeyHash violation' };
+                        return false;
+                    }
+                }
                 const idx = rows.findIndex((r) => String(r.ID).toLowerCase() === String(state.ID).toLowerCase());
                 if (idx >= 0) rows[idx] = { ...state };
                 else rows.push({ ...state });
@@ -178,7 +189,7 @@ describe('Visitors & Engagement Events Cross-Stack Integration', () => {
         const result = await runVisitorEngagementLifecycleCheck(provider);
         assert.equal(result.passed, true);
         assert.equal(result.platform, 'sqlserver');
-        assert.equal(result.assertionsPassed, 10);
+        assert.equal(result.assertionsPassed, 11);
     });
 
     it('verifies identical end-to-end visitor & engagement lifecycle under PostgreSQL lowercase UUID casing', async () => {
@@ -186,6 +197,6 @@ describe('Visitors & Engagement Events Cross-Stack Integration', () => {
         const result = await runVisitorEngagementLifecycleCheck(provider);
         assert.equal(result.passed, true);
         assert.equal(result.platform, 'postgresql');
-        assert.equal(result.assertionsPassed, 10);
+        assert.equal(result.assertionsPassed, 11);
     });
 });

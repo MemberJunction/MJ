@@ -539,6 +539,73 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
         );
         assert.equal(postForgetAttributed.length, 0);
         recordAssertion('gdpr-forget-visitor-erasure-verified');
+
+        // 9. Post-erasure isolation (widget link, PromoteVerifiedIdentity, RecordSelfAssertedIdentity) & idempotent tombstone race
+        const postForgetWidget = await CoreVisitorService.Instance.MergeWidgetVisitorIdentity(
+            {
+                RawVisitorKey: desktopCookie,
+                ApplicationID: VISITORS_ENGAGEMENT_WORLD.widgetApplicationID,
+                Principal: { EntityID: resolvedPrincipal.entityId, RecordID: resolvedPrincipal.recordId },
+            },
+            systemUser,
+            provider,
+        );
+        assert.equal(postForgetWidget.StampedConversations, 0);
+        assert.equal(postForgetWidget.CanonicalVisitorID, null);
+
+        const postForgetPromote = await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+            {
+                VisitorID: desktopVisitor.ID,
+                Principal: { EntityID: resolvedPrincipal.entityId, RecordID: resolvedPrincipal.recordId },
+                ResolutionSource: 'Login',
+            },
+            systemUser,
+            provider,
+        );
+        assert.equal(postForgetPromote.Success, false);
+        assert.equal(postForgetPromote.Reason, 'visitor_erased');
+
+        const postForgetSelfAsserted = await CoreVisitorService.Instance.RecordSelfAssertedIdentity(
+            { VisitorID: desktopVisitor.ID, ResolutionSource: 'Form Submit' },
+            systemUser,
+            provider,
+        );
+        assert.equal(postForgetSelfAsserted, null);
+
+        const duplicateTombstoneCookie = `dup-tombstone-${randomUUID()}`;
+        const [dupForget1, dupForget2] = await Promise.all([
+            fetch(`${baseUrl}/engagement/forget`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: allowedOrigin,
+                    cookie: `${VISITOR_COOKIE_NAME}=${duplicateTombstoneCookie}`,
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: activeKey,
+                },
+                body: JSON.stringify({}),
+            }),
+            fetch(`${baseUrl}/engagement/forget`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: allowedOrigin,
+                    cookie: `${VISITOR_COOKIE_NAME}=${duplicateTombstoneCookie}`,
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: activeKey,
+                },
+                body: JSON.stringify({}),
+            }),
+        ]);
+        assert.equal(dupForget1.status, 200);
+        assert.equal(dupForget2.status, 200);
+        const tombstoneVisitor = await CoreVisitorService.Instance.FindVisitorByRawKey(
+            duplicateTombstoneCookie,
+            systemUser,
+            provider,
+            { BypassCache: true },
+        );
+        assert.ok(tombstoneVisitor);
+        assert.equal(tombstoneVisitor.IsErased, true);
+        recordAssertion('post-erasure-isolation-and-tombstone-idempotency-verified');
     });
 
     return {
@@ -1120,6 +1187,60 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
                 provider,
             );
             assert.equal(postForgetAttributed.length, 0);
+
+            const postForgetPromote = await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+                {
+                    VisitorID: desktopVisitor.ID,
+                    Principal: syntheticPrincipal,
+                    ResolutionSource: 'Login',
+                },
+                systemUser,
+                provider,
+            );
+            assert.equal(postForgetPromote.Success, false);
+            assert.equal(postForgetPromote.Reason, 'visitor_erased');
+
+            const postForgetSelf = await CoreVisitorService.Instance.RecordSelfAssertedIdentity(
+                { VisitorID: desktopVisitor.ID, ResolutionSource: 'Form Submit' },
+                systemUser,
+                provider,
+            );
+            assert.equal(postForgetSelf, null);
+
+            const dupTombstoneCookie = `db-dup-tombstone-${tag}`;
+            const [dupForget1, dupForget2] = await Promise.all([
+                fetch(`${baseUrl}/engagement/forget`, {
+                    method: 'POST',
+                    headers: {
+                        'content-type': 'application/json',
+                        origin: allowedOrigin,
+                        cookie: `${VISITOR_COOKIE_NAME}=${dupTombstoneCookie}`,
+                        [PUBLIC_ENDPOINT_KEY_HEADER]: activeKey,
+                    },
+                    body: JSON.stringify({}),
+                }),
+                fetch(`${baseUrl}/engagement/forget`, {
+                    method: 'POST',
+                    headers: {
+                        'content-type': 'application/json',
+                        origin: allowedOrigin,
+                        cookie: `${VISITOR_COOKIE_NAME}=${dupTombstoneCookie}`,
+                        [PUBLIC_ENDPOINT_KEY_HEADER]: activeKey,
+                    },
+                    body: JSON.stringify({}),
+                }),
+            ]);
+            assert.equal(dupForget1.status, 200);
+            assert.equal(dupForget2.status, 200);
+            const dupTombstoneRow = await CoreVisitorService.Instance.FindVisitorByRawKey(
+                dupTombstoneCookie,
+                systemUser,
+                provider,
+                { BypassCache: true },
+            );
+            assert.ok(dupTombstoneRow);
+            assert.equal(dupTombstoneRow.IsErased, true);
+            createdVisitorIds.push(dupTombstoneRow.ID);
             recordAssertion('db-gdpr-forget-visitor-erasure');
         });
 
