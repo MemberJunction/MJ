@@ -55,6 +55,8 @@ describe('EngagementBeaconSchema', () => {
             cookieSameSite: 'Lax',
             secureCookies: true,
             returnVisitorKeyInResponse: false,
+            trustProxyHeaders: false,
+            trustCloudflareHeaders: false,
         });
     });
 
@@ -81,11 +83,15 @@ describe('EngagementBeaconSchema', () => {
             cookieSameSite: 'None',
             secureCookies: '0',
             cookieDomain: '.example.com',
+            trustProxyHeaders: 'true',
+            trustCloudflareHeaders: '1',
         });
         expect(parsed.requireOptInWhenJurisdictionUnknown).toBe(false);
         expect(parsed.returnVisitorKeyInResponse).toBe(true);
         expect(parsed.cookieSameSite).toBe('None');
         expect(parsed.secureCookies).toBe(false);
         expect(parsed.cookieDomain).toBe('.example.com');
+        expect(parsed.trustProxyHeaders).toBe(true);
+        expect(parsed.trustCloudflareHeaders).toBe(true);
     });
 });

@@ -355,6 +355,8 @@ export function MountEngagementBeaconPublicRoute(
         SecureCookies: beaconConfig?.secureCookies ?? true,
         CookieDomain: beaconConfig?.cookieDomain,
         ReturnVisitorKeyInResponse: beaconConfig?.returnVisitorKeyInResponse ?? false,
+        TrustProxyHeaders: beaconConfig?.trustProxyHeaders ?? false,
+        TrustCloudflareHeaders: beaconConfig?.trustCloudflareHeaders ?? false,
         ...options,
     });
     log.LogIf('verbose', `[Visitors] Public engagement beacon registered at ${mountPath}/events and ${mountPath}/beacon`);

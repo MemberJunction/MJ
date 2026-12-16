@@ -165,8 +165,14 @@ export interface EngagementBeaconGuardOptions {
     RateLimiter?: IPublicRateLimiter | PublicEdgeRateLimiter;
     /** Optional pre-configured {@link PublicClientIdentityResolver} for proxy IP/geo extraction. */
     IdentityResolver?: PublicClientIdentityResolver;
-    /** Whether to trust reverse-proxy forwarding and geo headers (`X-Forwarded-For`, `CF-IPCountry`) when determining client IP and country (default true). */
+    /** Whether to trust reverse-proxy forwarding and non-Cloudflare geo headers (`X-Forwarded-For`, `CloudFront-Viewer-Country`, `X-Vercel-IP-Country`) from 1 upstream proxy hop (default `false`, fail-closed). */
     TrustProxyHeaders?: boolean;
+    /** Whether to trust Cloudflare headers (`CF-Connecting-IP` and `CF-IPCountry`) when the peer is a trusted proxy (default `false`, fail-closed). */
+    TrustCloudflareHeaders?: boolean;
+    /** Optional CIDR/IP allowlist of trusted upstream reverse proxies forwarded to {@link PublicClientIdentityResolver}. */
+    TrustedProxyCIDRs?: readonly string[];
+    /** Optional explicit number of trusted reverse-proxy hops forwarded to {@link PublicClientIdentityResolver}. */
+    TrustedProxyCount?: number;
     /** Endpoint cache TTL in milliseconds (default {@link DEFAULT_PUBLIC_ENDPOINT_CACHE_TTL_MS}). */
     CacheTtlMs?: number;
     /** Optional HMAC secret forwarded to {@link PublicEdgeGuard} for signed honeypot tokens. */
@@ -555,28 +561,26 @@ function createBeaconEndpointResolver(options: EngagementBeaconGuardOptions): Pu
     return new PublicEndpointResolver({ CacheTtlMs: cacheTtlMs });
 }
 
-function readFallbackCountryCode(req: Request): string | null {
-    const raw = ReadRequestHeader(req as PublicHttpRequestLike, 'x-mj-country');
-    if (!raw) {
-        return null;
-    }
-    const code = raw.trim().toUpperCase();
-    return /^[A-Z]{2}(-[A-Z0-9]{1,3})?$/.test(code) && code !== 'XX' && code !== 'T1' ? code : null;
-}
-
 function buildBeaconPublicEdgeGuard(options: EngagementBeaconGuardOptions): PublicEdgeGuard {
     if (options.Guard) {
         return options.Guard;
     }
-    const trustProxy = options.TrustProxyHeaders ?? true;
+    const trustedProxyCount =
+        options.TrustedProxyCount !== undefined
+            ? options.TrustedProxyCount
+            : options.TrustProxyHeaders === true
+              ? 1
+              : 0;
+    const trustCloudflare = options.TrustCloudflareHeaders === true;
     return new PublicEdgeGuard({
         EndpointResolver: createBeaconEndpointResolver(options),
         RateLimiter: adaptRateLimiter(options.RateLimiter),
         IdentityResolver:
             options.IdentityResolver ??
             new PublicClientIdentityResolver({
-                TrustedProxyCount: trustProxy ? 1 : 0,
-                TrustCloudflareHeaders: trustProxy,
+                TrustedProxyCIDRs: options.TrustedProxyCIDRs,
+                TrustedProxyCount: trustedProxyCount,
+                TrustCloudflareHeaders: trustCloudflare,
             }),
         TurnstileVerifier: options.TurnstileVerifier,
         HoneypotSecret: options.HoneypotSecret,
@@ -591,7 +595,7 @@ function buildBeaconPublicEdgeGuard(options: EngagementBeaconGuardOptions): Publ
  * Creates a fail-closed {@link PublicEdgeGuard} Express middleware backed by `MJ: Public Endpoints`:
  * publishable key verification, `Status === 'Active'`, fail-closed Origin/CORS allowlist,
  * `Content-Security-Policy: frame-ancestors`, max body bytes, sliding-window rate limiting,
- * bot blocking, honeypot trap defense, and trusted `Sec-GPC` / country extraction.
+ * bot blocking, Turnstile and honeypot defense, and trusted `Sec-GPC` / country extraction.
  *
  * `resolveRequestProvider` lets {@link CreateEngagementBeaconRouter} share one request-scoped provider between
  * the guard's endpoint lookup and the route handlers (defaults to a guard-private memoizing resolver).
@@ -601,7 +605,6 @@ export function CreatePublicEdgeGuardMiddleware(
     resolveRequestProvider: BeaconRequestProviderResolver = CreateBeaconRequestProviderResolver(options),
 ): RequestHandler {
     const guard = buildBeaconPublicEdgeGuard(options);
-    const trustProxy = options.TrustProxyHeaders ?? true;
 
     return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
         try {
@@ -615,7 +618,7 @@ export function CreatePublicEdgeGuardMiddleware(
                 return;
             }
             (req as PublicEdgeGuardedRequest).publicEdgeContext = result;
-            edgeContextByResponse.set(res, buildEdgeGuardContext(req, result, trustProxy));
+            edgeContextByResponse.set(res, buildEdgeGuardContext(req, result));
             next();
         } catch (err) {
             LogError(`[PublicEdgeGuard] Failed evaluating edge policy: ${err instanceof Error ? err.message : String(err)}`);
@@ -675,13 +678,13 @@ async function admitGuardedRequest(
 }
 
 /** Builds the evaluated edge context (endpoint, client IP, trusted country, `Sec-GPC`) for downstream handlers. */
-function buildEdgeGuardContext(req: Request, result: PublicEdgeGuardResult, trustProxy: boolean): PublicEdgeGuardContext {
+function buildEdgeGuardContext(req: Request, result: PublicEdgeGuardResult): PublicEdgeGuardContext {
     return {
         Endpoint: toPolicyRecordFromGuardResult(result),
         EdgeResult: result,
         Origin: ReadRequestOrigin(req.headers.origin),
         ClientIP: result.ClientIdentity?.ClientIp ?? req.ip ?? req.socket?.remoteAddress ?? 'unknown',
-        CountryCode: result.ClientIdentity?.CountryCode ?? (trustProxy ? readFallbackCountryCode(req) : null),
+        CountryCode: result.ClientIdentity?.CountryCode ?? null,
         GlobalPrivacyControl: ReadRequestHeader(req as PublicHttpRequestLike, 'sec-gpc') === '1',
     };
 }

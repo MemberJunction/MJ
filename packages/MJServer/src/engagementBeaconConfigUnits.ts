@@ -40,4 +40,8 @@ export const EngagementBeaconSchema = z.object({
    * HttpOnly, so exposing the same value to script is an explicit opt-in for cross-site deployments only.
    */
   returnVisitorKeyInResponse: ZodBooleanWithTransforms().default(false),
+  /** Trust reverse-proxy forwarding and non-Cloudflare geo headers from 1 upstream proxy hop (default false, fail-closed). */
+  trustProxyHeaders: ZodBooleanWithTransforms().default(false),
+  /** Trust Cloudflare headers (`CF-Connecting-IP` and `CF-IPCountry`) when behind a trusted Cloudflare proxy (default false, fail-closed). */
+  trustCloudflareHeaders: ZodBooleanWithTransforms().default(false),
 }).passthrough();

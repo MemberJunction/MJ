@@ -121,6 +121,8 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
             ResolveContextUser: async () => systemUser,
             RateLimiter: rateLimiter,
             SecureCookies: true,
+            TrustProxyHeaders: true,
+            TrustCloudflareHeaders: true,
         },
     );
     assert.equal(mountPath, '/engagement');
@@ -687,6 +689,8 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
                 ResolveContextUser: async () => systemUser,
                 RateLimiter: rateLimiter,
                 SecureCookies: true,
+                TrustProxyHeaders: true,
+                TrustCloudflareHeaders: true,
             },
         );
         assert.equal(mountPath, '/engagement');

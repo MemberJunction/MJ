@@ -87,6 +87,7 @@ describe('PublicClientIdentityResolver', () => {
         const resolver = new PublicClientIdentityResolver({
             TrustedProxyCIDRs: ['10.0.0.0/8', '172.16.0.0/12'],
             TrustedProxyCount: 1,
+            TrustCloudflareHeaders: true,
         });
 
         const identity = resolver.Resolve({
@@ -132,6 +133,21 @@ describe('PublicClientIdentityResolver', () => {
         const cfIdentity = cloudflareResolver.Resolve(spoofedReq);
         expect(cfIdentity.ClientIp).toBe('9.9.9.9');
         expect(cfIdentity.ResolvedFromProxy).toBe(true);
+    });
+
+    it('ignores spoofed CF-IPCountry when TrustCloudflareHeaders is false so CloudFront/Vercel geo headers remain authoritative', () => {
+        const nonCloudflareResolver = new PublicClientIdentityResolver({
+            TrustedProxyCIDRs: ['10.0.0.0/8'],
+            TrustCloudflareHeaders: false,
+        });
+        const identity = nonCloudflareResolver.Resolve({
+            headers: {
+                'cf-ipcountry': 'US',
+                'cloudfront-viewer-country': 'DE',
+            },
+            socket: { remoteAddress: '10.1.2.99' },
+        });
+        expect(identity.CountryCode).toBe('DE');
     });
 
     it('extracts allowlisted UTMs, click IDs, cookies, and hidden fields into PublicTrackingContext', () => {

@@ -272,6 +272,8 @@ describe('EngagementBeaconRouter — ApiRoute() mounting & PublicEdgeGuard enfor
             ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
             RateLimiter: rateLimiter,
             SecureCookies: true,
+            TrustProxyHeaders: true,
+            TrustCloudflareHeaders: true,
         });
 
         await withServer(app, async (baseUrl) => {
@@ -1082,6 +1084,8 @@ describe('/engagement/consent jurisdiction precedence and active-status enforcem
             ResolveProvider: () => store.provider,
             ResolveContextUser: async () => store.user,
             RateLimiter: new InMemoryPublicRateLimiter(),
+            TrustProxyHeaders: true,
+            TrustCloudflareHeaders: true,
         });
 
         await withServer(app, async (baseUrl) => {
@@ -1198,6 +1202,8 @@ describe('/engagement/consent jurisdiction precedence and active-status enforcem
             ResolveProvider: () => store.provider,
             ResolveContextUser: async () => store.user,
             RateLimiter: new InMemoryPublicRateLimiter(),
+            TrustProxyHeaders: true,
+            TrustCloudflareHeaders: true,
         });
 
         await withServer(app, async (baseUrl) => {
@@ -1270,6 +1276,8 @@ describe('/engagement/consent jurisdiction precedence and active-status enforcem
             ResolveProvider: () => store.provider,
             ResolveContextUser: async () => store.user,
             RateLimiter: new InMemoryPublicRateLimiter(),
+            TrustProxyHeaders: true,
+            TrustCloudflareHeaders: true,
             ...overrides,
         });
         return app;
@@ -1750,6 +1758,8 @@ describe('/engagement/events visitor-key minting: bots, cross-site cookies, and 
         MountEngagementBeaconRoute(app, {
             ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
             RateLimiter: new InMemoryPublicRateLimiter(),
+            TrustProxyHeaders: true,
+            TrustCloudflareHeaders: true,
             ...overrides,
         });
         return app;
@@ -2211,6 +2221,150 @@ describe('EngagementBeaconRouter — Turnstile and signed Honeypot enforcement (
             });
             expect(foreignRes.status).toBe(403);
             expect(((await foreignRes.json()) as { errorCode: string }).errorCode).toBe('turnstile_failed');
+        });
+    });
+});
+
+describe('EngagementBeaconRouter — untrusted proxy & Cloudflare header spoofing defense (TestRatchet)', () => {
+    it('prevents rotating CF-Connecting-IP from bypassing IP rate limits and X-MJ-Country from bypassing RequireOptInWhenJurisdictionUnknown', async () => {
+        const endpoint: PublicEdgePolicyRecord = {
+            ID: 'ep-rl',
+            PublicKey: 'pk_live_spoof_guard',
+            Status: 'Active',
+            AllowAnyOrigin: false,
+            AllowedOrigins: JSON.stringify(['https://marketing.example.com']),
+            AllowedFrameDomains: null,
+            RequireTurnstile: false,
+            Configuration: { MaxBodyBytes: 4096, RateLimit: { WindowMs: 60_000, MaxRequests: 1 } },
+        };
+        const app = express();
+        // Simulate an L7 reverse proxy (e.g. AWS ALB / Nginx) where X-Forwarded-For is trusted, NOT Cloudflare
+        MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
+            TrustProxyHeaders: true,
+        });
+
+        await withServer(app, async (baseUrl) => {
+            const first = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36',
+                    'x-forwarded-for': '198.51.100.42',
+                    'cf-connecting-ip': '203.0.113.1',
+                    'x-mj-country': 'US',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({ EventType: 'Page View' }),
+            });
+            expect(first.status).toBe(202);
+            // Unstandardized X-MJ-Country header must not defeat RequireOptInWhenJurisdictionUnknown
+            expect(first.headers.get('set-cookie')).toBeNull();
+
+            const second = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36',
+                    'x-forwarded-for': '198.51.100.42',
+                    'cf-connecting-ip': '203.0.113.2',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({ EventType: 'Page View' }),
+            });
+            // Rotating CF-Connecting-IP behind a non-Cloudflare proxy must not bypass MaxRequests=1
+            expect(second.status).toBe(429);
+        });
+    });
+
+    it('fails closed on proxy and Cloudflare headers by default when TrustProxyHeaders and TrustCloudflareHeaders are omitted', async () => {
+        const endpoint: PublicEdgePolicyRecord = {
+            ID: 'ep-default-closed',
+            PublicKey: 'pk_live_default_closed',
+            Status: 'Active',
+            AllowAnyOrigin: false,
+            AllowedOrigins: JSON.stringify(['https://marketing.example.com']),
+            AllowedFrameDomains: null,
+            RequireTurnstile: false,
+            Configuration: { MaxBodyBytes: 4096, RateLimit: { WindowMs: 60_000, MaxRequests: 1 } },
+        };
+        const app = express();
+        MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
+        });
+
+        await withServer(app, async (baseUrl) => {
+            const first = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36',
+                    'x-forwarded-for': '198.51.100.1',
+                    'cf-connecting-ip': '203.0.113.10',
+                    'cf-ipcountry': 'US',
+                    'cloudfront-viewer-country': 'US',
+                    'x-mj-country': 'US',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({ EventType: 'Page View' }),
+            });
+            expect(first.status).toBe(202);
+            // Proxy/geo headers are ignored by default -> unknown country -> no cookie minted under default RequireOptInWhenJurisdictionUnknown
+            expect(first.headers.get('set-cookie')).toBeNull();
+
+            const second = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36',
+                    'x-forwarded-for': '198.51.100.2',
+                    'cf-connecting-ip': '203.0.113.11',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({ EventType: 'Page View' }),
+            });
+            // Rotating X-Forwarded-For / CF-Connecting-IP must NOT bypass IP rate limiting when TrustProxyHeaders is false
+            expect(second.status).toBe(429);
+        });
+    });
+
+    it('ignores spoofed CF-IPCountry on non-Cloudflare proxies so CloudFront/Vercel geo headers remain authoritative', async () => {
+        const endpoint: PublicEdgePolicyRecord = {
+            ID: 'ep-cf-geo',
+            PublicKey: 'pk_live_cf_geo_spoof',
+            Status: 'Active',
+            AllowAnyOrigin: false,
+            AllowedOrigins: JSON.stringify(['https://marketing.example.com']),
+            AllowedFrameDomains: null,
+            RequireTurnstile: false,
+            Configuration: { MaxBodyBytes: 4096 },
+        };
+        const app = express();
+        MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
+            TrustProxyHeaders: true,
+        });
+
+        await withServer(app, async (baseUrl) => {
+            // Spoofed CF-IPCountry: US must NOT override authoritative CloudFront-Viewer-Country: DE (GDPR opt-in)
+            const res = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36',
+                    'cf-ipcountry': 'US',
+                    'cloudfront-viewer-country': 'DE',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({ EventType: 'Page View' }),
+            });
+            expect(res.status).toBe(202);
+            expect(res.headers.get('set-cookie')).toBeNull();
         });
     });
 });
