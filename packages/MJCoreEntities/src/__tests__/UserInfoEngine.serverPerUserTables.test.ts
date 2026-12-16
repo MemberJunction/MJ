@@ -742,6 +742,27 @@ describe('UserInfoEngine explicit provider selection (MJ-127)', () => {
         expect(rows.map(w => w.ID)).toEqual(['b']);
     });
 
+    it.each([false, true])('reconfiguring the same user with another provider (forceRefresh=%s) does not relabel the cached rows', async (force) => {
+        const alice = userOf(ALICE);
+        const a = providerOf('Network', 'a');
+        const b = new FakeProvider('Network', alice, 'b');
+        a.WorkspaceRows.push(new FakeWorkspace({ ID: 'w-a', UserID: ALICE }));
+        b.WorkspaceRows.push(new FakeWorkspace({ ID: 'w-b', UserID: ALICE }));
+        a.FavoriteRows.push(new FakeUserFavorite({ ID: 'fav-a', UserID: ALICE, __mj_CreatedAt: new Date('2026-05-01T00:00:00Z') }));
+        b.FavoriteRows.push(new FakeUserFavorite({ ID: 'fav-b', UserID: ALICE, __mj_CreatedAt: new Date('2026-05-01T00:00:00Z') }));
+        a.UserApplicationRows.push(new FakeUserApplication(a.UserApplicationRows, { ID: 'ua-a', UserID: ALICE, ApplicationID: APP_HOME, Sequence: 0 }));
+        b.UserApplicationRows.push(new FakeUserApplication(b.UserApplicationRows, { ID: 'ua-b', UserID: ALICE, ApplicationID: APP_ADMIN, Sequence: 0 }));
+        const engine = newEngine();
+        await engine.Config(false, alice, asProvider(a));
+        await engine.Config(force, alice, asProvider(b));
+
+        expect((await engine.LoadWorkspacesForUser(alice, asProvider(b))).map((w) => w.ID)).toEqual(['w-b']);
+        expect((await engine.LoadUserFavoritesForUser(alice, asProvider(b))).map((f) => f.ID)).toEqual(['fav-b']);
+        expect((await engine.LoadUserApplicationsForUser(alice, asProvider(b))).map((r) => r.ID)).toEqual(['ua-b']);
+        // The original binding is kept: A still reads its own rows.
+        expect((await engine.LoadWorkspacesForUser(alice, asProvider(a))).map((w) => w.ID)).toEqual(['w-a']);
+    });
+
     it('breaks sequence ties using the queried catalog', async () => {
         const alice = userOf(ALICE);
         const a = providerOf('Database', 'a');

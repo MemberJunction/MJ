@@ -1191,11 +1191,17 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    * Returns true when this engine holds client-side (`Network`) cached per-user rows
    * loaded for both `md` and `user` (so explicit-provider calls for another provider or user
    * do not silently return rows cached from `_loadedForProvider`).
+   *
+   * `md` must also be the provider this engine is actually bound to: `BaseEngine.SetProvider`
+   * is first-wins and a same-user `Config` may skip loading, so `_loadedForProvider` alone can
+   * name a provider that never supplied the cached rows. Every cached row came from the bound
+   * provider, so any other provider reads its own rows directly.
    */
   private servesCachedRowsFor(md: IMetadataProvider, user: UserInfo): boolean {
     return (
       md.ProviderType === 'Network' &&
       md === this._loadedForProvider &&
+      md === this.ProviderToUse &&
       Boolean(this._loadedForUserId) &&
       UUIDsEqual(this._loadedForUserId, user.ID)
     );
