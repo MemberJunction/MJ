@@ -60,8 +60,6 @@ minimumReleaseAgeExclude:
   - '@mj-biz-apps/*'
   - '@bluecypress/*'
   - '@askskip/*'
-  # Renovate security update: semver@7.8.6
-  - semver@7.8.6
 
 packages:
   - 'packages/*'
