@@ -182,18 +182,7 @@ function previewKeys(keys: string[]): string {
  * collection is free to change its children, so two of them must never hold the same instances.
  */
 async function planAssignments(query: CollectionQuery, children: BaseEntity[], contextUser?: UserInfo): Promise<Assignment[]> {
-    const foreignKey = query.Template.RelatedEntityJoinField;
-    const byParent = new Map<string, BaseEntity[]>();
-    for (const child of children) {
-        const key = normalizeKey(child.Get(foreignKey));
-        const bucket = byParent.get(key);
-        if (bucket) {
-            bucket.push(child);
-        } else {
-            byParent.set(key, [child]);
-        }
-    }
-
+    const byParent = bucketByParent(query, children);
     const handedOut = new Set<string>();
     const plan: Assignment[] = [];
     for (const member of query.Members) {
@@ -206,6 +195,48 @@ async function planAssignments(query: CollectionQuery, children: BaseEntity[], c
         });
     }
     return plan;
+}
+
+/**
+ * Buckets the children by the parent each one belongs to, keyed by the parent's normalised key.
+ *
+ * The database already decided that every returned row belongs to one of the query's parents, so a
+ * row is never dropped. Its key is matched exactly first. If that fails, the row came back through a
+ * case-insensitive collation (SQL Server's default), which treats `ACME-01` and `acme-01` as one key:
+ * it then goes to the one parent whose key matches it ignoring case. If no parent, or more than one,
+ * matches that way, the read throws rather than drop the row or guess its owner.
+ */
+function bucketByParent(query: CollectionQuery, children: BaseEntity[]): Map<string, BaseEntity[]> {
+    const foreignKey = query.Template.RelatedEntityJoinField;
+    const parentsIgnoringCase = new Map<string, string[]>();
+    for (const parentKey of query.SeenKeys) {
+        const folded = parentKey.toLowerCase();
+        parentsIgnoringCase.set(folded, [...(parentsIgnoringCase.get(folded) ?? []), parentKey]);
+    }
+
+    const byParent = new Map<string, BaseEntity[]>();
+    for (const child of children) {
+        const childKey = normalizeKey(child.Get(foreignKey));
+        const owner = query.SeenKeys.has(childKey)
+            ? childKey
+            : onlyParentIgnoringCase(query, childKey, parentsIgnoringCase.get(childKey.toLowerCase()) ?? []);
+        byParent.set(owner, [...(byParent.get(owner) ?? []), child]);
+    }
+    return byParent;
+}
+
+/** The single parent a child's key matches when case is ignored; throws when there is not exactly one. */
+function onlyParentIgnoringCase(query: CollectionQuery, childKey: string, candidates: string[]): string {
+    if (candidates.length === 1) {
+        return candidates[0];
+    }
+    const t = query.Template;
+    const problem = candidates.length === 0 ? 'matches none of the parents' : `matches ${candidates.length} parents when case is ignored`;
+    throw new Error(
+        `RelatedRecordCollection: failed to load related records — '${t.Name}' (${t.RelatedEntityName} for ` +
+            `${t.Owner.EntityInfo?.Name}): a row with ${t.RelatedEntityJoinField} '${childKey}' ${problem}, so its parent ` +
+            `cannot be told.`,
+    );
 }
 
 /**

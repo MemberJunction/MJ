@@ -27,6 +27,7 @@ import { Metadata } from '../generic/metadata';
 import { ProviderBase } from '../generic/providerBase';
 import type { IEntityDataProvider, IRunViewProvider, RunViewResult } from '../generic/interfaces';
 import type { RunViewParams } from '../views/runView';
+import type { UserInfo } from '../generic/securityInfo';
 import { ALL_ENTITY_DATA, PRODUCT_ENTITY_ID } from './mocks/MockEntityData';
 
 const MOCK_USER = { ID: 'u-1', Name: 'T', Email: 't@t', UserRoles: [] };
@@ -48,6 +49,10 @@ let table: ChildRow[] = [];
 let viewsRun: RunViewParams[] = [];
 /** When set, every read fails with this message. */
 let failReadsWith: string | null = null;
+/** When set, only reads with this `OrderBy` fail — the others succeed. */
+let failOrderBy: string | null = null;
+/** The acting user each `RunViews` call received. */
+let usersSeen: unknown[] = [];
 
 /** A parent declaring one database-backed collection keyed off `Name`, ordered by `Price`. */
 class Parent extends BaseEntity {
@@ -84,7 +89,8 @@ function makeProvider() {
         async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
             return runOne<T>(params);
         },
-        async RunViews<T>(params: RunViewParams[]): Promise<RunViewResult<T>[]> {
+        async RunViews<T>(params: RunViewParams[], contextUser?: unknown): Promise<RunViewResult<T>[]> {
+            usersSeen.push(contextUser);
             return params.map(p => runOne<T>(p));
         },
         SetCachedRecordName(): void { /* no-op */ },
@@ -94,8 +100,8 @@ function makeProvider() {
     /** Filters, orders and — like the real provider — caps unless told not to. */
     function runOne<T>(params: RunViewParams): RunViewResult<T> {
         viewsRun.push(params);
-        if (failReadsWith) {
-            return { Success: false, ErrorMessage: failReadsWith, Results: [], TotalRowCount: 0 } as unknown as RunViewResult<T>;
+        if (failReadsWith || (failOrderBy && params.OrderBy === failOrderBy)) {
+            return { Success: false, ErrorMessage: failReadsWith ?? 'this read failed', Results: [], TotalRowCount: 0 } as unknown as RunViewResult<T>;
         }
         const keys = keysInFilter(params.ExtraFilter);
         const matching = table.filter(r => keys.includes(r.Name.toLowerCase())).sort((a, b) => a.Price - b.Price);
@@ -143,6 +149,8 @@ beforeEach(() => {
     table = [];
     viewsRun = [];
     failReadsWith = null;
+    failOrderBy = null;
+    usersSeen = [];
 });
 
 describe('a parent with more children than the entity row cap (MJ#7823)', () => {
@@ -273,5 +281,27 @@ describe('loading through one reader', () => {
         await expect(ReadRelatedRecords([parent.Lines], undefined as unknown as IRunViewProvider)).rejects.toThrow(
             /Lines[\s\S]*no provider/,
         );
+    });
+
+    it('passes the acting user to the read, so row- and field-level security apply', async () => {
+        const provider = makeProvider();
+        const parent = makeSavedParent(provider, 'p1');
+        const actingUser = { ID: 'acting-user', Name: 'Acting' } as unknown as UserInfo;
+
+        await ReadRelatedRecords([parent.Lines], provider as unknown as IRunViewProvider, actingUser);
+
+        expect(usersSeen).toEqual([actingUser]);
+    });
+
+    it('changes no collection when only some of the reads fail', async () => {
+        const provider = makeProvider();
+        seedChildren('p1', 2);
+        const parent = makeSavedParent(provider, 'p1', ParentWithTwo) as ParentWithTwo;
+        failOrderBy = 'Price DESC'; // Charges fails, Lines succeeds
+
+        await expect(parent.LoadRelatedRecords()).rejects.toThrow(/Charges/);
+
+        expect(parent.Lines.IsLoaded).toBe(false);
+        expect(parent.Charges.IsLoaded).toBe(false);
     });
 });

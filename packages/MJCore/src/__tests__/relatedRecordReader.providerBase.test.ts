@@ -189,4 +189,58 @@ describe('ReadRelatedRecords through a real ProviderBase', () => {
 
         expect(parent.Lines.Items.map(i => i.Get('ID'))).toEqual(['c1']);
     });
+
+    describe('a case-insensitive database with non-UUID keys (PR #7843 review)', () => {
+        /** One parent `ACME-01`, and children whose foreign key differs from it only in case. */
+        async function seedAcme(provider: ServerProvider): Promise<Parent> {
+            provider.CaseInsensitive = true;
+            provider.Rows = [
+                { ID: 'c1', Name: 'ACME-01', Price: 1 },
+                { ID: 'c2', Name: 'Acme-01', Price: 2 },
+                { ID: 'c3', Name: 'acme-01', Price: 3 },
+            ];
+            return makeParent(provider, 'ACME-01');
+        }
+
+        it('Load(true) keeps every child the database returned', async () => {
+            const provider = new ServerProvider(entities);
+            const parent = await seedAcme(provider);
+
+            await parent.Lines.Load(true);
+
+            expect(parent.Lines.Items.map(i => i.Get('ID'))).toEqual(['c1', 'c2', 'c3']);
+        });
+
+        it('LoadRelatedRecords() keeps every child the database returned', async () => {
+            const provider = new ServerProvider(entities);
+            const parent = await seedAcme(provider);
+
+            await parent.LoadRelatedRecords();
+
+            expect(parent.Lines.Count).toBe(3);
+        });
+
+        it('the batch loader keeps every child the database returned', async () => {
+            const provider = new ServerProvider(entities);
+            const parent = await seedAcme(provider);
+
+            await LoadRelatedRecordsBatched([parent], ['Lines'], provider as unknown as IRunViewProvider, MOCK_USER);
+
+            expect(parent.Lines.Count).toBe(3);
+        });
+
+        it('throws rather than guess when a child fits two parents only by ignoring case', async () => {
+            const provider = new ServerProvider(entities);
+            provider.CaseInsensitive = true;
+            provider.Rows = [{ ID: 'c1', Name: '001XX000003DGBY', Price: 1 }];
+            const upper = await makeParent(provider, '001xx000003DGbY');
+            const lower = await makeParent(provider, '001xx000003DGby');
+
+            await expect(
+                LoadRelatedRecordsBatched([upper, lower], ['Lines'], provider as unknown as IRunViewProvider, MOCK_USER),
+            ).rejects.toThrow(/Lines[\s\S]*001XX000003DGBY/);
+            expect(upper.Lines.IsLoaded).toBe(false);
+            expect(lower.Lines.IsLoaded).toBe(false);
+        });
+    });
 });
