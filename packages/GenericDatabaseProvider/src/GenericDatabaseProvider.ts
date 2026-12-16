@@ -12899,19 +12899,55 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     private readEntityOrISAParentValue(entity: BaseEntity, fieldName: string): unknown {
-        const direct = entity.Get(fieldName);
+        const direct = this.readRawEntityFieldValue(entity, fieldName);
         if (direct !== undefined) {
             return direct;
         }
         const visited = new Set<BaseEntity>([entity]);
         for (let cur = entity.ISAParent; cur && !visited.has(cur); cur = cur.ISAParent) {
             visited.add(cur);
-            const val = cur.Get(fieldName);
+            const val = this.readRawEntityFieldValue(cur, fieldName);
             if (val !== undefined) {
                 return val;
             }
         }
         return undefined;
+    }
+
+    /**
+     * Reads a field's raw `EntityField.Value` for framework-internal write-side RLS evaluation.
+     *
+     * Deliberately bypasses `BaseEntity.Get()`: `Get()` runs the field-level-security read gate
+     * (`assertFieldReadable`) and throws `FieldSecurityError` for a column the current user may
+     * not read. The synthetic `newrow` projects EVERY physical column, so an entity combining
+     * write-side RLS with an FLS read-denied column (e.g. `MJ: Meetings.PasscodeHash`) would
+     * otherwise fail every save by a restricted user. `BaseEntity` documents that save/RLS
+     * machinery reads `EntityField.Value` directly; hydration leaves denied values empty for a
+     * restricted user, so no denied value can leak through this read. The value never leaves
+     * the server — it is bound as a parameter of the RLS check query.
+     *
+     * Mirrors `Get()` otherwise: IS-A parent-owned fields route to the authoritative parent
+     * instance, and string/number dates convert to `Date` (without mutating the field). Returns
+     * `undefined` when the field does not exist on this instance so the caller's IS-A parent
+     * walk still runs. Falls back to `Get()` only for lightweight stubs without `GetFieldByName`.
+     */
+    private readRawEntityFieldValue(entity: BaseEntity, fieldName: string): unknown {
+        if (typeof entity.GetFieldByName !== 'function') {
+            return entity.Get(fieldName);
+        }
+        const parent = entity.ISAParent;
+        if (parent && parent !== entity && entity.EntityInfo?.ParentEntityFieldNames?.has(fieldName)) {
+            return this.readRawEntityFieldValue(parent, fieldName);
+        }
+        const field = entity.GetFieldByName(fieldName);
+        if (!field) {
+            return undefined;
+        }
+        const value: unknown = field.Value;
+        if (field.EntityFieldInfo?.TSType === EntityFieldTSType.Date && (typeof value === 'string' || typeof value === 'number')) {
+            return new Date(value);
+        }
+        return value;
     }
 
     private static parsePersistedComputedRecordUuid(rawValue: unknown): string | null {

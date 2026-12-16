@@ -24,6 +24,7 @@ import { CreateSignatureWebhookHandler } from './rest/SignatureWebhookHandler.js
 import { CreateCommsWebhookHandler } from './rest/CommsWebhookHandler.js';
 import { CreateMediaStreamRouter } from './rest/MediaStreamHandler.js';
 import { CreateRealtimeSdpBrokerRouter } from './rest/RealtimeSdpBrokerHandler.js';
+import { CreateLiveKitWebhookRouter, LIVEKIT_WEBHOOK_ROUTE_PATH } from './rest/LiveKitWebhookHandler.js';
 import { CreateMagicLinkHandler, CreateMagicLinkJwksRouter, MagicLinkService, RegisterMagicLinkAuthProvider, MAGIC_LINK_MOUNT_PATH } from './auth/magicLink/index.js';
 import { CreateWidgetHandler, WIDGET_MOUNT_PATH } from './realtimeWidget/index.js';
 import { CreateRealtimeVerifyRouter, REALTIME_VERIFY_MOUNT_PATH, RealtimeSessionVerificationService } from './realtimeSessions/index.js';
@@ -123,6 +124,9 @@ export function MountPublicCoreRoutes(app: Application, publicUrl: string, log: 
         app.use(ApiRoute(REALTIME_SDP_EXCHANGE_PATH), cors<cors.CorsRequest>(), CreateRealtimeSdpBrokerRouter());
         log.LogIf('verbose', `[Realtime] WebRTC SDP broker registered at ${ApiRoute(REALTIME_SDP_EXCHANGE_PATH)}`);
     }
+
+    app.use(ApiRoute(LIVEKIT_WEBHOOK_ROUTE_PATH), cors<cors.CorsRequest>(), CreateLiveKitWebhookRouter());
+    log.LogIf('verbose', `[LiveKit] Public webhook route registered at ${ApiRoute(LIVEKIT_WEBHOOK_ROUTE_PATH)}`);
 
     const magicLink = mountMagicLinkPublic(app, publicUrl, log);
     routers.MagicLink = magicLink?.authenticatedRouter;

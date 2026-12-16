@@ -82,6 +82,9 @@ on:
       # changes one must run the lane; the tier selection treats any path outside packages/ that
       # matched this filter as "run".
       - '.github/scripts/wait-for-mjapi.sh'
+      - '.github/scripts/integration-sql-images.sh'
+      - '.github/scripts/integration-build.mjs'
+      - '.github/scripts/lockfile-inputs.mjs'
       - '.github/scripts/check-fls-wire-bundles-ran.mjs'
       - '.github/scripts/select-integration-tier.mjs'
       # The PostgreSQL lane's ratchet and its list: a PR that edits either must run that lane.
@@ -168,23 +171,45 @@ jobs:
       vectors: ${{ steps.filter.outputs.vectors }}
       pg: ${{ steps.filter.outputs.pg }}
       integration: ${{ steps.tier.outputs.integration }}
+      share: ${{ steps.tier.outputs.integration == 'true' && (steps.filter.outputs.exercise_shared == 'true' || steps.plan.outputs.share == 'true') }}
       fingerprint: ${{ steps.fingerprint.outputs.fingerprint }}
     steps:
+      # Non-PR events use fixed decisions below. A PR needs the tested tree and
+      # both parents. Only verification of a previous pass needs older history.
       - name: Checkout repo
+        if: github.event_name == 'pull_request'
         uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           filter: blob:none
           persist-credentials: false
+          # Only selection uses this checkout. Git reads the patch and base tree
+          # from commits. Keep metadata (including JSONType inputs) for Turbo.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/migrations/
+            !/migrations-pg/
       - name: Check changed paths
         id: filter
         env:
-          PR_BASE_REF: ${{ github.base_ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git fetch --no-tags origin "$PR_BASE_REF"
-            # --no-renames: a file moved out of a watched directory must list its old path too.
-            CHANGED="$(git diff --name-only --no-renames "origin/$PR_BASE_REF...HEAD")"
+            # Compare the tested merge to its first parent, as the fingerprint does.
+            # A rename out of a watched directory must list its old path too.
+            if ! parents=$(git rev-list --parents -n 1 HEAD) ||
+               [[ "$parents" != "$GITHUB_SHA $PR_BASE_SHA $PR_HEAD_SHA" ]] ||
+               ! CHANGED=$(git diff --name-only --no-renames HEAD^1 HEAD); then
+              echo "::warning::Cannot verify the PR merge diff. Running all integration gates."
+              printf '%s\n' uncertain=true exercise_shared=true codegen=true cachestack=true migrations=true vectors=true pg=gate >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            # Exercise a changed producer on its own PR, even before next has a seed index.
+            if grep -Fxq '.github/scripts/integration-build.mjs' <<< "$CHANGED"; then
+              echo "exercise_shared=true" >> "$GITHUB_OUTPUT"
+            fi
             # scripts/codegen-idempotency-check.mjs IS the gate: a change to it must run the gate,
             # or the gate cannot catch its own regressions. #4386's probe-cleanup hole sat cosmetic
             # and then went fatal under 6805744ae4 without a single run of the gate on the change
@@ -263,7 +288,7 @@ jobs:
       # merge's backstop.
       - name: Fingerprint the PR changes
         id: fingerprint
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.filter.outputs.uncertain != 'true'
         run: node .github/scripts/select-integration-tier.mjs fingerprint
 
       # The cache is only an index from fingerprint to run URL. The selection step verifies the
@@ -285,7 +310,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           FINGERPRINT: ${{ steps.fingerprint.outputs.fingerprint }}
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
+          if [[ "${{ github.event_name }}" != "pull_request" || "${{ steps.filter.outputs.uncertain }}" == "true" ]]; then
             echo "integration=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -295,6 +320,40 @@ jobs:
           npx --yes "turbo@${TURBO_VERSION:-2}" run build --dry=json "${FILTERS[@]}" > "$RUNNER_TEMP/build-graph.json" || true
           node .github/scripts/select-integration-tier.mjs --build-graph="$RUNNER_TEMP/build-graph.json" \
             --passed-marker=.integration-pass/run.txt --fingerprint="$FINGERPRINT" --pr="$PR_NUMBER"
+
+      # Compare the existing dry run to next's tiny index. A lookup also catches
+      # eviction of the actual seed. Neither a cache nor a planning failure gates tests.
+      - name: Locate next's build seed
+        id: seed
+        if: github.event_name == 'pull_request' && steps.tier.outputs.integration == 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/cache
+          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            turbo-v1-${{ runner.os }}-
+          lookup-only: true
+
+      - name: Read build seed index
+        id: index
+        if: github.event_name == 'pull_request' && steps.tier.outputs.integration == 'true' && steps.seed.outputs.cache-matched-key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/seed-hashes.txt
+          key: turbo-index-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            turbo-index-v1-${{ runner.os }}-
+
+      - name: Estimate rebuild size
+        id: plan
+        if: github.event_name == 'pull_request' && steps.tier.outputs.integration == 'true' && steps.seed.outcome == 'success'
+        continue-on-error: true
+        env:
+          SEED_KEY: ${{ steps.seed.outputs.cache-matched-key }}
+          INDEX_KEY: ${{ steps.index.outputs.cache-matched-key }}
+        run: node .github/scripts/integration-build.mjs plan "$RUNNER_TEMP/build-graph.json"
 
   # Lockfile preflight (MJ#4650). Every heavy job below installs for itself, so a lockfile that
   # does not resolve used to fail ALL of them — each after minutes, each under a name implying the
@@ -320,6 +379,18 @@ jobs:
     steps:
       - name: Checkout repo
         uses: actions/checkout@v7
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            **/package.json
+            /pnpm-lock.yaml
+            /pnpm-workspace.yaml
+            /patches/
+            /vendor/
+            /.github/scripts/lockfile-inputs.mjs
+      - name: Expand checkout for other pnpm inputs
+        run: node .github/scripts/lockfile-inputs.mjs || git sparse-checkout disable
 
       - name: Set up pnpm
         uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
@@ -384,9 +455,60 @@ jobs:
         working-directory: packages/AI/PredictiveStudio/Sidecar
         run: pnpm run test:python
 
-  integration-sqlserver:
-    name: Integration (SQL Server, deterministic)
+  # Only cold PRs pay for this runner. No matrix VM is allocated while it builds.
+  # A missing artifact (including a partial re-run) falls back to the normal seed.
+  integration-build:
+    name: Share a cold integration build
     needs: [changes, preflight]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.share == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    env:
+      TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
+      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+      TURBO_API: ${{ vars.TURBO_API }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+      - name: Restore the turbo build seed from next
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/cache
+          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            turbo-v1-${{ runner.os }}-
+
+      - name: Build and collect integration graph
+        run: |
+          read -ra FILTERS <<< "$INTEGRATION_BUILD_FILTERS"
+          npx turbo build "${FILTERS[@]}" --summarize
+          node .github/scripts/integration-build.mjs stage .turbo/runs/*.json
+
+      - name: Share this graph within the PR attempt
+        uses: actions/upload-artifact@v7
+        with:
+          name: integration-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/integration-build
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  integration-sqlserver:
+    name: SQL Server deterministic (${{ matrix.worker }})
+    # Each VM restores/migrates once. Keep the wire tests and their sequence-ordered
+    # server prerequisites together on one dedicated MJAPI database. The other VMs
+    # each have three isolated DB clones and share no CPU or SQL locks with that client.
+    strategy:
+      fail-fast: false
+      matrix:
+        worker: [1, 2, 3, client]
+    needs: [changes, preflight, integration-build]
     # Runs on PRs, merges, dispatch, and the NIGHTLY cron (with the mutation tier armed).
     # The weekly Sunday cron is the live-model lane's trigger — the deterministic suite
     # already ran that morning's nightly, so skip it there.
@@ -403,6 +525,8 @@ jobs:
     # from these env vars (LoadDbConfig falls back to DB_* when mj.config has no
     # databaseSettings block — which the repo-root config does not).
     env:
+      SQL_WORKER: ${{ matrix.worker }}
+      SQL_WORKERS: ${{ strategy.job-total }}
       DB_HOST: localhost
       DB_DATABASE: test
       DB_USERNAME: sa
@@ -434,56 +558,8 @@ jobs:
       - name: Create docker network
         run: docker network create -d bridge local-net
 
-      - name: Create SQL Server container
-        # Retried, because the image pull is a hard dependency on a registry we do not control
-        # and a blip here reds `next` for everyone. Observed 2026-10-28 (run 40784682308), with
-        # nothing about the job changed and no other container-creation failure in the previous
-        # 100 runs:
-        #     Unable to find image 'mcr.microsoft.com/mssql/server:2022-latest' locally
-        #     docker: Error response from daemon: Get "https://mcr.microsoft.com/v2/":
-        #       net/http: request canceled (Client.Timeout exceeded while awaiting headers)
-        # MCR was simply unreachable for 15s. Exit 125 — the container never started, so every
-        # later step skipped and the whole tier reported failure.
-        #
-        # `docker rm -f` between attempts: a partially-created container holds the `sql` name,
-        # and without this the retry would fail on the name conflict rather than retry the pull.
-        run: |
-          for attempt in 1 2 3; do
-            if docker run --rm -d --network local-net --name sql \
-                 -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=VeryStr0ngP@ssw0rd" \
-                 -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest; then
-              exit 0
-            fi
-            docker rm -f sql >/dev/null 2>&1 || true
-            if [ "$attempt" -lt 3 ]; then
-              echo "::warning::SQL Server container did not start (attempt ${attempt}/3) — retrying in $((attempt * 10))s."
-              sleep $((attempt * 10))
-            fi
-          done
-          echo "::error::Could not pull or start the SQL Server image after 3 attempts — see the docker error above."
-          exit 1
-
-      # Poll until SQL Server actually answers a query, rather than a blind sleep. A cold
-      # container that merely started (but is still doing recovery/tempdb setup) will accept
-      # a connection yet stall the first heavy transaction — which is what tripped the sync
-      # push's 15s request timeout. Waiting for a real `SELECT 1` before migrate/sync ensures
-      # those run against a warm server. ~60s budget (30 × 2s); fails the step if never ready.
-      - name: Wait for SQL Server to be ready
-        run: |
-          for i in $(seq 1 30); do
-            if docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-                 /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
-              echo "SQL Server is ready (attempt $i)."
-              exit 0
-            fi
-            echo "Waiting for SQL Server... (attempt $i/30)"
-            sleep 2
-          done
-          echo "SQL Server did not become ready within the timeout." >&2
-          exit 1
-
-      - name: Create SQL database
-        run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
+      - name: Pull images and boot SQL Server during setup and build
+        run: bash .github/scripts/integration-sql-images.sh start --boot
 
       - uses: ./.github/actions/mj-setup
         with:
@@ -508,8 +584,25 @@ jobs:
       # Every job here that builds with turbo carries the step, including the lanes no PR
       # reaches today, so a lane that later gains a PR trigger is already covered.
       # integration-turbo-seed.test.mjs holds that, and the key prefix, to test.yml's save key.
+      - name: Restore this attempt's integration graph
+        id: shared
+        if: github.event_name == 'pull_request' && needs.integration-build.result == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: integration-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/integration-build
+
+      - name: Install completed download in the local Turbo cache
+        id: install-graph
+        if: steps.shared.outcome == 'success'
+        continue-on-error: true
+        run: |
+          mkdir -p "$TURBO_CACHE_DIR"
+          cp "$RUNNER_TEMP/integration-build/"* "$TURBO_CACHE_DIR/"
+
       - name: Restore the turbo build seed from next
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.install-graph.outcome != 'success'
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
@@ -528,6 +621,12 @@ jobs:
         run: |
           read -ra FILTERS <<< "$INTEGRATION_BUILD_FILTERS"
           npx turbo build "${FILTERS[@]}"
+
+      - name: Require successful image pulls and SQL Server readiness
+        run: bash .github/scripts/integration-sql-images.sh wait
+
+      - name: Create SQL database
+        run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
 
       # ── Provisioned-DB snapshot cache (v4: includes pre-baked first-run scheduled jobs) ──
       # Migrate + the two sync pushes + Entity Vector Sync - Daily rebuild a byte-identical
@@ -819,7 +918,7 @@ jobs:
       # Gated on prebake.outcome == 'success' so a failed pre-bake never saves an incomplete v4 seed.
       - name: Snapshot the provisioned DB
         id: dbsnapshot
-        if: (github.event_name == 'push' || github.event_name == 'schedule') && steps.db.outputs.cache-hit != 'true' && steps.prebake.outcome == 'success'
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && steps.db.outputs.cache-hit != 'true' && steps.prebake.outcome == 'success' && matrix.worker == 'client'
         continue-on-error: true
         run: |
           rm -rf /tmp/mjdb
@@ -833,7 +932,7 @@ jobs:
           ls -lh /tmp/mjdb/test.bak
 
       - name: Save the provisioned-DB snapshot
-        if: (github.event_name == 'push' || github.event_name == 'schedule') && steps.db.outputs.cache-hit != 'true' && steps.dbsnapshot.outcome == 'success'
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && steps.db.outputs.cache-hit != 'true' && steps.dbsnapshot.outcome == 'success' && matrix.worker == 'client'
         continue-on-error: true
         uses: actions/cache/save@v6
         with:
@@ -855,11 +954,10 @@ jobs:
           echo "MJ_COMMS_HMAC_SECRET=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
           echo "MJ_MAGIC_LINK_PRIVATE_KEY=$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null | base64 | tr -d '\n')" >> "$GITHUB_ENV"
 
-      # Clone the provisioned [test] database into 3 isolated worker databases ([test_s1],
-      # [test_s2], [test_s3]) so the 101 pure-server deterministic bundles can execute across
-      # 3 LPT-balanced shards concurrently without cross-bundle mutation or entity-cache collisions,
-      # while [test] remains dedicated to MJAPI and the client-transport (+ wire-companion) worker.
+      # Only the client saves the shared snapshot above. Every server worker clones
+      # its own provisioned DB before MJAPI can mutate it, as in the single-VM lane.
       - name: Clone isolated worker databases for parallel server shards
+        if: matrix.worker != 'client'
         run: |
           docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
             /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b \
@@ -910,9 +1008,6 @@ jobs:
       # RUN_MUTATION_TESTS=1 on the nightly cron arms the save/delete cache-invalidation
       # checks — PR/push runs keep them Skipped (visible in the summary, never false-green).
       #
-      # Parallel sharding across 4 isolated databases (1 per vCPU on standard 4-core runners):
-      #   - server-1..3 run `--transport=server --shard=k/3` against `test_s1..3`
-      #   - client runs `--transport=client` against `test` (the DB served by MJAPI on :4000)
       - name: Run integration tier (mj test)
         env:
           MJ_API_KEY: mj-integration-ci-${{ github.run_id }}
@@ -941,7 +1036,7 @@ jobs:
           # Run the entire deterministic server suite with RLS session stamping on and fail on any unstamped caller label.
           MJ_RLS_STAMPING_CENSUS: '1'
         run: |
-          set -uo pipefail
+          set -euo pipefail
           SUITE_NAME="Integration Tests — Deterministic"
           rm -f /tmp/integration-shard-*.log /tmp/integration-shard-*.status /tmp/integration-shard-*.json /tmp/integration.log
 
@@ -957,7 +1052,7 @@ jobs:
             echo "[shard:${name}] Starting on DB=${db} args=($*)..."
             local rc=0
             DB_DATABASE="${db}" MJ_INTEGRATION_TEST=1 \
-              node packages/MJCLI/bin/run.js test suite "${SUITE_NAME}" --output "${json_file}" "$@" > "${log}" 2>&1 || rc=$?
+              node packages/MJCLI/bin/run.js test suite "${SUITE_NAME}" --format=json --output "${json_file}" "$@" > "${log}" 2>&1 || rc=$?
             local end_ts
             end_ts=$(date +%s)
             local elapsed=$((end_ts - start_ts))
@@ -991,23 +1086,35 @@ jobs:
           }
 
           IT128_NAME="IT128 - Performance and Agent Overhead Benchmark"
-          run_shard "server-1" "test_s1" --transport=server --shard=1/3 --exclude-test="${IT128_NAME}" &
-          PID_S1=$!
-          run_shard "server-2" "test_s2" --transport=server --shard=2/3 --exclude-test="${IT128_NAME}" &
-          PID_S2=$!
-          run_shard "server-3" "test_s3" --transport=server --shard=3/3 --exclude-test="${IT128_NAME}" &
-          PID_S3=$!
-          { wait_for_first_run_jobs; run_shard "client" "test" --transport=client; } &
-          PID_CLIENT=$!
+          SHARDS=()
+          if [[ "$SQL_WORKER" == client ]]; then
+            SHARDS+=(client)
+            wait_for_first_run_jobs
+            run_shard client test --transport=client
+          else
+            # One matrix entry is the client. The CLI applies the same deterministic
+            # LPT partition on every VM, then restores suite order within each shard.
+            DBS=(test_s1 test_s2 test_s3)
+            TOTAL=$(( (SQL_WORKERS - 1) * ${#DBS[@]} ))
+            PIDS=()
+            for slot in "${!DBS[@]}"; do
+              index=$(( (SQL_WORKER - 1) * ${#DBS[@]} + slot + 1 ))
+              SHARDS+=("server-$index")
+              run_shard "server-$index" "${DBS[$slot]}" --transport=server --shard="$index/$TOTAL" --exclude-test="$IT128_NAME" &
+              PIDS+=("$!")
+            done
+            for pid in "${PIDS[@]}"; do wait "$pid"; done
 
-          wait "${PID_S1}" "${PID_S2}" "${PID_S3}" "${PID_CLIENT}"
+            # Calibrate once, after all CPU/DB competition on this VM has ended.
+            if [[ "$SQL_WORKER" == 1 ]]; then
+              SHARDS+=(perf)
+              run_shard perf test_s1 --transport=server --test="$IT128_NAME"
+            fi
+          fi
 
-          # Run IT128 alone on a quiet runner after all parallel shards complete so sibling-shard
-          # CPU/DB bursts on the 4-vCPU VM cannot skew PB7–PB9 or the same-run calibration probes.
-          run_shard "perf" "test_s1" --transport=server --test="${IT128_NAME}"
-
+          echo "SQL_SHARDS=${SHARDS[*]}" >> "$GITHUB_ENV"
           OVERALL_EXIT=0
-          for SHARD in server-1 server-2 server-3 client perf; do
+          for SHARD in "${SHARDS[@]}"; do
             LOG="/tmp/integration-shard-${SHARD}.log"
             STATUS_FILE="/tmp/integration-shard-${SHARD}.status"
             RC=$(cut -f4 "${STATUS_FILE}")
@@ -1016,17 +1123,17 @@ jobs:
             cat "${LOG}"
             echo "::endgroup::"
             cat "${LOG}" >> /tmp/integration.log
-            if [ "${RC}" -ne 0 ]; then
+            if [[ "$RC" != 0 ]]; then
               OVERALL_EXIT=1
             fi
           done
 
           if [ "${OVERALL_EXIT}" -ne 0 ]; then
             echo "::error::One or more integration shards failed — summary of failing shards:"
-            for SHARD in server-1 server-2 server-3 client perf; do
+            for SHARD in "${SHARDS[@]}"; do
               STATUS_FILE="/tmp/integration-shard-${SHARD}.status"
               RC=$(cut -f4 "${STATUS_FILE}")
-              if [ "${RC}" -ne 0 ]; then
+              if [[ "$RC" != 0 ]]; then
                 echo "=== Failing shard: ${SHARD} (exit=${RC}) ==="
                 grep -E '(\[(SUITE_COMPLETE|SUMMARY|DURATION|FAILURES|SKIPPED)\]|✗|Error:)' "/tmp/integration-shard-${SHARD}.log" | tail -80 || true
               fi
@@ -1040,6 +1147,7 @@ jobs:
       # would leave every one of them unrun while the gate stays green. Same reasoning as the RLS
       # fixture check above: fail loudly when any of their checks skipped or none ran.
       - name: Verify the over-the-wire FLS bundles ran (IT92, IT134)
+        if: matrix.worker == 'client'
         run: node .github/scripts/check-fls-wire-bundles-ran.mjs /tmp/integration.log
 
       # Verify MJAPI itself observed zero unstamped SQL caller labels during the full deterministic run.
@@ -1060,9 +1168,9 @@ jobs:
         run: |
           node -e '
             const fs = require("node:fs");
-            const shards = ["server-1", "server-2", "server-3", "client", "perf"];
+            const shards = (process.env.SQL_SHARDS || "").split(" ").filter(Boolean);
             const lines = [
-              "## Integration tier result (4 parallel shards + quiet perf shard)",
+              `## SQL Server integration results (worker ${process.env.SQL_WORKER})`,
               "",
               "| Shard | Database | Flags | Exit | Wall Time | Suite Summary |",
               "| --- | --- | --- | --- | --- | --- |",
@@ -1074,29 +1182,22 @@ jobs:
               const statusPath = `/tmp/integration-shard-${shard}.status`;
               const jsonPath = `/tmp/integration-shard-${shard}.json`;
               const logPath = `/tmp/integration-shard-${shard}.log`;
-              if (!fs.existsSync(statusPath)) continue;
+              if (!fs.existsSync(statusPath)) {
+                console.error(`::error::Missing status for ${shard}`);
+                process.exitCode = 1;
+                continue;
+              }
 
               const [, db = "", flags = "", rc = "", elapsed = ""] =
                 fs.readFileSync(statusPath, "utf8").trim().split("\t");
               const logText = fs.existsSync(logPath) ? fs.readFileSync(logPath, "utf8") : "";
 
-              let parsed = null;
-              if (fs.existsSync(jsonPath)) {
-                try { parsed = JSON.parse(fs.readFileSync(jsonPath, "utf8")); } catch {}
-              }
-              if (!parsed && logText) {
-                const p = /"passedTests":\s*(\d+)/.exec(logText);
-                const f = /"failedTests":\s*(\d+)/.exec(logText);
-                const s = /"skippedTests":\s*(\d+)/.exec(logText);
-                const t = /"totalTests":\s*(\d+)/.exec(logText);
-                if (p && f && t) {
-                  parsed = {
-                    passedTests: Number(p[1]),
-                    failedTests: Number(f[1]),
-                    skippedTests: s ? Number(s[1]) : 0,
-                    totalTests: Number(t[1]),
-                  };
-                }
+              let parsed;
+              try { parsed = JSON.parse(fs.readFileSync(jsonPath, "utf8")); } catch {}
+              if (!parsed?.totalTests || parsed.testResults?.length !== parsed.totalTests ||
+                  parsed.failedTests !== 0 || (shard === "perf" && parsed.totalTests !== 1)) {
+                console.error(`::error::${shard} did not report a complete, passing suite`);
+                process.exitCode = 1;
               }
 
               let summaryCell = "(no summary line)";
@@ -1144,7 +1245,7 @@ jobs:
           '
 
       - name: Upload IT128 performance benchmark report
-        if: always()
+        if: always() && matrix.worker == 1
         uses: actions/upload-artifact@v4
         with:
           name: it128-performance-benchmark-${{ github.run_attempt }}
@@ -1166,14 +1267,29 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: mjapi-log-deterministic-${{ github.run_attempt }}
+          name: mjapi-log-deterministic-${{ matrix.worker }}-${{ github.run_attempt }}
           path: /tmp/mjapi.log
           if-no-files-found: ignore
           retention-days: 14
 
 
+  # Preserve the required check name and the pass-record verifier's job lookup.
+  # Keep intentional skips, but surface a failed matrix even when another worker passed.
+  integration-sqlserver-gate:
+    name: Integration (SQL Server, deterministic)
+    needs: [changes, preflight, integration-sqlserver]
+    if: |
+      !cancelled() && needs.preflight.result == 'success' &&
+      (github.event_name != 'schedule' || github.event.schedule == '0 6 * * *') &&
+      needs.changes.outputs.integration != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every SQL Server worker to pass
+        run: test "${{ needs.integration-sqlserver.result }}" = success
+
   # ── Deterministic tier on PostgreSQL ────────────────────────────────────────────────
-  # The same suite, the same 4-shard layout, against a PostgreSQL database built only from
+  # The same suite, the original single-VM layout, against a PostgreSQL database built only from
   # migrations-pg and the two metadata pushes. SQL Server stays the hard gate; this lane catches
   # what SQL Server cannot see: T-SQL in a check, a PG twin that lost metadata, a provider that
   # behaves differently (a COMMIT PostgreSQL silently turned into ROLLBACK was found this way).
@@ -1202,7 +1318,7 @@ jobs:
     #
     # `complete` is true only when there was no gap and the suite met the ratchet: the pass record
     # below needs it, so a run that left metadata out is never recorded as a full pass.
-    needs: [changes, preflight]
+    needs: [changes, preflight, integration-build]
     if: |
       !cancelled() && needs.preflight.result == 'success' &&
       (github.event_name != 'schedule' || github.event.schedule == '0 6 * * *') &&
@@ -1263,8 +1379,25 @@ jobs:
           create-explorer-env: 'false'
 
       # The turbo build seed from next, as in integration-sqlserver (see the comment there).
+      - name: Restore this attempt's integration graph
+        id: shared
+        if: github.event_name == 'pull_request' && needs.integration-build.result == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: integration-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/integration-build
+
+      - name: Install completed download in the local Turbo cache
+        id: install-graph
+        if: steps.shared.outcome == 'success'
+        continue-on-error: true
+        run: |
+          mkdir -p "$TURBO_CACHE_DIR"
+          cp "$RUNNER_TEMP/integration-build/"* "$TURBO_CACHE_DIR/"
+
       - name: Restore the turbo build seed from next
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.install-graph.outcome != 'success'
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
@@ -1422,7 +1555,7 @@ jobs:
           (cd packages/MJAPI && exec node dist/index.js > /tmp/pg-mjapi.log 2>&1) &
           .github/scripts/wait-for-mjapi.sh http://localhost:4000 /tmp/pg-mjapi.log 36 5 "$!"
 
-      # Same shards as the SQL Server job. A shard's exit code is not the verdict here: the
+      # Keep the original PostgreSQL shard count. A shard's exit code is not the verdict here: the
       # known-failures check below is. A shard that crashes leaves no JSON, which fails that check.
       - name: Run integration tier (mj test)
         env:
@@ -1519,10 +1652,10 @@ jobs:
   # skip, so it must not fail the run.
   record-integration-pass:
     name: Record that these PR changes passed
-    needs: [changes, integration-sqlserver, integration-postgres]
+    needs: [changes, integration-sqlserver-gate, integration-postgres]
     if: |
       !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.fingerprint != '' &&
-      needs.integration-sqlserver.result == 'success' &&
+      needs.integration-sqlserver-gate.result == 'success' &&
       needs.integration-postgres.result == 'success' && needs.integration-postgres.outputs.complete == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1596,53 +1729,9 @@ jobs:
         if: steps.prereq.outputs.READY == 'true'
         run: docker network create -d bridge local-net
 
-      - name: Create SQL Server container
+      - name: Pull SQL Server images during setup and build
         if: steps.prereq.outputs.READY == 'true'
-        # Retried, because the image pull is a hard dependency on a registry we do not control
-        # and a blip here reds `next` for everyone. Observed 2026-10-28 (run 40784682308), with
-        # nothing about the job changed and no other container-creation failure in the previous
-        # 100 runs:
-        #     Unable to find image 'mcr.microsoft.com/mssql/server:2022-latest' locally
-        #     docker: Error response from daemon: Get "https://mcr.microsoft.com/v2/":
-        #       net/http: request canceled (Client.Timeout exceeded while awaiting headers)
-        # MCR was simply unreachable for 15s. Exit 125 — the container never started, so every
-        # later step skipped and the whole tier reported failure.
-        #
-        # `docker rm -f` between attempts: a partially-created container holds the `sql` name,
-        # and without this the retry would fail on the name conflict rather than retry the pull.
-        run: |
-          for attempt in 1 2 3; do
-            if docker run --rm -d --network local-net --name sql \
-                 -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=VeryStr0ngP@ssw0rd" \
-                 -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest; then
-              exit 0
-            fi
-            docker rm -f sql >/dev/null 2>&1 || true
-            if [ "$attempt" -lt 3 ]; then
-              echo "::warning::SQL Server container did not start (attempt ${attempt}/3) — retrying in $((attempt * 10))s."
-              sleep $((attempt * 10))
-            fi
-          done
-          echo "::error::Could not pull or start the SQL Server image after 3 attempts — see the docker error above."
-          exit 1
-
-      - name: Wait for SQL Server to be ready
-        if: steps.prereq.outputs.READY == 'true'
-        run: |
-          for i in $(seq 1 30); do
-            if docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-                 /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
-              echo "SQL Server is ready (attempt $i)."
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "SQL Server did not become ready within the timeout." >&2
-          exit 1
-
-      - name: Create SQL database
-        if: steps.prereq.outputs.READY == 'true'
-        run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
+        run: bash .github/scripts/integration-sql-images.sh start
 
       - if: steps.prereq.outputs.READY == 'true'
         uses: ./.github/actions/mj-setup
@@ -1664,6 +1753,47 @@ jobs:
         run: |
           read -ra FILTERS <<< "$INTEGRATION_BUILD_FILTERS"
           npx turbo build "${FILTERS[@]}"
+
+      - name: Check SQL Server image pulls
+        if: steps.prereq.outputs.READY == 'true'
+        run: bash .github/scripts/integration-sql-images.sh wait
+
+      - name: Create SQL Server container
+        if: steps.prereq.outputs.READY == 'true'
+        # Retry transient container startup failures independently of the image pulls.
+        run: |
+          for attempt in 1 2 3; do
+            if docker run --rm -d --network local-net --name sql \
+                 -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=VeryStr0ngP@ssw0rd" \
+                 -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest; then
+              exit 0
+            fi
+            docker rm -f sql >/dev/null 2>&1 || true
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::SQL Server container did not start (attempt ${attempt}/3) — retrying in $((attempt * 10))s."
+              sleep $((attempt * 10))
+            fi
+          done
+          echo "::error::Could not start SQL Server after 3 attempts — see the docker error above."
+          exit 1
+
+      - name: Wait for SQL Server to be ready
+        if: steps.prereq.outputs.READY == 'true'
+        run: |
+          for i in $(seq 1 30); do
+            if docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
+                 /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
+              echo "SQL Server is ready (attempt $i)."
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "SQL Server did not become ready within the timeout." >&2
+          exit 1
+
+      - name: Create SQL database
+        if: steps.prereq.outputs.READY == 'true'
+        run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
 
       - name: Migrate + sync push (main and integration metadata)
         if: steps.prereq.outputs.READY == 'true'
@@ -1844,50 +1974,8 @@ jobs:
       - name: Create docker network
         run: docker network create -d bridge local-net
 
-      - name: Create SQL Server container
-        # Retried, because the image pull is a hard dependency on a registry we do not control
-        # and a blip here reds `next` for everyone. Observed 2026-10-28 (run 40784682308), with
-        # nothing about the job changed and no other container-creation failure in the previous
-        # 100 runs:
-        #     Unable to find image 'mcr.microsoft.com/mssql/server:2022-latest' locally
-        #     docker: Error response from daemon: Get "https://mcr.microsoft.com/v2/":
-        #       net/http: request canceled (Client.Timeout exceeded while awaiting headers)
-        # MCR was simply unreachable for 15s. Exit 125 — the container never started, so every
-        # later step skipped and the whole tier reported failure.
-        #
-        # `docker rm -f` between attempts: a partially-created container holds the `sql` name,
-        # and without this the retry would fail on the name conflict rather than retry the pull.
-        run: |
-          for attempt in 1 2 3; do
-            if docker run --rm -d --network local-net --name sql \
-                 -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=VeryStr0ngP@ssw0rd" \
-                 -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest; then
-              exit 0
-            fi
-            docker rm -f sql >/dev/null 2>&1 || true
-            if [ "$attempt" -lt 3 ]; then
-              echo "::warning::SQL Server container did not start (attempt ${attempt}/3) — retrying in $((attempt * 10))s."
-              sleep $((attempt * 10))
-            fi
-          done
-          echo "::error::Could not pull or start the SQL Server image after 3 attempts — see the docker error above."
-          exit 1
-
-      - name: Wait for SQL Server to be ready
-        run: |
-          for i in $(seq 1 30); do
-            if docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-                 /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
-              echo "SQL Server is ready (attempt $i)."
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "SQL Server did not become ready within the timeout." >&2
-          exit 1
-
-      - name: Create SQL database
-        run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
+      - name: Pull SQL Server images during setup and build
+        run: bash .github/scripts/integration-sql-images.sh start
 
       - uses: ./.github/actions/mj-setup
         with:
@@ -1907,6 +1995,43 @@ jobs:
         run: |
           read -ra FILTERS <<< "$INTEGRATION_BUILD_FILTERS"
           npx turbo build "${FILTERS[@]}"
+
+      - name: Check SQL Server image pulls
+        run: bash .github/scripts/integration-sql-images.sh wait
+
+      - name: Create SQL Server container
+        # Retry transient container startup failures independently of the image pulls.
+        run: |
+          for attempt in 1 2 3; do
+            if docker run --rm -d --network local-net --name sql \
+                 -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=VeryStr0ngP@ssw0rd" \
+                 -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest; then
+              exit 0
+            fi
+            docker rm -f sql >/dev/null 2>&1 || true
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::SQL Server container did not start (attempt ${attempt}/3) — retrying in $((attempt * 10))s."
+              sleep $((attempt * 10))
+            fi
+          done
+          echo "::error::Could not start SQL Server after 3 attempts — see the docker error above."
+          exit 1
+
+      - name: Wait for SQL Server to be ready
+        run: |
+          for i in $(seq 1 30); do
+            if docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
+                 /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
+              echo "SQL Server is ready (attempt $i)."
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "SQL Server did not become ready within the timeout." >&2
+          exit 1
+
+      - name: Create SQL database
+        run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
 
       # Restore the provisioned full DB snapshot (v4, including pre-baked first-run scheduled jobs)
       # instead of running cold migrate + two sync pushes (~7.8-8.7 min). Restore-only here;
@@ -2046,50 +2171,8 @@ jobs:
       - name: Create docker network
         run: docker network create -d bridge local-net
 
-      - name: Create SQL Server container
-        # Retried, because the image pull is a hard dependency on a registry we do not control
-        # and a blip here reds `next` for everyone. Observed 2026-10-28 (run 40784682308), with
-        # nothing about the job changed and no other container-creation failure in the previous
-        # 100 runs:
-        #     Unable to find image 'mcr.microsoft.com/mssql/server:2022-latest' locally
-        #     docker: Error response from daemon: Get "https://mcr.microsoft.com/v2/":
-        #       net/http: request canceled (Client.Timeout exceeded while awaiting headers)
-        # MCR was simply unreachable for 15s. Exit 125 — the container never started, so every
-        # later step skipped and the whole tier reported failure.
-        #
-        # `docker rm -f` between attempts: a partially-created container holds the `sql` name,
-        # and without this the retry would fail on the name conflict rather than retry the pull.
-        run: |
-          for attempt in 1 2 3; do
-            if docker run --rm -d --network local-net --name sql \
-                 -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=VeryStr0ngP@ssw0rd" \
-                 -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest; then
-              exit 0
-            fi
-            docker rm -f sql >/dev/null 2>&1 || true
-            if [ "$attempt" -lt 3 ]; then
-              echo "::warning::SQL Server container did not start (attempt ${attempt}/3) — retrying in $((attempt * 10))s."
-              sleep $((attempt * 10))
-            fi
-          done
-          echo "::error::Could not pull or start the SQL Server image after 3 attempts — see the docker error above."
-          exit 1
-
-      - name: Wait for SQL Server to be ready
-        run: |
-          for i in $(seq 1 30); do
-            if docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-                 /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
-              echo "SQL Server is ready (attempt $i)."
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "SQL Server did not become ready within the timeout." >&2
-          exit 1
-
-      - name: Create SQL database
-        run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
+      - name: Pull SQL Server images during setup and build
+        run: bash .github/scripts/integration-sql-images.sh start
 
       - uses: ./.github/actions/mj-setup
         with:
@@ -2107,6 +2190,43 @@ jobs:
 
       - name: Build CLI + CodeGen graph
         run: npx turbo build --filter=@memberjunction/cli --filter=@memberjunction/codegen-lib
+
+      - name: Check SQL Server image pulls
+        run: bash .github/scripts/integration-sql-images.sh wait
+
+      - name: Create SQL Server container
+        # Retry transient container startup failures independently of the image pulls.
+        run: |
+          for attempt in 1 2 3; do
+            if docker run --rm -d --network local-net --name sql \
+                 -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=VeryStr0ngP@ssw0rd" \
+                 -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest; then
+              exit 0
+            fi
+            docker rm -f sql >/dev/null 2>&1 || true
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::SQL Server container did not start (attempt ${attempt}/3) — retrying in $((attempt * 10))s."
+              sleep $((attempt * 10))
+            fi
+          done
+          echo "::error::Could not start SQL Server after 3 attempts — see the docker error above."
+          exit 1
+
+      - name: Wait for SQL Server to be ready
+        run: |
+          for i in $(seq 1 30); do
+            if docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
+                 /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
+              echo "SQL Server is ready (attempt $i)."
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "SQL Server did not become ready within the timeout." >&2
+          exit 1
+
+      - name: Create SQL database
+        run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
 
       # Restore the `base` DB snapshot (migrations + metadata/ ONLY — never metadata-optional/ or
       # ScheduledJobRun rows) instead of running cold migrate + sync push (~7.7 min). On PRs that
@@ -2283,21 +2403,8 @@ jobs:
       - name: Create docker network
         run: docker network create -d bridge local-net
 
-      - name: Create SQL Server container
-        run: docker run --rm -d --network local-net --name sql -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=VeryStr0ngP@ssw0rd" -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest
-
-      - name: Wait for SQL Server to be ready
-        run: |
-          for i in $(seq 1 30); do
-            if docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-                 /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
-              echo "SQL Server is ready (attempt $i)."
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "SQL Server did not become ready within the timeout." >&2
-          exit 1
+      - name: Pull SQL Server images during setup and build
+        run: bash .github/scripts/integration-sql-images.sh start
 
       - uses: ./.github/actions/mj-setup
         with:
@@ -2315,6 +2422,25 @@ jobs:
 
       - name: Build CLI + CodeGen + test framework
         run: npx turbo build --filter=@memberjunction/cli --filter=@memberjunction/codegen-lib --filter=@memberjunction/testing-integration
+
+      - name: Check SQL Server image pulls
+        run: bash .github/scripts/integration-sql-images.sh wait
+
+      - name: Create SQL Server container
+        run: docker run --rm -d --network local-net --name sql -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=VeryStr0ngP@ssw0rd" -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest
+
+      - name: Wait for SQL Server to be ready
+        run: |
+          for i in $(seq 1 30); do
+            if docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
+                 /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
+              echo "SQL Server is ready (attempt $i)."
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "SQL Server did not become ready within the timeout." >&2
+          exit 1
 
       # The rig creates, bootstraps and drops its own database; there is no "Create SQL database"
       # step. Each CLI step's full output goes to a temp directory the rig prints at start.
@@ -2353,50 +2479,8 @@ jobs:
       - name: Create docker network
         run: docker network create -d bridge local-net
 
-      - name: Create SQL Server container
-        # Retried, because the image pull is a hard dependency on a registry we do not control
-        # and a blip here reds `next` for everyone. Observed 2026-10-28 (run 40784682308), with
-        # nothing about the job changed and no other container-creation failure in the previous
-        # 100 runs:
-        #     Unable to find image 'mcr.microsoft.com/mssql/server:2022-latest' locally
-        #     docker: Error response from daemon: Get "https://mcr.microsoft.com/v2/":
-        #       net/http: request canceled (Client.Timeout exceeded while awaiting headers)
-        # MCR was simply unreachable for 15s. Exit 125 — the container never started, so every
-        # later step skipped and the whole tier reported failure.
-        #
-        # `docker rm -f` between attempts: a partially-created container holds the `sql` name,
-        # and without this the retry would fail on the name conflict rather than retry the pull.
-        run: |
-          for attempt in 1 2 3; do
-            if docker run --rm -d --network local-net --name sql \
-                 -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=VeryStr0ngP@ssw0rd" \
-                 -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest; then
-              exit 0
-            fi
-            docker rm -f sql >/dev/null 2>&1 || true
-            if [ "$attempt" -lt 3 ]; then
-              echo "::warning::SQL Server container did not start (attempt ${attempt}/3) — retrying in $((attempt * 10))s."
-              sleep $((attempt * 10))
-            fi
-          done
-          echo "::error::Could not pull or start the SQL Server image after 3 attempts — see the docker error above."
-          exit 1
-
-      - name: Wait for SQL Server to be ready
-        run: |
-          for i in $(seq 1 30); do
-            if docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-                 /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
-              echo "SQL Server is ready (attempt $i)."
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "SQL Server did not become ready within the timeout." >&2
-          exit 1
-
-      - name: Create SQL database
-        run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
+      - name: Pull SQL Server images during setup and build
+        run: bash .github/scripts/integration-sql-images.sh start
 
       - uses: ./.github/actions/mj-setup
         with:
@@ -2414,6 +2498,43 @@ jobs:
 
       - name: Build CLI + CodeGen graph
         run: npx turbo build --filter=@memberjunction/cli --filter=@memberjunction/codegen-lib
+
+      - name: Check SQL Server image pulls
+        run: bash .github/scripts/integration-sql-images.sh wait
+
+      - name: Create SQL Server container
+        # Retry transient container startup failures independently of the image pulls.
+        run: |
+          for attempt in 1 2 3; do
+            if docker run --rm -d --network local-net --name sql \
+                 -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=VeryStr0ngP@ssw0rd" \
+                 -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest; then
+              exit 0
+            fi
+            docker rm -f sql >/dev/null 2>&1 || true
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::SQL Server container did not start (attempt ${attempt}/3) — retrying in $((attempt * 10))s."
+              sleep $((attempt * 10))
+            fi
+          done
+          echo "::error::Could not start SQL Server after 3 attempts — see the docker error above."
+          exit 1
+
+      - name: Wait for SQL Server to be ready
+        run: |
+          for i in $(seq 1 30); do
+            if docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
+                 /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
+              echo "SQL Server is ready (attempt $i)."
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "SQL Server did not become ready within the timeout." >&2
+          exit 1
+
+      - name: Create SQL database
+        run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
 
       - name: Migrate + sync push
         env:
@@ -2540,7 +2661,7 @@ jobs:
   # .github/scripts/backstop-alarm.mjs.
   backstop-alarm:
     name: Backstop alarm
-    needs: [changes, preflight, integration-sqlserver, integration-postgres, integration-live-model, cross-server-invalidation, codegen-drift, schema-mutating-rig, codegen-drift-ai]
+    needs: [changes, preflight, integration-sqlserver-gate, integration-postgres, integration-live-model, cross-server-invalidation, codegen-drift, schema-mutating-rig, codegen-drift-ai]
     if: always() && !inputs.release && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref_name == 'next'
     runs-on: ubuntu-latest
     timeout-minutes: 5

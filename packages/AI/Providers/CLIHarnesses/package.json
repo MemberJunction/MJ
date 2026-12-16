@@ -1,0 +1,32 @@
+{
+  "name": "@memberjunction/ai-cli-harnesses",
+  "type": "module",
+  "version": "6.3.0-edge.5",
+  "description": "MemberJunction Local CLI Harness LLM Providers (Antigravity CLI, Claude Code CLI, Codex CLI, Grok Build CLI)",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "/dist"
+  ],
+  "scripts": {
+    "build": "tsc && tsc-alias -f",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "author": "MemberJunction.com",
+  "license": "BUSL-1.1",
+  "devDependencies": {
+    "@memberjunction/unit-testing": "6.3.0-edge.5",
+    "@types/node": "^24.10.11",
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.18"
+  },
+  "dependencies": {
+    "@memberjunction/ai": "6.3.0-edge.5",
+    "@memberjunction/global": "6.3.0-edge.5"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  }
+}

@@ -1,24 +1,100 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, DestroyRef, EventEmitter, Input, OnInit, Output, ViewChild, inject } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { LogError, RunView } from '@memberjunction/core';
-import { GraphQLDataProvider, GraphQLLiveKitClient, GraphQLMeetingClient, LiveKitRoomTurnState, RealtimeModelVoices, RealtimeVoiceOption } from '@memberjunction/graphql-dataprovider';
-import { LIVEKIT_ROOM_CONTROLLER_FACTORY, LiveKitRoomComponent, LiveKitTurnStateComponent, SummarizeFloor, type LiveKitRoomLayout } from '@memberjunction/ng-livekit-room';
-import { AgentVisionText, AvatarNoticeText, LOCAL_MEDIA_CONTROLLER_FACTORY, type AvatarNoticeOverrides } from '@memberjunction/ng-realtime-media';
-import { MJStorageMediaPlayerComponent } from '@memberjunction/ng-media-player';
-import { MJAlertComponent } from '@memberjunction/ng-ui-components';
-import { UserInfoEngine } from '@memberjunction/core-entities';
-import { MediaLayoutPrefs, type MediaPipRect, type MediaPlacementMove } from '@memberjunction/ai-realtime-client/media';
 import {
+  GraphQLDataProvider,
+  GraphQLFileStorageClient,
+  GraphQLLiveKitClient,
+  GraphQLMeetingClient,
+  LiveKitRoomTurnState,
+  type LiveKitRoomAgentInfo,
+  RealtimeModelVoices,
+  RealtimeVoiceOption,
+  type LiveKitRecordingMode,
+  type LiveKitRecordingStorageStatus,
+  type MeetingParticipantInfo,
+  type WaitingRoomEntryInfo,
+} from '@memberjunction/graphql-dataprovider';
+import {
+  LIVEKIT_ROOM_CONTROLLER_FACTORY,
+  LiveKitRoomComponent,
+  LiveKitTurnStateComponent,
+  SummarizeFloor,
+  type LiveKitChatAttachment,
+  type LiveKitChatComposeRequest,
+  type LiveKitChatMessage,
+  type LiveKitChatReaction,
+  type LiveKitRoomLayout,
+  type LiveKitWhiteboardArtifactSaveRequest,
+} from '@memberjunction/ng-livekit-room';
+import {
+  AgentVisionText,
+  AvatarNoticeText,
+  LOCAL_MEDIA_CONTROLLER_FACTORY,
+  MediaAnnotationOverlayComponent,
+  MediaStageComponent,
+  MediaStageSurfaceDirective,
+  MediaTileComponent,
+  type AvatarNoticeOverrides,
+  type MediaAnnotationStroke,
+  type MediaStageScreenShareZoomMode,
+  type MediaStageSurface,
+} from '@memberjunction/ng-realtime-media';
+import { MJStorageMediaPlayerComponent } from '@memberjunction/ng-media-player';
+import { MJAlertComponent, MJButtonDirective } from '@memberjunction/ng-ui-components';
+import {
+  MJArtifactEntity,
+  MJArtifactVersionEntity,
+  MJMeetingEntity,
+  UserInfoEngine,
+} from '@memberjunction/core-entities';
+import {
+  MediaLayoutPrefs,
+  type DisplayCaptureContentHint,
+  type MediaParticipant,
+  type MediaPipRect,
+  type MediaPlacementMove,
+} from '@memberjunction/ai-realtime-client/media';
+import {
+  ApplyAnnotateMessage,
+  CanParticipantShareScreen,
+  DEFAULT_GALLERY_PAGE_SIZE,
+  IsAnnotateTopic,
+  IsRoomStateTopic,
+  LIVEKIT_MODERATION_TOPIC,
   LiveKitPreviewRoomController,
+  ParseAnnotateMessage,
+  ParseRoomStateMessage,
+  ToMediaParticipant,
+  type GalleryPageSize,
   type ILiveKitRoomController,
+  type LiveKitAnnotationRoomState,
+  type LiveKitBackgroundEffect,
+  type LiveKitBeforeMediaToggleEvent,
   type LiveKitDataMessage,
   type LiveKitDisconnectedEvent,
   type LiveKitParticipantJoinedEvent,
   type LiveKitParticipantLeftEvent,
+  type LiveKitParticipantView,
   type LiveKitRoomError,
   type LiveKitRoomState,
+  type LiveKitSharePolicy,
 } from '@memberjunction/livekit-room-core';
+import {
+  RecordingConsentModalComponent,
+  RecordingPolicyService,
+  type RecordingPolicyMode,
+} from './meetings/recording-policy.service';
+import { LiveKitMeetingControlsComponent } from './meetings/livekit-meeting-controls';
+import { LoadMeetAgentCatalog, type MeetAgentCatalog, type MeetAgentOption } from './meetings/meet-agent-catalog';
+import { MJMeetAgentPickerComponent } from './meetings/meet-agent-picker.component';
+import { MJMeetModelVoicePickerComponent, MeetVoiceAvatarId, MeetVoicesForModel, ShowMeetModelPicker } from './meetings/meet-model-voice-picker.component';
+import {
+  MJWaitingRoomLobbyComponent,
+  WAITING_ROOM_POLL_INTERVAL_MS,
+  type WaitingRoomDenyEvent,
+} from './meetings/waiting-room-lobby.component';
 import { AgentAvatarNotices, type AgentAvatarNotice } from './agent-avatar-notices';
 import { DeviceErrorNoticeText } from './device-error-notice';
 import { TURN_POLL_DEFAULT_INTERVAL_MS, TurnStatePoller } from './turn-state-poller';
@@ -58,12 +134,33 @@ export const LIVEKIT_PREVIEW_SELF_VIEW_HIDDEN_PREF_KEY = 'mj.livekit.preview.sel
  */
 export type MJLiveKitConnectionMode = 'agent' | 'join' | 'preview';
 
+/** Why no agent can be brought into a room: the server needs a Realtime co-agent to voice it. */
+const NO_CO_AGENT_MESSAGE =
+  'No active Realtime agent is configured, so no AI agent can join the room. Create a Realtime-type AI Agent (e.g. "Realtime Co-Agent") and try again.';
+
 /**
  * What the room is given in preview mode, where nothing is minted: the room connects once both are set, and the preview
  * controller ignores them.
  */
 const PREVIEW_SERVER_URL = 'preview://local';
 const PREVIEW_TOKEN = 'preview';
+const MJ_WHITEBOARD_ARTIFACT_TYPE_ID = 'D37C0785-C5FD-42B4-9442-D48B076E2BA4';
+const MJ_DEFAULT_ENVIRONMENT_ID = 'F51358F3-9447-4176-B313-BF8025FD8D09';
+
+interface MeetingChatArchiveRow {
+  ID: string;
+  SenderUserID: string | null;
+  SenderIdentity: string;
+  SenderDisplayName: string;
+  Scope: 'Everyone' | 'DM';
+  RecipientUserID: string | null;
+  RecipientIdentity: string | null;
+  ParentMessageID: string | null;
+  Body: string;
+  AttachmentsJSON: string | null;
+  ReactionsJSON: string | null;
+  SentAt: string | Date;
+}
 
 /** Emitted when an agent room session has been started server-side. */
 export interface MJLiveKitSessionStartedEvent {
@@ -81,8 +178,55 @@ export interface AgentInRoom {
   TargetAgentID: string | null;
   /** Display name (the target agent's name). */
   Name: string;
+  /** The agent bot's LiveKit participant identity, when known (matches a participants-panel / Host Controls row). */
+  BotIdentity?: string | null;
   /** True while a remove request is in flight. */
   Removing?: boolean;
+}
+
+/** Whether a LiveKit participant identity is an AI agent bot's (`agent-…`, as `AgentParticipantIdentity` mints them). */
+export function IsAgentParticipantIdentity(identity: string | null | undefined): boolean {
+  return (identity ?? '').trim().toLowerCase().startsWith('agent-');
+}
+
+/** Normalizes a participant identity for comparison (LiveKit identities are case-sensitive, ours never differ by case). */
+function normalizeIdentity(identity: string | null | undefined): string {
+  return (identity ?? '').trim().toLowerCase();
+}
+
+/**
+ * Merges the server's list of agents in a room ({@link GraphQLLiveKitClient.GetRoomAgents}) into the local roster.
+ * Server rows add agents this client did not start and fill in bot identities; local rows keep their in-flight
+ * `Removing` state, a known target id, and a real name the server lacks. Local rows the server does not list are kept
+ * (a just-added agent may not be listed yet, and a failed listing resolves to `[]`); agents that leave are dropped by
+ * the participant-left path instead.
+ */
+export function MergeAgentsInRoom(local: readonly AgentInRoom[], listed: readonly LiveKitRoomAgentInfo[]): AgentInRoom[] {
+  const merged: AgentInRoom[] = local.map((a) => ({ ...a }));
+  const byBridge = new UUIDMap<AgentInRoom>();
+  for (const a of merged) {
+    byBridge.Set(a.SessionBridgeID, a);
+  }
+  for (const row of listed) {
+    const existing = byBridge.Get(row.SessionBridgeID);
+    if (existing) {
+      existing.BotIdentity = row.BotIdentity || existing.BotIdentity || null;
+      existing.TargetAgentID = existing.TargetAgentID ?? row.TargetAgentID ?? null;
+      if (!existing.Name || existing.Name === 'Agent') {
+        existing.Name = row.Name || existing.Name;
+      }
+    } else {
+      const added: AgentInRoom = {
+        SessionBridgeID: row.SessionBridgeID,
+        TargetAgentID: row.TargetAgentID ?? null,
+        Name: row.Name || 'Agent',
+        BotIdentity: row.BotIdentity || null,
+      };
+      merged.push(added);
+      byBridge.Set(added.SessionBridgeID, added);
+    }
+  }
+  return merged;
 }
 
 /**
@@ -97,7 +241,22 @@ export interface AgentInRoom {
   selector: 'mj-livekit-agent-room',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [LiveKitRoomComponent, LiveKitTurnStateComponent, MJStorageMediaPlayerComponent, MJAlertComponent],
+  imports: [
+    LiveKitRoomComponent,
+    LiveKitTurnStateComponent,
+    MJStorageMediaPlayerComponent,
+    MJAlertComponent,
+    MJButtonDirective,
+    MediaStageComponent,
+    MediaStageSurfaceDirective,
+    MediaTileComponent,
+    MediaAnnotationOverlayComponent,
+    RecordingConsentModalComponent,
+    LiveKitMeetingControlsComponent,
+    MJWaitingRoomLobbyComponent,
+    MJMeetAgentPickerComponent,
+    MJMeetModelVoicePickerComponent,
+  ],
   providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useFactory: roomControllerFactory }],
   template: `
     @if (recordingFileId && showRecordingPanel) {
@@ -128,10 +287,17 @@ export interface AgentInRoom {
         [ServerUrl]="serverUrl"
         [Token]="token"
         [DisplayName]="resolvedDisplayName"
-        [AutoConnect]="true"
-        [StartWithMicrophone]="StartWithMicrophone"
-        [StartWithCamera]="StartWithCamera"
+        [AutoConnect]="CanAutoConnectRoom"
+        [StartWithMicrophone]="CanAutoConnectRoom && StartWithMicrophone"
+        [StartWithCamera]="CanAutoConnectRoom && StartWithCamera"
+        [PreferredMicrophoneDeviceId]="PreferredMicrophoneDeviceId"
+        [PreferredCameraDeviceId]="PreferredCameraDeviceId"
+        [PreferredSpeakerDeviceId]="PreferredSpeakerDeviceId"
+        [InitialBackgroundEffect]="InitialBackgroundEffect"
         [Layout]="Layout"
+        [EnableGalleryToolbar]="EnableGalleryToolbar"
+        [GalleryPageSize]="GalleryPageSize"
+        [IsHost]="IsHost"
         [Title]="Title"
         [ShowHeader]="ShowHeader"
         [ShowControlBar]="ShowControlBar"
@@ -139,13 +305,16 @@ export interface AgentInRoom {
         [ShowParticipantsPanel]="ShowParticipantsPanel"
         [EnableMicrophoneControl]="EnableMicrophoneControl"
         [EnableCameraControl]="EnableCameraControl"
-        [EnableScreenShareControl]="EnableScreenShareControl"
+        [EnableScreenShareControl]="EnableScreenShareControl && CanLocalShareScreen"
         [EnableDeviceSettings]="EnableDeviceSettings"
         [EnableLeaveControl]="EnableLeaveControl"
         [EnablePinning]="EnablePinning"
         [EnableLayoutSwitcher]="EnableLayoutSwitcher"
         [EnableNoiseFilter]="EnableNoiseFilter"
         [EnableBackgroundEffects]="EnableBackgroundEffects"
+        [ShowE2EEBanner]="ShowE2EEBanner"
+        [ShowDiagnostics]="ShowDiagnostics"
+        [EnableShortcuts]="EnableShortcuts && !RecordingConsentVisible"
         [ShowAgentState]="ShowAgentState"
         [ShowWhiteboard]="ShowWhiteboard"
         [ShowPreJoin]="ShowPreJoin"
@@ -160,22 +329,539 @@ export interface AgentInRoom {
         [TileMoves]="TileMoves"
         [PipRects]="PipRects"
         [SelfViewHidden]="SelfViewHidden"
+        [ShowCaptions]="ShowCaptions"
+        [ShowReactions]="ShowReactions"
+        [ShowHandRaiseControl]="ShowHandRaiseControl"
+        [EnableFileUploads]="EnableFileUploads"
+        [ChatPolicy]="ChatPolicy"
+        [CanSendChat]="CanSendChat"
+        [CaptionsEnabled]="CaptionsEnabled"
+        [CaptionsFinalizing]="CaptionsFinalizing"
+        [TranscriptID]="TranscriptID"
+        [CaptionsFileID]="CaptionsFileID"
+        [SavingWhiteboardArtifact]="SavingWhiteboardArtifact"
+        [PendingChatAttachments]="PendingChatAttachments"
         (TileMovesChange)="OnTileMovesChange($event)"
         (PipRectsChange)="OnPipRectsChange($event)"
         (SelfViewHiddenChange)="OnSelfViewHiddenChange($event)"
         (AgentVisionChange)="OnAgentVisionChange($event)"
-        (Connected)="Connected.emit($event)"
+        (CaptionsToggled)="OnCaptionsToggled($event)"
+        (ChatComposed)="OnChatComposed($event)"
+        (ChatReact)="OnChatReact($event)"
+        (ChatFileSelected)="OnChatFileSelected($event)"
+        (ChatAttachmentDownload)="OnChatAttachmentDownload($event)"
+        (SaveWhiteboardArtifact)="OnSaveWhiteboardArtifact($event)"
+        (Connected)="OnRoomConnected($event)"
         (Disconnected)="OnRoomDisconnected($event)"
         (StateChanged)="OnRoomStateChanged($event)"
         (EndForAll)="EndMeeting()"
-        (ParticipantJoined)="ParticipantJoined.emit($event)"
-        (ParticipantLeft)="ParticipantLeft.emit($event)"
-        (DataReceived)="DataReceived.emit($event)"
+        (ParticipantJoined)="OnParticipantJoined($event)"
+        (ParticipantLeft)="OnParticipantLeft($event)"
+        [CanRemoveAgent]="ShowAgentManagement"
+        (RemoveAgent)="OnRemoveAgentFromParticipants($event)"
+        (DataReceived)="OnRoomDataReceived($event)"
         (ToggleRecording)="onToggleRecording()"
-        (BeforeMediaToggle)="OnDeviceChangeRequested()"
+        (BeforeMediaToggle)="OnBeforeMediaToggle($event)"
         (BeforeDeviceSwitch)="OnDeviceChangeRequested()"
         (ErrorOccurred)="OnRoomError($event)"
-      ></mj-livekit-room>
+      >
+        <!-- One in-flow action strip projected into the room footer (above the control bar), so these controls never
+             float over video tile nameplates, the chat input or the side panels. Popovers open upward from it. -->
+        @if (ShowActionStrip) {
+          <div mjLiveKitRoomActionStrip class="mj-lk-action-strip" data-testid="mj-action-strip">
+            <div class="mj-lk-action-strip__left">
+              @if (ShowAgentManagement) {
+                <div class="mj-lk-agents" data-testid="mj-agents-control">
+                  @if (showAgentsPanel) {
+                    <div class="mj-lk-agents__panel" data-testid="mj-agents-panel">
+                      <div class="mj-lk-agents__head">In this room</div>
+                      @if (!agentsInRoom.length) {
+                        <div class="mj-lk-agents__empty" data-testid="mj-agents-empty">No AI agents in this room yet.</div>
+                      }
+                      @for (a of agentsInRoom; track a.SessionBridgeID) {
+                        <div class="mj-lk-agents__row" [attr.data-testid]="'mj-agents-row-' + a.SessionBridgeID">
+                          <span class="mj-lk-agents__name" [title]="a.Name"><i class="fa-solid fa-robot" aria-hidden="true"></i> <span class="mj-lk-agents__name-text">{{ a.Name }}</span></span>
+                          @if (RosterBadges.get(a.SessionBridgeID.toLowerCase()); as badge) {
+                            <span class="mj-lk-agents__turn" [class.mj-lk-agents__turn--floor]="badge.HasFloor" [title]="badge.Label + (badge.HasFloor ? ' - has the floor' : '')">
+                              <i class="fa-solid" [class.fa-microphone-lines]="badge.HasFloor" [class.fa-microphone-lines-slash]="!badge.HasFloor" aria-hidden="true"></i>
+                            </span>
+                          }
+                          <button type="button" class="mj-lk-agents__remove"
+                            title="Remove {{ a.Name }} from meeting"
+                            [attr.aria-label]="'Remove ' + a.Name"
+                            [attr.data-testid]="'mj-agents-remove-' + a.SessionBridgeID"
+                            [disabled]="a.Removing" (click)="RemoveAgent(a)">
+                            <i class="fa-solid" [class.fa-user-minus]="!a.Removing" [class.fa-spinner]="a.Removing" [class.fa-spin]="a.Removing" aria-hidden="true"></i>
+                            <span>{{ a.Removing ? 'Removing…' : 'Remove' }}</span>
+                          </button>
+                        </div>
+                      }
+                      @if (availableToAdd.length) {
+                        <div class="mj-lk-agents__add" data-testid="mj-agents-add">
+                          <div class="mj-lk-agents__head">Add an agent</div>
+                          <mj-meet-agent-picker
+                            data-testid="mj-agents-add-picker"
+                            [Agents]="availableToAdd"
+                            [SelectedAgentID]="addTargetId"
+                            [AllowNone]="false"
+                            [Inline]="true"
+                            Placeholder="Search AI agents to add…"
+                            AriaLabel="Add an AI agent to this room"
+                            [Disabled]="addingAgent"
+                            (SelectedAgentIDChange)="OnAddTargetSelected($event)"
+                          ></mj-meet-agent-picker>
+                          <mj-meet-model-voice-picker
+                            data-testid="mj-agents-add-voice"
+                            [Models]="AvailableModels"
+                            [ShowModelPicker]="ShowAddModelPicker"
+                            [ModelId]="AddModelId"
+                            [DefaultModelId]="AddTargetDefaultModelId"
+                            [Voice]="AddVoiceOption"
+                            [Disabled]="addingAgent"
+                            (ModelIdChange)="OnAddModelPicked($event)"
+                            (VoiceChange)="OnAddVoicePicked($event)"
+                          ></mj-meet-model-voice-picker>
+                          <button
+                            type="button"
+                            mjButton
+                            Variant="primary"
+                            Size="sm"
+                            [FullWidth]="true"
+                            data-testid="mj-agents-add-btn"
+                            [disabled]="!addTargetId || addingAgent"
+                            (click)="AddAgent()"
+                          >
+                            <i class="fa-solid" [class.fa-plus]="!addingAgent" [class.fa-spinner]="addingAgent" [class.fa-spin]="addingAgent" aria-hidden="true"></i>
+                            <span>{{ addingAgent ? 'Adding…' : 'Add to meeting' }}</span>
+                          </button>
+                        </div>
+                        @if (EnableTurnTaking) {
+                          <div class="mj-lk-agents__overrides">
+                            <select class="mj-input mj-lk-agents__select mj-lk-agents__select--sm" (change)="OnAddTurnModeChange($event)" title="Turn-taking mode">
+                              <option value="">Default turn mode</option>
+                              @for (o of TurnModeOptions; track o.Value) {
+                                <option [value]="o.Value" [title]="o.Hint" [selected]="o.Value === AddTurnMode">{{ o.Label }}</option>
+                              }
+                            </select>
+                            <select class="mj-input mj-lk-agents__select mj-lk-agents__select--sm" (change)="OnAddTurnAddressingChange($event)" title="How the agent decides it was addressed">
+                              <option value="">Default addressing</option>
+                              @for (o of TurnAddressingOptions; track o.Value) {
+                                <option [value]="o.Value" [title]="o.Hint" [selected]="o.Value === AddTurnAddressing">{{ o.Label }}</option>
+                              }
+                            </select>
+                          </div>
+                        }
+                      }
+                      @if (addError) {
+                        <div class="mj-lk-agents__error">{{ addError }}</div>
+                      }
+                    </div>
+                  }
+                  <div class="mj-lk-agents__pills">
+                    <button
+                      type="button"
+                      class="mj-lk-agents__toggle"
+                      data-testid="mj-agents-toggle"
+                      [class.mj-lk-agents__toggle--active]="showAgentsPanel"
+                      [attr.aria-expanded]="showAgentsPanel"
+                      title="Add or remove AI agents in this meeting"
+                      (click)="ToggleAgentsPanel()"
+                    >
+                      <i class="fa-solid fa-robot" aria-hidden="true"></i> AI Agents ({{ agentsInRoom.length }})
+                    </button>
+                  </div>
+                </div>
+              }
+              @if (EnableInvite && resolvedRoomName) {
+                <div
+                  class="mj-lk-invite-bar"
+                  [class.mj-lk-invite-bar--offset]="ShowAgentManagement"
+                  data-testid="mj-invite-pills">
+                  <button
+                    type="button"
+                    class="mj-lk-agents__toggle"
+                    data-testid="copy-link-btn"
+                    title="Copy a link to invite someone to this room"
+                    (click)="CopyInvite()">
+                    <i class="fa-solid" [class.fa-link]="!inviteCopied" [class.fa-check]="inviteCopied"></i>
+                    {{ inviteCopied ? 'Link copied' : 'Copy link' }}
+                  </button>
+                  <button
+                    type="button"
+                    class="mj-lk-agents__toggle"
+                    data-testid="invite-people-btn"
+                    title="Invite people from this workspace"
+                    (click)="InvitePeopleRequested.emit(resolvedRoomName)">
+                    <i class="fa-solid fa-user-plus"></i> Invite people
+                  </button>
+                </div>
+              }
+            </div>
+            @if (EnableScreenShareControl || EffectiveIsHost) {
+              <div class="mj-lk-share-policy" data-testid="mj-share-policy-bar">
+                @if (EnableScreenShareControl) {
+                  <button
+                    type="button"
+                    mjButton
+                    [Variant]="LocalIsScreenSharing ? 'primary' : 'outline'"
+                    Size="sm"
+                    [disabled]="!CanLocalShareScreen"
+                    data-testid="mj-share-screen-action"
+                    (click)="OnRequestScreenShare()"
+                  >
+                    <i class="fa-solid fa-display" aria-hidden="true"></i>
+                    <span>{{ LocalIsScreenSharing ? 'Stop sharing' : 'Share' }}</span>
+                  </button>
+
+                  <label class="mj-lk-share-policy__check">
+                    <input
+                      type="checkbox"
+                      data-testid="mj-share-audio-toggle"
+                      [checked]="IncludeScreenShareAudio"
+                      (change)="OnIncludeScreenShareAudioChange($event)"
+                    />
+                    <span>Share audio</span>
+                  </label>
+
+                  <select
+                    class="mj-lk-share-policy__select"
+                    aria-label="Screen share content hint"
+                    data-testid="mj-share-content-hint"
+                    [value]="ScreenShareContentHint"
+                    (change)="OnScreenShareContentHintChange($event)"
+                  >
+                    <option value="detail">Text / Slides (detail)</option>
+                    <option value="motion">Video (motion)</option>
+                  </select>
+                }
+
+                @if (EffectiveIsHost) {
+                  <select
+                    class="mj-lk-share-policy__select"
+                    aria-label="Screen share policy"
+                    data-testid="mj-share-policy-select"
+                    [value]="SharePolicy"
+                    (change)="OnSharePolicyChange($event)"
+                  >
+                    <option value="Everyone">Share: Everyone</option>
+                    <option value="HostOnly">Share: Host only</option>
+                    <option value="Disabled">Share: Disabled</option>
+                  </select>
+
+                  @if (EnableAnnotations) {
+                    <button
+                      type="button"
+                      mjButton
+                      [Variant]="AnnotationState.AllowAnnotations ? 'outline' : 'warning'"
+                      Size="sm"
+                      data-testid="mj-allow-annotations-toggle"
+                      [attr.aria-pressed]="!AnnotationState.AllowAnnotations"
+                      (click)="OnAllowAnnotationsChange(!AnnotationState.AllowAnnotations)"
+                    >
+                      <i class="fa-solid" [class.fa-lock-open]="AnnotationState.AllowAnnotations" [class.fa-lock]="!AnnotationState.AllowAnnotations" aria-hidden="true"></i>
+                      <span>{{ AnnotationState.AllowAnnotations ? 'Annotations open' : 'Annotations locked' }}</span>
+                    </button>
+                  }
+                } @else if (!CanLocalShareScreen) {
+                  <span class="mj-lk-share-policy__locked" data-testid="mj-share-policy-locked-notice">
+                    <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+                    <span>Host only</span>
+                  </span>
+                }
+              </div>
+            }
+            <div class="mj-lk-action-strip__right">
+              @if (EnableHostModeration && (EffectiveCanModerate || (CanReclaimHost && !EffectiveIsHost)) && MeetingID && resolvedRoomName) {
+                <div
+                  class="mj-lk-host-bar"
+                  [class.mj-lk-host-bar--offset]="EnableInvite"
+                  [class.mj-lk-host-bar--turn-offset]="EnableTurnTaking"
+                  data-testid="mj-host-moderation-bar">
+                  @if (CanReclaimHost && !EffectiveIsHost) {
+                    <button
+                      type="button"
+                      class="mj-lk-agents__toggle"
+                      data-testid="mj-reclaim-host-pill"
+                      [disabled]="ReclaimingHost"
+                      (click)="ReclaimHostHandler()">
+                      <i class="fa-solid fa-crown" aria-hidden="true"></i>
+                      <span>{{ ReclaimingHost ? 'Reclaiming...' : 'Reclaim Host' }}</span>
+                    </button>
+                  }
+                  @if (EffectiveCanModerate) {
+                    <button
+                      type="button"
+                      class="mj-lk-agents__toggle"
+                      data-testid="mj-host-moderation-toggle"
+                      [attr.aria-expanded]="ShowModerationPanel"
+                      (click)="ToggleModerationPanel()">
+                      <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+                      <span>Moderation</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="mj-lk-agents__toggle"
+                      data-testid="mj-host-waiting-room-toggle"
+                      [attr.aria-expanded]="ShowWaitingRoomPanel"
+                      (click)="ToggleWaitingRoomPanel()">
+                      <i class="fa-solid fa-user-clock" aria-hidden="true"></i>
+                      <span>Waiting Room ({{ WaitingRoomEntries.length }})</span>
+                    </button>
+                  }
+                  @if (ShowModerationPanel && EffectiveCanModerate) {
+                    <div class="mj-lk-host-drawer" role="region" aria-label="Host moderation controls" data-testid="mj-host-moderation-panel">
+                      <div class="mj-lk-host-drawer__head">
+                        <span>Host Controls</span>
+                        <button type="button" class="mj-lk-recording__close" title="Close" (click)="ShowModerationPanel = false">
+                          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                        </button>
+                      </div>
+                      <mj-livekit-meeting-controls
+                        [Controller]="ActiveController"
+                        [IsHost]="EffectiveIsHost"
+                        [IsCoHost]="EffectiveIsCoHost"
+                        [CanReclaimHost]="CanReclaimHost"
+                        [CoHostIdentities]="CoHostIdentities"
+                        [ParticipantCanShareMap]="ParticipantCanShareMap"
+                        [LockState]="LockState"
+                        [WaitingRoomCount]="WaitingRoomEntries.length"
+                        [MuteParticipantHandler]="HostMuteParticipantHandler"
+                        [MuteAllHandler]="HostMuteAllHandler"
+                        [RequestUnmuteHandler]="RequestUnmuteHandler"
+                        [StopVideoHandler]="StopVideoHandler"
+                        [PromoteCoHostHandler]="PromoteCoHostHandler"
+                        [RemoveAndBanHandler]="RemoveAndBanHandler"
+                        [RemoveAgentHandler]="RemoveAgentByIdentityHandler"
+                        [LockMeetingHandler]="LockMeetingHandler"
+                        [SharePolicyHandler]="UpdateSharePolicyHandler"
+                        [ParticipantSharePermissionHandler]="SetParticipantSharePermissionHandler"
+                        [ReclaimHostHandler]="ReclaimHostHandler"
+                        (WaitingRoomPanelRequested)="ToggleWaitingRoomPanel()"
+                      ></mj-livekit-meeting-controls>
+                    </div>
+                  }
+
+                  @if (ShowWaitingRoomPanel && EffectiveCanModerate) {
+                    <div class="mj-lk-host-drawer mj-lk-host-drawer--waiting" role="region" aria-label="Host waiting room queue" data-testid="mj-host-waiting-room-panel">
+                      <div class="mj-lk-host-drawer__head">
+                        <span>Waiting Room Queue</span>
+                        <button type="button" class="mj-lk-recording__close" title="Close" (click)="ShowWaitingRoomPanel = false">
+                          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                        </button>
+                      </div>
+                      @if (WaitingRoomError) {
+                        <mj-alert
+                          Variant="error"
+                          Size="sm"
+                          [Message]="WaitingRoomError"
+                          [Dismissible]="true"
+                          data-testid="mj-waiting-room-error"
+                          (Dismissed)="WaitingRoomError = null"
+                        ></mj-alert>
+                      }
+                      <mj-waiting-room-lobby
+                        Mode="host"
+                        [MeetingTitle]="Title || 'Meeting'"
+                        [WaitingEntries]="WaitingRoomEntries"
+                        (AdmitEntryRequested)="OnAdmitWaitingEntry($event)"
+                        (AdmitAllRequested)="OnAdmitAllWaitingEntries()"
+                        (DenyEntryRequested)="OnDenyWaitingEntry($event)"
+                      ></mj-waiting-room-lobby>
+                    </div>
+                  }
+                </div>
+              }
+              @if (EnableTurnTaking && resolvedRoomName) {
+                <div class="mj-lk-turn">
+                  @if (ShowTurnPanel) {
+                    <div class="mj-lk-turn__panel">
+                      <div class="mj-lk-agents__head mj-lk-turn__head">
+                        <span>Turn-taking</span>
+                        <button type="button" class="mj-lk-recording__close" title="Close" (click)="ToggleTurnPanel()">
+                          <i class="fa-solid fa-xmark"></i>
+                        </button>
+                      </div>
+                      <mj-livekit-turn-state [State]="TurnState"></mj-livekit-turn-state>
+                      @if (TurnError) {
+                        <div class="mj-lk-agents__error">{{ TurnError }}</div>
+                      }
+                    </div>
+                  }
+                  <button type="button" class="mj-lk-agents__toggle" [class.mj-lk-turn__pill--active]="ShowTurnPanel"
+                    title="Who has the floor, hand-offs, backchannels and the agent turn cap" (click)="ToggleTurnPanel()">
+                    <i class="fa-solid fa-people-arrows"></i> {{ TurnPillLabel }}
+                  </button>
+                </div>
+              }
+            </div>
+          </div>
+        }
+      </mj-livekit-room>
+
+      @if (EnableScreenShareStage && ActiveScreenSharer; as sharer) {
+        @if (!ScreenShareStageCollapsed) {
+          <div class="mj-lk-share-stage" data-testid="mj-screen-share-stage">
+            <div class="mj-lk-share-stage__header">
+              <span class="mj-lk-share-stage__title">
+                <i class="fa-solid fa-display" aria-hidden="true"></i>
+                <span>{{ sharer.DisplayName }} is sharing</span>
+              </span>
+              <button
+                type="button"
+                mjButton
+                Variant="flat"
+                Size="sm"
+                data-testid="mj-screen-share-stage-collapse"
+                (click)="ScreenShareStageCollapsed = true"
+              >
+                <i class="fa-solid fa-minimize" aria-hidden="true"></i>
+                <span>Minimize</span>
+              </button>
+            </div>
+            <div class="mj-lk-share-stage__canvas">
+              <mj-media-stage
+                [Surfaces]="ScreenShareStageSurfaces"
+                [ScreenShareZoomMode]="ScreenShareZoomMode"
+                [ScreenShareMediaWidth]="ScreenShareMediaWidth"
+                [ScreenShareMediaHeight]="ScreenShareMediaHeight"
+                (ScreenShareZoomModeChange)="ScreenShareZoomMode = $event"
+              >
+                <ng-template mjMediaStageSurface let-key>
+                  <div class="mj-lk-share-stage__surface" [attr.data-share-surface]="key">
+                    @if (ActiveScreenSharerMediaParticipant; as mediaParticipant) {
+                      <mj-media-tile
+                        class="mj-lk-share-stage__tile"
+                        [Participant]="mediaParticipant"
+                        [ShowName]="false"
+                        [ShowMeter]="false"
+                        [ShowConnectionQuality]="false"
+                        [ShowActiveSpeakerRing]="false"
+                      ></mj-media-tile>
+                    }
+                    @if (EnableAnnotations) {
+                      <mj-media-annotation-overlay
+                        [Strokes]="AnnotationState.Strokes"
+                        [LaserStrokes]="AnnotationState.Lasers"
+                        [LocalIdentity]="LocalParticipantIdentity"
+                        [LocalDisplayName]="resolvedDisplayName ?? undefined"
+                        [AllowAnnotations]="AnnotationState.AllowAnnotations"
+                        [IsHost]="EffectiveIsHost"
+                        [MediaWidth]="ScreenShareMediaWidth"
+                        [MediaHeight]="ScreenShareMediaHeight"
+                        (StrokeCommitted)="OnAnnotationStroke($event)"
+                        (LaserPointerMoved)="OnAnnotationLaser($event)"
+                        (UndoRequested)="OnAnnotationUndo()"
+                        (ClearMineRequested)="OnAnnotationClearMine()"
+                        (ClearAllRequested)="OnAnnotationClearAll()"
+                        (AllowAnnotationsChange)="OnAllowAnnotationsChange($event)"
+                      ></mj-media-annotation-overlay>
+                    }
+                  </div>
+                </ng-template>
+              </mj-media-stage>
+            </div>
+          </div>
+        } @else {
+          <button
+            type="button"
+            mjButton
+            Variant="primary"
+            Size="sm"
+            class="mj-lk-share-stage__restore"
+            data-testid="mj-screen-share-stage-restore"
+            (click)="ScreenShareStageCollapsed = false"
+          >
+            <i class="fa-solid fa-display" aria-hidden="true"></i>
+            <span>Show shared screen ({{ sharer.DisplayName }})</span>
+          </button>
+        }
+      }
+
+      @if (EnableRecording && Mode !== 'preview' && EffectiveIsHost) {
+        <div class="mj-lk-rec-toolbar" data-testid="mj-recording-controls-bar">
+          @if (RecordingStorageStatus && !RecordingStorageStatus.Configured) {
+            <mj-alert
+              class="mj-lk-rec-toolbar__warning"
+              Variant="warning"
+              Size="sm"
+              Title="Cloud recording storage not configured"
+              [Message]="RecordingStorageStatus.WarningMessage || 'Configure MJ_MEETING_RECORDING_STORAGE_PROVIDER to enable cloud recordings.'"
+              [Dismissible]="true"
+              data-testid="mj-recording-storage-warning"
+            ></mj-alert>
+          }
+          <div class="mj-lk-rec-toolbar__controls">
+            <label class="mj-lk-share-policy__check" data-testid="mj-recording-audio-only-wrap">
+              <input
+                type="checkbox"
+                data-testid="mj-recording-audio-only-toggle"
+                [checked]="RecordingMode === 'AudioOnly'"
+                [disabled]="IsRecording"
+                (change)="OnRecordingAudioOnlyChange($event)"
+              />
+              <span>Audio-only recording</span>
+            </label>
+            @if (IsRecording && !IsRecordingPaused) {
+              <button
+                mjButton
+                type="button"
+                Variant="warning"
+                Size="sm"
+                data-testid="mj-recording-pause-btn"
+                (click)="OnPauseRecording()"
+              >
+                <i class="fa-solid fa-pause" aria-hidden="true"></i>
+                <span>Pause Recording</span>
+              </button>
+            } @else if (IsRecordingPaused) {
+              <button
+                mjButton
+                type="button"
+                Variant="primary"
+                Size="sm"
+                data-testid="mj-recording-resume-btn"
+                (click)="OnResumeRecording()"
+              >
+                <i class="fa-solid fa-play" aria-hidden="true"></i>
+                <span>Resume Recording (Seg {{ RecordingSegmentIndex + 1 }})</span>
+              </button>
+            }
+          </div>
+        </div>
+      }
+
+      @if (ShowTakeoverDialog) {
+        <div class="mj-lk-takeover-backdrop" role="presentation">
+          <div class="mj-lk-takeover-dialog" role="dialog" aria-modal="true" aria-label="Replace screen share" data-testid="share-takeover-dialog">
+            <h3 class="mj-lk-takeover-dialog__title">Replace active screen share?</h3>
+            <p class="mj-lk-takeover-dialog__body">
+              <strong>{{ TakeoverSharerName }}</strong> is currently sharing their screen. Starting your share will stop theirs.
+            </p>
+            <div class="mj-lk-takeover-dialog__actions">
+              <button
+                type="button"
+                mjButton
+                Variant="primary"
+                Size="sm"
+                data-testid="share-takeover-confirm"
+                (click)="ConfirmScreenShareTakeover()"
+              >
+                Take over screen share
+              </button>
+              <button
+                type="button"
+                mjButton
+                Variant="outline"
+                Size="sm"
+                data-testid="share-takeover-cancel"
+                (click)="CancelScreenShareTakeover()"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      }
 
       @if (AgentVisionNotice || DeviceNotice || AvatarNotices.length > 0) {
         <div class="mj-lk-notices">
@@ -192,119 +878,29 @@ export interface AgentInRoom {
         </div>
       }
 
-      @if (Mode === 'agent' && EnableAgentManagement && resolvedRoomName) {
-        <div class="mj-lk-agents">
-          @if (showAgentsPanel) {
-            <div class="mj-lk-agents__panel">
-              <div class="mj-lk-agents__head">In this room</div>
-              @for (a of agentsInRoom; track a.SessionBridgeID) {
-                <div class="mj-lk-agents__row">
-                  <span class="mj-lk-agents__name"><i class="fa-solid fa-robot"></i> {{ a.Name }}</span>
-                  @if (RosterBadges.get(a.SessionBridgeID.toLowerCase()); as badge) {
-                    <span class="mj-lk-agents__turn" [class.mj-lk-agents__turn--floor]="badge.HasFloor" [title]="badge.Label + (badge.HasFloor ? ' - has the floor' : '')">
-                      <i class="fa-solid" [class.fa-microphone-lines]="badge.HasFloor" [class.fa-microphone-lines-slash]="!badge.HasFloor" aria-hidden="true"></i>
-                    </span>
-                  }
-                  <button type="button" class="mj-lk-agents__remove" title="Remove agent"
-                    [disabled]="a.Removing" (click)="RemoveAgent(a)">
-                    <i class="fa-solid" [class.fa-xmark]="!a.Removing" [class.fa-spinner]="a.Removing" [class.fa-spin]="a.Removing"></i>
-                  </button>
-                </div>
-              }
-              @if (availableToAdd.length) {
-                <div class="mj-lk-agents__add">
-                  <select class="mj-input mj-lk-agents__select" (change)="onAddTargetChange($event)">
-                    <option value="">Add an agent…</option>
-                    @for (a of availableToAdd; track a.ID) {
-                      <option [value]="a.ID" [selected]="UUIDsEqual(a.ID, addTargetId)">{{ a.Name }}</option>
-                    }
-                  </select>
-                  <button type="button" class="mj-lk-agents__addbtn" [disabled]="!addTargetId || addingAgent" (click)="AddAgent()">
-                    <i class="fa-solid" [class.fa-plus]="!addingAgent" [class.fa-spinner]="addingAgent" [class.fa-spin]="addingAgent"></i>
-                  </button>
-                </div>
-                @if (CanPickModelVoice && AvailableModels.length) {
-                  <div class="mj-lk-agents__overrides">
-                    <select class="mj-input mj-lk-agents__select mj-lk-agents__select--sm" (change)="onAddModelChange($event)" title="Model (dev override)">
-                      <option value="">Default model</option>
-                      @for (m of AvailableModels; track m.ModelID) {
-                        <option [value]="m.ModelID" [selected]="UUIDsEqual(m.ModelID, addModelId)">{{ m.ModelName }}</option>
-                      }
-                    </select>
-                    @if (addVoices.length) {
-                      <select class="mj-input mj-lk-agents__select mj-lk-agents__select--sm" (change)="onAddVoiceChange($event)" title="Voice (dev override)">
-                        <option value="">Default voice</option>
-                        <!-- One option per persona: two personas can share a voice id (a voice, and the same voice with a face). -->
-                        @for (v of addVoices; track v.PersonaID ?? v.ID) {
-                          <option [value]="v.ID" [selected]="v === AddVoiceOption">{{ v.Name }}</option>
-                        }
-                      </select>
-                    }
-                  </div>
-                }
-                @if (EnableTurnTaking) {
-                  <div class="mj-lk-agents__overrides">
-                    <select class="mj-input mj-lk-agents__select mj-lk-agents__select--sm" (change)="OnAddTurnModeChange($event)" title="Turn-taking mode">
-                      <option value="">Default turn mode</option>
-                      @for (o of TurnModeOptions; track o.Value) {
-                        <option [value]="o.Value" [title]="o.Hint" [selected]="o.Value === AddTurnMode">{{ o.Label }}</option>
-                      }
-                    </select>
-                    <select class="mj-input mj-lk-agents__select mj-lk-agents__select--sm" (change)="OnAddTurnAddressingChange($event)" title="How the agent decides it was addressed">
-                      <option value="">Default addressing</option>
-                      @for (o of TurnAddressingOptions; track o.Value) {
-                        <option [value]="o.Value" [title]="o.Hint" [selected]="o.Value === AddTurnAddressing">{{ o.Label }}</option>
-                      }
-                    </select>
-                  </div>
-                }
-              }
-              @if (addError) {
-                <div class="mj-lk-agents__error">{{ addError }}</div>
-              }
-            </div>
-          }
-          <div class="mj-lk-agents__pills">
-            <button type="button" class="mj-lk-agents__toggle" (click)="showAgentsPanel = !showAgentsPanel">
-              <i class="fa-solid fa-robot"></i> Agents ({{ agentsInRoom.length }})
+      @if (UnmutePromptFrom) {
+        <div class="mj-lk-unmute-prompt" role="alertdialog" aria-label="Host requested unmute" data-testid="unmute-request-banner">
+          <span><strong>{{ UnmutePromptFrom }}</strong> would like you to unmute your microphone.</span>
+          <div class="mj-lk-unmute-prompt__actions">
+            <button mjButton type="button" Variant="primary" Size="sm" data-testid="accept-unmute-prompt" (click)="AcceptUnmutePrompt()">
+              Unmute
             </button>
-            @if (EnableInvite) {
-              <button type="button" class="mj-lk-agents__toggle" title="Copy a link to invite someone to this room"
-                (click)="CopyInvite()">
-                <i class="fa-solid" [class.fa-link]="!inviteCopied" [class.fa-check]="inviteCopied"></i>
-                {{ inviteCopied ? 'Link copied' : 'Copy link' }}
-              </button>
-              <button type="button" class="mj-lk-agents__toggle" title="Invite people from this workspace"
-                (click)="InvitePeopleRequested.emit(resolvedRoomName)">
-                <i class="fa-solid fa-user-plus"></i> Invite people
-              </button>
-            }
+            <button mjButton type="button" Variant="outline" Size="sm" data-testid="dismiss-unmute-prompt" (click)="UnmutePromptFrom = null">
+              Stay Muted
+            </button>
           </div>
         </div>
       }
 
-      @if (EnableTurnTaking && resolvedRoomName) {
-        <div class="mj-lk-turn">
-          @if (ShowTurnPanel) {
-            <div class="mj-lk-turn__panel">
-              <div class="mj-lk-agents__head mj-lk-turn__head">
-                <span>Turn-taking</span>
-                <button type="button" class="mj-lk-recording__close" title="Close" (click)="ToggleTurnPanel()">
-                  <i class="fa-solid fa-xmark"></i>
-                </button>
-              </div>
-              <mj-livekit-turn-state [State]="TurnState"></mj-livekit-turn-state>
-              @if (TurnError) {
-                <div class="mj-lk-agents__error">{{ TurnError }}</div>
-              }
-            </div>
-          }
-          <button type="button" class="mj-lk-agents__toggle" [class.mj-lk-turn__pill--active]="ShowTurnPanel"
-            title="Who has the floor, hand-offs, backchannels and the agent turn cap" (click)="ToggleTurnPanel()">
-            <i class="fa-solid fa-people-arrows"></i> {{ TurnPillLabel }}
-          </button>
-        </div>
-      }
+      <mj-recording-consent-modal
+        [Visible]="RecordingConsentVisible"
+        [MeetingTitle]="Title || 'Meeting'"
+        [RecordingPolicy]="RecordingPolicy"
+        [ChimePlayed]="RecordingConsentChimePlayed"
+        (Accepted)="OnRecordingConsentAccepted()"
+        (Declined)="OnRecordingConsentDeclined()"
+      ></mj-recording-consent-modal>
+
       </div>
     }
   `,
@@ -339,15 +935,15 @@ export interface AgentInRoom {
         border: none;
         border-radius: 8px;
         cursor: pointer;
-        color: var(--mj-text-inverse, #fff);
-        background: var(--mj-brand-primary, #0076b6);
+        color: var(--mj-brand-on-primary);
+        background: var(--mj-brand-primary);
       }
       .mj-lk-room-wrap {
         position: relative;
         width: 100%;
         height: 100%;
       }
-      /* Over the room, under its header, clear of the agents panel at the bottom left: what the agent sees, what went
+      /* Over the room, under its header, clear of the action strip in the footer: what the agent sees, what went
          wrong with the user's devices, then one notice per agent whose avatar can't be shown. */
       .mj-lk-notices {
         position: absolute;
@@ -363,14 +959,33 @@ export interface AgentInRoom {
       .mj-lk-notice {
         margin: 0;
       }
+      /* In-flow strip projected into the room footer above the control bar: agents + invite on the left, the share
+         controls in the middle, host moderation + turn-taking on the right. Wraps on narrow widths. */
+      .mj-lk-action-strip {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 6px 14px;
+        border-bottom: 1px solid var(--mj-border-subtle);
+        background: var(--mj-bg-surface);
+      }
+      .mj-lk-action-strip__left,
+      .mj-lk-action-strip__right {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .mj-lk-action-strip__right {
+        justify-content: flex-end;
+      }
       .mj-lk-agents {
-        position: absolute;
-        left: 16px;
-        bottom: 84px;
+        position: relative;
         z-index: 40;
         display: flex;
-        flex-direction: column;
-        align-items: flex-start;
+        align-items: center;
         gap: 8px;
       }
       .mj-lk-agents__pills {
@@ -390,8 +1005,24 @@ export interface AgentInRoom {
         background: var(--mj-bg-surface-elevated, var(--mj-bg-surface));
         box-shadow: var(--mj-shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.18));
       }
+      .mj-lk-agents__toggle--active {
+        border-color: var(--mj-brand-primary);
+        color: var(--mj-brand-primary);
+      }
+      .mj-lk-agents__empty {
+        padding: 4px 0 2px;
+        font-size: 0.75rem;
+        color: var(--mj-text-muted);
+      }
       .mj-lk-agents__panel {
-        width: 260px;
+        position: absolute;
+        left: 0;
+        bottom: calc(100% + 8px);
+        width: 320px;
+        max-width: calc(100vw - 32px);
+        box-sizing: border-box;
+        max-height: calc(100vh - 220px);
+        overflow-y: auto;
         padding: 10px;
         border: 1px solid var(--mj-border-default);
         border-radius: 10px;
@@ -411,9 +1042,12 @@ export interface AgentInRoom {
         justify-content: space-between;
         gap: 8px;
         padding: 5px 0;
+        min-width: 0;
       }
       .mj-lk-agents__name {
         display: inline-flex;
+        flex: 1;
+        min-width: 0;
         align-items: center;
         gap: 7px;
         font-size: 0.8125rem;
@@ -423,24 +1057,40 @@ export interface AgentInRoom {
         white-space: nowrap;
       }
       .mj-lk-agents__name i {
+        flex: none;
         color: var(--mj-brand-primary);
+      }
+      .mj-lk-agents__name-text {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
       .mj-lk-agents__remove {
         flex: none;
-        width: 26px;
-        height: 26px;
-        border: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 9px;
+        border: 1px solid var(--mj-border-default);
         border-radius: 6px;
         cursor: pointer;
-        color: var(--mj-text-muted);
+        font-size: 0.75rem;
+        color: var(--mj-text-secondary);
         background: transparent;
       }
-      .mj-lk-agents__remove:hover:not(:disabled) {
+      .mj-lk-agents__remove:hover:not(:disabled),
+      .mj-lk-agents__remove:focus-visible {
         color: var(--mj-status-error);
-        background: var(--mj-bg-surface-hover);
+        border-color: var(--mj-status-error);
+        background: color-mix(in srgb, var(--mj-status-error) 10%, transparent);
+      }
+      .mj-lk-agents__remove:disabled {
+        cursor: default;
+        opacity: 0.7;
       }
       .mj-lk-agents__add {
         display: flex;
+        flex-direction: column;
         gap: 6px;
         margin-top: 8px;
         padding-top: 8px;
@@ -459,19 +1109,6 @@ export interface AgentInRoom {
       .mj-lk-agents__select--sm {
         font-size: 0.75rem;
       }
-      .mj-lk-agents__addbtn {
-        flex: none;
-        width: 32px;
-        border: none;
-        border-radius: 6px;
-        cursor: pointer;
-        color: var(--mj-text-inverse);
-        background: var(--mj-brand-primary);
-      }
-      .mj-lk-agents__addbtn:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
-      }
       .mj-lk-agents__error {
         margin-top: 6px;
         font-size: 0.75rem;
@@ -485,16 +1122,16 @@ export interface AgentInRoom {
         color: var(--mj-brand-primary);
       }
       .mj-lk-turn {
-        position: absolute;
-        right: 16px;
-        bottom: 84px;
+        position: relative;
         z-index: 40;
         display: flex;
-        flex-direction: column;
-        align-items: flex-end;
+        align-items: center;
         gap: 8px;
       }
       .mj-lk-turn__panel {
+        position: absolute;
+        right: 0;
+        bottom: calc(100% + 8px);
         width: 300px;
         max-height: 60vh;
         overflow-y: auto;
@@ -549,11 +1186,252 @@ export interface AgentInRoom {
         color: var(--mj-text-primary);
         background: var(--mj-bg-surface-hover);
       }
+      .mj-lk-share-stage {
+        position: absolute;
+        inset: 52px 16px 84px 16px;
+        z-index: 25;
+        display: flex;
+        flex-direction: column;
+        border-radius: var(--mj-radius-md);
+        border: 1px solid var(--mj-border-strong);
+        background: var(--mj-bg-surface);
+        box-shadow: var(--mj-shadow-lg);
+        overflow: hidden;
+      }
+      .mj-lk-share-stage__header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 12px;
+        border-bottom: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-card);
+        color: var(--mj-text-primary);
+        font-size: var(--mj-text-xs);
+        font-weight: var(--mj-font-semibold);
+      }
+      .mj-lk-share-stage__title {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .mj-lk-share-stage__canvas {
+        position: relative;
+        flex: 1;
+        min-height: 0;
+        background: var(--mj-bg-surface-sunken);
+      }
+      .mj-lk-share-stage__surface {
+        position: relative;
+        width: 100%;
+        height: 100%;
+      }
+      .mj-lk-share-stage__tile {
+        width: 100%;
+        height: 100%;
+      }
+      .mj-lk-share-stage__restore {
+        position: absolute;
+        top: 60px;
+        right: 16px;
+        z-index: 26;
+      }
+      .mj-lk-rec-toolbar {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 6px 10px;
+        border-radius: var(--mj-radius-md);
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-elevated);
+        color: var(--mj-text-primary);
+      }
+      .mj-lk-rec-toolbar__controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+      .mj-lk-share-policy {
+        display: inline-flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        padding: 4px 10px;
+        border-radius: var(--mj-radius-md);
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-elevated);
+        color: var(--mj-text-primary);
+        box-shadow: var(--mj-shadow-sm);
+        font-size: var(--mj-text-xs);
+      }
+      .mj-lk-share-policy__check {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        cursor: pointer;
+        color: var(--mj-text-secondary);
+      }
+      .mj-lk-share-policy__select {
+        padding: 3px 8px;
+        border: 1px solid var(--mj-border-default);
+        border-radius: var(--mj-radius-sm);
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-primary);
+        font-size: var(--mj-text-xs);
+      }
+      .mj-lk-share-policy__locked {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        color: var(--mj-status-warning-text);
+        font-weight: var(--mj-font-semibold);
+      }
+      .mj-lk-takeover-backdrop {
+        position: absolute;
+        inset: 0;
+        z-index: 60;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: var(--mj-bg-overlay);
+      }
+      .mj-lk-takeover-dialog {
+        width: min(420px, calc(100% - 32px));
+        padding: 18px 20px;
+        border-radius: var(--mj-radius-md);
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-elevated);
+        color: var(--mj-text-primary);
+        box-shadow: var(--mj-shadow-xl);
+      }
+      .mj-lk-takeover-dialog__title {
+        margin: 0 0 8px 0;
+        font-size: 1rem;
+        font-weight: var(--mj-font-semibold);
+      }
+      .mj-lk-takeover-dialog__body {
+        margin: 0 0 14px 0;
+        font-size: 0.875rem;
+        color: var(--mj-text-secondary);
+      }
+      .mj-lk-takeover-dialog__actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .mj-lk-invite-bar {
+        display: flex;
+        gap: 8px;
+      }
+      .mj-lk-unmute-prompt {
+        position: absolute;
+        top: 64px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 45;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 10px 14px;
+        border-radius: var(--mj-radius-md);
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-elevated);
+        color: var(--mj-text-primary);
+        font-size: 0.875rem;
+      }
+      .mj-lk-unmute-prompt__actions {
+        display: flex;
+        gap: 8px;
+      }
+      .mj-lk-host-bar {
+        position: relative;
+        z-index: 40;
+        display: flex;
+        gap: 8px;
+      }
+      .mj-lk-host-drawer {
+        position: absolute;
+        right: 0;
+        bottom: calc(100% + 8px);
+        z-index: 44;
+        width: min(460px, calc(100vw - 32px));
+        max-height: 60vh;
+        overflow-y: auto;
+        padding: var(--mj-space-3, 12px);
+        border-radius: var(--mj-radius-lg, 12px);
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-elevated);
+        color: var(--mj-text-primary);
+        box-shadow: var(--mj-shadow-lg);
+        display: flex;
+        flex-direction: column;
+        gap: var(--mj-space-2, 8px);
+      }
+      .mj-lk-host-drawer__head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 0.75rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--mj-text-muted);
+      }
     `,
   ],
 })
 export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnInit {
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly recordingPolicyService = inject(RecordingPolicyService);
+
+  /** Optional collision-safe JoinCode used to build standalone `/meet/:code` copy links. */
+  @Input() public JoinCode: string | null = null;
+  /** Optional participant identity override supplied before LiveKit room connection completes (e.g., pre-accepted guest consent). */
+  @Input() public LocalIdentityOverride: string | null = null;
+  /** Optional explicit Explorer base URL or subpath (e.g. `/explorer/`) used when constructing `/meet/:code` invite links. */
+  @Input() public ExplorerBaseUrl: string | null = null;
+  /** Optional pre-issued external invitation link (for example a scoped Magic Link redemption URL) returned by `InviteUrl`. */
+  @Input() public ExternalInviteUrl: string | null = null;
+  /** Meeting recording policy controlling blocking consent prompts and chime notice. */
+  @Input() public RecordingPolicy: RecordingPolicyMode | string = 'Allowed';
+  /** Optional pre-minted LiveKit Server URL (used by external guests post-Waiting-Room admission). */
+  @Input() public PreMintedServerUrl: string | null = null;
+  /** Optional pre-minted LiveKit JWT (used by external guests post-Waiting-Room admission). */
+  @Input() public PreMintedToken: string | null = null;
+  /** Whether the local participant acts as a meeting Co-Host with moderation access (excluding primary-host-only actions). */
+  @Input() public IsCoHost = false;
+  /** Whether the authenticated local user is the meeting creator eligible to reclaim primary Host privileges. */
+  @Input() public CanReclaimHost = false;
+  /** Initial room lock state (`Unlocked` | `Locked`) for host moderation controls. */
+  @Input() public InitialLockState: 'Unlocked' | 'Locked' = 'Unlocked';
+  /** Initial Co-Host LiveKit participant identities for moderation UI state. */
+  @Input() public InitialCoHostIdentities: readonly string[] = [];
+  /** Initial meeting participant metadata used to map LiveKit identities to MeetingParticipant IDs. */
+  @Input() public InitialParticipants: readonly MeetingParticipantInfo[] = [];
+  /** Initial Waiting Room entries rendered in the host Waiting Room panel. */
+  @Input() public InitialWaitingRoomEntries: readonly WaitingRoomEntryInfo[] = [];
+  /** Enables the floating Host/Co-Host Moderation & Waiting Room controls when `MeetingID` is bound. */
+  @Input() public EnableHostModeration = true;
+
+  public RecordingConsentVisible = false;
+  public RecordingConsentChimePlayed = false;
+  public RecordingConsentAcceptedForRoom = false;
+  public RecordingConsentDeclinedForRoom = false;
+  public UnmutePromptFrom: string | null = null;
+  public ShowModerationPanel = false;
+  public ShowWaitingRoomPanel = false;
+  public WaitingRoomError: string | null = null;
+  public ReclaimingHost = false;
+  public LockState: 'Unlocked' | 'Locked' = 'Unlocked';
+  public CoHostIdentities: string[] = [];
+  public ParticipantCanShareMap: Record<string, boolean> = {};
+  public WaitingRoomEntries: WaitingRoomEntryInfo[] = [];
+  private meetingParticipants: MeetingParticipantInfo[] = [];
+  private waitingRoomPollTimer: ReturnType<typeof setInterval> | null = null;
+  private pendingRecordingStartAfterConsent = false;
+  private promotedCoHostLive = false;
+  private pausedMediaForConsent: { Mic: boolean; Cam: boolean; Screen: boolean } | null = null;
 
   // ── MJ connection inputs ───────────────────────────────────────────────────────
   /**
@@ -581,15 +1459,22 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
    * name matching otherwise), `ModelSide`, or `Regex`. Applies to the INITIAL agent; agents added in-room pick their own.
    */
   @Input() public TurnAddressing: TurnAddressingChoice | null = null;
-  /** Show the turn-taking panel (floor holder, hand-offs, backchannels, loop cap) and per-agent mode pickers. */
-  @Input() public EnableTurnTaking = true;
+  /**
+   * Show the turn-taking panel (floor holder, hand-offs, backchannels, loop cap) and per-agent mode pickers. Off by
+   * default: agents take turns with the model-native default, so the legacy "Turns" pill, its polling and the per-agent
+   * "Default turn mode" / "Default addressing" pickers appear only when a host opts in.
+   */
+  @Input() public EnableTurnTaking = false;
   /** How often the turn-taking panel refreshes, in ms (clamped to a sensible minimum). */
   @Input() public TurnPollIntervalMs = TURN_POLL_DEFAULT_INTERVAL_MS;
   /** Resolve the connection automatically on init. */
   @Input() public AutoStart = true;
 
-  // ── In-room agent management (agent mode) ─────────────────────────────────────────
-  /** Show the in-room "Agents" panel to add/remove agents (agent mode only). */
+  // ── In-room agent management ─────────────────────────────────────────────────────
+  /**
+   * Show the in-room "AI Agents" panel to add/remove agents. Offered in every live room (`'agent'` and `'join'` modes —
+   * a meeting the user joined can bring agents in mid-call), never in the `'preview'` room, which has no server.
+   */
   @Input() public EnableAgentManagement = true;
   /** Show the "Invite" pill that copies a join link to this room. */
   @Input() public EnableInvite = true;
@@ -605,25 +1490,34 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
    * the meeting's host or a co-host end it.
    */
   @Input() public MeetingID: string | null = null;
-  /** Target agents the user can ADD in-room (id + name). The host (e.g. the Explorer resource) supplies these. */
-  @Input() public AvailableAgents: { ID: string; Name: string }[] = [];
+  /**
+   * Target agents the user can ADD in-room. The host (e.g. the Explorer resource) normally supplies these; when it supplies
+   * none, the room loads the active agents itself the first time the panel opens.
+   */
+  @Input() public AvailableAgents: MeetAgentOption[] = [];
 
   /** Per-session Realtime MODEL override for the INITIAL agent (from the host's pre-join picker). */
   @Input() public RealtimeModelID: string | null = null;
   /** Per-session VOICE override for the INITIAL agent (from the host's pre-join picker). */
   @Input() public RealtimeVoice: string | null = null;
+  /** The avatar that comes with the INITIAL agent's picked voice (its `AvatarID`), or `null` for the agent's own. */
+  @Input() public PreferredAvatarId: string | null = null;
   /**
    * Start the initial agent able to bring a person, a phone number or another agent into this same room (a "transfer to a human"
    * that the visitor never leaves the room for). Honoured only when the server has handoff configured; otherwise ignored.
    */
   @Input() public EnableHandoff = false;
   /**
-   * Whether the dev model/voice pickers are shown in the in-room "Add an agent" control. The HOST
-   * computes this (the `Realtime: Advanced Session Controls` authorization) and passes it down — this
-   * generic component never evaluates authorizations itself.
+   * Whether the user may always pick a Realtime model in the in-room "Add an agent" control (otherwise the model picker
+   * shows only when there is a real choice of models). The HOST computes this (the `Realtime: Advanced Session Controls`
+   * authorization) and passes it down — this generic component never evaluates authorizations itself. The voice picker
+   * is offered to everyone whenever there are voices.
    */
   @Input() public CanPickModelVoice = false;
-  /** Active Realtime models + their voices, supplied by the host (for the add-agent dropdowns). */
+  /**
+   * Active Realtime models + their voices, supplied by the host (for the add-agent pickers). When the host supplies none,
+   * the room loads them itself the first time the "AI Agents" panel opens.
+   */
   @Input() public AvailableModels: RealtimeModelVoices[] = [];
 
   /** True briefly after the invite link is copied (drives the "Link copied" pill state). */
@@ -698,6 +1592,8 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
    * {@link AddVoice} because two personas can share a voice id: the option, not the id, says which one shows picked.
    */
   public AddVoiceOption: RealtimeVoiceOption | null = null;
+  /** The avatar that comes with {@link AddVoiceOption} (its `AvatarID`), sent as the added agent's preferred avatar. */
+  public AddAvatarId: string | null = null;
   /** Exposed for template use — platform-safe UUID equality (SQL upper vs PG lower). */
   public UUIDsEqual = UUIDsEqual;
   /** True while an Add request is in flight. */
@@ -756,25 +1652,134 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
 
   private readonly destroyRef = inject(DestroyRef);
   private turnPoller: TurnStatePoller | null = null;
+  /** The provider's agent catalog, loaded on demand (the Realtime co-agent, and targets when the host gave none). */
+  private agentCatalog: MeetAgentCatalog | null = null;
+  private agentCatalogLoad: Promise<MeetAgentCatalog> | null = null;
+  /** Whether the room already tried loading the Realtime models itself (once per component, best-effort). */
+  private modelsLoadAttempted = false;
+  /** Bridge ids this client removed, so a server listing that still names one (a race) never brings it back. */
+  private readonly removedBridgeIds = new UUIDSet();
 
   /** The inner Generic room — used to trigger the local disconnect when ending/leaving the meeting. */
   @ViewChild(LiveKitRoomComponent) private roomComponent?: LiveKitRoomComponent;
 
   /** Available agents not already in the room (by target id) — the "Add" picker options. */
-  public get AvailableToAdd(): { ID: string; Name: string }[] {
+  public get AvailableToAdd(): MeetAgentOption[] {
     const present = new Set(this.AgentsInRoom.map((a) => (a.TargetAgentID ?? '').toLowerCase()));
-    return this.AvailableAgents.filter((a) => !present.has(a.ID.toLowerCase()));
+    return this.addableAgents.filter((a) => !present.has(a.ID.toLowerCase()));
   }
 
   /** @deprecated Use {@link AvailableToAdd}. */
-  public get availableToAdd(): { ID: string; Name: string }[] {
+  public get availableToAdd(): MeetAgentOption[] {
     return this.AvailableToAdd;
   }
 
-  /** Voices for the model chosen in the add-agent picker (empty when no model picked or it has none). */
+  /** Whether the in-room "AI Agents" control shows: any live room (agent or joined meeting) with a resolved name. */
+  public get ShowAgentManagement(): boolean {
+    return this.Mode !== 'preview' && this.EnableAgentManagement && !!this.ResolvedRoomName;
+  }
+
+  /**
+   * Whether the footer action strip renders: true when at least one of its sections (agents, invite, share policy, host
+   * moderation, turn-taking) is visible, so an empty strip never takes up footer height.
+   */
+  public get ShowActionStrip(): boolean {
+    const hasRoom = !!this.ResolvedRoomName;
+    const showInvite = this.EnableInvite && hasRoom;
+    const showShare = this.EnableScreenShareControl || this.EffectiveIsHost;
+    const canHostModerate = this.EffectiveCanModerate || (this.CanReclaimHost && !this.EffectiveIsHost);
+    const showHost = this.EnableHostModeration && canHostModerate && !!this.MeetingID && hasRoom;
+    const showTurn = this.EnableTurnTaking && hasRoom;
+    return this.ShowAgentManagement || showInvite || showShare || showHost || showTurn;
+  }
+
+  /** The agents the add picker offers: the host's list, else the ones the room loaded itself. */
+  private get addableAgents(): MeetAgentOption[] {
+    return this.AvailableAgents.length ? this.AvailableAgents : (this.agentCatalog?.Targets ?? []);
+  }
+
+  /** Opens or closes the "AI Agents" panel; the first open loads the agent catalog when the host supplied no agents. */
+  public ToggleAgentsPanel(): void {
+    this.ShowAgentsPanel = !this.ShowAgentsPanel;
+    if (this.ShowAgentsPanel && !this.AvailableAgents.length && !this.agentCatalog) {
+      void this.ensureAgentCatalog().then(() => this.cdr.markForCheck());
+    }
+    if (this.ShowAgentsPanel) {
+      void this.ensureRealtimeModels();
+      void this.hydrateAgentsInRoom();
+    }
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Loads the active Realtime models + voices once when the host supplied none, so even a standalone room offers voices.
+   * Best-effort: `GetRealtimeModelVoices` resolves to `[]` on failure, which simply leaves the pickers hidden.
+   */
+  private async ensureRealtimeModels(): Promise<void> {
+    if (this.AvailableModels.length > 0 || this.modelsLoadAttempted || this.Mode === 'preview') {
+      return;
+    }
+    this.modelsLoadAttempted = true;
+    const models = await new GraphQLLiveKitClient(this.graphQLProvider).GetRealtimeModelVoices();
+    if (models.length > 0 && this.AvailableModels.length === 0) {
+      this.AvailableModels = models;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Records the agent chosen in the in-room add picker; a model choice the new agent forbids is dropped. */
+  public OnAddTargetSelected(agentID: string | null): void {
+    this.AddTargetId = agentID;
+    this.AddError = null;
+    if (!this.SelectedAddAgentAllowsModelOverride && this.AddModelId) {
+      this.OnAddModelPicked(null);
+      this.OnAddVoicePicked(null);
+    }
+    this.cdr.markForCheck();
+  }
+
+  /** Whether the agent chosen in the add picker lets the user pick its Realtime model (`AllowModelOverride !== false`). */
+  public get SelectedAddAgentAllowsModelOverride(): boolean {
+    if (!this.AddTargetId) {
+      return true;
+    }
+    return this.addableAgents.find((a) => UUIDsEqual(a.ID, this.AddTargetId))?.AllowModelOverride !== false;
+  }
+
+  /** The add picker's chosen agent's configured Realtime model, so "Default model" offers its voices; `null` when none. */
+  public get AddTargetDefaultModelId(): string | null {
+    const id = this.AddTargetId;
+    return id ? (this.addableAgents.find((a) => UUIDsEqual(a.ID, id))?.DefaultModelId ?? null) : null;
+  }
+
+  /** Whether the add-agent model picker shows (see {@link ShowMeetModelPicker}). */
+  public get ShowAddModelPicker(): boolean {
+    return ShowMeetModelPicker(this.CanPickModelVoice, this.AvailableModels, this.SelectedAddAgentAllowsModelOverride);
+  }
+
+  /**
+   * Voices for the model chosen in the add-agent picker; with "Default model", the chosen agent's configured model's
+   * voices (else the first model's), so a voice can be picked without choosing a model first.
+   */
   public get AddVoices(): RealtimeVoiceOption[] {
-    const model = this.AvailableModels.find((m) => UUIDsEqual(m.ModelID, this.AddModelId));
-    return model?.Voices ?? [];
+    return MeetVoicesForModel(this.AvailableModels, this.AddModelId, this.AddTargetDefaultModelId);
+  }
+
+  /** Records the add-agent MODEL choice (`null` = "Default model"); clears the voice and its avatar. */
+  public OnAddModelPicked(modelId: string | null): void {
+    this.AddModelId = modelId;
+    this.OnAddVoicePicked(null);
+  }
+
+  /**
+   * Records the add-agent VOICE choice: the option itself (two personas can share a voice id, so the option — not the id
+   * — says which one is picked), its voice id, and the avatar that comes with it.
+   */
+  public OnAddVoicePicked(option: RealtimeVoiceOption | null): void {
+    this.AddVoiceOption = option;
+    this.AddVoice = option?.ID ?? null;
+    this.AddAvatarId = MeetVoiceAvatarId(option);
+    this.cdr.markForCheck();
   }
 
   /** @deprecated Use {@link AddVoices}. */
@@ -784,9 +1789,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
 
   /** Records the add-agent MODEL choice; clears the voice so it can't outlive a model switch. */
   public OnAddModelChange(event: Event): void {
-    this.AddModelId = (event.target as HTMLSelectElement).value || null;
-    this.AddVoice = null;
-    this.AddVoiceOption = null;
+    this.OnAddModelPicked((event.target as HTMLSelectElement).value || null);
   }
 
   /** @deprecated Use {@link OnAddModelChange}. */
@@ -799,8 +1802,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
    * so the value can't tell them apart; option 0 is "Default voice"), and its voice id.
    */
   public OnAddVoiceChange(event: Event): void {
-    this.AddVoiceOption = this.AddVoices[(event.target as HTMLSelectElement).selectedIndex - 1] ?? null;
-    this.AddVoice = this.AddVoiceOption?.ID ?? null;
+    this.OnAddVoicePicked(this.AddVoices[(event.target as HTMLSelectElement).selectedIndex - 1] ?? null);
   }
 
   /** @deprecated Use {@link OnAddVoiceChange}. */
@@ -835,6 +1837,20 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   @Input() public StartWithMicrophone = true;
   /** @see LiveKitRoomComponent.StartWithCamera */
   @Input() public StartWithCamera = false;
+  /** @see LiveKitRoomComponent.PreferredMicrophoneDeviceId */
+  @Input() public PreferredMicrophoneDeviceId: string | null = null;
+  /** @see LiveKitRoomComponent.PreferredCameraDeviceId */
+  @Input() public PreferredCameraDeviceId: string | null = null;
+  /** @see LiveKitRoomComponent.PreferredSpeakerDeviceId */
+  @Input() public PreferredSpeakerDeviceId: string | null = null;
+  /** @see LiveKitRoomComponent.InitialBackgroundEffect */
+  @Input() public InitialBackgroundEffect: LiveKitBackgroundEffect | null = null;
+  /** @see LiveKitRoomComponent.EnableGalleryToolbar */
+  @Input() public EnableGalleryToolbar = true;
+  /** @see LiveKitRoomComponent.GalleryPageSize */
+  @Input() public GalleryPageSize: GalleryPageSize = DEFAULT_GALLERY_PAGE_SIZE;
+  /** @see LiveKitRoomComponent.IsHost */
+  @Input() public IsHost = false;
   /** @see LiveKitRoomComponent.AgentAvatarUrl */
   @Input() public AgentAvatarUrl: string | null = null;
   /** @see LiveKitRoomComponent.EnablePinning */
@@ -842,9 +1858,15 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   /** @see LiveKitRoomComponent.EnableLayoutSwitcher */
   @Input() public EnableLayoutSwitcher = true;
   /** @see LiveKitRoomComponent.EnableNoiseFilter */
-  @Input() public EnableNoiseFilter = false;
+  @Input() public EnableNoiseFilter = true;
   /** @see LiveKitRoomComponent.EnableBackgroundEffects */
-  @Input() public EnableBackgroundEffects = false;
+  @Input() public EnableBackgroundEffects = true;
+  /** @see LiveKitRoomComponent.ShowE2EEBanner */
+  @Input() public ShowE2EEBanner = true;
+  /** @see LiveKitRoomComponent.ShowDiagnostics */
+  @Input() public ShowDiagnostics = true;
+  /** @see LiveKitRoomComponent.EnableShortcuts */
+  @Input() public EnableShortcuts = true;
   /** @see LiveKitRoomComponent.ShowAgentState */
   @Input() public ShowAgentState = false;
   /** @see LiveKitRoomComponent.ShowWhiteboard */
@@ -865,8 +1887,26 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   @Input() public E2EEPassphrase: string | null = null;
   /** @see LiveKitRoomComponent.E2EEWorker */
   @Input() public E2EEWorker: Worker | null = null;
-  /** Advanced livekit-client room options merged into the constructed Room (overrides speech defaults). */
+  /** @see LiveKitRoomComponent.RoomOptions */
   @Input() public RoomOptions?: RoomOptions;
+  /** Enables normalized `0..1` SVG annotations over shared screens. */
+  @Input() public EnableAnnotations = true;
+  /** Renders the interactive screen-share zoom/pan & annotation stage when a share is active. */
+  @Input() public EnableScreenShareStage = true;
+  /** Initial room screen-share policy before host broadcasts an update. */
+  @Input() public InitialSharePolicy: LiveKitSharePolicy = 'Everyone';
+  /** Initial annotation lock permission before host broadcasts an update. */
+  @Input() public InitialAllowAnnotations = true;
+  /** Enable live captions dock & server STT toggle. */
+  @Input() public ShowCaptions = true;
+  /** Enable floating emoji burst reactions tray. */
+  @Input() public ShowReactions = true;
+  /** Enable chronological FIFO Raise-Hand button. */
+  @Input() public ShowHandRaiseControl = true;
+  /** Enable `MJ: Files` attachments inside meeting chat. */
+  @Input() public EnableFileUploads = true;
+  /** Initial meeting chat permission policy (`Everyone` | `HostOnly` | `Disabled`). */
+  @Input() public InitialChatPolicy: MJMeetingEntity['ChatPolicy'] = 'Everyone';
 
   // ── Outputs ────────────────────────────────────────────────────────────────────
   /** Emitted once the agent room session is started (agent mode). */
@@ -879,6 +1919,8 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   @Output() public InvitePeopleRequested = new EventEmitter<string>();
   /** Emitted when the room connects. */
   @Output() public Connected = new EventEmitter<LiveKitRoomState>();
+
+  @Output() public StateChanged = new EventEmitter<LiveKitRoomState>();
   /** Emitted when the room disconnects. */
   @Output() public Disconnected = new EventEmitter<LiveKitDisconnectedEvent>();
   /** Emitted when a participant joins. */
@@ -889,6 +1931,28 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   @Output() public DataReceived = new EventEmitter<LiveKitDataMessage>();
   /** Emitted on room errors (and on token/session-resolution failures). */
   @Output() public ErrorOccurred = new EventEmitter<LiveKitRoomError>();
+  /** Emitted when the room's screen-share policy (`Everyone` | `HostOnly`) updates. */
+  @Output() public SharePolicyChanged = new EventEmitter<LiveKitSharePolicy>();
+  /** Emitted when the room's `AllowAnnotations` lock updates. */
+  @Output() public AllowAnnotationsChanged = new EventEmitter<boolean>();
+  /** Emitted when `Meeting.ChatPolicy` changes. */
+  @Output() public ChatPolicyChanged = new EventEmitter<MJMeetingEntity['ChatPolicy']>();
+  /** Emitted when captions start, update, or emit a WebVTT sidecar. */
+  @Output() public CaptionsStateChanged = new EventEmitter<{
+    Enabled: boolean;
+    TranscriptID: string | null;
+    CaptionsFileID: string | null;
+  }>();
+  /** Emitted after saving a whiteboard snapshot into `MJ: Artifacts` + `MJ: Artifact Versions`. */
+  @Output() public WhiteboardArtifactSaved = new EventEmitter<{
+    ArtifactID: string;
+    VersionID: string;
+    Name: string;
+  }>();
+  /** Emitted when a user picks a persistent `MJ: Files` attachment in meeting chat. */
+  @Output() public ChatFileSelected = new EventEmitter<File>();
+  /** Emitted when a user clicks an attached file chip in meeting chat. */
+  @Output() public ChatAttachmentDownload = new EventEmitter<LiveKitChatAttachment>();
 
   // ── View state ─────────────────────────────────────────────────────────────────
   /** Whether the binding is resolving the token/session. */
@@ -953,6 +2017,158 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
    */
   public DeviceNotice: string | null = null;
 
+  /** Current room screen-share permission policy (`Everyone` | `HostOnly`). */
+  public SharePolicy: LiveKitSharePolicy = 'Everyone';
+  /** Current meeting-level chat policy (`Everyone` | `HostOnly` | `Disabled`). */
+  public ChatPolicy: MJMeetingEntity['ChatPolicy'] = 'Everyone';
+  /** Whether server-backed live captions are currently active. */
+  public CaptionsEnabled = false;
+  /** Whether WebVTT sidecar finalization is currently in progress. */
+  public CaptionsFinalizing = false;
+  /** Persisted `MJ: Transcripts.ID` linked to the meeting. */
+  public TranscriptID: string | null = null;
+  /** Persisted WebVTT `MJ: Files.ID` linked to the meeting. */
+  public CaptionsFileID: string | null = null;
+  /** True while saving a whiteboard snapshot to `MJ: Artifacts`. */
+  public SavingWhiteboardArtifact = false;
+  /** Staged `MJ: Files` attachment descriptors queued for next chat message. */
+  public PendingChatAttachments: LiveKitChatAttachment[] = [];
+  /** Whether newly started local screen shares capture tab/system audio (`Track.Source.ScreenShareAudio`). */
+  public IncludeScreenShareAudio = false;
+  /** Encoder `contentHint` applied to newly started local screen shares (`'detail'` or `'motion'`). */
+  public ScreenShareContentHint: DisplayCaptureContentHint = 'detail';
+  /** Active zoom mode (`'fit'` or `'100%'` pan) on the shared screen stage. */
+  public ScreenShareZoomMode: MediaStageScreenShareZoomMode = 'fit';
+  /** Whether the screen-share presentation stage is temporarily minimized. */
+  public ScreenShareStageCollapsed = false;
+  /** Whether the screen-share takeover confirmation dialog is currently open. */
+  public ShowTakeoverDialog = false;
+  /** Display name of the participant whose screen share would be replaced on takeover. */
+  public TakeoverSharerName = 'Another participant';
+  /** Current normalized SVG annotation state synced over `mj.annotate`. */
+  public AnnotationState: LiveKitAnnotationRoomState = { AllowAnnotations: true, Strokes: [], Lasers: [] };
+  /** Intrinsic shared screen video width for aspect-aware SVG projection (0 when unknown). */
+  public ScreenShareMediaWidth = 0;
+  /** Intrinsic shared screen video height for aspect-aware SVG projection (0 when unknown). */
+  public ScreenShareMediaHeight = 0;
+
+  private takeoverApproved = false;
+  private applyingShareOptions = false;
+  private hadActiveScreenShare = false;
+  private cachedSharerIdentity: string | null = null;
+  private cachedSharerMediaParticipant: MediaParticipant | null = null;
+
+  private get effectiveConsentIdentity(): string {
+    return this.LocalIdentityOverride || this.CurrentState?.Local?.Identity || 'local';
+  }
+
+  /** True when blocking recording consent has either been accepted or is not required before joining the room. */
+  public get CanAutoConnectRoom(): boolean {
+    if (this.Mode === 'preview') {
+      return true;
+    }
+    if (this.RecordingConsentVisible || this.RecordingConsentDeclinedForRoom) {
+      return false;
+    }
+    const room = this.ResolvedRoomName ?? this.RoomName ?? '';
+    const identity = this.effectiveConsentIdentity;
+    const needsConsent = this.recordingPolicyService.RequiresBlockingConsent(this.RecordingPolicy, this.IsRecording, room, identity);
+    return !needsConsent || this.RecordingConsentAcceptedForRoom;
+  }
+
+  /** Effective host flag combining `[IsHost]` input and room role metadata. */
+  public get EffectiveIsHost(): boolean {
+    return this.IsHost || this.CurrentState?.Local?.Role === 'host';
+  }
+
+  /** Effective Co-Host flag combining `[IsCoHost]` input and live `RoleUpdated` moderation broadcasts. */
+  public get EffectiveIsCoHost(): boolean {
+    return this.IsCoHost || this.promotedCoHostLive;
+  }
+
+  /** True when the local caller holds Host or Co-Host moderation privileges. */
+  public get EffectiveCanModerate(): boolean {
+    return this.EffectiveIsHost || this.EffectiveIsCoHost;
+  }
+
+  /** Active LiveKit room controller forwarded to host moderation controls. */
+  public get ActiveController(): ILiveKitRoomController | null {
+    return this.roomComponent?.Controller ?? null;
+  }
+
+  /** True when the local caller is allowed to send chat under {@link ChatPolicy}. */
+  public get CanSendChat(): boolean {
+    if (this.ChatPolicy === 'Disabled') {
+      return false;
+    }
+    if (this.ChatPolicy === 'HostOnly') {
+      return this.EffectiveIsHost;
+    }
+    return true;
+  }
+
+  /** Local participant identity fallback for annotation authorship. */
+  public get LocalParticipantIdentity(): string {
+    return this.CurrentState?.Local?.Identity ?? 'local';
+  }
+
+  /** True when the local participant is actively sharing their screen. */
+  public get LocalIsScreenSharing(): boolean {
+    return this.CurrentState?.LocalMedia.ScreenShareEnabled ?? false;
+  }
+
+  /** True when the local participant is allowed to start a screen share under {@link SharePolicy}. */
+  public get CanLocalShareScreen(): boolean {
+    return CanParticipantShareScreen(this.SharePolicy, this.EffectiveIsHost);
+  }
+
+  /** Active remote participant sharing a screen, if any. */
+  public get ActiveRemoteScreenSharer(): LiveKitParticipantView | null {
+    return this.CurrentState?.Remote.find((p) => p.IsScreenSharing) ?? null;
+  }
+
+  /** Active screen-sharing participant (remote preferred, else local). */
+  public get ActiveScreenSharer(): LiveKitParticipantView | null {
+    const remote = this.ActiveRemoteScreenSharer;
+    if (remote) {
+      return remote;
+    }
+    return this.CurrentState?.Local?.IsScreenSharing ? this.CurrentState.Local : null;
+  }
+
+  /** Stage surfaces list containing the active screen share surface. */
+  public get ScreenShareStageSurfaces(): readonly MediaStageSurface[] {
+    const sharer = this.ActiveScreenSharer;
+    if (!sharer) {
+      return [];
+    }
+    return [
+      {
+        Key: `share:${sharer.Identity}`,
+        Label: `${sharer.DisplayName}'s screen`,
+        Placement: 'stage',
+        IsScreenShare: true,
+      },
+    ];
+  }
+
+  /** Stable `MediaParticipant` wrapper for {@link ActiveScreenSharer} (avoids reattaching video tracks). */
+  public get ActiveScreenSharerMediaParticipant(): MediaParticipant | null {
+    const sharer = this.ActiveScreenSharer;
+    if (!sharer) {
+      this.cachedSharerIdentity = null;
+      this.cachedSharerMediaParticipant = null;
+      return null;
+    }
+    if (this.cachedSharerIdentity === sharer.Identity && this.cachedSharerMediaParticipant) {
+      return this.cachedSharerMediaParticipant;
+    }
+    const converted = ToMediaParticipant(sharer);
+    this.cachedSharerIdentity = sharer.Identity;
+    this.cachedSharerMediaParticipant = { ...converted, PreferredVideo: 'screen' };
+    return this.cachedSharerMediaParticipant;
+  }
+
   /** Which agents' notices show that the meeting can't show their avatar: once per agent per join. */
   private readonly avatarNotices = new AgentAvatarNotices(() => this.cdr.markForCheck());
 
@@ -977,8 +2193,8 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   public set resolvedRoomName(value: string | null) {
     this.ResolvedRoomName = value;
   }
-  /** Whether a recording is currently in progress. */
-  public IsRecording = false;
+  /** Whether a recording is currently in progress (also bindable by late joiners from server meeting state). */
+  @Input() public IsRecording = false;
 
   /** @deprecated Use {@link IsRecording}. */
   public get isRecording() {
@@ -988,6 +2204,14 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   public set isRecording(value) {
     this.IsRecording = value;
   }
+  /** Whether recording is currently paused between ordered segments while the room stays alive. */
+  public IsRecordingPaused = false;
+  /** Capture mode selected by the host for cloud recording (`Composite` or `AudioOnly`). */
+  public RecordingMode: LiveKitRecordingMode = 'Composite';
+  /** Current 1-based recording segment ordinal active or last paused. */
+  public RecordingSegmentIndex = 0;
+  /** Diagnostic storage account readiness check fetched for host recording controls. */
+  public RecordingStorageStatus: LiveKitRecordingStorageStatus | null = null;
   /** The active egress id, when recording. */
   private currentEgressId: string | null = null;
 
@@ -1084,7 +2308,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
       return;
     }
     this.AgentVisionNotice = null;
-    const client = new GraphQLLiveKitClient(this.ProviderToUse as unknown as GraphQLDataProvider);
+    const client = new GraphQLLiveKitClient(this.graphQLProvider);
     const result = await client.SetAgentVision(this.ResolvedRoomName, on);
     if (!result.Success) {
       const words = AgentVisionText(this.roomComponent?.AgentCount ?? 1);
@@ -1094,15 +2318,373 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     this.cdr.markForCheck();
   }
 
+  private get graphQLProvider(): GraphQLDataProvider {
+    return this.ProviderToUse instanceof GraphQLDataProvider ? this.ProviderToUse : GraphQLDataProvider.Instance;
+  }
+
   /** The room's state changed: a notice shows for each agent whose bot newly says the meeting can't show its avatar. */
   public OnRoomStateChanged(state: LiveKitRoomState): void {
     this.avatarNotices.Update(state);
+    if (state.SharePolicy !== undefined) {
+      this.SharePolicy = state.SharePolicy;
+    }
+    if (state.AllowAnnotations !== undefined && state.AllowAnnotations !== this.AnnotationState.AllowAnnotations) {
+      this.AnnotationState = { ...this.AnnotationState, AllowAnnotations: state.AllowAnnotations };
+    }
+    const sharer = state.Remote.find((p) => p.IsScreenSharing) ?? (state.Local?.IsScreenSharing ? state.Local : null);
+    if (this.hadActiveScreenShare && !sharer) {
+      this.AnnotationState = { ...this.AnnotationState, Strokes: [], Lasers: [] };
+      this.ScreenShareZoomMode = 'fit';
+      this.ScreenShareStageCollapsed = false;
+    }
+    this.hadActiveScreenShare = sharer !== null;
+    this.StateChanged.emit(state);
+  }
+
+  /** Validates whether an inbound `mj.moderation` packet originates from the server or an authorized Host/Co-Host. */
+  private isAuthorizedModerationSender(fromIdentity: string | undefined): boolean {
+    const trimmed = fromIdentity?.trim() ?? '';
+    // Server-originated RoomServiceClient.sendData packets arrive with empty/undefined FromIdentity.
+    if (!trimmed) {
+      return true;
+    }
+    const normalized = trimmed.toLowerCase();
+    if (this.EffectiveIsHost && normalized === this.LocalParticipantIdentity.trim().toLowerCase()) {
+      return true;
+    }
+    const remoteSender = this.CurrentState?.Remote.find(
+      (p) => p.Identity.trim().toLowerCase() === normalized,
+    );
+    if (remoteSender?.Role === 'host') {
+      return true;
+    }
+    return this.CoHostIdentities.some((id) => id.trim().toLowerCase() === normalized);
+  }
+
+  /** Processes inbound data-channel packets for `mj.roomState`, `mj.annotate`, and `mj.moderation`. */
+  public OnRoomDataReceived(msg: LiveKitDataMessage): void {
+    this.DataReceived.emit(msg);
+    if (msg.Topic === LIVEKIT_MODERATION_TOPIC) {
+      if (!this.isAuthorizedModerationSender(msg.FromIdentity)) {
+        return;
+      }
+      try {
+        const mod = JSON.parse(msg.Text) as {
+          Action?: string;
+          TargetIdentity?: string;
+          RequestedBy?: string;
+          RequestedByIdentity?: string;
+          Role?: string;
+        };
+        if (
+          mod.Action === 'RequestUnmute' &&
+          Boolean(mod.TargetIdentity) &&
+          mod.TargetIdentity!.trim().toLowerCase() === this.LocalParticipantIdentity.trim().toLowerCase()
+        ) {
+          this.UnmutePromptFrom = mod.RequestedBy || mod.RequestedByIdentity || 'The host';
+          this.cdr.markForCheck();
+        } else if (mod.Action === 'RecordingStarted') {
+          this.IsRecording = true;
+          this.IsRecordingPaused = false;
+          this.RecordingConsentAcceptedForRoom = false;
+          void this.evaluateRecordingConsent(true);
+        } else if (mod.Action === 'RecordingPaused') {
+          this.IsRecording = false;
+          this.IsRecordingPaused = true;
+          this.cdr.markForCheck();
+        } else if (mod.Action === 'RecordingResumed') {
+          this.IsRecording = true;
+          this.IsRecordingPaused = false;
+          this.cdr.markForCheck();
+        } else if (mod.Action === 'RecordingStopped') {
+          this.IsRecording = false;
+          this.IsRecordingPaused = false;
+          this.RecordingConsentVisible = false;
+          this.pausedMediaForConsent = null;
+          this.cdr.markForCheck();
+        } else if (mod.Action === 'RoleUpdated' && mod.TargetIdentity) {
+          const targetNorm = mod.TargetIdentity.trim().toLowerCase();
+          if (mod.Role === 'CoHost') {
+            if (!this.CoHostIdentities.some((id) => id.trim().toLowerCase() === targetNorm)) {
+              this.CoHostIdentities = [...this.CoHostIdentities, targetNorm];
+            }
+          } else {
+            this.CoHostIdentities = this.CoHostIdentities.filter((id) => id.trim().toLowerCase() !== targetNorm);
+          }
+          if (targetNorm === this.LocalParticipantIdentity.trim().toLowerCase()) {
+            this.promotedCoHostLive = mod.Role === 'CoHost';
+            this.syncHostModerationSession(Boolean(this.roomComponent?.IsConnected));
+          }
+          this.cdr.markForCheck();
+        }
+      } catch {
+        // Ignore malformed moderation packet
+      }
+      return;
+    }
+    if (IsRoomStateTopic(msg.Topic)) {
+      const parsed = ParseRoomStateMessage(msg.Text);
+      if (parsed) {
+        if (parsed.SharePolicy !== undefined) {
+          this.SharePolicy = parsed.SharePolicy;
+          this.SharePolicyChanged.emit(parsed.SharePolicy);
+        }
+        if (parsed.AllowAnnotations !== undefined) {
+          this.AnnotationState = { ...this.AnnotationState, AllowAnnotations: parsed.AllowAnnotations };
+          this.AllowAnnotationsChanged.emit(parsed.AllowAnnotations);
+        }
+        this.cdr.markForCheck();
+      }
+      return;
+    }
+    if (IsAnnotateTopic(msg.Topic)) {
+      const parsed = ParseAnnotateMessage(msg.Text);
+      if (!parsed) {
+        return;
+      }
+      const sender = this.CurrentState?.Remote.find((p) => p.Identity === msg.FromIdentity);
+      const isHostSender =
+        sender?.Role === 'host' || (this.EffectiveIsHost && msg.FromIdentity === this.LocalParticipantIdentity);
+      this.AnnotationState = ApplyAnnotateMessage(this.AnnotationState, parsed, { IsHostSender: isHostSender });
+      if (parsed.Action === 'lock' && parsed.AllowAnnotations !== undefined) {
+        this.AllowAnnotationsChanged.emit(this.AnnotationState.AllowAnnotations);
+      }
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Enforces `SharePolicy`, triggers Takeover confirmation when replacing another share, and applies share options. */
+  public OnBeforeMediaToggle(event: LiveKitBeforeMediaToggleEvent): void {
+    this.OnDeviceChangeRequested();
+    if (event.Kind !== 'screen' || !event.Enabled) {
+      return;
+    }
+    if (!this.CanLocalShareScreen) {
+      event.Cancel = true;
+      this.DeviceNotice = 'Only the meeting host can share their screen under the current share policy.';
+      this.cdr.markForCheck();
+      return;
+    }
+    const remoteSharer = this.ActiveRemoteScreenSharer;
+    if (remoteSharer && !this.takeoverApproved) {
+      event.Cancel = true;
+      this.TakeoverSharerName = remoteSharer.DisplayName || remoteSharer.Identity;
+      this.ShowTakeoverDialog = true;
+      this.cdr.markForCheck();
+      return;
+    }
+    if (!this.applyingShareOptions && (this.IncludeScreenShareAudio || this.ScreenShareContentHint !== 'detail')) {
+      event.Cancel = true;
+      void this.startScreenShareWithConfiguredOptions();
+    }
+  }
+
+  /** Initiates or stops a screen share from the MJ room share bar, honoring policy and takeover confirmation. */
+  public async OnRequestScreenShare(): Promise<void> {
+    if (this.LocalIsScreenSharing) {
+      await this.roomComponent?.Controller?.SetScreenShareEnabled(false);
+      return;
+    }
+    if (!this.CanLocalShareScreen) {
+      this.DeviceNotice = 'Only the meeting host can share their screen under the current share policy.';
+      this.cdr.markForCheck();
+      return;
+    }
+    const remoteSharer = this.ActiveRemoteScreenSharer;
+    if (remoteSharer) {
+      this.TakeoverSharerName = remoteSharer.DisplayName || remoteSharer.Identity;
+      this.ShowTakeoverDialog = true;
+      this.cdr.markForCheck();
+      return;
+    }
+    await this.startScreenShareWithConfiguredOptions();
+  }
+
+  /** Confirms replacing another participant's active screen share. */
+  public async ConfirmScreenShareTakeover(): Promise<void> {
+    this.ShowTakeoverDialog = false;
+    this.takeoverApproved = true;
+    this.cdr.markForCheck();
+    try {
+      await this.startScreenShareWithConfiguredOptions();
+    } finally {
+      this.takeoverApproved = false;
+    }
+  }
+
+  /** Dismisses the screen-share takeover dialog without replacing the active share. */
+  public CancelScreenShareTakeover(): void {
+    this.ShowTakeoverDialog = false;
+    this.takeoverApproved = false;
+    this.cdr.markForCheck();
+  }
+
+  /** Updates screen-share audio inclusion flag. */
+  public OnIncludeScreenShareAudioChange(event: Event): void {
+    this.IncludeScreenShareAudio = (event.target as HTMLInputElement).checked;
+    this.cdr.markForCheck();
+  }
+
+  /** Updates screen-share video `contentHint` (`detail` vs `motion`). */
+  public OnScreenShareContentHintChange(event: Event): void {
+    const value = (event.target as HTMLSelectElement).value;
+    this.ScreenShareContentHint = value === 'motion' ? 'motion' : 'detail';
+    this.cdr.markForCheck();
+  }
+
+  /** Host action updating `mj.roomState.sharePolicy` (`Everyone` | `HostOnly` | `Disabled`) and syncing server policy. */
+  public async OnSharePolicyChange(event: Event): Promise<void> {
+    if (!this.EffectiveCanModerate) {
+      return;
+    }
+    const value = (event.target as HTMLSelectElement).value;
+    const policy: LiveKitSharePolicy = value === 'Disabled' ? 'Disabled' : value === 'HostOnly' ? 'HostOnly' : 'Everyone';
+    this.SharePolicy = policy;
+    if (this.MeetingID) {
+      const client = new GraphQLMeetingClient(this.graphQLProvider);
+      await client.UpdateMeetingScreenSharePolicy({ MeetingID: this.MeetingID, ScreenSharePolicy: policy });
+    }
+    await this.roomComponent?.Controller?.SetSharePolicy?.(policy);
+    this.SharePolicyChanged.emit(policy);
+    this.cdr.markForCheck();
+  }
+
+  /** Server-backed room-wide ScreenSharePolicy updater passed to `<mj-livekit-meeting-controls>`. */
+  public readonly UpdateSharePolicyHandler = async (policy: LiveKitSharePolicy): Promise<void> => {
+    this.SharePolicy = policy;
+    if (this.MeetingID) {
+      const client = new GraphQLMeetingClient(this.graphQLProvider);
+      const res = await client.UpdateMeetingScreenSharePolicy({ MeetingID: this.MeetingID, ScreenSharePolicy: policy });
+      if (!res.Success) {
+        throw new Error(res.ErrorMessage || 'Failed to update screen-share policy.');
+      }
+    }
+    this.SharePolicyChanged.emit(policy);
+    this.cdr.markForCheck();
+  };
+
+  /** Server-backed individual participant screen-share permission updater passed to `<mj-livekit-meeting-controls>`. */
+  public readonly SetParticipantSharePermissionHandler = async (
+    targetIdentity: string,
+    canShare: boolean,
+  ): Promise<void> => {
+    if (!this.MeetingID) {
+      throw new Error('MeetingID is required to update participant screen-share permissions.');
+    }
+    const client = new GraphQLMeetingClient(this.graphQLProvider);
+    const res = await client.SetParticipantScreenSharePermission({
+      MeetingID: this.MeetingID,
+      TargetIdentity: targetIdentity,
+      CanShareScreen: canShare,
+    });
+    if (!res.Success) {
+      throw new Error(res.ErrorMessage || 'Failed to update participant screen-share permission.');
+    }
+    this.ParticipantCanShareMap = {
+      ...this.ParticipantCanShareMap,
+      [targetIdentity.trim().toLowerCase()]: canShare,
+    };
+    this.cdr.markForCheck();
+  };
+
+  /** Host action updating `AllowAnnotations` over `mj.roomState` and `mj.annotate`. */
+  public async OnAllowAnnotationsChange(allow: boolean): Promise<void> {
+    if (!this.EffectiveIsHost) {
+      return;
+    }
+    this.AnnotationState = { ...this.AnnotationState, AllowAnnotations: allow };
+    await this.roomComponent?.Controller?.SetAllowAnnotations?.(allow);
+    this.AllowAnnotationsChanged.emit(allow);
+    this.cdr.markForCheck();
+  }
+
+  /** Publishes a committed vector annotation stroke over `mj.annotate`. */
+  public async OnAnnotationStroke(stroke: MediaAnnotationStroke): Promise<void> {
+    const msg = {
+      Version: 1 as const,
+      Action: 'stroke' as const,
+      SenderIdentity: this.LocalParticipantIdentity,
+      Stroke: stroke,
+      UpdatedAt: Date.now(),
+    };
+    this.AnnotationState = ApplyAnnotateMessage(this.AnnotationState, msg, { IsHostSender: this.EffectiveIsHost });
+    await this.roomComponent?.Controller?.SendAnnotation?.(msg);
+    this.cdr.markForCheck();
+  }
+
+  /** Publishes an ephemeral laser pointer trail over `mj.annotate`. */
+  public async OnAnnotationLaser(stroke: MediaAnnotationStroke): Promise<void> {
+    const msg = {
+      Version: 1 as const,
+      Action: 'laser' as const,
+      SenderIdentity: this.LocalParticipantIdentity,
+      Stroke: stroke,
+      UpdatedAt: Date.now(),
+    };
+    this.AnnotationState = ApplyAnnotateMessage(this.AnnotationState, msg, { IsHostSender: this.EffectiveIsHost });
+    await this.roomComponent?.Controller?.SendAnnotation?.(msg);
+    this.cdr.markForCheck();
+  }
+
+  /** Publishes an undo command for the local user's latest annotation stroke. */
+  public async OnAnnotationUndo(): Promise<void> {
+    const msg = {
+      Version: 1 as const,
+      Action: 'undo' as const,
+      SenderIdentity: this.LocalParticipantIdentity,
+      UpdatedAt: Date.now(),
+    };
+    this.AnnotationState = ApplyAnnotateMessage(this.AnnotationState, msg, { IsHostSender: this.EffectiveIsHost });
+    await this.roomComponent?.Controller?.SendAnnotation?.(msg);
+    this.cdr.markForCheck();
+  }
+
+  /** Publishes a clear-mine command removing only the local participant's strokes. */
+  public async OnAnnotationClearMine(): Promise<void> {
+    const msg = {
+      Version: 1 as const,
+      Action: 'clear-mine' as const,
+      SenderIdentity: this.LocalParticipantIdentity,
+      UpdatedAt: Date.now(),
+    };
+    this.AnnotationState = ApplyAnnotateMessage(this.AnnotationState, msg, { IsHostSender: this.EffectiveIsHost });
+    await this.roomComponent?.Controller?.SendAnnotation?.(msg);
+    this.cdr.markForCheck();
+  }
+
+  /** Host action clearing all participants' annotations across the room. */
+  public async OnAnnotationClearAll(): Promise<void> {
+    if (!this.EffectiveIsHost) {
+      return;
+    }
+    const msg = {
+      Version: 1 as const,
+      Action: 'clear-all' as const,
+      SenderIdentity: this.LocalParticipantIdentity,
+      UpdatedAt: Date.now(),
+    };
+    this.AnnotationState = ApplyAnnotateMessage(this.AnnotationState, msg, { IsHostSender: true });
+    await this.roomComponent?.Controller?.SendAnnotation?.(msg);
+    this.cdr.markForCheck();
+  }
+
+  private async startScreenShareWithConfiguredOptions(): Promise<void> {
+    this.applyingShareOptions = true;
+    try {
+      await this.roomComponent?.Controller?.SetScreenShareEnabled(true, {
+        IncludeAudio: this.IncludeScreenShareAudio,
+        ContentHint: this.ScreenShareContentHint,
+      });
+    } finally {
+      this.applyingShareOptions = false;
+    }
   }
 
   /** The room disconnected: its notices go, and joining again shows each agent's once more. */
   public OnRoomDisconnected(event: LiveKitDisconnectedEvent): void {
     this.avatarNotices.Reset();
     this.DeviceNotice = null;
+    this.syncHostModerationSession(false);
     this.Disconnected.emit(event);
   }
 
@@ -1147,17 +2729,34 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   }
 
   public ngOnInit(): void {
+    this.SharePolicy = this.InitialSharePolicy;
+    this.ChatPolicy = this.InitialChatPolicy;
+    this.LockState = this.InitialLockState;
+    this.syncParticipantsMetadata(this.InitialParticipants);
+    if (this.InitialCoHostIdentities.length > 0) {
+      const merged = new Set([
+        ...this.CoHostIdentities.map((id) => id.trim().toLowerCase()),
+        ...this.InitialCoHostIdentities.map((id) => id.trim().toLowerCase()),
+      ]);
+      this.CoHostIdentities = Array.from(merged);
+    }
+    this.WaitingRoomEntries = [...this.InitialWaitingRoomEntries];
+    this.AnnotationState = { ...this.AnnotationState, AllowAnnotations: this.InitialAllowAnnotations };
     this.TileMoves = this.layoutPrefs.LoadMoves();
     this.PipRects = this.layoutPrefs.LoadPipRects();
     this.SelfViewHidden = this.layoutPrefs.LoadSelfViewHidden();
     this.destroyRef.onDestroy(() => this.turnPoller?.Dispose());
     this.destroyRef.onDestroy(() => this.avatarNotices.Dispose());
+    this.destroyRef.onDestroy(() => this.stopWaitingRoomPolling());
     if (this.AutoStart) {
       void this.Start();
     }
     // If this room already has a registered recording (e.g. joining/reviewing a past room), surface it.
     if (this.RoomName) {
       void this.loadExistingRecording(this.RoomName);
+    }
+    if (this.MeetingID) {
+      void this.HydrateChatArchive();
     }
   }
 
@@ -1180,10 +2779,24 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
         this.openPreview();
         return;
       }
-      const client = new GraphQLLiveKitClient(this.ProviderToUse as unknown as GraphQLDataProvider);
+      if (this.PreMintedServerUrl && this.PreMintedToken) {
+        this.ServerUrl = this.PreMintedServerUrl;
+        this.Token = this.PreMintedToken;
+        this.ResolvedRoomName = this.RoomName ?? this.ResolvedRoomName;
+        this.ResolvedDisplayName = this.DisplayName;
+        await this.evaluateRecordingConsent(this.IsRecording);
+        return;
+      }
+      const client = new GraphQLLiveKitClient(this.graphQLProvider);
       this.ResolvedDisplayName = this.DisplayName;
       const connect = this.Mode === 'agent' ? this.startAgentSession(client) : this.joinRoom(client);
       await this.withTimeout(connect, this.ConnectTimeoutMs);
+      if (this.ServerUrl && this.Token) {
+        await this.evaluateRecordingConsent(this.IsRecording);
+        if (this.EnableRecording && this.EffectiveIsHost) {
+          void this.CheckRecordingStorageStatus();
+        }
+      }
     } catch (err) {
       this.fail(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1226,12 +2839,18 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
 
   /** Starts the agent room session and applies the returned client token. */
   private async startAgentSession(client: GraphQLLiveKitClient): Promise<void> {
+    const coAgentID = await this.resolveCoAgentID();
+    if (!coAgentID) {
+      this.fail(NO_CO_AGENT_MESSAGE);
+      return;
+    }
     const result = await client.StartAgentRoomSession({
-      AgentID: this.AgentID ?? undefined,
+      AgentID: coAgentID,
       AgentName: this.AgentName ?? undefined,
       TargetAgentID: this.TargetAgentID ?? undefined,
       RealtimeModelID: this.RealtimeModelID ?? undefined,
       RealtimeVoice: this.RealtimeVoice ?? undefined,
+      PreferredAvatarId: this.PreferredAvatarId ?? undefined,
       RoomName: this.RoomName ?? undefined,
       TurnMode: this.TurnMode ?? undefined,
       EnableHandoff: this.EnableHandoff || undefined,
@@ -1254,7 +2873,31 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     this.syncTurnPolling();
   }
 
-  /** Picker selection handler for the in-room "Add an agent" control (native select; no FormsModule dep). */
+  /**
+   * The agent that joins the room as the voice (`AgentID` on `StartAgentRoomSession`, which the server requires): the host's
+   * {@link AgentID} when it gave one, else the provider's active Realtime co-agent.
+   */
+  private async resolveCoAgentID(): Promise<string | null> {
+    if (this.AgentID) {
+      return this.AgentID;
+    }
+    return (await this.ensureAgentCatalog()).CoAgentID;
+  }
+
+  /** Loads the agent catalog once per component (concurrent callers share the one load). */
+  private ensureAgentCatalog(): Promise<MeetAgentCatalog> {
+    if (this.agentCatalog) {
+      return Promise.resolve(this.agentCatalog);
+    }
+    this.agentCatalogLoad ??= LoadMeetAgentCatalog(this.ProviderToUse).then((catalog) => {
+      this.agentCatalog = catalog;
+      this.agentCatalogLoad = null;
+      return catalog;
+    });
+    return this.agentCatalogLoad;
+  }
+
+  /** Picker selection handler for the legacy native-select "Add an agent" control. */
   public OnAddTargetChange(event: Event): void {
     this.AddTargetId = (event.target as HTMLSelectElement).value || null;
     this.AddError = null;
@@ -1273,18 +2916,24 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     if (!this.AddTargetId || !this.ResolvedRoomName || this.AddingAgent) {
       return;
     }
-    const target = this.AvailableAgents.find((a) => UUIDsEqual(a.ID, this.AddTargetId));
+    const target = this.addableAgents.find((a) => UUIDsEqual(a.ID, this.AddTargetId));
     this.AddingAgent = true;
     this.AddError = null;
     this.cdr.markForCheck();
     try {
-      const client = new GraphQLLiveKitClient(this.ProviderToUse as unknown as GraphQLDataProvider);
+      const coAgentID = await this.resolveCoAgentID();
+      if (!coAgentID) {
+        this.AddError = NO_CO_AGENT_MESSAGE;
+        return;
+      }
+      const client = new GraphQLLiveKitClient(this.graphQLProvider);
       const result = await client.StartAgentRoomSession({
-        AgentID: this.AgentID ?? undefined,
+        AgentID: coAgentID,
         AgentName: target?.Name ?? undefined,
         TargetAgentID: this.AddTargetId,
         RealtimeModelID: this.AddModelId ?? undefined,
         RealtimeVoice: this.AddVoice ?? undefined,
+        PreferredAvatarId: this.AddAvatarId ?? undefined,
         RoomName: this.ResolvedRoomName,
         TurnMode: this.AddTurnMode ?? this.TurnMode ?? undefined,
         TurnAddressing: this.AddTurnAddressing ?? this.TurnAddressing ?? undefined,
@@ -1301,6 +2950,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
       this.AddModelId = null;
       this.AddVoice = null;
       this.AddVoiceOption = null;
+      this.AddAvatarId = null;
       this.AddTurnMode = null;
       this.AddTurnAddressing = null;
       this.syncTurnPolling();
@@ -1318,21 +2968,125 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
       return;
     }
     agent.Removing = true;
+    this.AddError = null;
     this.cdr.markForCheck();
     try {
-      const client = new GraphQLLiveKitClient(this.ProviderToUse as unknown as GraphQLDataProvider);
+      const client = new GraphQLLiveKitClient(this.graphQLProvider);
       const ok = await client.StopAgentRoomSession(agent.SessionBridgeID);
       if (ok) {
-        this.AgentsInRoom = this.AgentsInRoom.filter((a) => a.SessionBridgeID !== agent.SessionBridgeID);
+        this.removedBridgeIds.Add(agent.SessionBridgeID);
+        this.AgentsInRoom = this.AgentsInRoom.filter((a) => !UUIDsEqual(a.SessionBridgeID, agent.SessionBridgeID));
         this.syncTurnPolling();
       } else {
-        agent.Removing = false;
+        this.reportRemoveAgentError(agent, `Could not remove ${agent.Name} from the meeting. Please try again.`);
       }
-    } catch {
-      agent.Removing = false;
+    } catch (err) {
+      this.reportRemoveAgentError(agent, err instanceof Error ? err.message : `Could not remove ${agent.Name}.`);
     } finally {
       this.cdr.markForCheck();
     }
+  }
+
+  /** Restores a failed removal's row and says why: under the agents panel, or over the room when the panel is closed. */
+  private reportRemoveAgentError(agent: AgentInRoom, message: string): void {
+    agent.Removing = false;
+    this.AddError = message;
+    if (!this.ShowAgentsPanel) {
+      this.DeviceNotice = this.AddError;
+    }
+  }
+
+  /**
+   * Removes an agent by its LiveKit participant identity — the Host Controls drawer's "Remove Agent" actuator. Matches the
+   * roster by bot identity (hydrating the roster from the server first when the agent is not in it yet), else by the
+   * participant's display name when exactly one roster agent has it. Throws when no agent matches or the removal failed,
+   * so the caller shows the real error.
+   */
+  public readonly RemoveAgentByIdentityHandler = async (identity: string): Promise<void> => {
+    let match = this.findAgentForIdentity(identity);
+    if (!match) {
+      await this.hydrateAgentsInRoom();
+      match = this.findAgentForIdentity(identity);
+    }
+    if (!match) {
+      throw new Error('Could not find that agent in this meeting. It may already have left.');
+    }
+    await this.RemoveAgent(match);
+    if (this.AddError) {
+      throw new Error(this.AddError);
+    }
+  };
+
+  /** The roster agent behind a participant identity: by bot identity, else by a display name exactly one agent has. */
+  private findAgentForIdentity(identity: string): AgentInRoom | null {
+    const wanted = normalizeIdentity(identity);
+    const byIdentity = this.AgentsInRoom.find((a) => a.BotIdentity && normalizeIdentity(a.BotIdentity) === wanted);
+    if (byIdentity) {
+      return byIdentity;
+    }
+    const state = this.CurrentState;
+    const participant = [...(state?.Remote ?? []), ...(state?.Local ? [state.Local] : [])].find((p) => normalizeIdentity(p.Identity) === wanted);
+    const name = participant?.DisplayName?.trim().toLowerCase();
+    if (!name) {
+      return null;
+    }
+    const byName = this.AgentsInRoom.filter((a) => !a.BotIdentity && a.Name.trim().toLowerCase() === name);
+    return byName.length === 1 ? byName[0] : null;
+  }
+
+  /** The participants panel's "Remove" on an agent row: removes it, reporting a failure over the room. */
+  public async OnRemoveAgentFromParticipants(participant: LiveKitParticipantView): Promise<void> {
+    try {
+      await this.RemoveAgentByIdentityHandler(participant.Identity);
+    } catch (err) {
+      this.DeviceNotice = err instanceof Error ? err.message : String(err);
+      this.cdr.markForCheck();
+    }
+  }
+
+  /**
+   * Refreshes the roster from the server's list of agents in the room ({@link MergeAgentsInRoom}), so agents someone
+   * else started (or that were started before a reload) can be seen and removed. Best-effort; a stale answer for a room
+   * this component has since left is ignored.
+   */
+  private async hydrateAgentsInRoom(): Promise<void> {
+    const room = this.ResolvedRoomName;
+    if (!room || this.Mode === 'preview' || !this.EnableAgentManagement) {
+      return;
+    }
+    const listed = (await new GraphQLLiveKitClient(this.graphQLProvider).GetRoomAgents(room)).filter(
+      (row) => !this.removedBridgeIds.Has(row.SessionBridgeID),
+    );
+    if (room !== this.ResolvedRoomName || listed.length === 0) {
+      return;
+    }
+    this.AgentsInRoom = MergeAgentsInRoom(this.AgentsInRoom, listed);
+    this.syncTurnPolling();
+    this.cdr.markForCheck();
+  }
+
+  /** Forwards a participant join, refreshing the agent roster when an agent bot joined. */
+  public OnParticipantJoined(event: LiveKitParticipantJoinedEvent): void {
+    this.ParticipantJoined.emit(event);
+    if (event.Participant.Role === 'agent' || IsAgentParticipantIdentity(event.Participant.Identity)) {
+      void this.hydrateAgentsInRoom();
+    }
+  }
+
+  /** Forwards a participant leave; an agent bot that left drops out of the roster (unless its removal is in flight). */
+  public OnParticipantLeft(event: LiveKitParticipantLeftEvent): void {
+    this.ParticipantLeft.emit(event);
+    if (event.Participant?.Role !== 'agent' && !IsAgentParticipantIdentity(event.Identity)) {
+      return;
+    }
+    const left = normalizeIdentity(event.Identity);
+    const before = this.AgentsInRoom.length;
+    this.AgentsInRoom = this.AgentsInRoom.filter((a) => a.Removing || !a.BotIdentity || normalizeIdentity(a.BotIdentity) !== left);
+    if (this.AgentsInRoom.length !== before) {
+      this.syncTurnPolling();
+      this.cdr.markForCheck();
+    }
+    void this.hydrateAgentsInRoom();
   }
 
   /**
@@ -1359,7 +3113,11 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     } catch (error) {
       const message = `Couldn't end the meeting: ${error instanceof Error ? error.message : String(error)}`;
       LogError(`MJLiveKitRoomComponent: ${message} (room ${this.ResolvedRoomName ?? '(none)'}, meeting ${this.MeetingID ?? '(none)'})`);
-      this.ErrorOccurred.emit({ Kind: 'end-meeting', Message: message, Cause: error });
+      this.ErrorOccurred.emit({
+        Kind: 'end-meeting',
+        Message: message,
+        Cause: error instanceof Error || (typeof error === 'object' && error !== null) ? error : String(error),
+      });
     } finally {
       await this.roomComponent?.Leave();
       this.EndingMeeting = false;
@@ -1373,7 +3131,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
    * do not keep running in a room everyone is leaving; then it throws with the server's reason.
    */
   private async endMeetingOnServer(): Promise<void> {
-    const provider = this.ProviderToUse as unknown as GraphQLDataProvider;
+    const provider = this.graphQLProvider;
     if (this.MeetingID) {
       const result = await new GraphQLMeetingClient(provider).EndMeeting(this.MeetingID);
       if (result.Success) {
@@ -1397,11 +3155,412 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     await this.roomComponent?.Controller?.SetMicrophoneEnabled(enabled);
   }
 
+  /** Handles LiveKit connection completion and evaluates blocking recording consent requirements. */
+  public OnRoomConnected(state: LiveKitRoomState): void {
+    this.Connected.emit(state);
+    void this.hydrateAgentsInRoom();
+    this.syncHostModerationSession(true);
+    if (!this.RecordingConsentAcceptedForRoom) {
+      void this.evaluateRecordingConsent(this.IsRecording);
+    }
+  }
+
+  /** Server-backed participant audio mute actuator for `<mj-livekit-meeting-controls>`. */
+  public readonly HostMuteParticipantHandler = async (targetIdentity: string): Promise<void> => {
+    if (!this.MeetingID) {
+      throw new Error('MeetingID is required to mute participants.');
+    }
+    const client = new GraphQLMeetingClient(this.graphQLProvider);
+    const res = await client.HostMuteParticipant({ MeetingID: this.MeetingID, TargetIdentity: targetIdentity, Muted: true });
+    if (!res.Success) {
+      throw new Error(res.ErrorMessage || 'Failed to mute participant.');
+    }
+  };
+
+  /** Server-backed Mute All actuator for `<mj-livekit-meeting-controls>`. */
+  public readonly HostMuteAllHandler = async (): Promise<void> => {
+    if (!this.MeetingID) {
+      throw new Error('MeetingID is required to mute all participants.');
+    }
+    const client = new GraphQLMeetingClient(this.graphQLProvider);
+    const res = await client.HostMuteAll(this.MeetingID);
+    if (!res.Success) {
+      throw new Error(res.ErrorMessage || 'Failed to mute all participants.');
+    }
+  };
+
+  /** Server-backed Request Unmute prompt actuator (`mj.moderation`) for `<mj-livekit-meeting-controls>`. */
+  public readonly RequestUnmuteHandler = async (targetIdentity: string): Promise<void> => {
+    if (!this.MeetingID) {
+      throw new Error('MeetingID is required to request unmute.');
+    }
+    const client = new GraphQLMeetingClient(this.graphQLProvider);
+    const res = await client.RequestParticipantUnmute({ MeetingID: this.MeetingID, TargetIdentity: targetIdentity });
+    if (!res.Success) {
+      throw new Error(res.ErrorMessage || 'Failed to request participant unmute.');
+    }
+  };
+
+  /** Server-backed Stop Video actuator for `<mj-livekit-meeting-controls>`. */
+  public readonly StopVideoHandler = async (targetIdentity: string): Promise<void> => {
+    if (!this.MeetingID) {
+      throw new Error('MeetingID is required to stop participant video.');
+    }
+    const client = new GraphQLMeetingClient(this.graphQLProvider);
+    const res = await client.StopParticipantVideo({ MeetingID: this.MeetingID, TargetIdentity: targetIdentity });
+    if (!res.Success) {
+      throw new Error(res.ErrorMessage || 'Failed to stop participant video.');
+    }
+  };
+
+  /** Server-backed Co-Host promotion/demotion actuator (Host-only) for `<mj-livekit-meeting-controls>`. */
+  public readonly PromoteCoHostHandler = async (targetIdentity: string, promote: boolean): Promise<void> => {
+    if (!this.MeetingID) {
+      throw new Error('MeetingID is required to promote co-hosts.');
+    }
+    if (this.meetingParticipants.length === 0) {
+      await this.RefreshMeetingParticipants();
+    }
+    const normalizedTarget = targetIdentity.trim().toLowerCase();
+    const matched = this.meetingParticipants.find((p) => {
+      if (p.UserID && `user-${p.UserID}`.toLowerCase() === normalizedTarget) {
+        return true;
+      }
+      if (`guest-direct-${p.ID}`.toLowerCase() === normalizedTarget) {
+        return true;
+      }
+      return p.ID.toLowerCase() === normalizedTarget;
+    });
+    if (!matched) {
+      throw new Error('Participant record could not be resolved for co-host update.');
+    }
+    const client = new GraphQLMeetingClient(this.graphQLProvider);
+    const res = await client.PromoteToCoHost({ MeetingID: this.MeetingID, ParticipantID: matched.ID, Promote: promote });
+    if (!res.Success) {
+      throw new Error(res.ErrorMessage || 'Failed to update co-host role.');
+    }
+    if (res.Meeting?.Participants) {
+      this.syncParticipantsMetadata(res.Meeting.Participants);
+    } else {
+      await this.RefreshMeetingParticipants();
+    }
+    this.cdr.markForCheck();
+  };
+
+  /** Server-backed Reclaim Host actuator for the authenticated meeting creator (`MeetingResolver.ReclaimHost`). */
+  public readonly ReclaimHostHandler = async (): Promise<void> => {
+    if (!this.MeetingID) {
+      throw new Error('MeetingID is required to reclaim host privileges.');
+    }
+    this.ReclaimingHost = true;
+    this.cdr.markForCheck();
+    try {
+      const client = new GraphQLMeetingClient(this.graphQLProvider);
+      const res = await client.ReclaimHost(this.MeetingID);
+      if (!res.Success) {
+        const msg = res.ErrorMessage || 'Failed to reclaim host privileges.';
+        this.ErrorOccurred.emit({ Kind: 'connect', Message: msg });
+        throw new Error(msg);
+      }
+      this.IsHost = true;
+      if (res.ClientToken) {
+        this.Token = res.ClientToken;
+      }
+      this.syncHostModerationSession(Boolean(this.roomComponent?.IsConnected));
+    } finally {
+      this.ReclaimingHost = false;
+      this.cdr.markForCheck();
+    }
+  };
+
+  /** Server-backed Remove & Ban actuator for `<mj-livekit-meeting-controls>`. */
+  public readonly RemoveAndBanHandler = async (targetIdentity: string): Promise<void> => {
+    if (!this.MeetingID) {
+      throw new Error('MeetingID is required to remove and ban participants.');
+    }
+    const client = new GraphQLMeetingClient(this.graphQLProvider);
+    const res = await client.RemoveAndBanParticipant({ MeetingID: this.MeetingID, TargetIdentity: targetIdentity });
+    if (!res.Success) {
+      throw new Error(res.ErrorMessage || 'Failed to remove and ban participant.');
+    }
+    if (res.Meeting?.Participants) {
+      this.syncParticipantsMetadata(res.Meeting.Participants);
+    }
+    this.cdr.markForCheck();
+  };
+
+  /** Server-backed Lock / Unlock meeting actuator for `<mj-livekit-meeting-controls>`. */
+  public readonly LockMeetingHandler = async (nextState: 'Unlocked' | 'Locked'): Promise<void> => {
+    if (!this.MeetingID) {
+      throw new Error('MeetingID is required to lock or unlock the meeting.');
+    }
+    const client = new GraphQLMeetingClient(this.graphQLProvider);
+    const res = await client.LockMeeting({ MeetingID: this.MeetingID, LockState: nextState });
+    if (!res.Success) {
+      throw new Error(res.ErrorMessage || 'Failed to update meeting lock state.');
+    }
+    this.LockState = res.Meeting?.LockState === 'Locked' ? 'Locked' : nextState;
+    this.cdr.markForCheck();
+  };
+
+  /** Toggles the floating Host/Co-Host moderation panel and refreshes participants + waiting room queue. */
+  public async ToggleModerationPanel(): Promise<void> {
+    this.ShowModerationPanel = !this.ShowModerationPanel;
+    if (this.ShowModerationPanel) {
+      this.ShowWaitingRoomPanel = false;
+    }
+    this.cdr.markForCheck();
+    if (this.ShowModerationPanel) {
+      await Promise.all([this.RefreshMeetingParticipants(), this.RefreshWaitingRoomEntries()]);
+    }
+  }
+
+  /** Toggles the floating Host Waiting Room queue panel and refreshes pending entries. */
+  public async ToggleWaitingRoomPanel(): Promise<void> {
+    this.ShowWaitingRoomPanel = !this.ShowWaitingRoomPanel;
+    if (this.ShowWaitingRoomPanel) {
+      this.ShowModerationPanel = false;
+    }
+    this.cdr.markForCheck();
+    if (this.ShowWaitingRoomPanel) {
+      await this.RefreshWaitingRoomEntries();
+    }
+  }
+
+  /** Fetches pending Waiting Room entries for the bound meeting when authorized as Host or Co-Host. */
+  public async RefreshWaitingRoomEntries(): Promise<void> {
+    if (!this.MeetingID || !this.EffectiveCanModerate) {
+      return;
+    }
+    const client = new GraphQLMeetingClient(this.graphQLProvider);
+    const entries = await client.ListWaitingRoomEntries(this.MeetingID);
+    this.WaitingRoomEntries = entries.filter((e) => e.Status === 'Waiting');
+    this.cdr.markForCheck();
+  }
+
+  /** Fetches current meeting participant metadata to keep Co-Host identities and IDs synchronized. */
+  public async RefreshMeetingParticipants(): Promise<void> {
+    if (!this.MeetingID || !this.EffectiveCanModerate) {
+      return;
+    }
+    const client = new GraphQLMeetingClient(this.graphQLProvider);
+    const participants = await client.MeetingParticipants(this.MeetingID);
+    this.syncParticipantsMetadata(participants);
+    this.cdr.markForCheck();
+  }
+
+  /** Admits a single guest waiting-room entry and refreshes the queue. */
+  public async OnAdmitWaitingEntry(entryId: string): Promise<void> {
+    if (!this.EffectiveCanModerate) {
+      return;
+    }
+    this.WaitingRoomError = null;
+    try {
+      const client = new GraphQLMeetingClient(this.graphQLProvider);
+      const res = await client.AdmitWaitingRoomEntry({ EntryID: entryId });
+      if (!res.Success) {
+        this.WaitingRoomError = res.ErrorMessage || 'Unable to admit waiting room guest.';
+        this.ErrorOccurred.emit({ Kind: 'connect', Message: this.WaitingRoomError });
+      }
+      await this.RefreshWaitingRoomEntries();
+    } catch (err) {
+      this.WaitingRoomError = err instanceof Error ? err.message : 'Unable to admit waiting room guest.';
+      this.ErrorOccurred.emit({ Kind: 'connect', Message: this.WaitingRoomError });
+    } finally {
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Admits all waiting guests in the bound meeting and refreshes the queue. */
+  public async OnAdmitAllWaitingEntries(): Promise<void> {
+    if (!this.MeetingID || !this.EffectiveCanModerate) {
+      return;
+    }
+    this.WaitingRoomError = null;
+    try {
+      const client = new GraphQLMeetingClient(this.graphQLProvider);
+      await client.AdmitAllWaitingRoom(this.MeetingID);
+      await this.RefreshWaitingRoomEntries();
+    } catch (err) {
+      this.WaitingRoomError = err instanceof Error ? err.message : 'Unable to admit waiting room guests.';
+      this.ErrorOccurred.emit({ Kind: 'connect', Message: this.WaitingRoomError });
+    } finally {
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Denies (and optionally bans) a guest waiting-room entry and refreshes the queue. */
+  public async OnDenyWaitingEntry(ev: WaitingRoomDenyEvent): Promise<void> {
+    if (!this.EffectiveCanModerate) {
+      return;
+    }
+    this.WaitingRoomError = null;
+    try {
+      const client = new GraphQLMeetingClient(this.graphQLProvider);
+      const res = await client.DenyWaitingRoomEntry({ EntryID: ev.EntryID, Ban: ev.Ban, Note: ev.Note });
+      if (!res.Success) {
+        this.WaitingRoomError = res.ErrorMessage || 'Unable to deny waiting room guest.';
+        this.ErrorOccurred.emit({ Kind: 'connect', Message: this.WaitingRoomError });
+      }
+      await this.RefreshWaitingRoomEntries();
+    } catch (err) {
+      this.WaitingRoomError = err instanceof Error ? err.message : 'Unable to deny waiting room guest.';
+      this.ErrorOccurred.emit({ Kind: 'connect', Message: this.WaitingRoomError });
+    } finally {
+      this.cdr.markForCheck();
+    }
+  }
+
+  private syncParticipantsMetadata(participants: readonly MeetingParticipantInfo[]): void {
+    this.meetingParticipants = [...participants];
+    this.CoHostIdentities = participants
+      .filter((p) => p.Role === 'CoHost' && Boolean(p.UserID) && !p.BannedAt)
+      .map((p) => `user-${p.UserID!}`.toLowerCase());
+    const shareMap: Record<string, boolean> = {};
+    for (const p of participants) {
+      if (typeof p.CanShareScreen === 'boolean') {
+        if (p.UserID) {
+          shareMap[`user-${p.UserID}`.toLowerCase()] = p.CanShareScreen;
+        }
+        shareMap[`guest-direct-${p.ID}`.toLowerCase()] = p.CanShareScreen;
+        shareMap[p.ID.toLowerCase()] = p.CanShareScreen;
+      }
+    }
+    this.ParticipantCanShareMap = shareMap;
+  }
+
+  private syncHostModerationSession(connected: boolean): void {
+    this.stopWaitingRoomPolling();
+    if (!connected || !this.EnableHostModeration || !this.MeetingID || !this.EffectiveCanModerate) {
+      return;
+    }
+    void this.RefreshMeetingParticipants();
+    void this.RefreshWaitingRoomEntries();
+    if (typeof setInterval === 'function') {
+      this.waitingRoomPollTimer = setInterval(() => {
+        void this.RefreshWaitingRoomEntries();
+      }, WAITING_ROOM_POLL_INTERVAL_MS);
+    }
+  }
+
+  private stopWaitingRoomPolling(): void {
+    if (this.waitingRoomPollTimer !== null) {
+      clearInterval(this.waitingRoomPollTimer);
+      this.waitingRoomPollTimer = null;
+    }
+  }
+
+  /** Accepts host RequestUnmute prompt and enables the local microphone. */
+  public async AcceptUnmutePrompt(): Promise<void> {
+    this.UnmutePromptFrom = null;
+    await this.SetMicrophoneEnabled(true);
+    this.cdr.markForCheck();
+  }
+
+  /** Evaluates blocking recording consent modal + audio chime requirement before allowing connecting/recording to proceed. */
+  private async evaluateRecordingConsent(isActiveRecording: boolean): Promise<boolean> {
+    const room = this.ResolvedRoomName ?? this.RoomName ?? '';
+    const identity = this.effectiveConsentIdentity;
+    if (!this.recordingPolicyService.RequiresBlockingConsent(this.RecordingPolicy, isActiveRecording, room, identity)) {
+      return true;
+    }
+    this.RecordingConsentVisible = true;
+    // Pause active local media tracks immediately while mid-call consent is pending so no unconsented media is captured.
+    if (this.roomComponent?.IsConnected && this.roomComponent.Controller) {
+      const localMedia = this.CurrentState?.LocalMedia;
+      if (!this.pausedMediaForConsent) {
+        this.pausedMediaForConsent = {
+          Mic: Boolean(localMedia?.MicrophoneEnabled),
+          Cam: Boolean(localMedia?.CameraEnabled),
+          Screen: Boolean(localMedia?.ScreenShareEnabled),
+        };
+      }
+      await Promise.all([
+        this.roomComponent.Controller.SetMicrophoneEnabled(false),
+        this.roomComponent.Controller.SetCameraEnabled(false),
+        this.roomComponent.Controller.SetScreenShareEnabled(false),
+      ]);
+    }
+    this.cdr.markForCheck();
+    this.RecordingConsentChimePlayed = await this.recordingPolicyService.PlayConsentChime();
+    this.cdr.markForCheck();
+    return false;
+  }
+
+  /** Records user recording consent, connects deferred LiveKit room if awaiting join, and resumes recording start if pending. */
+  public async OnRecordingConsentAccepted(): Promise<void> {
+    const room = this.ResolvedRoomName ?? this.RoomName ?? '';
+    const identity = this.effectiveConsentIdentity;
+    this.recordingPolicyService.AcceptConsent(room, identity);
+    this.RecordingConsentAcceptedForRoom = true;
+    this.RecordingConsentDeclinedForRoom = false;
+    this.RecordingConsentVisible = false;
+    const resumeRecording = this.pendingRecordingStartAfterConsent;
+    this.pendingRecordingStartAfterConsent = false;
+    const pausedMedia = this.pausedMediaForConsent;
+    this.pausedMediaForConsent = null;
+    this.cdr.markForCheck();
+    if (this.roomComponent && !this.roomComponent.IsConnected && this.ServerUrl && this.Token) {
+      await this.roomComponent.Connect();
+      if (this.StartWithMicrophone) {
+        await this.roomComponent.Controller?.SetMicrophoneEnabled(true);
+      }
+      if (this.StartWithCamera) {
+        await this.roomComponent.Controller?.SetCameraEnabled(true);
+      }
+    } else if (this.roomComponent?.IsConnected && pausedMedia) {
+      if (pausedMedia.Mic) {
+        await this.roomComponent.Controller?.SetMicrophoneEnabled(true);
+      }
+      if (pausedMedia.Cam) {
+        await this.roomComponent.Controller?.SetCameraEnabled(true);
+      }
+    }
+    if (resumeRecording) {
+      await this.startRecordingAfterConsent();
+    }
+  }
+
+  /** Records consent decline, blocks deferred connection, and disconnects cleanly from the recorded room. */
+  public async OnRecordingConsentDeclined(): Promise<void> {
+    const room = this.ResolvedRoomName ?? this.RoomName ?? '';
+    const identity = this.effectiveConsentIdentity;
+    this.recordingPolicyService.DeclineConsent(room, identity);
+    this.RecordingConsentDeclinedForRoom = true;
+    this.RecordingConsentAcceptedForRoom = false;
+    this.RecordingConsentVisible = false;
+    this.pendingRecordingStartAfterConsent = false;
+    this.pausedMediaForConsent = null;
+    if (this.roomComponent?.IsConnected) {
+      await this.roomComponent.Leave();
+    } else {
+      this.ServerUrl = null;
+      this.Token = null;
+      this.Disconnected.emit({ Reason: 'client-initiated' });
+    }
+    this.cdr.markForCheck();
+  }
+
   /**
-   * Builds the shareable invite URL for THIS room: the current page URL with a `room=<roomName>` query
-   * param. Opening it lands the invitee on the Live Room in join mode for the same room.
+   * Builds the shareable invite URL for THIS room: uses explicit {@link ExternalInviteUrl} when provided,
+   * otherwise builds a base-path-aware `/meet/:code` URL when {@link JoinCode} is present, or appends `room=<roomName>`.
    */
   public get InviteUrl(): string {
+    if (this.ExternalInviteUrl?.trim()) {
+      return this.ExternalInviteUrl.trim();
+    }
+    if (this.JoinCode?.trim()) {
+      const code = encodeURIComponent(this.JoinCode.trim());
+      const baseCandidate = this.ExplorerBaseUrl?.trim() || (typeof document !== 'undefined' ? document.querySelector('base')?.getAttribute('href') : null);
+      if (baseCandidate) {
+        const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'http://localhost';
+        const normalizedBase = baseCandidate.startsWith('http://') || baseCandidate.startsWith('https://')
+          ? (baseCandidate.endsWith('/') ? baseCandidate : `${baseCandidate}/`)
+          : new URL(baseCandidate.endsWith('/') ? baseCandidate : `${baseCandidate}/`, origin).toString();
+        return new URL(`meet/${code}`, normalizedBase).toString();
+      }
+      return new URL(`/meet/${code}`, window.location.origin).toString();
+    }
     const url = new URL(window.location.href);
     url.searchParams.set('room', this.ResolvedRoomName ?? '');
     return url.toString();
@@ -1446,7 +3605,12 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
       this.fail('RoomName is required when Mode is "join".');
       return;
     }
-    const result = await client.MintClientToken({ RoomName: this.RoomName, DisplayName: this.DisplayName ?? undefined });
+    const hasE2EE = Boolean(this.E2EEPassphrase?.trim());
+    const result = await client.MintClientToken({
+      RoomName: this.RoomName,
+      DisplayName: this.DisplayName ?? undefined,
+      ...(hasE2EE ? { E2EEEnabled: true } : {}),
+    });
     if (!result.Success) {
       this.fail(result.ErrorMessage ?? 'Failed to obtain a room token.');
       return;
@@ -1455,6 +3619,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     this.Token = result.Token;
     this.ResolvedRoomName = this.RoomName;
     this.syncTurnPolling();
+    void this.hydrateAgentsInRoom();
   }
 
   /** Records the add-agent turn-mode choice. */
@@ -1486,7 +3651,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
 
   private ensureTurnPoller(): TurnStatePoller {
     if (!this.turnPoller) {
-      const client = new GraphQLLiveKitClient(this.ProviderToUse as unknown as GraphQLDataProvider);
+      const client = new GraphQLLiveKitClient(this.graphQLProvider);
       this.turnPoller = new TurnStatePoller((room) => client.GetRoomTurnState(room), this.TurnPollIntervalMs);
       this.turnPoller.State$.subscribe((state) => this.onTurnState(state));
       this.turnPoller.Error$.subscribe((error) => {
@@ -1515,30 +3680,129 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     return badges;
   }
 
+  /** Queries the server to verify whether cloud recording storage is configured before recording starts. */
+  public async CheckRecordingStorageStatus(): Promise<LiveKitRecordingStorageStatus | null> {
+    try {
+      const client = new GraphQLLiveKitClient(this.graphQLProvider);
+      const status = await client.GetRecordingStorageStatus();
+      this.RecordingStorageStatus = status;
+      this.cdr.markForCheck();
+      return status;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Toggles between `Composite` (video + audio) and `AudioOnly` recording mode prior to starting/resuming. */
+  public OnRecordingAudioOnlyChange(event: Event): void {
+    const checked = (event.target as HTMLInputElement).checked;
+    this.RecordingMode = checked ? 'AudioOnly' : 'Composite';
+    this.cdr.markForCheck();
+  }
+
+  /** Pauses active recording cleanly (closing current segment while keeping the meeting alive). */
+  public async OnPauseRecording(): Promise<void> {
+    if (!this.ResolvedRoomName || !this.IsRecording) {
+      return;
+    }
+    const client = new GraphQLLiveKitClient(this.graphQLProvider);
+    const paused = await client.PauseRecording(this.ResolvedRoomName, this.currentEgressId ?? undefined);
+    if (paused.Success) {
+      this.IsRecording = false;
+      this.IsRecordingPaused = true;
+      this.currentEgressId = null;
+      if (paused.SegmentIndex) {
+        this.RecordingSegmentIndex = paused.SegmentIndex;
+      }
+      if (paused.RecordingFileID) {
+        this.RecordingFileId = paused.RecordingFileID;
+      }
+    } else {
+      this.DeviceNotice = paused.ErrorMessage ?? 'Failed to pause recording.';
+    }
+    this.cdr.markForCheck();
+  }
+
+  /** Resumes a paused recording by launching the next ordered recording segment. */
+  public async OnResumeRecording(): Promise<void> {
+    if (!this.ResolvedRoomName || this.IsRecording) {
+      return;
+    }
+    const client = new GraphQLLiveKitClient(this.graphQLProvider);
+    const resumed = await client.ResumeRecording(this.ResolvedRoomName, undefined, {
+      RecordingMode: this.RecordingMode,
+      E2EEEnabled: Boolean(this.E2EEPassphrase?.trim()),
+    });
+    if (resumed.Success) {
+      this.IsRecording = true;
+      this.IsRecordingPaused = false;
+      this.currentEgressId = resumed.EgressID;
+      this.RecordingSegmentIndex = resumed.SegmentIndex ?? this.RecordingSegmentIndex + 1;
+    } else {
+      this.DeviceNotice = resumed.ErrorMessage ?? 'Failed to resume recording.';
+    }
+    this.cdr.markForCheck();
+  }
+
   /** Toggles room recording via the RealtimeBridge GraphQL surface (server-authorized egress). */
   public async OnToggleRecording(): Promise<void> {
     if (!this.ResolvedRoomName) {
       return;
     }
-    const client = new GraphQLLiveKitClient(this.ProviderToUse as unknown as GraphQLDataProvider);
     if (!this.IsRecording) {
-      const result = await client.StartRecording(this.ResolvedRoomName);
-      if (result.Success) {
-        this.IsRecording = true;
-        this.currentEgressId = result.EgressID;
-      } else {
-        this.fail(result.ErrorMessage ?? 'Failed to start recording.');
+      const consented = await this.evaluateRecordingConsent(true);
+      if (!consented) {
+        this.pendingRecordingStartAfterConsent = true;
+        return;
       }
+      if (this.IsRecordingPaused) {
+        await this.OnResumeRecording();
+        return;
+      }
+      await this.startRecordingAfterConsent();
     } else if (this.currentEgressId) {
+      const client = new GraphQLLiveKitClient(this.graphQLProvider);
       const stopped = await client.StopRecording(this.currentEgressId);
-      this.IsRecording = false;
-      this.currentEgressId = null;
-      // The server registers the egress MP4 as an MJ: Files row on stop and returns its id — surface it
-      // in the playback panel. Absent when meeting-recording storage isn't configured server-side.
-      if (stopped.Success && stopped.RecordingFileID) {
-        this.RecordingFileId = stopped.RecordingFileID;
-        this.ShowRecordingPanel = true;
+      if (stopped.Success) {
+        this.IsRecording = false;
+        this.IsRecordingPaused = false;
+        this.currentEgressId = null;
+        void this.roomComponent?.Controller?.SendData?.(
+          JSON.stringify({ Version: 1, Action: 'RecordingStopped', RequestedBy: this.ResolvedDisplayName || 'The host' }),
+          LIVEKIT_MODERATION_TOPIC,
+        );
+        if (stopped.RecordingFileID) {
+          this.RecordingFileId = stopped.RecordingFileID;
+          this.ShowRecordingPanel = true;
+        }
+      } else {
+        this.fail(stopped.ErrorMessage ?? 'Failed to stop recording.');
       }
+    }
+    this.cdr.markForCheck();
+  }
+
+  private async startRecordingAfterConsent(): Promise<void> {
+    if (!this.ResolvedRoomName || this.IsRecording) {
+      return;
+    }
+    const client = new GraphQLLiveKitClient(this.graphQLProvider);
+    const result = await client.StartRecording(this.ResolvedRoomName, undefined, {
+      RecordingMode: this.RecordingMode,
+      E2EEEnabled: Boolean(this.E2EEPassphrase?.trim()),
+    });
+    if (result.Success) {
+      this.IsRecording = true;
+      this.IsRecordingPaused = false;
+      this.currentEgressId = result.EgressID;
+      this.RecordingSegmentIndex = result.SegmentIndex ?? Math.max(1, this.RecordingSegmentIndex + 1);
+      void this.roomComponent?.Controller?.SendData?.(
+        JSON.stringify({ Version: 1, Action: 'RecordingStarted', RequestedBy: this.ResolvedDisplayName || 'The host' }),
+        LIVEKIT_MODERATION_TOPIC,
+      );
+    } else {
+      this.DeviceNotice = result.ErrorMessage ?? 'Failed to start recording.';
+      this.fail(result.ErrorMessage ?? 'Failed to start recording.');
     }
     this.cdr.markForCheck();
   }
@@ -1580,11 +3844,394 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     }
   }
 
+  /** Latest room state snapshot from the underlying `<mj-livekit-room>` instance. */
+  public get CurrentState(): LiveKitRoomState | null {
+    return this.roomComponent?.State ?? null;
+  }
+
+  /** Toggles the local microphone on the active room controller (for external overlays/PiP). */
+  public ToggleMicrophone(): void {
+    this.roomComponent?.OnToggleMicrophone();
+  }
+
+  /** Toggles the local camera on the active room controller (for external overlays/PiP). */
+  public ToggleCamera(): void {
+    this.roomComponent?.OnToggleCamera();
+  }
+
+  /** Disconnects from the active LiveKit room cleanly (for external overlays/PiP). */
+  public async LeaveRoom(): Promise<void> {
+    await this.roomComponent?.Leave();
+  }
+
   /** Records a failure and emits an error event. */
   private fail(message: string): void {
     this.errorMessage = message;
     this.ErrorOccurred.emit({ Kind: 'connect', Message: message });
   }
+
+  /**
+   * Hydrates persisted public and DM-visible chat history for {@link MeetingID} using `RunView`
+   * `ResultType: 'simple'`, relying on DB Row-Level Security to hide private third-party DMs.
+   */
+  public async HydrateChatArchive(): Promise<void> {
+    if (!this.MeetingID || !this.ProviderToUse) {
+      return;
+    }
+    try {
+      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+      const escapedMeetingID = EscapeSQLString(this.MeetingID.trim());
+      const [meetingRes, chatRes] = await Promise.all([
+        rv.RunView<{ ChatPolicy: MJMeetingEntity['ChatPolicy']; TranscriptID: string | null; CaptionsFileID: string | null }>(
+          {
+            EntityName: 'MJ: Meetings',
+            ExtraFilter: `ID = '${escapedMeetingID}'`,
+            Fields: ['ChatPolicy', 'TranscriptID', 'CaptionsFileID'],
+            MaxRows: 1,
+            ResultType: 'simple',
+          },
+          this.ProviderToUse.CurrentUser,
+        ),
+        rv.RunView<MeetingChatArchiveRow>(
+          {
+            EntityName: 'MJ: Meeting Chat Messages',
+            ExtraFilter: `MeetingID = '${escapedMeetingID}' AND IsDeleted = 0`,
+            Fields: [
+              'ID',
+              'SenderUserID',
+              'SenderIdentity',
+              'SenderDisplayName',
+              'Scope',
+              'RecipientUserID',
+              'RecipientIdentity',
+              'ParentMessageID',
+              'Body',
+              'AttachmentsJSON',
+              'ReactionsJSON',
+              'SentAt',
+            ],
+            OrderBy: 'SentAt ASC, __mj_CreatedAt ASC',
+            ResultType: 'simple',
+          },
+          this.ProviderToUse.CurrentUser,
+        ),
+      ]);
+
+      if (meetingRes.Success && meetingRes.Results[0]) {
+        const mtg = meetingRes.Results[0];
+        this.ChatPolicy = mtg.ChatPolicy ?? 'Everyone';
+        this.TranscriptID = mtg.TranscriptID ?? null;
+        this.CaptionsFileID = mtg.CaptionsFileID ?? null;
+      }
+
+      if (chatRes.Success && chatRes.Results) {
+        const localUserID = this.ProviderToUse.CurrentUser?.ID;
+        const mapped: LiveKitChatMessage[] = chatRes.Results.map((row) => ({
+          ID: row.ID,
+          Sender: row.SenderDisplayName,
+          SenderIdentity: row.SenderIdentity,
+          Text: row.Body,
+          Timestamp: new Date(row.SentAt).getTime(),
+          IsLocal: Boolean(localUserID && row.SenderUserID && UUIDsEqual(row.SenderUserID, localUserID)),
+          Scope: row.Scope === 'DM' ? 'DM' : 'Everyone',
+          RecipientIdentity: row.RecipientIdentity ?? undefined,
+          ParentMessageID: row.ParentMessageID ?? undefined,
+          Attachments: parseArchiveJson<LiveKitChatAttachment[]>(row.AttachmentsJSON),
+          Reactions: parseArchiveJson<LiveKitChatReaction[]>(row.ReactionsJSON),
+        }));
+        this.roomComponent?.SetArchivedChatMessages(mapped);
+      }
+      this.cdr.markForCheck();
+    } catch (error) {
+      LogError(`[MJLiveKitRoom] HydrateChatArchive failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** Persists a newly composed chat message (Everyone/DM/reply/attachments) via GraphQL. */
+  public async OnChatComposed(req: LiveKitChatComposeRequest): Promise<void> {
+    if (!this.MeetingID) {
+      return;
+    }
+    const client = new GraphQLMeetingClient(this.graphQLProvider);
+    const derivedUserID = req.RecipientIdentity?.startsWith('user_') ? req.RecipientIdentity.slice(5) : undefined;
+    const res = await client.SendMeetingChatMessage({
+      MeetingID: this.MeetingID,
+      Scope: req.Scope,
+      RecipientUserID: req.Scope === 'DM' ? derivedUserID : undefined,
+      RecipientIdentity: req.Scope === 'DM' ? req.RecipientIdentity : undefined,
+      ParentMessageID: req.ParentMessageID,
+      Body: req.Text,
+      SenderIdentity: this.LocalParticipantIdentity,
+      Attachments: req.Attachments,
+    });
+    this.PendingChatAttachments = [];
+    if (!res.Success) {
+      this.DeviceNotice = res.ErrorMessage ?? 'Failed to send chat message.';
+    } else if (res.Message) {
+      const saved: LiveKitChatMessage = {
+        ID: res.Message.ID,
+        Sender: res.Message.SenderDisplayName,
+        SenderIdentity: res.Message.SenderIdentity,
+        Text: res.Message.Body,
+        Timestamp: new Date(res.Message.SentAt).getTime(),
+        IsLocal: true,
+        Scope: res.Message.Scope,
+        RecipientIdentity: res.Message.RecipientIdentity,
+        ParentMessageID: res.Message.ParentMessageID,
+        Attachments: parseArchiveJson<LiveKitChatAttachment[]>(res.Message.AttachmentsJSON ?? null),
+        Reactions: parseArchiveJson<LiveKitChatReaction[]>(res.Message.ReactionsJSON ?? null),
+      };
+      // Replace the room's optimistic copy (client ID) with the persisted record (server ID) so it renders once.
+      if (req.ClientMessageID) {
+        this.roomComponent?.ReconcileSentChatMessage(req.ClientMessageID, saved);
+      } else {
+        this.roomComponent?.SetArchivedChatMessages([saved]);
+      }
+    }
+    this.cdr.markForCheck();
+  }
+
+  /** Uploads a selected chat attachment into `MJ: Files` via `GraphQLFileStorageClient` and stages it for the next message. */
+  public async OnChatFileSelected(file: File): Promise<LiveKitChatAttachment | null> {
+    this.ChatFileSelected.emit(file);
+    try {
+      const base64 = await readFileAsBase64(file);
+      const storage = new GraphQLFileStorageClient(this.graphQLProvider);
+      const res = await storage.UploadFile({
+        FileName: file.name,
+        Base64Data: base64,
+        MimeType: file.type || 'application/octet-stream',
+        Description: this.MeetingID ? `Meeting chat attachment (${this.MeetingID})` : 'Meeting chat attachment',
+        PathPrefix: this.MeetingID ? `meetings/${this.MeetingID}/chat` : 'meetings/chat',
+      });
+      if (!res.Success || !res.FileID) {
+        this.DeviceNotice = res.ErrorMessage ?? 'Failed to upload chat file.';
+        this.cdr.markForCheck();
+        return null;
+      }
+      const attachment: LiveKitChatAttachment = {
+        FileID: res.FileID,
+        FileName: file.name,
+        MimeType: file.type || undefined,
+        SizeBytes: file.size,
+      };
+      this.PendingChatAttachments = [...this.PendingChatAttachments, attachment];
+      this.cdr.markForCheck();
+      return attachment;
+    } catch (error) {
+      this.DeviceNotice = error instanceof Error ? error.message : String(error);
+      this.cdr.markForCheck();
+      return null;
+    }
+  }
+
+  /** Emits attachment download request and opens a pre-authenticated download URL when available. */
+  public async OnChatAttachmentDownload(attachment: LiveKitChatAttachment): Promise<void> {
+    this.ChatAttachmentDownload.emit(attachment);
+    if (!attachment.FileID || !this.ProviderToUse) {
+      return;
+    }
+    try {
+      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+      const escapedId = EscapeSQLString(attachment.FileID);
+      const fileRes = await rv.RunView<{ ProviderID: string; ProviderKey: string | null }>(
+        {
+          EntityName: 'MJ: Files',
+          ExtraFilter: `ID = '${escapedId}'`,
+          Fields: ['ProviderID', 'ProviderKey'],
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        this.ProviderToUse.CurrentUser,
+      );
+      const row = fileRes.Success ? fileRes.Results[0] : undefined;
+      if (!row?.ProviderKey) {
+        return;
+      }
+      const acctRes = await rv.RunView<{ ID: string }>(
+        {
+          EntityName: 'MJ: File Storage Accounts',
+          ExtraFilter: `ProviderID = '${EscapeSQLString(row.ProviderID)}'`,
+          Fields: ['ID'],
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        this.ProviderToUse.CurrentUser,
+      );
+      const accountId = acctRes.Success ? acctRes.Results[0]?.ID : undefined;
+      if (!accountId) {
+        return;
+      }
+      const storage = new GraphQLFileStorageClient(this.graphQLProvider);
+      const url = await storage.CreatePreAuthDownloadUrl(accountId, row.ProviderKey);
+      if (url && typeof window !== 'undefined') {
+        window.open(url, '_blank', 'noopener');
+      }
+    } catch {
+      // Host listener via ChatAttachmentDownload may also service downloads
+    }
+  }
+
+  /** Persists a message emoji reaction toggle via `ToggleMeetingChatReaction`. */
+  public async OnChatReact(evt: { Message: LiveKitChatMessage; Emoji: string }): Promise<void> {
+    if (!this.MeetingID || !evt.Message.ID) {
+      return;
+    }
+    const client = new GraphQLMeetingClient(this.graphQLProvider);
+    const res = await client.ToggleMeetingChatReaction({
+      MessageID: evt.Message.ID,
+      Emoji: evt.Emoji,
+    });
+    if (res.Success && res.Message && this.roomComponent) {
+      const updatedReactions = parseArchiveJson<LiveKitChatReaction[]>(res.Message.ReactionsJSON ?? null) ?? [];
+      this.roomComponent.ChatMessages = this.roomComponent.ChatMessages.map((m) =>
+        m.ID && UUIDsEqual(m.ID, evt.Message.ID) ? { ...m, Reactions: updatedReactions } : m,
+      );
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Host action updating `Meeting.ChatPolicy` (`Everyone` | `HostOnly` | `Disabled`). */
+  public async OnUpdateChatPolicy(policy: MJMeetingEntity['ChatPolicy']): Promise<void> {
+    if (!this.MeetingID || !this.EffectiveIsHost) {
+      return;
+    }
+    const client = new GraphQLMeetingClient(this.graphQLProvider);
+    const res = await client.UpdateMeetingChatPolicy({
+      MeetingID: this.MeetingID,
+      ChatPolicy: policy,
+    });
+    if (res.Success) {
+      this.ChatPolicy = res.Meeting?.ChatPolicy ?? policy;
+      this.ChatPolicyChanged.emit(this.ChatPolicy);
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Starts or stops server-side `BaseSpeechToText` captions (D6) and links WebVTT sidecar (D9). */
+  public async OnCaptionsToggled(enabled: boolean): Promise<void> {
+    this.CaptionsEnabled = enabled;
+    if (!this.MeetingID) {
+      this.cdr.markForCheck();
+      return;
+    }
+    const client = new GraphQLMeetingClient(this.graphQLProvider);
+    if (enabled) {
+      const res = await client.StartMeetingCaptions(this.MeetingID);
+      if (res.Success) {
+        this.TranscriptID = res.TranscriptID ?? null;
+        this.CaptionsFileID = res.CaptionsFileID ?? null;
+        this.CaptionsStateChanged.emit({
+          Enabled: true,
+          TranscriptID: this.TranscriptID,
+          CaptionsFileID: this.CaptionsFileID,
+        });
+      } else {
+        this.CaptionsEnabled = false;
+        this.DeviceNotice = res.ErrorMessage ?? 'Failed to start live captions.';
+      }
+      this.cdr.markForCheck();
+      return;
+    }
+
+    this.CaptionsFinalizing = true;
+    this.cdr.markForCheck();
+    try {
+      const res = await client.StopMeetingCaptions(this.MeetingID);
+      if (res.Success) {
+        this.TranscriptID = res.TranscriptID ?? this.TranscriptID;
+        this.CaptionsFileID = res.CaptionsFileID ?? this.CaptionsFileID;
+        this.CaptionsStateChanged.emit({
+          Enabled: false,
+          TranscriptID: this.TranscriptID,
+          CaptionsFileID: this.CaptionsFileID,
+        });
+      }
+    } finally {
+      this.CaptionsFinalizing = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Saves the active whiteboard JSON snapshot as an `MJ: Artifacts` + `MJ: Artifact Versions` record. */
+  public async OnSaveWhiteboardArtifact(req: LiveKitWhiteboardArtifactSaveRequest): Promise<{ ArtifactID: string; VersionID: string } | null> {
+    if (this.SavingWhiteboardArtifact) {
+      return null;
+    }
+    const currentUser = this.ProviderToUse?.CurrentUser;
+    if (!currentUser) {
+      return null;
+    }
+    this.SavingWhiteboardArtifact = true;
+    this.cdr.markForCheck();
+    try {
+      const artifact = await this.ProviderToUse.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', currentUser);
+      artifact.NewRecord();
+      artifact.Name = req.Title || this.Title || 'Meeting Whiteboard';
+      artifact.Description = this.ResolvedRoomName ? `Whiteboard snapshot from room ${this.ResolvedRoomName}` : 'Meeting whiteboard snapshot';
+      artifact.TypeID = MJ_WHITEBOARD_ARTIFACT_TYPE_ID;
+      artifact.UserID = currentUser.ID;
+      artifact.EnvironmentID = MJ_DEFAULT_ENVIRONMENT_ID;
+      if (!(await artifact.Save())) {
+        throw new Error('Unable to save Whiteboard MJ: Artifacts record.');
+      }
+
+      const version = await this.ProviderToUse.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', currentUser);
+      version.NewRecord();
+      version.ArtifactID = artifact.ID;
+      version.VersionNumber = 1;
+      version.ContentMode = 'Text';
+      version.Content = req.SnapshotJson;
+      version.Name = artifact.Name;
+      version.UserID = currentUser.ID;
+      if (!(await version.Save())) {
+        throw new Error('Unable to save Whiteboard MJ: Artifact Versions record.');
+      }
+
+      this.WhiteboardArtifactSaved.emit({
+        ArtifactID: artifact.ID,
+        VersionID: version.ID,
+        Name: artifact.Name,
+      });
+      return { ArtifactID: artifact.ID, VersionID: version.ID };
+    } catch (error) {
+      this.DeviceNotice = error instanceof Error ? error.message : String(error);
+      return null;
+    } finally {
+      this.SavingWhiteboardArtifact = false;
+      this.cdr.markForCheck();
+    }
+  }
+}
+
+function parseArchiveJson<T>(raw: string | null): T | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return undefined;
+  }
+}
+
+async function readFileAsBase64(file: File): Promise<string> {
+  const buf =
+    typeof file.arrayBuffer === 'function'
+      ? await file.arrayBuffer()
+      : await new Promise<ArrayBuffer>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result as ArrayBuffer);
+          reader.onerror = () => reject(reader.error ?? new Error('Failed to read file'));
+          reader.readAsArrayBuffer(file);
+        });
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  const chunkSize = 8192;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
 }
 
 /**

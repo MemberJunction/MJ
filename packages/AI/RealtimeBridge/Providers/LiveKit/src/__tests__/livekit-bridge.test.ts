@@ -21,6 +21,7 @@ import type {
     MJAIBridgeProviderEntity_IBridgeProviderFeatures,
 } from '@memberjunction/core-entities';
 import {
+    type BridgeConfiguration,
     RealtimeBridgeContext,
     BridgeMediaFrame,
     BridgeCapabilityNotSupportedError,
@@ -46,117 +47,10 @@ import {
     LiveKitVideoFrame,
     LiveKitVideoSourceEnd,
 } from '../livekit-sdk';
+import { FakeLiveKitRoomSdk } from '../fake-livekit-sdk';
 import { UnnamedVideoSourceLabel } from '@memberjunction/ai';
 
-// ──────────────────────────────────────────────────────────────────────────────
-// FakeLiveKitRoomSdk — an in-memory ILiveKitRoomSdk with drive helpers + capture
-// sinks. No network, no real LiveKit SDK.
-// ──────────────────────────────────────────────────────────────────────────────
-
-class FakeLiveKitRoomSdk implements ILiveKitRoomSdk {
-    public Connected = false;
-    public Disconnected = false;
-    public LastConnectArgs?: LiveKitConnectArgs;
-    public readonly PublishedAudio: ArrayBuffer[] = [];
-    public readonly PublishedVideo: ArrayBuffer[] = [];
-    public readonly PublishedScreen: ArrayBuffer[] = [];
-    public readonly PublishedAvatar: LiveKitAvatarMediaChunk[] = [];
-    public readonly DataMessages: string[] = [];
-    private avatarStatusCb?: (status: LiveKitAvatarStatus) => void;
-
-    private participants: LiveKitParticipant[] = [];
-
-    private audioCb?: (frame: LiveKitAudioFrame) => void;
-    private videoCb?: (frame: LiveKitVideoFrame) => void;
-    private videoEndCb?: (source: LiveKitVideoSourceEnd) => void;
-    private joinCb?: (p: LiveKitParticipant) => void;
-    private leaveCb?: (id: string) => void;
-    private disconnectedCb?: () => void;
-
-    constructor(initialRoster: LiveKitParticipant[] = []) {
-        this.participants = [...initialRoster];
-    }
-
-    public async connect(args: LiveKitConnectArgs): Promise<LiveKitConnectResult> {
-        this.Connected = true;
-        this.LastConnectArgs = args;
-        // The bot becomes a participant on connect.
-        this.participants.push({ Identity: 'bot-1', DisplayName: args.BotDisplayName, Role: 'Participant', IsLocal: true });
-        return { BotIdentity: 'bot-1', RoomName: 'room-alpha' };
-    }
-    public async disconnect(): Promise<void> {
-        this.Disconnected = true;
-    }
-    public publishAudioFrame(pcm: ArrayBuffer): void {
-        this.PublishedAudio.push(pcm);
-    }
-    public flushOutboundAudio(): void {
-        /* not driven here */
-    }
-    /** Not on the seam any more (the avatar is the bot's only video out): kept here to catch any call to it. */
-    public publishVideoFrame(frame: ArrayBuffer): void {
-        this.PublishedVideo.push(frame);
-    }
-    /** Not on the seam any more (the bot shares no screen): kept here to catch any call to it. */
-    public publishScreenFrame(frame: ArrayBuffer): void {
-        this.PublishedScreen.push(frame);
-    }
-    public publishAvatarMedia(chunk: LiveKitAvatarMediaChunk): void {
-        this.PublishedAvatar.push(chunk);
-    }
-    public onAvatarStatus(cb: (status: LiveKitAvatarStatus) => void): void {
-        this.avatarStatusCb = cb;
-    }
-    public DriveAvatarStatus(status: LiveKitAvatarStatus): void {
-        this.avatarStatusCb?.(status);
-    }
-    public onAudioTrack(cb: (frame: LiveKitAudioFrame) => void): void {
-        this.audioCb = cb;
-    }
-    public onVideoTrack(cb: (frame: LiveKitVideoFrame) => void): void {
-        this.videoCb = cb;
-    }
-    public onVideoSourceEnded(cb: (source: LiveKitVideoSourceEnd) => void): void {
-        this.videoEndCb = cb;
-    }
-    public onParticipantJoin(cb: (p: LiveKitParticipant) => void): void {
-        this.joinCb = cb;
-    }
-    public onParticipantLeave(cb: (id: string) => void): void {
-        this.leaveCb = cb;
-    }
-    public async getParticipants(): Promise<LiveKitParticipant[]> {
-        return [...this.participants];
-    }
-    public async sendDataMessage(text: string): Promise<void> {
-        this.DataMessages.push(text);
-    }
-    public onDisconnected(cb: () => void): void {
-        this.disconnectedCb = cb;
-    }
-
-    // ── drive helpers ──
-    public DriveInboundAudio(frame: LiveKitAudioFrame): void {
-        this.audioCb?.(frame);
-    }
-    public DriveVideoFrame(frame: LiveKitVideoFrame): void {
-        this.videoCb?.(frame);
-    }
-    public DriveVideoSourceEnded(source: LiveKitVideoSourceEnd): void {
-        this.videoEndCb?.(source);
-    }
-    public DriveJoin(p: LiveKitParticipant): void {
-        this.participants.push(p);
-        this.joinCb?.(p);
-    }
-    public DriveLeave(id: string): void {
-        this.participants = this.participants.filter((x) => x.Identity !== id);
-        this.leaveCb?.(id);
-    }
-    public DriveRoomDisconnected(): void {
-        this.disconnectedCb?.();
-    }
-}
+// FakeLiveKitRoomSdk is imported from ../fake-livekit-sdk (exported from @memberjunction/ai-bridge-livekit).
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Helpers.
@@ -384,7 +278,7 @@ describe('LiveKitBridge — video in (what the agent sees)', () => {
     });
 
     it("passes the provider's video flags to the SDK with the session configuration", async () => {
-        const configs: Array<Record<string, unknown> | undefined> = [];
+        const configs: Array<BridgeConfiguration | undefined> = [];
         const bridge = new LiveKitBridge();
         bridge.SetSdkFactory((config) => {
             configs.push(config);
@@ -618,12 +512,13 @@ describe('LiveKitBridge — Meeting Controls event source', () => {
         expect(speaking).toEqual(['p-alice']);
     });
 
-    it('actuates mute through the SDK data-channel admin path', async () => {
+    it('actuates mute via sdk.muteParticipant without emitting a no-op __mj_mute data message (F5)', async () => {
         const bridge = makeBridge(sdk);
         await bridge.Connect(ctx());
         const source = bridge.GetMeetingControlsEventSource()!;
         await source.MuteParticipant('p-alice');
-        expect(sdk.DataMessages.some((m) => m.includes('p-alice'))).toBe(true);
+        expect(sdk.DataMessages.some((m) => m.includes('__mj_mute'))).toBe(false);
+        expect(sdk.MutedParticipants).toContain('p-alice');
     });
 
     it('contributes NO Meeting Controls source when diarization is off', async () => {
@@ -690,7 +585,7 @@ describe('LiveKitBridge — the provider row metadata ships', () => {
     });
 
     it("with the row's flags, the bot reads cameras and screens, publishes the avatar, and drops a screen-out frame without a log line", async () => {
-        const configs: Array<Record<string, unknown> | undefined> = [];
+        const configs: Array<BridgeConfiguration | undefined> = [];
         const bridge = new LiveKitBridge();
         bridge.SetSdkFactory((config) => {
             configs.push(config);
@@ -793,5 +688,47 @@ describe('LiveKitBridge — the agent\'s avatar', () => {
         for (const type of [undefined, '', 'image/jpeg', 'video/mp4v', 'video/webm', 'audio/mp4']) {
             expect(IsAvatarMediaFrame({ Track: 'video-out', MimeType: type })).toBe(false);
         }
+    });
+});
+
+describe('LiveKitBridge — canonical chat, lk.agent.state (D7), and mj.handRaised routing (F2, F3, F6 repro-first)', () => {
+    it('routes inbound mj.handRaised data messages to meetingControls.IngestHandRaise', async () => {
+        const bridge = makeBridge(sdk);
+        await bridge.Connect(ctx());
+        const source = bridge.GetMeetingControlsEventSource()!;
+        const events: Array<{ id: string; raised: boolean }> = [];
+        source.OnHandRaiseChange((id, raised) => events.push({ id, raised }));
+
+        sdk.DriveDataMessage({
+            Text: JSON.stringify({ participantId: 'p-alice', raised: true }),
+            Topic: 'mj.handRaised',
+            SenderIdentity: 'p-alice',
+        });
+        sdk.DriveDataMessage({
+            Text: JSON.stringify({ raised: false }),
+            Topic: 'mj.handRaised',
+            SenderIdentity: 'p-bob',
+        });
+
+        expect(events).toEqual([
+            { id: 'p-alice', raised: true },
+            { id: 'p-bob', raised: false },
+        ]);
+    });
+
+    it('publishes chat messages on canonical mj.chat and transitions lk.agent.state through initializing/listening/thinking/speaking', async () => {
+        const bridge = makeBridge(sdk);
+        await bridge.Connect(ctx());
+
+        expect(sdk.AttributeUpdates).toContainEqual({ 'lk.agent.state': 'initializing' });
+        expect(sdk.AttributeUpdates).toContainEqual({ 'lk.agent.state': 'listening' });
+
+        await bridge.SetAgentState('thinking');
+        await bridge.SetAgentState('speaking');
+        expect(sdk.AttributeUpdates).toContainEqual({ 'lk.agent.state': 'thinking' });
+        expect(sdk.AttributeUpdates).toContainEqual({ 'lk.agent.state': 'speaking' });
+
+        expect(await bridge.SendChatMessage('Hello room!')).toBe(true);
+        expect(sdk.PublishedDataPackets).toContainEqual({ Text: 'Hello room!', Topic: 'mj.chat' });
     });
 });
