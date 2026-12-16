@@ -35,6 +35,7 @@ import {
   TrainingRunResultsParser,
   TrustVerdicts,
   type CandidateSpec,
+  type FeatureStep,
   type FeatureStepWarning,
   type GateOutcome,
   type HyperparameterValue,
@@ -49,6 +50,7 @@ import {
 } from '@memberjunction/predictive-studio-core';
 
 import { ModelingPlanToPipelineConfig, type PipelineConfig } from './modeling-plan-to-pipeline';
+import { PlanMetadataValidator } from './plan-metadata-validator';
 import { TrainingDelegation } from '../operations/delegation';
 import { LifecycleGate } from '../registry/lifecycle-gate';
 import { AutomatedPublisher } from '../registry/automated-publisher';
@@ -563,9 +565,9 @@ export class PredictiveStudioPipelineBuilder {
   /**
    * Validate the whole plan against real metadata BEFORE any row is written or anything trains — so an invalid plan
    * (bad entity / target / feature) fails fast with an actionable message and leaves no orphan pipeline or run rows
-   * behind — and canonicalize its names. Returns the target entity.
+   * behind — and canonicalize its names (and fill `KeyField` on one-hop selects). Returns the target entity.
    */
-  private preparePipelineConfig(config: PipelineConfig, provider: IMetadataProvider): EntityInfo {
+  protected preparePipelineConfig(config: PipelineConfig, provider: IMetadataProvider): EntityInfo {
     const entity = PredictiveStudioPipelineBuilder.ResolveEntity(config.targetEntityName, provider);
     if (!entity) {
       throw new Error(`Target entity '${config.targetEntityName}' was not found in metadata. The plan must reference a real entity.`);
@@ -580,9 +582,26 @@ export class PredictiveStudioPipelineBuilder {
       }
     }
 
+    // Resolve off-target select steps: drop Entity/KeyField on target aliases, or fill canonical Entity and KeyField for one-hop selects.
+    for (const s of config.featureSteps?.Steps || []) {
+      if (s.Kind !== 'select' || !s.Entity) continue;
+      const related = PredictiveStudioPipelineBuilder.ResolveEntity(s.Entity, provider);
+      if (!related) continue;
+      if (UUIDsEqual(related.ID, entity.ID)) {
+        delete s.Entity;
+        delete s.KeyField;
+      } else {
+        s.Entity = related.Name;
+        if (!s.KeyField) {
+          const keyField = PlanMetadataValidator.OneHopKeyField(entity, related);
+          if (keyField) s.KeyField = keyField;
+        }
+      }
+    }
+
     // Sanitize leakage guard deny fields against real entity schema
     this.sanitizeLeakageGuard(config, entity, provider);
-    this.validatePlanFields(config, entity);
+    this.validatePlanFields(config, entity, provider);
     return entity;
   }
 
@@ -653,14 +672,11 @@ export class PredictiveStudioPipelineBuilder {
   }
 
   /**
-   * Validate that the plan's target variable and its `select` feature columns actually exist as fields on
-   * the target entity — throwing a single actionable error (with a sample of the real field names) when
-   * they don't. This turns a would-be mid-train failure (or a garbage model trained on missing columns)
-   * into a fast, correctable "the plan references fields that don't exist" message.
-   *
-   * Also canonicalizes casing to match the real field names on the entity.
+   * Validate that the plan's target variable, `select` steps (target and one-hop keyed), and `onehot` columns
+   * actually exist against real metadata — throwing a single actionable error (with a sample of the real field names)
+   * when they don't. Also canonicalizes casing to match the real field names on each entity.
    */
-  private validatePlanFields(config: PipelineConfig, entity: EntityInfo): void {
+  protected validatePlanFields(config: PipelineConfig, entity: EntityInfo, provider: IMetadataProvider): void {
     const fieldMap = new Map(entity.Fields.map((f) => [f.Name.toLowerCase(), f.Name]));
     const missing: string[] = [];
     if (config.targetVariable) {
@@ -671,18 +687,17 @@ export class PredictiveStudioPipelineBuilder {
         missing.push(`target field '${config.targetVariable}'`);
       }
     }
-    // The plan's steps came from an LLM-written plan, so the column shapes are checked at runtime too.
-    for (const s of config.featureSteps?.Steps || []) {
-      if (s.Kind === 'select' && Array.isArray(s.Columns)) {
-        s.Columns = s.Columns.map((c) => {
-          const canonical = fieldMap.get(c.toLowerCase());
-          if (canonical) return canonical;
-          missing.push(`feature '${c}'`);
-          return c;
-        });
+    const selectedColumns = new Map<string, string>();
+    const steps = config.featureSteps?.Steps || [];
+    for (const s of steps) {
+      if (s.Kind !== 'select') continue;
+      for (const col of PredictiveStudioPipelineBuilder.validateSelectStep(s, entity, fieldMap, provider, missing)) {
+        selectedColumns.set(col.toLowerCase(), col);
       }
+    }
+    for (const s of steps) {
       if (s.Kind === 'onehot' && typeof s.Column === 'string') {
-        const canonical = fieldMap.get(s.Column.toLowerCase());
+        const canonical = selectedColumns.get(s.Column.toLowerCase());
         if (canonical) {
           s.Column = canonical;
         } else {
@@ -696,6 +711,60 @@ export class PredictiveStudioPipelineBuilder {
         `The plan references field(s) that don't exist on '${entity.Name}': ${missing.join(', ')}. Available fields include: ${available}.`,
       );
     }
+  }
+
+  /** Validate one `select` step against the target (or its one-hop related entity and `KeyField`), returning canonicalized valid columns. */
+  private static validateSelectStep(
+    step: Extract<FeatureStep, { Kind: 'select' }>,
+    target: EntityInfo,
+    targetFieldMap: ReadonlyMap<string, string>,
+    provider: IMetadataProvider,
+    missing: string[],
+  ): string[] {
+    if (!step.Entity) {
+      return PredictiveStudioPipelineBuilder.resolveSelectColumns(step, targetFieldMap, null, missing);
+    }
+    const related = PredictiveStudioPipelineBuilder.ResolveEntity(step.Entity, provider);
+    if (!related) {
+      missing.push(`entity '${step.Entity}'`);
+      return [];
+    }
+    if (UUIDsEqual(related.ID, target.ID)) {
+      return PredictiveStudioPipelineBuilder.resolveSelectColumns(step, targetFieldMap, null, missing);
+    }
+    if (!step.KeyField) {
+      missing.push(`key field for '${related.Name}'`);
+    } else {
+      const canonicalKey = targetFieldMap.get(step.KeyField.toLowerCase());
+      if (canonicalKey) {
+        step.KeyField = canonicalKey;
+      } else {
+        missing.push(`key field '${step.KeyField}'`);
+      }
+    }
+    const relatedFieldMap = new Map(related.Fields.map((f) => [f.Name.toLowerCase(), f.Name]));
+    return PredictiveStudioPipelineBuilder.resolveSelectColumns(step, relatedFieldMap, related.Name, missing);
+  }
+
+  /** Canonicalize `step.Columns` against `fieldMap`, recording missing columns and returning valid canonical names. */
+  private static resolveSelectColumns(
+    step: Extract<FeatureStep, { Kind: 'select' }>,
+    fieldMap: ReadonlyMap<string, string>,
+    entityLabel: string | null,
+    missing: string[],
+  ): string[] {
+    if (!Array.isArray(step.Columns)) return [];
+    const valid: string[] = [];
+    step.Columns = step.Columns.map((c) => {
+      const canonical = fieldMap.get(c.toLowerCase());
+      if (canonical) {
+        valid.push(canonical);
+        return canonical;
+      }
+      missing.push(entityLabel ? `feature '${c}' on '${entityLabel}'` : `feature '${c}'`);
+      return c;
+    });
+    return valid;
   }
 
   /**

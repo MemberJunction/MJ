@@ -148,6 +148,82 @@ describe('A3 attack 1: PlanMetadataValidator.Validate resolves every name agains
   });
 });
 
+describe('Task 1: one-hop related-entity features in PlanMetadataValidator.Validate', () => {
+  const PEOPLE_ID = '6A1D2E3F-0000-4000-8000-0000000A3010';
+  const YEARS_ID = '6A1D2E3F-0000-4000-8000-0000000A3011';
+  const ADDRESSES_ID = '6A1D2E3F-0000-4000-8000-0000000A3012';
+  const PEOPLE = new EntityInfo({
+    ID: PEOPLE_ID, Name: 'People', SchemaName: 'app', BaseTable: 'Person', BaseView: 'vwPeople',
+    Fields: [
+      { ID: '6A1D2E3F-0000-4000-8000-0000000A3110', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+      { ID: '6A1D2E3F-0000-4000-8000-0000000A3111', Name: 'Status', Type: 'nvarchar', Length: 50, Sequence: 2 },
+    ],
+  });
+  const ADDRESSES = new EntityInfo({
+    ID: ADDRESSES_ID, Name: 'Addresses', SchemaName: 'app', BaseTable: 'Address', BaseView: 'vwAddresses',
+    Fields: [
+      { ID: '6A1D2E3F-0000-4000-8000-0000000A3120', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+      { ID: '6A1D2E3F-0000-4000-8000-0000000A3121', Name: 'PersonID', Type: 'uniqueidentifier', Sequence: 2, RelatedEntityID: PEOPLE_ID },
+      { ID: '6A1D2E3F-0000-4000-8000-0000000A3122', Name: 'City', Type: 'nvarchar', Length: 100, Sequence: 3 },
+    ],
+  });
+  const yearsEntity = (extraFields: ConstructorParameters<typeof EntityInfo>[0]['Fields'] = []): EntityInfo => new EntityInfo({
+    ID: YEARS_ID, Name: 'App: Years', SchemaName: 'app', BaseTable: 'Years', BaseView: 'vwYears',
+    Fields: [
+      { ID: '6A1D2E3F-0000-4000-8000-0000000A3130', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+      { ID: '6A1D2E3F-0000-4000-8000-0000000A3131', Name: 'PersonID', Type: 'uniqueidentifier', Sequence: 2, RelatedEntityID: PEOPLE_ID },
+      { ID: '6A1D2E3F-0000-4000-8000-0000000A3132', Name: 'EventsAttended', Type: 'int', Sequence: 3 },
+      { ID: '6A1D2E3F-0000-4000-8000-0000000A3133', Name: 'Renewed', Type: 'bit', Sequence: 4 },
+      ...extraFields,
+    ],
+  });
+  const oneHopProvider = (years = yearsEntity()): EntitiesOnlyProvider => {
+    const provider = new EntitiesOnlyProvider([years, PEOPLE, ADDRESSES], new UserInfo(null, { ID: '6A1D2E3F-0000-4000-8000-0000000A3301', Name: 'tester', Type: 'Owner' }));
+    Object.defineProperty(provider, 'Queries', { get: () => [] });
+    return provider;
+  };
+  const oneHopPlan = (features: ModelingPlanSpec['CandidateFeatures'], sources: ModelingPlanSpec['CandidateSources'] = []): ModelingPlanSpec => ({
+    Goal: 'Predict who renews',
+    TargetDefinition: { EntityName: 'Years', TargetVariable: 'Renewed', ProblemType: 'classification', SuccessMetric: 'AUC' },
+    CandidateSources: [{ Kind: 'Entity', Ref: 'Years', Why: 'target' }, ...sources],
+    CandidateFeatures: features,
+    LeakageNotes: [],
+    ProposedExperiments: [{ Label: 'lr', AlgorithmName: 'logistic_regression', FeatureSet: features.map((f) => f.Name), Rationale: 'r', Priority: 1 }],
+    ValidationStrategy: { Strategy: 'holdout', LockedHoldoutFraction: 0.2 },
+    ProposedBudget: {},
+  });
+
+  it('accepts a feature one N:1 hop from the target', () => {
+    const plan = oneHopPlan(
+      [{ Name: 'Status', SourceRef: 'People', Kind: 'categorical', Why: 'status' }],
+      [{ Kind: 'Entity', Ref: 'People', Why: 'related person' }],
+    );
+    expect(PlanMetadataValidator.Validate(plan, oneHopProvider())).toEqual([]);
+  });
+
+  it('accepts a target feature named with the prefixed entity name', () => {
+    const plan = oneHopPlan([{ Name: 'EventsAttended', SourceRef: 'App: Years', Kind: 'numeric', Why: 'events' }]);
+    expect(PlanMetadataValidator.Validate(plan, oneHopProvider())).toEqual([]);
+  });
+
+  it('reports a feature two hops away as unresolved', () => {
+    const plan = oneHopPlan(
+      [{ Name: 'City', SourceRef: 'Addresses', Kind: 'categorical', Why: 'city' }],
+      [{ Kind: 'Entity', Ref: 'Addresses', Why: 'two hops' }],
+    );
+    expect(PlanMetadataValidator.Validate(plan, oneHopProvider()).map((r) => r.name)).toEqual(['City']);
+  });
+
+  it('reports a related feature when two target fields point at that entity', () => {
+    const ambiguousYears = yearsEntity([{ ID: '6A1D2E3F-0000-4000-8000-0000000A3134', Name: 'SpouseID', Type: 'uniqueidentifier', Sequence: 5, RelatedEntityID: PEOPLE_ID }]);
+    const plan = oneHopPlan(
+      [{ Name: 'Status', SourceRef: 'People', Kind: 'categorical', Why: 'status' }],
+      [{ Kind: 'Entity', Ref: 'People', Why: 'ambiguous' }],
+    );
+    expect(PlanMetadataValidator.Validate(plan, oneHopProvider(ambiguousYears)).map((r) => r.name)).toEqual(['Status']);
+  });
+});
+
 /** Facts of a complete, drafted, unpresented plan whose validation found `unresolved`, after `repairs` repairs. */
 function validatedFacts(unresolved: readonly UnresolvedReference[], repairs: number): AgentControlFacts {
   return {

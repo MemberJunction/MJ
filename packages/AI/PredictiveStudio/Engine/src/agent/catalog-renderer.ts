@@ -13,7 +13,7 @@ import { UUIDMap, UUIDSet } from '@memberjunction/global';
 import { PredictiveStudioPipelineBuilder } from './pipeline-builder';
 
 /** The hop depth the catalog lists fields for (DD-2). */
-export type CatalogHops = 2;
+export type CatalogHops = 1 | 2;
 
 /** Renders the compact catalog. */
 export class CatalogRenderer {
@@ -44,10 +44,10 @@ export class CatalogRenderer {
     const root = target ? PredictiveStudioPipelineBuilder.ResolveEntity(target, { EntityByName: (n: string) => entities.find((e) => e.Name.toLowerCase() === n.trim().toLowerCase()), Entities: [...entities] }) : undefined;
     const near = root ? CatalogRenderer.Reachable(root, entities, hops) : [];
     const sorted = [...entities].sort((a, b) => a.Name.localeCompare(b.Name));
-    let out = CatalogRenderer.render(root || null, near, sorted, CatalogRenderer.DESCRIPTION_LENGTH);
+    let out = CatalogRenderer.render(root || null, near, sorted, CatalogRenderer.DESCRIPTION_LENGTH, hops);
     for (const length of CatalogRenderer.SHORTER_DESCRIPTION_LENGTHS) {
       if (CatalogRenderer.EstimateTokens(out) <= CatalogRenderer.TOKEN_BUDGET) break;
-      out = CatalogRenderer.render(root || null, near, sorted, length);
+      out = CatalogRenderer.render(root || null, near, sorted, length, hops);
     }
     return out;
   }
@@ -62,7 +62,7 @@ export class CatalogRenderer {
 
   /** The catalog a planning sub-agent's call carries, or null for a sub-agent that does not read one. */
   public static ForSubAgent(subAgentName: string, entities: readonly EntityInfo[], target: string | null): string | null {
-    return CatalogRenderer.READERS.includes(subAgentName) ? CatalogRenderer.Compact(entities, target, 2) : null;
+    return CatalogRenderer.READERS.includes(subAgentName) ? CatalogRenderer.Compact(entities, target, 1) : null;
   }
 
   /** The estimated tokens of `text` ({@link CHARS_PER_TOKEN} characters per token, rounded up). */
@@ -109,8 +109,8 @@ export class CatalogRenderer {
   }
 
   /** The catalog text: the marker, the field sections of the near entities, then one line per entity. */
-  private static render(root: EntityInfo | null, near: readonly EntityInfo[], all: readonly EntityInfo[], descriptionLength: number): string {
-    const lines = [`${CatalogRenderer.MARKER} ${all.length} entities${root ? `; fields within 2 hops of ${root.Name}` : ''}.`];
+  private static render(root: EntityInfo | null, near: readonly EntityInfo[], all: readonly EntityInfo[], descriptionLength: number, hops: CatalogHops): string {
+    const lines = [`${CatalogRenderer.MARKER} ${all.length} entities${root ? `; fields within ${hops} hop${hops === 1 ? '' : 's'} of ${root.Name}` : ''}.`];
     for (const e of near) lines.push(`### ${e.Name}`, `fields: ${e.Fields.map((f) => `${f.Name} (${f.Type})`).join(', ')}`);
     if (near.length > 0) lines.push('', 'All entities:');
     for (const e of all) lines.push(CatalogRenderer.entityLine(e, descriptionLength));

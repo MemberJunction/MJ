@@ -203,4 +203,23 @@ describe('modelingPlanToPipelineConfig — evaluation settings and refusals (I2)
     expect(ModelingPlanToPipelineConfig(baseSpec({ TargetDefinition: { ...target, AsOfStrategy: { Mode: 'none' } } })).asOf).toEqual({ Mode: 'none' });
     expect(ModelingPlanToPipelineConfig(baseSpec()).asOf).toEqual({ Mode: 'none' });
   });
+
+  it('emits a select step with Entity and no KeyField for non-target features', () => {
+    const plan = baseSpec({
+      TargetDefinition: { EntityName: 'Years', TargetVariable: 'Renewed', ProblemType: 'classification', SuccessMetric: 'AUC' },
+      CandidateSources: [
+        { Kind: 'Entity', Ref: 'Years', Why: 'target' },
+        { Kind: 'Entity', Ref: 'People', Why: 'related' },
+      ],
+      CandidateFeatures: [
+        { Name: 'EventsAttended', SourceRef: 'Years', Kind: 'numeric', Why: 'events' },
+        { Name: 'Status', SourceRef: 'People', Kind: 'categorical', Why: 'status' },
+      ],
+      ProposedExperiments: [{ Label: 'LR', AlgorithmName: 'logistic_regression', FeatureSet: ['EventsAttended', 'Status'], Rationale: 'r', Priority: 1 }],
+    });
+    const steps = ModelingPlanToPipelineConfig(plan).featureSteps.Steps;
+    expect(steps).toContainEqual(expect.objectContaining({ Kind: 'select', Entity: 'People', Columns: ['Status'] }));
+    const peopleStep = steps.find((s) => s.Kind === 'select' && s.Entity === 'People');
+    expect(peopleStep).not.toHaveProperty('KeyField');
+  });
 });
