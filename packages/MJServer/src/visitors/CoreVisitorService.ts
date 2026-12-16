@@ -828,6 +828,21 @@ interface InFlightMutationState {
     DeniedCategories: Set<string>;
 }
 
+/** Internal sentinel error thrown inside a merge transaction when any participating visitor was concurrently erased. */
+class VisitorConcurrentlyErasedError extends Error {
+    public constructor(message: string) {
+        super(message);
+        this.name = 'VisitorConcurrentlyErasedError';
+    }
+}
+
+interface ClusterMutationTracker {
+    Track: (visitorID: string) => void;
+    StateFor: (visitorID: string) => InFlightMutationState | undefined;
+    HasConcurrentErasure: () => boolean;
+    ReleaseAll: () => void;
+}
+
 const IN_FLIGHT_VISITOR_MUTATIONS_KEY = '___MJ_CORE_VISITOR_IN_FLIGHT_MUTATIONS';
 
 function getSharedInFlightVisitorMutations(): UUIDMap<InFlightMutationState> {
@@ -879,6 +894,34 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 if (state.Count <= 0) {
                     this.inFlightVisitorMutations.Delete(visitorID);
                 }
+            },
+        };
+    }
+
+    /** Tracks a set of participating visitor IDs and reports whether any saw a concurrent erasure. */
+    private createClusterMutationTracker(): ClusterMutationTracker {
+        const tracked = new UUIDMap<{ State: InFlightMutationState; Release: () => void }>();
+        return {
+            Track: (visitorID: string): void => {
+                if (!visitorID || tracked.Has(visitorID)) {
+                    return;
+                }
+                tracked.Set(visitorID, this.trackInFlightMutation(visitorID));
+            },
+            StateFor: (visitorID: string): InFlightMutationState | undefined => tracked.Get(visitorID)?.State,
+            HasConcurrentErasure: (): boolean => {
+                for (const entry of tracked.Values()) {
+                    if (entry.State.ErasedConcurrently) {
+                        return true;
+                    }
+                }
+                return false;
+            },
+            ReleaseAll: (): void => {
+                for (const entry of tracked.Values()) {
+                    entry.Release();
+                }
+                tracked.Clear();
             },
         };
     }
@@ -1737,6 +1780,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
     /**
      * Advances a visitor to `Self Asserted` confidence (never downgrading `Verified`).
      * Optionally binds a principal pair when explicitly provided by the caller.
+     * Protected against concurrent GDPR erasure on both SQL and entity-only providers.
      */
     public async RecordSelfAssertedIdentity(
         input: RecordSelfAssertedIdentityInput,
@@ -1747,20 +1791,59 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         if (!visitor || visitor.IsErased) {
             return null;
         }
-        visitor.IdentityConfidence = higherIdentityConfidence(visitor.IdentityConfidence, 'Self Asserted');
-        if (!visitor.ResolutionSource) {
-            visitor.ResolutionSource = input.ResolutionSource ?? 'Form Submit';
+        const tracker = this.trackInFlightMutation(visitor.ID);
+        try {
+            const fresh = await this.FindVisitorByID(visitor.ID, contextUser, provider, { BypassCache: true });
+            if (!fresh || fresh.IsErased || tracker.State.ErasedConcurrently) {
+                return null;
+            }
+            fresh.IdentityConfidence = higherIdentityConfidence(fresh.IdentityConfidence, 'Self Asserted');
+            if (!fresh.ResolutionSource) {
+                fresh.ResolutionSource = input.ResolutionSource ?? 'Form Submit';
+            }
+            if (input.Principal?.EntityID && input.Principal?.RecordID && !fresh.PrincipalEntityID) {
+                fresh.PrincipalEntityID = input.Principal.EntityID;
+                fresh.PrincipalRecordID = input.Principal.RecordID;
+                fresh.ResolvedAt = fresh.ResolvedAt ?? new Date();
+            }
+            return await this.persistSelfAssertedIdentity(fresh, tracker.State, contextUser, provider);
+        } finally {
+            tracker.Release();
         }
-        if (input.Principal?.EntityID && input.Principal?.RecordID && !visitor.PrincipalEntityID) {
-            visitor.PrincipalEntityID = input.Principal.EntityID;
-            visitor.PrincipalRecordID = input.Principal.RecordID;
-            visitor.ResolvedAt = visitor.ResolvedAt ?? new Date();
+    }
+
+    private async persistSelfAssertedIdentity(
+        visitor: MJVisitorEntity,
+        state: InFlightMutationState,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<MJVisitorEntity | null> {
+        if (hasDirectSqlUpdateProvider(provider)) {
+            const updated = await this.updateVisitorIdentityConditionalSql(visitor, contextUser, provider);
+            if (!updated) {
+                return null;
+            }
+            if (state.ErasedConcurrently) {
+                const latest = await this.FindVisitorByID(visitor.ID, contextUser, provider, { BypassCache: true });
+                if (!latest || latest.IsErased) {
+                    return null;
+                }
+            }
+            return visitor;
         }
-        const saved = await visitor.Save();
-        if (!saved) {
+        if (state.ErasedConcurrently) {
+            return null;
+        }
+        if (!(await visitor.Save())) {
+            if (state.ErasedConcurrently) {
+                return null;
+            }
             throw new Error(
                 `Failed to record self-asserted identity: ${visitor.LatestResult?.CompleteMessage ?? 'unknown error'}`,
             );
+        }
+        if (await this.reapplyConcurrentErasureIfNeeded(visitor, state)) {
+            return null;
         }
         return visitor;
     }
@@ -1769,6 +1852,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
      * Promotes a visitor to `Verified` identity confidence bound to `(PrincipalEntityID, PrincipalRecordID)`.
      * If another canonical visitor already exists for the same principal, merges the anonymous visitor
      * into that canonical visitor via {@link MergeVisitorIdentity} while preserving attribution.
+     * Protected against concurrent GDPR erasure on both SQL and entity-only providers.
      */
     public async PromoteVerifiedIdentity(
         input: PromoteVerifiedIdentityInput,
@@ -1786,6 +1870,29 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         if (visitor.IsErased) {
             return { Success: false, CanonicalVisitor: null, Reason: 'visitor_erased' };
         }
+        const tracker = this.trackInFlightMutation(visitor.ID);
+        try {
+            return await this.executePromoteVerifiedIdentity(
+                visitor,
+                normalizedPrincipal,
+                input,
+                tracker.State,
+                contextUser,
+                provider,
+            );
+        } finally {
+            tracker.Release();
+        }
+    }
+
+    private async executePromoteVerifiedIdentity(
+        visitor: MJVisitorEntity,
+        normalizedPrincipal: ResolvedVisitorPrincipal,
+        input: PromoteVerifiedIdentityInput,
+        state: InFlightMutationState,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<PromoteVerifiedIdentityResult> {
         const existingVisitorPrincipal = extractVisitorPrincipal(visitor);
         if (
             visitor.IdentityConfidence === 'Verified' &&
@@ -1800,6 +1907,9 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             contextUser,
             provider,
         );
+        if (state.ErasedConcurrently) {
+            return { Success: false, CanonicalVisitor: null, Reason: 'visitor_erased' };
+        }
         if (existingPrincipalVisitor && !UUIDsEqual(existingPrincipalVisitor.ID, visitor.ID)) {
             const merged = await this.MergeVisitorIdentity(
                 {
@@ -1820,18 +1930,61 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             };
         }
 
-        visitor.PrincipalEntityID = normalizedPrincipal.EntityID;
-        visitor.PrincipalRecordID = normalizedPrincipal.RecordID;
-        visitor.IdentityConfidence = 'Verified';
-        visitor.ResolutionSource = input.ResolutionSource;
-        visitor.ResolvedAt = visitor.ResolvedAt ?? input.ResolvedAt ?? new Date();
-        const saved = await visitor.Save();
-        if (!saved) {
+        const fresh = await this.FindVisitorByID(visitor.ID, contextUser, provider, { BypassCache: true });
+        if (!fresh || fresh.IsErased || state.ErasedConcurrently) {
+            return { Success: false, CanonicalVisitor: null, Reason: 'visitor_erased' };
+        }
+        const freshPrincipal = extractVisitorPrincipal(fresh);
+        if (
+            fresh.IdentityConfidence === 'Verified' &&
+            freshPrincipal &&
+            !principalsEqual(freshPrincipal, normalizedPrincipal)
+        ) {
+            return { Success: false, CanonicalVisitor: null, Reason: 'conflicting_verified_principal' };
+        }
+
+        fresh.PrincipalEntityID = normalizedPrincipal.EntityID;
+        fresh.PrincipalRecordID = normalizedPrincipal.RecordID;
+        fresh.IdentityConfidence = 'Verified';
+        fresh.ResolutionSource = input.ResolutionSource;
+        fresh.ResolvedAt = fresh.ResolvedAt ?? input.ResolvedAt ?? new Date();
+        return this.persistPromotedVerifiedIdentity(fresh, state, contextUser, provider);
+    }
+
+    private async persistPromotedVerifiedIdentity(
+        visitor: MJVisitorEntity,
+        state: InFlightMutationState,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<PromoteVerifiedIdentityResult> {
+        if (hasDirectSqlUpdateProvider(provider)) {
+            const updated = await this.updateVisitorIdentityConditionalSql(visitor, contextUser, provider);
+            if (!updated) {
+                return { Success: false, CanonicalVisitor: null, Reason: 'visitor_erased' };
+            }
+            if (state.ErasedConcurrently) {
+                const latest = await this.FindVisitorByID(visitor.ID, contextUser, provider, { BypassCache: true });
+                if (!latest || latest.IsErased) {
+                    return { Success: false, CanonicalVisitor: null, Reason: 'visitor_erased' };
+                }
+            }
+            return { Success: true, CanonicalVisitor: visitor };
+        }
+        if (state.ErasedConcurrently) {
+            return { Success: false, CanonicalVisitor: null, Reason: 'visitor_erased' };
+        }
+        if (!(await visitor.Save())) {
+            if (state.ErasedConcurrently) {
+                return { Success: false, CanonicalVisitor: null, Reason: 'visitor_erased' };
+            }
             return {
                 Success: false,
                 CanonicalVisitor: null,
                 Reason: visitor.LatestResult?.CompleteMessage ?? 'save_failed',
             };
+        }
+        if (await this.reapplyConcurrentErasureIfNeeded(visitor, state)) {
+            return { Success: false, CanonicalVisitor: null, Reason: 'visitor_erased' };
         }
         return { Success: true, CanonicalVisitor: visitor };
     }
@@ -1840,6 +1993,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
      * Merges `SourceVisitorID` into `TargetVisitorID` by setting `source.MergedIntoVisitorID` to the
      * canonical root of `TargetVisitorID` while preserving earliest first-touch attribution, latest
      * last-touch attribution, highest identity confidence, and principal bindings.
+     * Protected against concurrent GDPR erasure across all participating cluster members.
      */
     public async MergeVisitorIdentity(
         input: MergeVisitorRecordsInput,
@@ -1858,123 +2012,313 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             };
         }
 
+        const tracker = this.createClusterMutationTracker();
+        tracker.Track(source.ID);
+        tracker.Track(rawTarget.ID);
+        try {
+            return await this.executeMergeVisitorIdentity(source, rawTarget, input, tracker, contextUser, provider);
+        } finally {
+            tracker.ReleaseAll();
+        }
+    }
+
+    private async executeMergeVisitorIdentity(
+        source: MJVisitorEntity,
+        rawTarget: MJVisitorEntity,
+        input: MergeVisitorRecordsInput,
+        tracker: ClusterMutationTracker,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<MergeVisitorRecordsResult> {
         const canonicalTarget = await this.ResolveCanonicalVisitor(rawTarget, contextUser, provider, { BypassCache: true });
-        if (source.IsErased || canonicalTarget.IsErased) {
-            return {
-                Success: false,
-                CanonicalVisitor: null,
-                SourceVisitorID: source.ID,
-                TargetVisitorID: canonicalTarget.ID,
-                Reason: 'visitor_erased',
-            };
+        tracker.Track(canonicalTarget.ID);
+        const fail = (reason: string, canonical: MJVisitorEntity | null = null): MergeVisitorRecordsResult => ({
+            Success: false,
+            CanonicalVisitor: canonical,
+            SourceVisitorID: source.ID,
+            TargetVisitorID: canonicalTarget.ID,
+            Reason: reason,
+        });
+
+        if (source.IsErased || rawTarget.IsErased || canonicalTarget.IsErased || tracker.HasConcurrentErasure()) {
+            return fail('visitor_erased');
         }
         if (UUIDsEqual(source.ID, canonicalTarget.ID)) {
-            return {
-                Success: false,
-                CanonicalVisitor: canonicalTarget,
-                SourceVisitorID: source.ID,
-                TargetVisitorID: canonicalTarget.ID,
-                Reason: 'cannot_merge_visitor_into_itself',
-            };
+            return fail('cannot_merge_visitor_into_itself', canonicalTarget);
         }
         if (await this.wouldCreateMergeCycle(source.ID, canonicalTarget.ID, contextUser, provider)) {
-            return {
-                Success: false,
-                CanonicalVisitor: null,
-                SourceVisitorID: source.ID,
-                TargetVisitorID: canonicalTarget.ID,
-                Reason: 'merge_cycle_detected',
-            };
+            return fail('merge_cycle_detected');
         }
-        if (hasConflictingMergePrincipals(source, canonicalTarget, normalizePrincipalInput(input.Principal))) {
-            return {
-                Success: false,
-                CanonicalVisitor: null,
-                SourceVisitorID: source.ID,
-                TargetVisitorID: canonicalTarget.ID,
-                Reason: 'conflicting_verified_principal',
-            };
-        }
-
-        this.consolidateVisitorAttributesOntoTarget(source, canonicalTarget, input);
-        source.MergedIntoVisitorID = canonicalTarget.ID;
-        if (canonicalTarget.PrincipalEntityID && canonicalTarget.PrincipalRecordID) {
-            source.PrincipalEntityID = canonicalTarget.PrincipalEntityID;
-            source.PrincipalRecordID = canonicalTarget.PrincipalRecordID;
-            source.IdentityConfidence = canonicalTarget.IdentityConfidence;
-            source.ResolvedAt = source.ResolvedAt ?? canonicalTarget.ResolvedAt;
-            if (!source.ResolutionSource && canonicalTarget.ResolutionSource) {
-                source.ResolutionSource = canonicalTarget.ResolutionSource;
-            }
+        const normalizedPrincipal = normalizePrincipalInput(input.Principal);
+        if (hasConflictingMergePrincipals(source, canonicalTarget, normalizedPrincipal)) {
+            return fail('conflicting_verified_principal');
         }
 
         const priorChildren = await this.loadMergedChildrenOfVisitor(source.ID, contextUser, provider);
+        for (const child of priorChildren) {
+            tracker.Track(child.ID);
+        }
 
-        const savePair = async (): Promise<void> => {
-            const targetSaved = await canonicalTarget.Save();
-            if (!targetSaved) {
-                const msg = `MergeVisitorIdentity failed saving target ${canonicalTarget.ID}: ${
-                    canonicalTarget.LatestResult?.CompleteMessage ?? 'unknown'
-                }`;
-                LogError(`[CoreVisitorService] ${msg}`);
-                throw new Error(msg);
-            }
-            const sourceSaved = await source.Save();
-            if (!sourceSaved) {
-                const msg = `MergeVisitorIdentity failed saving source ${source.ID}: ${
-                    source.LatestResult?.CompleteMessage ?? 'unknown'
-                }`;
-                LogError(`[CoreVisitorService] ${msg}`);
-                throw new Error(msg);
-            }
-            for (const child of priorChildren) {
-                if (child.IsErased || UUIDsEqual(child.ID, canonicalTarget.ID)) {
-                    continue;
-                }
-                child.MergedIntoVisitorID = canonicalTarget.ID;
-                if (canonicalTarget.PrincipalEntityID && canonicalTarget.PrincipalRecordID) {
-                    child.PrincipalEntityID = canonicalTarget.PrincipalEntityID;
-                    child.PrincipalRecordID = canonicalTarget.PrincipalRecordID;
-                    child.IdentityConfidence = canonicalTarget.IdentityConfidence;
-                    child.ResolvedAt = child.ResolvedAt ?? canonicalTarget.ResolvedAt;
-                    if (!child.ResolutionSource && canonicalTarget.ResolutionSource) {
-                        child.ResolutionSource = canonicalTarget.ResolutionSource;
-                    }
-                }
-                const childSaved = await child.Save();
-                if (!childSaved) {
-                    const msg = `MergeVisitorIdentity failed repointing child ${child.ID}: ${
-                        child.LatestResult?.CompleteMessage ?? 'unknown'
-                    }`;
-                    LogError(`[CoreVisitorService] ${msg}`);
-                    throw new Error(msg);
-                }
-            }
-        };
+        // Re-verify fresh committed state (BypassCache: true) right before consolidating and persisting.
+        const freshSource = await this.FindVisitorByID(source.ID, contextUser, provider, { BypassCache: true });
+        const freshTarget = await this.FindVisitorByID(canonicalTarget.ID, contextUser, provider, { BypassCache: true });
+        if (
+            !freshSource ||
+            !freshTarget ||
+            freshSource.IsErased ||
+            freshTarget.IsErased ||
+            tracker.HasConcurrentErasure()
+        ) {
+            return fail('visitor_erased');
+        }
+        if (hasConflictingMergePrincipals(freshSource, freshTarget, normalizedPrincipal)) {
+            return fail('conflicting_verified_principal');
+        }
+
+        this.consolidateVisitorAttributesOntoTarget(freshSource, freshTarget, input);
+        this.applyMergedSourceFields(freshSource, freshTarget);
 
         try {
-            await this.runOptionalTransaction(provider, savePair);
+            await this.runOptionalTransaction(provider, async () => {
+                if (hasDirectSqlUpdateProvider(provider)) {
+                    await this.persistMergeViaConditionalSql(freshSource, freshTarget, priorChildren, tracker, contextUser, provider);
+                } else {
+                    await this.persistMergeViaEntitySaves(freshSource, freshTarget, priorChildren, tracker);
+                }
+            });
         } catch (err) {
+            if (err instanceof VisitorConcurrentlyErasedError) {
+                return fail('visitor_erased');
+            }
             LogError(
                 `[CoreVisitorService] MergeVisitorIdentity transaction failed and rolled back: ${
                     err instanceof Error ? err.message : String(err)
                 }`,
             );
-            return {
-                Success: false,
-                CanonicalVisitor: null,
-                SourceVisitorID: source.ID,
-                TargetVisitorID: canonicalTarget.ID,
-                Reason: 'merge_save_failed',
-            };
+            return fail('merge_save_failed');
         }
 
         return {
             Success: true,
-            CanonicalVisitor: canonicalTarget,
-            SourceVisitorID: source.ID,
-            TargetVisitorID: canonicalTarget.ID,
+            CanonicalVisitor: freshTarget,
+            SourceVisitorID: freshSource.ID,
+            TargetVisitorID: freshTarget.ID,
         };
+    }
+
+    private applyMergedSourceFields(member: MJVisitorEntity, canonicalTarget: MJVisitorEntity): void {
+        member.MergedIntoVisitorID = canonicalTarget.ID;
+        if (canonicalTarget.PrincipalEntityID && canonicalTarget.PrincipalRecordID) {
+            member.PrincipalEntityID = canonicalTarget.PrincipalEntityID;
+            member.PrincipalRecordID = canonicalTarget.PrincipalRecordID;
+            member.IdentityConfidence = canonicalTarget.IdentityConfidence;
+            member.ResolvedAt = member.ResolvedAt ?? canonicalTarget.ResolvedAt;
+            if (!member.ResolutionSource && canonicalTarget.ResolutionSource) {
+                member.ResolutionSource = canonicalTarget.ResolutionSource;
+            }
+        }
+    }
+
+    private async persistMergeViaConditionalSql(
+        source: MJVisitorEntity,
+        target: MJVisitorEntity,
+        priorChildren: MJVisitorEntity[],
+        tracker: ClusterMutationTracker,
+        contextUser: UserInfo,
+        provider: IMetadataProvider & DirectSqlUpdateProvider,
+    ): Promise<void> {
+        if (tracker.HasConcurrentErasure()) {
+            throw new VisitorConcurrentlyErasedError('Merge aborted due to concurrent visitor erasure.');
+        }
+        if (!(await this.updateVisitorMergeTargetConditionalSql(target, contextUser, provider))) {
+            throw new VisitorConcurrentlyErasedError(`Target visitor ${target.ID} was concurrently erased during merge.`);
+        }
+        if (!(await this.updateVisitorMergeSourceConditionalSql(source, contextUser, provider))) {
+            throw new VisitorConcurrentlyErasedError(`Source visitor ${source.ID} was concurrently erased during merge.`);
+        }
+        for (const child of priorChildren) {
+            if (child.IsErased || UUIDsEqual(child.ID, target.ID)) {
+                continue;
+            }
+            this.applyMergedSourceFields(child, target);
+            if (tracker.HasConcurrentErasure()) {
+                throw new VisitorConcurrentlyErasedError('Merge aborted due to concurrent visitor erasure.');
+            }
+            if (!(await this.updateVisitorMergeSourceConditionalSql(child, contextUser, provider))) {
+                throw new VisitorConcurrentlyErasedError(`Merged child ${child.ID} was concurrently erased during merge.`);
+            }
+        }
+        if (tracker.HasConcurrentErasure()) {
+            throw new VisitorConcurrentlyErasedError('Merge aborted due to concurrent visitor erasure before commit.');
+        }
+    }
+
+    private async persistMergeViaEntitySaves(
+        source: MJVisitorEntity,
+        target: MJVisitorEntity,
+        priorChildren: MJVisitorEntity[],
+        tracker: ClusterMutationTracker,
+    ): Promise<void> {
+        const savedEntities: MJVisitorEntity[] = [];
+        const reapplyErasedSavedEntities = async (): Promise<void> => {
+            for (const entity of savedEntities) {
+                const state = tracker.StateFor(entity.ID);
+                if (state?.ErasedConcurrently) {
+                    await this.reapplyConcurrentErasureIfNeeded(entity, state);
+                }
+            }
+        };
+        const saveOne = async (entity: MJVisitorEntity, label: string): Promise<void> => {
+            if (tracker.HasConcurrentErasure()) {
+                await reapplyErasedSavedEntities();
+                throw new VisitorConcurrentlyErasedError(`Merge aborted before saving ${label} ${entity.ID}.`);
+            }
+            if (!(await entity.Save())) {
+                if (tracker.HasConcurrentErasure()) {
+                    await reapplyErasedSavedEntities();
+                    throw new VisitorConcurrentlyErasedError(`Merge aborted on ${label} ${entity.ID} erasure.`);
+                }
+                const msg = `MergeVisitorIdentity failed ${label} ${entity.ID}: ${
+                    entity.LatestResult?.CompleteMessage ?? 'unknown'
+                }`;
+                LogError(`[CoreVisitorService] ${msg}`);
+                throw new Error(msg);
+            }
+            savedEntities.push(entity);
+            if (tracker.HasConcurrentErasure()) {
+                await reapplyErasedSavedEntities();
+                throw new VisitorConcurrentlyErasedError(`Merge rolled back after concurrent erasure during ${label} ${entity.ID}.`);
+            }
+        };
+
+        await saveOne(target, 'saving target');
+        await saveOne(source, 'saving source');
+        for (const child of priorChildren) {
+            if (child.IsErased || UUIDsEqual(child.ID, target.ID)) {
+                continue;
+            }
+            this.applyMergedSourceFields(child, target);
+            await saveOne(child, 'repointing child');
+        }
+    }
+
+    private buildVisitorNotErasedUpdateSql(
+        provider: IMetadataProvider & DirectSqlUpdateProvider,
+        columns: ReadonlyArray<string>,
+    ): string {
+        const entityInfo = provider.EntityByName(VISITORS_ENTITY);
+        const schema = entityInfo?.SchemaName ?? provider.ConfigData?.MJCoreSchemaName ?? '__mj';
+        const tableRef = provider.QuoteSchemaAndView(schema, entityInfo?.BaseTable ?? 'Visitor');
+        const q = (col: string): string => provider.QuoteIdentifier(col);
+        const p = (idx: number): string => provider.BuildParameterPlaceholder(idx);
+        const isPg = provider.PlatformKey === 'postgresql' || provider.BuildParameterPlaceholder(0).startsWith('$');
+        const setClause = columns.map((col, idx) => `${q(col)} = ${p(idx)}`).join(', ');
+        const whereClause = `WHERE ${q('ID')} = ${p(columns.length)} AND ${q('IsErased')} = ${isPg ? 'FALSE' : '0'}`;
+        return isPg
+            ? `WITH updated AS (UPDATE ${tableRef} SET ${setClause} ${whereClause} RETURNING 1) SELECT COUNT(*)::int AS ${q('UpdatedCount')} FROM updated`
+            : `UPDATE ${tableRef} SET ${setClause} ${whereClause}; SELECT @@ROWCOUNT AS ${q('UpdatedCount')};`;
+    }
+
+    private async updateVisitorIdentityConditionalSql(
+        visitor: MJVisitorEntity,
+        contextUser: UserInfo,
+        provider: IMetadataProvider & DirectSqlUpdateProvider,
+    ): Promise<boolean> {
+        const sql = this.buildVisitorNotErasedUpdateSql(provider, [
+            'IdentityConfidence',
+            'ResolutionSource',
+            'PrincipalEntityID',
+            'PrincipalRecordID',
+            'ResolvedAt',
+        ]);
+        const rows = await provider.ExecuteSQL<{ UpdatedCount?: number }>(
+            sql,
+            [
+                visitor.IdentityConfidence,
+                visitor.ResolutionSource,
+                visitor.PrincipalEntityID,
+                visitor.PrincipalRecordID,
+                visitor.ResolvedAt,
+                visitor.ID,
+            ],
+            { isMutation: true },
+            contextUser,
+        );
+        return Number(rows?.[0]?.UpdatedCount ?? 0) > 0;
+    }
+
+    private async updateVisitorMergeTargetConditionalSql(
+        target: MJVisitorEntity,
+        contextUser: UserInfo,
+        provider: IMetadataProvider & DirectSqlUpdateProvider,
+    ): Promise<boolean> {
+        const sql = this.buildVisitorNotErasedUpdateSql(provider, [
+            'FirstSeenAt',
+            'LastSeenAt',
+            'FirstTouchAttribution',
+            'LastTouchAttribution',
+            'IdentityConfidence',
+            'PrincipalEntityID',
+            'PrincipalRecordID',
+            'ResolvedAt',
+            'ResolutionSource',
+            'EnrichmentProfile',
+            'JurisdictionID',
+            'TrackingConsentState',
+            'Configuration',
+        ]);
+        const rows = await provider.ExecuteSQL<{ UpdatedCount?: number }>(
+            sql,
+            [
+                target.FirstSeenAt,
+                target.LastSeenAt,
+                target.FirstTouchAttribution,
+                target.LastTouchAttribution,
+                target.IdentityConfidence,
+                target.PrincipalEntityID,
+                target.PrincipalRecordID,
+                target.ResolvedAt,
+                target.ResolutionSource,
+                target.EnrichmentProfile,
+                target.JurisdictionID,
+                target.TrackingConsentState,
+                target.Configuration,
+                target.ID,
+            ],
+            { isMutation: true },
+            contextUser,
+        );
+        return Number(rows?.[0]?.UpdatedCount ?? 0) > 0;
+    }
+
+    private async updateVisitorMergeSourceConditionalSql(
+        source: MJVisitorEntity,
+        contextUser: UserInfo,
+        provider: IMetadataProvider & DirectSqlUpdateProvider,
+    ): Promise<boolean> {
+        const sql = this.buildVisitorNotErasedUpdateSql(provider, [
+            'MergedIntoVisitorID',
+            'PrincipalEntityID',
+            'PrincipalRecordID',
+            'IdentityConfidence',
+            'ResolvedAt',
+            'ResolutionSource',
+        ]);
+        const rows = await provider.ExecuteSQL<{ UpdatedCount?: number }>(
+            sql,
+            [
+                source.MergedIntoVisitorID,
+                source.PrincipalEntityID,
+                source.PrincipalRecordID,
+                source.IdentityConfidence,
+                source.ResolvedAt,
+                source.ResolutionSource,
+                source.ID,
+            ],
+            { isMutation: true },
+            contextUser,
+        );
+        return Number(rows?.[0]?.UpdatedCount ?? 0) > 0;
     }
 
     /**
@@ -1982,6 +2326,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
      * hashes `RawVisitorKey` via SHA-256 into `MJ: Visitors`, promotes/merges the visitor record onto
      * `Principal`, stamps `LinkedEntityID`/`LinkedRecordID` on matching `MJ: Conversations`, and
      * re-keys anonymous `MJ: AI Agent Notes` onto the resolved principal.
+     * Refuses to link conversations or notes when the visitor is erased (including concurrent erasure).
      */
     public async MergeWidgetVisitorIdentity(
         input: MergeWidgetVisitorIdentityInput,
@@ -1990,6 +2335,12 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
     ): Promise<MergeWidgetVisitorIdentityResult> {
         let canonicalVisitorID: string | null = null;
         let mergedIntoExistingVisitor = false;
+        let resolvedVisitorID: string | null = null;
+        const emptyResult: MergeWidgetVisitorIdentityResult = {
+            StampedConversations: 0,
+            CanonicalVisitorID: null,
+            MergedIntoExistingVisitor: false,
+        };
 
         try {
             const visitorResult = await this.GetOrCreateVisitor(
@@ -1997,25 +2348,38 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 contextUser,
                 provider,
             );
-            if (!visitorResult.IsErased) {
-                const promoted = await this.PromoteVerifiedIdentity(
-                    {
-                        VisitorID: visitorResult.Visitor.ID,
-                        Principal: input.Principal,
-                        ResolutionSource: input.ResolutionSource ?? 'Widget Upgrade',
-                    },
-                    contextUser,
-                    provider,
-                );
-                canonicalVisitorID = promoted.Success ? (promoted.CanonicalVisitor?.ID ?? visitorResult.Visitor.ID) : null;
-                mergedIntoExistingVisitor = promoted.Success && Boolean(promoted.MergedSourceVisitorID);
+            if (visitorResult.IsErased) {
+                return emptyResult;
             }
+            resolvedVisitorID = visitorResult.Visitor.ID;
+            const promoted = await this.PromoteVerifiedIdentity(
+                {
+                    VisitorID: visitorResult.Visitor.ID,
+                    Principal: input.Principal,
+                    ResolutionSource: input.ResolutionSource ?? 'Widget Upgrade',
+                },
+                contextUser,
+                provider,
+            );
+            if (!promoted.Success && promoted.Reason === 'visitor_erased') {
+                return emptyResult;
+            }
+            canonicalVisitorID = promoted.Success ? (promoted.CanonicalVisitor?.ID ?? visitorResult.Visitor.ID) : null;
+            mergedIntoExistingVisitor = promoted.Success && Boolean(promoted.MergedSourceVisitorID);
         } catch (err) {
             LogError(
                 `[CoreVisitorService] Visitor promotion skipped during widget merge: ${
                     err instanceof Error ? err.message : String(err)
                 }`,
             );
+        }
+
+        const activeVisitorID = canonicalVisitorID ?? resolvedVisitorID;
+        if (activeVisitorID) {
+            const latestVisitor = await this.FindVisitorByID(activeVisitorID, contextUser, provider, { BypassCache: true });
+            if (latestVisitor?.IsErased) {
+                return emptyResult;
+            }
         }
 
         const stampedConversations = await this.promoteWidgetConversationsAndNotes(
