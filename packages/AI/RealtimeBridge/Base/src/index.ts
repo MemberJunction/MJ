@@ -8,5 +8,6 @@ export * from './turn-taking-policy';
 export * from './turn-taking-tools';
 export * from './ai-bridge-engine-base';
 export * from './bridge-native-sdk-registry';
+export * from './readiness-gate';
 export * from './audio';
 export * from './media-token';

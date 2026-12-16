@@ -20,6 +20,7 @@
 
 import {
   AzureBlobUpload,
+  DirectFileOutput,
   EgressClient,
   EncodedFileOutput,
   EncodedFileType,
@@ -102,18 +103,23 @@ export interface EgressServerConfiguredSink {
 /** Where a recording is written. Required on every recording, so no request can leave the storage unresolved. */
 export type EgressStorageSink = EgressS3Sink | EgressGCPSink | EgressAzureSink | EgressServerConfiguredSink;
 
+/** Supported encoded container formats for room composite egress recordings. */
+export type RecordingFileType = 'MP4' | 'OGG';
+
 /** Parameters for starting a room recording. */
 export interface StartRecordingParams {
   /** The room to record. */
   RoomName: string;
   /** Where the egress writes the recording. */
   Storage: EgressStorageSink;
-  /** The composite layout (e.g. `'speaker'`, `'grid'`). Default: `'speaker-dark'`. */
+  /** The composite layout (e.g. `'speaker'`, `'grid'`). Default: `'speaker-dark'` when not audio-only. */
   Layout?: string;
-  /** The object key / path the file is written to in the sink. Default: `<room>/<timestamp>.mp4`. */
+  /** The object key / path the file is written to in the sink. Default: `<room>/<timestamp>.<mp4|ogg>`. */
   Filepath?: string;
   /** Capture mode (`'Composite'` default, `'AudioOnly'` sets LiveKit `audioOnly: true`, `'PerTrack'`). */
   RecordingMode?: MeetingRecordingMode;
+  /** Optional encoded container format (`'MP4'` or `'OGG'`). Defaults to `'MP4'`. */
+  FileType?: RecordingFileType;
   /** When `true`, refuses cloud egress with {@link E2EERecordingUnsupportedError}. */
   E2EEEnabled?: boolean;
   /** Optional 1-based recording segment ordinal stamped onto default filenames and returned metadata. */
@@ -194,8 +200,27 @@ export interface RecordingStorageStatus {
   WarningMessage?: string;
 }
 
-/** The subset of {@link EgressClient} the service drives — an injectable seam for unit testing. */
-export type EgressClientLike = Pick<EgressClient, 'startRoomCompositeEgress' | 'stopEgress' | 'listEgress'>;
+/** Parameters for starting a single-track direct file recording (track egress). */
+export interface StartTrackRecordingParams {
+  /** The room containing the published track to record. */
+  RoomName: string;
+  /** The LiveKit track SID (`TR_...`) to record. */
+  TrackID: string;
+  /** Where the egress writes the raw track recording. */
+  Storage: EgressStorageSink;
+  /** The object key / path the file is written to in the sink. Default: `<room>/<trackId>-<timestamp>.ogg`. */
+  Filepath?: string;
+  /** When true, omits LiveKit's JSON manifest sidecar alongside the recorded track file. */
+  DisableManifest?: boolean;
+  /** When `true`, refuses cloud egress with {@link E2EERecordingUnsupportedError}. */
+  E2EEEnabled?: boolean;
+}
+
+/**
+ * The subset of {@link EgressClient} the service drives — an injectable seam for unit testing.
+ * `startTrackEgress` is optional on the seam so legacy composite-only test stubs remain compatible.
+ */
+export type EgressClientLike = Pick<EgressClient, 'startRoomCompositeEgress' | 'stopEgress' | 'listEgress'> & Partial<Pick<EgressClient, 'startTrackEgress'>>;
 
 /** Converts a `ws(s)://` server URL to its `http(s)://` form for the egress client. */
 export function WsToHttpUrl(url: string): string {
@@ -248,6 +273,12 @@ export interface RecordingInfo {
   OutputSizeBytes?: number;
   /** The recording duration in milliseconds, when the egress result reports it. */
   OutputDurationMs?: number;
+}
+
+/** A normalized single-track recording (track egress) status. */
+export interface TrackRecordingInfo extends RecordingInfo {
+  /** The LiveKit track SID (`TR_...`) being recorded. */
+  TrackID: string;
 }
 
 /** The upload oneof of a LiveKit `EncodedFileOutput`. */
@@ -348,19 +379,16 @@ export class LiveKitEgressService {
     }
 
     const mode = NormalizeRecordingMode(params.RecordingMode);
+    const { encodedFileType, extension } = resolveEncodedFileFormat(params.FileType, mode);
     const segmentIndex = params.SegmentIndex && params.SegmentIndex >= 1 ? Math.floor(params.SegmentIndex) : 1;
-    const extension = mode === 'AudioOnly' ? 'm4a' : 'mp4';
     const filepath = params.Filepath ?? `${params.RoomName}/seg-${segmentIndex}-${Date.now()}.${extension}`;
     const output = new EncodedFileOutput({
-      fileType: EncodedFileType.MP4,
+      fileType: encodedFileType,
       filepath,
       output: BuildEgressUpload(params.Storage),
     });
 
-    const compositeOpts: RoomCompositeOptions = {
-      layout: params.Layout ?? 'speaker-dark',
-      ...(mode === 'AudioOnly' ? { audioOnly: true } : {}),
-    };
+    const compositeOpts = buildRoomCompositeOptions(params, mode);
 
     const info = await this.client.startRoomCompositeEgress(params.RoomName, { file: output }, compositeOpts);
     this.pausedRooms.delete(params.RoomName);
@@ -371,7 +399,7 @@ export class LiveKitEgressService {
       ...this.toRecordingInfo(info, params.RoomName),
       RecordingMode: mode,
       SegmentIndex: segmentIndex,
-      MimeType: RecordingMimeTypeForMode(mode),
+      MimeType: params.FileType === 'OGG' ? 'audio/ogg' : RecordingMimeTypeForMode(mode),
     };
   }
 
@@ -445,6 +473,38 @@ export class LiveKitEgressService {
   /** Returns the in-process paused recording state for a room, if currently paused. */
   public GetPausedState(roomName: string): PausedRecordingSessionState | undefined {
     return this.pausedRooms.get(roomName);
+  }
+
+  /**
+   * Starts a raw single-track recording (LiveKit track egress) using `DirectFileOutput`.
+   * Refuses cloud egress with {@link E2EERecordingUnsupportedError} when E2EE is enabled.
+   *
+   * @param params Track recording parameters (`RoomName`, `TrackID`, `Storage`, optional `Filepath` and `DisableManifest`).
+   * @returns Normalized track recording info including `EgressID`, `TrackID`, and `RecordingMode: 'PerTrack'`.
+   */
+  public async StartTrackRecording(params: StartTrackRecordingParams): Promise<TrackRecordingInfo> {
+    assertNonEmptyField(params.RoomName, 'RoomName');
+    assertNonEmptyField(params.TrackID, 'TrackID');
+    if (params.E2EEEnabled || (await this.isRoomE2EE(params.RoomName))) {
+      throw new E2EERecordingUnsupportedError();
+    }
+    if (typeof this.client.startTrackEgress !== 'function') {
+      throw new Error('The configured LiveKit egress client does not implement startTrackEgress.');
+    }
+
+    const filepath = params.Filepath ?? `${params.RoomName}/${params.TrackID}-${Date.now()}.ogg`;
+    const output = new DirectFileOutput({
+      filepath,
+      disableManifest: params.DisableManifest ?? false,
+      output: BuildEgressUpload(params.Storage),
+    });
+    const info = await this.client.startTrackEgress(params.RoomName, output, params.TrackID);
+    const resolvedTrackId = info.request?.case === 'track' && info.request.value.trackId ? info.request.value.trackId : params.TrackID;
+    return {
+      ...this.toRecordingInfo(info, params.RoomName),
+      TrackID: resolvedTrackId,
+      RecordingMode: 'PerTrack',
+    };
   }
 
   /**
@@ -574,7 +634,9 @@ export class LiveKitEgressService {
       RoomName: info.roomName || roomName,
       Status: String(info.status ?? 'unknown'),
     };
-    const fileResult = info.fileResults?.[0];
+    // Once the egress has produced its file (on stop/complete), surface the output path + size +
+    // duration so a caller can copy the recording into MJStorage and record it on the Conversation.
+    const fileResult = info.fileResults?.[0] ?? (info.result?.case === 'file' ? info.result.value : undefined);
     if (fileResult) {
       if (fileResult.filename) {
         result.OutputLocation = fileResult.filename;
@@ -587,5 +649,37 @@ export class LiveKitEgressService {
       }
     }
     return result;
+  }
+}
+
+/** Maps a requested {@link RecordingFileType} and {@link MeetingRecordingMode} to LiveKit's `EncodedFileType` enum and default file extension. */
+function resolveEncodedFileFormat(
+  fileType: RecordingFileType | undefined,
+  mode: MeetingRecordingMode,
+): { encodedFileType: EncodedFileType; extension: 'mp4' | 'm4a' | 'ogg' } {
+  switch (fileType) {
+    case undefined:
+      return { encodedFileType: EncodedFileType.MP4, extension: mode === 'AudioOnly' ? 'm4a' : 'mp4' };
+    case 'MP4':
+      return { encodedFileType: EncodedFileType.MP4, extension: 'mp4' };
+    case 'OGG':
+      return { encodedFileType: EncodedFileType.OGG, extension: 'ogg' };
+    default:
+      throw new Error(`Unsupported recording FileType '${String(fileType)}'. Expected 'MP4' or 'OGG'.`);
+  }
+}
+
+/** Builds `RoomCompositeOptions` honoring canonical {@link MeetingRecordingMode}. */
+function buildRoomCompositeOptions(params: StartRecordingParams, mode: MeetingRecordingMode): RoomCompositeOptions {
+  if (mode === 'AudioOnly') {
+    return params.Layout ? { layout: params.Layout, audioOnly: true } : { audioOnly: true };
+  }
+  return { layout: params.Layout ?? 'speaker-dark' };
+}
+
+/** Throws a descriptive error when a required string parameter is missing or blank. */
+function assertNonEmptyField(value: string, fieldName: string): void {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new Error(`LiveKitEgressService: ${fieldName} must be a non-empty string.`);
   }
 }
