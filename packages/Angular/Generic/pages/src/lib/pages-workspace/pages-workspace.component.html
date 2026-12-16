@@ -1,0 +1,208 @@
+<div class="pw-root">
+  <!-- Page rail -->
+  <aside class="pw-rail" aria-label="Pages">
+    <div class="pw-rail-header">
+      <input type="search" class="mj-input" #filter placeholder="Filter pages…" aria-label="Filter pages"
+        [value]="PageFilter" data-testid="pw-page-filter" (input)="OnPageFilterInput(filter.value)" />
+      <button type="button" mjButton Variant="primary" Size="sm" data-testid="pw-new-page" (click)="StartNewPage()">
+        <i class="fa-solid fa-plus" aria-hidden="true"></i> New
+      </button>
+    </div>
+
+    @if (ShowNewPageForm) {
+      <div class="pw-new-page" data-testid="pw-new-page-form">
+        <label class="pw-label" for="pw-new-page-name">Name</label>
+        <input id="pw-new-page-name" type="text" class="mj-input" #np [value]="NewPageName"
+          data-testid="pw-new-page-name" (input)="OnNewPageNameInput(np.value)" />
+        <label class="pw-label" for="pw-new-page-slug">Slug</label>
+        <input id="pw-new-page-slug" type="text" class="mj-input" #ns [value]="NewPageSlug"
+          data-testid="pw-new-page-slug" (input)="OnNewPageSlugInput(ns.value)" />
+        @if (NewPageError) {
+          <p class="pw-error" role="alert" data-testid="pw-new-page-error">{{ NewPageError }}</p>
+        }
+        <div class="pw-button-row">
+          <button type="button" mjButton Variant="primary" Size="sm" data-testid="pw-create-page" (click)="CreatePage()">Create</button>
+          <button type="button" mjButton Variant="outline" Size="sm" (click)="CancelNewPage()">Cancel</button>
+        </div>
+      </div>
+    }
+
+    @if (IsLoading && Pages.length === 0) {
+      <mj-loading Text="Loading pages…" Size="small"></mj-loading>
+    } @else if (LoadError) {
+      <p class="pw-error" role="alert" data-testid="pw-load-error">{{ LoadError }}</p>
+    }
+    <ul class="pw-page-list">
+      @for (page of FilteredPages; track page.ID) {
+        <li>
+          <button type="button" mjButton Variant="flat" Size="sm" FullWidth class="pw-page-item"
+            [class.pw-page-item--selected]="IsPageSelected(page)"
+            [attr.aria-current]="IsPageSelected(page) ? 'true' : null"
+            [attr.data-page-id]="page.ID" data-testid="pw-page-item"
+            (click)="SelectPage(page.ID)">
+            <span class="pw-page-text">
+              <span class="pw-page-name">{{ page.Name }}</span>
+              <span class="pw-page-slug">/{{ page.Slug }}</span>
+            </span>
+            <span class="pw-chip" [attr.data-status]="page.Status">{{ page.Status }}</span>
+          </button>
+        </li>
+      }
+    </ul>
+  </aside>
+
+  <!-- Main area -->
+  <section class="pw-main">
+    <mj-tab-nav [Tabs]="PanelTabs" [ActiveKey]="ActivePanel" (TabChange)="SetActivePanel($event)"></mj-tab-nav>
+
+    @if (StatusMessage) {
+      <p class="pw-success" role="status" data-testid="pw-status-message">{{ StatusMessage }}</p>
+    }
+    @if (ErrorMessage) {
+      <p class="pw-error" role="alert" data-testid="pw-error-message">{{ ErrorMessage }}</p>
+    }
+
+    @switch (ActivePanel) {
+      @case ('domains') {
+        <mj-page-domains-panel [Provider]="Provider"
+          (BeforeDomainSave)="OnBeforeDomainSave($event)"
+          (DomainSaved)="OnDomainSaved($event)"
+          (RecordOpenRequested)="OnDomainRecordOpenRequested($event)"></mj-page-domains-panel>
+      }
+      @case ('versions') {
+        @if (SelectedPage; as page) {
+          <div class="pw-versions" data-testid="pw-versions">
+            <ul class="pw-version-list">
+              @for (version of Versions; track version.ID) {
+                <li class="pw-version-row" [class.pw-version-row--working]="IsWorkingVersion(version)" data-testid="pw-version-row">
+                  <div class="pw-version-info">
+                    <span class="pw-version-number">v{{ version.VersionNumber }}</span>
+                    <span class="pw-chip" [attr.data-status]="version.Status">{{ version.Status }}</span>
+                    @if (IsCurrentPublished(version)) {
+                      <span class="pw-chip" data-status="Live" data-testid="pw-live-chip">Live</span>
+                    }
+                    <span class="pw-version-title">{{ version.Title || page.Name }}</span>
+                    @if (version.PublishedAt) {
+                      <span class="pw-muted">Published {{ version.PublishedAt.toLocaleString() }}</span>
+                    }
+                  </div>
+                  <div class="pw-button-row">
+                    <button type="button" mjButton Variant="outline" Size="sm" data-testid="pw-edit-version" (click)="EditVersion(version)">
+                      <i class="fa-solid fa-pen" aria-hidden="true"></i> Edit
+                    </button>
+                    <button type="button" mjButton Variant="flat" Size="sm" (click)="OpenRecord('MJ: Page Versions', version.ID)">
+                      <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i> Open
+                    </button>
+                    @if (version.Status === 'Draft') {
+                      <button type="button" mjButton Variant="primary" Size="sm" data-testid="pw-publish-version" (click)="OpenPublishDrawer(version)">
+                        <i class="fa-solid fa-rocket" aria-hidden="true"></i> Publish…
+                      </button>
+                    }
+                  </div>
+                </li>
+              }
+            </ul>
+            @if (Versions.length === 0) {
+              <mj-empty-state Size="compact" Icon="fa-solid fa-clock-rotate-left" Title="No versions yet"
+                Message="Compose the page and save a draft to create version 1."></mj-empty-state>
+            }
+          </div>
+        } @else {
+          <mj-empty-state Icon="fa-solid fa-file-lines" Title="Select a page" Message="Pick a page to see its version history."></mj-empty-state>
+        }
+      }
+      @default {
+        @if (SelectedPage; as page) {
+          <div class="pw-compose-toolbar">
+            <div class="pw-page-heading">
+              <h2 class="pw-heading">{{ page.Name }}</h2>
+              <span class="pw-muted">/{{ page.Slug }}</span>
+              @if (WorkingVersion) {
+                <span class="pw-chip" [attr.data-status]="WorkingVersion.Status">v{{ WorkingVersion.VersionNumber }} · {{ WorkingVersion.Status }}</span>
+              }
+              @if (IsDirty) {
+                <span class="pw-chip" data-status="Unsaved" data-testid="pw-dirty">Unsaved changes</span>
+              }
+            </div>
+            <div class="pw-button-row">
+              <button type="button" mjButton Variant="flat" Size="sm" (click)="OpenRecord('MJ: Pages', page.ID)">
+                <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i> Page record
+              </button>
+              <button type="button" mjButton Variant="secondary" Size="sm" [disabled]="IsSaving || !IsDirty"
+                data-testid="pw-save-draft" (click)="SaveDraft()">
+                <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {{ IsSaving ? 'Saving…' : 'Save draft' }}
+              </button>
+              <button type="button" mjButton Variant="primary" Size="sm" [disabled]="IsSaving"
+                data-testid="pw-open-publish" (click)="OpenPublishDrawer()">
+                <i class="fa-solid fa-rocket" aria-hidden="true"></i> Publish…
+              </button>
+            </div>
+          </div>
+
+          <div class="pw-compose">
+            <mj-page-block-editor class="pw-editor"
+              [Spec]="WorkingSpec" [Registry]="EffectiveRegistry"
+              [BrandStyle]="BrandStyle" [BrandWebTokens]="BrandWebTokens"
+              (SpecChange)="OnSpecChange($event)"></mj-page-block-editor>
+
+            <div class="pw-preview" data-testid="pw-preview">
+              <div class="pw-preview-toolbar">
+                <label class="pw-label" for="pw-preview-variant">Preview variant</label>
+                <select id="pw-preview-variant" class="mj-input pw-variant-select" #pv data-testid="pw-preview-variant"
+                  (change)="SetPreviewVariant(pv.value || null)">
+                  <option value="" [selected]="!PreviewVariantKey">Control</option>
+                  @for (key of PreviewVariantKeys; track key) {
+                    <option [value]="key" [selected]="key === PreviewVariantKey">Variant {{ key }}</option>
+                  }
+                </select>
+                <button type="button" mjButton Variant="icon" Size="sm" AriaLabel="Desktop preview" [Toggleable]="true"
+                  [Selected]="PreviewMode === 'desktop'" data-testid="pw-preview-desktop" (click)="SetPreviewMode('desktop')">
+                  <i class="fa-solid fa-desktop" aria-hidden="true"></i>
+                </button>
+                <button type="button" mjButton Variant="icon" Size="sm" AriaLabel="Mobile preview" [Toggleable]="true"
+                  [Selected]="PreviewMode === 'mobile'" data-testid="pw-preview-mobile" (click)="SetPreviewMode('mobile')">
+                  <i class="fa-solid fa-mobile-screen" aria-hidden="true"></i>
+                </button>
+              </div>
+              @if (PreviewError) {
+                <p class="pw-error" role="alert">{{ PreviewError }}</p>
+              } @else if (PreviewHtml) {
+                <!-- SAFETY: sandbox="" (no scripts, opaque origin); srcdoc holds RenderPageDocument's sanitized output only. -->
+                <iframe class="pw-preview-frame" [class.pw-preview-frame--mobile]="PreviewMode === 'mobile'"
+                  sandbox="" title="Page preview" data-testid="pw-preview-frame" [srcdoc]="PreviewHtml"></iframe>
+              }
+            </div>
+          </div>
+        } @else {
+          <mj-empty-state Icon="fa-solid fa-file-lines" Title="Select or create a page"
+            Message="Pick a page on the left to compose it, or create a new one."
+            ActionText="New page" ActionIcon="fa-solid fa-plus" (Action)="StartNewPage()"></mj-empty-state>
+        }
+      }
+    }
+
+    <!-- Publish drawer -->
+    @if (PublishCandidate; as candidate) {
+      <div class="pw-drawer" role="dialog" aria-label="Publish page version" data-testid="pw-publish-drawer">
+        <h3 class="pw-heading">Publish v{{ candidate.VersionNumber }}?</h3>
+        <p class="pw-muted">Publishing makes this version live for every visitor of /{{ SelectedPage?.Slug }}.</p>
+        @if (IsDirty && IsWorkingVersion(candidate)) {
+          <p class="pw-muted">Unsaved changes are saved as a draft first.</p>
+        }
+        @if (PublishCandidateErrorCount > 0) {
+          <p class="pw-error" data-testid="pw-publish-errors">{{ PublishCandidateErrorCount }} validation error(s) must be fixed first.</p>
+        }
+        @if (PublishMessage) {
+          <p class="pw-error" role="alert" data-testid="pw-publish-message">{{ PublishMessage }}</p>
+        }
+        <div class="pw-button-row">
+          <button type="button" mjButton Variant="primary" Size="sm" [disabled]="IsSaving || PublishCandidateErrorCount > 0"
+            data-testid="pw-confirm-publish" (click)="ConfirmPublish()">
+            <i class="fa-solid fa-rocket" aria-hidden="true"></i> Publish
+          </button>
+          <button type="button" mjButton Variant="outline" Size="sm" data-testid="pw-cancel-publish" (click)="ClosePublishDrawer()">Cancel</button>
+        </div>
+      </div>
+    }
+  </section>
+</div>

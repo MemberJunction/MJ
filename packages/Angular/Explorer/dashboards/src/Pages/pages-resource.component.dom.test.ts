@@ -1,0 +1,223 @@
+import { ComponentFixture } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
+import { EMPTY } from 'rxjs';
+import { afterEach, beforeEach, describe, expect, it, Mock, vi } from 'vitest';
+import { ActionParam } from '@memberjunction/actions-base';
+import { RunViewParams } from '@memberjunction/core';
+import { MJPageEntity, MJPageVersionEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
+import { GraphQLActionClient } from '@memberjunction/graphql-dataprovider';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
+import { PagePublishedEventArgs, PagesWorkspaceComponent, RecordOpenRequestedEventArgs } from '@memberjunction/ng-pages';
+import { NavigationService } from '@memberjunction/ng-shared';
+import { CreateFakeProvider, Query, RenderComponentFixture } from '@memberjunction/ng-test-utils';
+import { PagesDashboardsModule } from '../pages-dashboards.module';
+import { PAGES_PUBLISH_ACTION_NAME, PagesResourceComponent } from './pages-resource.component';
+
+/**
+ * DOM coverage for the thin Pages surface: chrome + workspace mount, NotifyLoadComplete, the
+ * query-param round trip, preferences through UserInfoEngine only, the publish action, record
+ * navigation, and the agent context / tool registration.
+ */
+
+const PAGE_ID = 'P0000000-0000-4000-8000-000000000001';
+const OTHER_PAGE_ID = 'P0000000-0000-4000-8000-000000000002';
+const VERSION_ID = 'V0000000-0000-4000-8000-000000000001';
+const ACTION_ID = 'A0000000-0000-4000-8000-000000000001';
+const PREFS_KEY = 'mj.pages.resource.prefs.v1';
+
+interface AgentTool {
+    Name: string;
+    Handler: (params: Record<string, unknown>) => Promise<unknown>;
+}
+
+const PAGES: Partial<MJPageEntity>[] = [
+    { ID: PAGE_ID, Name: 'Spring Gala', Slug: 'spring-gala', Status: 'Published', CurrentPublishedVersionID: null, BrandID: null, BrandKitID: null },
+    { ID: OTHER_PAGE_ID, Name: 'Annual Report', Slug: 'annual-report', Status: 'Draft', CurrentPublishedVersionID: null, BrandID: null, BrandKitID: null },
+];
+
+const VERSIONS: Partial<MJPageVersionEntity>[] = [
+    {
+        ID: VERSION_ID, PageID: PAGE_ID, VersionNumber: 1, Status: 'Draft', Title: 'Spring Gala', MetaDescription: null, PinnedBrandKitVersionID: null, PublishedAt: null,
+        SpecJSON: JSON.stringify({ SchemaVersion: 1, Blocks: [{ ID: 'hero-1', Type: 'hero', Props: { Headline: 'Hello' } }], VariantOverrides: { B: {} } }),
+    },
+];
+
+function createNavigationStub() {
+    return {
+        QueryParamChanged$: EMPTY,
+        ObserveTabQueryParams: vi.fn(() => EMPTY),
+        IsTabShowingResource: vi.fn(() => true),
+        UpdateTabQueryParams: vi.fn(),
+        SetAgentContext: vi.fn(),
+        SetAgentClientTools: vi.fn(),
+        OpenEntityRecord: vi.fn(),
+    };
+}
+
+function createProvider() {
+    const provider = CreateFakeProvider<Partial<MJPageEntity> | Partial<MJPageVersionEntity> | { ID: string }>({
+        runViewResults: (params: RunViewParams) => {
+            switch (params.EntityName) {
+                case 'MJ: Pages': return PAGES;
+                case 'MJ: Page Versions': return VERSIONS;
+                case 'MJ: Actions': return [{ ID: ACTION_ID }];
+                default: return [];
+            }
+        },
+    });
+    // Duck-typed GraphQL marker the surface checks before running an action.
+    return Object.assign(provider, { ExecuteGQL: vi.fn() });
+}
+
+async function settle(fixture: ComponentFixture<PagesResourceComponent>): Promise<void> {
+    for (let i = 0; i < 4; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        await fixture.whenStable();
+    }
+    fixture.detectChanges();
+}
+
+async function render(queryParams: Record<string, string> = {}) {
+    const nav = createNavigationStub();
+    const notifySpy = vi.spyOn(PagesResourceComponent.prototype as object as { NotifyLoadComplete: () => void }, 'NotifyLoadComplete');
+    const fixture = RenderComponentFixture(PagesResourceComponent, {
+        imports: [PagesDashboardsModule],
+        providers: [{ provide: NavigationService, useValue: nav }],
+        inputs: {
+            Provider: createProvider(),
+            ParentTabId: 'tab-1',
+        },
+        // `Data` is set by the tab container (not an @Input); assign it before the first render.
+        setup: (instance) => {
+            instance.Data = new ResourceData({ Configuration: { queryParams } });
+        },
+    });
+    await settle(fixture);
+    return { fixture, nav, notifySpy, component: fixture.componentInstance };
+}
+
+function tools(nav: ReturnType<typeof createNavigationStub>): AgentTool[] {
+    const calls = nav.SetAgentClientTools.mock.calls;
+    return (calls[calls.length - 1]?.[1] ?? []) as AgentTool[];
+}
+
+describe('PagesResourceComponent (DOM)', () => {
+    let settings: Map<string, string>;
+    let setSetting: Mock<(key: string, value: string) => Promise<boolean>>;
+    let notify: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+        settings = new Map<string, string>();
+        vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockImplementation((key: string) => settings.get(key));
+        vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+        setSetting = vi.fn(async (key: string, value: string): Promise<boolean> => {
+            settings.set(key, value);
+            return true;
+        });
+        vi.spyOn(UserInfoEngine.Instance, 'SetSetting').mockImplementation(setSetting);
+        notify = vi.fn();
+        // Replaces MJNotificationService.Instance (only set by the Angular service at app runtime) with a recording double.
+        vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({ CreateSimpleNotification: notify } as Partial<MJNotificationService> as MJNotificationService);
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('renders the chrome trio around the workspace, calls NotifyLoadComplete once, and wires agent context + tools', async () => {
+        const { fixture, nav, notifySpy } = await render();
+        expect(Query(fixture, 'mj-page-layout mj-page-header')).not.toBeNull();
+        expect(Query(fixture, 'mj-page-layout mj-page-body mj-pages-workspace')).not.toBeNull();
+        expect(Query(fixture, '[data-testid="pages-new-page"]')?.classList.contains('mj-btn')).toBe(true);
+        expect(notifySpy).toHaveBeenCalledTimes(1);
+
+        expect(nav.SetAgentContext).toHaveBeenCalled();
+        const context = nav.SetAgentContext.mock.calls.at(-1)?.[1] as Record<string, unknown>;
+        expect(context['Surface']).toBe('Pages');
+        const names = tools(nav).map((t) => t.Name);
+        expect(names).toEqual(['RefreshPages', 'SelectPage', 'SwitchPagesPanel', 'SetPagePreviewVariant', 'OpenNewPageForm']);
+        // SAFETY BOUNDARY: no publish / save / domain tools are ever exposed to the agent
+        expect(names.some((n) => /publish|save|domain|delete|create/i.test(n))).toBe(false);
+    });
+
+    it('applies page/panel/variant from initial query params and from OnQueryParamsChanged', async () => {
+        const { fixture, component } = await render({ page: PAGE_ID, panel: 'versions', variant: 'B' });
+        expect(component.SelectedPageID).toBe(PAGE_ID);
+        expect(component.ActivePanel).toBe('versions');
+        expect(component.PreviewVariantKey).toBe('B');
+        expect(Query(fixture, '[data-testid="pw-versions"]')).not.toBeNull();
+
+        const access = component as object as { OnQueryParamsChanged(p: Record<string, string>, s: 'popstate' | 'deeplink'): void };
+        access.OnQueryParamsChanged({ page: OTHER_PAGE_ID, panel: 'domains' }, 'popstate');
+        await settle(fixture);
+        expect(component.SelectedPageID).toBe(OTHER_PAGE_ID);
+        expect(component.ActivePanel).toBe('domains');
+        expect(component.PreviewVariantKey).toBeNull();
+        expect(Query(fixture, 'mj-page-domains-panel')).not.toBeNull();
+    });
+
+    it('restores the last page from UserInfoEngine and writes selection back to the URL + preference (never Storage)', async () => {
+        const getItem = vi.spyOn(Storage.prototype, 'getItem');
+        const setItem = vi.spyOn(Storage.prototype, 'setItem');
+        settings.set(PREFS_KEY, JSON.stringify({ LastPageID: PAGE_ID }));
+
+        const { fixture, nav, component } = await render();
+        expect(component.SelectedPageID).toBe(PAGE_ID);
+
+        component.OnSelectionChanged(OTHER_PAGE_ID);
+        expect(nav.UpdateTabQueryParams).toHaveBeenCalledWith('tab-1', { page: OTHER_PAGE_ID, variant: null }, expect.anything());
+        component.OnActivePanelChanged('versions');
+        expect(nav.UpdateTabQueryParams).toHaveBeenCalledWith('tab-1', { panel: 'versions' }, expect.anything());
+
+        fixture.destroy(); // ngOnDestroy flushes the debounced preference write
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(setSetting).toHaveBeenCalledWith(PREFS_KEY, JSON.stringify({ LastPageID: OTHER_PAGE_ID }));
+        expect(getItem).not.toHaveBeenCalled();
+        expect(setItem).not.toHaveBeenCalled();
+    });
+
+    it("runs the 'Pages: Publish Page' action with PageVersionID when the workspace emits PagePublished", async () => {
+        const runAction = vi.spyOn(GraphQLActionClient.prototype, 'RunAction').mockResolvedValue({ Success: true, Message: 'ok' } as Awaited<ReturnType<GraphQLActionClient['RunAction']>>);
+        const { fixture, component } = await render({ page: PAGE_ID });
+        const workspace = fixture.debugElement.query(By.directive(PagesWorkspaceComponent)).componentInstance as PagesWorkspaceComponent;
+        const refresh = vi.spyOn(workspace, 'Refresh');
+
+        await component.OnPagePublished(new PagePublishedEventArgs(PAGE_ID, VERSION_ID, 1));
+
+        expect(runAction).toHaveBeenCalledTimes(1);
+        const [actionID, params] = runAction.mock.calls[0] as [string, ActionParam[]];
+        expect(actionID).toBe(ACTION_ID);
+        expect(params).toEqual([{ Name: 'PageVersionID', Value: VERSION_ID, Type: 'Input' }]);
+        expect(refresh).toHaveBeenCalled();
+        expect(notify).toHaveBeenCalledWith('Published version 1.', 'success', 3000);
+        expect(component.IsPublishing).toBe(false);
+        expect(PAGES_PUBLISH_ACTION_NAME).toBe('Pages: Publish Page');
+    });
+
+    it('surfaces a failed publish without refreshing', async () => {
+        vi.spyOn(GraphQLActionClient.prototype, 'RunAction').mockResolvedValue({ Success: false, Message: 'Version has validation errors.' } as Awaited<ReturnType<GraphQLActionClient['RunAction']>>);
+        const { component } = await render({ page: PAGE_ID });
+        await component.OnPagePublished(new PagePublishedEventArgs(PAGE_ID, VERSION_ID, 1));
+        expect(notify).toHaveBeenCalledWith('Version has validation errors.', 'error', 5000);
+    });
+
+    it('opens records through NavigationService.OpenEntityRecord', async () => {
+        const { nav, component } = await render();
+        component.OnRecordOpenRequested(new RecordOpenRequestedEventArgs('MJ: Page Versions', VERSION_ID));
+        expect(nav.OpenEntityRecord).toHaveBeenCalledTimes(1);
+        expect(nav.OpenEntityRecord.mock.calls[0][0]).toBe('MJ: Page Versions');
+    });
+
+    it('agent SelectPage resolves by name and selects through the workspace; unknown panels are rejected', async () => {
+        const { fixture, nav, component } = await render();
+        const select = tools(nav).find((t) => t.Name === 'SelectPage');
+        const result = (await select?.Handler({ page: 'annual' })) as { Success: boolean };
+        await settle(fixture);
+        expect(result.Success).toBe(true);
+        expect(component.SelectedPageID).toBe(OTHER_PAGE_ID);
+
+        const panel = tools(nav).find((t) => t.Name === 'SwitchPagesPanel');
+        expect(((await panel?.Handler({ panel: 'settings' })) as { Success: boolean }).Success).toBe(false);
+        expect(((await panel?.Handler({ panel: 'Versions' })) as { Success: boolean }).Success).toBe(true);
+    });
+});

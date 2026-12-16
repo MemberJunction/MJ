@@ -32,6 +32,7 @@ describe('coreReservedServerExtensionRoots', () => {
             exportedStringConst('auth/AuthProviderCatalogRouter.ts', 'AUTH_CATALOG_MOUNT_PATH'),
             exportedStringConst('auth/magicLink/MagicLinkRouter.ts', 'MAGIC_LINK_MOUNT_PATH'),
             exportedStringConst('realtimeWidget/WidgetRouter.ts', 'WIDGET_MOUNT_PATH'),
+            exportedStringConst('pages/PagesEdgeRouter.ts', 'PAGES_MOUNT_PATH'),
         ]);
     });
 
@@ -43,6 +44,7 @@ describe('coreReservedServerExtensionRoots', () => {
                 '/auth',
                 '/magic-link',
                 '/widget',
+                '/pages',
                 '/healthcheck',
                 '/esignature',
                 '/media',

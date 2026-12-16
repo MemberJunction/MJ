@@ -1,0 +1,297 @@
+/**
+ * @fileoverview Compiles a BrandKit `Style` + `WebTokens` (+ page `ThemeTokenOverrides`) into safe
+ * semantic `--mj-page-*` CSS custom properties, with a WCAG 2.1 contrast audit and automatic
+ * accessible on-color selection.
+ * @module @memberjunction/public-pages-core
+ */
+import { IsSafeCssValue, QuoteCssFontFamily, SanitizeThemeTokenOverrides } from './css.js';
+import type { IBrandColorInput, IBrandKitStyleInput, IBrandWebTokensInput } from './types.js';
+
+/** WCAG 2.1 AA minimum contrast for normal body text. */
+export const WCAG_AA_NORMAL_TEXT_RATIO = 4.5; // WCAG 2.1 SC 1.4.3 threshold for normal-size text
+/** WCAG 2.1 AA minimum contrast for large text and UI components. */
+export const WCAG_AA_LARGE_TEXT_RATIO = 3; // WCAG 2.1 SC 1.4.3 / 1.4.11 threshold for large text and non-text UI
+/** Dark accessible on-color used when white text fails contrast. */
+export const ACCESSIBLE_DARK_FOREGROUND = '#111111';
+/** Light accessible on-color used when dark text fails contrast. */
+export const ACCESSIBLE_LIGHT_FOREGROUND = '#ffffff';
+
+/** Neutral defaults when a BrandKit supplies no palette (all pairs pass AA). */
+export const DEFAULT_PAGE_PALETTE: Readonly<Record<PagePaletteRole, string>> = Object.freeze({
+    Primary: '#1f5fbf',
+    Accent: '#0f766e',
+    Background: '#ffffff',
+    Surface: '#f5f7fa',
+    Text: '#1a1f2b',
+    Muted: '#4b5565',
+    Border: '#d5dbe3',
+});
+
+/** Default border radius when `WebTokens.BorderRadiusPx` is unset. */
+export const DEFAULT_BORDER_RADIUS_PX = 8; // Visual default matching MJ's standard medium radius token
+/** Largest accepted `WebTokens.BorderRadiusPx`. */
+export const MAX_BORDER_RADIUS_PX = 64; // ResourceGuard: larger radii are visually meaningless and clamp here
+/** Radius used for `ButtonStyle: 'pill'` buttons. */
+const PILL_RADIUS_PX = 999; // CSS idiom: any radius larger than half the button height renders a full pill
+
+/** Semantic palette roles the compiler understands. */
+export type PagePaletteRole = 'Primary' | 'Accent' | 'Background' | 'Surface' | 'Text' | 'Muted' | 'Border';
+
+/** Synonyms in BrandKit palette names mapped to semantic roles (lower-cased, spaces removed). */
+const PALETTE_ROLE_SYNONYMS: Record<string, PagePaletteRole> = {
+    primary: 'Primary', brand: 'Primary', brandprimary: 'Primary', main: 'Primary',
+    accent: 'Accent', secondary: 'Accent', highlight: 'Accent',
+    background: 'Background', bg: 'Background', page: 'Background', canvas: 'Background',
+    surface: 'Surface', card: 'Surface', panel: 'Surface',
+    text: 'Text', foreground: 'Text', body: 'Text', ink: 'Text',
+    muted: 'Muted', subtle: 'Muted', textmuted: 'Muted', secondarytext: 'Muted',
+    border: 'Border', divider: 'Border', outline: 'Border',
+};
+
+/** RGB triple (0–255 channels). */
+export interface RgbColor {
+    R: number;
+    G: number;
+    B: number;
+}
+
+/** One contrast pair evaluated by the audit. */
+export interface ContrastCheck {
+    /** Pair label (for example `Text on Background`). */
+    Pair: string;
+    Foreground: string;
+    Background: string;
+    Ratio: number;
+    /** Threshold applied to this pair. */
+    Required: number;
+    Passes: boolean;
+}
+
+/** WCAG contrast audit returned with compiled CSS. */
+export interface ContrastReport {
+    /** True when every checked pair meets its threshold (after on-color auto-remediation). */
+    PassesAA: boolean;
+    Checks: ContrastCheck[];
+    /** Human-readable warnings (failing pairs, remediations applied, rejected overrides). */
+    Warnings: string[];
+}
+
+/** Input to {@link CompileBrandKitCssVariables}. */
+export interface CompileBrandKitCssInput {
+    Style?: IBrandKitStyleInput | null;
+    WebTokens?: IBrandWebTokensInput | null;
+    /** `IPageSpec.ThemeTokenOverrides` layered last (validated `--mj-*` names and safe values only). */
+    ThemeTokenOverrides?: Record<string, string> | null;
+    /** CSS selector the variables are scoped to (default `:root`). */
+    Selector?: string;
+}
+
+/** Output of {@link CompileBrandKitCssVariables}. */
+export interface CompiledBrandKitCss {
+    /** Final variable map (name → value) after overrides. */
+    Variables: Record<string, string>;
+    /** `selector { --name: value; ... }` ready for a nonce-protected `<style>`. */
+    CssText: string;
+    Contrast: ContrastReport;
+    /** Resolved semantic palette after defaults. */
+    Palette: Record<PagePaletteRole, string>;
+}
+
+/** Parses `#rgb`, `#rrggbb` (case-insensitive). Returns null for anything else. */
+export function ParseHexColor(value: string | null | undefined): RgbColor | null {
+    if (typeof value !== 'string') {
+        return null;
+    }
+    const hex = value.trim().replace(/^#/, '');
+    if (/^[0-9a-f]{3}$/i.test(hex)) {
+        return { R: parseInt(hex[0] + hex[0], 16), G: parseInt(hex[1] + hex[1], 16), B: parseInt(hex[2] + hex[2], 16) };
+    }
+    if (/^[0-9a-f]{6}$/i.test(hex)) {
+        return { R: parseInt(hex.slice(0, 2), 16), G: parseInt(hex.slice(2, 4), 16), B: parseInt(hex.slice(4, 6), 16) };
+    }
+    return null;
+}
+
+/** Normalizes a parseable hex color to lowercase `#rrggbb`, or null. */
+export function NormalizeHexColor(value: string | null | undefined): string | null {
+    const rgb = ParseHexColor(value);
+    if (!rgb) {
+        return null;
+    }
+    return `#${[rgb.R, rgb.G, rgb.B].map((c) => c.toString(16).padStart(2, '0')).join('')}`;
+}
+
+/** WCAG 2.1 relative luminance of an sRGB color. */
+export function RelativeLuminance(color: RgbColor): number {
+    const channel = (c: number): number => {
+        const s = c / 255;
+        return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * channel(color.R) + 0.7152 * channel(color.G) + 0.0722 * channel(color.B);
+}
+
+/** WCAG 2.1 contrast ratio (1–21) between two hex colors; 1 when either is unparseable. */
+export function ContrastRatio(foreground: string, background: string): number {
+    const fg = ParseHexColor(foreground);
+    const bg = ParseHexColor(background);
+    if (!fg || !bg) {
+        return 1;
+    }
+    const l1 = RelativeLuminance(fg);
+    const l2 = RelativeLuminance(bg);
+    const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    return Math.round(ratio * 100) / 100;
+}
+
+/**
+ * Accessible text color for a background: white when it reaches 4.5:1, otherwise `#111111`
+ * when that does, otherwise whichever of the two contrasts more.
+ */
+export function PickAccessibleForeground(background: string): string {
+    const white = ContrastRatio(ACCESSIBLE_LIGHT_FOREGROUND, background);
+    if (white >= WCAG_AA_NORMAL_TEXT_RATIO) {
+        return ACCESSIBLE_LIGHT_FOREGROUND;
+    }
+    const dark = ContrastRatio(ACCESSIBLE_DARK_FOREGROUND, background);
+    if (dark >= WCAG_AA_NORMAL_TEXT_RATIO) {
+        return ACCESSIBLE_DARK_FOREGROUND;
+    }
+    return white >= dark ? ACCESSIBLE_LIGHT_FOREGROUND : ACCESSIBLE_DARK_FOREGROUND;
+}
+
+/** Maps a BrandKit palette onto semantic roles (first match per role wins), filling defaults. */
+export function ResolvePagePalette(palette: IBrandColorInput[] | null | undefined): Record<PagePaletteRole, string> {
+    const resolved: Record<PagePaletteRole, string> = { ...DEFAULT_PAGE_PALETTE };
+    const assigned = new Set<PagePaletteRole>();
+    for (const color of palette ?? []) {
+        const role = PALETTE_ROLE_SYNONYMS[(color?.Name ?? '').toLowerCase().replace(/[\s_-]/g, '')];
+        const hex = NormalizeHexColor(color?.Value);
+        if (role && hex && !assigned.has(role)) {
+            resolved[role] = hex;
+            assigned.add(role);
+        }
+    }
+    return resolved;
+}
+
+/** Compiles BrandKit tokens into safe `--mj-page-*` custom properties plus a contrast report. */
+export function CompileBrandKitCssVariables(input: CompileBrandKitCssInput = {}): CompiledBrandKitCss {
+    const palette = ResolvePagePalette(input.Style?.Palette);
+    const warnings: string[] = [];
+    const variables: Record<string, string> = {
+        ...buildPaletteVariables(palette),
+        ...buildTypographyVariables(input.Style?.Typography ?? []),
+        ...buildShapeVariables(input.WebTokens ?? null),
+    };
+    const checks = buildContrastChecks(palette, variables, warnings);
+    applyThemeOverrides(variables, input.ThemeTokenOverrides ?? null, warnings);
+    const selector = sanitizeSelector(input.Selector);
+    const body = Object.entries(variables).map(([name, value]) => `${name}: ${value};`).join(' ');
+    return {
+        Variables: variables,
+        CssText: `${selector} { ${body} }`,
+        Contrast: { PassesAA: checks.every((c) => c.Passes), Checks: checks, Warnings: warnings },
+        Palette: palette,
+    };
+}
+
+function buildPaletteVariables(palette: Record<PagePaletteRole, string>): Record<string, string> {
+    return {
+        '--mj-page-primary': palette.Primary,
+        '--mj-page-on-primary': PickAccessibleForeground(palette.Primary),
+        '--mj-page-accent': palette.Accent,
+        '--mj-page-on-accent': PickAccessibleForeground(palette.Accent),
+        '--mj-page-bg': palette.Background,
+        '--mj-page-surface': palette.Surface,
+        '--mj-page-text': palette.Text,
+        '--mj-page-text-muted': palette.Muted,
+        '--mj-page-border': palette.Border,
+    };
+}
+
+const SYSTEM_FONT_STACK = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+const MONO_FONT_STACK = 'ui-monospace, "SFMono-Regular", Menlo, monospace';
+
+function buildTypographyVariables(typography: IBrandKitStyleInput['Typography']): Record<string, string> {
+    const find = (roles: string[]): string | null => {
+        const face = (typography ?? []).find((t) => roles.includes((t?.Role ?? '').toLowerCase()));
+        return face ? QuoteCssFontFamily(face.FontFamily) : null;
+    };
+    const body = find(['body', 'text', 'paragraph']);
+    const heading = find(['headline', 'heading', 'display', 'title']);
+    const mono = find(['monospace', 'mono', 'code']);
+    return {
+        '--mj-page-font-body': body ? `${body}, ${SYSTEM_FONT_STACK}` : SYSTEM_FONT_STACK,
+        '--mj-page-font-heading': heading ? `${heading}, ${SYSTEM_FONT_STACK}` : body ? `${body}, ${SYSTEM_FONT_STACK}` : SYSTEM_FONT_STACK,
+        '--mj-page-font-mono': mono ? `${mono}, ${MONO_FONT_STACK}` : MONO_FONT_STACK,
+    };
+}
+
+/** Section padding per density, in rem. */
+const DENSITY_SPACING_REM: Record<NonNullable<IBrandWebTokensInput['Density']>, string> = {
+    compact: '2rem',
+    comfortable: '3.5rem',
+    spacious: '5rem',
+};
+
+function buildShapeVariables(tokens: IBrandWebTokensInput | null): Record<string, string> {
+    const rawRadius = tokens?.BorderRadiusPx;
+    const radius = typeof rawRadius === 'number' && Number.isFinite(rawRadius)
+        ? Math.min(Math.max(Math.round(rawRadius), 0), MAX_BORDER_RADIUS_PX)
+        : DEFAULT_BORDER_RADIUS_PX;
+    const buttonRadius = tokens?.ButtonStyle === 'pill' ? PILL_RADIUS_PX : tokens?.ButtonStyle === 'square' ? 0 : radius;
+    const density = tokens?.Density && DENSITY_SPACING_REM[tokens.Density] ? tokens.Density : 'comfortable';
+    return {
+        '--mj-page-radius': `${radius}px`,
+        '--mj-page-button-radius': `${buttonRadius}px`,
+        '--mj-page-section-spacing': DENSITY_SPACING_REM[density],
+    };
+}
+
+function buildContrastChecks(palette: Record<PagePaletteRole, string>, variables: Record<string, string>, warnings: string[]): ContrastCheck[] {
+    const pairs: Array<[string, string, string, number]> = [
+        ['Text on Background', palette.Text, palette.Background, WCAG_AA_NORMAL_TEXT_RATIO],
+        ['Text on Surface', palette.Text, palette.Surface, WCAG_AA_NORMAL_TEXT_RATIO],
+        ['Muted text on Background', palette.Muted, palette.Background, WCAG_AA_NORMAL_TEXT_RATIO],
+        ['On-primary on Primary', variables['--mj-page-on-primary'], palette.Primary, WCAG_AA_NORMAL_TEXT_RATIO],
+        ['On-accent on Accent', variables['--mj-page-on-accent'], palette.Accent, WCAG_AA_NORMAL_TEXT_RATIO],
+        ['Primary on Background (links/UI)', palette.Primary, palette.Background, WCAG_AA_LARGE_TEXT_RATIO],
+    ];
+    const checks = pairs.map(([pair, fg, bg, required]) => {
+        const ratio = ContrastRatio(fg, bg);
+        return { Pair: pair, Foreground: fg, Background: bg, Ratio: ratio, Required: required, Passes: ratio >= required };
+    });
+    for (const check of checks.filter((c) => !c.Passes)) {
+        warnings.push(`${check.Pair} contrast ${check.Ratio}:1 is below the WCAG AA ${check.Required}:1 minimum.`);
+    }
+    for (const [role, variable] of [['Primary', '--mj-page-on-primary'], ['Accent', '--mj-page-on-accent']] as const) {
+        if (variables[variable] === ACCESSIBLE_DARK_FOREGROUND) {
+            warnings.push(`${role} is light; on-${role.toLowerCase()} text switched to ${ACCESSIBLE_DARK_FOREGROUND} for AA contrast.`);
+        }
+    }
+    return checks;
+}
+
+function applyThemeOverrides(variables: Record<string, string>, overrides: Record<string, string> | null, warnings: string[]): void {
+    const sanitized = SanitizeThemeTokenOverrides(overrides);
+    for (const [name, value] of Object.entries(sanitized.Tokens)) {
+        variables[name] = value;
+    }
+    for (const rejected of sanitized.Rejected) {
+        warnings.push(`Theme token override '${rejected}' was rejected (only safe --mj-* names and values are allowed).`);
+    }
+}
+
+/** Accepts `:root`, `html`, `body`, or a simple `.class`/`#id`/`[data-x]` selector; else `:root`. */
+function sanitizeSelector(selector: string | undefined): string {
+    if (!selector) {
+        return ':root';
+    }
+    const trimmed = selector.trim();
+    return /^(?::root|html|body|[.#][a-zA-Z][\w-]*|\[data-[a-z][\w-]*(?:="[\w-]*")?\])$/.test(trimmed) ? trimmed : ':root';
+}
+
+/** True when the compiled value is a safe CSS value (helper for consumers building their own CSS). */
+export function IsCompiledTokenValueSafe(value: string): boolean {
+    return IsSafeCssValue(value);
+}

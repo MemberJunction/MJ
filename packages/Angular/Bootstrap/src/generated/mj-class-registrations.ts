@@ -916,7 +916,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (140 classes)
+// @memberjunction/ng-dashboards (141 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -1013,6 +1013,7 @@ import {
     PSProtocolVersionsPanel,
     PSStudioResourceComponent,
     PSUnitVersionsPanel,
+    PagesResourceComponent,
     PermissionsAuditLogResourceComponent,
     PermissionsResourceAccessResourceComponent,
     PermissionsUserAccessResourceComponent,
@@ -2013,6 +2014,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     PSProtocolVersionsPanel,
     PSStudioResourceComponent,
     PSUnitVersionsPanel,
+    PagesResourceComponent,
     PermissionsAuditLogResourceComponent,
     PermissionsResourceAccessResourceComponent,
     PermissionsUserAccessResourceComponent,
@@ -2085,7 +2087,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 969;
+export const CLASS_REGISTRATIONS_COUNT = 970;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -81,6 +81,10 @@
       "types": "./dist/video-studio-dashboards.module.d.ts",
       "default": "./dist/video-studio-dashboards.module.js"
     },
+    "./pages-dashboards.module": {
+      "types": "./dist/pages-dashboards.module.d.ts",
+      "default": "./dist/pages-dashboards.module.js"
+    },
     "./integration.module": {
       "types": "./dist/Integration/integration.module.d.ts",
       "default": "./dist/Integration/integration.module.js"
@@ -148,7 +152,9 @@
     "@memberjunction/ng-actions": "6.3.0-edge.4",
     "@memberjunction/ng-agent-requests": "6.3.0-edge.4",
     "@memberjunction/ng-agents": "6.3.0-edge.4",
+    "@memberjunction/ng-pages": "6.3.0-edge.4",
     "@memberjunction/ng-rubrics": "6.3.0-edge.4",
+    "@memberjunction/public-pages-core": "6.3.0-edge.4",
     "@memberjunction/record-set-processor-base": "6.3.0-edge.4",
     "@memberjunction/rubrics-base": "6.3.0-edge.4",
     "@memberjunction/ng-ai-test-harness": "6.3.0-edge.4",

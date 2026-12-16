@@ -1,0 +1,192 @@
+import { describe, expect, it, vi } from 'vitest';
+import { RunViewParams } from '@memberjunction/core';
+import { MJPageDomainEntity } from '@memberjunction/core-entities';
+import { Capture, Click, CreateFakeProvider, Query, QueryAll, RenderComponentFixture, Text, TypeInto } from '@memberjunction/ng-test-utils';
+import { PageDomainsPanelComponent } from '../lib/page-domains-panel/page-domains-panel.component';
+import { VERIFICATION_TOKEN_PREFIX } from '../lib/page-domain-config';
+import { BeforeDomainSaveEventArgs, DomainSavedEventArgs, RecordOpenRequestedEventArgs } from '../lib/pages-events';
+
+/** The slice of a save result the panel reads. */
+interface FakeResult {
+    Success: boolean;
+    CompleteMessage: string;
+}
+
+/** The slice of an `MJ: Page Domains` record the panel drives (field types derived from the entity). */
+class FakeDomainRecord {
+    public ID: MJPageDomainEntity['ID'] = '';
+    public Hostname: MJPageDomainEntity['Hostname'] = '';
+    public VerificationToken: MJPageDomainEntity['VerificationToken'] = null;
+    public Status: MJPageDomainEntity['Status'] = 'Pending';
+    public SSLMode: MJPageDomainEntity['SSLMode'] = 'Reverse Proxy';
+    public DefaultPageID: MJPageDomainEntity['DefaultPageID'] = null;
+    public Configuration: MJPageDomainEntity['Configuration'] = null;
+    public LatestResult: FakeResult | null = null;
+    public SaveCount = 0;
+
+    constructor(private readonly rejectWith: string | null = null) {}
+
+    public NewRecord(): boolean {
+        return true;
+    }
+
+    public async Save(): Promise<boolean> {
+        this.SaveCount++;
+        if (this.rejectWith) {
+            this.LatestResult = { Success: false, CompleteMessage: this.rejectWith };
+            return false;
+        }
+        if (!this.ID) {
+            this.ID = 'D0000000-0000-4000-8000-0000000000FF';
+        }
+        return true;
+    }
+}
+
+const PAGE = { ID: 'P0000000-0000-4000-8000-000000000001', Name: 'Spring Gala', Slug: 'spring-gala' };
+
+function existingDomain(): FakeDomainRecord {
+    const d = new FakeDomainRecord();
+    d.ID = 'D0000000-0000-4000-8000-000000000001';
+    d.Hostname = 'events.example.org';
+    d.VerificationToken = 'mj-pages-verify=abc123';
+    d.Status = 'Verified';
+    d.SSLMode = 'Platform Managed';
+    d.Configuration = JSON.stringify({ Redirects: [{ FromPath: '/old', ToURL: '/new', StatusCode: 302 }], ResponseHeaders: { 'X-Frame-Options': 'DENY' }, FaviconURL: 'https://cdn.example.org/f.ico' });
+    return d;
+}
+
+function createProvider(domains: FakeDomainRecord[], created: FakeDomainRecord) {
+    const provider = CreateFakeProvider<FakeDomainRecord | typeof PAGE>({
+        runViewResults: (params: RunViewParams) => (params.EntityName === 'MJ: Page Domains' ? domains : params.EntityName === 'MJ: Pages' ? [PAGE] : []),
+    });
+    return Object.assign(provider, { GetEntityObject: vi.fn(async () => created) });
+}
+
+async function render(domains: FakeDomainRecord[], created = new FakeDomainRecord()) {
+    const provider = createProvider(domains, created);
+    const fixture = RenderComponentFixture(PageDomainsPanelComponent, { inputs: { Provider: provider } });
+    await fixture.componentInstance.Load();
+    fixture.detectChanges();
+    return { fixture, provider, created };
+}
+
+describe('PageDomainsPanelComponent (DOM)', () => {
+    it('lists domains loaded through the Provider input', async () => {
+        const { fixture } = await render([existingDomain()]);
+        expect(QueryAll(fixture, '[data-testid="pdp-domain-item"]')).toHaveLength(1);
+        expect(Text(fixture, '[data-testid="pdp-domain-item"]')).toContain('events.example.org');
+    });
+
+    it('creates a new domain: generates a CSPRNG token, validates, emits Before/After, and saves through the provider', async () => {
+        const { fixture, provider, created } = await render([]);
+        const before = Capture<BeforeDomainSaveEventArgs>(fixture.componentInstance.BeforeDomainSave);
+        const saved = Capture<DomainSavedEventArgs>(fixture.componentInstance.DomainSaved);
+
+        Click(fixture, '[data-testid="pdp-new-domain"]');
+        fixture.detectChanges();
+        const token = Text(fixture, '[data-testid="pdp-token"]');
+        expect(token.startsWith(VERIFICATION_TOKEN_PREFIX)).toBe(true);
+        expect(token.length).toBe(VERIFICATION_TOKEN_PREFIX.length + 32);
+
+        // invalid hostname is rejected before any event fires
+        TypeInto(fixture, '[data-testid="pdp-hostname"]', 'not a host!');
+        await fixture.componentInstance.SaveDomain();
+        fixture.detectChanges();
+        expect(Query(fixture, '[data-testid="pdp-save-error"]')).not.toBeNull();
+        expect(before).toHaveLength(0);
+
+        TypeInto(fixture, '[data-testid="pdp-hostname"]', 'Promo.Example.ORG');
+        Click(fixture, '[data-testid="pdp-add-redirect"]');
+        fixture.detectChanges();
+        const [from, to] = QueryAll(fixture, '[data-testid="pdp-redirect-row"] input') as HTMLInputElement[];
+        from.value = '/spring';
+        from.dispatchEvent(new Event('input'));
+        to.value = 'https://promo.example.org/p/spring-gala';
+        to.dispatchEvent(new Event('input'));
+        const page = Query(fixture, '[data-testid="pdp-default-page"]') as HTMLSelectElement;
+        page.value = PAGE.ID;
+        page.dispatchEvent(new Event('change'));
+
+        expect(await fixture.componentInstance.SaveDomain()).toBe(true);
+        fixture.detectChanges();
+
+        expect(provider.GetEntityObject).toHaveBeenCalledWith('MJ: Page Domains', expect.objectContaining({ ID: 'test-user-id' }));
+        expect(before).toHaveLength(1);
+        expect(before[0]).toMatchObject({ Hostname: 'promo.example.org', IsNew: true, DomainID: null });
+        expect(saved).toHaveLength(1);
+        expect(saved[0]).toMatchObject({ Hostname: 'promo.example.org', IsNew: true });
+        expect(created.Hostname).toBe('promo.example.org');
+        expect(created.VerificationToken).toBe(token);
+        expect(created.DefaultPageID).toBe(PAGE.ID);
+        expect(JSON.parse(created.Configuration ?? '{}')).toEqual({ Redirects: [{ FromPath: '/spring', ToURL: 'https://promo.example.org/p/spring-gala', StatusCode: 301 }] });
+        expect(QueryAll(fixture, '[data-testid="pdp-domain-item"]')).toHaveLength(1);
+    });
+
+    it('does not save or emit DomainSaved when BeforeDomainSave is canceled', async () => {
+        const domain = existingDomain();
+        const { fixture } = await render([domain]);
+        fixture.componentInstance.BeforeDomainSave.subscribe((e) => {
+            e.Cancel = true;
+            e.CancelReason = 'Domain changes are frozen.';
+        });
+        const saved = Capture(fixture.componentInstance.DomainSaved);
+
+        Click(fixture, '[data-testid="pdp-domain-item"]');
+        fixture.detectChanges();
+        Click(fixture, '[data-testid="pdp-save"]');
+        await fixture.whenStable();
+        fixture.detectChanges();
+
+        expect(domain.SaveCount).toBe(0);
+        expect(saved).toHaveLength(0);
+        expect(Text(fixture, '[data-testid="pdp-save-error"]')).toContain('Domain changes are frozen.');
+    });
+
+    it('surfaces LatestResult.CompleteMessage when Save() returns false', async () => {
+        const { fixture } = await render([], new FakeDomainRecord('Hostname must be unique.'));
+        const saved = Capture(fixture.componentInstance.DomainSaved);
+        Click(fixture, '[data-testid="pdp-new-domain"]');
+        fixture.detectChanges();
+        TypeInto(fixture, '[data-testid="pdp-hostname"]', 'events.example.org');
+
+        expect(await fixture.componentInstance.SaveDomain()).toBe(false);
+        fixture.detectChanges();
+        expect(Text(fixture, '[data-testid="pdp-save-error"]')).toContain('Hostname must be unique.');
+        expect(saved).toHaveLength(0);
+    });
+
+    it('round-trips existing configuration, preserves unedited keys, and applies status transitions', async () => {
+        const domain = existingDomain();
+        const { fixture } = await render([domain]);
+        Click(fixture, '[data-testid="pdp-domain-item"]');
+        fixture.detectChanges();
+
+        expect(QueryAll(fixture, '[data-testid="pdp-redirect-row"]')).toHaveLength(1);
+        expect(QueryAll(fixture, '[data-testid="pdp-header-row"]')).toHaveLength(1);
+        const actions = QueryAll(fixture, '[data-testid="pdp-status-action"]').map((b) => b.getAttribute('data-target-status'));
+        expect(actions).toEqual(['Active', 'Pending']);
+
+        (Query(fixture, '[data-testid="pdp-status-action"][data-target-status="Active"]') as HTMLButtonElement).click();
+        await fixture.whenStable();
+        fixture.detectChanges();
+
+        expect(domain.Status).toBe('Active');
+        expect(domain.SaveCount).toBe(1);
+        expect(JSON.parse(domain.Configuration ?? '{}')).toEqual({
+            FaviconURL: 'https://cdn.example.org/f.ico',
+            Redirects: [{ FromPath: '/old', ToURL: '/new', StatusCode: 302 }],
+            ResponseHeaders: { 'X-Frame-Options': 'DENY' },
+        });
+        expect(Text(fixture, '[data-testid="pdp-status"]')).toBe('Active');
+    });
+
+    it('emits RecordOpenRequested for the selected domain instead of navigating', async () => {
+        const { fixture } = await render([existingDomain()]);
+        const opened = Capture<RecordOpenRequestedEventArgs>(fixture.componentInstance.RecordOpenRequested);
+        Click(fixture, '[data-testid="pdp-domain-item"]');
+        fixture.detectChanges();
+        Click(fixture, '[data-testid="pdp-open-record"]');
+        expect(opened).toEqual([expect.objectContaining({ EntityName: 'MJ: Page Domains', RecordID: 'D0000000-0000-4000-8000-000000000001' })]);
+    });
+});

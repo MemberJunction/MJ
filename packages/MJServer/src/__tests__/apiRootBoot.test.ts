@@ -61,6 +61,7 @@ vi.mock('../realtimeSessions/index.js', () => ({
     RealtimeSessionVerificationService: { Instance: { IsEnabled: true } },
 }));
 vi.mock('@memberjunction/ai', () => ({ REALTIME_SDP_EXCHANGE_PATH: '/realtime/sdp-exchange' }));
+vi.mock('../pages/index.js', () => ({ CreatePagesEdgeRouter: stubRouter, PAGES_MOUNT_PATH: '/pages', PAGES_BEACON_PATH: '/_beacon' }));
 
 import {
     MountHealthcheckRoute,
@@ -113,6 +114,7 @@ const ROOT_MOUNTS_BEFORE_5674 = [
     '/oauth',
     '/esignature',
     '/comms',
+    '/pages', // MJ Pages SSR edge (Slice 7)
     '/media',
     '/realtime/sdp-exchange',
     '/magic-link',
@@ -144,6 +146,12 @@ describe('core routes under MJAPI_BASE_PATH=/api', () => {
         const { paths } = bootCoreRoutes();
         expect(paths).toContain('/api/magic-link');
         expect(paths.every((p) => p.startsWith('/api/'))).toBe(true);
+    });
+
+    it('mounts the MJ Pages edge at ApiRoute(PAGES_MOUNT_PATH)', () => {
+        const { paths } = bootCoreRoutes();
+        expect(paths).toContain('/api/pages');
+        expect(paths).not.toContain('/pages');
     });
 
     it('answers at /api/healthcheck and 404s at the origin root', async () => {

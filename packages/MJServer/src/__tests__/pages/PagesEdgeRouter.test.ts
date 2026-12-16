@@ -1,0 +1,525 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import express from 'express';
+import type { AddressInfo } from 'node:net';
+import { request as httpRequest, type Server } from 'node:http';
+import type { AssignSubjectInput, AssignSubjectResult } from '@memberjunction/split-tests';
+import { PublicEdgeGuard } from '../../publicEdge/PublicEdgeGuard.js';
+import { InMemoryPublicRateLimiter } from '../../publicEdge/InMemoryPublicRateLimiter.js';
+import { PagesEdgeRouter, PAGES_MOUNT_PATH, ParseBeaconPayload, BuildDefaultPageEndpoint, type PagesEdgeRouterOptions } from '../../pages/PagesEdgeRouter.js';
+import { EvaluatePageConsent } from '../../pages/pagesConsent.js';
+import { MatchDomainRedirect, SanitizeDomainResponseHeaders, ResolveRequestHostname, SplitPageSegments } from '../../pages/pagesRequest.js';
+import { DefaultPagesVisitorResolver, HashVisitorKey } from '../../pages/pagesVisitor.js';
+import type { IPagesBrandResolver, PageBrandResolutionInput } from '../../pages/pagesSeams.js';
+import { CreatePagesTestProvider, ENTITY_IDS, TEST_USER, type PagesTestProvider, type Row } from './pagesTestProvider.js';
+
+const BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+const SPLIT_TEST_ID = '5A000000-0000-0000-0000-000000000001';
+const VARIANT_B_ID = '5A000000-0000-0000-0000-0000000000B0';
+const PINNED_BRANDKIT_VERSION = 'BC000000-0000-0000-0000-000000000001';
+
+interface World {
+    Provider: PagesTestProvider;
+    Pages: Record<string, Row>;
+    Domain: Row;
+}
+
+function spec(headline: string, extra: object = {}): string {
+    return JSON.stringify({
+        SchemaVersion: 1,
+        Blocks: [
+            { ID: 'hero', Type: 'HeroBanner', Props: { Headline: headline, CtaLabel: 'Join', CtaHref: '/join' } },
+            { ID: 'body', Type: 'rich-text', Props: { Html: '<p>Welcome</p><script>alert(document.cookie)</script><img src=x onerror=alert(1)>' } },
+            { ID: 'form', Type: 'FormEmbed', Props: { FormKey: 'pk_live_form' } },
+        ],
+        ...extra,
+    });
+}
+
+function addPage(provider: PagesTestProvider, row: Row, versionSpec: string, versionExtra: Row = {}): Row {
+    const page = provider.Insert('MJ: Pages', { Status: 'Published', PageKind: 'Landing', PageGoal: 'CTA Click', RobotsPolicy: 'Index, Follow', PageDomainID: null, ParentPageID: null, SplitTestID: null, BrandID: null, BrandKitID: null, Configuration: null, ...row });
+    const version = provider.Insert('MJ: Page Versions', { PageID: page['ID'], VersionNumber: 1, Status: 'Published', Title: `${String(row['Name'])} title`, MetaDescription: 'Meta', SpecJSON: versionSpec, Configuration: null, PinnedBrandKitVersionID: null, ...versionExtra });
+    page['CurrentPublishedVersionID'] = version['ID'];
+    return page;
+}
+
+function seedWorld(): World {
+    const provider = CreatePagesTestProvider();
+    const domain = provider.Insert('MJ: Page Domains', {
+        Hostname: 'events.example.org',
+        Status: 'Verified',
+        SSLMode: 'Platform Managed',
+        DefaultPageID: null,
+        Configuration: JSON.stringify({
+            Redirects: [{ FromPath: '/old-summit', ToURL: '/summit', StatusCode: 301 }, { FromPath: '/evil', ToURL: 'javascript:alert(1)' }],
+            ResponseHeaders: { 'X-Robots-Tag': 'noarchive', 'Content-Security-Policy': "default-src *", 'Bad Header': 'x' },
+            FaviconURL: 'https://cdn.example.org/favicon.png',
+        }),
+    });
+    const pages: Record<string, Row> = {};
+    pages['landing'] = addPage(provider, { Name: 'Landing', Slug: 'landing' }, spec('Control headline'), { PinnedBrandKitVersionID: PINNED_BRANDKIT_VERSION });
+    pages['home'] = addPage(provider, { Name: 'Home', Slug: 'home', PageDomainID: domain['ID'] }, spec('Domain home'));
+    domain['DefaultPageID'] = pages['home']['ID'];
+    pages['summit'] = addPage(provider, { Name: 'Summit', Slug: 'summit', PageDomainID: domain['ID'] }, spec('Summit'));
+    pages['agenda'] = addPage(provider, { Name: 'Agenda', Slug: 'agenda', PageDomainID: domain['ID'], ParentPageID: pages['summit']['ID'] }, spec('Agenda day one'));
+    pages['draft'] = addPage(provider, { Name: 'Draft', Slug: 'draft', Status: 'Draft' }, spec('Secret draft'));
+    pages['paused'] = addPage(provider, { Name: 'Paused', Slug: 'paused', Status: 'Paused' }, spec('Paused copy'));
+    pages['split'] = addPage(
+        provider,
+        { Name: 'Split', Slug: 'split', SplitTestID: SPLIT_TEST_ID, Configuration: JSON.stringify({ EnableBeacon: true }) },
+        spec('Control copy for split', { VariantOverrides: { B: { Title: 'Variant B title', BlockPropOverrides: { hero: { Headline: 'Treatment B headline' } } } } }),
+    );
+    pages['functional'] = addPage(provider, { Name: 'Functional', Slug: 'functional', Configuration: JSON.stringify({ ConsentMode: 'functional_only' }) }, spec('Functional'));
+    pages['optin'] = addPage(provider, { Name: 'OptIn', Slug: 'optin', Configuration: JSON.stringify({ ConsentMode: 'require_opt_in', CookieCaptureAllowlist: ['_ga'] }) }, spec('Opt in'));
+    pages['framed'] = addPage(provider, { Name: 'Framed', Slug: 'framed' }, spec('Framed'));
+    provider.Insert('MJ: Public Endpoints', {
+        PublicKey: 'pk_live_framed',
+        Slug: null,
+        ResourceType: 'Page',
+        ResourceTypeDetails: null,
+        ResourceEntityID: ENTITY_IDS['MJ: Pages'],
+        ResourceRecordID: pages['framed']['ID'],
+        Status: 'Active',
+        AllowAnyOrigin: true,
+        AllowedOrigins: null,
+        AllowedFrameDomains: '["https://cms.example.org"]',
+        RequireTurnstile: false,
+        Configuration: JSON.stringify({ RateLimit: { WindowMs: 60000, MaxRequests: 2 } }),
+    });
+    pages['broken'] = addPage(provider, { Name: 'Broken', Slug: 'broken' }, '{"SchemaVersion":1}');
+    provider.Insert('MJ: Split Test Variants', { ID: VARIANT_B_ID, SplitTestID: SPLIT_TEST_ID, VariantKey: 'B' });
+    return { Provider: provider, Pages: pages, Domain: domain };
+}
+
+class RecordingBrandResolver implements IPagesBrandResolver {
+    public Calls: PageBrandResolutionInput[] = [];
+    public async Resolve(input: PageBrandResolutionInput) {
+        this.Calls.push(input);
+        if (input.Version.PinnedBrandKitVersionID !== PINNED_BRANDKIT_VERSION) return null;
+        return { Style: { Palette: [{ Name: 'Primary', Value: '#7C3AED' }], Typography: [{ Role: 'Headline', FontFamily: 'Fraunces' }] }, WebTokens: { BorderRadiusPx: 14 }, BrandKitVersionID: PINNED_BRANDKIT_VERSION };
+    }
+}
+
+function assignResult(variantKey: string): AssignSubjectResult {
+    return {
+        AssignmentID: 'A1', SplitTestID: SPLIT_TEST_ID, SplitTestSlug: 'split', SplitTestStatus: 'Running', SplitTestGroupID: null,
+        VariantID: variantKey === 'B' ? VARIANT_B_ID : 'CONTROL-ID', VariantKey: variantKey, VariantName: variantKey, IsControl: variantKey !== 'B', IsHoldout: false,
+        SubjectKey: 'visitor:v', AssignmentSource: 'Hash', PromotedFromVisitorID: null, WasExisting: false, WasPromoted: false, LifecycleOverridden: false,
+        PersistedVariantID: null, PersistedVariantKey: null, CarryoverToken: null, CarryoverTokenStatus: 'NotProvided', Configuration: null,
+    };
+}
+
+interface Harness {
+    World: World;
+    Router: PagesEdgeRouter;
+    BaseURL: string;
+    Assign: ReturnType<typeof vi.fn<(input: AssignSubjectInput) => Promise<AssignSubjectResult>>>;
+    Brand: RecordingBrandResolver;
+    Server: Server;
+}
+
+let harness: Harness;
+
+async function startHarness(overrides: Partial<PagesEdgeRouterOptions> = {}): Promise<Harness> {
+    const world = seedWorld();
+    const assign = vi.fn(async (_input: AssignSubjectInput) => assignResult('B'));
+    const brand = new RecordingBrandResolver();
+    let visitorCounter = 0;
+    const router = new PagesEdgeRouter({
+        CreateRequestContext: async () => ({ Provider: world.Provider, ContextUser: TEST_USER }),
+        Guard: new PublicEdgeGuard({ RateLimiter: new InMemoryPublicRateLimiter() }),
+        SplitTestAssigner: { Assign: (input) => assign(input) },
+        BrandResolver: brand,
+        VisitorResolver: { ResolveVisitor: async (input) => ({ VisitorID: `V-${++visitorCounter}`, VisitorKeyToSet: input.ExistingVisitorKey ? null : 'k'.repeat(43) }) },
+        BeaconURL: '/pages/_beacon',
+        ...overrides,
+    });
+    const app = express();
+    app.use(PAGES_MOUNT_PATH, router.CreateRouter());
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+    const { port } = server.address() as AddressInfo;
+    return { World: world, Router: router, BaseURL: `http://127.0.0.1:${port}`, Assign: assign, Brand: brand, Server: server };
+}
+
+/** GET via node:http (fetch cannot override `Host`), wrapped as a WHATWG Response. */
+async function get(path: string, headers: Record<string, string> = {}): Promise<Response> {
+    return new Promise((resolve, reject) => {
+        const req = httpRequest(`${harness.BaseURL}${path}`, { headers: { 'user-agent': BROWSER_UA, ...headers } }, (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (chunk: Buffer) => chunks.push(chunk));
+            res.on('end', () => {
+                const out = new Headers();
+                for (const [name, value] of Object.entries(res.headers)) {
+                    for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) out.append(name, item);
+                }
+                const status = res.statusCode ?? 0;
+                resolve(new Response(status === 204 || status === 304 ? null : Buffer.concat(chunks), { status, headers: out }));
+            });
+        });
+        req.on('error', reject);
+        req.end();
+    });
+}
+
+function nonceOf(csp: string | null): string {
+    const match = /'nonce-([^']+)'/.exec(csp ?? '');
+    if (!match) throw new Error(`No nonce in CSP: ${csp}`);
+    return match[1];
+}
+
+function pageViews(): Row[] {
+    return harness.World.Provider.Rows('MJ: Engagement Events').filter((r) => r['EventType'] === 'Page View');
+}
+
+describe('PagesEdgeRouter', () => {
+    beforeEach(async () => {
+        harness = await startHarness();
+    });
+    afterEach(async () => {
+        await harness.Router.WhenIdle();
+        harness.Server.close();
+    });
+
+    describe('rendering + security headers', () => {
+        it('renders a published page with a strict, nonce-matched CSP', async () => {
+            const res = await get('/pages/landing');
+            const html = await res.text();
+            expect(res.status).toBe(200);
+            expect(res.headers.get('content-type')).toMatch(/text\/html/);
+            const csp = res.headers.get('content-security-policy');
+            const nonce = nonceOf(csp);
+            expect(csp).toContain("default-src 'none'");
+            expect(csp).toContain(`script-src 'nonce-${nonce}' 'strict-dynamic'`);
+            expect(csp).toContain(`style-src 'nonce-${nonce}'`);
+            expect(csp).toContain("frame-ancestors 'none'");
+            expect(html).toContain(`<style nonce="${nonce}">`);
+            expect(html).toContain(`<script type="module" nonce="${nonce}" data-mj-pages-bootstrap>`);
+            expect(Buffer.from(nonce, 'base64')).toHaveLength(16);
+            expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+            expect(res.headers.get('x-frame-options')).toBe('DENY');
+            expect(res.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
+            expect(html).toContain('<h1 class="mjp-hero-title">Control headline</h1>');
+            expect(html).toContain('data-island-kind="form" data-island-lazy="intersection"');
+        });
+
+        it('rotates the nonce on every request', async () => {
+            const a = nonceOf((await get('/pages/landing')).headers.get('content-security-policy'));
+            const b = nonceOf((await get('/pages/landing')).headers.get('content-security-policy'));
+            expect(a).not.toBe(b);
+        });
+
+        it('strips XSS from stored rich text before rendering', async () => {
+            const html = await (await get('/pages/landing')).text();
+            expect(html).toContain('<p>Welcome</p>');
+            expect(html).not.toMatch(/alert\(|onerror|document\.cookie/);
+            expect(html.match(/<script/g)?.length).toBe(1);
+        });
+
+        it('styles from the pinned BrandKit version', async () => {
+            const html = await (await get('/pages/landing')).text();
+            expect(harness.Brand.Calls[0].Version.PinnedBrandKitVersionID).toBe(PINNED_BRANDKIT_VERSION);
+            expect(html).toContain('--mj-page-primary: #7c3aed');
+            expect(html).toContain('--mj-page-font-heading: "Fraunces"');
+            expect(html).toContain('--mj-page-radius: 14px');
+        });
+
+        it('renders default tokens when no BrandKit resolves', async () => {
+            const html = await (await get('/pages/summit', { host: 'events.example.org' })).text();
+            expect(html).toContain('--mj-page-primary: #1f5fbf');
+        });
+    });
+
+    describe('publication gating', () => {
+        it.each(['/pages/draft', '/pages/paused', '/pages/does-not-exist', '/pages/Bad%20Slug', '/pages/'])('404s for %s', async (path) => {
+            const res = await get(path);
+            expect(res.status).toBe(404);
+            const body = await res.text();
+            expect(body).not.toContain('Secret draft');
+            expect(body).not.toContain('Paused copy');
+            expect(res.headers.get('content-security-policy')).toContain("default-src 'none'");
+        });
+
+        it('404s when the current version is not Published or belongs to another page', async () => {
+            const version = harness.World.Provider.Rows('MJ: Page Versions').find((v) => v['PageID'] === harness.World.Pages['landing']['ID'])!;
+            version['Status'] = 'Draft';
+            expect((await get('/pages/landing')).status).toBe(404);
+            version['Status'] = 'Published';
+            version['PageID'] = harness.World.Pages['summit']['ID'];
+            expect((await get('/pages/landing')).status).toBe(404);
+        });
+
+        it('answers 500 (not a broken page) when the published SpecJSON is unusable', async () => {
+            const res = await get('/pages/broken');
+            expect(res.status).toBe(500);
+            expect(await res.text()).toContain('temporarily unavailable');
+        });
+
+        it('answers 503 when no request context can be created', async () => {
+            harness.Server.close();
+            harness = await startHarness({ CreateRequestContext: async () => null });
+            expect((await get('/pages/landing')).status).toBe(503);
+        });
+    });
+
+    describe('custom domains', () => {
+        it('serves the verified domain root from DefaultPageID', async () => {
+            const res = await get('/pages/', { host: 'events.example.org' });
+            expect(res.status).toBe(200);
+            expect(await res.text()).toContain('Domain home');
+        });
+
+        it('scopes slugs to the domain and resolves nested microsite paths', async () => {
+            expect(await (await get('/pages/summit', { host: 'Events.Example.org:443' })).text()).toContain('Summit');
+            expect(await (await get('/pages/summit/agenda', { host: 'events.example.org' })).text()).toContain('Agenda day one');
+            expect((await get('/pages/agenda/summit', { host: 'events.example.org' })).status).toBe(404);
+            expect((await get('/pages/summit')).status).toBe(404);
+        });
+
+        it('supports explicit /domain/:hostname routes and refuses unknown or pending domains', async () => {
+            expect(await (await get('/pages/domain/events.example.org/summit')).text()).toContain('Summit');
+            expect(await (await get('/pages/domain/events.example.org')).text()).toContain('Domain home');
+            expect((await get('/pages/domain/unknown.example.org/summit')).status).toBe(404);
+            harness.World.Domain['Status'] = 'Pending';
+            expect((await get('/pages/domain/events.example.org/summit')).status).toBe(404);
+        });
+
+        it('ignores X-Forwarded-Host unless trusted', async () => {
+            expect((await get('/pages/summit', { 'x-forwarded-host': 'events.example.org' })).status).toBe(404);
+            harness.Server.close();
+            harness = await startHarness({ TrustForwardedHost: true });
+            expect((await get('/pages/summit', { 'x-forwarded-host': 'events.example.org' })).status).toBe(200);
+        });
+
+        it('applies safe domain redirects and ignores unsafe targets', async () => {
+            const res = await get('/pages/old-summit', { host: 'events.example.org' });
+            expect(res.status).toBe(301);
+            expect(res.headers.get('location')).toBe('/summit');
+            expect((await get('/pages/evil', { host: 'events.example.org' })).status).toBe(404);
+        });
+
+        it('applies safe domain response headers and the favicon, never overriding security headers', async () => {
+            const res = await get('/pages/summit', { host: 'events.example.org' });
+            expect(res.headers.get('x-robots-tag')).toBe('noarchive');
+            expect(res.headers.get('content-security-policy')).toContain("default-src 'none'");
+            expect(await res.text()).toContain('<link rel="icon" href="https://cdn.example.org/favicon.png">');
+        });
+    });
+
+    describe('flicker-free split testing', () => {
+        it('assigns BEFORE rendering and serves only the treatment HTML', async () => {
+            const res = await get('/pages/split?mj_stg=grp:B:sig');
+            const html = await res.text();
+            expect(harness.Assign).toHaveBeenCalledTimes(1);
+            expect(harness.Assign.mock.calls[0][0]).toMatchObject({ SplitTestID: SPLIT_TEST_ID, Subject: { SubjectKind: 'Visitor', VisitorID: 'V-1' }, CarryoverToken: 'grp:B:sig', RecordExposureImmediately: true });
+            expect(html).toContain('Treatment B headline');
+            expect(html).not.toContain('Control copy for split');
+            expect(html).toContain('<title>Variant B title</title>');
+            expect(html).not.toContain('VariantOverrides');
+            expect(res.headers.get('cache-control')).toBe('private, no-store');
+            expect(res.headers.get('vary')).toContain('Cookie');
+            const cookies = res.headers.getSetCookie();
+            expect(cookies.some((c) => c.startsWith(`mj_stv=${encodeURIComponent(`${SPLIT_TEST_ID}:B`)}`) && c.includes('HttpOnly') && c.includes('SameSite=Lax'))).toBe(true);
+            await harness.Router.WhenIdle();
+            expect(pageViews()[0]).toMatchObject({ SplitTestID: SPLIT_TEST_ID, SplitTestVariantID: VARIANT_B_ID, SourceRecordID: harness.World.Pages['split']['ID'] });
+        });
+
+        it('serves control to bots without assigning, and flags the view as machine traffic', async () => {
+            const res = await get('/pages/split', { 'user-agent': 'Googlebot/2.1' });
+            const html = await res.text();
+            expect(harness.Assign).not.toHaveBeenCalled();
+            expect(html).toContain('Control copy for split');
+            await harness.Router.WhenIdle();
+            expect(pageViews()[0]['IsMachineEvent']).toBe(true);
+        });
+
+        it('keeps a returning visitor on their arm via the assignment cookie when the engine fails', async () => {
+            harness.Assign.mockRejectedValueOnce(new Error('engine down'));
+            const html = await (await get('/pages/split', { cookie: `mj_stv=${SPLIT_TEST_ID}:B` })).text();
+            expect(html).toContain('Treatment B headline');
+            harness.Assign.mockRejectedValueOnce(new Error('engine down'));
+            expect(await (await get('/pages/split')).text()).toContain('Control copy for split');
+        });
+
+        it('emits the consented beacon carrying the variant key', async () => {
+            const html = await (await get('/pages/split')).text();
+            expect(html).toMatch(/<mj-pages-beacon data-endpoint="\/pages\/_beacon" data-page-id="[^"]+" data-variant-key="B" data-session-id="[A-Za-z0-9_-]+"><\/mj-pages-beacon>/);
+        });
+    });
+
+    describe('consent-aware engagement logging', () => {
+        it('records a fully attributed Page View under the default (opt-out) mode', async () => {
+            await get('/pages/landing?utm_source=newsletter&utm_medium=email&utm_campaign=spring&gclid=abc123&mj_cc=SPRING27', { referer: 'https://www.search.example/q?x=1' });
+            await harness.Router.WhenIdle();
+            const event = pageViews()[0];
+            expect(event).toMatchObject({
+                EventType: 'Page View', Channel: 'Web', SourceEntityID: ENTITY_IDS['MJ: Pages'], SourceRecordID: harness.World.Pages['landing']['ID'],
+                UTMSource: 'newsletter', UTMMedium: 'email', UTMCampaign: 'spring', ClickID: 'abc123', CampaignCode: 'SPRING27',
+                ReferrerHost: 'www.search.example', VisitorID: 'V-1', IsMachineEvent: false,
+            });
+            expect(String(event['PageURL'])).toMatch(/^http:\/\/127\.0\.0\.1(:\d+)?\/pages\/landing$/);
+            expect(event['SessionID']).toMatch(/^[A-Za-z0-9_-]{16,}$/);
+        });
+
+        it('anonymizes the view under functional_only', async () => {
+            await get('/pages/functional?utm_source=x&gclid=y', { referer: 'https://ref.example/' });
+            await harness.Router.WhenIdle();
+            expect(pageViews()[0]).toMatchObject({ VisitorID: null, SessionID: null, UTMSource: null, ClickID: null, ReferrerHost: null, PageURL: null });
+            expect(JSON.parse(String(pageViews()[0]['Properties']))).toMatchObject({ Consent: 'functional_only' });
+        });
+
+        it('honors Global Privacy Control and DNT', async () => {
+            await get('/pages/landing?utm_source=x', { 'sec-gpc': '1' });
+            await get('/pages/landing?utm_source=x', { dnt: '1' });
+            await harness.Router.WhenIdle();
+            expect(pageViews().every((e) => e['UTMSource'] === null && e['VisitorID'] === null)).toBe(true);
+        });
+
+        it('captures only after opt-in, and only allowlisted cookies', async () => {
+            await get('/pages/optin?utm_source=x', { cookie: '_ga=GA1.2; secret=shh' });
+            await get('/pages/optin?utm_source=y', { cookie: 'mj_consent=analytics; _ga=GA1.2; secret=shh' });
+            await harness.Router.WhenIdle();
+            const [before, after] = pageViews();
+            expect(before['UTMSource']).toBeNull();
+            expect(after['UTMSource']).toBe('y');
+            const props = JSON.parse(String(after['Properties']));
+            expect(props.CapturedCookies).toEqual({ _ga: 'GA1.2' });
+        });
+
+        it('does not record HEAD requests', async () => {
+            await fetch(`${harness.BaseURL}/pages/landing`, { method: 'HEAD', headers: { 'user-agent': BROWSER_UA } });
+            await harness.Router.WhenIdle();
+            expect(pageViews()).toHaveLength(0);
+        });
+    });
+
+    describe('PublicEdgeGuard enforcement', () => {
+        it('applies the page endpoint frame-ancestors policy and rate limit', async () => {
+            const first = await get('/pages/framed');
+            expect(first.status).toBe(200);
+            expect(first.headers.get('content-security-policy')).toContain('frame-ancestors https://cms.example.org');
+            expect(first.headers.get('x-frame-options')).toBeNull();
+            expect(first.headers.get('ratelimit-limit')).toBe('2');
+            await get('/pages/framed');
+            const third = await get('/pages/framed');
+            expect(third.status).toBe(429);
+            expect(third.headers.get('retry-after')).toBeTruthy();
+        });
+
+        it('refuses pages whose endpoint is paused', async () => {
+            harness.World.Provider.Rows('MJ: Public Endpoints')[0]['Status'] = 'Paused';
+            expect((await get('/pages/framed')).status).toBe(403);
+        });
+
+        it('refuses opaque Origin headers fail-closed', async () => {
+            expect((await get('/pages/framed', { origin: 'null' })).status).toBe(403);
+        });
+
+        it('uses a default page policy when no endpoint exists', () => {
+            const endpoint = BuildDefaultPageEndpoint({ ID: 'P', Slug: 'x' });
+            expect(endpoint).toMatchObject({ Status: 'Active', AllowAnyOrigin: true, AllowedFrameDomains: [], RequireTurnstile: false });
+        });
+    });
+
+    describe('beacon', () => {
+        it('records consented CTA clicks with the variant ID', async () => {
+            const res = await fetch(`${harness.BaseURL}/pages/_beacon`, {
+                method: 'POST',
+                headers: { 'content-type': 'text/plain', 'user-agent': BROWSER_UA },
+                body: JSON.stringify({ PageID: harness.World.Pages['split']['ID'], EventType: 'Page CTA', VariantKey: 'B', SessionID: 'abcdefghijklmnop', Properties: { Label: 'Join <b>', 'bad key': 1 } }),
+            });
+            expect(res.status).toBe(204);
+            await harness.Router.WhenIdle();
+            const event = harness.World.Provider.Rows('MJ: Engagement Events').find((e) => e['EventType'] === 'Page CTA');
+            expect(event).toMatchObject({ SplitTestVariantID: VARIANT_B_ID, SessionID: 'abcdefghijklmnop', IsMachineEvent: false });
+            expect(JSON.parse(String(event!['Properties']))).toEqual({ Label: 'Join b', VariantKey: 'B', Source: 'beacon' });
+        });
+
+        it('rejects malformed payloads and unpublished pages', async () => {
+            const bad = await fetch(`${harness.BaseURL}/pages/_beacon`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{"EventType":"Page View"}' });
+            expect(bad.status).toBe(400);
+            const draft = await fetch(`${harness.BaseURL}/pages/_beacon`, { method: 'POST', headers: { 'content-type': 'text/plain', 'user-agent': BROWSER_UA }, body: JSON.stringify({ PageID: harness.World.Pages['draft']['ID'], EventType: 'Page CTA' }) });
+            expect(draft.status).toBe(404);
+            await harness.Router.WhenIdle();
+            expect(harness.World.Provider.Rows('MJ: Engagement Events')).toHaveLength(0);
+        });
+
+        it('validates beacon payloads', () => {
+            expect(ParseBeaconPayload('nope')).toBeNull();
+            expect(ParseBeaconPayload(JSON.stringify({ PageID: 'x', EventType: 'Page CTA' }))).toBeNull();
+            expect(ParseBeaconPayload(JSON.stringify({ PageID: '5A000000-0000-0000-0000-000000000001', EventType: 'Page View' }))).toBeNull();
+            expect(ParseBeaconPayload(JSON.stringify({ PageID: '5A000000-0000-0000-0000-000000000001', EventType: 'Form Start', VariantKey: '../x' }))).toMatchObject({ EventType: 'Form Start', VariantKey: null });
+        });
+    });
+});
+
+describe('pages request helpers', () => {
+    it('normalizes hostnames from Host and (only when trusted) X-Forwarded-Host', () => {
+        const req = { headers: { host: 'API.example.org:4000', 'x-forwarded-host': 'events.example.org' } };
+        expect(ResolveRequestHostname(req, false)).toBe('api.example.org');
+        expect(ResolveRequestHostname(req, true)).toBe('events.example.org');
+        expect(ResolveRequestHostname({ headers: { host: 'evil.com/../x' } }, false)).toBeNull();
+    });
+
+    it('matches redirects exactly and rejects unsafe targets', () => {
+        const redirects = [{ FromPath: '/a/', ToURL: 'https://x.org/b', StatusCode: 302 as const }, { FromPath: '/c', ToURL: '//evil.com' }, { FromPath: '/d', ToURL: 'https://x.org/\r\nSet-Cookie: a=b' }];
+        expect(MatchDomainRedirect(redirects, '/A')).toEqual({ Location: 'https://x.org/b', StatusCode: 302 });
+        expect(MatchDomainRedirect(redirects, '/c')).toBeNull();
+        expect(MatchDomainRedirect(redirects, '/d')).toBeNull();
+        expect(MatchDomainRedirect(redirects, '/zzz')).toBeNull();
+    });
+
+    it('filters domain response headers', () => {
+        expect(SanitizeDomainResponseHeaders({ 'X-Ok': 'yes', 'Set-Cookie': 'a=b', 'X-Inject': 'a\r\nb', 'Bad Name': 'x', 'Strict-Transport-Security': 'max-age=1' })).toEqual({ 'X-Ok': 'yes', 'Strict-Transport-Security': 'max-age=1' });
+    });
+
+    it('splits wildcard segments', () => {
+        expect(SplitPageSegments(['Summit', 'Agenda'])).toEqual(['summit', 'agenda']);
+        expect(SplitPageSegments('a//b/%E0%A4%A')).toEqual(['a', 'b']);
+    });
+});
+
+describe('EvaluatePageConsent', () => {
+    const base = { Cookies: {}, PrivacySignal: false };
+    it.each([
+        [{ ConsentMode: 'functional_only' as const }, {}, null, false, 'functional_only'],
+        [{ ConsentMode: 'require_opt_in' as const }, {}, null, false, 'opt_in_required'],
+        [{ ConsentMode: 'require_opt_in' as const }, { mj_consent: 'all' }, null, true, 'granted'],
+        [{ ConsentMode: 'opt_out' as const }, { mj_consent: 'functional' }, null, false, 'opted_out'],
+        [{ ConsentMode: 'opt_out' as const }, {}, null, true, 'default_opt_out'],
+        [null, {}, 'DE', false, 'opt_in_required'],
+        [null, {}, 'US', true, 'default_opt_out'],
+        [null, { mj_consent: 'analytics' }, 'FR', true, 'granted'],
+    ])('%j cookies=%j country=%s → analytics %s (%s)', (config, cookies, country, analytics, reason) => {
+        const decision = EvaluatePageConsent({ ...base, Configuration: config, Cookies: cookies, CountryCode: country });
+        expect(decision.AnalyticsAllowed).toBe(analytics);
+        expect(decision.Reason).toBe(reason);
+    });
+
+    it('privacy signals override everything; mj_consent=none disables functional cookies', () => {
+        expect(EvaluatePageConsent({ Configuration: null, Cookies: { mj_consent: 'all' }, PrivacySignal: true }).AnalyticsAllowed).toBe(false);
+        expect(EvaluatePageConsent({ Configuration: null, Cookies: { mj_consent: 'none' }, PrivacySignal: false }).FunctionalCookiesAllowed).toBe(false);
+    });
+});
+
+describe('DefaultPagesVisitorResolver', () => {
+    it('mints a key, stores only its hash, and reuses the visitor on return', async () => {
+        const provider = CreatePagesTestProvider();
+        const resolver = new DefaultPagesVisitorResolver();
+        const first = await resolver.ResolveVisitor({ Provider: provider, ContextUser: TEST_USER, ExistingVisitorKey: null, MayMintKey: true, AnalyticsAllowed: true });
+        expect(first.VisitorID).toBeTruthy();
+        expect(first.VisitorKeyToSet).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        const stored = provider.Rows('MJ: Visitors')[0];
+        expect(stored['VisitorKeyHash']).toBe(HashVisitorKey(first.VisitorKeyToSet!));
+        expect(JSON.stringify(stored)).not.toContain(first.VisitorKeyToSet!);
+        expect(stored).toMatchObject({ IdentityConfidence: 'Anonymous', TrackingConsentState: 'Granted' });
+        const again = await resolver.ResolveVisitor({ Provider: provider, ContextUser: TEST_USER, ExistingVisitorKey: first.VisitorKeyToSet, MayMintKey: true, AnalyticsAllowed: true });
+        expect(again).toEqual({ VisitorID: first.VisitorID, VisitorKeyToSet: null });
+        expect(provider.Rows('MJ: Visitors')).toHaveLength(1);
+    });
+
+    it('never mints without functional consent and ignores malformed keys', async () => {
+        const provider = CreatePagesTestProvider();
+        const resolver = new DefaultPagesVisitorResolver();
+        expect(await resolver.ResolveVisitor({ Provider: provider, ContextUser: TEST_USER, ExistingVisitorKey: '<bad>', MayMintKey: false, AnalyticsAllowed: false })).toEqual({ VisitorID: null, VisitorKeyToSet: null });
+    });
+});
