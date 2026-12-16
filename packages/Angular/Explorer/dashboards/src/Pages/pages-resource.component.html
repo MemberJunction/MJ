@@ -1,0 +1,28 @@
+<mj-page-layout>
+  <mj-page-header Title="Pages" Icon="fa-solid fa-file-lines"
+    Subtitle="Compose, preview, version and publish public pages on your own domains">
+    <div actions>
+      <mj-refresh-button [Loading]="IsRefreshing" (Clicked)="RefreshData()"></mj-refresh-button>
+      <button mjButton Variant="primary" Size="sm" [disabled]="IsPublishing" data-testid="pages-new-page" (click)="NewPage()">
+        <i class="fa-solid fa-plus" aria-hidden="true"></i> New Page
+      </button>
+    </div>
+  </mj-page-header>
+
+  <mj-page-body>
+    <mj-pages-workspace #workspace class="pages-workspace"
+      [Provider]="ProviderToUse"
+      [SelectedPageID]="SelectedPageID"
+      [ActivePanel]="ActivePanel"
+      [PreviewVariantKey]="PreviewVariantKey"
+      [PublishingVersionID]="PublishingVersionID"
+      (SelectionChanged)="OnSelectionChanged($event)"
+      (ActivePanelChanged)="OnActivePanelChanged($event)"
+      (PreviewVariantChanged)="OnPreviewVariantChanged($event)"
+      (AfterDraftSave)="OnAfterDraftSave($event)"
+      (PagePublished)="OnPagePublished($event)"
+      (RecordOpenRequested)="OnRecordOpenRequested($event)"
+      (StateChange)="OnWorkspaceStateChange()">
+    </mj-pages-workspace>
+  </mj-page-body>
+</mj-page-layout>

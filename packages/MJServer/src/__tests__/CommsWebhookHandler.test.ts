@@ -139,11 +139,14 @@ describe('CommsWebhookHandler', () => {
     it('POST /unsubscribe validates UUIDv4 and awaits durable publish before returning 200', async () => {
         const validUuid = '550e8400-e29b-41d4-a716-446655440000';
         let resolvePublish!: () => void;
+        let markPublishStarted!: () => void;
+        const publishStarted = new Promise<void>((r) => { markPublishStarted = r; });
         let publishCompleted = false;
 
         await withServer(
             {
                 PublishActivity: async (p) => {
+                    markPublishStarted();
                     await new Promise<void>((r) => { resolvePublish = r; });
                     publishCompleted = true;
                     published.push(p);
@@ -163,8 +166,8 @@ describe('CommsWebhookHandler', () => {
                     body: 'List-Unsubscribe=One-Click',
                 });
 
-                // Give request a tick to reach PublishActivity, verify it hasn't resolved yet
-                await new Promise((r) => setTimeout(r, 20));
+                // Wait deterministically for the request to reach PublishActivity, verify it hasn't resolved yet
+                await publishStarted;
                 expect(publishCompleted).toBe(false);
                 resolvePublish();
 

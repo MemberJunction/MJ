@@ -164,6 +164,7 @@
     "@memberjunction/search-engine": "6.3.0-edge.5",
     "@memberjunction/server": "6.3.0-edge.5",
     "@memberjunction/server-extensions-core": "6.3.0-edge.5",
+    "@memberjunction/split-tests": "6.3.0-edge.5",
     "@memberjunction/storage": "6.3.0-edge.5",
     "@memberjunction/tag-engine-base": "6.3.0-edge.5",
     "@memberjunction/task-graph": "6.3.0-edge.5",
@@ -178,9 +179,9 @@
     "cosmiconfig": "^9.0.0"
   },
   "devDependencies": {
+    "@memberjunction/global": "6.3.0-edge.5",
     "@types/node": "^24.10.11",
-    "typescript": "^5.9.3",
-    "@memberjunction/global": "6.3.0-edge.5"
+    "typescript": "^5.9.3"
   },
   "files": [
     "dist/**/*"
