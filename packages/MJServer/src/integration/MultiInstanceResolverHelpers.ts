@@ -132,12 +132,15 @@ export function CheckLegacySharedTableOverwriteConflict(
         { ID: string; Name: string; SchemaName: string; BaseTable: string; PrimaryKeys: ReadonlyArray<{ Name: string }> }
     >,
     otherActiveEntityIDs: ReadonlySet<string>,
-    derivedSchemaName?: string
+    derivedSchemaName?: string,
+    instanceCode?: string | null,
+    otherActiveCodedEntityIDs?: ReadonlySet<string>
 ): string | null {
     const mode = (storageMode ?? 'Shared').trim();
     if (mode !== 'Shared') {
         return null;
     }
+    const thisHasInstanceCode = (instanceCode ?? '').trim().length > 0;
     const scopedSchema = derivedSchemaName?.trim().toLowerCase();
     for (const target of targetTables) {
         if (scopedSchema && target.SchemaName.toLowerCase() !== scopedSchema) {
@@ -150,11 +153,16 @@ export function CheckLegacySharedTableOverwriteConflict(
             pk => pk.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
         );
         if (hasInstancePK) continue;
-        if (otherActiveEntityIDs.has(existing.ID.toLowerCase())) {
+        const entityIdLower = existing.ID.toLowerCase();
+        if (otherActiveEntityIDs.has(entityIdLower)) {
+            // Grandfather pre-#7592 NULL-code connections when every active sibling on the table is also NULL-code.
+            if (!thisHasInstanceCode && otherActiveCodedEntityIDs && !otherActiveCodedEntityIDs.has(entityIdLower)) {
+                continue;
+            }
             return (
                 `LEGACY_SHARED_TABLE_CONFLICT: Cannot apply connection '${companyIntegrationID}' in Shared storage mode ` +
                 `because table ${existing.SchemaName}.${existing.BaseTable} (${existing.Name}) is already mapped by another active connection ` +
-                `and does not include ${INSTANCE_CODE_COLUMN} in its primary key. Use StorageMode='Per Instance' or migrate the table to a composite key first.`
+                `and does not include ${INSTANCE_CODE_COLUMN} in its primary key. Run 'mj integrations upgrade-shared' to migrate the table to a composite key in place, or use StorageMode='Per Instance'.`
             );
         }
     }

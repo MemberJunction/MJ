@@ -970,6 +970,32 @@ Key flags: `--dir <path>`, `--major <n>`, `--ref <git-ref>`, `--from <path>`, `-
 
 ---
 
+### mj integrations
+
+Manage and upgrade integration schemas and multi-instance connector setups.
+
+#### mj integrations upgrade-shared
+
+Generate an idempotent SQL migration (and optional `additionalSchemaInfo.json` update) that upgrades legacy `Shared`-mode integration mirror tables from single-column natural primary keys to composite `(natural_pk, __mj_integration_InstanceCode)` keys in place without requiring a full re-sync.
+
+```bash
+# Preview the upgrade plan and SQL for all legacy Bill.com Shared connections
+mj integrations upgrade-shared --integration "Bill.com" --dry-run
+
+# Write the SQL migration file and update additionalSchemaInfo.json
+mj integrations upgrade-shared \
+  --integration "Bill.com" \
+  --map "Bill.com - Alpha=alpha" \
+  --map "Bill.com - Beta=beta" \
+  --output ./migrations/v6/V202612161600__v6.3.x__Upgrade_BillCom_MultiInstance.sql \
+  --additional-schema-info ./config/additionalSchemaInfo.json \
+  --write-schema-info
+```
+
+Key flags: `-i, --integration <name-or-id>`, `-m, --map <id-or-name=code>` (repeatable), `-o, --output <path>`, `--additional-schema-info <path>`, `--write-schema-info`, `--default-unmapped-code <code>`, `-p, --platform <sqlserver|postgresql>`, `--dry-run`.
+
+---
+
 ### mj migrate
 
 Create, execute, convert, and rebake database migrations (powered by [Skyway](https://github.com/MemberJunction/skyway)). See [`guides/MIGRATION_CODEGEN_WORKFLOW_GUIDE.md`](../../guides/MIGRATION_CODEGEN_WORKFLOW_GUIDE.md).

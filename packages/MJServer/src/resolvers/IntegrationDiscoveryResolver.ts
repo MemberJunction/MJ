@@ -4565,23 +4565,62 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
 
         const idList = Array.from(new Set(candidateEntityIDs)).map(id => `'${sqlUuid(id, 'entityID')}'`).join(',');
         const rv = new RunView();
-        const otherMaps = await rv.RunView<{ EntityID: string }>({
+        const otherMaps = await rv.RunView<{ CompanyIntegrationID: string; EntityID: string }>({
             EntityName: 'MJ: Company Integration Entity Maps',
             ExtraFilter: `CompanyIntegrationID <> '${sqlUuid(companyIntegration.ID, 'companyIntegrationID')}' AND EntityID IN (${idList}) AND Status='Active' AND SyncEnabled=1`,
-            Fields: ['EntityID'],
+            Fields: ['CompanyIntegrationID', 'EntityID'],
             ResultType: 'simple',
             BypassCache: true,
+            IgnoreMaxRows: true,
         }, user);
-        const otherActiveEntityIDs = new Set<string>(
-            (otherMaps.Success ? otherMaps.Results : []).map(r => String(r.EntityID).toLowerCase())
-        );
+        const siblingMaps = otherMaps.Success ? otherMaps.Results : [];
+        if (siblingMaps.length === 0) return;
+
+        // Only count sibling connections that are themselves active (IsActive = 1).
+        const siblingCIIds = Array.from(new Set(siblingMaps.map(r => String(r.CompanyIntegrationID)).filter(Boolean)));
+        const siblingIdList = siblingCIIds.map(id => `'${sqlUuid(id, 'companyIntegrationID')}'`).join(',');
+        const activeSiblingsRes = await rv.RunView<{ ID: string; InstanceCode: string | null }>({
+            EntityName: 'MJ: Company Integrations',
+            ExtraFilter: `ID IN (${siblingIdList}) AND IsActive=1`,
+            Fields: ['ID', 'InstanceCode'],
+            ResultType: 'simple',
+            BypassCache: true,
+            IgnoreMaxRows: true,
+        }, user);
+
+        const activeSiblingHasCode = new Map<string, boolean>();
+        if (activeSiblingsRes.Success) {
+            for (const ci of activeSiblingsRes.Results) {
+                if (!ci.ID) continue;
+                activeSiblingHasCode.set(String(ci.ID).toLowerCase(), (ci.InstanceCode ?? '').trim().length > 0);
+            }
+        } else {
+            for (const id of siblingCIIds) {
+                activeSiblingHasCode.set(id.toLowerCase(), true);
+            }
+        }
+
+        const otherActiveEntityIDs = new Set<string>();
+        const otherActiveCodedEntityIDs = new Set<string>();
+        for (const r of siblingMaps) {
+            const ciKey = String(r.CompanyIntegrationID).toLowerCase();
+            if (!activeSiblingHasCode.has(ciKey)) continue;
+            const entKey = String(r.EntityID).toLowerCase();
+            otherActiveEntityIDs.add(entKey);
+            if (activeSiblingHasCode.get(ciKey)) {
+                otherActiveCodedEntityIDs.add(entKey);
+            }
+        }
+
         const conflictMsg = CheckLegacySharedTableOverwriteConflict(
             companyIntegration.ID,
             companyIntegration.StorageMode,
             targetConfigs,
             existingByKey,
             otherActiveEntityIDs,
-            derivedSchemaName
+            derivedSchemaName,
+            companyIntegration.InstanceCode,
+            otherActiveCodedEntityIDs
         );
         if (conflictMsg) {
             throw new Error(conflictMsg);

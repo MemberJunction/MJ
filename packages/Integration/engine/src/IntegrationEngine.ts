@@ -1985,26 +1985,78 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             EntityName: 'MJ: Company Integration Entity Maps',
             ExtraFilter: `CompanyIntegrationID <> '${EscapeSQLString(companyIntegration.ID)}' AND EntityID IN (${entityIdList}) AND Status='Active' AND SyncEnabled=1`,
             Fields: ['CompanyIntegrationID', 'EntityID'],
-            MaxRows: 1,
-            SkipTotalRowCount: true,
             ResultType: 'simple',
             BypassCache: true,
+            IgnoreMaxRows: true,
         }, contextUser);
 
-        const conflictingRow = otherMaps.Success
-            ? otherMaps.Results.find(
-                r => r.CompanyIntegrationID && !UUIDsEqual(r.CompanyIntegrationID, companyIntegration.ID)
-            )
-            : undefined;
-        if (conflictingRow) {
-            const conflictId = conflictingRow.EntityID;
-            const conflict = legacyEntities.find(e => UUIDsEqual(e.EntityID, conflictId)) ?? legacyEntities[0];
-            throw new Error(
-                `LEGACY_SHARED_TABLE_CONFLICT: Cannot sync connection '${companyIntegration.ID}' in Shared storage mode ` +
-                `because table ${conflict.SchemaName}.${conflict.BaseTable} (${conflict.Name}) is already mapped by another active connection ` +
-                `and does not include ${INSTANCE_CODE_COLUMN} in its primary key. Use StorageMode='Per Instance' or migrate the table to a composite key first.`
-            );
+        if (!otherMaps.Success || otherMaps.Results.length === 0) {
+            return;
         }
+        const siblingMapRows = otherMaps.Results.filter(
+            r => r.CompanyIntegrationID && !UUIDsEqual(r.CompanyIntegrationID, companyIntegration.ID)
+        );
+        if (siblingMapRows.length === 0) {
+            return;
+        }
+
+        // Only count sibling connections that are themselves active (IsActive = 1) so paused
+        // connections whose maps remain Active do not block active syncs.
+        const siblingCIIds = Array.from(new Set(siblingMapRows.map(r => r.CompanyIntegrationID)));
+        const siblingIdList = siblingCIIds.map(id => `'${EscapeSQLString(id)}'`).join(',');
+        const activeSiblingsRes = await rv.RunView<{ ID: string; InstanceCode: string | null }>({
+            EntityName: 'MJ: Company Integrations',
+            ExtraFilter: `ID IN (${siblingIdList}) AND IsActive=1`,
+            Fields: ['ID', 'InstanceCode'],
+            ResultType: 'simple',
+            BypassCache: true,
+            IgnoreMaxRows: true,
+        }, contextUser);
+
+        const activeSiblingHasCode = new Map<string, boolean>();
+        if (activeSiblingsRes.Success) {
+            for (const ci of activeSiblingsRes.Results) {
+                if (!ci.ID) continue;
+                activeSiblingHasCode.set(ci.ID.toLowerCase(), (ci.InstanceCode ?? '').trim().length > 0);
+            }
+        } else {
+            // Fail closed if sibling active-state lookup fails while any connection is coded.
+            for (const id of siblingCIIds) {
+                activeSiblingHasCode.set(id.toLowerCase(), true);
+            }
+        }
+
+        const activeConflictRows = siblingMapRows.filter(
+            r => activeSiblingHasCode.has(r.CompanyIntegrationID.toLowerCase())
+        );
+        if (activeConflictRows.length === 0) {
+            return;
+        }
+
+        // Grandfather pre-#7592 legacy setups where every active connection sharing the single-PK
+        // table has InstanceCode = NULL (e.g., integrations with globally unique IDs across accounts).
+        const anyCodedSibling = activeConflictRows.some(
+            r => activeSiblingHasCode.get(r.CompanyIntegrationID.toLowerCase()) === true
+        );
+        if (!hasInstanceCode && !anyCodedSibling) {
+            const first = legacyEntities.find(e => UUIDsEqual(e.EntityID, activeConflictRows[0].EntityID)) ?? legacyEntities[0];
+            console.warn(
+                `[IntegrationEngine] Legacy Shared connection '${companyIntegration.ID}' (InstanceCode = NULL) ` +
+                `shares single-PK table ${first.SchemaName}.${first.BaseTable} (${first.Name}) with other legacy NULL-code connection(s). ` +
+                `Run 'mj integrations upgrade-shared' to migrate these tables to a composite key before adding new connections.`
+            );
+            return;
+        }
+
+        const conflictRow = activeConflictRows.find(
+            r => hasInstanceCode || activeSiblingHasCode.get(r.CompanyIntegrationID.toLowerCase()) === true
+        ) ?? activeConflictRows[0];
+        const conflict = legacyEntities.find(e => UUIDsEqual(e.EntityID, conflictRow.EntityID)) ?? legacyEntities[0];
+        throw new Error(
+            `LEGACY_SHARED_TABLE_CONFLICT: Cannot sync connection '${companyIntegration.ID}' in Shared storage mode ` +
+            `because table ${conflict.SchemaName}.${conflict.BaseTable} (${conflict.Name}) is already mapped by another active connection ` +
+            `and does not include ${INSTANCE_CODE_COLUMN} in its primary key. Run 'mj integrations upgrade-shared' to migrate the table to a composite key in place, or use StorageMode='Per Instance'.`
+        );
     }
 
     /** Safely resolves an EntityInfo by ID or name across both full and mock metadata providers. */
