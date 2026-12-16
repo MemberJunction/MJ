@@ -67,7 +67,10 @@ export function WireLiveKitWebhookEgressHandler(options: WireLiveKitWebhookEgres
       const contextUser = resolveSystemUser();
       const roomName = egress.RoomName || event.RoomName;
 
-      const isTrackEgress = egress.EgressType === 'track' || egress.EgressType === 'track_composite' || egress.RecordingMode === 'PerTrack';
+      const isTrackEgress =
+        egress.EgressType === 'track' ||
+        egress.EgressType === 'track_composite' ||
+        Boolean(egress.TrackID && egress.TrackID.trim() !== '');
       const recordingMode = egress.RecordingMode ?? (isTrackEgress ? 'PerTrack' : undefined);
 
       if (egress.IsFailed && !egress.IsCompleted) {
@@ -81,6 +84,7 @@ export function WireLiveKitWebhookEgressHandler(options: WireLiveKitWebhookEgres
               EgressID: egress.EgressID,
               RoomName: roomName,
               ...(recordingMode ? { RecordingMode: recordingMode } : {}),
+              ...(egress.EgressType ? { EgressType: egress.EgressType } : {}),
               ...(egress.TrackID ? { TrackID: egress.TrackID } : {}),
               IsFailed: true,
               ErrorMessage: failureReason,
@@ -119,6 +123,8 @@ export function WireLiveKitWebhookEgressHandler(options: WireLiveKitWebhookEgres
           OutputSizeBytes: egress.OutputSizeBytes,
           OutputDurationMs: egress.OutputDurationMs,
           ...(recordingMode ? { RecordingMode: recordingMode } : {}),
+          ...(egress.EgressType ? { EgressType: egress.EgressType } : {}),
+          ...(isTrackEgress ? { IsTrackEgress: true } : {}),
           ...(egress.TrackID ? { TrackID: egress.TrackID } : {}),
         },
         contextUser,

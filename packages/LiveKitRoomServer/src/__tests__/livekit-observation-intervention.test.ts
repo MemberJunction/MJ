@@ -187,7 +187,9 @@ describe('LiveKit Room Observation & Intervention Primitives', () => {
           canPublishData: false,
           canPublishSources: [TrackSource.MICROPHONE],
           hidden: false,
+          recorder: false,
           canUpdateMetadata: false,
+          agent: false,
           canSubscribeMetrics: false,
           canManageAgentSession: false,
         },
@@ -228,7 +230,9 @@ describe('LiveKit Room Observation & Intervention Primitives', () => {
           canPublishData: false,
           canPublishSources: [TrackSource.MICROPHONE],
           hidden: true,
+          recorder: false,
           canUpdateMetadata: false,
+          agent: false,
           canSubscribeMetrics: false,
           canManageAgentSession: false,
         },
@@ -263,7 +267,7 @@ describe('LiveKit Room Observation & Intervention Primitives', () => {
       expect(result).toEqual({ Success: true });
       expect(listParticipants).toHaveBeenCalledWith('call-room-1');
       expect(updateParticipant).toHaveBeenCalledWith('call-room-1', 'observer-user-1', {
-        permission: {
+        permission: expect.objectContaining({
           canSubscribe: true,
           canPublish: true,
           canPublishData: false,
@@ -272,7 +276,51 @@ describe('LiveKit Room Observation & Intervention Primitives', () => {
           canUpdateMetadata: false,
           canSubscribeMetrics: false,
           canManageAgentSession: false,
+        }),
+      });
+    });
+
+    it('preserves recorder and agent flags alongside all existing ParticipantPermission fields', async () => {
+      const existing = new ParticipantInfo({
+        identity: 'agent-recorder-1',
+        permission: {
+          canSubscribe: true,
+          canPublish: false,
+          canPublishData: true,
+          canPublishSources: [TrackSource.MICROPHONE],
+          hidden: false,
+          recorder: true,
+          canUpdateMetadata: false,
+          agent: true,
+          canSubscribeMetrics: true,
+          canManageAgentSession: true,
         },
+      });
+      const { client, updateParticipant } = makeParticipantClient({
+        getParticipantResult: existing,
+      });
+      const service = new LiveKitParticipantService(CONFIG, client);
+
+      const result = await service.UpdateParticipantPermissions({
+        RoomName: 'call-room-1',
+        Identity: 'agent-recorder-1',
+        CanPublish: true,
+      });
+
+      expect(result).toEqual({ Success: true });
+      expect(updateParticipant).toHaveBeenCalledWith('call-room-1', 'agent-recorder-1', {
+        permission: expect.objectContaining({
+          canSubscribe: true,
+          canPublish: true,
+          canPublishData: true,
+          canPublishSources: [TrackSource.MICROPHONE],
+          hidden: false,
+          recorder: true,
+          canUpdateMetadata: false,
+          agent: true,
+          canSubscribeMetrics: true,
+          canManageAgentSession: true,
+        }),
       });
     });
 

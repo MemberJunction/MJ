@@ -57,6 +57,7 @@ import { UserCache } from '@memberjunction/generic-database-provider';
 import {
   NormalizeRecordingMode,
   RecordingMimeTypeForMode,
+  type WebhookEgressType,
   type MeetingRecordingMode,
 } from '@memberjunction/livekit-room-server';
 import { FileStorageEngine } from '@memberjunction/storage';
@@ -86,7 +87,11 @@ export interface EgressRecordingResult {
   OutputDurationMs?: number;
   /** Canonical capture mode: `'Composite'` (default), `'AudioOnly'`, or `'PerTrack'`. */
   RecordingMode?: MeetingRecordingMode;
-  /** LiveKit track SID (`TR_...`) when {@link RecordingMode} is `'PerTrack'`. */
+  /** LiveKit egress request type (`'room_composite'`, `'track'`, `'track_composite'`, etc.) when known. */
+  EgressType?: WebhookEgressType;
+  /** Explicit flag indicating a per-track egress that must never stamp Conversations or MeetingRecordingSegments. */
+  IsTrackEgress?: boolean;
+  /** LiveKit track SID (`TR_...`) for per-track egresses. */
   TrackID?: string;
   /** Optional explicit MIME content type override (e.g. `'audio/ogg'`, `'audio/mp4'`, `'video/mp4'`). */
   ContentType?: string;
@@ -202,6 +207,20 @@ export function ResolveRecordingContentType(egress: EgressRecordingResult): stri
  * @param provider The metadata provider servicing this request.
  * @param options Optional storage overrides and conversation-stamping behavior.
  */
+/**
+ * Returns true when `egress` represents a LiveKit per-track / track-composite egress (as opposed to a
+ * room-composite egress, including Meet's `RecordingMode: 'PerTrack'` room-composite recordings).
+ */
+function isTrackEgressRecording(egress: EgressRecordingResult): boolean {
+  if (egress.IsTrackEgress === true) {
+    return true;
+  }
+  if (egress.EgressType === 'track' || egress.EgressType === 'track_composite') {
+    return true;
+  }
+  return Boolean(egress.TrackID && egress.TrackID.trim() !== '');
+}
+
 export async function RegisterEgressRecordingFile(
   egress: EgressRecordingResult,
   contextUser: UserInfo,
@@ -210,8 +229,8 @@ export async function RegisterEgressRecordingFile(
 ): Promise<EgressRecordingRegistrationResult> {
   try {
     const systemUser = UserCache.Instance.GetSystemUser() ?? contextUser;
-    const isPerTrack = NormalizeRecordingMode(egress.RecordingMode) === 'PerTrack';
-    const resolveMeetingConversation = Boolean(options?.ResolveMeetingConversation) && !isPerTrack;
+    const isTrackEgress = isTrackEgressRecording(egress);
+    const resolveMeetingConversation = Boolean(options?.ResolveMeetingConversation) && !isTrackEgress;
     const existingSegment = resolveMeetingConversation
       ? await findRecordingSegmentByEgressID(egress.EgressID, systemUser, provider)
       : null;
@@ -311,7 +330,7 @@ export async function RegisterEgressRecordingFile(
           };
         }
       }
-    } else if (!isPerTrack && options?.ConversationID && options.ConversationID.trim() !== '') {
+    } else if (!isTrackEgress && options?.ConversationID && options.ConversationID.trim() !== '') {
       // Validate explicit ConversationID BEFORE creating any MJ: Files row so a bad ID never leaves an orphan file.
       conversationID = options.ConversationID.trim();
       explicitConversationEntity = await provider.GetEntityObject<MJConversationEntity>(CONVERSATION_ENTITY, contextUser);

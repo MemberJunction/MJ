@@ -27,6 +27,7 @@ import {
   NormalizeRecordingMode,
   RecordingMimeTypeForMode,
   type EgressStorageSink,
+  type WebhookEgressType,
   type MeetingRecordingMode,
   type RecordingFileType,
   type RecordingInfo,
@@ -186,7 +187,11 @@ export interface StopAndRegisterEgressRecordingParams {
   EgressID: string;
   /** Canonical recording capture mode (`'Composite'`, `'AudioOnly'`, or `'PerTrack'`). */
   RecordingMode?: MeetingRecordingMode;
-  /** LiveKit track SID (`TR_...`) when {@link RecordingMode} is `'PerTrack'`. */
+  /** Optional LiveKit egress request type (`'room_composite'`, `'track'`, `'track_composite'`, etc.). */
+  EgressType?: WebhookEgressType;
+  /** Explicit flag indicating a per-track egress that must never stamp Conversations or MeetingRecordingSegments. */
+  IsTrackEgress?: boolean;
+  /** LiveKit track SID (`TR_...`) for per-track egresses. */
   TrackID?: string;
   /** Optional explicit MIME content type override for the `MJ: Files` row. */
   ContentType?: string;
@@ -783,6 +788,8 @@ export async function StopAndRegisterEgressRecording(
       OutputLocation: info.OutputLocation,
       OutputSizeBytes: info.OutputSizeBytes,
       RecordingMode: params.RecordingMode,
+      EgressType: params.EgressType,
+      IsTrackEgress: params.IsTrackEgress,
       TrackID: params.TrackID,
       ContentType: params.ContentType,
       FileName: params.FileName,

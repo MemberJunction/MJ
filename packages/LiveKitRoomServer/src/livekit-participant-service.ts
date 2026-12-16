@@ -84,16 +84,7 @@ export interface ParticipantUpdateClientLike {
       attributes?: Record<string, string>;
       metadata?: string;
       name?: string;
-      permission?: {
-        canPublish?: boolean;
-        canSubscribe?: boolean;
-        canPublishData?: boolean;
-        canPublishSources?: TrackSource[];
-        hidden?: boolean;
-        canUpdateMetadata?: boolean;
-        canSubscribeMetrics?: boolean;
-        canManageAgentSession?: boolean;
-      };
+      permission?: Partial<ParticipantPermission>;
     },
   ) => Promise<Partial<ParticipantInfo> | ParticipantInfo | void>;
   mutePublishedTrack?: RoomServiceClient['mutePublishedTrack'];
@@ -788,33 +779,40 @@ export class LiveKitParticipantService {
   }
 
   /**
-   * Merges requested permission changes onto the participant's full current `ParticipantPermission` set so
-   * LiveKit's atomic permission replacement never zeroes omitted fields (such as `canSubscribe` or `hidden`).
-   * Preserves existing `canUpdateMetadata` without ever escalating it.
+   * Merges requested permission changes onto a full copy of the participant's current `ParticipantPermission`
+   * so LiveKit's atomic permission replacement preserves every existing field (including `canSubscribe`,
+   * `hidden`, `recorder`, `agent`, `canUpdateMetadata`, `canSubscribeMetrics`, `canManageAgentSession`, and
+   * any future protocol fields). Never sets `canUpdateMetadata` from caller input.
    */
   private mergeParticipantPermission(
     current: ParticipantPermission,
     patch: Partial<ParticipantPermission>,
-  ): {
-    canSubscribe: boolean;
-    canPublish: boolean;
-    canPublishData: boolean;
-    canPublishSources: TrackSource[];
-    hidden: boolean;
-    canUpdateMetadata: boolean;
-    canSubscribeMetrics: boolean;
-    canManageAgentSession: boolean;
-  } {
-    return {
-      canSubscribe: patch.canSubscribe ?? current.canSubscribe ?? false,
-      canPublish: patch.canPublish ?? current.canPublish ?? false,
-      canPublishData: patch.canPublishData ?? current.canPublishData ?? false,
-      canPublishSources: patch.canPublishSources ?? [...(current.canPublishSources ?? [])],
-      hidden: patch.hidden ?? current.hidden ?? false,
-      canUpdateMetadata: current.canUpdateMetadata ?? false,
-      canSubscribeMetrics: current.canSubscribeMetrics ?? false,
-      canManageAgentSession: current.canManageAgentSession ?? false,
-    };
+  ): Partial<ParticipantPermission> {
+    const merged: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(current)) {
+      if (key.startsWith('$') || typeof value === 'function') {
+        continue;
+      }
+      merged[key] = Array.isArray(value) ? [...value] : value;
+    }
+
+    const permission: Partial<ParticipantPermission> = merged;
+    if (patch.canSubscribe !== undefined) {
+      permission.canSubscribe = patch.canSubscribe;
+    }
+    if (patch.canPublish !== undefined) {
+      permission.canPublish = patch.canPublish;
+    }
+    if (patch.canPublishData !== undefined) {
+      permission.canPublishData = patch.canPublishData;
+    }
+    if (patch.canPublishSources !== undefined) {
+      permission.canPublishSources = [...patch.canPublishSources];
+    }
+    if (patch.hidden !== undefined) {
+      permission.hidden = patch.hidden;
+    }
+    return permission;
   }
 
   /** Evaluates the fail-closed SIP whisper feature gate for `UpdateTrackSubscriptions`. */
