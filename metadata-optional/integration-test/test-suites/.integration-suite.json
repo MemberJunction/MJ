@@ -3103,6 +3103,17 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT239 - AI Configuration Vendor Ranking and CLI Failover",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C6B6F980-4CEA-416B-8DFB-C4AAB7982820"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT238 - Lists and User Views Full Stack (GraphQL)",
             "Sequence": 88,
             "Status": "Active"

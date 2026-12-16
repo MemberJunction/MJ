@@ -12899,19 +12899,55 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     }
 
     private readEntityOrISAParentValue(entity: BaseEntity, fieldName: string): unknown {
-        const direct = entity.Get(fieldName);
+        const direct = this.readRawEntityFieldValue(entity, fieldName);
         if (direct !== undefined) {
             return direct;
         }
         const visited = new Set<BaseEntity>([entity]);
         for (let cur = entity.ISAParent; cur && !visited.has(cur); cur = cur.ISAParent) {
             visited.add(cur);
-            const val = cur.Get(fieldName);
+            const val = this.readRawEntityFieldValue(cur, fieldName);
             if (val !== undefined) {
                 return val;
             }
         }
         return undefined;
+    }
+
+    /**
+     * Reads a field's raw `EntityField.Value` for framework-internal write-side RLS evaluation.
+     *
+     * Deliberately bypasses `BaseEntity.Get()`: `Get()` runs the field-level-security read gate
+     * (`assertFieldReadable`) and throws `FieldSecurityError` for a column the current user may
+     * not read. The synthetic `newrow` projects EVERY physical column, so an entity combining
+     * write-side RLS with an FLS read-denied column (e.g. `MJ: Meetings.PasscodeHash`) would
+     * otherwise fail every save by a restricted user. `BaseEntity` documents that save/RLS
+     * machinery reads `EntityField.Value` directly; hydration leaves denied values empty for a
+     * restricted user, so no denied value can leak through this read. The value never leaves
+     * the server — it is bound as a parameter of the RLS check query.
+     *
+     * Mirrors `Get()` otherwise: IS-A parent-owned fields route to the authoritative parent
+     * instance, and string/number dates convert to `Date` (without mutating the field). Returns
+     * `undefined` when the field does not exist on this instance so the caller's IS-A parent
+     * walk still runs. Falls back to `Get()` only for lightweight stubs without `GetFieldByName`.
+     */
+    private readRawEntityFieldValue(entity: BaseEntity, fieldName: string): unknown {
+        if (typeof entity.GetFieldByName !== 'function') {
+            return entity.Get(fieldName);
+        }
+        const parent = entity.ISAParent;
+        if (parent && parent !== entity && entity.EntityInfo?.ParentEntityFieldNames?.has(fieldName)) {
+            return this.readRawEntityFieldValue(parent, fieldName);
+        }
+        const field = entity.GetFieldByName(fieldName);
+        if (!field) {
+            return undefined;
+        }
+        const value: unknown = field.Value;
+        if (field.EntityFieldInfo?.TSType === EntityFieldTSType.Date && (typeof value === 'string' || typeof value === 'number')) {
+            return new Date(value);
+        }
+        return value;
     }
 
     private static parsePersistedComputedRecordUuid(rawValue: unknown): string | null {
@@ -13016,19 +13052,28 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     boundValue = num;
                 }
 
-                parameters.push(new NamedQueryParameter(paramName, boundValue));
                 const baseType = field.Type;
+                let projectionType: string | undefined;
                 if (baseType && baseType.trim().length > 0) {
                     const isBinary = /^(var)?binary$/i.test(baseType.trim());
                     const charLength = field.Length === -1 || isBinary ? field.Length : field.MaxLength;
                     const mapped = dialect?.MapDataTypeToString(baseType, charLength, field.Precision, field.Scale);
-                    const mappedType = mapped ?? field.SQLFullType ?? baseType;
-                    parts.push(`CAST(${placeholder} AS ${mappedType}) AS ${this.QuoteIdentifier(field.Name)}`);
+                    projectionType = mapped ?? field.SQLFullType ?? baseType;
                 } else if (field.SQLFullType && field.SQLFullType.trim().length > 0) {
-                    parts.push(`CAST(${placeholder} AS ${field.SQLFullType}) AS ${this.QuoteIdentifier(field.Name)}`);
-                } else {
-                    parts.push(`${placeholder} AS ${this.QuoteIdentifier(field.Name)}`);
+                    projectionType = field.SQLFullType;
                 }
+
+                // The CAST types the projected column, but SQL Server also keys the plan on the
+                // input declaration. Inferring nvarchar(n) from each message length recompiles the
+                // same permission check. Only pin unbounded Unicode text, never truncate to a width.
+                if (typeof boundValue === 'string' && projectionType?.toUpperCase() === 'NVARCHAR(MAX)' &&
+                    this.CanBindTypedParameterSQLType(projectionType)) {
+                    parameters.push(new TypedQueryParameter(paramName, projectionType, boundValue));
+                } else {
+                    parameters.push(new NamedQueryParameter(paramName, boundValue));
+                }
+                const expression = projectionType ? `CAST(${placeholder} AS ${projectionType})` : placeholder;
+                parts.push(`${expression} AS ${this.QuoteIdentifier(field.Name)}`);
             }
         }
 
@@ -14167,6 +14212,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             return [];
         }
 
+        const vectorProvider = new SimpleVectorServiceProvider();
         let queryVector: number[] | null = null;
         try {
             if (embeddingAIModelId) {
@@ -14175,7 +14221,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     LogError(`searchEntitiesSemanticPass: EntityDocument AIModelID="${embeddingAIModelId}" not found in AIEngine.Models. Index/query model mismatch is likely — refusing to fall back silently.`);
                     return [];
                 }
-                const result = await AIEngine.Instance.EmbedText(model, searchText, undefined, { inputType: 'query' });
+                // The index depends on the resolved document and user, not the query vector.
+                // Overlap the cold read with inference, keeping both inside the requested search.
+                const [result, ready] = await Promise.all([
+                    AIEngine.Instance.EmbedText(model, searchText, undefined, { inputType: 'query' }),
+                    contextUser ? vectorProvider.PrepareIndex(entityDocumentId, contextUser) : true,
+                ]);
+                if (!ready) return [];
                 queryVector = result?.vector ?? null;
             } else {
                 // No model on the EntityDocument — last-resort fallback to the
@@ -14186,14 +14238,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 queryVector = embed?.result?.vector ?? null;
             }
         } catch (e) {
-            LogError(`searchEntitiesSemanticPass: embedding generation threw: ${e instanceof Error ? e.message : String(e)}`);
+            LogError(`searchEntitiesSemanticPass: query embedding or index preparation failed: ${e instanceof Error ? e.message : String(e)}`);
             return [];
         }
         if (!queryVector) return [];
 
-        const vectorProvider = new SimpleVectorServiceProvider();
         const result = await vectorProvider.QueryIndex(
-            { id: entityDocumentId, vector: queryVector, topK: overFetch } as never,
+            { id: entityDocumentId, vector: queryVector, topK: overFetch },
             contextUser
         );
         if (!result.success) return [];
