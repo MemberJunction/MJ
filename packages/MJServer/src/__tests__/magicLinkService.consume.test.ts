@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vite
 // data-provider and communication stacks in at module load. Stub those out;
 // @memberjunction/core stays real (Metadata, RunView, LogError).
 vi.mock('@memberjunction/generic-database-provider', () => ({
-  UserCache: { Instance: { Users: [] } },
+  UserCache: { Instance: { Users: [], SYSTEM_USER_ID: 'inviter-1' }, SYSTEM_USER_ID: 'inviter-1' },
 }));
 vi.mock('@memberjunction/communication-engine', () => ({
   CommunicationEngine: { Instance: {} },
@@ -22,7 +22,8 @@ vi.mock('../isolatedProvider.js', () => ({
   },
 }));
 
-import { Metadata, RunView, type DatabaseProviderBase, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { Metadata, RunView, UserInfo, type DatabaseProviderBase, type IMetadataProvider, type RunViewResult } from '@memberjunction/core';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import type { MJMagicLinkInviteEntity } from '@memberjunction/core-entities';
 import type { MagicLinkConfig } from '../config.js';
 import { MagicLinkService } from '../auth/magicLink/MagicLinkService.js';
@@ -226,5 +227,91 @@ describe('MagicLinkService.RedeemInvite consume outcome mapping (#4753)', () => 
 
     expect(provisionUser).toHaveBeenCalledTimes(1);
     expect(result).toEqual(expect.objectContaining({ success: false, errorCode: 'provisioning_failed' }));
+  });
+
+  describe('meetingGuestSharing fail-closed gate', () => {
+    function makeMeetingConfig(overrides: { enabled: boolean; meetingGuestEnabled: boolean }): MagicLinkConfig {
+      return {
+        enabled: overrides.enabled,
+        rsaPrivateKey: '',
+        defaultExpiresInHours: 72,
+        sessionTokenTtlHours: 8,
+        restrictedRoleName: 'Magic Link Baseline',
+        inviteIssuerRoleNames: [],
+        grantableRoleNames: [],
+        provisioningGuard: 'block',
+        audience: 'mj-magic-link',
+        rateLimitWindowMs: 60_000,
+        redeemRateLimitMax: 20,
+        createRateLimitMax: 30,
+        artifactGuestSharing: {
+          enabled: false,
+          maxExpiresInHours: 720,
+          maxUses: 100,
+          applicationName: 'Chat',
+          resourceTypeName: 'Artifacts',
+        },
+        meetingGuestSharing: {
+          enabled: overrides.meetingGuestEnabled,
+        },
+      };
+    }
+
+    function setupMeetingShare(overrides: { enabled: boolean; meetingGuestEnabled: boolean }): MagicLinkService {
+      const inviter = Object.assign(new UserInfo(), {
+        ID: 'inviter-1',
+        Email: 'owner@example.com',
+        IsActive: true,
+        Type: 'Owner',
+      });
+      UserCache.Instance.Users.push(inviter);
+
+      const meetingInvite = Object.assign(makeInvite(), {
+        Kind: 'resource-share',
+        IdentityMode: 'anonymous',
+        ResourceTypeID: 'rt-meetings-id',
+        ResourceID: 'meeting-123',
+        Email: null,
+      });
+
+      const rtRows: Array<{ Name: string }> = [{ Name: 'MJ: Meetings' }];
+      const inviteRows = [meetingInvite];
+      vi.spyOn(RunView.prototype, 'RunView').mockImplementation(
+        async (params: { EntityName?: string }): Promise<Awaited<ReturnType<RunView['RunView']>>> => {
+          const rows = params.EntityName === 'MJ: Resource Types' ? rtRows : inviteRows;
+          return {
+            Success: true,
+            Results: rows,
+            RowCount: rows.length,
+            TotalRowCount: rows.length,
+            ExecutionTime: 0,
+            ErrorMessage: '',
+          };
+        },
+      );
+      return new MagicLinkService('https://mj.example.com', makeMeetingConfig(overrides));
+    }
+
+    afterEach(() => {
+      UserCache.Instance.Users.length = 0;
+      vi.restoreAllMocks();
+    });
+
+    it('rejects MJ: Meetings resource-share redemption when meetingGuestSharing.enabled is false even if magicLink.enabled is true', async () => {
+      const svc = setupMeetingShare({ enabled: true, meetingGuestEnabled: false });
+
+      const result = await svc.RedeemInvite(rawToken);
+      expect(result).toEqual(expect.objectContaining({ success: false, errorCode: 'invalid' }));
+      expect(provider.ExecuteSQL).not.toHaveBeenCalled();
+    });
+
+    it('allows MJ: Meetings resource-share redemption when magicLink.enabled is false and meetingGuestSharing.enabled is true', async () => {
+      const svc = setupMeetingShare({ enabled: false, meetingGuestEnabled: true });
+      provider.ExecuteSQL.mockResolvedValue([{ ID: INVITE_ID }]);
+
+      const result = await svc.RedeemInvite(rawToken);
+      expect(provider.ExecuteSQL).toHaveBeenCalledTimes(1);
+      expect(result).toEqual(expect.objectContaining({ success: false, errorCode: 'provisioning_failed' }));
+    });
   });
 });

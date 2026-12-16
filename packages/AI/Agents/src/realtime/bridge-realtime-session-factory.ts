@@ -110,6 +110,12 @@ export interface BridgeRealtimeSessionContext {
      * reports `phone` as its avatar status.
      */
     PhoneCall?: boolean;
+    /**
+     * The avatar the caller picked for this session (e.g. from the in-meeting agent picker). Flows to
+     * `params.data.preferredAvatarId` and from there into the session's config overrides
+     * (`realtime.video.avatarId`). Absent: the agent's configured avatar (if any) applies.
+     */
+    PreferredAvatarId?: string;
 }
 
 /**
@@ -197,6 +203,9 @@ function buildRealtimeData(ctx: BridgeRealtimeSessionContext): Record<string, un
     }
     if (ctx.PhoneCall === true) {
         data.realtimePhoneCall = true;
+    }
+    if (ctx.PreferredAvatarId && ctx.PreferredAvatarId.trim().length > 0) {
+        data.preferredAvatarId = ctx.PreferredAvatarId.trim();
     }
     return Object.keys(data).length > 0 ? data : undefined;
 }
