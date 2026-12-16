@@ -20,7 +20,7 @@ edge, visitor telemetry and deployment, read the
 | `PagesResourceComponent` in [`@memberjunction/ng-dashboards`](../packages/Angular/Explorer/dashboards/README.md) | L3 surface | The Pages resource in MJ Explorer, registered as `PagesResource`. No application navigation item is seeded for it — the host adds one with `DriverClass: "PagesResource"` to the application that should show it |
 | [`@memberjunction/ng-public-host`](../packages/Angular/Explorer/public-host/README.md) | L3 browser shell | Hosts Open App public pages at `/p/<slug>` using the same L0 path helpers |
 
-Entity classes live in [`@memberjunction/core-entities`](../packages/MJCoreEntities/README.md):
+Entity classes live in [`@memberjunction/core-entities`](../packages/MJCoreEntities/readme.md):
 `MJ: Pages`, `MJ: Page Versions`, `MJ: Page Domains`, plus `MJ: Public Endpoints`,
 `MJ: Engagement Events`, `MJ: Brand Kit Versions` and `MJ: Split Tests` / `MJ: Split Test Variants`
 which Pages references.

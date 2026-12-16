@@ -15,7 +15,7 @@ map of how they fit together at runtime and in production.
 | **Public edge** | Fail-closed CORS, `frame-ancestors`, rate limiting, Turnstile, honeypot, scoped sessions | `PublicEdgeGuard` and friends in [`@memberjunction/server`](../packages/MJServer/README.md) (`packages/MJServer/src/publicEdge/`) | this guide, §5 |
 | **Visitors & engagement** | Anonymous visitor identity, consent, `MJ: Engagement Events`, the public beacon | `CoreVisitorService`, `EngagementEventService`, `EngagementBeaconRouter` (`packages/MJServer/src/visitors/`) | [Visitors & Engagement Events Guide](./VISITORS_AND_ENGAGEMENT_EVENTS_GUIDE.md) |
 | **Experimentation** | Flicker-free variant assignment before HTML exists, cross-channel carryover | [`@memberjunction/split-tests`](../packages/SplitTests/README.md), [`@memberjunction/split-tests-client`](../packages/SplitTestsClient/README.md) | [Split Tests Guide](./SPLIT_TESTS_GUIDE.md) |
-| **Brand** | Immutable, pinnable brand snapshots compiled into CSS tokens | `BrandKitEngine` in [`@memberjunction/core-entities`](../packages/MJCoreEntities/README.md) | [Brand Kits & Brands Guide](./BRAND_KITS_AND_BRANDS_GUIDE.md) |
+| **Brand** | Immutable, pinnable brand snapshots compiled into CSS tokens | `BrandKitEngine` in [`@memberjunction/core-entities`](../packages/MJCoreEntities/readme.md) | [Brand Kits & Brands Guide](./BRAND_KITS_AND_BRANDS_GUIDE.md) |
 
 Two further pillars consume what the public surface produces: **Communications** (audience sends,
 consent, delivery webhooks — see the [Communications Guide](./COMMUNICATIONS_GUIDE.md)) and

@@ -18,10 +18,10 @@ import { CommonModule } from '@angular/common';
 import { FFlowModule } from '@foblex/flow';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJAIAgentStepEntity } from '@memberjunction/core-entities';
-import { FlowPaletteComponent } from '../lib/components/flow-palette.component';
-import { AgentFlowTransformerService, AGENT_STEP_TYPE_CONFIGS } from '../lib/agent-editor/agent-flow-transformer.service';
-import { FlowAgentEditorComponent } from '../lib/agent-editor/flow-agent-editor.component';
-import type { FlowNode, FlowNodeAddedEvent, FlowNodeTypeConfig } from '../lib/interfaces/flow-types';
+import { FlowPaletteComponent } from './flow-palette.component';
+import { AgentFlowTransformerService, AGENT_STEP_TYPE_CONFIGS } from '../agent-editor/agent-flow-transformer.service';
+import { FlowAgentEditorComponent } from '../agent-editor/flow-agent-editor.component';
+import type { FlowNode, FlowNodeAddedEvent, FlowNodeTypeConfig } from '../interfaces/flow-types';
 import {
   ApplyFlowStepDomainPreset,
   FLOW_STEP_PRESET_BASE_TYPES,
@@ -33,10 +33,10 @@ import {
   ReadStepPresetKey,
   ValidateFlowStepDomainPreset,
   type FlowStepDomainPreset,
-} from '../lib/presets/flow-step-domain-preset';
+} from '../presets/flow-step-domain-preset';
 import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
 import { CompileFlowToTaskGraph } from '@memberjunction/ai-core-plus';
-import { AGENT_STEP_ENTITY_INFO } from './agent-step-entities';
+import { AGENT_STEP_ENTITY_INFO } from '../../__tests__/agent-step-entities';
 
 /** A provider registered through the ClassFactory exactly as an Open App would. */
 @RegisterClass(FlowStepDomainPresetProvider, 'SpecDomainPresets')

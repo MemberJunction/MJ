@@ -23,7 +23,7 @@ import {
     RenderIslandMarkup,
     type IslandMarkupInput,
     type PageIslandSubmitDetail,
-} from '../index.js';
+} from './index.js';
 
 /** Recorded `mj-page-form-submit` notifications (only emitted after a confirmed submission). */
 let confirmed: Array<Record<string, string | Record<string, string> | null>> = [];

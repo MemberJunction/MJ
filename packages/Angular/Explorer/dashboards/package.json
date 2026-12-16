@@ -92,6 +92,10 @@
     "./module": {
       "types": "./dist/module.d.ts",
       "default": "./dist/module.js"
+    },
+    "./pages-dashboards.module": {
+      "types": "./dist/pages-dashboards.module.d.ts",
+      "default": "./dist/pages-dashboards.module.js"
     }
   },
   "files": [

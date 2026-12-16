@@ -2,9 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { IMetadataProvider, IRunViewProvider, RunViewParams, RunViewResult } from '@memberjunction/core';
 import { MJPageDomainEntity } from '@memberjunction/core-entities';
 import { Capture, Click, CreateFakeProvider, Query, QueryAll, RenderComponentFixture, Text, TypeInto } from '@memberjunction/ng-test-utils';
-import { PageDomainsPanelComponent } from '../lib/page-domains-panel/page-domains-panel.component';
-import { VERIFICATION_TOKEN_PREFIX } from '../lib/page-domain-config';
-import { BeforeDomainSaveEventArgs, DomainSavedEventArgs, RecordOpenRequestedEventArgs } from '../lib/pages-events';
+import { PageDomainsPanelComponent } from './page-domains-panel.component';
+import { VERIFICATION_TOKEN_PREFIX } from '../page-domain-config';
+import { BeforeDomainSaveEventArgs, DomainSavedEventArgs, RecordOpenRequestedEventArgs } from '../pages-events';
 
 /** The slice of a save result the panel reads. */
 interface FakeResult {

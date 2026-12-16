@@ -9,8 +9,8 @@ import {
     PAGES_WORKSPACE_PREVIEW_MODE_SETTING,
     PAGES_WORKSPACE_SETTING_PREFIX,
     PagesWorkspaceComponent,
-} from '../lib/pages-workspace/pages-workspace.component';
-import { AfterDraftSaveEventArgs, BeforePagePublishEventArgs, PagePublishedEventArgs, RecordOpenRequestedEventArgs } from '../lib/pages-events';
+} from './pages-workspace.component';
+import { AfterDraftSaveEventArgs, BeforePagePublishEventArgs, PagePublishedEventArgs, RecordOpenRequestedEventArgs } from '../pages-events';
 
 const PAGE_ID = 'P0000000-0000-4000-8000-000000000001';
 const OTHER_PAGE_ID = 'P0000000-0000-4000-8000-000000000002';

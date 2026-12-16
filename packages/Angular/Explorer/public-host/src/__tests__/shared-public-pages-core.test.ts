@@ -50,8 +50,8 @@ describe('ng-public-host reuses @memberjunction/public-pages-core (no duplicated
   });
 
   it('declares the shared core as a runtime dependency', () => {
-    const pkg: { dependencies: Record<string, string> } = JSON.parse(readFileSync(resolve(__dirname, '../../package.json'), 'utf8'));
-    expect(pkg.dependencies['@memberjunction/public-pages-core']).toBe('6.3.0-edge.4');
+    const pkg: { version: string; dependencies: Record<string, string> } = JSON.parse(readFileSync(resolve(__dirname, '../../package.json'), 'utf8'));
+    expect(pkg.dependencies['@memberjunction/public-pages-core']).toBe(pkg.version);
   });
 });
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Capture, Click, Query, QueryAll, RenderComponentFixture, Text, TypeInto } from '@memberjunction/ng-test-utils';
 import { IPageSpec, PageSpecDiagnostic } from '@memberjunction/public-pages-core';
-import { PageBlockEditorComponent } from '../lib/page-block-editor/page-block-editor.component';
+import { PageBlockEditorComponent } from './page-block-editor.component';
 
 function spec(blocks: IPageSpec['Blocks'], extra: Partial<IPageSpec> = {}): IPageSpec {
     return { SchemaVersion: 1, Layout: 'single-column', Blocks: blocks, ...extra };
