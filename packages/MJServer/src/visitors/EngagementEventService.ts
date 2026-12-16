@@ -1066,16 +1066,17 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
                 provider,
             );
             if (!resolution.Allowed) {
-                const blockKind = await this.assessVisitorBlockStateFresh(
-                    event,
-                    resolution.VisitorID,
-                    visitorContext.JurisdictionCodesByID,
-                    contextUser,
-                    provider,
-                );
-                if (resolution.IsErased || blockKind !== 'allowed') {
+                if (event.VisitorKeyHash || resolution.VisitorID) {
+                    const blockKind = await this.assessVisitorBlockStateFresh(
+                        event,
+                        resolution.VisitorID,
+                        visitorContext.JurisdictionCodesByID,
+                        contextUser,
+                        provider,
+                    );
+                    const isErased = resolution.IsErased || blockKind === 'erased';
                     await CoreVisitorService.Instance.AnonymizeEngagementEventIDs([eventID], contextUser, provider, {
-                        ClearVisitorLink: blockKind === 'opted_out',
+                        ClearVisitorLink: !isErased,
                     });
                 }
                 return { Status: 'consent_skipped' };
@@ -1485,6 +1486,10 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
             new Date(event.OccurredAt),
             contextUser,
             provider,
+            {
+                JurisdictionCode: event.JurisdictionCode,
+                RequireOptIn: event.RequireOptIn === true,
+            },
         );
     }
 

@@ -2152,27 +2152,32 @@ describe('CoreVisitorService — fail-closed visitor & jurisdiction lookups', ()
         });
     });
 
-    it('UpdateConsentState SQL CAS reloads and merges strict opt-out when 0 rows updated by stale snapshot', async () => {
+    it('UpdateConsentState SQL CAS retries cleanly on 0-row miss and merges strict opt-out', async () => {
         const harness = createVisitorTestHarness();
         const { Visitor } = await CoreVisitorService.Instance.GetOrCreateVisitor(
             { RawVisitorKey: 'sql-cas-key', JurisdictionCode: 'US', TrackingConsentState: 'Unknown' },
             harness.User,
             harness.Provider,
         );
+        let sqlCalls = 0;
         const sqlMock = vi.fn(async (sql: string) => {
             if (sql.includes('SET ')) {
-                // Simulate concurrent another process committing Denied + GPC + analytics:false before CAS landed
-                await CoreVisitorService.Instance.UpdateConsentState(
-                    {
-                        VisitorID: Visitor.ID,
-                        TrackingConsentState: 'Denied',
-                        GlobalPrivacyControl: true,
-                        ConsentCategories: { analytics: false },
-                    },
-                    harness.User,
-                    harness.Provider,
-                );
-                return [{ UpdatedCount: 0 }];
+                sqlCalls++;
+                if (sqlCalls === 1) {
+                    // Simulate concurrent process committing Denied + GPC + analytics:false before attempt 1 CAS landed
+                    await CoreVisitorService.Instance.UpdateConsentState(
+                        {
+                            VisitorID: Visitor.ID,
+                            TrackingConsentState: 'Denied',
+                            GlobalPrivacyControl: true,
+                            ConsentCategories: { analytics: false },
+                        },
+                        harness.User,
+                        harness.Provider,
+                    );
+                    return [{ UpdatedCount: 0 }];
+                }
+                return [{ UpdatedCount: 1 }];
             }
             return [];
         });
@@ -2190,11 +2195,78 @@ describe('CoreVisitorService — fail-closed visitor & jurisdiction lookups', ()
             harness.User,
             sqlProvider,
         );
-        expect(sqlMock).toHaveBeenCalledTimes(1);
+        expect(sqlMock).toHaveBeenCalledTimes(2);
         expect(updated?.TrackingConsentState).toBe('Denied');
         expect(JSON.parse(String(updated?.Configuration ?? '{}'))).toMatchObject({
             GlobalPrivacyControl: true,
             ConsentCategories: { analytics: false },
         });
+    });
+
+    it('UpdateConsentState with PreserveConcurrentOptOut preserves concurrent Denied during Save()', async () => {
+        const harness = createVisitorTestHarness();
+        const { Visitor } = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'preserve-optout-key', JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+            harness.User,
+            harness.Provider,
+        );
+        let raced = false;
+        const raceProvider = {
+            ...harness.Provider,
+            async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                const res = await harness.Provider.RunView<T>(params);
+                if (params.EntityName === 'MJ: Visitors' && res.Results) {
+                    for (const item of res.Results) {
+                        const host = item as T & { Save: () => Promise<boolean> };
+                        const realSave = host.Save;
+                        host.Save = async () => {
+                            if (!raced) {
+                                raced = true;
+                                await CoreVisitorService.Instance.UpdateConsentState(
+                                    { VisitorID: Visitor.ID, TrackingConsentState: 'Denied', GlobalPrivacyControl: true },
+                                    harness.User,
+                                    harness.Provider,
+                                );
+                            }
+                            return realSave();
+                        };
+                    }
+                }
+                return res;
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        const updated = await CoreVisitorService.Instance.UpdateConsentState(
+            {
+                VisitorID: Visitor.ID,
+                TrackingConsentState: 'Granted',
+                PreserveConcurrentOptOut: true,
+            },
+            harness.User,
+            raceProvider,
+        );
+        expect(raced).toBe(true);
+        expect(updated?.TrackingConsentState).toBe('Denied');
+    });
+
+    it('ApplyTouchAttributionIfNotErased honors opt-in RequireOptIn / DE jurisdiction across Granted -> Unknown transitions', async () => {
+        const { Provider, User } = createVisitorTestHarness();
+        const s = CoreVisitorService.Instance;
+        const { Visitor } = await s.GetOrCreateVisitor(
+            { RawVisitorKey: 'optin-downgrade-key', JurisdictionCode: 'DE', TrackingConsentState: 'Granted' },
+            User,
+            Provider,
+        );
+        await s.UpdateConsentState(
+            { VisitorID: Visitor.ID, TrackingConsentState: 'Unknown' },
+            User,
+            Provider,
+        );
+
+        expect(
+            await s.ApplyTouchAttributionIfNotErased(Visitor.ID, { UTMSource: 'blocked-de' }, new Date(), User, Provider, {
+                RequireOptIn: true,
+            }),
+        ).toBe(false);
     });
 });

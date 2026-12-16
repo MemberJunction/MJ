@@ -1297,15 +1297,28 @@ interface PersistedConsentVisitor {
     IsErased: boolean;
 }
 
-/** Checks whether the persisted visitor row already reflects a stricter reconciled opt-out than `consent` asked for. */
+/** Checks whether `visitor` already carries a stricter concurrent opt-out AND every opt-out in `consent`. */
 function persistedRowHasStricterOptOut(visitor: MJVisitorEntity, consent: ConsentRequestContext): boolean {
     if (visitor.IsErased) {
         return true;
     }
+    const cfg = readPersistedConfiguration(visitor);
+    if (consent.Request.ConsentState === 'Denied' && visitor.TrackingConsentState !== 'Denied') {
+        return false;
+    }
+    if (consent.GlobalPrivacyControl && cfg?.GlobalPrivacyControl !== true) {
+        return false;
+    }
+    if (consent.Request.Categories) {
+        for (const [category, requestedAllowed] of Object.entries(consent.Request.Categories)) {
+            if (requestedAllowed === false && cfg?.ConsentCategories?.[category] !== false) {
+                return false;
+            }
+        }
+    }
     if (visitor.TrackingConsentState === 'Denied' && consent.Request.ConsentState !== 'Denied') {
         return true;
     }
-    const cfg = readPersistedConfiguration(visitor);
     if (cfg?.GlobalPrivacyControl === true && !consent.GlobalPrivacyControl) {
         return true;
     }
