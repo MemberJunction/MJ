@@ -5058,6 +5058,9 @@ importers:
       '@memberjunction/ng-notifications':
         specifier: 6.3.0-edge.5
         version: link:../../Generic/notifications
+      '@memberjunction/ng-pages':
+        specifier: 6.3.0-edge.5
+        version: link:../../Generic/pages
       '@memberjunction/ng-query-viewer':
         specifier: 6.3.0-edge.5
         version: link:../../Generic/query-viewer
@@ -9573,6 +9576,9 @@ importers:
       '@memberjunction/ng-base-types':
         specifier: 6.3.0-edge.5
         version: link:../base-types
+      '@memberjunction/ng-brand-kits':
+        specifier: 6.3.0-edge.5
+        version: link:../brand-kits
       '@memberjunction/ng-shared-generic':
         specifier: 6.3.0-edge.5
         version: link:../shared
