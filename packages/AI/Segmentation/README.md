@@ -60,7 +60,9 @@ structure, which beats uniform windows.
 embeddings. To switch an untuned web source to selector-free cleaning without re-fetching remote
 pages (`HtmlExtractor` retains the raw HTML on `MJ: Content Items.Text`):
 
-1. Configure `CleanerKey = 'AutoHtml'` on the target Content Source (or its `Configuration` / `Cleaners` map).
+1. Configure `AutoHtml` on the target Content Source. Note `SegmentStage`'s cleaner precedence: a per-file-type `Cleaners` entry for `html` on the **Content Type** or **Content Source Type** outranks a Content Source's plain `CleanerKey` column.
+   - If the Content Type and Content Source Type do not set `Cleaners.html`, setting `CleanerKey = 'AutoHtml'` on the Content Source is sufficient.
+   - If either defines `Cleaners.html` (for example `{ "Cleaners": { "html": "Html" } }`), set `{ "Cleaners": { "html": "AutoHtml" } }` in the Content Source's `Configuration` JSON so the source-level file-type mapping wins over the type-level mapping.
 2. Trigger targeted re-segmentation for that source's items by setting `SegmentationStatus = 'Pending'` while leaving `ExtractionStatus = 'Complete'`.
 3. `SegmentStage` re-cleans the stored raw HTML with `AutoHtml`, mints updated chunks, and `DeleteStage` cleans up superseded vectors automatically.
 

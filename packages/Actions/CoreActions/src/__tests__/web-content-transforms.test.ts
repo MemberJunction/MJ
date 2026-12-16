@@ -2,6 +2,7 @@
  * The HTML/PDF conversions WebPageContentAction runs, moved into web-content-transforms so they
  * can run on a worker thread (MJ #5510). These pin the output shapes the action has always returned.
  */
+import Defuddle from 'defuddle';
 import { describe, expect, it, vi } from 'vitest';
 import { TransformHtml, TransformPdf, TruncateContent } from '../custom/web/web-content-transforms';
 
@@ -167,6 +168,26 @@ describe('TransformHtml', () => {
     expect(
       TransformHtml(commentedArticle, { OutputType: 'text', ExtractMainContent: true, IncludeMetadata: false, MaxLength: 100_000 }).content,
     ).toContain('Article text preceded by an HTML comment');
+
+    // Valid HTML5 omitting both </head> and <body> — linkedom keeps body content inside <head>, so the JSDOM fallback must recover it.
+    const unclosedHeadNoBody = `<!doctype html><html><head><title>Unclosed Head</title><h1>Unclosed Heading</h1><p>${'Paragraph following an unclosed head with no explicit body tag. '.repeat(3)}</p></html>`;
+    expect(
+      TransformHtml(unclosedHeadNoBody, { OutputType: 'text', ExtractMainContent: true, IncludeMetadata: false, MaxLength: 100_000 }).content,
+    ).toContain('Paragraph following an unclosed head with no explicit body tag.');
+    expect(
+      TransformHtml(unclosedHeadNoBody, { OutputType: 'markdown', ExtractMainContent: true, IncludeMetadata: false, MaxLength: 100_000 }).content,
+    ).toContain('Paragraph following an unclosed head with no explicit body tag.');
+
+    // Fragment without root <html> whose <script> contains a literal "<html " substring (> 100 chars so fallback wouldn't mask a leak).
+    const scriptWithHtmlLiteral = `<script>const tpl = "<html "; const leaked = "${'script_leak_sentinel '.repeat(8)}";</script><p>${'Article prose following a script containing a literal html tag string. '.repeat(3)}</p>`;
+    const scriptFragmentText = TransformHtml(scriptWithHtmlLiteral, {
+      OutputType: 'text',
+      ExtractMainContent: true,
+      IncludeMetadata: false,
+      MaxLength: 100_000,
+    }).content as string;
+    expect(scriptFragmentText).toContain('Article prose following a script containing a literal html tag string.');
+    expect(scriptFragmentText).not.toContain('script_leak_sentinel');
   });
 
   it('falls back to the legacy selector cascade when Defuddle yields fewer than 100 trimmed characters on a non-trivial page', () => {
@@ -198,45 +219,66 @@ describe('TransformHtml', () => {
   });
 
   it('skips Defuddle and completes quickly via guarded fallback on deeply nested and oversized HTML', () => {
-    const depth = 1_500;
-    const payload = 'Deeply nested payload content preserved through guarded fallback extraction. '.repeat(4).trim();
-    const deepHtml = `<!doctype html><html><head><title>Deep</title></head><body>${'<div>'.repeat(depth)}<p>${payload}</p>${'</div>'.repeat(depth)}</body></html>`;
+    const parseSpy = vi.spyOn(Defuddle.prototype, 'parse');
+    try {
+      const depth = 1_500;
+      const payload = 'Deeply nested payload content preserved through guarded fallback extraction. '.repeat(4).trim();
+      const deepHtml = `<!doctype html><html><head><title>Deep</title></head><body>${'<div>'.repeat(depth)}<p>${payload}</p>${'</div>'.repeat(depth)}</body></html>`;
 
-    const textStart = performance.now();
-    const textResult = TransformHtml(deepHtml, {
-      OutputType: 'text',
+      const textStart = performance.now();
+      const textResult = TransformHtml(deepHtml, {
+        OutputType: 'text',
+        ExtractMainContent: true,
+        IncludeMetadata: true,
+        MaxLength: 100_000,
+      });
+      const textElapsedMs = performance.now() - textStart;
+      expect(textElapsedMs).toBeLessThan(500);
+      expect(textResult.content).toContain('Deeply nested payload content preserved');
+      expect((textResult.metadata as Record<string, unknown>).title).toBe('Deep');
+
+      const mdStart = performance.now();
+      const mdResult = TransformHtml(deepHtml, {
+        OutputType: 'markdown',
+        ExtractMainContent: true,
+        IncludeMetadata: false,
+        MaxLength: 100_000,
+      });
+      const mdElapsedMs = performance.now() - mdStart;
+      expect(mdElapsedMs).toBeLessThan(500);
+      expect(mdResult.content).toContain('Deeply nested payload content preserved');
+
+      const oversizedHtml = `<!doctype html><html><head><title>Huge</title></head><body><main><p>Oversized guard marker text preserved cleanly.</p><p>${'A'.repeat(5_000_100)}</p></main></body></html>`;
+      const sizeResult = TransformHtml(oversizedHtml, {
+        OutputType: 'text',
+        ExtractMainContent: true,
+        IncludeMetadata: false,
+        MaxLength: 100_000,
+      });
+      expect(sizeResult.content).toContain('Oversized guard marker text preserved cleanly.');
+      expect(parseSpy).not.toHaveBeenCalled();
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('falls back within budget when Defuddle hits the synchronous execution time cap', () => {
+    const payload = 'Flat page payload text that must be returned via fallback after Defuddle times out. '.repeat(4).trim();
+    const slowFlatHtml = `<!doctype html><html><head><title>Slow Flat</title></head><body><p>${payload}</p>${'<img src=a.png>'.repeat(12_000)}</body></html>`;
+
+    const start = performance.now();
+    const result = TransformHtml(slowFlatHtml, {
+      OutputType: 'markdown',
       ExtractMainContent: true,
       IncludeMetadata: true,
       MaxLength: 100_000,
     });
-    const textElapsedMs = performance.now() - textStart;
-    expect(textElapsedMs).toBeLessThan(500);
-    expect(textResult.content).toContain('Deeply nested payload content preserved');
-    expect((textResult.metadata as Record<string, unknown>).title).toBe('Deep');
+    const elapsedMs = performance.now() - start;
 
-    const mdStart = performance.now();
-    const mdResult = TransformHtml(deepHtml, {
-      OutputType: 'markdown',
-      ExtractMainContent: true,
-      IncludeMetadata: false,
-      MaxLength: 100_000,
-    });
-    const mdElapsedMs = performance.now() - mdStart;
-    expect(mdElapsedMs).toBeLessThan(500);
-    expect(mdResult.content).toContain('Deeply nested payload content preserved');
-
-    const oversizedHtml = `<!doctype html><html><head><title>Huge</title></head><body><main><p>Oversized guard marker text preserved cleanly.</p><p>${'A'.repeat(5_000_100)}</p></main></body></html>`;
-    const sizeStart = performance.now();
-    const sizeResult = TransformHtml(oversizedHtml, {
-      OutputType: 'text',
-      ExtractMainContent: true,
-      IncludeMetadata: false,
-      MaxLength: 100_000,
-    });
-    const sizeElapsedMs = performance.now() - sizeStart;
-    expect(sizeElapsedMs).toBeLessThan(500);
-    expect(sizeResult.content).toContain('Oversized guard marker text preserved cleanly.');
-  });
+    expect(elapsedMs).toBeLessThan(5_000);
+    expect(result.content).toContain('Flat page payload text that must be returned via fallback');
+    expect((result.metadata as Record<string, unknown>).title).toBe('Slow Flat');
+  }, 15_000);
 
   it('preserves raw metadata keys and prefers structured tags over Defuddle heuristics when ExtractMainContent is true', () => {
     // DC.creator populates structured.author ('Grace Hopper') while Defuddle's byline heuristic reads 'Byline Author',

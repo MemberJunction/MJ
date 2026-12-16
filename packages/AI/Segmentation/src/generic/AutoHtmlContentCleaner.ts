@@ -5,11 +5,12 @@
  * without per-site `IncludeSelectors` or semantic `<main>`/`<article>` landmarks (MJ #6995 / #7826).
  * Preserves {@link BaseContentCleaner.CleanCore}'s 100% synchronous contract, performs zero
  * network calls (`useAsync: false`), and bounds Defuddle work with HTML-size and iterative
- * DOM-depth pre-guards.
+ * DOM-depth pre-guards plus a V8 `node:vm` execution time cap.
  *
  * @module @memberjunction/ai-segmentation
  */
 
+import { createContext, Script } from 'node:vm';
 import * as cheerio from 'cheerio';
 import Defuddle from 'defuddle';
 import { parseHTML } from 'linkedom';
@@ -28,6 +29,25 @@ const MAX_DEFUDDLE_HTML_CHARS = 5_000_000; // 5 MB cap clears real 2 MB technica
 
 /** Maximum element nesting depth sent to Defuddle before falling back to {@link HtmlContentCleaner} (MJ #7828). */
 const MAX_DEFUDDLE_DOM_DEPTH = 256; // Bounds Defuddle quadratic tree traversal on deeply nested crafted markup
+
+/** Maximum synchronous execution time allowed for a single Defuddle parse before falling back to {@link HtmlContentCleaner} (MJ #7828). */
+const MAX_DEFUDDLE_PARSE_MS = 2_000; // 2 s cap interrupts slow Defuddle parses (>2.7x above slowest 731 ms corpus page)
+
+const defuddleTimeoutScript = new Script('run()');
+
+/** Run synchronous `work` under a V8 `vm` execution timeout so slow Defuddle parses throw and fall back cleanly. */
+function runWithTimeLimit<T>(work: () => T, timeoutMs: number): T {
+    const box: { value?: T } = {};
+    defuddleTimeoutScript.runInContext(
+        createContext({
+            run: () => {
+                box.value = work();
+            },
+        }),
+        { timeout: timeoutMs },
+    );
+    return box.value as T;
+}
 
 /** Options specific to {@link AutoHtmlContentCleaner}. */
 export interface AutoHtmlContentCleaningOptions extends HtmlContentCleaningOptions {
@@ -88,10 +108,14 @@ export class AutoHtmlContentCleaner extends BaseContentCleaner {
 
         let extractedHtml = '';
         try {
-            const parsed = new Defuddle(doc, {
-                ...(explicitUrl ? { url: explicitUrl } : {}),
-                useAsync: false,
-            }).parse();
+            const parsed = runWithTimeLimit(
+                () =>
+                    new Defuddle(doc, {
+                        ...(explicitUrl ? { url: explicitUrl } : {}),
+                        useAsync: false,
+                    }).parse(),
+                MAX_DEFUDDLE_PARSE_MS,
+            );
             extractedHtml = typeof parsed?.content === 'string' ? parsed.content : '';
         } catch {
             extractedHtml = '';
@@ -164,13 +188,20 @@ function stripHtmlComments(html: string): string {
     return out;
 }
 
-/** Wrap HTML fragments in an `<html>...</html>` envelope so `linkedom` exposes `documentElement` and preserves standalone `<head>`/`<body>` inputs. */
+/**
+ * Wrap HTML fragments in an `<html>...</html>` envelope so `linkedom` exposes `documentElement`
+ * and preserves standalone `<head>`/`<body>` inputs. Checks only the first tag (after comments
+ * and optional DOCTYPE) so `<html` inside `<script>` strings never tricks fragment detection.
+ */
 function ensureHtmlDocument(html: string): string {
-    const withoutComments = stripHtmlComments(html);
-    if (/<html[\s>]/i.test(withoutComments)) {
+    const leading = stripHtmlComments(html)
+        .trimStart()
+        .replace(/^<!doctype\b[^>]*>/i, '')
+        .trimStart();
+    if (/^<html[\s>]/i.test(leading)) {
         return html;
     }
-    if (/<head[\s>]/i.test(withoutComments) || /<body[\s>]/i.test(withoutComments)) {
+    if (/^<(?:head|body)[\s>]/i.test(leading)) {
         return `<!DOCTYPE html><html>${html}</html>`;
     }
     return `<!DOCTYPE html><html><head></head><body>${html}</body></html>`;

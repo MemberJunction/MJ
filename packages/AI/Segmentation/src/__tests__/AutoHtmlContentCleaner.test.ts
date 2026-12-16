@@ -1,3 +1,4 @@
+import Defuddle from 'defuddle';
 import { describe, expect, it, vi } from 'vitest';
 import '../index';
 import { BaseContentCleaner } from '../generic/BaseContentCleaner';
@@ -107,6 +108,12 @@ describe('AutoHtmlContentCleaner', () => {
         const commentedResult = cleaner.Clean({ Content: commented, MimeType: 'text/html' });
         expect(commentedResult.Success).toBe(true);
         expect(commentedResult.Content).toContain('Article prose after a commented html tag');
+
+        const scriptWithHtmlLiteral = `<script>const tpl = "<html "; const leaked = "${'script_leak_sentinel '.repeat(8)}";</script><p>${'Cleaner prose following a script containing a literal html tag string. '.repeat(3)}</p>`;
+        const scriptResult = cleaner.Clean({ Content: scriptWithHtmlLiteral, MimeType: 'text/html' });
+        expect(scriptResult.Success).toBe(true);
+        expect(scriptResult.Content).toContain('Cleaner prose following a script containing a literal html tag string.');
+        expect(scriptResult.Content).not.toContain('script_leak_sentinel');
     });
 
     it('falls back to HtmlContentCleaner when Defuddle under-extracts a sparse page below MinContentLength', () => {
@@ -137,25 +144,41 @@ describe('AutoHtmlContentCleaner', () => {
     });
 
     it('skips Defuddle and falls back cleanly within budget on deeply nested and oversized HTML', () => {
-        const depth = 1_500;
-        const payload = 'Deeply nested HTML text preserved via guarded HtmlContentCleaner fallback. '.repeat(4).trim();
-        const deepHtml = `<!doctype html><html><head><title>Deep</title></head><body>${'<div>'.repeat(depth)}<p>${payload}</p>${'</div>'.repeat(depth)}</body></html>`;
+        const parseSpy = vi.spyOn(Defuddle.prototype, 'parse');
+        try {
+            const depth = 1_500;
+            const payload = 'Deeply nested HTML text preserved via guarded HtmlContentCleaner fallback. '.repeat(4).trim();
+            const deepHtml = `<!doctype html><html><head><title>Deep</title></head><body>${'<div>'.repeat(depth)}<p>${payload}</p>${'</div>'.repeat(depth)}</body></html>`;
 
-        const deepStart = performance.now();
-        const deepResult = cleaner.Clean({ Content: deepHtml, MimeType: 'text/html' });
-        const deepElapsedMs = performance.now() - deepStart;
-        expect(deepElapsedMs).toBeLessThan(500);
-        expect(deepResult.Success).toBe(true);
-        expect(deepResult.Content).toContain('Deeply nested HTML text preserved');
+            const deepStart = performance.now();
+            const deepResult = cleaner.Clean({ Content: deepHtml, MimeType: 'text/html' });
+            const deepElapsedMs = performance.now() - deepStart;
+            expect(deepElapsedMs).toBeLessThan(500);
+            expect(deepResult.Success).toBe(true);
+            expect(deepResult.Content).toContain('Deeply nested HTML text preserved');
 
-        const oversizedHtml = `<!doctype html><html><head><title>Oversized</title></head><body><main><p>Oversized cleaner fallback marker preserved.</p><p>${'B'.repeat(5_000_100)}</p></main></body></html>`;
-        const sizeStart = performance.now();
-        const sizeResult = cleaner.Clean({ Content: oversizedHtml, MimeType: 'text/html' });
-        const sizeElapsedMs = performance.now() - sizeStart;
-        expect(sizeElapsedMs).toBeLessThan(500);
-        expect(sizeResult.Success).toBe(true);
-        expect(sizeResult.Content).toContain('Oversized cleaner fallback marker preserved.');
+            const oversizedHtml = `<!doctype html><html><head><title>Oversized</title></head><body><main><p>Oversized cleaner fallback marker preserved.</p><p>${'B'.repeat(5_000_100)}</p></main></body></html>`;
+            const sizeResult = cleaner.Clean({ Content: oversizedHtml, MimeType: 'text/html' });
+            expect(sizeResult.Success).toBe(true);
+            expect(sizeResult.Content).toContain('Oversized cleaner fallback marker preserved.');
+            expect(parseSpy).not.toHaveBeenCalled();
+        } finally {
+            parseSpy.mockRestore();
+        }
     });
+
+    it('falls back to HtmlContentCleaner within budget when Defuddle hits the synchronous execution time cap', () => {
+        const payload = 'Flat cleaner payload text that must be returned via fallback after Defuddle times out. '.repeat(4).trim();
+        const slowFlatHtml = `<!doctype html><html><head><title>Slow Flat</title></head><body><p>${payload}</p>${'<img src=a.png>'.repeat(12_000)}</body></html>`;
+
+        const start = performance.now();
+        const result = cleaner.Clean({ Content: slowFlatHtml, MimeType: 'text/html' });
+        const elapsedMs = performance.now() - start;
+
+        expect(elapsedMs).toBeLessThan(5_000);
+        expect(result.Success).toBe(true);
+        expect(result.Content).toContain('Flat cleaner payload text that must be returned via fallback');
+    }, 15_000);
 
     it('delegates to HtmlContentCleaner when explicit IncludeSelectors are configured', () => {
         // Put a long <article> alongside a smaller target div so Defuddle would keep <article> and drop .custom-only.

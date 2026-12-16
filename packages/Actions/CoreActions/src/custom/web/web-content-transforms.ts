@@ -8,12 +8,13 @@
  *
  * Security note: `defuddle` (`>= 0.19.1`, past CVE-2026-61824 / CVE-2026-30830) is run strictly
  * synchronously with `useAsync: false` (zero network requests) and is guarded by linear DOM-depth
- * and HTML-size pre-checks. When `OutputType` is `'html'`, returned HTML is untrusted third-party
- * markup and must be sanitized before browser rendering.
+ * and HTML-size pre-checks plus a V8 `node:vm` execution time cap. When `OutputType` is `'html'`,
+ * returned HTML is untrusted third-party markup and must be sanitized before browser rendering.
  *
  * @module @memberjunction/core-actions
  */
 
+import { createContext, Script } from 'node:vm';
 import Defuddle from 'defuddle';
 import type { DefuddleResponse } from 'defuddle';
 import { JSDOM } from 'jsdom';
@@ -29,6 +30,25 @@ const MAX_DEFUDDLE_HTML_CHARS = 5_000_000; // 5 MB cap clears real 2 MB technica
 
 /** Maximum element nesting depth sent to Defuddle before falling back to the legacy selector path (MJ #7828). */
 const MAX_DEFUDDLE_DOM_DEPTH = 256; // Bounds Defuddle quadratic tree traversal on deeply nested crafted markup
+
+/** Maximum synchronous execution time allowed for a single Defuddle parse before falling back (MJ #7828). */
+const MAX_DEFUDDLE_PARSE_MS = 2_000; // 2 s cap interrupts slow Defuddle parses (>2.7x above slowest 731 ms corpus page)
+
+const defuddleTimeoutScript = new Script('run()');
+
+/** Run synchronous `work` under a V8 `vm` execution timeout so slow Defuddle parses throw and fall back cleanly. */
+function runWithTimeLimit<T>(work: () => T, timeoutMs: number): T {
+  const box: { value?: T } = {};
+  defuddleTimeoutScript.runInContext(
+    createContext({
+      run: () => {
+        box.value = work();
+      },
+    }),
+    { timeout: timeoutMs },
+  );
+  return box.value as T;
+}
 
 /** Selectors tried in order when falling back from Defuddle to the legacy container heuristic. */
 const LEGACY_MAIN_SELECTORS = ['main', 'article', '[role="main"]', '.content', '#content', '.post', '.article'] as const;
@@ -229,13 +249,18 @@ function stripHtmlComments(html: string): string {
 /**
  * Ensure HTML fragments have an enclosing `<html>...</html>` wrapper when parsed by `linkedom`
  * so `document.documentElement` always exists and standalone `<head>`/`<body>` inputs stay intact.
+ * Checks only the first tag (after comments and optional DOCTYPE) so `<html` inside `<script>`
+ * strings never tricks fragment detection.
  */
 function ensureHtmlDocument(html: string): string {
-  const withoutComments = stripHtmlComments(html);
-  if (/<html[\s>]/i.test(withoutComments)) {
+  const leading = stripHtmlComments(html)
+    .trimStart()
+    .replace(/^<!doctype\b[^>]*>/i, '')
+    .trimStart();
+  if (/^<html[\s>]/i.test(leading)) {
     return html;
   }
-  if (/<head[\s>]/i.test(withoutComments) || /<body[\s>]/i.test(withoutComments)) {
+  if (/^<(?:head|body)[\s>]/i.test(leading)) {
     return `<!DOCTYPE html><html>${html}</html>`;
   }
   return `<!DOCTYPE html><html><head></head><body>${html}</body></html>`;
@@ -534,10 +559,14 @@ function extractMainContentWithDefuddle(
 
   let defuddleResult: DefuddleResponse | null = null;
   try {
-    defuddleResult = new Defuddle(doc, {
-      ...(explicitUrl ? { url: explicitUrl } : {}),
-      useAsync: false,
-    }).parse();
+    defuddleResult = runWithTimeLimit(
+      () =>
+        new Defuddle(doc, {
+          ...(explicitUrl ? { url: explicitUrl } : {}),
+          useAsync: false,
+        }).parse(),
+      MAX_DEFUDDLE_PARSE_MS,
+    );
   } catch {
     defuddleResult = null;
   }
@@ -614,9 +643,9 @@ function mergeEnrichedMetadata(
   return merged;
 }
 
-/** Legacy selector cascade fallback when Defuddle fails or under-extracts a sparse page. */
+/** Legacy selector cascade fallback when Defuddle fails, times out, or under-extracts a sparse page (uses JSDOM for full HTML5 parity, including unclosed `<head>` with no `<body>`). */
 function extractMainContentFallback(html: string): string {
-  const doc = parseLinkedomDocument(html);
+  const doc = new JSDOM(html).window.document;
   return extractMainContentFallbackFromDoc(doc, false);
 }
 
