@@ -54,13 +54,24 @@ function createNavigationStub() {
     };
 }
 
-function createProvider() {
-    const provider = CreateFakeProvider<Partial<MJPageEntity> | Partial<MJPageVersionEntity> | { ID: string }>({
+/** Mirrors the `PageID='…'` filter so each page only sees its own versions. */
+function versionsForPage(versions: ProviderRow[], filter: string | undefined): ProviderRow[] {
+    const match = /PageID='([^']+)'/.exec(filter ?? '');
+    return match ? versions.filter((v) => 'PageID' in v && String(v.PageID).toLowerCase() === match[1].toLowerCase()) : versions;
+}
+
+/** A page double whose failed save reports only the message the publisher reads. */
+type FailingPageRow = Partial<Omit<MJPageEntity, 'LatestResult'>> & { LatestResult: { CompleteMessage: string } };
+
+type ProviderRow = Partial<MJPageEntity> | Partial<MJPageVersionEntity> | FailingPageRow | { ID: string };
+
+function createProvider(options: { ActionInstalled?: boolean; Pages?: ProviderRow[]; Versions?: ProviderRow[] } = {}) {
+    const provider = CreateFakeProvider<ProviderRow>({
         runViewResults: (params: RunViewParams) => {
             switch (params.EntityName) {
-                case 'MJ: Pages': return PAGES;
-                case 'MJ: Page Versions': return VERSIONS;
-                case 'MJ: Actions': return [{ ID: ACTION_ID }];
+                case 'MJ: Pages': return options.Pages ?? PAGES;
+                case 'MJ: Page Versions': return versionsForPage(options.Versions ?? VERSIONS, typeof params.ExtraFilter === 'string' ? params.ExtraFilter : undefined);
+                case 'MJ: Actions': return options.ActionInstalled === false ? [] : [{ ID: ACTION_ID }];
                 default: return [];
             }
         },
@@ -77,14 +88,14 @@ async function settle(fixture: ComponentFixture<PagesResourceComponent>): Promis
     fixture.detectChanges();
 }
 
-async function render(queryParams: Record<string, string> = {}) {
+async function render(queryParams: Record<string, string> = {}, provider = createProvider()) {
     const nav = createNavigationStub();
     const notifySpy = vi.spyOn(PagesResourceComponent.prototype as object as { NotifyLoadComplete: () => void }, 'NotifyLoadComplete');
     const fixture = RenderComponentFixture(PagesResourceComponent, {
         imports: [PagesDashboardsModule],
         providers: [{ provide: NavigationService, useValue: nav }],
         inputs: {
-            Provider: createProvider(),
+            Provider: provider,
             ParentTabId: 'tab-1',
         },
         // `Data` is set by the tab container (not an @Input); assign it before the first render.
@@ -219,5 +230,89 @@ describe('PagesResourceComponent (DOM)', () => {
         const panel = tools(nav).find((t) => t.Name === 'SwitchPagesPanel');
         expect(((await panel?.Handler({ panel: 'settings' })) as { Success: boolean }).Success).toBe(false);
         expect(((await panel?.Handler({ panel: 'Versions' })) as { Success: boolean }).Success).toBe(true);
+    });
+
+    it('H3/H6: propagates the installed action\'s Warnings output to a notification and the workspace banner', async () => {
+        vi.spyOn(GraphQLActionClient.prototype, 'RunAction').mockResolvedValue({
+            Success: true,
+            Message: 'ok',
+            Result: [{ Name: 'Warnings', Value: JSON.stringify(['BrandKit v2 was published and pinned.']), Type: 'Output' }],
+        } as object as Awaited<ReturnType<GraphQLActionClient['RunAction']>>);
+        const { fixture, component } = await render({ page: PAGE_ID });
+        await component.OnPagePublished(new PagePublishedEventArgs(PAGE_ID, VERSION_ID, 1));
+        await settle(fixture);
+        expect(notify).toHaveBeenCalledWith('Published version 1.', 'success', 3000);
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('BrandKit v2 was published and pinned.'), 'warning', 8000);
+        expect(Query(fixture, '[data-testid="pw-publish-warnings"]')?.textContent).toContain('BrandKit v2 was published and pinned.');
+    });
+
+    it('H3: falls back to a fail-closed direct publish when the Pages: Publish Page action is not installed', async () => {
+        const saves: string[] = [];
+        const page = { ...PAGES[0], CurrentPublishedVersionID: null, SplitTestID: null, Save: vi.fn(async () => { saves.push('page'); return true; }) };
+        const draft = {
+            ...VERSIONS[0], ConfigurationObject: null, PublishedByUserID: null,
+            Save: vi.fn(async () => { saves.push(`version:${draft.Status}`); return true; }),
+        };
+        const runAction = vi.spyOn(GraphQLActionClient.prototype, 'RunAction');
+        const provider = createProvider({ ActionInstalled: false, Pages: [page, PAGES[1]], Versions: [draft] });
+        const { component } = await render({ page: PAGE_ID }, provider);
+
+        await component.OnPagePublished(new PagePublishedEventArgs(PAGE_ID, VERSION_ID, 1));
+
+        expect(runAction).not.toHaveBeenCalled();
+        expect(saves).toEqual(['version:Published', 'page']);
+        expect(page.CurrentPublishedVersionID).toBe(VERSION_ID);
+        expect(page.Status).toBe('Published');
+        expect(notify).toHaveBeenCalledWith('Published version 1.', 'success', 3000);
+        expect(notify).not.toHaveBeenCalledWith(expect.stringContaining('not installed'), 'error', 5000);
+    });
+
+    it('H3: the direct fallback reports failures (and rolls back) instead of publishing partially', async () => {
+        const page: FailingPageRow = { ...PAGES[0], CurrentPublishedVersionID: null, SplitTestID: null, LatestResult: { CompleteMessage: 'page locked' }, Save: vi.fn(async () => false) };
+        const draft = { ...VERSIONS[0], ConfigurationObject: null, PublishedByUserID: null, Save: vi.fn(async () => true) };
+        const provider = createProvider({ ActionInstalled: false, Pages: [page, PAGES[1]], Versions: [draft] });
+        const { component } = await render({ page: PAGE_ID }, provider);
+
+        await component.OnPagePublished(new PagePublishedEventArgs(PAGE_ID, VERSION_ID, 1));
+
+        expect(draft.Status).toBe('Draft');
+        expect(draft.Save).toHaveBeenCalledTimes(2); // publish, then compensating rollback
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('page locked'), 'error', 5000);
+    });
+
+    it('H7: agent RefreshPages and SelectPage refuse — without discarding — while the workspace has unsaved edits', async () => {
+        const { fixture, nav, component } = await render({ page: PAGE_ID });
+        const workspace = fixture.debugElement.query(By.directive(PagesWorkspaceComponent)).componentInstance as PagesWorkspaceComponent;
+        const edited = { SchemaVersion: 1, Blocks: [{ ID: 'hero-1', Type: 'hero', Props: { Headline: 'Unsaved' } }] };
+        workspace.OnSpecChange(edited);
+        const refresh = vi.spyOn(workspace, 'Refresh');
+
+        const refreshed = (await tools(nav).find((t) => t.Name === 'RefreshPages')?.Handler({})) as { Success: boolean; Data: { Reason: string; Changed: boolean } };
+        expect(refreshed.Success).toBe(false);
+        expect(refreshed.Data).toEqual({ Changed: false, Reason: 'unsaved_changes' });
+        expect(refresh).not.toHaveBeenCalled();
+
+        const selected = (await tools(nav).find((t) => t.Name === 'SelectPage')?.Handler({ page: 'annual' })) as { Success: boolean; ErrorMessage: string };
+        await settle(fixture);
+        expect(selected.Success).toBe(false);
+        expect(selected.ErrorMessage).toContain('unsaved changes');
+        expect(component.SelectedPageID).toBe(PAGE_ID);
+        expect(workspace.IsDirty).toBe(true);
+        expect(workspace.WorkingSpec).toBe(edited);
+    });
+
+    it('M10: workspace StateChange re-publishes the agent context (edits, preview switches)', async () => {
+        const { fixture, nav } = await render({ page: PAGE_ID });
+        const workspace = fixture.debugElement.query(By.directive(PagesWorkspaceComponent)).componentInstance as PagesWorkspaceComponent;
+        const lastContext = (): Record<string, unknown> => nav.SetAgentContext.mock.calls.at(-1)?.[1] as Record<string, unknown>;
+        expect(lastContext()['HasUnsavedChanges']).toBe(false);
+
+        workspace.OnSpecChange({ SchemaVersion: 1, Blocks: [{ ID: 'hero-1', Type: 'hero', Props: { Headline: 'Edited' } }] });
+        expect(lastContext()['HasUnsavedChanges']).toBe(true);
+
+        const calls = nav.SetAgentContext.mock.calls.length;
+        workspace.SetPreviewMode('mobile');
+        expect(nav.SetAgentContext.mock.calls.length).toBeGreaterThan(calls);
+        expect(lastContext()['PreviewMode']).toBe('mobile');
     });
 });

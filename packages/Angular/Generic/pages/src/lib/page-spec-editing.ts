@@ -7,6 +7,7 @@
  *
  * @module @memberjunction/ng-pages
  */
+import type { MJPageVersionEntity } from '@memberjunction/core-entities';
 import {
     BlockCategory,
     BlockPropKind,
@@ -19,6 +20,7 @@ import {
     IPageVariantOverride,
     IsPageJsonArray,
     IsPageJsonObject,
+    IsValidVariantKey as IsCoreValidVariantKey,
     PageJsonObject,
     PageJsonValue,
     ParsePageJson,
@@ -30,9 +32,6 @@ export const DEFAULT_PAGE_LAYOUT = 'single-column';
 
 /** Block IDs follow the same rule `ValidatePageSpec` enforces (letter first, then `[A-Za-z0-9_-]`). */
 const BLOCK_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
-
-/** Variant keys follow the same rule `ValidatePageSpec` enforces. */
-const VARIANT_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
 
 /** Palette heading per block category. Exhaustive over the core `BlockCategory` union. */
 export const BLOCK_CATEGORY_LABELS: Readonly<Record<BlockCategory, string>> = {
@@ -313,9 +312,12 @@ export function ParseNumberInput(text: string): number | undefined | null {
     return Number.isFinite(value) ? value : null;
 }
 
-/** True when a variant key satisfies the validator's key rule. */
+/**
+ * True when a variant key satisfies the validator's key rule (delegates to
+ * `@memberjunction/public-pages-core`, so keys stay within `MJ: Split Test Variants.VariantKey`).
+ */
 export function IsValidVariantKey(key: string | null | undefined): key is string {
-    return typeof key === 'string' && VARIANT_KEY_PATTERN.test(key);
+    return IsCoreValidVariantKey(key);
 }
 
 /** Adds an empty override for `key` (no-op if it exists or the key is invalid). */
@@ -392,4 +394,38 @@ export function SetVariantBlockPropOverrides(spec: IPageSpec, key: string, block
             delete override.BlockPropOverrides;
         }
     });
+}
+
+/** The `MJ: Page Versions` fields a new draft inherits from the version it was created from. */
+export type PageVersionDraftFields = Pick<
+    MJPageVersionEntity,
+    'Title' | 'MetaDescription' | 'OGImageFileID' | 'PinnedBrandKitVersionID' | 'SpecJSON' | 'Configuration'
+>;
+
+/** Every field {@link CopyVersionDraftFields} copies, in a stable order. */
+export const PAGE_VERSION_DRAFT_FIELDS: readonly (keyof PageVersionDraftFields)[] = [
+    'Title',
+    'MetaDescription',
+    'OGImageFileID',
+    'PinnedBrandKitVersionID',
+    'SpecJSON',
+    'Configuration',
+];
+
+/**
+ * Copies the content fields of `source` onto a new draft `target` (title, SEO text, OG image,
+ * BrandKit pin, spec, and version configuration), so a draft cloned from a published version
+ * loses nothing. Identity/lifecycle fields (`ID`, `PageID`, `VersionNumber`, `Status`,
+ * `PublishedAt`, `PublishedByUserID`) are never copied.
+ */
+export function CopyVersionDraftFields(source: PageVersionDraftFields | null | undefined, target: PageVersionDraftFields): void {
+    if (!source) {
+        return;
+    }
+    target.Title = source.Title;
+    target.MetaDescription = source.MetaDescription;
+    target.OGImageFileID = source.OGImageFileID;
+    target.PinnedBrandKitVersionID = source.PinnedBrandKitVersionID;
+    target.SpecJSON = source.SpecJSON;
+    target.Configuration = source.Configuration;
 }

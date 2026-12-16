@@ -4,7 +4,7 @@
  * (visitor enrichment, CDP sync) plug in their own implementations.
  * @module @memberjunction/server/pages
  */
-import type { UserInfo } from '@memberjunction/core';
+import { LogError, type UserInfo } from '@memberjunction/core';
 import { BrandKitEngine, type MJPageEntity, type MJPageVersionEntity, type ResolvedBrandKit } from '@memberjunction/core-entities';
 import type { IBrandKitStyleInput, IBrandWebTokensInput } from '@memberjunction/public-pages-core';
 import type { AssignSubjectInput, AssignSubjectResult, SplitTestExecutionOptions } from '@memberjunction/split-tests';
@@ -57,22 +57,31 @@ export interface IPageViewEnricher {
 }
 
 /**
- * Resolves page branding through `BrandKitEngine`: the version's pinned `PinnedBrandKitVersionID`
- * first (so later BrandKit edits never restyle a published page), then the page's BrandKit /
- * Brand, else null (neutral defaults).
+ * Resolves page branding through `BrandKitEngine`.
+ *
+ * - A version with a `PinnedBrandKitVersionID` renders ONLY from that immutable snapshot. If the
+ *   snapshot cannot be resolved the page renders with neutral default tokens (and the failure is
+ *   logged) — it never silently follows the live, mutable kit.
+ * - Legacy versions published before pinning existed (no pin) follow the page's BrandKit / Brand.
+ * - Pages with neither resolve to null (neutral defaults).
  */
 export class DefaultPagesBrandResolver implements IPagesBrandResolver {
     public async Resolve(input: PageBrandResolutionInput): Promise<PageBrandResolution | null> {
+        const pinned = input.Version.PinnedBrandKitVersionID;
+        if (!pinned && !input.Page.BrandKitID && !input.Page.BrandID) {
+            return null;
+        }
         const engine = BrandKitEngine.Instance;
         await engine.Config(false, input.ContextUser, input.Provider);
-        let resolved: ResolvedBrandKit | null = null;
-        if (input.Version.PinnedBrandKitVersionID) {
-            resolved = await engine.ResolveBrandKit({ brandKitVersionId: input.Version.PinnedBrandKitVersionID });
+        if (pinned) {
+            const snapshot = await engine.ResolveBrandKit({ brandKitVersionId: pinned });
+            if (!snapshot) {
+                LogError(`[Pages] Pinned BrandKit version ${pinned} for page version ${input.Version.ID} could not be resolved; rendering neutral tokens.`);
+            }
+            return snapshot ? ToPageBrandResolution(snapshot) : null;
         }
-        if (!resolved && (input.Page.BrandKitID || input.Page.BrandID)) {
-            resolved = await engine.ResolveBrandKit({ brandKitId: input.Page.BrandKitID, brandId: input.Page.BrandID });
-        }
-        return resolved ? ToPageBrandResolution(resolved) : null;
+        const live: ResolvedBrandKit | null = await engine.ResolveBrandKit({ brandKitId: input.Page.BrandKitID, brandId: input.Page.BrandID });
+        return live ? ToPageBrandResolution(live) : null;
     }
 }
 

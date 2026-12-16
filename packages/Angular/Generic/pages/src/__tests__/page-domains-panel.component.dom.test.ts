@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { RunViewParams } from '@memberjunction/core';
+import { IMetadataProvider, IRunViewProvider, RunViewParams, RunViewResult } from '@memberjunction/core';
 import { MJPageDomainEntity } from '@memberjunction/core-entities';
 import { Capture, Click, CreateFakeProvider, Query, QueryAll, RenderComponentFixture, Text, TypeInto } from '@memberjunction/ng-test-utils';
 import { PageDomainsPanelComponent } from '../lib/page-domains-panel/page-domains-panel.component';
@@ -188,5 +188,34 @@ describe('PageDomainsPanelComponent (DOM)', () => {
         fixture.detectChanges();
         Click(fixture, '[data-testid="pdp-open-record"]');
         expect(opened).toEqual([expect.objectContaining({ EntityName: 'MJ: Page Domains', RecordID: 'D0000000-0000-4000-8000-000000000001' })]);
+    });
+
+    it('L2: loads domains and pages in ONE batched RunViews call (no parallel RunView calls)', async () => {
+        const provider = createProvider([existingDomain()], new FakeDomainRecord());
+        const base: IMetadataProvider = provider;
+        const views = base as IMetadataProvider & IRunViewProvider;
+        const runViews = vi.spyOn(views, 'RunViews');
+        const runView = vi.spyOn(views, 'RunView');
+        const fixture = RenderComponentFixture(PageDomainsPanelComponent, { inputs: { Provider: provider } });
+        await fixture.componentInstance.Load();
+        expect(runViews).toHaveBeenCalled();
+        const batches = runViews.mock.calls.map(([params]) => params.map((p) => p.EntityName));
+        expect(batches.every((names) => names.length === 2 && names.includes('MJ: Page Domains') && names.includes('MJ: Pages'))).toBe(true);
+        expect(runView).not.toHaveBeenCalled();
+        expect(fixture.componentInstance.Domains).toHaveLength(1);
+        expect(fixture.componentInstance.PageOptions).toHaveLength(1);
+    });
+
+    it('L2: keeps the previous state and reports an error when either batched result fails', async () => {
+        const { fixture, provider } = await render([existingDomain()]);
+        Object.assign(provider, {
+            RunViews: vi.fn(async (params: RunViewParams[]): Promise<RunViewResult[]> =>
+                params.map((p) => (p.EntityName === 'MJ: Pages'
+                    ? { Success: false, ErrorMessage: 'pages denied', Results: [], RowCount: 0, ExecutionTime: 0 }
+                    : { Success: true, ErrorMessage: '', Results: [new FakeDomainRecord()], RowCount: 1, ExecutionTime: 0 }))),
+        });
+        await fixture.componentInstance.Load();
+        expect(fixture.componentInstance.LoadError).toBe('pages denied');
+        expect(fixture.componentInstance.Domains[0].Hostname).toBe('events.example.org'); // not replaced by the partial batch
     });
 });

@@ -7,6 +7,7 @@
 export * from './lib/pages.module';
 export * from './lib/pages-events';
 export * from './lib/page-spec-editing';
+export * from './lib/page-publishing';
 export * from './lib/page-domain-config';
 export * from './lib/page-block-editor/page-block-editor.component';
 export * from './lib/page-domains-panel/page-domains-panel.component';

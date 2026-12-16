@@ -222,7 +222,7 @@
       </div>
       <div class="pbe-inline-form">
         <input type="text" class="mj-input" #vk placeholder="New variant key (e.g. B)" aria-label="New variant key"
-          [value]="NewVariantKey" [disabled]="Readonly" data-testid="pbe-variant-new-key"
+          [value]="NewVariantKey" [disabled]="Readonly" [attr.maxlength]="MaxVariantKeyLength" data-testid="pbe-variant-new-key"
           (input)="OnNewVariantKeyInput(vk.value)" (keydown.enter)="AddVariant()" />
         <button type="button" mjButton Variant="secondary" Size="sm" [disabled]="Readonly"
           data-testid="pbe-variant-add" (click)="AddVariant()">

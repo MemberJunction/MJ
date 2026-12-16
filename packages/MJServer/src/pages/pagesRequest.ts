@@ -9,8 +9,26 @@ import { ParseCookieHeader, ReadRequestHeader, type PublicHttpRequestLike } from
 
 /** Longest custom response header value applied from `PageDomain.Configuration.ResponseHeaders`. */
 export const MAX_DOMAIN_HEADER_VALUE_LENGTH = 1024; // ResourceGuard: real policy headers are short; blocks header stuffing
-/** Longest captured attribution value (UTM, click ID, campaign code). */
-export const MAX_ATTRIBUTION_VALUE_LENGTH = 255; // Matches the NVARCHAR(255) attribution columns on MJ: Engagement Events
+/**
+ * Column widths of the bounded `MJ: Engagement Events` text columns (`NVARCHAR(n)` in the generated
+ * entity). Every captured value is truncated to its column so an oversized query string, referrer,
+ * or enricher value can never fail the insert.
+ */
+export const ENGAGEMENT_EVENT_COLUMN_LENGTHS = Object.freeze({
+    CampaignCode: 100, // NVARCHAR(100)
+    UTMSource: 150, // NVARCHAR(150)
+    UTMMedium: 150, // NVARCHAR(150)
+    UTMCampaign: 200, // NVARCHAR(200)
+    UTMTerm: 200, // NVARCHAR(200)
+    UTMContent: 200, // NVARCHAR(200)
+    ClickID: 255, // NVARCHAR(255)
+    ReferrerHost: 255, // NVARCHAR(255)
+    PageURL: 1000, // NVARCHAR(1000)
+    SessionID: 128, // NVARCHAR(128)
+});
+
+/** A bounded `MJ: Engagement Events` text column. */
+export type EngagementEventBoundedColumn = keyof typeof ENGAGEMENT_EVENT_COLUMN_LENGTHS;
 
 /** Headers a domain configuration may never override (security headers the edge owns). */
 const PROTECTED_RESPONSE_HEADERS = new Set<string>([
@@ -58,12 +76,20 @@ export function ReadQueryString(query: PublicHttpRequestLike['query'], name: str
     return trimmed.length > 0 ? trimmed : null;
 }
 
-function clampAttribution(value: string | null): string | null {
+/** Truncates a value to the width of its `MJ: Engagement Events` column (null stays null). */
+export function ClampEngagementColumn(column: EngagementEventBoundedColumn, value: string | null | undefined): string | null {
+    if (value === null || value === undefined) {
+        return null;
+    }
+    return value.slice(0, ENGAGEMENT_EVENT_COLUMN_LENGTHS[column]);
+}
+
+function clampAttribution(column: EngagementEventBoundedColumn, value: string | null): string | null {
     if (!value) {
         return null;
     }
     const cleaned = value.replace(/[\u0000-\u001f\u007f<>"'`]/g, '').trim();
-    return cleaned.length > 0 ? cleaned.slice(0, MAX_ATTRIBUTION_VALUE_LENGTH) : null;
+    return cleaned.length > 0 ? ClampEngagementColumn(column, cleaned) : null;
 }
 
 /** Captures UTM parameters, the first click ID, campaign code, and referrer host. */
@@ -71,13 +97,13 @@ export function ExtractPageAttribution(req: PublicHttpRequestLike): PageRequestA
     const query = req.query;
     const clickParam = CLICK_ID_PARAMS.find((name) => ReadQueryString(query, name));
     return {
-        UTMSource: clampAttribution(ReadQueryString(query, 'utm_source')),
-        UTMMedium: clampAttribution(ReadQueryString(query, 'utm_medium')),
-        UTMCampaign: clampAttribution(ReadQueryString(query, 'utm_campaign')),
-        UTMTerm: clampAttribution(ReadQueryString(query, 'utm_term')),
-        UTMContent: clampAttribution(ReadQueryString(query, 'utm_content')),
-        ClickID: clickParam ? clampAttribution(ReadQueryString(query, clickParam)) : null,
-        CampaignCode: clampAttribution(ReadQueryString(query, 'mj_cc') ?? ReadQueryString(query, 'utm_id')),
+        UTMSource: clampAttribution('UTMSource', ReadQueryString(query, 'utm_source')),
+        UTMMedium: clampAttribution('UTMMedium', ReadQueryString(query, 'utm_medium')),
+        UTMCampaign: clampAttribution('UTMCampaign', ReadQueryString(query, 'utm_campaign')),
+        UTMTerm: clampAttribution('UTMTerm', ReadQueryString(query, 'utm_term')),
+        UTMContent: clampAttribution('UTMContent', ReadQueryString(query, 'utm_content')),
+        ClickID: clickParam ? clampAttribution('ClickID', ReadQueryString(query, clickParam)) : null,
+        CampaignCode: clampAttribution('CampaignCode', ReadQueryString(query, 'mj_cc') ?? ReadQueryString(query, 'utm_id')),
         ReferrerHost: ReadReferrerHost(ReadRequestHeader(req, 'referer')),
     };
 }
@@ -89,7 +115,7 @@ export function ReadReferrerHost(referer: string | undefined): string | null {
     }
     try {
         const url = new URL(referer);
-        return url.protocol === 'http:' || url.protocol === 'https:' ? NormalizePageHostname(url.host) : null;
+        return url.protocol === 'http:' || url.protocol === 'https:' ? ClampEngagementColumn('ReferrerHost', NormalizePageHostname(url.host)) : null;
     } catch {
         return null;
     }
@@ -108,6 +134,11 @@ export function ResolveRequestHostname(req: PublicHttpRequestLike, trustForwarde
 /** Request cookies (empty object when none). */
 export function ReadRequestCookies(req: PublicHttpRequestLike): Record<string, string> {
     return ParseCookieHeader(ReadRequestHeader(req, 'cookie'));
+}
+
+/** True when the request carries any attribution parameter (UTM, click ID, campaign code). */
+export function HasAttributionParams(attribution: PageRequestAttribution): boolean {
+    return Object.entries(attribution).some(([key, value]) => key !== 'ReferrerHost' && value !== null);
 }
 
 /** True when `Sec-GPC: 1` or `DNT: 1` is present. */
@@ -187,7 +218,7 @@ export function BuildPageURL(protocol: string | undefined, hostname: string | nu
     }
     const scheme = protocol === 'http' ? 'http' : 'https';
     const cleanPath = path.startsWith('/') ? path : `/${path}`;
-    return `${scheme}://${hostname}${cleanPath.split('?')[0]}`;
+    return ClampEngagementColumn('PageURL', `${scheme}://${hostname}${cleanPath.split('?')[0]}`);
 }
 
 /** Serializes a `Set-Cookie` value with safe defaults. */

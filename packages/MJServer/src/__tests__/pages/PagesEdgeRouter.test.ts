@@ -5,9 +5,24 @@ import { request as httpRequest, type Server } from 'node:http';
 import type { AssignSubjectInput, AssignSubjectResult } from '@memberjunction/split-tests';
 import { PublicEdgeGuard } from '../../publicEdge/PublicEdgeGuard.js';
 import { InMemoryPublicRateLimiter } from '../../publicEdge/InMemoryPublicRateLimiter.js';
-import { PagesEdgeRouter, PAGES_MOUNT_PATH, ParseBeaconPayload, BuildDefaultPageEndpoint, type PagesEdgeRouterOptions } from '../../pages/PagesEdgeRouter.js';
+import { PagesEdgeRouter, PAGES_MOUNT_PATH, ParseBeaconPayload, BuildDefaultPageEndpoint, IsPersonalizedPageResponse, ResolveBeaconVariantID, type PagesEdgeRouterOptions } from '../../pages/PagesEdgeRouter.js';
+import { PagesDataAccess } from '../../pages/pagesData.js';
+import { GetPageMetricsAction } from '../../pages/actions/GetPageMetricsAction.js';
+import { RunActionParams } from '@memberjunction/actions-base';
 import { EvaluatePageConsent } from '../../pages/pagesConsent.js';
-import { MatchDomainRedirect, SanitizeDomainResponseHeaders, ResolveRequestHostname, SplitPageSegments } from '../../pages/pagesRequest.js';
+import {
+    BuildPageURL,
+    ClampEngagementColumn,
+    ENGAGEMENT_EVENT_COLUMN_LENGTHS,
+    ExtractPageAttribution,
+    HasAttributionParams,
+    MatchDomainRedirect,
+    ReadReferrerHost,
+    SanitizeDomainResponseHeaders,
+    ResolveRequestHostname,
+    SplitPageSegments,
+    type EngagementEventBoundedColumn,
+} from '../../pages/pagesRequest.js';
 import { DefaultPagesVisitorResolver, HashVisitorKey } from '../../pages/pagesVisitor.js';
 import type { IPagesBrandResolver, PageBrandResolutionInput } from '../../pages/pagesSeams.js';
 import { CreatePagesTestProvider, ENTITY_IDS, TEST_USER, type PagesTestProvider, type Row } from './pagesTestProvider.js';
@@ -15,6 +30,7 @@ import { CreatePagesTestProvider, ENTITY_IDS, TEST_USER, type PagesTestProvider,
 const BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 const SPLIT_TEST_ID = '5A000000-0000-0000-0000-000000000001';
 const VARIANT_B_ID = '5A000000-0000-0000-0000-0000000000B0';
+const VARIANT_A_ID = '5A000000-0000-0000-0000-0000000000A0';
 const PINNED_BRANDKIT_VERSION = 'BC000000-0000-0000-0000-000000000001';
 
 interface World {
@@ -86,7 +102,9 @@ function seedWorld(): World {
         Configuration: JSON.stringify({ RateLimit: { WindowMs: 60000, MaxRequests: 2 } }),
     });
     pages['broken'] = addPage(provider, { Name: 'Broken', Slug: 'broken' }, '{"SchemaVersion":1}');
-    provider.Insert('MJ: Split Test Variants', { ID: VARIANT_B_ID, SplitTestID: SPLIT_TEST_ID, VariantKey: 'B' });
+    provider.Insert('MJ: Split Test Variants', { ID: VARIANT_B_ID, SplitTestID: SPLIT_TEST_ID, VariantKey: 'B', Name: 'Treatment' });
+    provider.Insert('MJ: Split Test Variants', { ID: VARIANT_A_ID, SplitTestID: SPLIT_TEST_ID, VariantKey: 'A', Name: 'Control' });
+    pages['cached'] = addPage(provider, { Name: 'Cached', Slug: 'cached', Configuration: JSON.stringify({ ConsentMode: 'functional_only' }) }, spec('Cacheable'), { Configuration: JSON.stringify({ CacheTTLSeconds: 300 }) });
     return { Provider: provider, Pages: pages, Domain: domain };
 }
 
@@ -102,7 +120,7 @@ class RecordingBrandResolver implements IPagesBrandResolver {
 function assignResult(variantKey: string): AssignSubjectResult {
     return {
         AssignmentID: 'A1', SplitTestID: SPLIT_TEST_ID, SplitTestSlug: 'split', SplitTestStatus: 'Running', SplitTestGroupID: null,
-        VariantID: variantKey === 'B' ? VARIANT_B_ID : 'CONTROL-ID', VariantKey: variantKey, VariantName: variantKey, IsControl: variantKey !== 'B', IsHoldout: false,
+        VariantID: variantKey === 'B' ? VARIANT_B_ID : VARIANT_A_ID, VariantKey: variantKey, VariantName: variantKey, IsControl: variantKey !== 'B', IsHoldout: false,
         SubjectKey: 'visitor:v', AssignmentSource: 'Hash', PromotedFromVisitorID: null, WasExisting: false, WasPromoted: false, LifecycleOverridden: false,
         PersistedVariantID: null, PersistedVariantKey: null, CarryoverToken: null, CarryoverTokenStatus: 'NotProvided', Configuration: null,
     };
@@ -342,7 +360,56 @@ describe('PagesEdgeRouter', () => {
 
         it('emits the consented beacon carrying the variant key', async () => {
             const html = await (await get('/pages/split')).text();
-            expect(html).toMatch(/<mj-pages-beacon data-endpoint="\/pages\/_beacon" data-page-id="[^"]+" data-variant-key="B" data-session-id="[A-Za-z0-9_-]+"><\/mj-pages-beacon>/);
+            expect(html).toMatch(new RegExp(`<mj-pages-beacon data-endpoint="/pages/_beacon" data-page-id="[^"]+" data-variant-key="B" data-variant-id="${VARIANT_B_ID}" data-split-test-id="${SPLIT_TEST_ID}" data-session-id="[A-Za-z0-9_-]+"></mj-pages-beacon>`));
+        });
+
+        it('H4 REGRESSION: control arm A (no override) is stamped on the beacon and attributed on Page View + conversion', async () => {
+            harness.Assign.mockResolvedValue(assignResult('A'));
+            const html = await (await get('/pages/split')).text();
+            expect(html).toContain('Control copy for split');
+            expect(html).toContain(`data-variant-key="A" data-variant-id="${VARIANT_A_ID}" data-split-test-id="${SPLIT_TEST_ID}"`);
+            expect(html).toMatch(/<body [^>]*data-variant-key="A"/);
+            const res = await fetch(`${harness.BaseURL}/pages/_beacon`, {
+                method: 'POST',
+                headers: { 'content-type': 'text/plain', 'user-agent': BROWSER_UA },
+                body: JSON.stringify({ PageID: harness.World.Pages['split']['ID'], EventType: 'Page CTA', VariantKey: 'A', VariantID: VARIANT_A_ID, SplitTestID: SPLIT_TEST_ID, SessionID: 'abcdefghijklmnop' }),
+            });
+            expect(res.status).toBe(204);
+            await harness.Router.WhenIdle();
+            const events = harness.World.Provider.Rows('MJ: Engagement Events');
+            expect(events.find((e) => e['EventType'] === 'Page View')).toMatchObject({ SplitTestID: SPLIT_TEST_ID, SplitTestVariantID: VARIANT_A_ID });
+            expect(events.find((e) => e['EventType'] === 'Page CTA')).toMatchObject({ SplitTestID: SPLIT_TEST_ID, SplitTestVariantID: VARIANT_A_ID });
+            const params = new RunActionParams();
+            params.ContextUser = TEST_USER;
+            params.Provider = harness.World.Provider;
+            params.Params = [{ Name: 'PageID', Value: harness.World.Pages['split']['ID'], Type: 'Input' }];
+            expect((await new GetPageMetricsAction().Run(params)).Success).toBe(true);
+            const metrics = params.Params.find((p) => p.Name === 'Metrics')?.Value;
+            expect(metrics).toMatchObject({
+                SplitTestVariants: [
+                    { VariantKey: 'A', Views: 1, Conversions: 1, ConversionRate: 1 },
+                    { VariantKey: 'B', Views: 0, Conversions: 0, ConversionRate: 0 },
+                ],
+            });
+        });
+
+        it('H4: a sticky-cookie fallback still records the arm’s SplitTestVariantID', async () => {
+            harness.Assign.mockRejectedValueOnce(new Error('engine down'));
+            const html = await (await get('/pages/split', { cookie: `mj_stv=${SPLIT_TEST_ID}:B` })).text();
+            expect(html).toContain(`data-variant-id="${VARIANT_B_ID}"`);
+            await harness.Router.WhenIdle();
+            expect(pageViews()[0]).toMatchObject({ SplitTestVariantID: VARIANT_B_ID });
+        });
+
+        it('H4: a beacon stamped under another split test is not attributed to an arm', async () => {
+            const res = await fetch(`${harness.BaseURL}/pages/_beacon`, {
+                method: 'POST',
+                headers: { 'content-type': 'text/plain', 'user-agent': BROWSER_UA },
+                body: JSON.stringify({ PageID: harness.World.Pages['split']['ID'], EventType: 'Page CTA', VariantKey: 'B', SplitTestID: '5A000000-0000-0000-0000-00000000FFFF' }),
+            });
+            expect(res.status).toBe(204);
+            await harness.Router.WhenIdle();
+            expect(harness.World.Provider.Rows('MJ: Engagement Events')[0]).toMatchObject({ SplitTestVariantID: null });
         });
     });
 
@@ -389,6 +456,59 @@ describe('PagesEdgeRouter', () => {
             await fetch(`${harness.BaseURL}/pages/landing`, { method: 'HEAD', headers: { 'user-agent': BROWSER_UA } });
             await harness.Router.WhenIdle();
             expect(pageViews()).toHaveLength(0);
+        });
+
+        it('M3 REGRESSION: HEAD never assigns, records exposure, creates visitors, sets cookies, or logs events', async () => {
+            const resolveVisitor = vi.fn(async () => ({ VisitorID: 'V-HEAD', VisitorKeyToSet: 'k'.repeat(43) }));
+            await harness.Router.WhenIdle();
+            harness.Server.close();
+            harness = await startHarness({ VisitorResolver: { ResolveVisitor: resolveVisitor } });
+            const res = await fetch(`${harness.BaseURL}/pages/split`, { method: 'HEAD', headers: { 'user-agent': BROWSER_UA } });
+            expect(res.status).toBe(200);
+            await harness.Router.WhenIdle();
+            expect(harness.Assign).not.toHaveBeenCalled();
+            expect(resolveVisitor).not.toHaveBeenCalled();
+            expect(res.headers.getSetCookie()).toEqual([]);
+            expect(harness.World.Provider.Rows('MJ: Engagement Events')).toHaveLength(0);
+            expect(res.headers.get('cache-control')).toBe('private, no-store');
+        });
+
+        it('M3: a GET records exposure immediately', async () => {
+            await get('/pages/split');
+            expect(harness.Assign.mock.calls[0][0]).toMatchObject({ RecordExposureImmediately: true });
+        });
+    });
+
+    describe('M4: cache-control for personalized responses', () => {
+        it('serves invariant anonymous HTML with the public version TTL', async () => {
+            const res = await get('/pages/cached');
+            expect(res.headers.get('cache-control')).toBe('public, max-age=300');
+            expect(res.headers.get('vary')).toBe('Origin');
+            expect(res.headers.getSetCookie()).toEqual([]);
+        });
+
+        it.each([
+            ['a Pages cookie is sent', '/pages/cached', { cookie: 'mj_consent=functional' }],
+            ['attribution parameters are present', '/pages/cached?utm_source=newsletter', {}],
+            ['a visitor/session is minted (default consent)', '/pages/landing', {}],
+            ['a split test is active', '/pages/split', {}],
+        ])('marks the response private, no-store + Vary: Cookie when %s', async (_label, path, headers) => {
+            const res = await get(path, headers);
+            expect(res.headers.get('cache-control')).toBe('private, no-store');
+            expect(res.headers.get('vary')).toContain('Cookie');
+        });
+
+        it('IsPersonalizedPageResponse covers every per-visitor input', () => {
+            const base = { Page: { SplitTestID: null, ConfigurationObject: null }, Cookies: {}, SetCookies: [], SessionID: null, VisitorID: null, HasAttribution: false };
+            expect(IsPersonalizedPageResponse(base)).toBe(false);
+            expect(IsPersonalizedPageResponse({ ...base, Page: { SplitTestID: 'ST', ConfigurationObject: null } })).toBe(true);
+            expect(IsPersonalizedPageResponse({ ...base, Page: { SplitTestID: null, ConfigurationObject: { EnableBeacon: true } } })).toBe(true);
+            expect(IsPersonalizedPageResponse({ ...base, Cookies: { mj_vk: 'x' } })).toBe(true);
+            expect(IsPersonalizedPageResponse({ ...base, Cookies: { unrelated: 'x' } })).toBe(false);
+            expect(IsPersonalizedPageResponse({ ...base, SetCookies: ['a=b'] })).toBe(true);
+            expect(IsPersonalizedPageResponse({ ...base, SessionID: 'abcdefghijklmnop' })).toBe(true);
+            expect(IsPersonalizedPageResponse({ ...base, VisitorID: 'V' })).toBe(true);
+            expect(IsPersonalizedPageResponse({ ...base, HasAttribution: true })).toBe(true);
         });
     });
 
@@ -448,6 +568,35 @@ describe('PagesEdgeRouter', () => {
             expect(ParseBeaconPayload(JSON.stringify({ PageID: 'x', EventType: 'Page CTA' }))).toBeNull();
             expect(ParseBeaconPayload(JSON.stringify({ PageID: '5A000000-0000-0000-0000-000000000001', EventType: 'Page View' }))).toBeNull();
             expect(ParseBeaconPayload(JSON.stringify({ PageID: '5A000000-0000-0000-0000-000000000001', EventType: 'Form Start', VariantKey: '../x' }))).toMatchObject({ EventType: 'Form Start', VariantKey: null });
+            const pageID = '5A000000-0000-0000-0000-000000000001';
+            expect(ParseBeaconPayload(JSON.stringify({ PageID: pageID, EventType: 'Page CTA', VariantKey: `V${'a'.repeat(63)}` }))?.VariantKey).toHaveLength(64);
+            expect(ParseBeaconPayload(JSON.stringify({ PageID: pageID, EventType: 'Page CTA', VariantKey: `V${'a'.repeat(64)}` }))?.VariantKey).toBeNull();
+            expect(ParseBeaconPayload(JSON.stringify({ PageID: pageID, EventType: 'Page CTA', VariantKey: 'A', VariantID: VARIANT_A_ID, SplitTestID: 'not-a-uuid' }))).toMatchObject({ VariantKey: 'A', VariantID: VARIANT_A_ID, SplitTestID: null });
+        });
+
+        it.each(['Form Submit', 'Checkout Start'])('accepts island %s beacons and attributes them to the assigned arm', async (eventType) => {
+            const res = await fetch(`${harness.BaseURL}/pages/_beacon`, {
+                method: 'POST',
+                headers: { 'content-type': 'text/plain', 'user-agent': BROWSER_UA },
+                body: JSON.stringify({ PageID: harness.World.Pages['split']['ID'], EventType: eventType, VariantKey: 'A', VariantID: VARIANT_B_ID, SplitTestID: SPLIT_TEST_ID }),
+            });
+            expect(res.status).toBe(204);
+            await harness.Router.WhenIdle();
+            // The client's (forged) VariantID is ignored: the arm comes from the page's split test + key.
+            expect(harness.World.Provider.Rows('MJ: Engagement Events')[0]).toMatchObject({ EventType: eventType, SplitTestVariantID: VARIANT_A_ID });
+        });
+
+        it.each(['Page View', 'Checkout Complete', 'Split Test Goal'])('rejects server-only %s beacons', (eventType) => {
+            expect(ParseBeaconPayload(JSON.stringify({ PageID: VARIANT_A_ID, EventType: eventType }))).toBeNull();
+        });
+
+        it('ResolveBeaconVariantID resolves from the page’s current split test, never trusting a client VariantID', async () => {
+            const data = { FindVariantID: vi.fn(async (_t: string, key: string) => (key === 'A' ? VARIANT_A_ID : null)) };
+            expect(await ResolveBeaconVariantID(data, SPLIT_TEST_ID, { VariantKey: 'A', SplitTestID: SPLIT_TEST_ID })).toBe(VARIANT_A_ID);
+            expect(await ResolveBeaconVariantID(data, SPLIT_TEST_ID, { VariantKey: 'A', SplitTestID: null })).toBe(VARIANT_A_ID);
+            expect(await ResolveBeaconVariantID(data, SPLIT_TEST_ID, { VariantKey: 'Z', SplitTestID: null })).toBeNull();
+            expect(await ResolveBeaconVariantID(data, null, { VariantKey: 'A', SplitTestID: null })).toBeNull();
+            expect(await ResolveBeaconVariantID(data, SPLIT_TEST_ID, { VariantKey: null, SplitTestID: null })).toBeNull();
         });
     });
 });
@@ -521,5 +670,61 @@ describe('DefaultPagesVisitorResolver', () => {
         const provider = CreatePagesTestProvider();
         const resolver = new DefaultPagesVisitorResolver();
         expect(await resolver.ResolveVisitor({ Provider: provider, ContextUser: TEST_USER, ExistingVisitorKey: '<bad>', MayMintKey: false, AnalyticsAllowed: false })).toEqual({ VisitorID: null, VisitorKeyToSet: null });
+    });
+});
+
+describe('M9: MJ: Engagement Events column widths', () => {
+    const expected: Record<EngagementEventBoundedColumn, number> = {
+        CampaignCode: 100, UTMSource: 150, UTMMedium: 150, UTMCampaign: 200, UTMTerm: 200, UTMContent: 200, ClickID: 255, ReferrerHost: 255, PageURL: 1000, SessionID: 128,
+    };
+
+    it('matches the generated entity column widths exactly', () => {
+        expect({ ...ENGAGEMENT_EVENT_COLUMN_LENGTHS }).toEqual(expected);
+    });
+
+    it.each(Object.entries(expected) as [EngagementEventBoundedColumn, number][])('%s keeps %i chars and truncates one more', (column, width) => {
+        expect(ClampEngagementColumn(column, 'x'.repeat(width))).toHaveLength(width);
+        expect(ClampEngagementColumn(column, 'x'.repeat(width + 1))).toHaveLength(width);
+        expect(ClampEngagementColumn(column, null)).toBeNull();
+    });
+
+    it.each([
+        ['utm_source', 'UTMSource', 150],
+        ['utm_medium', 'UTMMedium', 150],
+        ['utm_campaign', 'UTMCampaign', 200],
+        ['utm_term', 'UTMTerm', 200],
+        ['utm_content', 'UTMContent', 200],
+        ['gclid', 'ClickID', 255],
+        ['mj_cc', 'CampaignCode', 100],
+    ] as const)('ExtractPageAttribution truncates %s to %s width (%i)', (param, field, width) => {
+        const at = ExtractPageAttribution({ query: { [param]: 'q'.repeat(width) }, headers: {} });
+        const over = ExtractPageAttribution({ query: { [param]: 'q'.repeat(width + 1) }, headers: {} });
+        expect(at[field]).toHaveLength(width);
+        expect(over[field]).toHaveLength(width);
+        expect(HasAttributionParams(at)).toBe(true);
+    });
+
+    it('bounds ReferrerHost and PageURL', () => {
+        const longHost = `${'a'.repeat(60)}.${'b'.repeat(60)}.${'c'.repeat(60)}.${'d'.repeat(60)}.example`;
+        expect((ReadReferrerHost(`https://${longHost}/x`) ?? '').length).toBeLessThanOrEqual(255);
+        expect(BuildPageURL('https', 'host.example', `/${'p'.repeat(2000)}`)).toHaveLength(1000);
+        expect(HasAttributionParams(ExtractPageAttribution({ query: {}, headers: { referer: 'https://ref.example/' } }))).toBe(false);
+    });
+
+    it('PagesDataAccess clamps every bounded column at persistence (enricher-supplied values included)', async () => {
+        const provider = CreatePagesTestProvider();
+        const data = new PagesDataAccess(provider, TEST_USER);
+        const long = (n: number): string => 'z'.repeat(n + 25);
+        expect(
+            await data.SaveEngagementEvent({
+                EventType: 'Page View', Channel: 'Web', VisitorID: null, SourceEntityID: null, SourceRecordID: 'P', SplitTestID: null, SplitTestVariantID: null,
+                CampaignCode: long(100), UTMSource: long(150), UTMMedium: long(150), UTMCampaign: long(200), UTMTerm: long(200), UTMContent: long(200),
+                ClickID: long(255), ReferrerHost: long(255), PageURL: long(1000), SessionID: long(128), IsMachineEvent: false, Properties: null, OccurredAt: new Date(),
+            }),
+        ).toBe(true);
+        const [row] = provider.Rows('MJ: Engagement Events');
+        for (const [column, width] of Object.entries(expected)) {
+            expect(String(row[column])).toHaveLength(width);
+        }
     });
 });

@@ -111,8 +111,11 @@ test.describe('MJ Pages composer', () => {
     await page.getByTestId('pw-page-item').filter({ hasText: pageName }).click();
     await switchPanel(page, /versions/i);
     await expect(page).toHaveURL(/[?&]panel=versions/);
-    await expect(page.getByTestId('pw-version-row').first()).toBeVisible();
-    await page.getByTestId('pw-open-publish').click();
+    await expect(page.getByTestId('pw-versions')).toBeVisible();
+    // The Versions panel's own per-row Publish button (pw-open-publish only exists on the Compose panel).
+    const draftRow = page.getByTestId('pw-version-row').filter({ has: page.getByTestId('pw-publish-version') }).first();
+    await expect(draftRow).toBeVisible();
+    await draftRow.getByTestId('pw-publish-version').click();
     await expect(page.getByTestId('pw-publish-drawer')).toBeVisible();
     await page.getByTestId('pw-cancel-publish').click();
     await expect(page.getByTestId('pw-publish-drawer')).toHaveCount(0);

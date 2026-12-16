@@ -11,6 +11,7 @@ import {
     IPageVariantOverride,
     IsPageJsonObject,
     ListVariantKeys,
+    MAX_VARIANT_KEY_LENGTH,
     PageJsonObject,
     PageJsonValue,
     PageSpecDiagnostic,
@@ -128,6 +129,8 @@ export class PageBlockEditorComponent {
     public VariantKeys: string[] = [];
     public SelectedVariantKey: string | null = null;
     public NewVariantKey = '';
+    /** `maxlength` for the new-variant-key input (matches `MJ: Split Test Variants.VariantKey`). */
+    public readonly MaxVariantKeyLength = MAX_VARIANT_KEY_LENGTH;
     public VariantError: string | null = null;
     /** Per-input JSON parse errors keyed by `<blockID>.<propKey>` (or `variant.<key>.<blockID>`). */
     public JsonErrors: Record<string, string> = {};
@@ -333,7 +336,7 @@ export class PageBlockEditorComponent {
     public AddVariant(): void {
         const key = this.NewVariantKey.trim();
         if (!IsValidVariantKey(key)) {
-            this.VariantError = 'Variant keys use letters, digits, _ or - (for example B or hero-test).';
+            this.VariantError = `Variant keys use letters, digits, _ or - (for example B or hero-test), at most ${MAX_VARIANT_KEY_LENGTH} characters.`;
             this.cdr.markForCheck();
             return;
         }

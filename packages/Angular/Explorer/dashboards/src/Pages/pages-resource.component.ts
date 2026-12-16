@@ -2,17 +2,22 @@ import { AfterViewInit, ChangeDetectorRef, Component, ViewChild, inject } from '
 import { ActionParam } from '@memberjunction/actions-base';
 import { CompositeKey, IMetadataProvider, LogError, RunView } from '@memberjunction/core';
 import { ResourceData } from '@memberjunction/core-entities';
-import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { GraphQLActionClient, GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
     AfterDraftSaveEventArgs,
+    ExtractPromotedSplitTestID,
+    ExtractPublishWarnings,
     IsPagesWorkspacePanel,
     PagePublishedEventArgs,
+    PagePublishResult,
     PagesWorkspaceComponent,
     PagesWorkspacePanel,
+    PublishPageVersionDirect,
     RecordOpenRequestedEventArgs,
 } from '@memberjunction/ng-pages';
+import { ParsePageJson } from '@memberjunction/public-pages-core';
 import {
     BaseResourceComponent,
     FlushPendingUserJsonSetting,
@@ -31,11 +36,12 @@ interface PagesResourcePrefs {
     LastPageID?: string;
 }
 
-/** Outcome of running the publish action. */
-interface PublishOutcome {
-    Success: boolean;
-    Message: string;
-}
+/** Agent-tool result that refuses to discard the user's unsaved edits. */
+const UNSAVED_CHANGES_REFUSAL = {
+    Success: false,
+    ErrorMessage: 'The open page has unsaved changes. Ask the user to save the draft or discard the changes first — nothing was changed.',
+    Data: { Changed: false, Reason: 'unsaved_changes' },
+} as const;
 
 /**
  * Pages app — thin Explorer (L3) host for `<mj-pages-workspace>` from `@memberjunction/ng-pages`.
@@ -145,18 +151,31 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
         this.publishAgentContext();
     }
 
-    /** Runs the `Pages: Publish Page` action for the version the workspace asked to publish. */
+    /** Keeps the agent context live as the workspace loads, edits, validates, saves, previews and publishes. */
+    public OnWorkspaceStateChange(): void {
+        this.publishAgentContext();
+    }
+
+    /**
+     * Publishes the version the workspace asked to publish: through the `Pages: Publish Page`
+     * action when it is installed, otherwise through the equivalent fail-closed direct publish.
+     * Warnings are surfaced as a notification and in the workspace banner.
+     */
     public async OnPagePublished(args: PagePublishedEventArgs): Promise<void> {
         this.IsPublishing = true;
         this.publishAgentContext();
         try {
-            const outcome = await this.runPublishAction(args.PageVersionID);
+            const outcome = await this.runPublish(args.PageID, args.PageVersionID);
             if (outcome.Success) {
                 MJNotificationService.Instance.CreateSimpleNotification(`Published version ${args.VersionNumber}.`, 'success', 3000);
+                if (outcome.Warnings.length > 0) {
+                    MJNotificationService.Instance.CreateSimpleNotification(`Published with warnings: ${outcome.Warnings.join(' ')}`, 'warning', 8000);
+                }
                 await this.workspace?.Refresh();
             } else {
                 MJNotificationService.Instance.CreateSimpleNotification(outcome.Message || 'Publishing failed.', 'error', 5000);
             }
+            this.workspace?.ShowPublishOutcome({ Success: outcome.Success, Message: outcome.Success ? `Published version ${args.VersionNumber}.` : outcome.Message || 'Publishing failed.', Warnings: outcome.Warnings });
         } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
             LogError(`PagesResource: publish failed: ${message}`);
@@ -177,10 +196,11 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
         this.workspace?.StartNewPage();
     }
 
+    /** Header refresh button: reloads, prompting Save / Discard / Cancel when edits are unsaved. */
     public async RefreshData(): Promise<void> {
         this.IsRefreshing = true;
         try {
-            await this.workspace?.Refresh();
+            await this.workspace?.Refresh({ Interactive: true });
         } finally {
             this.IsRefreshing = false;
             this.publishAgentContext();
@@ -190,18 +210,29 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
 
     // ── Publish action ────────────────────────────────────────────────────────────────────────
 
-    private async runPublishAction(pageVersionID: string): Promise<PublishOutcome> {
+    /** Installed action → run it over GraphQL; otherwise publish directly through `ProviderToUse`. */
+    private async runPublish(pageID: string, pageVersionID: string): Promise<PagePublishResult> {
         const provider = this.ProviderToUse;
-        if (!isGraphQLProvider(provider)) {
-            return { Success: false, Message: 'Publishing needs a GraphQL connection to MJAPI.' };
-        }
         const actionID = await this.resolveActionID(provider, PAGES_PUBLISH_ACTION_NAME);
-        if (!actionID) {
-            return { Success: false, Message: `The '${PAGES_PUBLISH_ACTION_NAME}' action is not installed.` };
+        if (actionID && isGraphQLProvider(provider)) {
+            return this.runPublishAction(provider, actionID, pageID, pageVersionID);
         }
+        return PublishPageVersionDirect(provider, provider.CurrentUser, pageID, pageVersionID);
+    }
+
+    private async runPublishAction(provider: GraphQLDataProvider, actionID: string, pageID: string, pageVersionID: string): Promise<PagePublishResult> {
         const params: ActionParam[] = [{ Name: 'PageVersionID', Value: pageVersionID, Type: 'Input' }];
         const result = await new GraphQLActionClient(provider).RunAction(actionID, params);
-        return { Success: result.Success, Message: result.Message ?? '' };
+        const data = ParsePageJson(JSON.stringify(result.Result ?? null));
+        return {
+            Success: result.Success,
+            Message: result.Message ?? '',
+            Warnings: data.Ok ? ExtractPublishWarnings(data.Value) : [],
+            PublishedVersionID: result.Success ? pageVersionID : null,
+            PinnedBrandKitVersionID: null,
+            PromotedSplitTestID: data.Ok ? ExtractPromotedSplitTestID(data.Value) : null,
+            Path: 'action',
+        };
     }
 
     private async resolveActionID(provider: IMetadataProvider, actionName: string): Promise<string | null> {
@@ -246,10 +277,7 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
                 Name: 'RefreshPages',
                 Description: 'Reload the pages list and the selected page from the server.',
                 ParameterSchema: { type: 'object', properties: {} },
-                Handler: async () => {
-                    await this.RefreshData();
-                    return { Success: true, Data: { TotalPageCount: this.pageRows().length } };
-                },
+                Handler: async () => this.handleRefreshPages(),
             },
             {
                 Name: 'SelectPage',
@@ -281,6 +309,27 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
         ]);
     }
 
+    /** Agent refresh: refuses (non-destructively) while the user has unsaved edits. */
+    private async handleRefreshPages(): Promise<AgentToolResult & { Data?: Record<string, unknown> }> {
+        const ws = this.workspace;
+        if (ws?.IsDirty) {
+            return UNSAVED_CHANGES_REFUSAL;
+        }
+        this.IsRefreshing = true;
+        try {
+            const result = await ws?.Refresh();
+            if (result && !result.Changed) {
+                return UNSAVED_CHANGES_REFUSAL;
+            }
+        } finally {
+            this.IsRefreshing = false;
+            this.publishAgentContext();
+            this.cdr.markForCheck();
+        }
+        return { Success: true, Data: { TotalPageCount: this.pageRows().length } };
+    }
+
+    /** Agent select: refuses (non-destructively) while the user has unsaved edits. */
     private async handleSelectPage(params: Record<string, unknown>): Promise<AgentToolResult & { Data?: Record<string, unknown> }> {
         const check = ValidateStringParam(params['page'], 'page');
         if (!check.ok) {
@@ -290,7 +339,14 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
         if (!resolved.Ok) {
             return { Success: false, ErrorMessage: resolved.Error };
         }
-        this.workspace?.SelectPage(resolved.Page.ID);
+        const ws = this.workspace;
+        if (ws?.IsDirty && !UUIDsEqual(ws.SelectedPageID, resolved.Page.ID)) {
+            return UNSAVED_CHANGES_REFUSAL;
+        }
+        const outcome = ws?.SelectPage(resolved.Page.ID);
+        if (outcome && !outcome.Changed && outcome.Reason === 'unsaved_changes') {
+            return UNSAVED_CHANGES_REFUSAL;
+        }
         return { Success: true, Data: { PageID: resolved.Page.ID, PageName: resolved.Page.Name } };
     }
 

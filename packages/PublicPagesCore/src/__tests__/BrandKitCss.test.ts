@@ -91,3 +91,35 @@ describe('CompileBrandKitCssVariables', () => {
         expect(css.Contrast.Warnings.filter((w) => w.includes('rejected'))).toHaveLength(2);
     });
 });
+
+describe('M1: ThemeTokenOverrides are merged before on-color derivation and the contrast audit', () => {
+    it('derives an accessible on-primary from an overridden white primary and audits the effective colors', () => {
+        const css = CompileBrandKitCssVariables({ ThemeTokenOverrides: { '--mj-page-primary': '#ffffff' } });
+        expect(css.Variables['--mj-page-primary']).toBe('#ffffff');
+        expect(css.Palette.Primary).toBe('#ffffff');
+        expect(css.Variables['--mj-page-on-primary']).toBe(ACCESSIBLE_DARK_FOREGROUND);
+        const onPrimary = css.Contrast.Checks.find((c) => c.Pair === 'On-primary on Primary');
+        expect(onPrimary).toMatchObject({ Foreground: ACCESSIBLE_DARK_FOREGROUND, Background: '#ffffff', Passes: true });
+        const primaryOnBg = css.Contrast.Checks.find((c) => c.Pair === 'Primary on Background (links/UI)');
+        expect(primaryOnBg).toMatchObject({ Foreground: '#ffffff', Background: '#ffffff', Ratio: 1, Passes: false });
+        expect(css.Contrast.PassesAA).toBe(false);
+        expect(css.Contrast.Warnings.some((w) => w.startsWith('Primary on Background'))).toBe(true);
+    });
+
+    it('overrides a BrandKit palette color and keeps an explicit on-color override (audited)', () => {
+        const css = CompileBrandKitCssVariables({
+            Style: { Palette: [{ Name: 'Primary', Value: '#0b5fff' }] },
+            ThemeTokenOverrides: { '--mj-page-primary': '#ffc94a', '--mj-page-on-accent': '#ffffff', '--mj-page-accent': '#000000' },
+        });
+        expect(css.Variables['--mj-page-on-primary']).toBe(ACCESSIBLE_DARK_FOREGROUND);
+        expect(css.Variables['--mj-page-on-accent']).toBe(ACCESSIBLE_LIGHT_FOREGROUND);
+        expect(css.Contrast.Checks.find((c) => c.Pair === 'On-accent on Accent')).toMatchObject({ Foreground: '#ffffff', Background: '#000000', Passes: true });
+    });
+
+    it('flags non-hex palette overrides as unverifiable instead of passing AA silently', () => {
+        const css = CompileBrandKitCssVariables({ ThemeTokenOverrides: { '--mj-page-text': 'var(--mj-brand-ink)' } });
+        expect(css.Variables['--mj-page-text']).toBe('var(--mj-brand-ink)');
+        expect(css.Contrast.PassesAA).toBe(false);
+        expect(css.Contrast.Warnings.some((w) => w.includes('could not be verified'))).toBe(true);
+    });
+});

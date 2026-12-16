@@ -108,6 +108,11 @@ function breakdownByVariant(
 ): PageMetricsVariantBreakdown[] {
     const byVariant = new UUIDMap<PageMetricsVariantBreakdown>();
     const variantsByID = IndexByUUID(variants, (v) => v.ID);
+    // Every known arm is reported — including a control arm (e.g. `A`) with no traffic yet — so
+    // rates are always comparable across the full test.
+    for (const variant of variants) {
+        byVariant.Set(variant.ID, { SplitTestVariantID: variant.ID, VariantKey: variant.VariantKey, VariantName: variant.Name, Views: 0, Conversions: 0, ConversionRate: 0 });
+    }
     for (const event of events) {
         if (!event.SplitTestVariantID) continue;
         let entry = byVariant.Get(event.SplitTestVariantID);
@@ -159,8 +164,9 @@ export class GetPageMetricsAction extends BasePagesAction {
             const provider = await this.ResolveProvider(params);
             const page = await new PagesDataAccess(provider, params.ContextUser).LoadPage(pageID);
             if (!page) return this.Fail('NOT_FOUND', `Page '${pageID}' was not found.`);
-            const filter = this.buildFilter(page, provider, this.GetStringParam(params, 'SplitTestID') ?? null, 'Value' in start ? start.Value : null, 'Value' in end ? end.Value : null, includeMachine.Value);
-            const [events, variants] = await this.load(provider, params, filter, page.SplitTestID ?? this.GetStringParam(params, 'SplitTestID') ?? null);
+            const splitTestParam = this.GetStringParam(params, 'SplitTestID') ?? null;
+            const filter = this.buildFilter(page, provider, splitTestParam, 'Value' in start ? start.Value : null, 'Value' in end ? end.Value : null, includeMachine.Value);
+            const [events, variants] = await this.load(provider, params, filter, splitTestParam ?? page.SplitTestID ?? null);
             const metrics = AggregatePageMetrics(events, page.PageGoal, { IncludeMachineEvents: includeMachine.Value, TopN: Number.isFinite(topNRaw) && topNRaw > 0 ? Math.floor(topNRaw) : DEFAULT_PAGE_METRICS_TOP_N, Variants: variants });
             this.AddOutput(params, 'Metrics', JSON.parse(JSON.stringify(metrics)));
             this.AddOutput(params, 'Views', metrics.Views);

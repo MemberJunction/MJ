@@ -4,12 +4,13 @@
  */
 import { BaseAction } from '@memberjunction/actions';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
-import { RunInEntityTransaction, type UserInfo } from '@memberjunction/core';
+import type { UserInfo } from '@memberjunction/core';
 import type { MJPageEntity, MJPageVersionEntity } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 import {
     IsPageJsonObject,
     IsValidPageSlug,
+    MAX_PAGE_SLUG_LENGTH,
     NormalizePageSlug,
     SanitizePageSpec,
     ValidatePageSpec,
@@ -18,7 +19,7 @@ import {
     type PageJsonValue,
 } from '@memberjunction/public-pages-core';
 import { PagesDataAccess, type PagesDataProvider } from '../pagesData.js';
-import { BasePagesAction, SaveOrThrow } from './BasePagesAction.js';
+import { BasePagesAction, RunCompensatedWrites } from './BasePagesAction.js';
 import { BuildPageSpecFromBrief } from './pageBrief.js';
 
 /** Allowed `PageKind` values (typed from the generated entity union). */
@@ -27,6 +28,9 @@ export const PAGE_KINDS: readonly MJPageEntity['PageKind'][] = ['Landing', 'Conv
 export const PAGE_GOALS: readonly MJPageEntity['PageGoal'][] = ['CTA Click', 'Form Submit', 'Checkout Complete', 'Custom'];
 /** Allowed `RobotsPolicy` values (typed from the generated entity union). */
 export const PAGE_ROBOTS_POLICIES: readonly MJPageEntity['RobotsPolicy'][] = ['Index, Follow', 'Index, Nofollow', 'Noindex, Follow', 'Noindex, Nofollow'];
+
+/** Longest generation brief kept on the version's `Configuration` (a summary, not an archive). */
+const MAX_GENERATION_BRIEF_LENGTH = 4000; // ResourceGuard: keeps the version Configuration JSON compact
 
 /** Validated inputs for a new page. */
 interface CreatePageInputs {
@@ -83,7 +87,7 @@ export class CreatePageFromBriefAction extends BasePagesAction {
         if (!name) return { Result: this.MissingParameter('Name') };
         const slug = this.GetStringParam(params, 'Slug') ? this.GetStringParam(params, 'Slug')!.toLowerCase() : NormalizePageSlug(name);
         if (!slug || !IsValidPageSlug(slug)) {
-            return { Result: this.InvalidParameter(`Slug '${slug ?? ''}' must be lower-case words joined by single hyphens.`) };
+            return { Result: this.InvalidParameter(`Slug '${slug ?? ''}' must be lower-case words joined by single hyphens (at most ${MAX_PAGE_SLUG_LENGTH} characters).`) };
         }
         const kind = this.GetChoiceParam(params, 'PageKind', PAGE_KINDS, 'Landing');
         const goal = this.GetChoiceParam(params, 'PageGoal', PAGE_GOALS, 'CTA Click');
@@ -141,33 +145,45 @@ export class CreatePageFromBriefAction extends BasePagesAction {
         return { Spec: SanitizePageSpec(validation.Spec), Brief: briefText };
     }
 
+    /**
+     * Creates the page and its first Draft version atomically: in an entity transaction when the
+     * provider supports one, otherwise the page is deleted again if the version save fails.
+     */
     private async createRecords(provider: PagesDataProvider, user: UserInfo, inputs: CreatePageInputs): Promise<{ Page: MJPageEntity; Version: MJPageVersionEntity }> {
         const page = await provider.GetEntityObject<MJPageEntity>('MJ: Pages', user);
         const version = await provider.GetEntityObject<MJPageVersionEntity>('MJ: Page Versions', user);
-        await RunInEntityTransaction(provider, async () => {
-            page.NewRecord();
-            page.Name = inputs.Name;
-            page.Slug = inputs.Slug;
-            page.PageKind = inputs.PageKind;
-            page.PageGoal = inputs.PageGoal;
-            page.RobotsPolicy = inputs.RobotsPolicy;
-            page.Status = 'Draft';
-            page.BrandID = inputs.BrandID;
-            page.BrandKitID = inputs.BrandKitID;
-            page.PageDomainID = inputs.PageDomainID;
-            page.ParentPageID = inputs.ParentPageID;
-            page.Configuration = inputs.Configuration ? JSON.stringify(inputs.Configuration) : null;
-            await SaveOrThrow(page, 'MJ: Pages');
-            version.NewRecord();
-            version.PageID = page.ID;
-            version.VersionNumber = 1;
-            version.Status = 'Draft';
-            version.Title = inputs.Title;
-            version.MetaDescription = inputs.MetaDescription;
-            version.SpecJSON = JSON.stringify(inputs.Spec);
-            version.Configuration = inputs.GenerationBrief ? JSON.stringify({ GenerationBrief: inputs.GenerationBrief.slice(0, 4000) }) : null;
-            await SaveOrThrow(version, 'MJ: Page Versions');
+        await RunCompensatedWrites(provider, async (log) => {
+            this.fillPage(page, inputs);
+            await log.CreateTracked(page, 'MJ: Pages');
+            this.fillVersion(version, page.ID, inputs);
+            await log.CreateTracked(version, 'MJ: Page Versions');
         });
         return { Page: page, Version: version };
+    }
+
+    private fillPage(page: MJPageEntity, inputs: CreatePageInputs): void {
+        page.NewRecord();
+        page.Name = inputs.Name;
+        page.Slug = inputs.Slug;
+        page.PageKind = inputs.PageKind;
+        page.PageGoal = inputs.PageGoal;
+        page.RobotsPolicy = inputs.RobotsPolicy;
+        page.Status = 'Draft';
+        page.BrandID = inputs.BrandID;
+        page.BrandKitID = inputs.BrandKitID;
+        page.PageDomainID = inputs.PageDomainID;
+        page.ParentPageID = inputs.ParentPageID;
+        page.Configuration = inputs.Configuration ? JSON.stringify(inputs.Configuration) : null;
+    }
+
+    private fillVersion(version: MJPageVersionEntity, pageID: string, inputs: CreatePageInputs): void {
+        version.NewRecord();
+        version.PageID = pageID;
+        version.VersionNumber = 1;
+        version.Status = 'Draft';
+        version.Title = inputs.Title;
+        version.MetaDescription = inputs.MetaDescription;
+        version.SpecJSON = JSON.stringify(inputs.Spec);
+        version.Configuration = inputs.GenerationBrief ? JSON.stringify({ GenerationBrief: inputs.GenerationBrief.slice(0, MAX_GENERATION_BRIEF_LENGTH) }) : null;
     }
 }

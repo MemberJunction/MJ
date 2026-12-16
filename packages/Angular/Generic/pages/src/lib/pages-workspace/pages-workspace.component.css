@@ -272,3 +272,9 @@
   font-size: var(--mj-text-sm);
   color: var(--mj-status-success-text);
 }
+
+.pw-warning-list {
+  margin: 0;
+  padding-left: var(--mj-space-4);
+  font-size: var(--mj-text-sm);
+}

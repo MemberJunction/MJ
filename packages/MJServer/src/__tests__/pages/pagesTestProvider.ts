@@ -22,6 +22,10 @@ export const ENTITY_IDS: Record<string, string> = {
 export interface TestProviderOptions {
     /** Entity names whose Save() returns false. */
     FailSaveOn?: string[];
+    /** Finer-grained failure injection: Save() returns false when this returns true for the pending row. */
+    FailSaveWhen?: (entityName: string, row: Row) => boolean;
+    /** Entity names whose Delete() returns false. */
+    FailDeleteOn?: string[];
     /** Entity names whose RunView returns Success:false. */
     FailRunViewOn?: string[];
     SupportsTransactions?: boolean;
@@ -33,6 +37,8 @@ export interface PagesTestProvider extends PagesDataProvider {
     Insert(entityName: string, row: Row): Row;
     Options: TestProviderOptions;
     RunViewCalls: RunViewParams[];
+    /** Every successful write, in order (`Save:<entity>:<ID>` / `Delete:<entity>:<ID>`). */
+    WriteLog: string[];
 }
 
 export const TEST_USER = new UserInfo(undefined, { ID: 'U0000000-0000-0000-0000-000000000001', Name: 'Pages Test', Email: 'pages@example.org', Type: 'Owner', IsActive: true });
@@ -94,7 +100,7 @@ function makeEntity(provider: PagesTestProvider, entityName: string, initial: Ro
             return true;
         },
         async Save(): Promise<boolean> {
-            if (provider.Options.FailSaveOn?.includes(entityName)) {
+            if (provider.Options.FailSaveOn?.includes(entityName) || provider.Options.FailSaveWhen?.(entityName, { ...state }) === true) {
                 target.LatestResult = { CompleteMessage: `Simulated save failure on ${entityName}` };
                 return false;
             }
@@ -103,6 +109,19 @@ function makeEntity(provider: PagesTestProvider, entityName: string, initial: Ro
             const idx = rows.findIndex((r) => asComparable(r['ID']) === asComparable(state['ID']));
             if (idx >= 0) rows[idx] = { ...state };
             else rows.push({ ...state });
+            provider.WriteLog.push(`Save:${entityName}:${String(state['ID'])}`);
+            return true;
+        },
+        async Delete(): Promise<boolean> {
+            if (provider.Options.FailDeleteOn?.includes(entityName)) {
+                target.LatestResult = { CompleteMessage: `Simulated delete failure on ${entityName}` };
+                return false;
+            }
+            const rows = provider.Rows(entityName);
+            const idx = rows.findIndex((r) => asComparable(r['ID']) === asComparable(state['ID']));
+            if (idx < 0) return false;
+            rows.splice(idx, 1);
+            provider.WriteLog.push(`Delete:${entityName}:${String(state['ID'])}`);
             return true;
         },
         GetAll(): Row {
@@ -136,6 +155,7 @@ export function CreatePagesTestProvider(options: TestProviderOptions = {}): Page
         Tables: tables,
         Options: options,
         RunViewCalls: [] as RunViewParams[],
+        WriteLog: [] as string[],
         SupportsEntityTransactions: options.SupportsTransactions !== false,
         Rows(entityName: string): Row[] {
             if (!tables.has(entityName)) tables.set(entityName, []);
@@ -173,9 +193,11 @@ export function CreatePagesTestProvider(options: TestProviderOptions = {}): Page
             if (options.FailRunViewOn?.includes(params.EntityName ?? '')) {
                 return { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: 'Simulated failure' };
             }
-            let rows = provider.Rows(params.EntityName ?? '').filter((r) => EvalFilter(r, params.ExtraFilter));
-            if (params.OrderBy) {
-                const [field, dir] = params.OrderBy.split(/\s+/);
+            const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : undefined;
+            const orderBy = typeof params.OrderBy === 'string' ? params.OrderBy : undefined;
+            let rows = provider.Rows(params.EntityName ?? '').filter((r) => EvalFilter(r, filter));
+            if (orderBy) {
+                const [field, dir] = orderBy.split(/\s+/);
                 rows = [...rows].sort((a, b) => (Number(a[field]) - Number(b[field])) * (dir?.toUpperCase() === 'DESC' ? -1 : 1));
             }
             if (params.MaxRows && params.MaxRows > 0) rows = rows.slice(0, params.MaxRows);

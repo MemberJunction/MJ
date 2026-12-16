@@ -14,6 +14,7 @@ import type {
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import type { PublicEndpointRowProjection } from '../publicEdge/PublicEndpointResolver.js';
+import { ClampEngagementColumn } from './pagesRequest.js';
 
 /** Optional entity-transaction capability (present on SQL Server / PostgreSQL providers). */
 export interface PagesTransactionCapability {
@@ -168,7 +169,10 @@ export class PagesDataAccess {
         return this.Provider.EntityByName(entityName)?.ID ?? null;
     }
 
-    /** Persists one engagement event; returns false (and logs) on failure. */
+    /**
+     * Persists one engagement event; returns false (and logs) on failure. Bounded text columns are
+     * truncated to their schema widths, so enricher-supplied values can never fail the insert.
+     */
     public async SaveEngagementEvent(input: PageEngagementEventInput): Promise<boolean> {
         const event = await this.Provider.GetEntityObject<MJEngagementEventEntity>('MJ: Engagement Events', this.ContextUser);
         event.NewRecord();
@@ -179,16 +183,16 @@ export class PagesDataAccess {
         event.SourceRecordID = input.SourceRecordID;
         event.SplitTestID = input.SplitTestID;
         event.SplitTestVariantID = input.SplitTestVariantID;
-        event.CampaignCode = input.CampaignCode;
-        event.UTMSource = input.UTMSource;
-        event.UTMMedium = input.UTMMedium;
-        event.UTMCampaign = input.UTMCampaign;
-        event.UTMTerm = input.UTMTerm;
-        event.UTMContent = input.UTMContent;
-        event.ClickID = input.ClickID;
-        event.ReferrerHost = input.ReferrerHost;
-        event.PageURL = input.PageURL;
-        event.SessionID = input.SessionID;
+        event.CampaignCode = ClampEngagementColumn('CampaignCode', input.CampaignCode);
+        event.UTMSource = ClampEngagementColumn('UTMSource', input.UTMSource);
+        event.UTMMedium = ClampEngagementColumn('UTMMedium', input.UTMMedium);
+        event.UTMCampaign = ClampEngagementColumn('UTMCampaign', input.UTMCampaign);
+        event.UTMTerm = ClampEngagementColumn('UTMTerm', input.UTMTerm);
+        event.UTMContent = ClampEngagementColumn('UTMContent', input.UTMContent);
+        event.ClickID = ClampEngagementColumn('ClickID', input.ClickID);
+        event.ReferrerHost = ClampEngagementColumn('ReferrerHost', input.ReferrerHost);
+        event.PageURL = ClampEngagementColumn('PageURL', input.PageURL);
+        event.SessionID = ClampEngagementColumn('SessionID', input.SessionID);
         event.IsMachineEvent = input.IsMachineEvent;
         event.Properties = input.Properties;
         event.OccurredAt = input.OccurredAt;

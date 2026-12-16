@@ -4,13 +4,15 @@
  */
 import { BaseAction } from '@memberjunction/actions';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
-import { RunInEntityTransaction, type UserInfo } from '@memberjunction/core';
+import type { UserInfo } from '@memberjunction/core';
 import type { MJPageEntity, MJPageVersionEntity } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
     ClonePageJson,
     IsPageJsonArray,
     IsPageJsonObject,
+    IsValidVariantKey,
+    MAX_VARIANT_KEY_LENGTH,
     ParsePageJson,
     SanitizePageSpec,
     ValidatePageSpec,
@@ -20,9 +22,8 @@ import {
     type PageJsonObject,
 } from '@memberjunction/public-pages-core';
 import { PagesDataAccess, type PagesDataProvider } from '../pagesData.js';
-import { BasePagesAction, SaveOrThrow } from './BasePagesAction.js';
-
-const VARIANT_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
+import { BasePagesAction, RunCompensatedWrites, type CompensatingWriteLog } from './BasePagesAction.js';
+import { ReadPendingSplitTestID, WithPendingSplitTestID } from './pendingSplitTest.js';
 
 /** The Draft version the variant is written to. */
 interface DraftTarget {
@@ -35,9 +36,17 @@ interface DraftTarget {
  * Adds (or replaces) a split-test variant override on a Draft `MJ: Page Versions` row. When the
  * page has no Draft, a new Draft is cloned from the current published version (`VersionNumber =
  * max + 1`). The override may patch block props, hide blocks, replace the layout, or start from
- * another variant (`CloneFromVariantKey`). Optionally links `SplitTestID` onto the page.
+ * another variant (`CloneFromVariantKey`).
  *
- * Outputs: `PageVersionID`, `VariantKey`, `VersionNumber`, `SpecJSON`, `CreatedNewDraft`.
+ * `SplitTestID` (optional): on a page that is not live yet it is linked onto the page directly; on
+ * a live page (`Published` / has a current published version) it is staged on the draft as
+ * `Configuration.Custom.PendingSplitTestID` and only promoted to `Page.SplitTestID` by
+ * `Pages: Publish Page`, so the live version never starts assigning arms it does not render.
+ * When both `PageID` and `PageVersionID` are given, the version must belong to the page.
+ * Writes are atomic (entity transaction, or compensated when the provider has none).
+ *
+ * Outputs: `PageVersionID`, `VariantKey`, `VersionNumber`, `SpecJSON`, `CreatedNewDraft`,
+ * `PendingSplitTestID` (staged on the draft, or null).
  */
 @RegisterClass(BaseAction, 'Pages: Clone Page As Split Variant')
 export class ClonePageAsSplitVariantAction extends BasePagesAction {
@@ -46,7 +55,7 @@ export class ClonePageAsSplitVariantAction extends BasePagesAction {
             this.RequireContextUser(params);
             const variantKey = this.GetStringParam(params, 'VariantKey');
             if (!variantKey) return this.MissingParameter('VariantKey');
-            if (!VARIANT_KEY_PATTERN.test(variantKey)) return this.InvalidParameter('VariantKey must use letters, digits, _ or - (max 100).');
+            if (!IsValidVariantKey(variantKey)) return this.InvalidParameter(`VariantKey must start with a letter or digit and use letters, digits, _ or - (max ${MAX_VARIANT_KEY_LENGTH}).`);
             const override = this.readOverride(params);
             if ('Result' in override) return override.Result;
             const provider = await this.ResolveProvider(params);
@@ -100,6 +109,9 @@ export class ClonePageAsSplitVariantAction extends BasePagesAction {
             const version = await data.LoadVersion(versionID);
             if (!version) return { Result: this.Fail('NOT_FOUND', `Page version '${versionID}' was not found.`) };
             if (version.Status !== 'Draft') return { Result: this.Fail('VERSION_NOT_DRAFT', `Page version '${versionID}' is ${version.Status}; only Draft versions can be edited.`) };
+            if (pageIDParam && !UUIDsEqual(version.PageID, pageIDParam)) {
+                return { Result: this.InvalidParameter(`PageVersionID '${versionID}' does not belong to PageID '${pageIDParam}'.`) };
+            }
             const page = await data.LoadPage(version.PageID);
             return page ? { Page: page, Version: version, CreatedNewDraft: false } : { Result: this.Fail('NOT_FOUND', 'The version’s page was not found.') };
         }
@@ -125,7 +137,9 @@ export class ClonePageAsSplitVariantAction extends BasePagesAction {
         draft.MetaDescription = source.MetaDescription;
         draft.OGImageFileID = source.OGImageFileID;
         draft.SpecJSON = source.SpecJSON;
-        draft.Configuration = source.Configuration;
+        draft.PinnedBrandKitVersionID = source.PinnedBrandKitVersionID;
+        // A split test staged on the source was already consumed when it was published.
+        draft.Configuration = ReadPendingSplitTestID(source) ? WithPendingSplitTestID(source.ConfigurationObject, null) : source.Configuration;
         return draft;
     }
 
@@ -146,24 +160,52 @@ export class ClonePageAsSplitVariantAction extends BasePagesAction {
         spec.VariantOverrides![variantKey] = { ...(seed ? (ClonePageJson(JSON.parse(JSON.stringify(seed))) as IPageVariantOverride) : {}), ...override };
         const validation = ValidatePageSpec(spec);
         if (!validation.Valid || !validation.Spec) return this.SpecValidationFailed(params, validation.Errors);
-        target.Version.SpecJSON = JSON.stringify(SanitizePageSpec(validation.Spec));
-        await this.persist(provider, params, target);
+        const pending = await this.persist(provider, params, target, JSON.stringify(SanitizePageSpec(validation.Spec)));
         this.AddOutput(params, 'PageVersionID', target.Version.ID);
         this.AddOutput(params, 'VariantKey', variantKey);
         this.AddOutput(params, 'VersionNumber', target.Version.VersionNumber);
         this.AddOutput(params, 'SpecJSON', target.Version.SpecJSON);
         this.AddOutput(params, 'CreatedNewDraft', target.CreatedNewDraft);
+        this.AddOutput(params, 'PendingSplitTestID', pending);
         return this.Succeed(`Variant '${variantKey}' saved on draft version ${target.Version.VersionNumber}.`);
     }
 
-    private async persist(provider: PagesDataProvider, params: RunActionParams, target: DraftTarget): Promise<void> {
-        const splitTestID = this.GetStringParam(params, 'SplitTestID');
-        await RunInEntityTransaction(provider, async () => {
-            await SaveOrThrow(target.Version, 'MJ: Page Versions');
-            if (splitTestID && !UUIDsEqual(target.Page.SplitTestID, splitTestID)) {
-                target.Page.SplitTestID = splitTestID;
-                await SaveOrThrow(target.Page, 'MJ: Pages');
+    /**
+     * Saves the draft (created or updated) and links the split test, atomically. Returns the split
+     * test staged on the draft (live pages), or null when none was staged.
+     */
+    private async persist(provider: PagesDataProvider, params: RunActionParams, target: DraftTarget, specJSON: string): Promise<string | null> {
+        const splitTestID = this.GetStringParam(params, 'SplitTestID') ?? null;
+        const linkChanges = splitTestID !== null && !UUIDsEqual(target.Page.SplitTestID, splitTestID);
+        const stageOnDraft = linkChanges && IsPageLive(target.Page);
+        await RunCompensatedWrites(provider, async (log) => {
+            await this.saveDraft(log, target, specJSON, stageOnDraft ? splitTestID : null);
+            if (linkChanges && !stageOnDraft) {
+                await log.SaveTracked(target.Page, 'MJ: Pages', ['SplitTestID'], () => {
+                    target.Page.SplitTestID = splitTestID;
+                });
             }
         });
+        return ReadPendingSplitTestID(target.Version);
     }
+
+    private async saveDraft(log: CompensatingWriteLog, target: DraftTarget, specJSON: string, pendingSplitTestID: string | null): Promise<void> {
+        const apply = (): void => {
+            target.Version.SpecJSON = specJSON;
+            if (pendingSplitTestID) {
+                target.Version.Configuration = WithPendingSplitTestID(target.Version.ConfigurationObject, pendingSplitTestID);
+            }
+        };
+        if (target.CreatedNewDraft) {
+            apply();
+            await log.CreateTracked(target.Version, 'MJ: Page Versions');
+            return;
+        }
+        await log.SaveTracked(target.Version, 'MJ: Page Versions', ['SpecJSON', 'Configuration'], apply);
+    }
+}
+
+/** True when the page currently serves a published version to visitors. */
+export function IsPageLive(page: Pick<MJPageEntity, 'Status' | 'CurrentPublishedVersionID'>): boolean {
+    return page.Status === 'Published' || Boolean(page.CurrentPublishedVersionID);
 }

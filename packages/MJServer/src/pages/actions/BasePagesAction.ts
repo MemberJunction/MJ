@@ -7,7 +7,7 @@
 import { BaseAction } from '@memberjunction/actions';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import type { IMetadataProvider } from '@memberjunction/core';
-import { LogError } from '@memberjunction/core';
+import { LogError, RunInEntityTransaction } from '@memberjunction/core';
 import { ParsePageJson, type PageJsonValue, type PageSpecDiagnostic } from '@memberjunction/public-pages-core';
 import { CreateIsolatedProvider } from '../../isolatedProvider.js';
 import type { PagesDataProvider } from '../pagesData.js';
@@ -139,6 +139,10 @@ export abstract class BasePagesAction extends BaseAction {
     }
 
     protected HandleError(actionName: string, error: Error | string | object | null | undefined): ActionResultSimple {
+        if (error instanceof PagesActionError) {
+            LogError(`[${actionName}] ${error.Code}: ${error.message}`);
+            return this.Fail(error.Code, error.message);
+        }
         const message = error instanceof Error ? error.message : String(error);
         LogError(`[${actionName}] ${message}`);
         return this.Fail('FAILED', message);
@@ -161,5 +165,123 @@ export function IsPagesDataProvider(provider: IMetadataProvider): provider is Pa
 export async function SaveOrThrow(entity: { Save(): Promise<boolean>; LatestResult?: { CompleteMessage?: string } | null }, entityName: string): Promise<void> {
     if (!(await entity.Save())) {
         throw new Error(`Saving ${entityName} failed: ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+    }
+}
+
+/** A typed, expected action failure: `HandleError` turns it into `{ Success: false, ResultCode: Code }`. */
+export class PagesActionError extends Error {
+    constructor(
+        public readonly Code: string,
+        message: string,
+    ) {
+        super(message);
+        this.name = 'PagesActionError';
+    }
+}
+
+/** The persistence surface the compensating write log needs from an entity. */
+export interface CompensableEntity {
+    Save(): Promise<boolean>;
+    Delete?(): Promise<boolean>;
+    LatestResult?: { CompleteMessage?: string } | null;
+}
+
+/** One undo step recorded after a successful write. */
+interface CompensationStep {
+    Label: string;
+    Undo(): Promise<void>;
+}
+
+/**
+ * Records every successful write of a multi-record operation so it can be undone when a later
+ * write fails and the provider cannot roll back for us (`SupportsEntityTransactions !== true`).
+ *
+ * - {@link SaveTracked} snapshots the named fields, applies the mutation, and saves. A failed save
+ *   restores the in-memory snapshot (nothing reached the database) and throws; a successful save
+ *   registers an undo step that restores the snapshot and re-saves.
+ * - {@link CreateTracked} saves a new record and registers an undo step that deletes it.
+ * - {@link Rollback} runs the undo steps newest-first and reports any step that failed.
+ */
+export class CompensatingWriteLog {
+    private readonly steps: CompensationStep[] = [];
+
+    /** Snapshot `fields`, run `mutate`, save; on success register a restore-and-resave undo step. */
+    public async SaveTracked<T extends CompensableEntity, K extends keyof T>(entity: T, entityName: string, fields: readonly K[], mutate: () => void): Promise<void> {
+        const snapshot = fields.map((field) => ({ Field: field, Value: entity[field] }));
+        const restore = (): void => {
+            for (const item of snapshot) entity[item.Field] = item.Value;
+        };
+        mutate();
+        try {
+            await SaveOrThrow(entity, entityName);
+        } catch (error) {
+            restore();
+            throw error;
+        }
+        this.steps.push({
+            Label: `restore ${entityName}`,
+            Undo: async () => {
+                restore();
+                await SaveOrThrow(entity, entityName);
+            },
+        });
+    }
+
+    /** Save a new record; on success register a delete undo step. */
+    public async CreateTracked<T extends CompensableEntity>(entity: T, entityName: string): Promise<void> {
+        await SaveOrThrow(entity, entityName);
+        this.steps.push({
+            Label: `delete new ${entityName}`,
+            Undo: async () => {
+                if (!entity.Delete || !(await entity.Delete())) {
+                    throw new Error(`Deleting ${entityName} failed: ${entity.LatestResult?.CompleteMessage ?? 'delete not supported'}`);
+                }
+            },
+        });
+    }
+
+    /** Undo every recorded write, newest first. Returns the messages of steps that failed (empty = clean). */
+    public async Rollback(): Promise<string[]> {
+        const failures: string[] = [];
+        for (const step of [...this.steps].reverse()) {
+            try {
+                await step.Undo();
+            } catch (error) {
+                failures.push(`${step.Label}: ${error instanceof Error ? error.message : String(error)}`);
+            }
+        }
+        this.steps.length = 0;
+        return failures;
+    }
+}
+
+/** Outcome of {@link RunCompensatedWrites}. */
+export interface CompensatedWriteResult<T> {
+    Value: T;
+    /** True when the provider ran the work inside a real entity transaction. */
+    UsedTransaction: boolean;
+}
+
+/**
+ * Runs a multi-record write atomically: inside `RunInEntityTransaction` when the provider supports
+ * entity transactions, otherwise with a {@link CompensatingWriteLog} whose undo steps run when the
+ * work throws. The original error is rethrown (annotated when compensation itself was incomplete).
+ */
+export async function RunCompensatedWrites<T>(provider: PagesDataProvider, work: (log: CompensatingWriteLog) => Promise<T>): Promise<CompensatedWriteResult<T>> {
+    const log = new CompensatingWriteLog();
+    if (provider.SupportsEntityTransactions === true && typeof provider.BeginEntityTransaction === 'function') {
+        return { Value: await RunInEntityTransaction(provider, () => work(log)), UsedTransaction: true };
+    }
+    try {
+        return { Value: await work(log), UsedTransaction: false };
+    } catch (error) {
+        const failures = await log.Rollback();
+        if (failures.length === 0) {
+            throw error;
+        }
+        const message = error instanceof Error ? error.message : String(error);
+        LogError(`[Pages] Compensating rollback incomplete after '${message}': ${failures.join('; ')}`);
+        const wrapped = new Error(`${message} (rollback incomplete: ${failures.join('; ')})`);
+        throw error instanceof PagesActionError ? new PagesActionError(error.Code, wrapped.message) : wrapped;
     }
 }

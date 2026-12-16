@@ -1,9 +1,13 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { BlockRegistry, IPageSpec, ValidatePageSpec } from '@memberjunction/public-pages-core';
+import { BlockRegistry, IPageSpec, MAX_VARIANT_KEY_LENGTH, ValidatePageSpec } from '@memberjunction/public-pages-core';
 import {
     AddBlockToSpec,
+    CopyVersionDraftFields,
+    IsValidVariantKey,
+    PAGE_VERSION_DRAFT_FIELDS,
+    PageVersionDraftFields,
     AddVariantOverride,
     BuildBlockPalette,
     CreateEmptyPageSpec,
@@ -121,5 +125,38 @@ describe('zero localStorage / sessionStorage in ng-pages sources', () => {
             const code = readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
             expect(code, file).not.toMatch(/\b(localStorage|sessionStorage)\b/);
         }
+    });
+});
+
+describe('CopyVersionDraftFields (M7)', () => {
+    const source: PageVersionDraftFields = {
+        Title: 'Spring Gala',
+        MetaDescription: 'Details',
+        OGImageFileID: 'F0000000-0000-4000-8000-000000000001',
+        PinnedBrandKitVersionID: 'B0000000-0000-4000-8000-000000000001',
+        SpecJSON: '{"SchemaVersion":1,"Blocks":[]}',
+        Configuration: '{"CacheTTLSeconds":60}',
+    };
+
+    it('copies every content field a new draft must inherit', () => {
+        const target: PageVersionDraftFields = { Title: null, MetaDescription: null, OGImageFileID: null, PinnedBrandKitVersionID: null, SpecJSON: '', Configuration: null };
+        CopyVersionDraftFields(source, target);
+        expect(target).toEqual(source);
+        expect([...PAGE_VERSION_DRAFT_FIELDS].sort()).toEqual(Object.keys(source).sort());
+    });
+
+    it('leaves the target untouched when there is no source', () => {
+        const target: PageVersionDraftFields = { ...source, Title: 'Keep' };
+        CopyVersionDraftFields(null, target);
+        expect(target.Title).toBe('Keep');
+    });
+});
+
+describe('variant key bounds (M8)', () => {
+    it('accepts keys up to MJ: Split Test Variants.VariantKey (64) and rejects longer ones', () => {
+        expect(MAX_VARIANT_KEY_LENGTH).toBe(64);
+        expect(IsValidVariantKey('B' + 'x'.repeat(63))).toBe(true);
+        expect(IsValidVariantKey('B' + 'x'.repeat(64))).toBe(false);
+        expect(AddVariantOverride(BASE, 'B' + 'x'.repeat(64)).VariantOverrides).toBeUndefined();
     });
 });

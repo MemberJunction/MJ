@@ -32,8 +32,15 @@ export const MAX_TITLE_LENGTH = 300; // SEO practice: titles/descriptions beyond
 const BLOCK_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 /** Safe layout identifiers. */
 const LAYOUT_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-/** Split-test variant keys. */
-const VARIANT_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
+/** Longest accepted split-test variant key. */
+export const MAX_VARIANT_KEY_LENGTH = 64; // Matches the MJ: Split Test Variants.VariantKey column width (NVARCHAR(64))
+/** Split-test variant keys: a letter/digit, then letters/digits/`_`/`-`, up to {@link MAX_VARIANT_KEY_LENGTH} chars. */
+const VARIANT_KEY_PATTERN = new RegExp(`^[A-Za-z0-9][A-Za-z0-9_-]{0,${MAX_VARIANT_KEY_LENGTH - 1}}$`);
+
+/** True when `key` is a syntactically valid split-test variant key that fits the ORM column. */
+export function IsValidVariantKey(key: string | null | undefined): key is string {
+    return typeof key === 'string' && VARIANT_KEY_PATTERN.test(key);
+}
 /** Layout templates the core renderer styles explicitly (others render as single-column). */
 export const KNOWN_PAGE_LAYOUTS: readonly string[] = ['single-column', 'split-hero', 'microsite-shell', 'landing', 'wide'];
 
@@ -252,7 +259,7 @@ function validateVariantOverrides(value: PageJsonValue | undefined, ctx: Validat
     for (const [key, override] of entries) {
         const path = `VariantOverrides.${key}`;
         if (!VARIANT_KEY_PATTERN.test(key)) {
-            addDiagnostic(ctx, 'error', 'VARIANT_KEY_INVALID', path, 'Variant keys use letters, digits, _ or - (max 100).');
+            addDiagnostic(ctx, 'error', 'VARIANT_KEY_INVALID', path, `Variant keys use letters, digits, _ or - (max ${MAX_VARIANT_KEY_LENGTH}).`);
             continue;
         }
         if (!IsPageJsonObject(override)) {
@@ -264,8 +271,41 @@ function validateVariantOverrides(value: PageJsonValue | undefined, ctx: Validat
     return result;
 }
 
-function validateVariantOverride(value: PageJsonObject, path: string, ctx: ValidationContext, index: Map<string, IPageBlock>): IPageVariantOverride {
+/**
+ * Block-ID index a variant's `HiddenBlockIDs` / `BlockPropOverrides` target. `ApplyVariantOverrides`
+ * swaps in a non-empty `ReplaceBlocks` tree BEFORE hiding/patching, so the replacement tree (not the
+ * control layout) is what those IDs and prop schemas must be checked against. Only blocks whose
+ * type resolves count — exactly what {@link SanitizePageSpec} keeps — so a replacement made only of
+ * unknown blocks falls back to the control layout here just as it does at render time.
+ */
+function variantTargetIndex(replaceBlocks: IPageBlock[] | undefined, controlIndex: Map<string, IPageBlock>, registry: BlockRegistry): Map<string, IPageBlock> {
+    const effective = knownBlocks(replaceBlocks ?? [], registry);
+    return effective.length > 0 ? collectBlockIndex(effective) : controlIndex;
+}
+
+/** Blocks (recursively) whose type resolves in `registry`, with the canonical type applied. */
+function knownBlocks(blocks: IPageBlock[], registry: BlockRegistry): IPageBlock[] {
+    const out: IPageBlock[] = [];
+    for (const block of blocks) {
+        const type = registry.ResolveType(block?.Type);
+        if (!type) continue;
+        const known: IPageBlock = { ...block, Type: type };
+        if (block.Children) known.Children = knownBlocks(block.Children, registry);
+        out.push(known);
+    }
+    return out;
+}
+
+function validateVariantOverride(value: PageJsonObject, path: string, ctx: ValidationContext, controlIndex: Map<string, IPageBlock>): IPageVariantOverride {
     const override: IPageVariantOverride = {};
+    const replace = value['ReplaceBlocks'];
+    if (Array.isArray(replace)) {
+        override.ReplaceBlocks = validateBlockList(replace, `${path}.ReplaceBlocks`, 1, ctx, new Set<string>());
+    } else if (replace !== undefined && replace !== null) {
+        addDiagnostic(ctx, 'error', 'VARIANT_REPLACE_INVALID', `${path}.ReplaceBlocks`, 'ReplaceBlocks must be an array of blocks.');
+    }
+    const index = variantTargetIndex(override.ReplaceBlocks, controlIndex, ctx.Registry);
+    const layoutName = index === controlIndex ? 'control layout' : 'ReplaceBlocks layout';
     for (const field of ['Title', 'MetaDescription'] as const) {
         const text = value[field];
         if (text === undefined || text === null) continue;
@@ -279,22 +319,23 @@ function validateVariantOverride(value: PageJsonObject, path: string, ctx: Valid
     if (Array.isArray(hidden)) {
         override.HiddenBlockIDs = hidden.filter((id): id is string => typeof id === 'string');
         for (const id of override.HiddenBlockIDs.filter((h) => !index.has(h))) {
-            addDiagnostic(ctx, 'warning', 'VARIANT_BLOCK_UNKNOWN', `${path}.HiddenBlockIDs`, `Block '${id}' does not exist on the control layout.`);
+            addDiagnostic(ctx, 'warning', 'VARIANT_BLOCK_UNKNOWN', `${path}.HiddenBlockIDs`, `Block '${id}' does not exist on the ${layoutName}.`);
         }
     } else if (hidden !== undefined && hidden !== null) {
         addDiagnostic(ctx, 'error', 'VARIANT_HIDDEN_INVALID', `${path}.HiddenBlockIDs`, 'HiddenBlockIDs must be an array of block IDs.');
     }
-    validatePropOverrides(value['BlockPropOverrides'], `${path}.BlockPropOverrides`, ctx, index, override);
-    const replace = value['ReplaceBlocks'];
-    if (Array.isArray(replace)) {
-        override.ReplaceBlocks = validateBlockList(replace, `${path}.ReplaceBlocks`, 1, ctx, new Set<string>());
-    } else if (replace !== undefined && replace !== null) {
-        addDiagnostic(ctx, 'error', 'VARIANT_REPLACE_INVALID', `${path}.ReplaceBlocks`, 'ReplaceBlocks must be an array of blocks.');
-    }
+    validatePropOverrides(value['BlockPropOverrides'], `${path}.BlockPropOverrides`, ctx, index, override, layoutName);
     return override;
 }
 
-function validatePropOverrides(value: PageJsonValue | undefined, path: string, ctx: ValidationContext, index: Map<string, IPageBlock>, override: IPageVariantOverride): void {
+function validatePropOverrides(
+    value: PageJsonValue | undefined,
+    path: string,
+    ctx: ValidationContext,
+    index: Map<string, IPageBlock>,
+    override: IPageVariantOverride,
+    layoutName: string,
+): void {
     if (value === undefined || value === null) {
         return;
     }
@@ -310,7 +351,7 @@ function validatePropOverrides(value: PageJsonValue | undefined, path: string, c
             continue;
         }
         if (!block) {
-            addDiagnostic(ctx, 'warning', 'VARIANT_BLOCK_UNKNOWN', `${path}.${blockID}`, `Block '${blockID}' does not exist on the control layout.`);
+            addDiagnostic(ctx, 'warning', 'VARIANT_BLOCK_UNKNOWN', `${path}.${blockID}`, `Block '${blockID}' does not exist on the ${layoutName}.`);
         } else if (ctx.Registry.Has(block.Type)) {
             ctx.Diagnostics.push(...ctx.Registry.ValidateProps(block.Type, props, `${path}.${blockID}`, true).map((d) => ({ ...d, Path: d.Path.replace('.Props', '') })));
         }
@@ -434,8 +475,12 @@ function sanitizeVariantOverrides(
     return Object.keys(result).length > 0 ? result : null;
 }
 
-function sanitizeVariantOverride(override: IPageVariantOverride, registry: BlockRegistry, index: Map<string, IPageBlock>): IPageVariantOverride {
+function sanitizeVariantOverride(override: IPageVariantOverride, registry: BlockRegistry, controlIndex: Map<string, IPageBlock>): IPageVariantOverride {
     const clean: IPageVariantOverride = {};
+    if (Array.isArray(override.ReplaceBlocks)) {
+        clean.ReplaceBlocks = sanitizeBlocks(override.ReplaceBlocks, registry, 1, new Set<string>());
+    }
+    const index = variantTargetIndex(clean.ReplaceBlocks, controlIndex, registry);
     for (const field of ['Title', 'MetaDescription'] as const) {
         const text = override[field];
         if (typeof text === 'string' && !ContainsUnsafeMarkup(text)) {
@@ -453,9 +498,6 @@ function sanitizeVariantOverride(override: IPageVariantOverride, registry: Block
                 clean.BlockPropOverrides[blockID] = registry.SanitizeProps(block.Type, props);
             }
         }
-    }
-    if (Array.isArray(override.ReplaceBlocks)) {
-        clean.ReplaceBlocks = sanitizeBlocks(override.ReplaceBlocks, registry, 1, new Set<string>());
     }
     return clean;
 }

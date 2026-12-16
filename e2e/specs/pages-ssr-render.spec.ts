@@ -9,7 +9,9 @@
  *   • The `Content-Security-Policy` nonce matches every inline <style>/<script> nonce and
  *     rotates on every request.
  *   • BrandKit `--mj-page-*` custom properties are compiled onto :root.
- *   • Lazy `<mj-page-island>` elements hydrate on intersection; no raw Markdown in visible text.
+ *   • Every lazy `<mj-page-island>` reaches `data-island-state="hydrated"` on intersection with real
+ *     interactive DOM (form inputs + submit, checkout CTA, widget disclosure controls, mounted
+ *     custom element) and no `.mjp-island-fallback` left behind; no raw Markdown in visible text.
  *   • Optional: a split-tested page renders its assigned arm on the first byte (no flash of the
  *     control copy) when PW_PAGES_SPLIT_SLUG + PW_PAGES_CONTROL_TEXT are set.
  *
@@ -24,7 +26,7 @@
  *   PW_PAGES_SLUG=spring-gala npx playwright test --config e2e/playwright.config.ts e2e/specs/pages-ssr-render.spec.ts
  * ════════════════════════════════════════════════════════════════════════════
  */
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 
 const API_URL = (process.env.PW_API_URL ?? 'http://localhost:4001').replace(/\/+$/, '');
 const SLUG = process.env.PW_PAGES_SLUG ?? '';
@@ -63,6 +65,47 @@ async function monitor(page: Page): Promise<PageProblems> {
   return problems;
 }
 
+/**
+ * Asserts the hydrated island holds real interactive DOM for its kind. Islands whose `data-island-src`
+ * module owns rendering (via `mount`/`hydrate`) only have to be non-empty.
+ */
+async function expectInteractiveIsland(island: Locator): Promise<void> {
+  const kind = await island.getAttribute('data-island-kind');
+  if (await island.getAttribute('data-island-src')) {
+    expect(await island.evaluate((el) => el.childElementCount)).toBeGreaterThan(0);
+    return;
+  }
+  switch (kind) {
+    case 'form': {
+      const form = island.locator('form.mjp-island-form');
+      await expect(form).toHaveCount(1);
+      expect(await form.locator('input, textarea').count()).toBeGreaterThan(0);
+      await expect(form.locator('label[for]').first()).toBeVisible();
+      await expect(form.locator('button[type="submit"]')).toBeEnabled();
+      break;
+    }
+    case 'checkout':
+      await expect(island.locator('.mjp-island-checkout[data-checkout-state="ready"] button[data-mj-checkout]')).toBeEnabled();
+      break;
+    case 'widget': {
+      const toggle = island.locator('button[aria-controls]');
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await expect(island.locator('.mjp-widget-panel')).toBeVisible();
+      break;
+    }
+    case 'custom': {
+      const component = await island.getAttribute('data-island-component');
+      if (component) await expect(island.locator(component)).toHaveCount(1);
+      else await expect(island.locator('.mjp-island-slot')).toHaveCount(1);
+      break;
+    }
+    default:
+      throw new Error(`Unexpected island kind '${kind}'.`);
+  }
+}
+
 function nonceFrom(csp: string | undefined): string {
   const match = /'nonce-([^']+)'/.exec(csp ?? '');
   expect(match, `CSP carries a nonce: ${csp}`).not.toBeNull();
@@ -93,9 +136,13 @@ test.describe('MJ Pages SSR', () => {
 
     const islands = page.locator('mj-page-island');
     for (let i = 0; i < (await islands.count()); i++) {
-      await islands.nth(i).scrollIntoViewIfNeeded();
-      await expect(islands.nth(i)).not.toHaveAttribute('data-island-state', 'pending');
+      const island = islands.nth(i);
+      await island.scrollIntoViewIfNeeded();
+      await expect(island).toHaveAttribute('data-island-state', 'hydrated');
+      await expect(island.locator('.mjp-island-fallback')).toHaveCount(0);
+      await expectInteractiveIsland(island);
     }
+    await expect(page.locator('.mjp-island-fallback')).toHaveCount(0);
     const text = await page.evaluate(() => document.body.innerText);
     expect(text).not.toMatch(/\*\*|##|```/);
     expect(problems).toEqual({ ConsoleErrors: [], PageErrors: [], CspViolations: [] });

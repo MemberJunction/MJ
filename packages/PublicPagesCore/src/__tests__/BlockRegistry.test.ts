@@ -89,8 +89,54 @@ describe('BlockRegistry — extensibility', () => {
 
     it('rejects duplicate registration unless Override is set', () => {
         const registry = CreateDefaultBlockRegistry();
-        expect(() => registry.Register({ ...pricing, Type: 'hero' })).toThrow(/already registered/);
+        expect(() => registry.Register({ ...pricing, Type: 'hero' })).toThrow(/already registered.*AllowOverride/);
         expect(() => registry.Register({ ...pricing, Type: 'hero' }, { Override: true })).not.toThrow();
+    });
+
+    it('L1: rejects a canonical type that collides with an existing alias of another block', () => {
+        const registry = CreateDefaultBlockRegistry();
+        expect(() => registry.Register({ ...pricing, Type: 'form', Aliases: [] })).toThrow(/collides with existing block 'form-embed'/);
+        expect(registry.Has('pricing-table')).toBe(false);
+        expect(registry.ResolveType('Form')).toBe('form-embed');
+    });
+
+    it('L1: rejects aliases that collide (case/separator-insensitively) and leaves the registry untouched', () => {
+        const registry = CreateDefaultBlockRegistry();
+        expect(() => registry.Register({ ...pricing, Aliases: ['PricingTable', 'hero_banner'] })).toThrow(/alias 'hero_banner'.*collides with existing block 'hero'/);
+        expect(registry.Has('pricing-table')).toBe(false);
+        expect(registry.ResolveType('HeroBanner')).toBe('hero');
+        expect(() => registry.RegisterAlias('Split Feature', 'hero')).toThrow(/shadow the canonical block type 'split-feature'/);
+        expect(() => registry.RegisterAlias('Payment', 'hero')).toThrow(/collides with existing block 'checkout-embed'/);
+        expect(() => registry.RegisterPlugin({ Name: 'Clash', Blocks: [], Aliases: { NavBar: 'hero' } })).toThrow(/collides with existing block 'nav'/);
+        expect(registry.ResolveType('NavBar')).toBe('nav');
+        expect(registry.ResolveType('CTA')).toBe('cta');
+    });
+
+    it('L1: allows idempotent aliases for the same block and explicit re-pointing with AllowOverride', () => {
+        const registry = CreateDefaultBlockRegistry();
+        expect(() => registry.RegisterAlias('hero-banner', 'hero')).not.toThrow();
+        registry.Register({ ...pricing, Type: 'form', Aliases: ['Payment'] }, { AllowOverride: true });
+        expect(registry.ResolveType('Form')).toBe('form');
+        expect(registry.ResolveType('Payment')).toBe('form');
+        registry.RegisterAlias('Hero Banner', 'cta', { AllowOverride: true });
+        expect(registry.ResolveType('HeroBanner')).toBe('cta');
+        registry.RegisterPlugin({ Name: 'Repoint', Blocks: [], Aliases: { Widget: 'hero' } }, { AllowOverride: true });
+        expect(registry.ResolveType('widget')).toBe('hero');
+    });
+
+    it('L1: keeps the legacy Override flag working as AllowOverride', () => {
+        const registry = CreateDefaultBlockRegistry();
+        expect(() => registry.Register({ ...pricing, Type: 'hero' }, { AllowOverride: true })).not.toThrow();
+        expect(() => registry.Register({ ...pricing, Type: 'cta', Aliases: ['Pricing'] }, { Override: true })).not.toThrow();
+        expect(registry.ResolveType('Pricing')).toBe('cta');
+    });
+
+    it('L1: never lets an alias shadow another canonical type, even with AllowOverride', () => {
+        const registry = CreateDefaultBlockRegistry();
+        expect(() => registry.Register({ ...pricing, Type: 'cta', Aliases: ['Hero'] }, { AllowOverride: true })).toThrow(/shadow the canonical block type 'hero'/);
+        expect(() => registry.RegisterAlias('rich_text', 'faq', { AllowOverride: true })).toThrow(/shadow/);
+        expect(registry.ResolveType('hero')).toBe('hero');
+        expect(registry.ResolveType('rich-text')).toBe('rich-text');
     });
 
     it('rejects non-kebab block types and aliases to unknown types', () => {

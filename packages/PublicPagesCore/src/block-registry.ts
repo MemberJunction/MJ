@@ -93,8 +93,17 @@ export interface IBlockPlugin {
 
 /** Options for {@link BlockRegistry.Register}. */
 export interface RegisterBlockOptions {
-    /** Replace an existing definition with the same canonical type (default false → throws). */
+    /**
+     * Allow this registration to replace an existing definition with the same canonical type AND to
+     * re-point any type/alias name that already resolves to a different block. Default false → throws.
+     */
+    AllowOverride?: boolean;
+    /** @deprecated Use {@link RegisterBlockOptions.AllowOverride}; treated identically. */
     Override?: boolean;
+}
+
+function allowsOverride(options: RegisterBlockOptions): boolean {
+    return options.AllowOverride === true || options.Override === true;
 }
 
 /** Input to the shared island markup helper. */
@@ -107,6 +116,13 @@ export interface IslandMarkupInput {
     Component?: string | null;
     /** Public endpoint key, form ID, checkout ID, or widget key passed to the island. */
     ResourceKey?: string | null;
+    /**
+     * Endpoint a natively hydrated form POSTs its JSON submission to (`data-island-action`). Kept
+     * only when it is a safe same-origin path or an allowed island origin (matching CSP `connect-src`).
+     */
+    ActionUrl?: string | null;
+    /** Plain text a hydrated custom island shows inside its slot until/unless the element upgrades. */
+    SlotText?: string | null;
     /** Non-secret JSON config serialized into `data-island-config`. */
     Config?: PageJsonObject | null;
     /** Accessible SSR fallback content (already-escaped HTML). */
@@ -125,6 +141,8 @@ const MAX_BLOCK_TYPE_LENGTH = 64; // ResourceGuard: type names are short identif
 const BLOCK_TYPE_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const CUSTOM_ELEMENT_PATTERN = /^[a-z][a-z0-9]*-[a-z0-9-]*$/;
 const ISLAND_RESOURCE_KEY_PATTERN = /^[A-Za-z0-9_\-:.]{1,128}$/;
+/** Longest custom-island slot text carried in markup. */
+const MAX_ISLAND_SLOT_TEXT_LENGTH = 300; // Matches the custom-island FallbackText prop limit
 
 /** Patterns that flag executable content inside any string prop during validation. */
 const UNSAFE_CONTENT_PATTERNS: readonly RegExp[] = [
@@ -163,34 +181,79 @@ export class BlockRegistry {
     private readonly definitions = new Map<string, IBlockDefinition>();
     private readonly aliases = new Map<string, string>();
 
-    /** Registers a block; aliases are registered too. Throws on a duplicate type unless `Override`. */
+    /**
+     * Registers a block; aliases are registered too. Validates the whole registration before mutating
+     * anything, and throws (unless `{ AllowOverride: true }`) when the canonical type is already
+     * registered, or when the normalized type or any normalized alias already resolves to a
+     * DIFFERENT block (for example registering `form` while `Form` aliases `form-embed`).
+     */
     public Register(definition: IBlockDefinition, options: RegisterBlockOptions = {}): this {
         const type = definition?.Type ?? '';
         if (!BLOCK_TYPE_PATTERN.test(type) || type.length > MAX_BLOCK_TYPE_LENGTH) {
             throw new Error(`Block type '${type}' must be kebab-case (for example 'pricing-table').`);
         }
-        if (this.definitions.has(type) && !options.Override) {
-            throw new Error(`Block type '${type}' is already registered. Pass { Override: true } to replace it.`);
+        const override = allowsOverride(options);
+        if (this.definitions.has(type) && !override) {
+            throw new Error(`Block type '${type}' is already registered. Pass { AllowOverride: true } to replace it.`);
+        }
+        const aliasKeys = (definition.Aliases ?? []).map((alias) => this.validAliasKey(alias));
+        (definition.Aliases ?? []).forEach((alias) => this.assertNotCanonicalOfAnother(alias, type));
+        if (!override) {
+            this.assertNoCollision(type, type, 'type');
+            (definition.Aliases ?? []).forEach((alias) => this.assertNoCollision(alias, type, 'alias'));
         }
         this.definitions.set(type, definition);
         this.aliases.set(aliasKey(type), type);
-        for (const alias of definition.Aliases ?? []) {
-            this.RegisterAlias(alias, type);
+        for (const key of aliasKeys) {
+            this.aliases.set(key, type);
         }
         return this;
     }
 
-    /** Maps an alternate name to a registered canonical type. */
-    public RegisterAlias(alias: string, canonicalType: string): this {
+    /**
+     * Maps an alternate name to a registered canonical type. Throws when the normalized name already
+     * resolves to a different block, unless `{ AllowOverride: true }`.
+     */
+    public RegisterAlias(alias: string, canonicalType: string, options: RegisterBlockOptions = {}): this {
         if (!this.definitions.has(canonicalType)) {
             throw new Error(`Cannot alias '${alias}' to unknown block type '${canonicalType}'.`);
         }
-        const key = aliasKey(alias);
-        if (key.length === 0 || key.length > MAX_BLOCK_TYPE_LENGTH) {
-            throw new Error(`Block alias '${alias}' is not a valid name.`);
+        const key = this.validAliasKey(alias);
+        this.assertNotCanonicalOfAnother(alias, canonicalType);
+        if (!allowsOverride(options)) {
+            this.assertNoCollision(alias, canonicalType, 'alias');
         }
         this.aliases.set(key, canonicalType);
         return this;
+    }
+
+    private validAliasKey(alias: string): string {
+        const key = typeof alias === 'string' ? aliasKey(alias) : '';
+        if (key.length === 0 || key.length > MAX_BLOCK_TYPE_LENGTH) {
+            throw new Error(`Block alias '${alias}' is not a valid name.`);
+        }
+        return key;
+    }
+
+    /**
+     * An alias may never shadow another block's canonical type name (even with `AllowOverride`),
+     * otherwise `Get('<that type>')` would stop resolving to its own definition.
+     */
+    private assertNotCanonicalOfAnother(alias: string, canonicalType: string): void {
+        const existing = this.aliases.get(aliasKey(alias));
+        if (existing !== undefined && existing !== canonicalType && aliasKey(existing) === aliasKey(alias)) {
+            throw new Error(`Block alias '${alias}' for '${canonicalType}' would shadow the canonical block type '${existing}'.`);
+        }
+    }
+
+    /** Throws when `name` (normalized) already resolves to a block other than `canonicalType`. */
+    private assertNoCollision(name: string, canonicalType: string, role: 'type' | 'alias'): void {
+        const existing = this.aliases.get(aliasKey(name));
+        if (existing !== undefined && existing !== canonicalType) {
+            throw new Error(
+                `Block ${role} '${name}' for '${canonicalType}' collides with existing block '${existing}' (names are compared case- and separator-insensitively). Pass { AllowOverride: true } to re-point it.`,
+            );
+        }
     }
 
     /** Registers every block and alias of a plugin. */
@@ -199,7 +262,7 @@ export class BlockRegistry {
             this.Register(definition, options);
         }
         for (const [alias, target] of Object.entries(plugin.Aliases ?? {})) {
-            this.RegisterAlias(alias, target);
+            this.RegisterAlias(alias, target, options);
         }
         return this;
     }
@@ -502,6 +565,14 @@ export function RenderIslandMarkup(input: IslandMarkupInput, allowedOrigins: rea
     }
     if (input.ResourceKey && ISLAND_RESOURCE_KEY_PATTERN.test(input.ResourceKey)) {
         attrs.push(`data-island-key="${EscapeAttribute(input.ResourceKey)}"`);
+    }
+    const action = input.ActionUrl ? SanitizeUrl(input.ActionUrl, { AllowContactSchemes: false }) : null;
+    if (action && !action.startsWith('#') && IsIslandSourceAllowed(action, allowedOrigins)) {
+        attrs.push(`data-island-action="${EscapeAttribute(action)}"`);
+    }
+    const slotText = input.SlotText?.trim();
+    if (slotText) {
+        attrs.push(`data-island-slot-text="${EscapeAttribute(slotText.slice(0, MAX_ISLAND_SLOT_TEXT_LENGTH))}"`);
     }
     if (input.Config && Object.keys(input.Config).length > 0) {
         attrs.push(`data-island-config="${EscapeAttribute(JSON.stringify(SanitizeJsonValue(input.Config)))}"`);

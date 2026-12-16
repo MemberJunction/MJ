@@ -12,6 +12,8 @@ import {
     CreatePageFromBriefAction,
     GetPageMetricsAction,
     PublishPageAction,
+    BRANDKIT_PIN_FAILED,
+    ReadPendingSplitTestID,
     type BrandKitPinResult,
     type PageMetricsEventRow,
     type PagesDataProvider,
@@ -261,7 +263,11 @@ describe('Pages: Clone Page As Split Variant', () => {
         expect(output(params, 'VersionNumber')).toBe(2);
         const spec = JSON.parse(String(output(params, 'SpecJSON')));
         expect(spec.VariantOverrides.B).toEqual({ Title: 'Gala — save 20%', BlockPropOverrides: { hero: { Headline: 'Save 20% on the Spring Gala' } }, HiddenBlockIDs: ['faq'] });
-        expect(provider.Rows('MJ: Pages')[0]['SplitTestID']).toBe('ST-1');
+        // M6: the page is live, so the split test is STAGED on the draft — the live page is untouched.
+        expect(provider.Rows('MJ: Pages')[0]['SplitTestID'] ?? null).toBeNull();
+        expect(output(params, 'PendingSplitTestID')).toBe('ST-1');
+        const draft = provider.Rows('MJ: Page Versions').find((v) => v['VersionNumber'] === 2)!;
+        expect(JSON.parse(String(draft['Configuration'])).Custom.PendingSplitTestID).toBe('ST-1');
         expect(provider.Rows('MJ: Page Versions').find((v) => v['VersionNumber'] === 1)?.['Status']).toBe('Published');
     });
 
@@ -367,5 +373,242 @@ describe('Pages: Get Page Metrics', () => {
         expect(AggregatePageMetrics(rows, 'CTA Click')).toMatchObject({ Views: 1, ConversionRate: 0, MachineEventsExcluded: 1 });
         expect(ConversionEventForGoal('Checkout Complete')).toBe('Checkout Complete');
         expect(ConversionEventForGoal('Custom')).toBe('Split Test Goal');
+    });
+});
+
+/** Seeds a page with a published v1 (live) and a draft v2, optionally on a provider without transactions. */
+async function seedLivePageWithDraft(supportsTransactions: boolean): Promise<{ Provider: PagesTestProvider; PageID: string; V1: string; V2: string }> {
+    const provider = CreatePagesTestProvider({ SupportsTransactions: supportsTransactions });
+    const created = await createPage(provider);
+    const pageID = String(output(created, 'PageID'));
+    expect((await new PinnedPublishPageAction().Run(makeParams(provider, { PageID: pageID }))).Success).toBe(true);
+    const clone = makeParams(provider, { PageID: pageID, VariantKey: 'B', VariantTitle: 'B title', SplitTestID: 'ST-9' });
+    expect((await new ClonePageAsSplitVariantAction().Run(clone)).Success).toBe(true);
+    return { Provider: provider, PageID: pageID, V1: String(output(created, 'PageVersionID')), V2: String(output(clone, 'PageVersionID')) };
+}
+
+function versionRow(provider: PagesTestProvider, id: string): Row {
+    return provider.Rows('MJ: Page Versions').find((v) => v['ID'] === id)!;
+}
+
+describe('H1: publish/create/clone are atomic without entity transactions (compensating rollback)', () => {
+    it('REGRESSION: a failed MJ: Pages save leaves the new version Draft and the prior published version live', async () => {
+        const world = await seedLivePageWithDraft(false);
+        world.Provider.Options.FailSaveOn = ['MJ: Pages'];
+        const params = makeParams(world.Provider, { PageVersionID: world.V2 });
+        const result = await new PinnedPublishPageAction().Run(params);
+        expect(result.Success).toBe(false);
+        expect(result.ResultCode).toBe('FAILED');
+        const draft = versionRow(world.Provider, world.V2);
+        expect(draft['Status']).toBe('Draft');
+        expect(draft['PublishedAt'] ?? null).toBeNull();
+        expect(draft['PublishedByUserID'] ?? null).toBeNull();
+        expect(draft['PinnedBrandKitVersionID']).toBe('BKV-PINNED-1'); // restored to the draft's pre-publish value
+        expect(versionRow(world.Provider, world.V1)['Status']).toBe('Published');
+        expect(world.Provider.Rows('MJ: Pages')[0]).toMatchObject({ Status: 'Published', CurrentPublishedVersionID: world.V1 });
+        expect(world.Provider.Rows('MJ: Pages')[0]['SplitTestID'] ?? null).toBeNull();
+        // The draft keeps its staged split test for the next attempt.
+        expect(JSON.parse(String(versionRow(world.Provider, world.V2)['Configuration'])).Custom.PendingSplitTestID).toBe('ST-9');
+    });
+
+    it('a failure while superseding the prior version restores the page pointer, the draft, and the prior version', async () => {
+        const world = await seedLivePageWithDraft(false);
+        world.Provider.Options.FailSaveWhen = (entity, row) => entity === 'MJ: Page Versions' && row['Status'] === 'Superseded';
+        const result = await new PinnedPublishPageAction().Run(makeParams(world.Provider, { PageVersionID: world.V2 }));
+        expect(result.Success).toBe(false);
+        expect(versionRow(world.Provider, world.V2)['Status']).toBe('Draft');
+        expect(versionRow(world.Provider, world.V1)['Status']).toBe('Published');
+        expect(world.Provider.Rows('MJ: Pages')[0]).toMatchObject({ Status: 'Published', CurrentPublishedVersionID: world.V1 });
+        expect(world.Provider.Rows('MJ: Pages')[0]['SplitTestID'] ?? null).toBeNull();
+    });
+
+    it('publishes the version and points the page at it BEFORE superseding the prior version', async () => {
+        const world = await seedLivePageWithDraft(false);
+        world.Provider.WriteLog.length = 0;
+        const params = makeParams(world.Provider, { PageVersionID: world.V2 });
+        expect((await new PinnedPublishPageAction().Run(params)).Success).toBe(true);
+        expect(world.Provider.WriteLog).toEqual([`Save:MJ: Page Versions:${world.V2}`, `Save:MJ: Pages:${world.PageID}`, `Save:MJ: Page Versions:${world.V1}`]);
+        expect(output(params, 'UsedTransaction')).toBe(false);
+    });
+
+    it('first publish of a page rolls the version back to Draft and the page back to Draft', async () => {
+        const provider = CreatePagesTestProvider({ SupportsTransactions: false });
+        const created = await createPage(provider);
+        provider.Options.FailSaveOn = ['MJ: Pages'];
+        expect((await new PinnedPublishPageAction().Run(makeParams(provider, { PageID: output(created, 'PageID') }))).Success).toBe(false);
+        expect(provider.Rows('MJ: Page Versions')[0]['Status']).toBe('Draft');
+        expect(provider.Rows('MJ: Pages')[0]['Status']).toBe('Draft');
+        expect(provider.Rows('MJ: Pages')[0]['CurrentPublishedVersionID'] ?? null).toBeNull();
+    });
+
+    it('Create Page From Brief deletes the new page when the version save fails', async () => {
+        const provider = CreatePagesTestProvider({ SupportsTransactions: false, FailSaveOn: ['MJ: Page Versions'] });
+        const result = await new CreatePageFromBriefAction().Run(makeParams(provider, { Name: 'X', Blocks: JSON.stringify(BLOCKS) }));
+        expect(result.ResultCode).toBe('FAILED');
+        expect(provider.Rows('MJ: Pages')).toHaveLength(0);
+        expect(provider.WriteLog.some((w) => w.startsWith('Delete:MJ: Pages:'))).toBe(true);
+    });
+
+    it('reports an incomplete compensating rollback instead of hiding it', async () => {
+        const provider = CreatePagesTestProvider({ SupportsTransactions: false, FailSaveOn: ['MJ: Page Versions'], FailDeleteOn: ['MJ: Pages'] });
+        const result = await new CreatePageFromBriefAction().Run(makeParams(provider, { Name: 'X', Blocks: JSON.stringify(BLOCKS) }));
+        expect(result.Success).toBe(false);
+        expect(result.Message).toContain('rollback incomplete');
+    });
+
+    it('Clone restores the draft spec when linking the split test onto a not-yet-live page fails', async () => {
+        const provider = CreatePagesTestProvider({ SupportsTransactions: false });
+        const created = await createPage(provider);
+        const before = provider.Rows('MJ: Page Versions')[0]['SpecJSON'];
+        provider.Options.FailSaveOn = ['MJ: Pages'];
+        const result = await new ClonePageAsSplitVariantAction().Run(makeParams(provider, { PageID: output(created, 'PageID'), VariantKey: 'B', VariantTitle: 'B', SplitTestID: 'ST-1' }));
+        expect(result.Success).toBe(false);
+        expect(provider.Rows('MJ: Page Versions')[0]['SpecJSON']).toBe(before);
+        expect(provider.Rows('MJ: Pages')[0]['SplitTestID'] ?? null).toBeNull();
+    });
+});
+
+describe('H6: BrandKit snapshot pinning fails closed', () => {
+    it('REGRESSION: a failed BrandKit snapshot publication aborts page publication cleanly', async () => {
+        const engine = BrandKitEngine.Instance;
+        vi.spyOn(engine, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(engine, 'ResolveBrandKit').mockResolvedValue({ BrandKit: { ID: 'BK-1', Name: 'Kit' } as MJBrandKitEntity, BrandKitVersion: null } as ResolvedBrandKit);
+        vi.spyOn(engine, 'PublishBrandKitVersion').mockResolvedValue({ Success: false, ErrorMessage: 'kit invalid', SupersededVersionIDs: [] });
+        const provider = CreatePagesTestProvider();
+        const created = await createPage(provider);
+        provider.WriteLog.length = 0;
+        const result = await new PublishPageAction().Run(makeParams(provider, { PageID: output(created, 'PageID') }));
+        expect(result.Success).toBe(false);
+        expect(result.ResultCode).toBe(BRANDKIT_PIN_FAILED);
+        expect(result.Message).toContain('kit invalid');
+        expect(provider.WriteLog).toEqual([]);
+        expect(provider.Rows('MJ: Page Versions')[0]['Status']).toBe('Draft');
+        expect(provider.Rows('MJ: Pages')[0]['Status']).toBe('Draft');
+    });
+
+    it('rejects publication when the page BrandKit/Brand cannot be resolved', async () => {
+        const engine = BrandKitEngine.Instance;
+        vi.spyOn(engine, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(engine, 'ResolveBrandKit').mockResolvedValue(null);
+        const provider = CreatePagesTestProvider();
+        const created = await createPage(provider, { BrandKitID: '', BrandID: 'BRAND-1' });
+        const result = await new PublishPageAction().Run(makeParams(provider, { PageID: output(created, 'PageID') }));
+        expect(result.ResultCode).toBe(BRANDKIT_PIN_FAILED);
+        expect(provider.Rows('MJ: Page Versions')[0]['Status']).toBe('Draft');
+    });
+
+    it('rejects a pin strategy that returns no version for a branded page', async () => {
+        class NullPin extends PublishPageAction {
+            protected override async ResolveBrandKitPin(): Promise<BrandKitPinResult> {
+                return { BrandKitVersionID: null, Warnings: [] };
+            }
+        }
+        const provider = CreatePagesTestProvider();
+        const created = await createPage(provider);
+        expect((await new NullPin().Run(makeParams(provider, { PageID: output(created, 'PageID') }))).ResultCode).toBe(BRANDKIT_PIN_FAILED);
+    });
+
+    it('publishes with a null pin only when the page has no BrandKit and no Brand', async () => {
+        const config = vi.spyOn(BrandKitEngine.Instance, 'Config');
+        const provider = CreatePagesTestProvider();
+        const created = await createPage(provider, { BrandKitID: '' });
+        const params = makeParams(provider, { PageID: output(created, 'PageID') });
+        expect((await new PublishPageAction().Run(params)).Success).toBe(true);
+        expect(output(params, 'PinnedBrandKitVersionID')).toBeNull();
+        expect(output(params, 'Warnings')).toEqual([]);
+        expect(config).not.toHaveBeenCalled();
+    });
+});
+
+describe('M5/M6/M8: clone ownership, staged split tests, and ORM-aligned lengths', () => {
+    it('M5: rejects a PageVersionID that belongs to a different PageID', async () => {
+        const provider = CreatePagesTestProvider();
+        const a = await createPage(provider, { Name: 'Page A' });
+        const b = await createPage(provider, { Name: 'Page B' });
+        const result = await new ClonePageAsSplitVariantAction().Run(makeParams(provider, { PageID: output(a, 'PageID'), PageVersionID: output(b, 'PageVersionID'), VariantKey: 'B', VariantTitle: 'x' }));
+        expect(result.ResultCode).toBe('INVALID_PARAMETER');
+        expect(result.Message).toContain('does not belong');
+        expect(JSON.parse(String(provider.Rows('MJ: Page Versions')[1]['SpecJSON'])).VariantOverrides).toBeUndefined();
+    });
+
+    it('M6: publishing the staged draft promotes PendingSplitTestID onto the page and consumes it', async () => {
+        const world = await seedLivePageWithDraft(true);
+        expect(world.Provider.Rows('MJ: Pages')[0]['SplitTestID'] ?? null).toBeNull();
+        const params = makeParams(world.Provider, { PageVersionID: world.V2 });
+        expect((await new PinnedPublishPageAction().Run(params)).Success).toBe(true);
+        expect(world.Provider.Rows('MJ: Pages')[0]).toMatchObject({ SplitTestID: 'ST-9', CurrentPublishedVersionID: world.V2 });
+        expect(output(params, 'PromotedSplitTestID')).toBe('ST-9');
+        expect(output(params, 'SplitTestID')).toBe('ST-9');
+        const published = versionRow(world.Provider, world.V2);
+        expect(published['Configuration'] === null || !JSON.stringify(published['Configuration']).includes('PendingSplitTestID')).toBe(true);
+    });
+
+    it('M6: links the split test directly on a page that is not live yet', async () => {
+        const provider = CreatePagesTestProvider();
+        const created = await createPage(provider);
+        const params = makeParams(provider, { PageID: output(created, 'PageID'), VariantKey: 'B', VariantTitle: 'B', SplitTestID: 'ST-1' });
+        expect((await new ClonePageAsSplitVariantAction().Run(params)).Success).toBe(true);
+        expect(provider.Rows('MJ: Pages')[0]['SplitTestID']).toBe('ST-1');
+        expect(output(params, 'PendingSplitTestID')).toBeNull();
+    });
+
+    it('M6: ReadPendingSplitTestID ignores blank or non-string values', () => {
+        expect(ReadPendingSplitTestID({ ConfigurationObject: { Custom: { PendingSplitTestID: '  ' } } })).toBeNull();
+        expect(ReadPendingSplitTestID({ ConfigurationObject: { Custom: { PendingSplitTestID: 42 } } })).toBeNull();
+        expect(ReadPendingSplitTestID({ ConfigurationObject: null })).toBeNull();
+        expect(ReadPendingSplitTestID({ ConfigurationObject: { Custom: { PendingSplitTestID: 'ST-2' } } })).toBe('ST-2');
+    });
+
+    it('M8: accepts a 64-character VariantKey (NVARCHAR(64)) and rejects 65', async () => {
+        const provider = CreatePagesTestProvider();
+        const created = await createPage(provider);
+        const ok = await new ClonePageAsSplitVariantAction().Run(makeParams(provider, { PageVersionID: output(created, 'PageVersionID'), VariantKey: `V${'a'.repeat(63)}`, VariantTitle: 'x' }));
+        expect(ok.Success, ok.Message).toBe(true);
+        const tooLong = await new ClonePageAsSplitVariantAction().Run(makeParams(provider, { PageVersionID: output(created, 'PageVersionID'), VariantKey: `V${'a'.repeat(64)}`, VariantTitle: 'x' }));
+        expect(tooLong.ResultCode).toBe('INVALID_PARAMETER');
+        expect(tooLong.Message).toContain('max 64');
+    });
+
+    it('M8: accepts a 128-character slug (NVARCHAR(128)) and rejects 129', async () => {
+        const provider = CreatePagesTestProvider();
+        const ok = await new CreatePageFromBriefAction().Run(makeParams(provider, { Name: 'Long', Slug: 'a'.repeat(128), Blocks: JSON.stringify(BLOCKS) }));
+        expect(ok.Success, ok.Message).toBe(true);
+        const tooLong = await new CreatePageFromBriefAction().Run(makeParams(provider, { Name: 'Long', Slug: 'b'.repeat(129), Blocks: JSON.stringify(BLOCKS) }));
+        expect(tooLong.ResultCode).toBe('INVALID_PARAMETER');
+        expect(tooLong.Message).toContain('128');
+    });
+});
+
+describe('H4: control-arm attribution in Get Page Metrics', () => {
+    it('attributes control A views and conversions and computes its rate alongside treatment B', async () => {
+        const provider = CreatePagesTestProvider();
+        const page = provider.Insert('MJ: Pages', { Name: 'Offer', Slug: 'offer', PageGoal: 'CTA Click', SplitTestID: 'ST-1', Status: 'Published' });
+        provider.Insert('MJ: Split Test Variants', { ID: 'VA', SplitTestID: 'ST-1', VariantKey: 'A', Name: 'Control' });
+        provider.Insert('MJ: Split Test Variants', { ID: 'VB', SplitTestID: 'ST-1', VariantKey: 'B', Name: 'Treatment' });
+        const add = (EventType: string, SplitTestVariantID: string): void => {
+            provider.Insert('MJ: Engagement Events', { EventType, SourceEntityID: ENTITY_IDS['MJ: Pages'], SourceRecordID: page['ID'], IsMachineEvent: false, OccurredAt: new Date(), SplitTestID: 'ST-1', SplitTestVariantID, UTMSource: null, ReferrerHost: null });
+        };
+        for (let i = 0; i < 4; i++) add('Page View', 'VA');
+        add('Page CTA', 'VA');
+        const params = makeParams(provider, { PageID: page['ID'] });
+        expect((await new GetPageMetricsAction().Run(params)).Success).toBe(true);
+        expect(output(params, 'Metrics')).toMatchObject({
+            Views: 4,
+            Conversions: 1,
+            ConversionRate: 0.25,
+            SplitTestVariants: [
+                { SplitTestVariantID: 'VA', VariantKey: 'A', Views: 4, Conversions: 1, ConversionRate: 0.25 },
+                { SplitTestVariantID: 'VB', VariantKey: 'B', Views: 0, Conversions: 0, ConversionRate: 0 },
+            ],
+        });
+    });
+
+    it('prefers an explicit SplitTestID parameter over the page link', async () => {
+        const provider = CreatePagesTestProvider();
+        const page = provider.Insert('MJ: Pages', { Name: 'Offer', Slug: 'offer', PageGoal: 'CTA Click', SplitTestID: 'ST-NEW', Status: 'Published' });
+        provider.Insert('MJ: Split Test Variants', { ID: 'OLD-A', SplitTestID: 'ST-OLD', VariantKey: 'A', Name: 'Old control' });
+        const params = makeParams(provider, { PageID: page['ID'], SplitTestID: 'ST-OLD' });
+        expect((await new GetPageMetricsAction().Run(params)).Success).toBe(true);
+        expect(output(params, 'Metrics')).toMatchObject({ SplitTestVariants: [{ SplitTestVariantID: 'OLD-A', VariantKey: 'A' }] });
     });
 });

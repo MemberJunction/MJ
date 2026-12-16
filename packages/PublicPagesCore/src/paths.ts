@@ -9,7 +9,7 @@
 export const PUBLIC_PAGE_PATH_PREFIX = '/p/';
 
 /** Longest accepted page slug. */
-export const MAX_PAGE_SLUG_LENGTH = 200; // Matches the MJ: Pages.Slug column width (NVARCHAR(200))
+export const MAX_PAGE_SLUG_LENGTH = 128; // Matches the MJ: Pages.Slug column width (NVARCHAR(128))
 
 /** The form of a slug: lower case letters and digits, words joined by single hyphens. */
 const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -33,10 +33,12 @@ export function IsPublicPagePath(pathname: string): boolean {
     return pathname.startsWith(PUBLIC_PAGE_PATH_PREFIX);
 }
 
-/** Decodes one URL segment and lower-cases it; null when empty or malformed. */
+/** Decodes one URL segment and lower-cases it; null when empty, malformed, or longer than {@link MAX_PAGE_SLUG_LENGTH}. */
 export function DecodeSlugSegment(segment: string): string | null {
     try {
-        return decodeURIComponent(segment).toLowerCase() || null;
+        const decoded = decodeURIComponent(segment).toLowerCase();
+        // A slug longer than the MJ: Pages.Slug column can never match a page.
+        return decoded.length > 0 && decoded.length <= MAX_PAGE_SLUG_LENGTH ? decoded : null;
     } catch {
         return null;
     }

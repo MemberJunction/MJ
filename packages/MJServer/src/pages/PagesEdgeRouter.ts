@@ -12,6 +12,9 @@
  * 8. resolves the pinned BrandKit version and compiles `--mj-page-*` tokens;
  * 9. renders with a fresh nonce and a strict CSP;
  * 10. records a consent-aware `Page View` engagement event after the response is sent.
+ *
+ * `HEAD` requests are strictly read-only: no visitor creation, no split-test assignment or
+ * exposure, no session minting, no `Set-Cookie`, and no engagement event.
  * @module @memberjunction/server/pages
  */
 import { randomBytes } from 'node:crypto';
@@ -24,6 +27,7 @@ import {
     BuildPageCspHeader,
     EscapeHtml,
     IsValidPageSlug,
+    IsValidVariantKey,
     NormalizePageHostname,
     NormalizeCspOrigin,
     ParseAndSanitizePageSpec,
@@ -38,12 +42,13 @@ import { LooksLikeBot } from '../realtimeWidget/widgetCore.js';
 import { PublicEdgeGuard, type PublicEdgeGuardResult } from '../publicEdge/PublicEdgeGuard.js';
 import { ParsePublicEndpointRecord, type ResolvedPublicEndpoint } from '../publicEdge/PublicEndpointResolver.js';
 import { ReadRequestHeader } from '../publicEdge/PublicClientIdentityResolver.js';
-import { EvaluatePageConsent, type PageConsentDecision } from './pagesConsent.js';
+import { EvaluatePageConsent, PAGES_CONSENT_COOKIE, type PageConsentDecision } from './pagesConsent.js';
 import { PagesDataAccess, type PageEngagementEventInput, type PagesDataProvider } from './pagesData.js';
 import {
     BuildPageCookie,
     BuildPageURL,
     ExtractPageAttribution,
+    HasAttributionParams,
     HasPrivacySignal,
     MatchDomainRedirect,
     ReadQueryString,
@@ -81,8 +86,12 @@ const NONCE_BYTES = 16; // CSP3 §7.1: at least 128 bits of nonce entropy
 const SESSION_ID_BYTES = 16; // 128-bit opaque session identifier
 /** Default per-client budget for page HTML when no `MJ: Public Endpoints` policy exists. */
 export const DEFAULT_PAGE_RATE_LIMIT = Object.freeze({ WindowMs: 60_000, MaxRequests: 120 }); // 2 req/s sustained per client: far above human browsing, throttles scrapers
-/** Beacon event types a browser may report. */
-const BEACON_EVENT_TYPES: readonly PageEngagementEventInput['EventType'][] = ['Page CTA', 'Form Start', 'Form View', 'Widget Open', 'Video Play'];
+/**
+ * Beacon event types a browser may report (the island bootstrapper also reports hydrated form
+ * submissions and checkout starts). `Page View` is server-recorded only; completed checkouts and
+ * split-test goals come from trusted server paths, never from an unauthenticated beacon.
+ */
+export const BEACON_EVENT_TYPES: readonly PageEngagementEventInput['EventType'][] = ['Page CTA', 'Form Start', 'Form View', 'Form Submit', 'Checkout Start', 'Widget Open', 'Video Play'];
 
 /** Per-request isolated data context. */
 export interface PagesRequestContext {
@@ -220,17 +229,43 @@ export class PagesEdgeRouter {
             CountryCode: state.Guard.ClientIdentity?.CountryCode ?? null,
         });
         const isMachine = LooksLikeBot(ReadRequestHeader(req, 'user-agent'));
+        const mutates = req.method === 'GET';
         const setCookies: string[] = [];
-        const visitorID = await this.resolveVisitor(req, state.Context, resolved, consent, isMachine, cookies, setCookies);
-        const assignment = await this.assignVariant(req, state.Context, resolved.Page, visitorID, isMachine, consent, cookies, setCookies);
-        const sessionID = this.resolveSession(req, consent, isMachine, cookies, setCookies);
+        const visitorID = mutates ? await this.resolveVisitor(req, state.Context, resolved, consent, isMachine, cookies, setCookies) : null;
+        const assigned = await this.assignVariant(req, state.Context, resolved.Page, { VisitorID: visitorID, IsMachine: isMachine, Mutates: mutates }, consent, cookies, setCookies);
+        const assignment = await this.resolveAssignedVariantID(state.Data, assigned);
+        const sessionID = mutates ? this.resolveSession(req, consent, isMachine, cookies, setCookies) : null;
         const brand = await this.resolveBrand(state.Context, resolved);
         const nonce = this.options.GenerateNonce?.() ?? randomBytes(NONCE_BYTES).toString('base64');
         const html = this.renderDocument(req, state, { Consent: consent, IsMachine: isMachine, Assignment: assignment, SessionID: sessionID, Brand: brand, Nonce: nonce });
-        this.writeResponseHeaders(res, state, html.Csp, assignment !== null, setCookies);
+        const personalized = IsPersonalizedPageResponse({
+            Page: resolved.Page,
+            Cookies: cookies,
+            SetCookies: setCookies,
+            SessionID: sessionID,
+            VisitorID: visitorID,
+            HasAttribution: HasAttributionParams(ExtractPageAttribution(req)),
+        });
+        this.writeResponseHeaders(res, state, html.Csp, personalized, setCookies);
         res.status(200).type('html').send(html.Html);
-        if (req.method === 'GET') {
+        if (mutates) {
             this.track(this.recordPageView(req, state, { Consent: consent, IsMachine: isMachine, Assignment: assignment, SessionID: sessionID, VisitorID: visitorID }));
+        }
+    }
+
+    /**
+     * Fills in the `MJ: Split Test Variants` ID for an assignment that only carries a key (sticky
+     * cookie fallback), so `Page View` and beacon events attribute every arm — control included.
+     */
+    private async resolveAssignedVariantID(data: PagesDataAccess, assignment: PageVariantAssignment | null): Promise<PageVariantAssignment | null> {
+        if (!assignment || assignment.VariantID || !assignment.VariantKey) {
+            return assignment;
+        }
+        try {
+            return { ...assignment, VariantID: await data.FindVariantID(assignment.SplitTestID, assignment.VariantKey) };
+        } catch (error) {
+            LogError(`[Pages] Variant lookup failed for split test ${assignment.SplitTestID}: ${error instanceof Error ? error.message : String(error)}`);
+            return assignment;
         }
     }
 
@@ -334,15 +369,15 @@ export class PagesEdgeRouter {
 
     /**
      * Assigns the split-test variant before rendering. Bots always see control and are never
-     * assigned (no exposure pollution). When the engine fails, a previously issued assignment
-     * cookie keeps the visitor on their arm; otherwise control is served.
+     * assigned (no exposure pollution). `HEAD` requests never assign or record exposure (they reuse
+     * a previously issued assignment cookie, else control). When the engine fails, a previously
+     * issued assignment cookie keeps the visitor on their arm; otherwise control is served.
      */
     private async assignVariant(
         req: Request,
         context: PagesRequestContext,
         page: MJPageEntity,
-        visitorID: string | null,
-        isMachine: boolean,
+        subject: { VisitorID: string | null; IsMachine: boolean; Mutates: boolean },
         consent: PageConsentDecision,
         cookies: Record<string, string>,
         setCookies: string[],
@@ -351,11 +386,12 @@ export class PagesEdgeRouter {
             return null;
         }
         const control: PageVariantAssignment = { SplitTestID: page.SplitTestID, VariantKey: null, VariantID: null };
-        if (isMachine) {
+        if (subject.IsMachine) {
             return control;
         }
         const fromCookie = readAssignmentCookie(cookies[PAGES_ASSIGNMENT_COOKIE], page.SplitTestID);
-        if (!visitorID) {
+        const visitorID = subject.VisitorID;
+        if (!visitorID || !subject.Mutates) {
             return fromCookie ?? control;
         }
         try {
@@ -364,7 +400,7 @@ export class PagesEdgeRouter {
                     SplitTestID: page.SplitTestID,
                     Subject: { SubjectKind: 'Visitor', VisitorID: visitorID },
                     CarryoverToken: ReadQueryString(req.query, 'mj_stg'),
-                    RecordExposureImmediately: true,
+                    RecordExposureImmediately: subject.Mutates,
                     ExposureChannel: 'Web',
                     IsMachineEvent: false,
                 },
@@ -424,6 +460,8 @@ export class PagesEdgeRouter {
                 Endpoint: this.beaconURL,
                 PageID: page.ID,
                 SessionID: render.SessionID,
+                VariantID: render.Assignment?.VariantID ?? null,
+                SplitTestID: render.Assignment?.SplitTestID ?? null,
             },
             AllowedIslandOrigins: islandOrigins,
             FrameAncestors: state.Endpoint.AllowedFrameDomains,
@@ -455,14 +493,14 @@ export class PagesEdgeRouter {
         }
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-        res.setHeader('Cache-Control', this.cacheControl(state.Resolved.Version, personalized || setCookies.length > 0));
+        res.setHeader('Cache-Control', this.cacheControl(state.Resolved.Version, personalized));
         res.setHeader('Vary', personalized ? 'Cookie, Origin' : 'Origin');
         if (setCookies.length > 0) {
             res.setHeader('Set-Cookie', setCookies);
         }
     }
 
-    /** `private, no-store` when personalized (split test / cookies), else the version TTL, else `no-cache`. */
+    /** `private, no-store` when personalized (see {@link IsPersonalizedPageResponse}), else the version TTL, else `no-cache`. */
     private cacheControl(version: MJPageVersionEntity, personalized: boolean): string {
         if (personalized) {
             return 'private, no-store';
@@ -550,7 +588,7 @@ export class PagesEdgeRouter {
             res.status(guard.Allowed ? 204 : guard.StatusCode).end();
             return;
         }
-        const variantID = page.SplitTestID && payload.VariantKey ? await data.FindVariantID(page.SplitTestID, payload.VariantKey) : null;
+        const variantID = await ResolveBeaconVariantID(data, page.SplitTestID, payload);
         await data.SaveEngagementEvent({
             ...emptyAttribution(),
             EventType: payload.EventType,
@@ -563,7 +601,7 @@ export class PagesEdgeRouter {
             PageURL: null,
             SessionID: payload.SessionID,
             IsMachineEvent: false,
-            Properties: serializeEventProperties({ ...payload.Properties, VariantKey: payload.VariantKey, Source: 'beacon' }),
+            Properties: serializeEventProperties({ ...payload.Properties, VariantKey: variantID ? payload.VariantKey : null, Source: 'beacon' }),
             OccurredAt: this.now(),
         });
         res.status(204).end();
@@ -638,7 +676,12 @@ interface PageViewInputs {
 export interface PageBeaconPayload {
     PageID: string;
     EventType: PageEngagementEventInput['EventType'];
+    /** Assigned split-test arm key (control arms included), as stamped on `<mj-pages-beacon>`. */
     VariantKey: string | null;
+    /** `MJ: Split Test Variants` ID stamped on the beacon (a hint; the server re-resolves it). */
+    VariantID: string | null;
+    /** `MJ: Split Tests` ID the visitor was assigned under. */
+    SplitTestID: string | null;
     SessionID: string | null;
     Properties: Record<string, string | number | boolean>;
 }
@@ -660,18 +703,75 @@ export function ParseBeaconPayload(body: string | object | null | undefined): Pa
     if (!parsed) return null;
     const pageID = parsed['PageID'];
     const eventType = BEACON_EVENT_TYPES.find((t) => t === parsed?.['EventType']);
-    if (typeof pageID !== 'string' || !/^[0-9a-fA-F-]{36}$/.test(pageID) || !eventType) {
+    if (typeof pageID !== 'string' || !UUID_PATTERN.test(pageID) || !eventType) {
         return null;
     }
     const variantKey = parsed['VariantKey'];
+    const variantID = parsed['VariantID'];
+    const splitTestID = parsed['SplitTestID'];
     const sessionID = parsed['SessionID'];
     return {
         PageID: pageID,
         EventType: eventType,
-        VariantKey: typeof variantKey === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(variantKey) ? variantKey : null,
+        VariantKey: typeof variantKey === 'string' && IsValidVariantKey(variantKey) ? variantKey : null,
+        VariantID: typeof variantID === 'string' && UUID_PATTERN.test(variantID) ? variantID : null,
+        SplitTestID: typeof splitTestID === 'string' && UUID_PATTERN.test(splitTestID) ? splitTestID : null,
         SessionID: typeof sessionID === 'string' && /^[A-Za-z0-9_-]{16,64}$/.test(sessionID) ? sessionID : null,
         Properties: sanitizeBeaconProperties(parsed['Properties']),
     };
+}
+
+/** Shape of a UUID as sent by the browser (any case). */
+const UUID_PATTERN = /^[0-9a-fA-F-]{36}$/;
+
+/**
+ * Resolves the `MJ: Split Test Variants` ID a beacon event is attributed to. The variant is looked
+ * up from the page's CURRENT split test and the beacon's assigned key (so control arms such as `A`
+ * are attributed exactly like treatments, and a forged `VariantID` is never trusted). A beacon
+ * stamped under a different split test than the page now runs is not attributed to any arm.
+ */
+export async function ResolveBeaconVariantID(data: Pick<PagesDataAccess, 'FindVariantID'>, pageSplitTestID: string | null, payload: Pick<PageBeaconPayload, 'VariantKey' | 'SplitTestID'>): Promise<string | null> {
+    if (!pageSplitTestID || !payload.VariantKey) {
+        return null;
+    }
+    if (payload.SplitTestID && !UUIDsEqual(payload.SplitTestID, pageSplitTestID)) {
+        return null;
+    }
+    return data.FindVariantID(pageSplitTestID, payload.VariantKey);
+}
+
+/** Inputs to {@link IsPersonalizedPageResponse}. */
+export interface PagePersonalizationInput {
+    Page: Pick<MJPageEntity, 'SplitTestID' | 'ConfigurationObject'>;
+    /** Cookies sent with the request. */
+    Cookies: Record<string, string>;
+    /** `Set-Cookie` values this response writes. */
+    SetCookies: readonly string[];
+    SessionID: string | null;
+    VisitorID: string | null;
+    /** True when UTM / click-ID / campaign parameters are present. */
+    HasAttribution: boolean;
+}
+
+/** First-party cookies the Pages edge reads or writes; their presence makes a response per-visitor. */
+export const PAGES_STATE_COOKIES: readonly string[] = [PAGES_VISITOR_COOKIE, PAGES_SESSION_COOKIE, PAGES_ASSIGNMENT_COOKIE, PAGES_CONSENT_COOKIE];
+
+/**
+ * True when the response must not be shared by caches (`private, no-store` + `Vary: Cookie`):
+ * any Pages cookie read or written, an active split test, a consent-dependent beacon (its presence
+ * and session ID vary per visitor), a rendered visitor/session ID, or attribution parameters (the
+ * visit must reach the origin to be attributed). Only invariant anonymous HTML may be cached publicly.
+ */
+export function IsPersonalizedPageResponse(input: PagePersonalizationInput): boolean {
+    return (
+        input.Page.SplitTestID !== null ||
+        input.SetCookies.length > 0 ||
+        PAGES_STATE_COOKIES.some((name) => input.Cookies[name] !== undefined) ||
+        input.Page.ConfigurationObject?.EnableBeacon === true ||
+        input.SessionID !== null ||
+        input.VisitorID !== null ||
+        input.HasAttribution
+    );
 }
 
 /** Max beacon property keys kept. */
@@ -730,7 +830,7 @@ export function BuildDefaultPageEndpoint(page: Pick<MJPageEntity, 'ID' | 'Slug'>
 
 function readAssignmentCookie(value: string | undefined, splitTestID: string): PageVariantAssignment | null {
     const [testID, variantKey] = (value ?? '').split(':');
-    if (!testID || !variantKey || !UUIDsEqual(testID, splitTestID) || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(variantKey)) {
+    if (!testID || !variantKey || !UUIDsEqual(testID, splitTestID) || !IsValidVariantKey(variantKey)) {
         return null;
     }
     return { SplitTestID: splitTestID, VariantKey: variantKey, VariantID: null };

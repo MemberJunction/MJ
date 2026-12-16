@@ -174,23 +174,49 @@ export function ResolvePagePalette(palette: IBrandColorInput[] | null | undefine
     return resolved;
 }
 
-/** Compiles BrandKit tokens into safe `--mj-page-*` custom properties plus a contrast report. */
+/** Palette-role custom properties: overriding one changes the EFFECTIVE palette the audit checks. */
+const PALETTE_ROLE_VARIABLES: Readonly<Record<string, PagePaletteRole>> = {
+    '--mj-page-primary': 'Primary',
+    '--mj-page-accent': 'Accent',
+    '--mj-page-bg': 'Background',
+    '--mj-page-surface': 'Surface',
+    '--mj-page-text': 'Text',
+    '--mj-page-text-muted': 'Muted',
+    '--mj-page-border': 'Border',
+};
+
+/** Accessible on-color variables and the palette role each sits on. */
+const ON_COLOR_VARIABLES: ReadonlyArray<readonly [string, PagePaletteRole]> = [
+    ['--mj-page-on-primary', 'Primary'],
+    ['--mj-page-on-accent', 'Accent'],
+];
+
+/**
+ * Compiles BrandKit tokens into safe `--mj-page-*` custom properties plus a contrast report.
+ *
+ * `ThemeTokenOverrides` are merged FIRST: an override of a palette-role token (for example
+ * `--mj-page-primary`) replaces that role in the effective palette, the accessible `--mj-page-on-*`
+ * foregrounds are derived from the effective colors (unless explicitly overridden too), and the
+ * WCAG audit runs against exactly the values the page will render with.
+ */
 export function CompileBrandKitCssVariables(input: CompileBrandKitCssInput = {}): CompiledBrandKitCss {
-    const palette = ResolvePagePalette(input.Style?.Palette);
     const warnings: string[] = [];
+    const overrides = sanitizeThemeOverrides(input.ThemeTokenOverrides ?? null, warnings);
+    const palette = ResolvePagePalette(input.Style?.Palette);
+    const unverified = applyPaletteOverrides(palette, overrides, warnings);
     const variables: Record<string, string> = {
         ...buildPaletteVariables(palette),
         ...buildTypographyVariables(input.Style?.Typography ?? []),
         ...buildShapeVariables(input.WebTokens ?? null),
+        ...overrides,
     };
-    const checks = buildContrastChecks(palette, variables, warnings);
-    applyThemeOverrides(variables, input.ThemeTokenOverrides ?? null, warnings);
+    const checks = buildContrastChecks(palette, variables, warnings, new Set(Object.keys(overrides)));
     const selector = sanitizeSelector(input.Selector);
     const body = Object.entries(variables).map(([name, value]) => `${name}: ${value};`).join(' ');
     return {
         Variables: variables,
         CssText: `${selector} { ${body} }`,
-        Contrast: { PassesAA: checks.every((c) => c.Passes), Checks: checks, Warnings: warnings },
+        Contrast: { PassesAA: unverified.length === 0 && checks.every((c) => c.Passes), Checks: checks, Warnings: warnings },
         Palette: palette,
     };
 }
@@ -248,7 +274,33 @@ function buildShapeVariables(tokens: IBrandWebTokensInput | null): Record<string
     };
 }
 
-function buildContrastChecks(palette: Record<PagePaletteRole, string>, variables: Record<string, string>, warnings: string[]): ContrastCheck[] {
+/**
+ * Folds palette-role overrides into `palette` (mutated). Hex values become the effective role color;
+ * non-hex values (for example `var(--x)`) still render but cannot be audited, so they are returned
+ * as unverified roles and reported.
+ */
+function applyPaletteOverrides(palette: Record<PagePaletteRole, string>, overrides: Record<string, string>, warnings: string[]): PagePaletteRole[] {
+    const unverified: PagePaletteRole[] = [];
+    for (const [name, value] of Object.entries(overrides)) {
+        const role = PALETTE_ROLE_VARIABLES[name];
+        if (!role) continue;
+        const hex = NormalizeHexColor(value);
+        if (hex) {
+            palette[role] = hex;
+        } else {
+            unverified.push(role);
+            warnings.push(`Theme token override '${name}' is not a hex color, so its WCAG contrast could not be verified.`);
+        }
+    }
+    return unverified;
+}
+
+function buildContrastChecks(
+    palette: Record<PagePaletteRole, string>,
+    variables: Record<string, string>,
+    warnings: string[],
+    overridden: ReadonlySet<string>,
+): ContrastCheck[] {
     const pairs: Array<[string, string, string, number]> = [
         ['Text on Background', palette.Text, palette.Background, WCAG_AA_NORMAL_TEXT_RATIO],
         ['Text on Surface', palette.Text, palette.Surface, WCAG_AA_NORMAL_TEXT_RATIO],
@@ -264,22 +316,20 @@ function buildContrastChecks(palette: Record<PagePaletteRole, string>, variables
     for (const check of checks.filter((c) => !c.Passes)) {
         warnings.push(`${check.Pair} contrast ${check.Ratio}:1 is below the WCAG AA ${check.Required}:1 minimum.`);
     }
-    for (const [role, variable] of [['Primary', '--mj-page-on-primary'], ['Accent', '--mj-page-on-accent']] as const) {
-        if (variables[variable] === ACCESSIBLE_DARK_FOREGROUND) {
+    for (const [variable, role] of ON_COLOR_VARIABLES) {
+        if (!overridden.has(variable) && variables[variable] === ACCESSIBLE_DARK_FOREGROUND) {
             warnings.push(`${role} is light; on-${role.toLowerCase()} text switched to ${ACCESSIBLE_DARK_FOREGROUND} for AA contrast.`);
         }
     }
     return checks;
 }
 
-function applyThemeOverrides(variables: Record<string, string>, overrides: Record<string, string> | null, warnings: string[]): void {
+function sanitizeThemeOverrides(overrides: Record<string, string> | null, warnings: string[]): Record<string, string> {
     const sanitized = SanitizeThemeTokenOverrides(overrides);
-    for (const [name, value] of Object.entries(sanitized.Tokens)) {
-        variables[name] = value;
-    }
     for (const rejected of sanitized.Rejected) {
         warnings.push(`Theme token override '${rejected}' was rejected (only safe --mj-* names and values are allowed).`);
     }
+    return { ...sanitized.Tokens };
 }
 
 /** Accepts `:root`, `html`, `body`, or a simple `.class`/`#id`/`[data-x]` selector; else `:root`. */

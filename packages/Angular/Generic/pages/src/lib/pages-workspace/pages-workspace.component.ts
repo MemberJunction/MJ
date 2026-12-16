@@ -5,7 +5,7 @@ import { BrandKitEngine, MJPageEntity, MJPageVersionEntity, UserInfoEngine } fro
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
-import { MJButtonDirective, MJEmptyStateComponent, MJTabNavComponent, TabConfig } from '@memberjunction/ng-ui-components';
+import { MJAlertComponent, MJButtonDirective, MJEmptyStateComponent, MJTabNavComponent, TabConfig } from '@memberjunction/ng-ui-components';
 import {
     BlockRegistry,
     IBrandKitStyleInput,
@@ -13,6 +13,7 @@ import {
     IPageSpec,
     IsValidPageSlug,
     ListVariantKeys,
+    MAX_PAGE_SLUG_LENGTH,
     NormalizePageSlug,
     PageSpecDiagnostic,
     RenderPageDocument,
@@ -20,7 +21,8 @@ import {
 } from '@memberjunction/public-pages-core';
 import { PageBlockEditorComponent } from '../page-block-editor/page-block-editor.component';
 import { PageDomainsPanelComponent } from '../page-domains-panel/page-domains-panel.component';
-import { CreateEmptyPageSpec, ParsePageSpecText } from '../page-spec-editing';
+import { PagePublishResult } from '../page-publishing';
+import { CopyVersionDraftFields, CreateEmptyPageSpec, ParsePageSpecText } from '../page-spec-editing';
 import {
     AfterDraftSaveEventArgs,
     BeforeDomainSaveEventArgs,
@@ -55,6 +57,38 @@ export function IsPagesWorkspacePanel(value: string | null | undefined): value i
     return PAGES_WORKSPACE_PANELS.some((p) => p === value);
 }
 
+/** Options for workspace navigation that could discard unsaved edits ({@link PagesWorkspaceComponent.SelectPage}, `Refresh`). */
+export interface PagesWorkspaceNavigationOptions {
+    /** Discard unsaved edits without asking. Only for callers that already got the user's consent. */
+    Force?: boolean;
+    /** A user click: when edits are unsaved, show the Save / Discard / Cancel prompt instead of refusing silently. */
+    Interactive?: boolean;
+}
+
+/** Why a navigation request did not change the workspace. */
+export type PagesWorkspaceNavigationRefusal = 'unsaved_changes' | 'already_selected';
+
+/** Result of a navigation request. `Changed: false` never discards anything. */
+export interface PagesWorkspaceNavigationResult {
+    Changed: boolean;
+    Reason?: PagesWorkspaceNavigationRefusal;
+}
+
+/** A navigation waiting on the user's Save / Discard / Cancel decision. */
+export interface PendingWorkspaceNavigation {
+    Kind: 'select' | 'refresh';
+    /** Target page for `select`. */
+    PageID: string | null;
+    /** True when the host pushed the selection (via `SelectedPageID`) rather than a click. */
+    FromHost: boolean;
+}
+
+/** The user's answer to the unsaved-changes prompt. */
+export type UnsavedChangesDecision = 'save' | 'discard' | 'cancel';
+
+/** What a publish outcome banner needs (see `@memberjunction/ng-pages` `PagePublishResult`). */
+export type PagePublishOutcomeView = Pick<PagePublishResult, 'Success' | 'Message' | 'Warnings'>;
+
 const PAGES_ENTITY = 'MJ: Pages';
 const PAGE_VERSIONS_ENTITY = 'MJ: Page Versions';
 
@@ -70,7 +104,7 @@ const PAGE_VERSIONS_ENTITY = 'MJ: Page Versions';
 @Component({
     standalone: true,
     selector: 'mj-pages-workspace',
-    imports: [MJButtonDirective, MJEmptyStateComponent, MJTabNavComponent, SharedGenericModule, PageBlockEditorComponent, PageDomainsPanelComponent],
+    imports: [MJAlertComponent, MJButtonDirective, MJEmptyStateComponent, MJTabNavComponent, SharedGenericModule, PageBlockEditorComponent, PageDomainsPanelComponent],
     templateUrl: './pages-workspace.component.html',
     styleUrls: ['./pages-workspace.component.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
@@ -85,13 +119,22 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
     private _activePanel: PagesWorkspacePanel = 'compose';
     private _previewVariantKey: string | null = null;
     private newPageSlugEdited = false;
-    private loadSequence = 0;
+    /** Bumped on every selection change/reload; async callbacks from an older generation are discarded. */
+    private selectionGeneration = 0;
 
-    /** The page to open. Changing it after init loads that page. */
+    /**
+     * The page to open. Changing it after init loads that page — unless the working spec has
+     * unsaved edits, in which case the Save / Discard / Cancel prompt is shown first.
+     */
     @Input()
     set SelectedPageID(value: string | null | undefined) {
         const next = value || null;
         if (UUIDsEqual(next, this._selectedPageID) || (next === null && this._selectedPageID === null)) {
+            return;
+        }
+        if (this.initialized && this.IsDirty) {
+            this.PendingNavigation = { Kind: 'select', PageID: next, FromHost: true };
+            this.notifyStateChange();
             return;
         }
         this._selectedPageID = next;
@@ -142,6 +185,12 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
     @Output() BeforeDomainSave = new EventEmitter<BeforeDomainSaveEventArgs>();
     @Output() DomainSaved = new EventEmitter<DomainSavedEventArgs>();
     @Output() RecordOpenRequested = new EventEmitter<RecordOpenRequestedEventArgs>();
+    /**
+     * Fired after every observable state change (loads, version selection, spec edits and the
+     * validation that follows, saves, preview variant/mode/panel switches, publish requests and
+     * outcomes) so hosts can keep derived state — such as an agent context — in sync.
+     */
+    @Output() StateChange = new EventEmitter<void>();
 
     public Pages: MJPageEntity[] = [];
     public PageFilter = '';
@@ -158,6 +207,8 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
     public PreviewVariantKeys: string[] = [];
     public PreviewMode: PagePreviewMode = 'desktop';
     public IsLoading = false;
+    /** True while the selected page's versions/brand load; editing, saving and publishing are disabled. */
+    public IsLoadingPage = false;
     public IsSaving = false;
     public LoadError: string | null = null;
     public StatusMessage: string | null = null;
@@ -168,19 +219,89 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
     public NewPageName = '';
     public NewPageSlug = '';
     public NewPageError: string | null = null;
+    /** `maxlength` for the slug input (matches `MJ: Pages.Slug`). */
+    public readonly MaxPageSlugLength = MAX_PAGE_SLUG_LENGTH;
+    /** A navigation blocked by unsaved edits, waiting for the user's decision. */
+    public PendingNavigation: PendingWorkspaceNavigation | null = null;
+    /** Non-fatal warnings reported by the last publish (shown in a banner). */
+    public PublishWarnings: string[] = [];
 
     // ── Lifecycle ─────────────────────────────────────────────────────────────────────────────
 
     public async ngOnInit(): Promise<void> {
         this.restorePreferences();
         this.initialized = true;
-        await this.Refresh();
+        await this.Refresh({ Force: true });
     }
 
-    /** Reloads the page list and the selected page's versions. Call after an external publish. */
-    public async Refresh(): Promise<void> {
+    /**
+     * Reloads the page list and the selected page's versions (call after an external publish).
+     * With unsaved edits and no `Force`, nothing is reloaded and `{ Changed: false, Reason:
+     * 'unsaved_changes' }` comes back (an `Interactive` call shows the Save / Discard / Cancel prompt).
+     */
+    public async Refresh(options: PagesWorkspaceNavigationOptions = {}): Promise<PagesWorkspaceNavigationResult> {
+        const refusal = this.guardUnsavedChanges({ Kind: 'refresh', PageID: null, FromHost: false }, options);
+        if (refusal) {
+            return refusal;
+        }
         await this.loadPages();
         await this.loadSelectedPage();
+        return { Changed: true };
+    }
+
+    /** Returns a refusal (and, for interactive calls, opens the prompt) when unsaved edits would be lost. */
+    private guardUnsavedChanges(pending: PendingWorkspaceNavigation, options: PagesWorkspaceNavigationOptions): PagesWorkspaceNavigationResult | null {
+        if (!this.IsDirty || options.Force) {
+            return null;
+        }
+        if (options.Interactive) {
+            this.PendingNavigation = pending;
+            this.notifyStateChange();
+        }
+        return { Changed: false, Reason: 'unsaved_changes' };
+    }
+
+    /**
+     * Answers the unsaved-changes prompt: `save` saves the draft then continues, `discard` drops the
+     * edits then continues, `cancel` keeps editing (and re-announces the current selection so a host
+     * that pushed the blocked selection can resync).
+     */
+    public async ResolvePendingNavigation(decision: UnsavedChangesDecision): Promise<void> {
+        const pending = this.PendingNavigation;
+        if (!pending) {
+            return;
+        }
+        this.PendingNavigation = null;
+        if (decision === 'cancel') {
+            if (pending.FromHost) {
+                this.SelectionChanged.emit(this._selectedPageID);
+            }
+            this.notifyStateChange();
+            return;
+        }
+        if (decision === 'save' && !(await this.SaveDraft())) {
+            this.notifyStateChange();
+            return; // the save error is shown; the edits stay
+        }
+        this.IsDirty = false;
+        await this.continueNavigation(pending);
+    }
+
+    private async continueNavigation(pending: PendingWorkspaceNavigation): Promise<void> {
+        if (pending.Kind === 'refresh') {
+            await this.Refresh({ Force: true });
+        } else if (pending.FromHost) {
+            this._selectedPageID = pending.PageID;
+            await this.loadSelectedPage();
+        } else {
+            this.SelectPage(pending.PageID, { Force: true });
+        }
+    }
+
+    /** Drops unsaved edits and reloads the working version from its saved state. */
+    public DiscardChanges(): void {
+        this.AdoptWorkingVersion(this.WorkingVersion);
+        this.notifyStateChange();
     }
 
     // ── Derived view state ────────────────────────────────────────────────────────────────────
@@ -232,14 +353,28 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         this.cdr.markForCheck();
     }
 
-    /** Selects a page (or clears with `null`) and announces it through `SelectionChanged`. */
-    public SelectPage(pageID: string | null): void {
-        if (UUIDsEqual(pageID, this._selectedPageID)) {
-            return;
+    /** Page-list click: selects interactively (prompts when edits are unsaved). */
+    public OnPageItemClick(pageID: string): void {
+        this.SelectPage(pageID, { Interactive: true });
+    }
+
+    /**
+     * Selects a page (or clears with `null`) and announces it through `SelectionChanged`. With
+     * unsaved edits and no `Force`, nothing changes and `{ Changed: false, Reason:
+     * 'unsaved_changes' }` is returned (an `Interactive` call shows the Save / Discard / Cancel prompt).
+     */
+    public SelectPage(pageID: string | null, options: PagesWorkspaceNavigationOptions = {}): PagesWorkspaceNavigationResult {
+        if (UUIDsEqual(pageID, this._selectedPageID) || (pageID === null && this._selectedPageID === null)) {
+            return { Changed: false, Reason: 'already_selected' };
+        }
+        const refusal = this.guardUnsavedChanges({ Kind: 'select', PageID: pageID, FromHost: false }, options);
+        if (refusal) {
+            return refusal;
         }
         this._selectedPageID = pageID;
         this.SelectionChanged.emit(pageID);
         void this.loadSelectedPage();
+        return { Changed: true };
     }
 
     private async loadPages(): Promise<void> {
@@ -262,31 +397,74 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
             LogError(`PagesWorkspace: page load failed: ${this.LoadError}`);
         } finally {
             this.IsLoading = false;
-            this.cdr.markForCheck();
+            this.notifyStateChange();
+        }
+    }
+
+    /** True when a newer selection/reload replaced the one an async callback belongs to. */
+    private isStale(generation: number, pageID: string | null): boolean {
+        return generation !== this.selectionGeneration || !UUIDsEqual(this.SelectedPage?.ID ?? null, pageID);
+    }
+
+    /** Clears every piece of per-page working state so nothing from the previous page can leak or be saved onto the next. */
+    private resetWorkingState(page: MJPageEntity | null): void {
+        const pageChanged = !UUIDsEqual(this.SelectedPage?.ID ?? null, page?.ID ?? null);
+        this.SelectedPage = page;
+        this.WorkingVersion = null;
+        this.WorkingSpec = CreateEmptyPageSpec();
+        this.Versions = [];
+        this.PublishCandidate = null;
+        this.PublishMessage = null;
+        this.PreviewHtml = null;
+        this.PreviewError = null;
+        this.PreviewVariantKeys = [];
+        this.Diagnostics = [];
+        this.IsDirty = false;
+        this.PendingNavigation = null;
+        this.BrandStyle = null;
+        this.BrandWebTokens = null;
+        if (pageChanged) {
+            this.PublishWarnings = [];
+            this.StatusMessage = null;
+            this.ErrorMessage = null;
         }
     }
 
     private async loadSelectedPage(): Promise<void> {
-        const sequence = ++this.loadSequence;
+        const generation = ++this.selectionGeneration;
         const page = this.Pages.find((p) => UUIDsEqual(p.ID, this._selectedPageID)) ?? null;
-        this.SelectedPage = page;
-        this.PublishCandidate = null;
+        this.resetWorkingState(page);
         if (!page) {
-            this.Versions = [];
-            this.adoptWorkingVersion(null);
+            this.IsLoadingPage = false;
+            this.AdoptWorkingVersion(null);
+            this.notifyStateChange();
             return;
         }
-        const versions = await this.loadVersions(page.ID);
-        if (sequence !== this.loadSequence) {
-            return; // a newer selection superseded this load
+        this.IsLoadingPage = true;
+        this.notifyStateChange();
+        try {
+            const versions = await this.loadVersions(page.ID, generation);
+            if (this.isStale(generation, page.ID)) {
+                return; // a newer selection superseded this load
+            }
+            this.Versions = versions;
+            this.AdoptWorkingVersion(this.pickWorkingVersion(page, versions));
+            const brand = await this.resolveBrand(page, this.WorkingVersion);
+            if (this.isStale(generation, page.ID)) {
+                return;
+            }
+            this.BrandStyle = brand.Style;
+            this.BrandWebTokens = brand.WebTokens;
+            this.refreshPreview();
+        } finally {
+            if (generation === this.selectionGeneration) {
+                this.IsLoadingPage = false;
+                this.notifyStateChange();
+            }
         }
-        this.Versions = versions;
-        this.adoptWorkingVersion(this.pickWorkingVersion(page, versions));
-        await this.resolveBrand(page, this.WorkingVersion);
-        this.refreshPreview();
     }
 
-    private async loadVersions(pageID: string): Promise<MJPageVersionEntity[]> {
+    private async loadVersions(pageID: string, generation: number): Promise<MJPageVersionEntity[]> {
         const p = this.ProviderToUse;
         const result = await RunView.FromMetadataProvider(p).RunView<MJPageVersionEntity>(
             {
@@ -298,7 +476,9 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
             p.CurrentUser,
         );
         if (!result.Success) {
-            this.ErrorMessage = result.ErrorMessage || 'Failed to load page versions.';
+            if (!this.isStale(generation, pageID)) {
+                this.ErrorMessage = result.ErrorMessage || 'Failed to load page versions.';
+            }
             return [];
         }
         return result.Results ?? [];
@@ -313,19 +493,30 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         return versions.find((v) => UUIDsEqual(v.ID, page.CurrentPublishedVersionID)) ?? versions[0] ?? null;
     }
 
-    private adoptWorkingVersion(version: MJPageVersionEntity | null): void {
-        this.WorkingVersion = version;
-        this.WorkingSpec = ParsePageSpecText(version?.SpecJSON);
+    /**
+     * Makes `version` the working version (or clears it with `null`). A version that does not belong
+     * to the selected page is rejected, so one page's edits can never be saved onto another's version.
+     * Returns false when the version was rejected.
+     */
+    public AdoptWorkingVersion(version: MJPageVersionEntity | null): boolean {
+        const page = this.SelectedPage;
+        const belongs = version === null || (page !== null && UUIDsEqual(version.PageID, page.ID));
+        if (!belongs) {
+            LogError(`PagesWorkspace: refused version ${version.ID}: it belongs to page ${version.PageID}, not ${page?.ID ?? '(none)'}.`);
+            this.ErrorMessage = 'That version belongs to a different page.';
+        }
+        this.WorkingVersion = belongs ? version : null;
+        this.WorkingSpec = ParsePageSpecText(this.WorkingVersion?.SpecJSON);
         this.IsDirty = false;
         this.refreshValidation();
         this.refreshPreview();
+        return belongs;
     }
 
-    private async resolveBrand(page: MJPageEntity, version: MJPageVersionEntity | null): Promise<void> {
-        this.BrandStyle = null;
-        this.BrandWebTokens = null;
+    private async resolveBrand(page: MJPageEntity, version: MJPageVersionEntity | null): Promise<{ Style: IBrandKitStyleInput | null; WebTokens: IBrandWebTokensInput | null }> {
+        const none = { Style: null, WebTokens: null };
         if (!page.BrandKitID && !page.BrandID) {
-            return;
+            return none;
         }
         try {
             const p = this.ProviderToUse;
@@ -336,26 +527,36 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
                 brandId: page.BrandID,
                 brandKitVersionId: version?.PinnedBrandKitVersionID ?? null,
             });
-            this.BrandStyle = resolved?.Style ?? null;
-            this.BrandWebTokens = resolved?.WebTokens ?? null;
+            return { Style: resolved?.Style ?? null, WebTokens: resolved?.WebTokens ?? null };
         } catch (err) {
             LogError(`PagesWorkspace: BrandKit resolution failed: ${err instanceof Error ? err.message : String(err)}`);
+            return none;
         }
     }
 
     // ── Compose ───────────────────────────────────────────────────────────────────────────────
 
     public OnSpecChange(spec: IPageSpec): void {
+        if (this.IsLoadingPage || !this.SelectedPage) {
+            return; // edits are disabled while a page loads
+        }
         this.WorkingSpec = spec;
         this.IsDirty = true;
         this.refreshValidation();
         this.refreshPreview();
+        this.notifyStateChange();
     }
 
-    /** Loads a historical version into the editor; saving it creates a new draft. */
+    /** Loads a historical version into the editor; saving it creates a new draft. Refused while edits are unsaved. */
     public EditVersion(version: MJPageVersionEntity): void {
-        this.adoptWorkingVersion(version);
+        if (this.IsDirty && !this.IsWorkingVersion(version)) {
+            this.ErrorMessage = 'Save or discard your unsaved changes before opening another version.';
+            this.notifyStateChange();
+            return;
+        }
+        this.AdoptWorkingVersion(version);
         this.SetActivePanel('compose');
+        this.notifyStateChange();
     }
 
     private refreshValidation(): void {
@@ -403,12 +604,13 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         this._previewVariantKey = next;
         this.refreshPreview();
         this.PreviewVariantChanged.emit(next);
+        this.notifyStateChange();
     }
 
     public SetPreviewMode(mode: PagePreviewMode): void {
         this.PreviewMode = mode;
         this.writePreference(PAGES_WORKSPACE_PREVIEW_MODE_SETTING, mode);
-        this.cdr.markForCheck();
+        this.notifyStateChange();
     }
 
     public SetActivePanel(panel: PagesWorkspacePanel | string): void {
@@ -418,7 +620,13 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         this._activePanel = panel;
         this.writePreference(PAGES_WORKSPACE_ACTIVE_PANEL_SETTING, panel);
         this.ActivePanelChanged.emit(panel);
+        this.notifyStateChange();
+    }
+
+    /** Marks for check and announces a state change to the host. */
+    private notifyStateChange(): void {
         this.cdr.markForCheck();
+        this.StateChange.emit();
     }
 
     // ── Draft save ────────────────────────────────────────────────────────────────────────────
@@ -426,7 +634,7 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
     /** Saves the working spec as a draft version (updating the working draft or creating one). */
     public async SaveDraft(): Promise<boolean> {
         const page = this.SelectedPage;
-        if (!page || this.IsSaving) {
+        if (!page || this.IsSaving || this.IsLoadingPage) {
             return false;
         }
         const existingDraftID = this.WorkingVersion?.Status === 'Draft' ? this.WorkingVersion.ID : null;
@@ -441,34 +649,49 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
     }
 
     private async persistDraft(page: MJPageEntity): Promise<boolean> {
+        const generation = this.selectionGeneration;
+        const specAtSave = this.WorkingSpec;
         this.IsSaving = true;
         this.ErrorMessage = null;
         this.cdr.markForCheck();
         try {
             const version = await this.resolveDraftEntity(page);
-            version.SpecJSON = JSON.stringify(this.WorkingSpec);
+            version.SpecJSON = JSON.stringify(specAtSave);
             const saved = await version.Save();
             const error = saved ? null : (version.LatestResult?.CompleteMessage ?? 'Saving the draft failed.');
             this.AfterDraftSave.emit(new AfterDraftSaveEventArgs(page.ID, saved ? version.ID : null, saved, error));
+            if (this.isStale(generation, page.ID)) {
+                return saved; // the user moved on; never apply this page's save result to another page
+            }
             if (!saved) {
                 this.ErrorMessage = error;
                 return false;
             }
-            this.onDraftSaved(version);
+            this.onDraftSaved(version, specAtSave);
             return true;
         } catch (err) {
-            this.ErrorMessage = err instanceof Error ? err.message : String(err);
-            LogError(`PagesWorkspace: draft save failed: ${this.ErrorMessage}`);
+            if (!this.isStale(generation, page.ID)) {
+                this.ErrorMessage = err instanceof Error ? err.message : String(err);
+            }
+            LogError(`PagesWorkspace: draft save failed: ${err instanceof Error ? err.message : String(err)}`);
             return false;
         } finally {
             this.IsSaving = false;
-            this.cdr.markForCheck();
+            this.notifyStateChange();
         }
     }
 
+    /**
+     * The draft to save into: the working Draft (only if it belongs to `page`), else a new Draft
+     * that inherits every content field of the working version via {@link CopyVersionDraftFields}.
+     */
     private async resolveDraftEntity(page: MJPageEntity): Promise<MJPageVersionEntity> {
-        if (this.WorkingVersion?.Status === 'Draft') {
-            return this.WorkingVersion;
+        const working = this.WorkingVersion;
+        if (working && !UUIDsEqual(working.PageID, page.ID)) {
+            throw new Error('The working version belongs to a different page; reload the page before saving.');
+        }
+        if (working?.Status === 'Draft') {
+            return working;
         }
         const p = this.ProviderToUse;
         const version = await p.GetEntityObject<MJPageVersionEntity>(PAGE_VERSIONS_ENTITY, p.CurrentUser);
@@ -476,18 +699,17 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         version.PageID = page.ID;
         version.VersionNumber = this.Versions.reduce((max, v) => Math.max(max, v.VersionNumber ?? 0), 0) + 1;
         version.Status = 'Draft';
-        version.Title = this.WorkingVersion?.Title || page.Name;
-        version.MetaDescription = this.WorkingVersion?.MetaDescription ?? null;
-        version.PinnedBrandKitVersionID = this.WorkingVersion?.PinnedBrandKitVersionID ?? null;
+        CopyVersionDraftFields(working, version);
+        version.Title = version.Title || page.Name;
         return version;
     }
 
-    private onDraftSaved(version: MJPageVersionEntity): void {
+    private onDraftSaved(version: MJPageVersionEntity, specAtSave: IPageSpec): void {
         if (!this.Versions.some((v) => UUIDsEqual(v.ID, version.ID))) {
             this.Versions = [version, ...this.Versions];
         }
         this.WorkingVersion = version;
-        this.IsDirty = false;
+        this.IsDirty = this.WorkingSpec !== specAtSave; // edits made while saving stay unsaved
         this.StatusMessage = `Draft v${version.VersionNumber} saved.`;
     }
 
@@ -495,6 +717,9 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
 
     /** Opens the publish drawer for a version (defaults to the working version). */
     public OpenPublishDrawer(version: MJPageVersionEntity | null = this.WorkingVersion): void {
+        if (this.IsLoadingPage || (version && this.SelectedPage && !UUIDsEqual(version.PageID, this.SelectedPage.ID))) {
+            return;
+        }
         this.PublishCandidate = version;
         this.PublishMessage = null;
         this.cdr.markForCheck();
@@ -524,15 +749,25 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
     public async ConfirmPublish(): Promise<void> {
         const page = this.SelectedPage;
         let candidate = this.PublishCandidate;
-        if (!page || !candidate) {
+        if (!page || !candidate || this.IsLoadingPage) {
             return;
         }
+        const generation = this.selectionGeneration;
         if (this.IsWorkingVersion(candidate) && this.IsDirty) {
-            if (!(await this.SaveDraft())) {
+            const saved = await this.SaveDraft();
+            if (this.isStale(generation, page.ID)) {
+                return;
+            }
+            if (!saved) {
                 this.PublishMessage = this.ErrorMessage ?? 'Save the draft before publishing.';
                 return;
             }
             candidate = this.WorkingVersion ?? candidate;
+        }
+        if (!UUIDsEqual(candidate.PageID, page.ID)) {
+            this.PublishMessage = 'That version belongs to a different page.';
+            this.notifyStateChange();
+            return;
         }
         if (this.PublishCandidateErrorCount > 0) {
             this.PublishMessage = `Fix ${this.PublishCandidateErrorCount} validation error(s) before publishing.`;
@@ -553,7 +788,24 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         this.PagePublished.emit(new PagePublishedEventArgs(page.ID, version.ID, version.VersionNumber));
         this.StatusMessage = `Publish requested for v${version.VersionNumber}.`;
         this.PublishCandidate = null;
-        this.cdr.markForCheck();
+        this.notifyStateChange();
+    }
+
+    /** Shows a host-run publish's outcome: the message plus any non-fatal warnings in a banner. */
+    public ShowPublishOutcome(outcome: PagePublishOutcomeView): void {
+        this.PublishWarnings = [...outcome.Warnings];
+        if (outcome.Success) {
+            this.StatusMessage = outcome.Message;
+            this.ErrorMessage = null;
+        } else {
+            this.ErrorMessage = outcome.Message;
+        }
+        this.notifyStateChange();
+    }
+
+    public DismissPublishWarnings(): void {
+        this.PublishWarnings = [];
+        this.notifyStateChange();
     }
 
     // ── New page ──────────────────────────────────────────────────────────────────────────────
@@ -582,7 +834,7 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
     }
 
     public OnNewPageSlugInput(value: string): void {
-        this.NewPageSlug = value.trim().toLowerCase();
+        this.NewPageSlug = value.trim().toLowerCase().slice(0, MAX_PAGE_SLUG_LENGTH);
         this.newPageSlugEdited = true;
     }
 
@@ -590,7 +842,7 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
     public async CreatePage(): Promise<boolean> {
         const name = this.NewPageName.trim();
         if (!name || !IsValidPageSlug(this.NewPageSlug)) {
-            this.NewPageError = !name ? 'Enter a page name.' : 'Slugs are lower-case words joined by single hyphens.';
+            this.NewPageError = !name ? 'Enter a page name.' : `Slugs are lower-case words joined by single hyphens, at most ${MAX_PAGE_SLUG_LENGTH} characters.`;
             this.cdr.markForCheck();
             return false;
         }
@@ -618,7 +870,7 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         this.Pages = [...this.Pages, page].sort((a, b) => (a.Name ?? '').localeCompare(b.Name ?? ''));
         this.ShowNewPageForm = false;
         this.PageCreated.emit(new PageCreatedEventArgs(page.ID, page.Name, page.Slug));
-        this.SelectPage(page.ID);
+        this.SelectPage(page.ID, { Interactive: true });
         this.SetActivePanel('compose');
     }
 

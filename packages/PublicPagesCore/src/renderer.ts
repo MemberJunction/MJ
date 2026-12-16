@@ -10,7 +10,7 @@ import { BlockRegistry, RenderIslandMarkup, type BlockRenderContext, type Island
 import { CompileBrandKitCssVariables, type CompileBrandKitCssInput, type CompiledBrandKitCss } from './brand-css.js';
 import { BuildPageCspHeader, GenerateCspNonce, IsValidCspNonce, NormalizeCspOrigins } from './csp.js';
 import { EscapeAttribute, EscapeHtml, SanitizeUrl, SerializeJsonForScript } from './escape.js';
-import { SanitizePageSpec } from './validator.js';
+import { IsValidVariantKey, SanitizePageSpec } from './validator.js';
 import { ApplyVariantOverrides } from './variants.js';
 import type { IPageBlock, IPageSpec } from './types.js';
 
@@ -61,32 +61,115 @@ export const PAGE_BASE_CSS = [
     'mj-page-island{display:block;min-height:6rem;border:1px dashed var(--mj-page-border);border-radius:var(--mj-page-radius);padding:1.5rem}',
     'mj-page-island[data-island-state="hydrated"]{border:0;padding:0}',
     '.mjp-island-fallback{color:var(--mj-page-text-muted)}',
+    'mj-page-island[data-island-state="error"]{border-style:solid}',
+    '.mjp-island-form{display:grid;gap:1rem;max-width:32rem}',
+    '.mjp-field{display:grid;gap:.35rem}',
+    '.mjp-field label{font-weight:600}',
+    '.mjp-field input,.mjp-field textarea{font:inherit;color:var(--mj-page-text);background:var(--mj-page-bg);border:1px solid var(--mj-page-border);border-radius:var(--mj-page-radius);padding:.6rem .75rem}',
+    '.mjp-field input:focus-visible,.mjp-field textarea:focus-visible,.mjp-button:focus-visible{outline:2px solid var(--mj-page-primary);outline-offset:2px}',
+    'button.mjp-button{font:inherit;cursor:pointer}',
+    'button.mjp-button:disabled{opacity:.6;cursor:default}',
+    '.mjp-island-status{margin:0;color:var(--mj-page-text-muted)}',
+    '.mjp-island-status[role="alert"],.mjp-island-error{color:var(--mj-page-text)}',
+    '.mjp-island-error{display:grid;gap:.75rem;justify-items:start}',
+    '.mjp-island-checkout{display:grid;gap:.5rem;justify-items:start;background:var(--mj-page-surface);border:1px solid var(--mj-page-border);border-radius:var(--mj-page-radius);padding:1.5rem}',
+    '.mjp-checkout-plan{margin:0;font-weight:600}',
+    '.mjp-checkout-price{margin:0;font-size:1.6rem;font-weight:700;color:var(--mj-page-primary)}',
+    '.mjp-checkout-summary{margin:0;color:var(--mj-page-text-muted)}',
+    '.mjp-island-widget{display:grid;gap:.75rem;justify-items:start}',
+    '.mjp-widget-panel{background:var(--mj-page-surface);border:1px solid var(--mj-page-border);border-radius:var(--mj-page-radius);padding:1rem 1.25rem}',
+    '.mjp-island-slot{color:var(--mj-page-text-muted)}',
     'mj-pages-beacon{display:none}',
     '.mjp-skip{position:absolute;left:-999px}',
     '.mjp-skip:focus{left:1rem;top:1rem;background:var(--mj-page-bg);padding:.5rem}',
     '@media (prefers-reduced-motion: reduce){*{scroll-behavior:auto}}',
 ].join('\n');
 
+/** How long a src-loaded island waits for its custom element to be defined before failing. */
+export const ISLAND_DEFINE_TIMEOUT_MS = 8000; // UX limit: a module that has not defined its element within 8s is treated as failed (retry offered)
+/** Most fields a natively hydrated form island renders from `Config.Fields`. */
+export const MAX_NATIVE_FORM_FIELDS = 12; // ResourceGuard: bounds DOM built from untrusted island config
+
 /**
  * Island + beacon bootstrapper (inline module script, nonce-protected). Defines the
- * `mj-page-island` / `mj-pages-beacon` elements, hydrates islands on intersection by appending
- * nonce'd module scripts (allowed through `'strict-dynamic'`), and reports CTA clicks and form
- * starts with `navigator.sendBeacon` only when a consented beacon element is present.
+ * `mj-page-island` / `mj-pages-beacon` elements and hydrates every island on intersection:
+ *
+ * - `data-island-src` (allowlisted by {@link RenderIslandMarkup}): the module is loaded with
+ *   `import()` (the nonce propagates, so `'strict-dynamic'` admits it); an exported `mount` /
+ *   `hydrate(el, ctx)` function owns the island, otherwise `data-island-component` is awaited via
+ *   `customElements.whenDefined` and mounted, otherwise the built-in adapter for the kind runs.
+ * - No src: built-in adapters render real interactive DOM — `form` (`<form class="mjp-island-form">`
+ *   with `Config.Fields` or Name/Email, submit → POST to `data-island-action` or a
+ *   `mj-page-form-submit` event + `Form Submit` beacon), `checkout` (summary card + CTA that emits
+ *   `Checkout Start`), `widget` (disclosure toggle + panel, `Widget Open`), `custom` (mounts the
+ *   custom element — upgraded now or whenever it is defined — or the configured slot text).
+ *
+ * Success sets `data-island-state="hydrated"` and removes `.mjp-island-fallback`; failure sets
+ * `data-island-state="error"` with an accessible `role="alert"` message and a Retry button.
+ * Everything is built with DOM APIs (`textContent`, `setAttribute`) — island config is untrusted.
+ * Beacons are sent only when a consented `<mj-pages-beacon>` element is present.
  */
-export const PAGE_ISLAND_BOOTSTRAP_SCRIPT = [
-    "const boot=document.querySelector('script[data-mj-pages-bootstrap]');const nonce=boot?boot.nonce:'';",
-    "for(const tag of ['mj-page-island','mj-pages-beacon']){if(!customElements.get(tag)){customElements.define(tag,class extends HTMLElement{});}}",
-    'const loaded=new Set();',
-    "function hydrate(el){if(el.dataset.islandState!=='pending')return;el.dataset.islandState='visible';const src=el.dataset.islandSrc;",
-    "if(src&&!loaded.has(src)){loaded.add(src);const s=document.createElement('script');s.type='module';s.src=src;s.nonce=nonce;document.head.appendChild(s);}",
-    "el.dispatchEvent(new CustomEvent('mj-page-island-visible',{bubbles:true,detail:{kind:el.dataset.islandKind,id:el.dataset.islandId}}));}",
-    "const islands=document.querySelectorAll('mj-page-island[data-island-lazy=\"intersection\"]');",
-    "if('IntersectionObserver' in window){const io=new IntersectionObserver((entries)=>{for(const e of entries){if(e.isIntersecting){io.unobserve(e.target);hydrate(e.target);}}},{rootMargin:'200px'});islands.forEach((el)=>io.observe(el));}else{islands.forEach(hydrate);}",
-    "const beacon=document.querySelector('mj-pages-beacon[data-endpoint]');",
-    'if(beacon&&navigator.sendBeacon){const d=beacon.dataset;const send=(type,props)=>{try{navigator.sendBeacon(d.endpoint,new Blob([JSON.stringify({PageID:d.pageId,VariantKey:d.variantKey||null,EventType:type,SessionID:d.sessionId||null,Properties:props||{}})],{type:\'text/plain;charset=UTF-8\'}));}catch(_e){}};',
-    "document.addEventListener('click',(ev)=>{const t=ev.target instanceof Element?ev.target.closest('[data-mj-cta]'):null;if(t){send('Page CTA',{Label:t.getAttribute('data-mj-cta')});}});",
-    "let started=false;document.addEventListener('focusin',(ev)=>{if(started)return;const f=ev.target instanceof Element?ev.target.closest('mj-page-island[data-island-kind=\"form\"]'):null;if(f){started=true;send('Form Start',{IslandID:f.dataset.islandId});}});}",
-].join('\n');
+export const PAGE_ISLAND_BOOTSTRAP_SCRIPT = `for(const tag of ['mj-page-island','mj-pages-beacon']){if(!customElements.get(tag)){customElements.define(tag,class extends HTMLElement{});}}
+const beacon=document.querySelector('mj-pages-beacon[data-endpoint]');const bd=beacon?beacon.dataset:null;
+const send=(type,props)=>{if(!bd||!navigator.sendBeacon)return;try{navigator.sendBeacon(bd.endpoint,new Blob([JSON.stringify({PageID:bd.pageId,VariantKey:bd.variantKey||null,VariantID:bd.variantId||null,SplitTestID:bd.splitTestId||null,EventType:type,SessionID:bd.sessionId||null,Properties:props||{}})],{type:'text/plain;charset=UTF-8'}));}catch(_e){}};
+const h=(tag,attrs,kids)=>{const n=document.createElement(tag);for(const k of Object.keys(attrs||{})){const v=attrs[k];if(v===null||v===undefined||v===false)continue;if(k==='text'){n.textContent=String(v);}else{n.setAttribute(k,v===true?'':String(v));}}for(const c of kids||[]){if(c)n.appendChild(c);}return n;};
+const str=(v,max)=>typeof v==='string'&&v.trim().length>0?v.trim().slice(0,max):null;
+const readConfig=(el)=>{try{const c=JSON.parse(el.dataset.islandConfig||'{}');return c&&typeof c==='object'&&!Array.isArray(c)?c:{};}catch(_e){return {};}};
+const clear=(el)=>{while(el.firstChild){el.removeChild(el.firstChild);}};
+const ctxOf=(el,cfg)=>({Kind:el.dataset.islandKind||'',ID:el.dataset.islandId||'',Key:el.dataset.islandKey||null,Config:cfg});
+const finish=(el,state)=>{el.querySelectorAll('.mjp-island-fallback').forEach((f)=>f.remove());el.dataset.islandState=state;el.setAttribute('aria-busy','false');el.dispatchEvent(new CustomEvent('mj-page-island-'+state,{bubbles:true,detail:{kind:el.dataset.islandKind,id:el.dataset.islandId}}));};
+const FIELD_TYPES=new Set(['text','email','tel','number','url','textarea']);
+function formFields(cfg){const out=[];for(const f of Array.isArray(cfg.Fields)?cfg.Fields.slice(0,${MAX_NATIVE_FORM_FIELDS}):[]){if(!f||typeof f!=='object')continue;const name=str(f.Name,64);if(!name||!/^[A-Za-z][A-Za-z0-9_]*$/.test(name))continue;out.push({Name:name,Label:str(f.Label,120)||name,Type:FIELD_TYPES.has(f.Type)?f.Type:'text',Required:f.Required===true});}
+return out.length>0?out:[{Name:'Name',Label:'Name',Type:'text',Required:true},{Name:'Email',Label:'Email',Type:'email',Required:true}];}
+function hydrateForm(el,cfg){const c=ctxOf(el,cfg);const form=h('form',{class:'mjp-island-form','data-form-key':c.Key,'data-form-state':'ready'});
+for(const f of formFields(cfg)){const id='mjp-'+c.ID+'-'+f.Name;const auto=f.Type==='email'?'email':f.Name.toLowerCase()==='name'?'name':null;
+const input=f.Type==='textarea'?h('textarea',{id,name:f.Name,rows:'4',required:f.Required}):h('input',{id,name:f.Name,type:f.Type,required:f.Required,autocomplete:auto});
+form.appendChild(h('div',{class:'mjp-field'},[h('label',{for:id,text:f.Label+(f.Required?' *':'')}),input]));}
+const submit=h('button',{type:'submit',class:'mjp-button mjp-button-primary',text:str(cfg.SubmitLabel,80)||'Submit'});const status=h('p',{class:'mjp-island-status',role:'status','aria-live':'polite'});
+form.appendChild(submit);form.appendChild(status);
+form.addEventListener('submit',async(ev)=>{ev.preventDefault();if(form.dataset.formState==='submitting'||form.dataset.formState==='submitted'||!form.reportValidity())return;
+form.dataset.formState='submitting';submit.disabled=true;status.setAttribute('role','status');status.textContent='Sending…';
+const values={};new FormData(form).forEach((v,k)=>{values[k]=typeof v==='string'?v:'';});const detail={IslandID:c.ID,FormKey:c.Key};
+try{const action=el.dataset.islandAction;if(action){const r=await fetch(action,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({...detail,PageID:document.body.dataset.pageId||null,VariantKey:document.body.dataset.variantKey||null,Fields:values})});if(!r.ok)throw new Error('HTTP '+r.status);}
+el.dispatchEvent(new CustomEvent('mj-page-form-submit',{bubbles:true,detail:{...detail,Fields:values}}));send('Form Submit',detail);
+form.dataset.formState='submitted';form.querySelectorAll('input,textarea,button').forEach((n)=>{n.disabled=true;});status.textContent=str(cfg.SuccessMessage,300)||'Thanks! Your submission was received.';}
+catch(_e){form.dataset.formState='error';submit.disabled=false;status.setAttribute('role','alert');status.textContent=str(cfg.ErrorMessage,300)||'Something went wrong. Please try again.';}});
+return form;}
+function hydrateCheckout(el,cfg){const c=ctxOf(el,cfg);const card=h('div',{class:'mjp-island-checkout','data-checkout-key':c.Key,'data-checkout-state':'ready'});
+const plan=str(cfg.Plan,120);const price=str(cfg.Price,60);const summary=str(cfg.Summary,300);
+if(plan)card.appendChild(h('p',{class:'mjp-checkout-plan',text:plan}));if(price)card.appendChild(h('p',{class:'mjp-checkout-price',text:price}));if(summary)card.appendChild(h('p',{class:'mjp-checkout-summary',text:summary}));
+const button=h('button',{type:'button',class:'mjp-button mjp-button-primary','data-mj-checkout':c.Key||'checkout',text:str(cfg.ButtonLabel,80)||'Continue to checkout'});const status=h('p',{class:'mjp-island-status',role:'status','aria-live':'polite'});
+button.addEventListener('click',()=>{if(card.dataset.checkoutState==='started')return;card.dataset.checkoutState='started';button.disabled=true;status.textContent=str(cfg.StartedMessage,300)||'Starting secure checkout…';
+const detail={IslandID:c.ID,CheckoutKey:c.Key};send('Checkout Start',detail);el.dispatchEvent(new CustomEvent('mj-page-checkout-start',{bubbles:true,detail}));});
+card.appendChild(button);card.appendChild(status);return card;}
+function hydrateWidget(el,cfg){const c=ctxOf(el,cfg);const panelId='mjp-'+c.ID+'-panel';const wrap=h('div',{class:'mjp-island-widget','data-widget-key':c.Key});
+const toggle=h('button',{type:'button',class:'mjp-button mjp-button-secondary','aria-expanded':'false','aria-controls':panelId,text:str(cfg.Label,80)||'Open'});
+const panel=h('div',{id:panelId,class:'mjp-widget-panel',role:'region','aria-label':str(cfg.Title,120)||'Widget',hidden:true},[h('p',{text:str(cfg.Body,500)||'How can we help?'})]);
+toggle.addEventListener('click',()=>{const open=toggle.getAttribute('aria-expanded')!=='true';toggle.setAttribute('aria-expanded',String(open));panel.hidden=!open;if(open)send('Widget Open',{IslandID:c.ID,WidgetKey:c.Key});});
+wrap.appendChild(toggle);wrap.appendChild(panel);return wrap;}
+function mountElement(el,tag,cfg){const node=document.createElement(tag);const c=ctxOf(el,cfg);if(c.Key)node.setAttribute('data-island-key',c.Key);node.setAttribute('data-island-config',JSON.stringify(cfg));node.islandContext=c;
+node.setAttribute('data-upgrade-state',customElements.get(tag)?'upgraded':'pending');if(!customElements.get(tag)){customElements.whenDefined(tag).then(()=>node.setAttribute('data-upgrade-state','upgraded'));}
+const slot=el.dataset.islandSlotText;if(slot)node.appendChild(h('span',{class:'mjp-island-slot',text:slot}));return node;}
+function hydrateCustom(el,cfg){const tag=el.dataset.islandComponent;if(tag)return mountElement(el,tag,cfg);return h('div',{class:'mjp-island-slot',text:el.dataset.islandSlotText||''});}
+const ADAPTERS={form:hydrateForm,checkout:hydrateCheckout,widget:hydrateWidget,custom:hydrateCustom};
+const whenDefined=(tag)=>Promise.race([customElements.whenDefined(tag),new Promise((_r,reject)=>setTimeout(()=>reject(new Error('Custom element '+tag+' was not defined.')),${ISLAND_DEFINE_TIMEOUT_MS}))]);
+const attempts=new WeakMap();
+function fail(el,message){clear(el);const retry=h('button',{type:'button',class:'mjp-button mjp-button-secondary mjp-island-retry',text:'Try again'});
+retry.addEventListener('click',()=>{el.dataset.islandState='pending';hydrate(el);});el.appendChild(h('div',{class:'mjp-island-error',role:'alert'},[h('p',{text:message}),retry]));finish(el,'error');}
+async function hydrate(el){if(el.dataset.islandState!=='pending')return;el.dataset.islandState='visible';el.setAttribute('aria-busy','true');
+el.dispatchEvent(new CustomEvent('mj-page-island-visible',{bubbles:true,detail:{kind:el.dataset.islandKind,id:el.dataset.islandId}}));
+const cfg=readConfig(el);const src=el.dataset.islandSrc;const tag=el.dataset.islandComponent;const adapter=ADAPTERS[el.dataset.islandKind];
+const attempt=(attempts.get(el)||0)+1;attempts.set(el,attempt);
+try{let node=null;if(src){const url=attempt>1?src+(src.includes('?')?'&':'?')+'mjp-retry='+attempt:src;const mod=await import(url);const mount=typeof mod.mount==='function'?mod.mount:typeof mod.hydrate==='function'?mod.hydrate:null;
+if(mount){clear(el);await mount(el,ctxOf(el,cfg));finish(el,'hydrated');return;}
+if(tag){await whenDefined(tag);node=mountElement(el,tag,cfg);}}
+if(!node){if(!adapter)throw new Error('Unsupported island kind.');node=adapter(el,cfg);}
+clear(el);el.appendChild(node);finish(el,'hydrated');}
+catch(_e){fail(el,src?'This section could not be loaded.':'This section is unavailable right now.');}}
+const islands=document.querySelectorAll('mj-page-island[data-island-lazy="intersection"]');
+if('IntersectionObserver' in window){const io=new IntersectionObserver((entries)=>{for(const e of entries){if(e.isIntersecting){io.unobserve(e.target);hydrate(e.target);}}},{rootMargin:'200px'});islands.forEach((el)=>io.observe(el));}else{islands.forEach(hydrate);}
+if(bd){document.addEventListener('click',(ev)=>{const t=ev.target instanceof Element?ev.target.closest('[data-mj-cta]'):null;if(t){send('Page CTA',{Label:t.getAttribute('data-mj-cta')});}});
+let started=false;document.addEventListener('focusin',(ev)=>{if(started)return;const f=ev.target instanceof Element?ev.target.closest('mj-page-island[data-island-kind="form"]'):null;if(f){started=true;send('Form Start',{IslandID:f.dataset.islandId});}});}`;
 
 /** Beacon emission settings (the caller decides consent). */
 export interface PageBeaconOptions {
@@ -98,6 +181,10 @@ export interface PageBeaconOptions {
     Endpoint: string;
     PageID: string;
     SessionID?: string | null;
+    /** `MJ: Split Test Variants` ID of the assigned arm (control arms included). */
+    VariantID?: string | null;
+    /** `MJ: Split Tests` ID the visitor was assigned under. */
+    SplitTestID?: string | null;
 }
 
 /** Open Graph / SEO metadata. */
@@ -119,7 +206,11 @@ export interface RenderPageDocumentInput {
     /** Fallback document title (variant `Title` overrides win). */
     Title: string;
     MetaDescription?: string | null;
-    /** Split-test variant key assigned BEFORE rendering (null/undefined → control). */
+    /**
+     * Split-test variant key assigned BEFORE rendering (null/undefined → no split test). The key is
+     * reported as `AssignedVariantKey` and stamped on the beacon even when the spec has no
+     * `VariantOverrides` entry for it (e.g. the control arm `A`), so control traffic is attributed.
+     */
     VariantKey?: string | null;
     /** Per-request nonce; generated when omitted. */
     Nonce?: string;
@@ -142,7 +233,10 @@ export interface RenderedPageDocument {
     /** Strict CSP matching the nonce (set as the `Content-Security-Policy` header). */
     ContentSecurityPolicy: string;
     Title: string;
+    /** The variant key whose `VariantOverrides` entry was merged (null when the base layout rendered). */
     AppliedVariantKey: string | null;
+    /** The split-test variant key the visitor was assigned (valid input key), whether or not an override matched. */
+    AssignedVariantKey: string | null;
     /** Island kinds present on the page. */
     Islands: IslandKind[];
     Brand: CompiledBrandKitCss;
@@ -226,6 +320,8 @@ function buildBeacon(beacon: PageBeaconOptions | null | undefined, variantKey: s
     }
     const attrs = [`data-endpoint="${EscapeAttribute(endpoint)}"`, `data-page-id="${EscapeAttribute(beacon.PageID)}"`];
     if (variantKey) attrs.push(`data-variant-key="${EscapeAttribute(variantKey)}"`);
+    if (beacon.VariantID) attrs.push(`data-variant-id="${EscapeAttribute(beacon.VariantID)}"`);
+    if (beacon.SplitTestID) attrs.push(`data-split-test-id="${EscapeAttribute(beacon.SplitTestID)}"`);
     if (beacon.SessionID) attrs.push(`data-session-id="${EscapeAttribute(beacon.SessionID)}"`);
     return `<mj-pages-beacon ${attrs.join(' ')}></mj-pages-beacon>`;
 }
@@ -239,7 +335,8 @@ export function RenderPageDocument(input: RenderPageDocumentInput): RenderedPage
     const nonce = input.Nonce && IsValidCspNonce(input.Nonce) ? input.Nonce : GenerateCspNonce();
     const registry = input.Registry ?? BlockRegistry.Default;
     const sanitized = SanitizePageSpec(input.Spec, { Registry: registry });
-    const applied = ApplyVariantOverrides(sanitized, input.VariantKey ?? null);
+    const assignedVariantKey = IsValidVariantKey(input.VariantKey) ? input.VariantKey : null;
+    const applied = ApplyVariantOverrides(sanitized, assignedVariantKey);
     const brandInput = input.Brand ?? {};
     const brand = isCompiled(brandInput)
         ? brandInput
@@ -247,14 +344,14 @@ export function RenderPageDocument(input: RenderPageDocumentInput): RenderedPage
     const title = (applied.Title ?? input.Title ?? '').trim() || 'Untitled page';
     const description = (applied.MetaDescription ?? input.MetaDescription ?? '').trim() || null;
     const body = RenderPageBody(applied.Spec.Blocks, { Registry: registry, AllowedIslandOrigins: input.AllowedIslandOrigins });
-    const beacon = buildBeacon(input.Beacon, applied.AppliedVariantKey);
+    const beacon = buildBeacon(input.Beacon, assignedVariantKey);
     const needsBootstrap = body.Islands.length > 0 || beacon.length > 0;
     const bootstrap = needsBootstrap ? `<script type="module" nonce="${EscapeAttribute(nonce)}" data-mj-pages-bootstrap>${PAGE_ISLAND_BOOTSTRAP_SCRIPT}</script>` : '';
     const lang = input.Seo?.Lang && /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/.test(input.Seo.Lang) ? input.Seo.Lang : 'en';
     const layout = applied.Spec.Layout ?? 'single-column';
     const bodyAttrs = [`class="mjp-page mjp-layout-${EscapeAttribute(layout)}"`];
     if (input.PageID) bodyAttrs.push(`data-page-id="${EscapeAttribute(input.PageID)}"`);
-    if (applied.AppliedVariantKey) bodyAttrs.push(`data-variant-key="${EscapeAttribute(applied.AppliedVariantKey)}"`);
+    if (assignedVariantKey) bodyAttrs.push(`data-variant-key="${EscapeAttribute(assignedVariantKey)}"`);
     const html = [
         '<!DOCTYPE html>',
         `<html lang="${EscapeAttribute(lang)}">`,
@@ -273,6 +370,7 @@ export function RenderPageDocument(input: RenderPageDocumentInput): RenderedPage
         ContentSecurityPolicy: BuildPageCspHeader({ Nonce: nonce, FrameAncestors: input.FrameAncestors, AllowedIslandOrigins: input.AllowedIslandOrigins }),
         Title: title,
         AppliedVariantKey: applied.AppliedVariantKey,
+        AssignedVariantKey: assignedVariantKey,
         Islands: body.Islands,
         Brand: brand,
     };

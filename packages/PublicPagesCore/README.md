@@ -45,6 +45,10 @@ const plugin: IBlockPlugin = {
 BlockRegistry.Default.RegisterPlugin(plugin);
 ```
 
+Type names and aliases share one case- and separator-insensitive namespace. Registering a type or
+alias that already resolves to a different block throws (the registry is left untouched) unless
+`{ AllowOverride: true }` is passed; an alias may never shadow another block's canonical type.
+
 ## Rendering a page
 
 ```ts
@@ -68,6 +72,25 @@ nonce-protected `<style>`, nonce-protected JSON-LD, semantic block markup with n
 attributes, `<mj-page-island data-island-lazy="intersection">` placeholders, and — only when islands
 or a consented beacon are present — one nonce-protected module bootstrapper.
 
+`VariantKey` is reported back as `AssignedVariantKey` and stamped on `<body data-variant-key>` and
+the beacon (with `Beacon.VariantID` / `Beacon.SplitTestID`) even when the spec has no override for
+it, so control-arm traffic is attributed; `AppliedVariantKey` is the override that was merged.
+
+### Islands
+
+The bootstrapper hydrates each `<mj-page-island>` when it scrolls into view and always ends in
+`data-island-state="hydrated"` (fallback removed) or `"error"` (`role="alert"` + **Try again**):
+
+| Island | `data-island-src` set (allowlisted) | No src — built-in adapter |
+|---|---|---|
+| any | `import()`s the module; an exported `mount(el, ctx)` / `hydrate(el, ctx)` owns the island, else `data-island-component` is awaited (`customElements.whenDefined`, `ISLAND_DEFINE_TIMEOUT_MS`) and mounted, else the built-in adapter runs | — |
+| `form` | | `<form class="mjp-island-form" data-form-key>` from `Config.Fields` (or Name + Email), submit → JSON POST to `ActionUrl` (same-origin or allowed island origin) or `mj-page-form-submit` event + `Form Submit` beacon; submitted / error states |
+| `checkout` | | Summary card (`Config.Plan` / `Price` / `Summary`) + CTA → `mj-page-checkout-start` event + `Checkout Start` beacon |
+| `widget` | | Disclosure button (`aria-expanded`) + panel → `Widget Open` beacon |
+| `custom` | | Mounts `data-island-component` (upgraded now or whenever defined) or the slot text |
+
+Island DOM is built with `textContent`/`setAttribute` only (config is untrusted).
+
 ## Security model
 
 - **Validation rejects, sanitization strips.** `ValidatePageSpec` reports `UNSAFE_CONTENT`,
@@ -83,8 +106,12 @@ or a consented beacon are present — one nonce-protected module bootstrapper.
   `}`, `url(`, `expression(`, `@import`, or comments.
 - **CSP**: `default-src 'none'`; scripts `'nonce-…' 'strict-dynamic'`; styles nonce-only;
   `base-uri 'none'`; `object-src 'none'`; fail-closed `frame-ancestors`; island origins validated.
-- **WCAG**: `CompileBrandKitCssVariables` audits key pairs (AA 4.5:1 text, 3:1 UI) and picks
-  `--mj-page-on-primary` / `--mj-page-on-accent` (`#ffffff` or `#111111`) automatically.
+- **WCAG**: `CompileBrandKitCssVariables` merges `ThemeTokenOverrides` first, then audits key pairs
+  (AA 4.5:1 text, 3:1 UI) on the effective colors and picks `--mj-page-on-primary` /
+  `--mj-page-on-accent` (`#ffffff` or `#111111`) automatically; non-hex palette overrides are
+  reported as unverifiable (`PassesAA: false`).
+- **ORM bounds**: `MAX_PAGE_SLUG_LENGTH` (128) and `MAX_VARIANT_KEY_LENGTH` (64) match the
+  `MJ: Pages.Slug` and `MJ: Split Test Variants.VariantKey` columns.
 
 ## Testing
 

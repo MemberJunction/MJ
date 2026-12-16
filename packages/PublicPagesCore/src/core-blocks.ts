@@ -267,6 +267,7 @@ function embedBlock(type: string, displayName: string, kind: 'form' | 'checkout'
             Headline: text('Headline', false, 200),
             [keyProp]: text(`${displayName} key`, true, 128),
             Src: url('Island module URL'),
+            ...(kind === 'form' ? { ActionUrl: url('Submission endpoint (same-origin or allowed island origin)') } : {}),
             FallbackText: { ...text('Fallback text', false, 300), Default: fallback },
             Config: { Kind: 'json', Label: 'Island config (non-secret)' },
         },
@@ -279,6 +280,7 @@ function embedBlock(type: string, displayName: string, kind: 'form' | 'checkout'
                 BlockID: ctx.Block.ID,
                 Src: ReadJsonString(p, 'Src'),
                 ResourceKey: ReadJsonString(p, keyProp),
+                ActionUrl: kind === 'form' ? ReadJsonString(p, 'ActionUrl') : null,
                 Config: config,
                 FallbackHtml: `<p>${EscapeHtml(ReadJsonString(p, 'FallbackText') ?? fallback)}</p>`,
             });
@@ -314,6 +316,7 @@ const CUSTOM_ISLAND: IBlockDefinition = {
             BlockID: ctx.Block.ID,
             Src: ReadJsonString(p, 'Src'),
             Component: ReadJsonString(p, 'Component'),
+            SlotText: ReadJsonString(p, 'FallbackText'),
             Config: IsPageJsonObject(p['Config']) ? p['Config'] : null,
             FallbackHtml: `<p>${EscapeHtml(ReadJsonString(p, 'FallbackText') ?? 'Loading…')}</p>`,
         });

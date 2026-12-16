@@ -15,7 +15,7 @@
         <input id="pw-new-page-name" type="text" class="mj-input" #np [value]="NewPageName"
           data-testid="pw-new-page-name" (input)="OnNewPageNameInput(np.value)" />
         <label class="pw-label" for="pw-new-page-slug">Slug</label>
-        <input id="pw-new-page-slug" type="text" class="mj-input" #ns [value]="NewPageSlug"
+        <input id="pw-new-page-slug" type="text" class="mj-input" #ns [value]="NewPageSlug" [attr.maxlength]="MaxPageSlugLength"
           data-testid="pw-new-page-slug" (input)="OnNewPageSlugInput(ns.value)" />
         @if (NewPageError) {
           <p class="pw-error" role="alert" data-testid="pw-new-page-error">{{ NewPageError }}</p>
@@ -39,7 +39,7 @@
             [class.pw-page-item--selected]="IsPageSelected(page)"
             [attr.aria-current]="IsPageSelected(page) ? 'true' : null"
             [attr.data-page-id]="page.ID" data-testid="pw-page-item"
-            (click)="SelectPage(page.ID)">
+            (click)="OnPageItemClick(page.ID)">
             <span class="pw-page-text">
               <span class="pw-page-name">{{ page.Name }}</span>
               <span class="pw-page-slug">/{{ page.Slug }}</span>
@@ -60,6 +60,31 @@
     }
     @if (ErrorMessage) {
       <p class="pw-error" role="alert" data-testid="pw-error-message">{{ ErrorMessage }}</p>
+    }
+
+    @if (PendingNavigation) {
+      <mj-alert Variant="warning" Size="sm" Title="Unsaved changes" Role="alertdialog" data-testid="pw-unsaved-prompt"
+        Message="This page has unsaved edits. Save them as a draft, discard them, or keep editing.">
+        <div actions class="pw-button-row">
+          <button type="button" mjButton Variant="primary" Size="sm" [disabled]="IsSaving"
+            data-testid="pw-unsaved-save" (click)="ResolvePendingNavigation('save')">Save &amp; continue</button>
+          <button type="button" mjButton Variant="danger" Size="sm" [disabled]="IsSaving"
+            data-testid="pw-unsaved-discard" (click)="ResolvePendingNavigation('discard')">Discard &amp; continue</button>
+          <button type="button" mjButton Variant="outline" Size="sm"
+            data-testid="pw-unsaved-cancel" (click)="ResolvePendingNavigation('cancel')">Keep editing</button>
+        </div>
+      </mj-alert>
+    }
+
+    @if (PublishWarnings.length > 0) {
+      <mj-alert Variant="warning" Size="sm" Title="Published with warnings" Dismissible data-testid="pw-publish-warnings"
+        (Dismissed)="DismissPublishWarnings()">
+        <ul class="pw-warning-list">
+          @for (warning of PublishWarnings; track $index) {
+            <li data-testid="pw-publish-warning">{{ warning }}</li>
+          }
+        </ul>
+      </mj-alert>
     }
 
     @switch (ActivePanel) {
@@ -87,14 +112,14 @@
                     }
                   </div>
                   <div class="pw-button-row">
-                    <button type="button" mjButton Variant="outline" Size="sm" data-testid="pw-edit-version" (click)="EditVersion(version)">
+                    <button type="button" mjButton Variant="outline" Size="sm" [disabled]="IsLoadingPage" data-testid="pw-edit-version" (click)="EditVersion(version)">
                       <i class="fa-solid fa-pen" aria-hidden="true"></i> Edit
                     </button>
                     <button type="button" mjButton Variant="flat" Size="sm" (click)="OpenRecord('MJ: Page Versions', version.ID)">
                       <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i> Open
                     </button>
                     @if (version.Status === 'Draft') {
-                      <button type="button" mjButton Variant="primary" Size="sm" data-testid="pw-publish-version" (click)="OpenPublishDrawer(version)">
+                      <button type="button" mjButton Variant="primary" Size="sm" [disabled]="IsLoadingPage || IsSaving" data-testid="pw-publish-version" (click)="OpenPublishDrawer(version)">
                         <i class="fa-solid fa-rocket" aria-hidden="true"></i> Publish…
                       </button>
                     }
@@ -112,6 +137,9 @@
         }
       }
       @default {
+        @if (IsLoadingPage) {
+          <mj-loading Text="Loading page…" Size="small" data-testid="pw-page-loading"></mj-loading>
+        }
         @if (SelectedPage; as page) {
           <div class="pw-compose-toolbar">
             <div class="pw-page-heading">
@@ -128,11 +156,11 @@
               <button type="button" mjButton Variant="flat" Size="sm" (click)="OpenRecord('MJ: Pages', page.ID)">
                 <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i> Page record
               </button>
-              <button type="button" mjButton Variant="secondary" Size="sm" [disabled]="IsSaving || !IsDirty"
+              <button type="button" mjButton Variant="secondary" Size="sm" [disabled]="IsSaving || IsLoadingPage || !IsDirty"
                 data-testid="pw-save-draft" (click)="SaveDraft()">
                 <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {{ IsSaving ? 'Saving…' : 'Save draft' }}
               </button>
-              <button type="button" mjButton Variant="primary" Size="sm" [disabled]="IsSaving"
+              <button type="button" mjButton Variant="primary" Size="sm" [disabled]="IsSaving || IsLoadingPage || !WorkingVersion"
                 data-testid="pw-open-publish" (click)="OpenPublishDrawer()">
                 <i class="fa-solid fa-rocket" aria-hidden="true"></i> Publish…
               </button>
@@ -141,7 +169,7 @@
 
           <div class="pw-compose">
             <mj-page-block-editor class="pw-editor"
-              [Spec]="WorkingSpec" [Registry]="EffectiveRegistry"
+              [Spec]="WorkingSpec" [Registry]="EffectiveRegistry" [Readonly]="IsLoadingPage"
               [BrandStyle]="BrandStyle" [BrandWebTokens]="BrandWebTokens"
               (SpecChange)="OnSpecChange($event)"></mj-page-block-editor>
 
@@ -196,7 +224,7 @@
           <p class="pw-error" role="alert" data-testid="pw-publish-message">{{ PublishMessage }}</p>
         }
         <div class="pw-button-row">
-          <button type="button" mjButton Variant="primary" Size="sm" [disabled]="IsSaving || PublishCandidateErrorCount > 0"
+          <button type="button" mjButton Variant="primary" Size="sm" [disabled]="IsSaving || IsLoadingPage || PublishCandidateErrorCount > 0"
             data-testid="pw-confirm-publish" (click)="ConfirmPublish()">
             <i class="fa-solid fa-rocket" aria-hidden="true"></i> Publish
           </button>

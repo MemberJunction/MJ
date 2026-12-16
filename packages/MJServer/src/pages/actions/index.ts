@@ -4,6 +4,7 @@
  */
 export * from './BasePagesAction.js';
 export * from './pageBrief.js';
+export * from './pendingSplitTest.js';
 export * from './CreatePageFromBriefAction.js';
 export * from './ClonePageAsSplitVariantAction.js';
 export * from './PublishPageAction.js';

@@ -8,6 +8,8 @@ import {
     ListVariantKeys,
     NormalizeCspOrigins,
     NormalizeRobotsDirective,
+    PAGE_ISLAND_BOOTSTRAP_SCRIPT,
+    RenderIslandMarkup,
     RenderPageDocument,
     SanitizePageSpec,
 } from '../index.js';
@@ -135,5 +137,116 @@ describe('CSP nonce + header', () => {
         expect(BuildPageCspHeader({ Nonce: NONCE })).toContain("frame-ancestors 'none'");
         expect(() => BuildPageCspHeader({ Nonce: "x' 'unsafe-inline" })).toThrow();
         expect(NormalizeCspOrigins(['http://localhost:4000/x', 'https://A.Example.org'])).toEqual(['http://localhost:4000', 'https://a.example.org']);
+    });
+});
+
+describe('H4: split-test control arm attribution', () => {
+    const spec = { SchemaVersion: 1, Blocks: [{ ID: 'h', Type: 'hero', Props: { Headline: 'Control copy' } }], VariantOverrides: { B: { Title: 'Treatment' } } };
+    const beacon = { Enabled: true, Consented: true, Endpoint: '/pages/_beacon', PageID: 'P1', SessionID: 'S1', VariantID: 'VAR-A', SplitTestID: 'ST-1' };
+
+    it('stamps the assigned control key A (no override entry) on the body and beacon with its variant/test IDs', () => {
+        const doc = RenderPageDocument({ Spec: spec, Title: 'T', Nonce: NONCE, VariantKey: 'A', Beacon: beacon });
+        expect(doc.AppliedVariantKey).toBeNull();
+        expect(doc.AssignedVariantKey).toBe('A');
+        expect(doc.Html).toContain('Control copy');
+        expect(doc.Html).toContain('<body class="mjp-page mjp-layout-single-column" data-variant-key="A">');
+        expect(doc.Html).toContain('<mj-pages-beacon data-endpoint="/pages/_beacon" data-page-id="P1" data-variant-key="A" data-variant-id="VAR-A" data-split-test-id="ST-1" data-session-id="S1"></mj-pages-beacon>');
+    });
+
+    it('reports both applied and assigned keys for a treatment arm', () => {
+        const doc = RenderPageDocument({ Spec: spec, Title: 'T', Nonce: NONCE, VariantKey: 'B', Beacon: { ...beacon, VariantID: 'VAR-B' } });
+        expect(doc.AppliedVariantKey).toBe('B');
+        expect(doc.AssignedVariantKey).toBe('B');
+        expect(doc.Html).toContain('data-variant-key="B" data-variant-id="VAR-B"');
+    });
+
+    it('rejects invalid or over-long assigned keys and omits split-test attributes without a split test', () => {
+        for (const bad of ['bad key', 'k'.repeat(65), '"><script>']) {
+            const doc = RenderPageDocument({ Spec: spec, Title: 'T', Nonce: NONCE, VariantKey: bad, Beacon: beacon });
+            expect(doc.AssignedVariantKey).toBeNull();
+            expect(doc.Html).not.toContain('data-variant-key=');
+        }
+        const plain = RenderPageDocument({ Spec: spec, Title: 'T', Nonce: NONCE, Beacon: { ...beacon, VariantID: null, SplitTestID: null } });
+        expect(plain.Html).not.toMatch(/data-variant-id|data-split-test-id|data-variant-key/);
+    });
+
+    it('beacon payload carries VariantKey, VariantID, and SplitTestID', () => {
+        expect(PAGE_ISLAND_BOOTSTRAP_SCRIPT).toContain('VariantKey:bd.variantKey||null,VariantID:bd.variantId||null,SplitTestID:bd.splitTestId||null');
+    });
+});
+
+describe('M2: ReplaceBlocks precedence at render time', () => {
+    it('applies BlockPropOverrides and HiddenBlockIDs to the replacement tree', () => {
+        const spec = {
+            SchemaVersion: 1,
+            Blocks: [{ ID: 'hero', Type: 'hero', Props: { Headline: 'Control' } }],
+            VariantOverrides: {
+                B: {
+                    ReplaceBlocks: [
+                        { ID: 'cta', Type: 'cta', Props: { Headline: 'Variant CTA', ButtonLabel: 'Go', ButtonHref: '/go' } },
+                        { ID: 'faq', Type: 'faq', Props: { Headline: 'Questions' } },
+                    ],
+                    BlockPropOverrides: { cta: { ButtonLabel: 'Buy now', ButtonHref: 'javascript:alert(1)' } },
+                    HiddenBlockIDs: ['faq'],
+                },
+            },
+        };
+        const html = RenderPageDocument({ Spec: spec, Title: 'T', Nonce: NONCE, VariantKey: 'B' }).Html;
+        expect(html).toContain('Buy now');
+        expect(html).toContain('href="/go"');
+        expect(html).not.toContain('javascript:');
+        expect(html).not.toContain('data-block-type="faq"');
+        expect(html).not.toContain('Control');
+    });
+});
+
+describe('H5: island hydration bootstrapper', () => {
+    it('is syntactically valid JavaScript', () => {
+        expect(() => new Function(PAGE_ISLAND_BOOTSTRAP_SCRIPT)).not.toThrow();
+    });
+
+    it('ships native adapters for every island kind plus src-module mounting, hydrated/error states, and retry', () => {
+        for (const fragment of [
+            'const ADAPTERS={form:hydrateForm,checkout:hydrateCheckout,widget:hydrateWidget,custom:hydrateCustom}',
+            "class:'mjp-island-form','data-form-key'",
+            "send('Form Submit',detail)",
+            "'mj-page-form-submit'",
+            "'data-checkout-key'",
+            "send('Checkout Start',detail)",
+            "'aria-expanded':'false'",
+            "send('Widget Open'",
+            'customElements.whenDefined(tag)',
+            'await import(url)',
+            "typeof mod.mount==='function'",
+            "typeof mod.hydrate==='function'",
+            "finish(el,'hydrated')",
+            "finish(el,'error')",
+            "role:'alert'",
+            'mjp-island-retry',
+            "querySelectorAll('.mjp-island-fallback').forEach((f)=>f.remove())",
+        ]) {
+            expect(PAGE_ISLAND_BOOTSTRAP_SCRIPT).toContain(fragment);
+        }
+        expect(PAGE_ISLAND_BOOTSTRAP_SCRIPT).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|[a-z]+Storage\b/);
+        expect(PAGE_ISLAND_BOOTSTRAP_SCRIPT).not.toContain('</script');
+    });
+
+    it('carries a safe ActionUrl and custom slot text into island markup', () => {
+        const origins = ['https://islands.example.org'];
+        const form = RenderIslandMarkup({ Kind: 'form', BlockID: 'f', ActionUrl: '/api/forms/submit', FallbackHtml: '' }, origins);
+        expect(form).toContain('data-island-action="/api/forms/submit"');
+        expect(RenderIslandMarkup({ Kind: 'form', BlockID: 'f', ActionUrl: 'https://islands.example.org/f', FallbackHtml: '' }, origins)).toContain('data-island-action="https://islands.example.org/f"');
+        for (const bad of ['javascript:alert(1)', 'https://evil.example.net/collect', '//evil.example.net/x', '#top']) {
+            expect(RenderIslandMarkup({ Kind: 'form', BlockID: 'f', ActionUrl: bad, FallbackHtml: '' }, origins)).not.toContain('data-island-action');
+        }
+        const custom = RenderIslandMarkup({ Kind: 'custom', BlockID: 'c', Component: 'x-countdown', SlotText: 'Doors "open" soon', FallbackHtml: '' }, origins);
+        expect(custom).toContain('data-island-slot-text="Doors &quot;open&quot; soon"');
+    });
+
+    it('renders the form ActionUrl prop through the form-embed block', () => {
+        const spec = { SchemaVersion: 1, Blocks: [{ ID: 'f', Type: 'form-embed', Props: { FormKey: 'pk_form', ActionUrl: '/api/forms/submit', Config: { Fields: [{ Name: 'Email', Type: 'email', Required: true }] } } }] };
+        const html = RenderPageDocument({ Spec: spec, Title: 'T', Nonce: NONCE }).Html;
+        expect(html).toContain('data-island-action="/api/forms/submit"');
+        expect(html).toContain('data-island-config=');
     });
 });

@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, Mock, vi } from 'vitest';
 import { ComponentFixture } from '@angular/core/testing';
-import { RunViewParams } from '@memberjunction/core';
+import { IMetadataProvider, IRunViewProvider, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
 import { MJPageEntity, MJPageVersionEntity, UserInfoEngine } from '@memberjunction/core-entities';
 import { Capture, Click, CreateFakeProvider, Query, QueryAll, RenderComponentFixture, Text } from '@memberjunction/ng-test-utils';
-import { IPageSpec } from '@memberjunction/public-pages-core';
+import { IPageSpec, MAX_PAGE_SLUG_LENGTH } from '@memberjunction/public-pages-core';
 import {
     PAGES_WORKSPACE_ACTIVE_PANEL_SETTING,
     PAGES_WORKSPACE_PREVIEW_MODE_SETTING,
@@ -32,10 +32,14 @@ class FakeVersion {
     public Title: MJPageVersionEntity['Title'] = null;
     public MetaDescription: MJPageVersionEntity['MetaDescription'] = null;
     public PinnedBrandKitVersionID: MJPageVersionEntity['PinnedBrandKitVersionID'] = null;
+    public OGImageFileID: MJPageVersionEntity['OGImageFileID'] = null;
+    public Configuration: MJPageVersionEntity['Configuration'] = null;
     public PublishedAt: MJPageVersionEntity['PublishedAt'] = null;
     public SpecJSON: MJPageVersionEntity['SpecJSON'] = '';
     public LatestResult: { CompleteMessage: string } | null = null;
     public SaveCount = 0;
+    /** When set, `Save()` waits on this promise (to simulate a slow save). */
+    public SaveGate: Promise<void> | null = null;
 
     constructor(init: Partial<FakeVersion> = {}) {
         Object.assign(this, init);
@@ -47,6 +51,9 @@ class FakeVersion {
 
     public async Save(): Promise<boolean> {
         this.SaveCount++;
+        if (this.SaveGate) {
+            await this.SaveGate;
+        }
         if (!this.ID) {
             this.ID = 'V0000000-0000-4000-8000-0000000000FF';
         }
@@ -66,10 +73,17 @@ function makeVersions(withDraft: boolean, draftSpec: IPageSpec = VARIANT_SPEC): 
     return [new FakeVersion({ ID: DRAFT_ID, VersionNumber: 2, Status: 'Draft', Title: 'Spring Gala', SpecJSON: JSON.stringify(draftSpec) }), published];
 }
 
+/** Mirrors the workspace's `PageID='…'` filter so each page only sees its own versions. */
+function versionsForFilter(versions: FakeVersion[], filter: string | undefined): FakeVersion[] {
+    const match = /PageID='([^']+)'/.exec(filter ?? '');
+    return match ? versions.filter((v) => v.PageID.toLowerCase() === match[1].toLowerCase()) : versions;
+}
+
 function createProvider(versions: FakeVersion[], created = new FakeVersion({ ID: '' })) {
     const pages = [fakePage(PAGE_ID, 'Spring Gala', 'spring-gala', PUBLISHED_ID), fakePage(OTHER_PAGE_ID, 'Annual Report', 'annual-report', null)];
     const provider = CreateFakeProvider<FakeVersion | Partial<MJPageEntity>>({
-        runViewResults: (params: RunViewParams) => (params.EntityName === 'MJ: Pages' ? pages : params.EntityName === 'MJ: Page Versions' ? versions : []),
+        runViewResults: (params: RunViewParams) =>
+            params.EntityName === 'MJ: Pages' ? pages : params.EntityName === 'MJ: Page Versions' ? versionsForFilter(versions, filterText(params)) : [],
     });
     return Object.assign(provider, { GetEntityObject: vi.fn(async (_entityName: string): Promise<object> => created) });
 }
@@ -275,5 +289,300 @@ describe('PagesWorkspaceComponent (DOM)', () => {
         expect(await fixture.componentInstance.CreatePage()).toBe(true);
         expect(createdPage.Slug).toBe('spring-gala-2027');
         expect(created[0]).toMatchObject({ Name: 'Spring Gala 2027!', Slug: 'spring-gala-2027' });
+    });
+});
+
+/** A promise whose resolution the test controls. */
+function deferred<T>(): { Promise: Promise<T>; Resolve: (value: T) => void } {
+    let resolve: (value: T) => void = () => undefined;
+    const promise = new Promise<T>((r) => {
+        resolve = r;
+    });
+    return { Promise: promise, Resolve: resolve };
+}
+
+/** Runs `before` ahead of every RunView call the workspace makes (to hold or reorder responses). */
+function interceptRunView(provider: IMetadataProvider, before: (params: RunViewParams) => Promise<void>): void {
+    const target = provider as IMetadataProvider & IRunViewProvider;
+    const real = target.RunView.bind(target);
+    Object.assign(target, {
+        RunView: async (params: RunViewParams, user?: UserInfo): Promise<RunViewResult> => {
+            await before(params);
+            return real(params, user);
+        },
+    });
+}
+
+function filterText(params: RunViewParams): string {
+    return typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
+}
+
+const EDITED_SPEC: IPageSpec = { SchemaVersion: 1, Blocks: [{ ID: 'hero-1', Type: 'hero', Props: { Headline: 'Edited' } }] };
+const OTHER_DRAFT_ID = 'V0000000-0000-4000-8000-000000000003';
+
+function twoPageVersions(): FakeVersion[] {
+    return [
+        ...makeVersions(true),
+        new FakeVersion({ ID: OTHER_DRAFT_ID, PageID: OTHER_PAGE_ID, VersionNumber: 1, Status: 'Draft', Title: 'Annual Report',
+            SpecJSON: JSON.stringify({ SchemaVersion: 1, Blocks: [{ ID: 'hero-1', Type: 'hero', Props: { Headline: 'Report headline' } }] }) }),
+    ];
+}
+
+describe('PagesWorkspaceComponent — selection races, dirty guard, state sync (DOM)', () => {
+    beforeEach(() => {
+        vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockImplementation(() => undefined);
+        vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('H2: clears all working state and disables editing/Save/Publish the moment the selection switches', async () => {
+        const { fixture, provider } = await render(twoPageVersions());
+        const ws = fixture.componentInstance;
+        ws.OpenPublishDrawer();
+        expect(ws.PublishCandidate).not.toBeNull();
+
+        const gate = deferred<void>();
+        interceptRunView(provider, () => gate.Promise);
+        ws.SelectPage(OTHER_PAGE_ID);
+        fixture.detectChanges();
+
+        expect(ws.IsLoadingPage).toBe(true);
+        expect(ws.SelectedPage?.ID).toBe(OTHER_PAGE_ID);
+        expect(ws.WorkingVersion).toBeNull();
+        expect(ws.Versions).toEqual([]);
+        expect(ws.PublishCandidate).toBeNull();
+        expect(ws.PreviewHtml).toBeNull();
+        expect(ws.IsDirty).toBe(false);
+        expect(Query(fixture, '[data-testid="pw-page-loading"]')).not.toBeNull();
+        expect((Query(fixture, '[data-testid="pw-save-draft"]') as HTMLButtonElement).disabled).toBe(true);
+        expect((Query(fixture, '[data-testid="pw-open-publish"]') as HTMLButtonElement).disabled).toBe(true);
+        // edits while loading are ignored, and nothing can be saved
+        ws.OnSpecChange(EDITED_SPEC);
+        expect(ws.IsDirty).toBe(false);
+        expect(await ws.SaveDraft()).toBe(false);
+
+        gate.Resolve();
+        await settle(fixture);
+        expect(ws.IsLoadingPage).toBe(false);
+        expect(ws.WorkingVersion?.ID).toBe(OTHER_DRAFT_ID);
+    });
+
+    it('H2: discards a stale version load when the selection changed while it was in flight', async () => {
+        const { fixture, provider } = await render(twoPageVersions());
+        const ws = fixture.componentInstance;
+        const slow = deferred<void>();
+        // page B's versions arrive late
+        interceptRunView(provider, async (params) => (filterText(params).includes(OTHER_PAGE_ID) ? slow.Promise : undefined));
+        ws.SelectPage(OTHER_PAGE_ID);
+        ws.SelectPage(PAGE_ID);
+        await settle(fixture);
+        expect(ws.WorkingVersion?.ID).toBe(DRAFT_ID);
+
+        slow.Resolve();
+        await settle(fixture);
+        expect(ws.SelectedPage?.ID).toBe(PAGE_ID);
+        expect(ws.WorkingVersion?.ID).toBe(DRAFT_ID);
+        expect(ws.Versions.every((v) => v.PageID === PAGE_ID)).toBe(true);
+    });
+
+    it("H2: never adopts or saves onto another page's version", async () => {
+        const versions = twoPageVersions();
+        const { fixture } = await render(versions);
+        const ws = fixture.componentInstance;
+        const foreign = versions.find((v) => v.ID === OTHER_DRAFT_ID) as FakeVersion;
+
+        expect(ws.AdoptWorkingVersion(foreign as object as MJPageVersionEntity)).toBe(false);
+        expect(ws.WorkingVersion).toBeNull();
+        fixture.detectChanges();
+        expect(Text(fixture, '[data-testid="pw-error-message"]')).toContain('different page');
+
+        // even if a foreign draft slips into WorkingVersion, the save is refused
+        ws.WorkingVersion = foreign as object as MJPageVersionEntity;
+        ws.OnSpecChange(EDITED_SPEC);
+        expect(await ws.SaveDraft()).toBe(false);
+        expect(foreign.SaveCount).toBe(0);
+        expect(ws.ErrorMessage).toContain('different page');
+    });
+
+    it("H2: a slow save that finishes after a forced switch does not touch the new page's state", async () => {
+        const versions = twoPageVersions();
+        const { fixture } = await render(versions);
+        const ws = fixture.componentInstance;
+        const draftA = versions.find((v) => v.ID === DRAFT_ID) as FakeVersion;
+        const gate = deferred<void>();
+        draftA.SaveGate = gate.Promise;
+
+        ws.OnSpecChange(EDITED_SPEC);
+        const saving = ws.SaveDraft();
+        expect(ws.SelectPage(OTHER_PAGE_ID, { Force: true }).Changed).toBe(true);
+        await settle(fixture);
+        expect(ws.WorkingVersion?.ID).toBe(OTHER_DRAFT_ID);
+
+        gate.Resolve();
+        expect(await saving).toBe(true);
+        await settle(fixture);
+        expect(JSON.parse(draftA.SpecJSON).Blocks[0].Props.Headline).toBe('Edited'); // page A's draft got page A's edits
+        expect(ws.SelectedPage?.ID).toBe(OTHER_PAGE_ID);
+        expect(ws.WorkingVersion?.ID).toBe(OTHER_DRAFT_ID);
+        expect(ws.StatusMessage ?? '').not.toContain('saved');
+    });
+
+    it('H7: programmatic SelectPage/Refresh refuse to discard unsaved edits unless forced', async () => {
+        const { fixture } = await render(twoPageVersions());
+        const ws = fixture.componentInstance;
+        const selection = Capture(ws.SelectionChanged);
+        ws.OnSpecChange(EDITED_SPEC);
+
+        expect(ws.SelectPage(OTHER_PAGE_ID)).toEqual({ Changed: false, Reason: 'unsaved_changes' });
+        expect(await ws.Refresh()).toEqual({ Changed: false, Reason: 'unsaved_changes' });
+        await settle(fixture);
+        expect(selection).toEqual([]);
+        expect(ws.SelectedPage?.ID).toBe(PAGE_ID);
+        expect(ws.IsDirty).toBe(true);
+        expect(ws.WorkingSpec).toBe(EDITED_SPEC);
+        expect(Query(fixture, '[data-testid="pw-unsaved-prompt"]')).toBeNull(); // programmatic: no prompt
+
+        expect(ws.SelectPage(OTHER_PAGE_ID, { Force: true })).toEqual({ Changed: true });
+        await settle(fixture);
+        expect(selection).toEqual([OTHER_PAGE_ID]);
+        expect(ws.IsDirty).toBe(false);
+    });
+
+    it('H7: a page click with unsaved edits asks Save / Discard / Cancel', async () => {
+        const versions = twoPageVersions();
+        const { fixture } = await render(versions);
+        const ws = fixture.componentInstance;
+        const selection = Capture(ws.SelectionChanged);
+        ws.OnSpecChange(EDITED_SPEC);
+        fixture.detectChanges();
+
+        const clickOther = (): void => (Query(fixture, `[data-testid="pw-page-item"][data-page-id="${OTHER_PAGE_ID}"]`) as HTMLButtonElement).click();
+        clickOther();
+        fixture.detectChanges();
+        expect(Query(fixture, '[data-testid="pw-unsaved-prompt"]')).not.toBeNull();
+        expect(ws.SelectedPage?.ID).toBe(PAGE_ID);
+
+        // Cancel keeps the edits and the page
+        Click(fixture, '[data-testid="pw-unsaved-cancel"]');
+        await settle(fixture);
+        expect(Query(fixture, '[data-testid="pw-unsaved-prompt"]')).toBeNull();
+        expect(ws.IsDirty).toBe(true);
+        expect(selection).toEqual([]);
+
+        // Save saves the draft, then switches
+        clickOther();
+        fixture.detectChanges();
+        Click(fixture, '[data-testid="pw-unsaved-save"]');
+        await settle(fixture);
+        const draftA = versions.find((v) => v.ID === DRAFT_ID) as FakeVersion;
+        expect(draftA.SaveCount).toBe(1);
+        expect(JSON.parse(draftA.SpecJSON).Blocks[0].Props.Headline).toBe('Edited');
+        expect(selection).toEqual([OTHER_PAGE_ID]);
+        expect(ws.WorkingVersion?.ID).toBe(OTHER_DRAFT_ID);
+    });
+
+    it('H7: Discard drops the edits and continues; a host-pushed selection waits for the decision too', async () => {
+        const { fixture } = await render(twoPageVersions());
+        const ws = fixture.componentInstance;
+        const selection = Capture(ws.SelectionChanged);
+        ws.OnSpecChange(EDITED_SPEC);
+
+        fixture.componentRef.setInput('SelectedPageID', OTHER_PAGE_ID);
+        fixture.detectChanges();
+        expect(ws.SelectedPage?.ID).toBe(PAGE_ID);
+        expect(Query(fixture, '[data-testid="pw-unsaved-prompt"]')).not.toBeNull();
+
+        // Cancel on a host-pushed selection re-announces the current page so the host can resync
+        await ws.ResolvePendingNavigation('cancel');
+        expect(selection).toEqual([PAGE_ID]);
+
+        expect((await ws.Refresh({ Interactive: true })).Changed).toBe(false);
+        fixture.detectChanges();
+        Click(fixture, '[data-testid="pw-unsaved-discard"]');
+        await settle(fixture);
+        expect(ws.IsDirty).toBe(false);
+        expect(JSON.parse(ws.WorkingVersion?.SpecJSON ?? '{}').Blocks[0].Props.Headline).toBe('Control headline');
+    });
+
+    it('M7: a draft created from a published version keeps every content field', async () => {
+        const created = new FakeVersion({ ID: '' });
+        const versions = makeVersions(false);
+        Object.assign(versions[0], {
+            MetaDescription: 'Gala details',
+            OGImageFileID: 'F0000000-0000-4000-8000-000000000001',
+            PinnedBrandKitVersionID: 'B0000000-0000-4000-8000-000000000001',
+            Configuration: JSON.stringify({ CacheTTLSeconds: 60, Custom: { Theme: 'spring' } }),
+        });
+        const { fixture } = await render(versions, {}, created);
+        fixture.componentInstance.OnSpecChange(EDITED_SPEC);
+        expect(await fixture.componentInstance.SaveDraft()).toBe(true);
+        expect(created).toMatchObject({
+            PageID: PAGE_ID,
+            Status: 'Draft',
+            Title: 'Spring Gala',
+            MetaDescription: 'Gala details',
+            OGImageFileID: 'F0000000-0000-4000-8000-000000000001',
+            PinnedBrandKitVersionID: 'B0000000-0000-4000-8000-000000000001',
+            Configuration: JSON.stringify({ CacheTTLSeconds: 60, Custom: { Theme: 'spring' } }),
+        });
+        expect(JSON.parse(created.SpecJSON).Blocks[0].Props.Headline).toBe('Edited');
+    });
+
+    it('M10: emits StateChange after loads, edits, preview switches, saves and publish requests', async () => {
+        const provider = createProvider(makeVersions(true));
+        let count = 0;
+        const fixture = RenderComponentFixture(PagesWorkspaceComponent, { inputs: { Provider: provider, SelectedPageID: PAGE_ID } });
+        fixture.componentInstance.StateChange.subscribe(() => count++);
+        await settle(fixture);
+        const ws = fixture.componentInstance;
+        const step = (label: string, before: number): number => {
+            expect(count, label).toBeGreaterThan(before);
+            return count;
+        };
+        let seen = step('initial load', 0);
+        ws.OnSpecChange(EDITED_SPEC);
+        seen = step('spec edit + validation', seen);
+        ws.SetPreviewMode('mobile');
+        seen = step('preview mode', seen);
+        ws.SetActivePanel('versions');
+        seen = step('panel', seen);
+        expect(await ws.SaveDraft()).toBe(true);
+        seen = step('save', seen);
+        ws.OpenPublishDrawer();
+        await ws.ConfirmPublish();
+        seen = step('publish request', seen);
+        ws.ShowPublishOutcome({ Success: true, Message: 'Published.', Warnings: [] });
+        step('publish outcome', seen);
+    });
+
+    it('shows publish warnings in a dismissible banner', async () => {
+        const { fixture } = await render(makeVersions(true));
+        const ws = fixture.componentInstance;
+        ws.ShowPublishOutcome({ Success: true, Message: 'Published version 2.', Warnings: ['BrandKit v3 was published and pinned.'] });
+        fixture.detectChanges();
+        expect(Text(fixture, '[data-testid="pw-status-message"]')).toContain('Published version 2.');
+        expect(QueryAll(fixture, '[data-testid="pw-publish-warning"]').map((el) => el.textContent?.trim())).toEqual(['BrandKit v3 was published and pinned.']);
+        ws.DismissPublishWarnings();
+        fixture.detectChanges();
+        expect(Query(fixture, '[data-testid="pw-publish-warnings"]')).toBeNull();
+    });
+
+    it('M8: caps the new-page slug input at the MJ: Pages.Slug width', async () => {
+        const { fixture } = await render(makeVersions(true));
+        const ws = fixture.componentInstance;
+        ws.StartNewPage();
+        fixture.detectChanges();
+        expect(MAX_PAGE_SLUG_LENGTH).toBe(128);
+        expect(Query(fixture, '[data-testid="pw-new-page-slug"]')?.getAttribute('maxlength')).toBe('128');
+        ws.OnNewPageSlugInput('a'.repeat(200));
+        expect(ws.NewPageSlug).toHaveLength(128);
+        ws.OnNewPageNameInput('x');
+        ws.NewPageName = 'Long';
+        ws.NewPageSlug = 'a'.repeat(129);
+        expect(await ws.CreatePage()).toBe(false);
+        expect(ws.NewPageError).toContain('128');
     });
 });

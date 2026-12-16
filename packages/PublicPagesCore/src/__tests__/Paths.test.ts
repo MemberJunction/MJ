@@ -5,6 +5,7 @@ import {
     BuildSignInURL,
     IsPublicPagePath,
     IsValidPageSlug,
+    MAX_PAGE_SLUG_LENGTH,
     NormalizePageHostname,
     NormalizePageSlug,
     ParsePublicPagePath,
@@ -51,5 +52,15 @@ describe('public page paths', () => {
         for (const bad of ['', 'evil.com/path', 'a b.com', '-x.com', 'x'.repeat(260), 'exa_mple.com', null]) {
             expect(NormalizePageHostname(bad)).toBeNull();
         }
+    });
+
+    it('M8: enforces the MJ: Pages.Slug NVARCHAR(128) bound in the validator, normalizer, and path parser', () => {
+        expect(MAX_PAGE_SLUG_LENGTH).toBe(128);
+        expect(IsValidPageSlug('a'.repeat(128))).toBe(true);
+        expect(IsValidPageSlug('a'.repeat(129))).toBe(false);
+        expect(NormalizePageSlug('a'.repeat(129))).toBe('a'.repeat(128));
+        expect(NormalizePageSlug(`${'a'.repeat(127)} b`)).toBe('a'.repeat(127));
+        expect(ParsePublicPagePath(`/p/${'a'.repeat(128)}`).Slug).toBe('a'.repeat(128));
+        expect(ParsePublicPagePath(`/p/${'a'.repeat(129)}/x`)).toEqual({ Slug: null, SubPath: 'x' });
     });
 });

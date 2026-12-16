@@ -137,17 +137,18 @@ export class PageDomainsPanelComponent extends BaseAngularComponent implements O
         }
     }
 
+    /** Loads domains and the page picker options in ONE batched `RunViews` round trip. */
     private async runLoadViews(): Promise<[RunViewResult<MJPageDomainEntity>, RunViewResult<PageDomainPageOption>]> {
         const p = this.ProviderToUse;
-        const rv = RunView.FromMetadataProvider(p);
-        const [domains, pages] = await Promise.all([
-            rv.RunView<MJPageDomainEntity>({ EntityName: PAGE_DOMAINS_ENTITY, OrderBy: 'Hostname', ResultType: 'entity_object' }, p.CurrentUser),
-            rv.RunView<PageDomainPageOption>(
+        const [domains, pages] = await RunView.FromMetadataProvider(p).RunViews<MJPageDomainEntity | PageDomainPageOption>(
+            [
+                { EntityName: PAGE_DOMAINS_ENTITY, OrderBy: 'Hostname', ResultType: 'entity_object' },
                 { EntityName: PAGES_ENTITY, Fields: ['ID', 'Name', 'Slug'], OrderBy: 'Name', ResultType: 'simple' },
-                p.CurrentUser,
-            ),
-        ]);
-        return [domains, pages];
+            ],
+            p.CurrentUser,
+        );
+        const missing: RunViewResult<never> = { Success: false, ErrorMessage: 'The batched domain load returned no result.', Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0 };
+        return [(domains ?? missing) as RunViewResult<MJPageDomainEntity>, (pages ?? missing) as RunViewResult<PageDomainPageOption>];
     }
 
     private reselectAfterLoad(): void {
