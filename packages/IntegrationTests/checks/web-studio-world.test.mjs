@@ -1186,6 +1186,31 @@ describe('Web Studio world: seed ownership, reseeding and visitor → principal 
             const snap = heroPrimarySnapshots.find((r) => UUIDsEqual(r.SplitTestVariantID, arm.VariantID));
             assert.deepEqual([snap.AssignedCount, snap.ExposedCount, snap.ConversionsCount], [arm.Assigned, arm.Exposed, arm.Conversions], `${arm.Key}: snapshot matches surviving DB assignments (including pre-existing principal)`);
         }
+
+        const existingEventLookup = (sql) => sql.startsWith('SELECT ID, SplitTestID, SplitTestVariantID, VisitorID');
+        const otherPrincipal = {
+            ID: 'EEEEEEEE-2222-4000-8000-000000000001', SplitTestID: WORLD_IDS.tests.hero, SplitTestVariantID: existingPrincipal.SplitTestVariantID,
+            SubjectKind: 'Principal', SubjectKey: FormatCanonicalSubjectKey({ SubjectKind: 'Principal', EntityID: WORLD_IDS.usersEntity, RecordID: 'EEEEEEEE-3333-4000-8000-000000000001' }),
+            EntityID: WORLD_IDS.usersEntity, RecordID: 'EEEEEEEE-3333-4000-8000-000000000001', VisitorID: null, PromotedFromVisitorID: null, AssignmentSource: 'Hash',
+            AssignedAt: new Date(NOW), FirstExposedAt: new Date(NOW), ExposureCount: 1,
+        };
+        const priorConversion = {
+            ID: 'EEEEEEEE-1111-4000-8000-000000000001', SplitTestID: WORLD_IDS.tests.hero, SplitTestVariantID: existingPrincipal.SplitTestVariantID,
+            VisitorID: null, PrincipalEntityID: WORLD_IDS.usersEntity, PrincipalRecordID: otherPrincipal.RecordID,
+            EventType: 'Form Submit', Channel: 'Web', SourceEntityID: WORLD_IDS.pagesEntity, SourceRecordID: WORLD_IDS.pages.landing,
+            IsMachineEvent: false, OccurredAt: new Date(NOW + 60_000),
+        };
+        const dbWithExistingConv = recordingDb([
+            { Match: isAssignmentLookup, Rows: [...surviving, otherPrincipal] },
+            { Match: existingEventLookup, Rows: [priorConversion] },
+        ]);
+        await SeedWebStudioWorld(dbWithExistingConv, NOW);
+        const snapWithPrior = mergedRows(dbWithExistingConv, 'SplitTestSnapshot').filter((r) => UUIDsEqual(r.SplitTestID, WORLD_IDS.tests.hero) && r.SplitTestGoalID === splitTest('hero').Goals[0].ID);
+        assert.equal(
+            snapWithPrior.find((r) => UUIDsEqual(r.SplitTestVariantID, existingPrincipal.SplitTestVariantID)).ConversionsCount,
+            expectedHeroCounts.find((a) => UUIDsEqual(a.VariantID, existingPrincipal.SplitTestVariantID)).Conversions + 1,
+            'existing DB conversion on a surviving principal is included in the seeded snapshot',
+        );
     });
 
     it('preserves same-variant merged exposure metrics, keeps promoted variant sticky across reseed revisions, and preserves aligned zero-exposure aliases', async () => {
@@ -1239,5 +1264,20 @@ describe('Web Studio world: seed ownership, reseeding and visitor → principal 
         assert.equal(fSnapshot.ExposedCount, baseOutcomes.find((a) => a.Key === 'F').Exposed - 1, 'snapshot reflects zero exposure on the moved alias');
         assert.equal(dSnapshot.AssignedCount, baseOutcomes.find((a) => a.Key === 'D').Assigned + 1, 'snapshot reflects alias moving onto arm D');
         assert.equal(dSnapshot.ExposedCount, baseOutcomes.find((a) => a.Key === 'D').Exposed - 1, 'same-variant merge transfers exposure onto the principal and zeros the retained secondary alias');
+
+        // Sticky holdout promotion: if a visitor was previously promoted on holdout H while current planned is treatment B, reseed keeps ExposureCount=0 and drops planned treatment events.
+        const bPlanned = WORLD_TRAFFIC.Assignments.find((a) => UUIDsEqual(a.SplitTestID, WORLD_IDS.tests.hero) && UUIDsEqual(a.SplitTestVariantID, WORLD_IDS.arms.hero.B) && a.ExposureCount > 0);
+        const hPromoted = {
+            ...bPlanned, SubjectKind: 'Principal', SubjectKey: FormatCanonicalSubjectKey({ SubjectKind: 'Principal', EntityID: WORLD_IDS.usersEntity, RecordID: WORLD_IDS.owner }),
+            EntityID: WORLD_IDS.usersEntity, RecordID: WORLD_IDS.owner, PromotedFromVisitorID: bPlanned.VisitorID,
+            SplitTestVariantID: WORLD_IDS.arms.hero.H, ExposureCount: 0, FirstExposedAt: null, LastExposedAt: null,
+        };
+        const dbHoldout = recordingDb([{ Match: isAssignmentLookup, Rows: [hPromoted] }]);
+        await SeedWebStudioWorld(dbHoldout, NOW);
+        const reseededHoldout = mergedRows(dbHoldout, 'SplitTestAssignment').find((r) => UUIDsEqual(r.ID, bPlanned.ID));
+        assert.ok(UUIDsEqual(reseededHoldout.SplitTestVariantID, WORLD_IDS.arms.hero.H), 'sticky holdout variant H survives');
+        assert.deepEqual([reseededHoldout.ExposureCount, reseededHoldout.FirstExposedAt, reseededHoldout.LastExposedAt], [0, null, null], 'sticky holdout never acquires planned treatment exposures');
+        const leakedEvents = mergedRows(dbHoldout, 'EngagementEvent').filter((e) => UUIDsEqual(e.VisitorID, bPlanned.VisitorID) && UUIDsEqual(e.SplitTestID, WORLD_IDS.tests.hero));
+        assert.equal(leakedEvents.length, 0, 'contradicting planned treatment events are omitted when sticky holdout is kept');
     });
 });

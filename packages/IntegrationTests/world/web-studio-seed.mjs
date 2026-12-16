@@ -2116,19 +2116,53 @@ async function seedTraffic(db, refs, now) {
     const ids = trafficIDs(refs);
     const traffic = BuildTraffic(now, ids);
     await upsert(db, 'Visitor', traffic.Visitors);
-    const existingAssignments = await loadExistingAssignments(db, Object.values(refs.tests).map((t) => t.testID), traffic.Assignments.map((a) => a.ID));
+    const testIDs = Object.values(refs.tests).map((t) => t.testID);
+    const existingAssignments = await loadExistingAssignments(db, testIDs, traffic.Assignments.map((a) => a.ID));
     const reconciledAssignments = ReconcileSeedAssignments(traffic.Assignments, existingAssignments);
     await upsert(db, 'SplitTestAssignment', reconciledAssignments);
-    await upsert(db, 'EngagementEvent', traffic.Events);
-    await pruneStaleEvents(db, traffic);
-    // Include surviving non-seed assignments (such as an existing principal that absorbed a merged seed visitor) so snapshots match the live table.
+    const reconciledEvents = FilterEventsForReconciledAssignments(traffic.Events, traffic.Assignments, reconciledAssignments);
+    await upsert(db, 'EngagementEvent', reconciledEvents);
+    const seedTraffic = { ...traffic, Events: reconciledEvents };
+    await pruneStaleEvents(db, seedTraffic);
+    const existingEvents = await loadExistingTestEvents(db, testIDs);
+    const seedEventIDs = new UUIDSet(reconciledEvents.map((e) => e.ID));
+    const liveEvents = [...reconciledEvents, ...existingEvents.filter((e) => !seedEventIDs.Has(e.ID))];
+    // Include surviving non-seed assignments and events (such as an existing principal + its prior conversions) so snapshots match the live table.
     const reconciledIDs = new UUIDSet(reconciledAssignments.map((a) => a.ID));
-    const testIDSet = new UUIDSet(Object.values(refs.tests).map((t) => t.testID));
+    const testIDSet = new UUIDSet(testIDs);
     const liveAssignments = [...reconciledAssignments, ...existingAssignments.filter((a) => !reconciledIDs.Has(a.ID) && testIDSet.Has(a.SplitTestID))];
-    const liveTraffic = { ...traffic, Assignments: liveAssignments };
+    const liveTraffic = { ...traffic, Assignments: liveAssignments, Events: liveEvents };
     const outcomes = Object.fromEntries(ListWebStudioSplitTests().map((t) => [t.Key, CountSplitTestOutcomes(liveTraffic, t.Key, ids)]));
     await seedSnapshots(db, refs, outcomes, now);
     return { traffic: liveTraffic, outcomes };
+}
+
+/** Existing human engagement events attached to the seed's split tests (for non-seed or prior-run conversions). */
+async function loadExistingTestEvents(db, testIDs) {
+    const rows = await db.exec(
+        `SELECT ID, SplitTestID, SplitTestVariantID, VisitorID, PrincipalEntityID, PrincipalRecordID, EventType, Channel, SourceEntityID, SourceRecordID, IsMachineEvent, OccurredAt FROM ${db.table('EngagementEvent')}
+         WHERE IsMachineEvent = 0 AND SplitTestID IN (SELECT CAST([value] AS UNIQUEIDENTIFIER) FROM OPENJSON(@tests))`,
+        { tests: JSON.stringify(testIDs) },
+    );
+    return Array.isArray(rows) ? rows : [];
+}
+
+/**
+ * Drops planned split-test events when reconciliation kept a DIFFERENT sticky variant on an
+ * existing assignment (e.g., an earlier holdout H promotion vs. planned treatment B), so a
+ * sticky holdout never receives contradicting treatment exposures or conversions.
+ */
+export function FilterEventsForReconciledAssignments(events, plannedAssignments, reconciledAssignments) {
+    const plannedByID = new Map(plannedAssignments.map((a) => [String(a.ID).toLowerCase(), a]));
+    const overridden = new Set();
+    for (const r of reconciledAssignments) {
+        const p = plannedByID.get(String(r.ID).toLowerCase());
+        if (p && !UUIDsEqual(r.SplitTestVariantID, p.SplitTestVariantID) && p.VisitorID) {
+            overridden.add(`${String(r.SplitTestID).toLowerCase()}|${String(p.VisitorID).toLowerCase()}`);
+        }
+    }
+    if (overridden.size === 0) return events;
+    return events.filter((e) => !(e.SplitTestID && e.VisitorID && overridden.has(`${String(e.SplitTestID).toLowerCase()}|${String(e.VisitorID).toLowerCase()}`)));
 }
 
 /** Every existing assignment of the seed's split tests OR carrying one of the seed's deterministic IDs. */
@@ -2167,15 +2201,16 @@ function reconcileByID(planned, owned, promotedPrincipalsForTest) {
         throw new Error(`Refusing to overwrite non-seed SplitTestAssignment row '${owned.ID}': it belongs to split test '${owned.SplitTestID}', not '${planned.SplitTestID}'.`);
     }
     if (isPromotionOf(owned, planned)) {
-        // Keep the engine's promoted subject, sticky variant, and any higher engine-merged exposure counts.
+        // Keep the engine's promoted subject and sticky variant. Never merge planned exposures from a different variant (e.g., B onto holdout H).
+        const sameVariant = owned.SplitTestVariantID == null || UUIDsEqual(owned.SplitTestVariantID, planned.SplitTestVariantID);
         const ownedExp = owned.ExposureCount != null ? Number(owned.ExposureCount) : null;
         return {
             ...planned,
             SplitTestVariantID: owned.SplitTestVariantID ?? planned.SplitTestVariantID,
             SubjectKind: owned.SubjectKind, SubjectKey: owned.SubjectKey, EntityID: owned.EntityID, RecordID: owned.RecordID, PromotedFromVisitorID: owned.PromotedFromVisitorID,
-            ExposureCount: ownedExp != null ? Math.max(ownedExp, planned.ExposureCount ?? 0) : planned.ExposureCount,
-            FirstExposedAt: pickBoundaryDate(owned.FirstExposedAt, planned.FirstExposedAt, false),
-            LastExposedAt: pickBoundaryDate(owned.LastExposedAt, planned.LastExposedAt, true),
+            ExposureCount: sameVariant ? (ownedExp != null ? Math.max(ownedExp, planned.ExposureCount ?? 0) : planned.ExposureCount) : (ownedExp ?? 0),
+            FirstExposedAt: sameVariant ? pickBoundaryDate(owned.FirstExposedAt, planned.FirstExposedAt, false) : (owned.FirstExposedAt ?? null),
+            LastExposedAt: sameVariant ? pickBoundaryDate(owned.LastExposedAt, planned.LastExposedAt, true) : (owned.LastExposedAt ?? null),
         };
     }
     if (isAlignedAliasOf(owned, planned, promotedPrincipalsForTest)) {

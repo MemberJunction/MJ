@@ -1853,14 +1853,23 @@ function assertTeamPassesTelemetry(traffic, entry) {
     assert.equal(mine[0] ? new Date(mine[0].OccurredAt).getTime() : null, a.FirstExposedAt ? new Date(a.FirstExposedAt).getTime() : null, `assignment ${a.ID} FirstExposedAt matches`);
     assert.equal(mine.at(-1) ? new Date(mine.at(-1).OccurredAt).getTime() : null, a.LastExposedAt ? new Date(a.LastExposedAt).getTime() : null, `assignment ${a.ID} LastExposedAt matches`);
   }
+  const assignmentByVisitor = new Map(testAssignments.map((a) => [String(a.VisitorID).toLowerCase(), a]));
   const starts = testEvents.filter((e) => e.EventType === 'Checkout Start' && e.Channel === 'Product');
   const completes = testEvents.filter((e) => e.EventType === 'Checkout Complete' && e.Channel === 'Product');
   const errors = testEvents.filter((e) => e.EventType === 'Custom' && e.Channel === 'Product' && parseConfig(e.Properties)?.EventName === 'checkout-error');
   const bounces = testEvents.filter((e) => e.EventType === 'Custom' && e.Channel === 'Web' && parseConfig(e.Properties)?.EventName === 'bounce');
   assert.ok(starts.length > 0 && starts.length >= completes.length + errors.length, `teamPasses Checkout Start funnel (${starts.length}) covers completes + errors (${completes.length + errors.length})`);
   assert.ok(errors.length > 0 && bounces.length > 0, 'teamPasses carries positive bounce and checkout-error telemetry');
+  for (const s of starts) {
+    const a = assignmentByVisitor.get(String(s.VisitorID).toLowerCase());
+    assert.ok(a && (a.ExposureCount ?? 0) > 0 && a.FirstExposedAt, `Checkout Start ${s.ID} belongs to an exposed teamPasses assignee`);
+    assert.ok(UUIDsEqual(s.SplitTestVariantID, a.SplitTestVariantID), `Checkout Start ${s.ID} matches the visitor's assigned variant`);
+    assert.ok(new Date(s.OccurredAt).getTime() >= new Date(a.FirstExposedAt).getTime(), `Checkout Start ${s.ID} occurred at or after exposure`);
+  }
   const startsByVisitor = GroupByUUID(starts, (e) => e.VisitorID);
   for (const e of [...completes, ...errors]) {
+    const a = assignmentByVisitor.get(String(e.VisitorID).toLowerCase());
+    assert.ok(a && (a.ExposureCount ?? 0) > 0 && UUIDsEqual(e.SplitTestVariantID, a.SplitTestVariantID), `${e.ID} matches an exposed assignee on its variant`);
     const match = (startsByVisitor.Get(e.VisitorID) ?? []).some(
       (s) => UUIDsEqual(s.SplitTestVariantID, e.SplitTestVariantID) && s.SessionID === e.SessionID && new Date(s.OccurredAt).getTime() < new Date(e.OccurredAt).getTime(),
     );

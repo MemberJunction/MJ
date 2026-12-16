@@ -792,6 +792,20 @@ describe('Marketing Core cross-pillar check: 6-arm team-pass bandit', () => {
     const complete2 = wrongVariant.Events.find((e) => UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Checkout Complete');
     const start2 = wrongVariant.Events.find((e) => UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Checkout Start' && UUIDsEqual(e.VisitorID, complete2.VisitorID));
     start2.SplitTestVariantID = teamPassArmID('A');
-    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: wrongVariant }), /preceded by a Checkout Start/);
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: wrongVariant }), /Checkout Start .* matches the visitor's assigned variant|preceded by a Checkout Start/);
+
+    const preExposureStart = crossPillarTraffic();
+    const complete3 = preExposureStart.Events.find((e) => UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Checkout Complete');
+    const assignee3 = preExposureStart.Assignments.find((a) => UUIDsEqual(a.SplitTestID, testID) && UUIDsEqual(a.VisitorID, complete3.VisitorID));
+    const start3 = preExposureStart.Events.find((e) => UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Checkout Start' && UUIDsEqual(e.VisitorID, complete3.VisitorID));
+    start3.OccurredAt = new Date(assignee3.FirstExposedAt.getTime() - 1000);
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: preExposureStart }), /occurred at or after exposure/);
+
+    const orphanCheckout = crossPillarTraffic();
+    const errEvent = orphanCheckout.Events.find((e) => UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Custom' && e.Channel === 'Product');
+    const errStart = orphanCheckout.Events.find((e) => UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Checkout Start' && UUIDsEqual(e.VisitorID, errEvent.VisitorID));
+    errEvent.VisitorID = DeterministicUUID('visitor:nonexistent-orphan');
+    errStart.VisitorID = errEvent.VisitorID;
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: orphanCheckout }), /belongs to an exposed teamPasses assignee/);
   });
 });
