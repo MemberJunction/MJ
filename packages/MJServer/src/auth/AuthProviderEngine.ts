@@ -21,7 +21,11 @@ import {
   type PublicAuthProviderInfo
 } from '@memberjunction/core';
 import { MJAuthenticationProviderEntity } from '@memberjunction/core-entities';
-import { AuthProviderFactory } from '@memberjunction/auth-providers';
+import {
+  AuthProviderFactory,
+  IdentityDirectoryProviderFactory,
+  type IdentityDirectoryProviderConfig
+} from '@memberjunction/auth-providers';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { RecordRequireVerifiedEmailSetting } from './tokenEmailScreen.js';
 
@@ -101,10 +105,11 @@ export class AuthProviderEngine extends BaseEngine<AuthProviderEngine> {
 
     for (const row of this.Providers) {
       try {
-        const config = await this.buildProviderConfig(row, contextUser);
-        const provider = AuthProviderFactory.createProvider(config);
-        RecordRequireVerifiedEmailSetting(provider, config);
+        const { authConfig, secrets, additional } = await this.buildProviderConfig(row, contextUser);
+        const provider = AuthProviderFactory.createProvider(authConfig);
+        RecordRequireVerifiedEmailSetting(provider, authConfig);
         factory.register(provider);
+        this.tryRegisterDirectoryProvider(row, authConfig, secrets, additional);
         registered++;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -125,25 +130,83 @@ export class AuthProviderEngine extends BaseEngine<AuthProviderEngine> {
    * driver-specific blob happens to repeat — the columns are the reviewable, described surface,
    * and a JSON blob must not be able to silently redefine the issuer a token is validated against.
    */
-  private async buildProviderConfig(row: MJAuthenticationProviderEntity, contextUser?: UserInfo): Promise<AuthProviderConfig> {
+  private async buildProviderConfig(
+    row: MJAuthenticationProviderEntity,
+    contextUser?: UserInfo
+  ): Promise<{
+    authConfig: AuthProviderConfig;
+    secrets: Record<string, string>;
+    additional: Record<string, unknown>;
+  }> {
     const additional = this.parseJsonColumn(row.AdditionalConfiguration, row.Name, 'AdditionalConfiguration');
     const secrets = await this.resolveCredential(row, contextUser);
 
-    const config: AuthProviderConfig = {
+    const authConfig: AuthProviderConfig = {
       ...additional,
       ...secrets,
       name: row.Name,
       type: row.DriverClass
     };
 
-    if (row.ClientID) config.clientId = row.ClientID;
-    if (row.Domain) config.domain = row.Domain;
-    if (row.Issuer) config.issuer = row.Issuer;
-    if (row.Audience) config.audience = row.Audience;
-    if (row.JWKSUri) config.jwksUri = row.JWKSUri;
-    if (row.Scopes) config.scopes = this.parseScopes(row.Scopes);
+    if (row.ClientID) authConfig.clientId = row.ClientID;
+    if (row.Domain) authConfig.domain = row.Domain;
+    if (row.Issuer) authConfig.issuer = row.Issuer;
+    if (row.Audience) authConfig.audience = row.Audience;
+    if (row.JWKSUri) authConfig.jwksUri = row.JWKSUri;
+    if (row.Scopes) authConfig.scopes = this.parseScopes(row.Scopes);
 
-    return config;
+    return { authConfig, secrets, additional };
+  }
+
+  /**
+   * Registers a companion {@link BaseIdentityDirectoryProvider} when a metadata row's
+   * `DriverClass` has a registered directory driver AND the row carries valid management
+   * credentials (via `CredentialID` or `AdditionalConfiguration`). Auth-only rows without
+   * management credentials — or rows explicitly setting `AdditionalConfiguration.directoryEnabled: false` —
+   * are skipped silently.
+   *
+   * Decrypted `secrets` are spread AFTER `authConfig` so a confidential M2M credential's
+   * `clientId`/`managementClientId`/`graphClientId` is never clobbered by the browser SPA
+   * `row.ClientID` column.
+   */
+  private tryRegisterDirectoryProvider(
+    row: MJAuthenticationProviderEntity,
+    authConfig: AuthProviderConfig,
+    secrets: Record<string, string>,
+    additional: Record<string, unknown>
+  ): void {
+    if (!IdentityDirectoryProviderFactory.IsProviderTypeRegistered(row.DriverClass)) {
+      return;
+    }
+    if (additional['directoryEnabled'] === false) {
+      return;
+    }
+    if (Object.keys(secrets).length === 0 && Object.keys(additional).length === 0) {
+      return;
+    }
+
+    try {
+      const dirConfig: IdentityDirectoryProviderConfig = {
+        ...authConfig,
+        ...(row.ClientID ? { inviteClientId: row.ClientID } : {}),
+        ...secrets,
+        Name: row.Name,
+        Type: row.DriverClass,
+        DisplayName: row.DisplayName ?? row.Name,
+        // Re-apply modelled columns after secrets/AdditionalConfiguration so JSON/credential blobs
+        // cannot silently redefine ExpectedIssuer or Domain.
+        ExpectedIssuer: row.Issuer || undefined,
+        ...(row.Domain ? { domain: row.Domain } : {})
+      };
+      const dirProvider = IdentityDirectoryProviderFactory.CreateProvider(dirConfig);
+      if (!dirProvider.ValidateConfig()) {
+        return;
+      }
+      IdentityDirectoryProviderFactory.Instance.Register(dirProvider);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      LogError(`[Auth] Could not register identity directory provider '${row.Name}' (DriverClass '${row.DriverClass}'): ${message}`);
+    }
   }
 
   /**

@@ -243,12 +243,10 @@ See [`@memberjunction/auth-providers` README](README.md) and
 
 ## Scope & non-goals
 
-- **In scope:** WorkOS **AuthKit / User Management** (OIDC/JWT bearer login + validation). This is
-  the same OIDC/JWT model every other MJ provider uses.
-- **Out of scope (today):** WorkOS **SSO via SAML assertions** and **Directory Sync (SCIM)**
-  user provisioning as distinct flows. AuthKit can itself broker SSO connections behind its hosted
-  login, so SSO end-users still authenticate through the `workos` provider — but MJ does not parse
-  raw SAML assertions or run SCIM provisioning. Those would be a separate, larger effort.
+- **In scope:**
+  - WorkOS **AuthKit / User Management** OIDC/JWT bearer login + validation (`WorkOSProvider`), using the same OIDC/JWT model every other MJ auth provider uses.
+  - Outbound WorkOS **Organizations, Email Domains, Invitations, and User Provisioning/Deprovisioning** (`WorkOSDirectoryProvider`, registered on `BaseIdentityDirectoryProvider` under `'workos'`; configured via `WORKOS_API_KEY` or an `MJ: Authentication Providers` linked credential).
+- **Out of scope (today):** Raw **SAML assertion parsing** and inbound **SCIM Directory Sync** webhooks. AuthKit can itself broker SSO connections behind its hosted login so SSO end-users still authenticate through the `workos` provider.
 
 ---
 

@@ -753,6 +753,7 @@ export const GetUserPayload = async (
       email: sessionUser.Email,
       sessionId,
       emailVerified,
+      jwtClaims: Object.freeze({ ...payload }),
       ...(tokenExpiresAtMs !== undefined ? { tokenExpiresAtMs } : {}),
       ...(magicLinkScopes ? { magicLinkScopes } : {}),
     };

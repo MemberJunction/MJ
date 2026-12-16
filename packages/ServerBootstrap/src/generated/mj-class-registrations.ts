@@ -245,16 +245,20 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/auth-providers (9 classes)
+// @memberjunction/auth-providers (13 classes)
 import {
+    Auth0DirectoryProvider,
     Auth0Provider,
     CognitoProvider,
+    EntraDirectoryProvider,
     GoogleProvider,
+    GoogleWorkspaceDirectoryProvider,
     HostIdentityProvider,
     LocalDevProvider,
     MSALProvider,
     MagicLinkProvider,
     OktaProvider,
+    WorkOSDirectoryProvider,
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
@@ -2392,14 +2396,18 @@ const CLASS_REGISTRATIONS_0: any[] = [
     PineconeDatabase,
     QdrantDatabase,
     SQLServerVectorDatabase,
+    Auth0DirectoryProvider,
     Auth0Provider,
     CognitoProvider,
+    EntraDirectoryProvider,
     GoogleProvider,
+    GoogleWorkspaceDirectoryProvider,
     HostIdentityProvider,
     LocalDevProvider,
     MSALProvider,
     MagicLinkProvider,
     OktaProvider,
+    WorkOSDirectoryProvider,
     WorkOSProvider,
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -2514,14 +2522,14 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIPromptCategoryEntity,
     MJAIPromptEntity,
     MJAIPromptModelEntity,
-    MJAIPromptRunEntity,
-    MJAIPromptRunMediaEntity,
-    MJAIPromptTypeEntity,
-    MJAIRemoteBrowserProviderEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAIPromptRunEntity,
+    MJAIPromptRunMediaEntity,
+    MJAIPromptTypeEntity,
+    MJAIRemoteBrowserProviderEntity,
     MJAIResultCacheEntity,
     MJAISkillActionEntity,
     MJAISkillEntity,
@@ -2718,14 +2726,14 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEntityFieldEntityExtended,
     MJEntityFieldPermissionEntity,
     MJEntityFieldValueEntity,
-    MJEntityFormContributionEntity,
-    MJEntityFormOverrideEntity,
-    MJEntityIndexEntity,
-    MJEntityIndexFieldEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJEntityFormContributionEntity,
+    MJEntityFormOverrideEntity,
+    MJEntityIndexEntity,
+    MJEntityIndexFieldEntity,
     MJEntityOrganicKeyEntity,
     MJEntityOrganicKeyRelatedEntityEntity,
     MJEntityPermissionEntity,
@@ -2922,14 +2930,14 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJScopedNotificationConfigEntity,
     MJScopedPromptConfigEntity,
     MJScopedPromptPartEntity,
-    MJSearchExecutionLogEntity,
-    MJSearchProviderEntity,
-    MJSearchScopeEntity,
-    MJSearchScopeEntityEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJSearchExecutionLogEntity,
+    MJSearchProviderEntity,
+    MJSearchScopeEntity,
+    MJSearchScopeEntityEntity,
     MJSearchScopeExternalIndexEntity,
     MJSearchScopeGraphEntity,
     MJSearchScopePermissionEntity,
@@ -3126,14 +3134,14 @@ const CLASS_REGISTRATIONS_3: any[] = [
     CreateUserAction_actions_bizapps_lms,
     DetachTagsAction,
     EnrollUserAction,
-    GetBundlesAction,
-    GetCertificatesAction,
-    GetCourseAnalyticsAction,
-    GetLearnWorldsBulkDataAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    GetBundlesAction,
+    GetCertificatesAction,
+    GetCourseAnalyticsAction,
+    GetLearnWorldsBulkDataAction,
     GetLearnWorldsCourseDetailsAction,
     GetLearnWorldsCoursesAction,
     GetLearnWorldsUserDetailsAction,
@@ -3330,14 +3338,14 @@ const CLASS_REGISTRATIONS_4: any[] = [
     HtmlContentCleaner,
     PagedContentSegmenter,
     PlainTextContentCleaner,
-    SemanticTextSegmenter,
-    StructuralTextSegmenter,
-    TranscriptSegmenter,
-    DecisionReasoningProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    SemanticTextSegmenter,
+    StructuralTextSegmenter,
+    TranscriptSegmenter,
+    DecisionReasoningProvider,
     DecisionThenPromptReasoningProvider,
     PromptReasoningProvider,
     ConsentEvidenceRuleDriver,
@@ -3534,14 +3542,14 @@ const CLASS_REGISTRATIONS_5: any[] = [
     TaskGraphGetStatusServerOperation,
     TaskGraphOverrideEdgeServerOperation,
     TaskGraphPauseServerOperation,
-    TaskGraphResumeServerOperation,
-    TaskGraphRetryTaskServerOperation,
-    TaskGraphSetBreakpointsServerOperation,
-    TaskGraphSkipTaskServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    TaskGraphResumeServerOperation,
+    TaskGraphRetryTaskServerOperation,
+    TaskGraphSetBreakpointsServerOperation,
+    TaskGraphSkipTaskServerOperation,
     TaskGraphStepServerOperation,
     TaskGraphSubmitServerOperation,
     TaskGraphUpdateTaskInputServerOperation,
@@ -3738,14 +3746,14 @@ const CLASS_REGISTRATIONS_6: any[] = [
     DeleteScheduledJobAction,
     ExecuteScheduledJobNowAction,
     GetScheduledJobStatisticsAction,
-    QueryScheduledJobsAction,
-    UpdateScheduledJobAction,
-    AgentEvalDriver,
-    DecisionEvalDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    QueryScheduledJobsAction,
+    UpdateScheduledJobAction,
+    AgentEvalDriver,
+    DecisionEvalDriver,
     PromptEvalDriver,
     RubricCalibrationTestDriver,
     ComputerUseAction,
@@ -3942,14 +3950,14 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ListMyAgentRoutinesAction,
     ListMyPendingApprovalsAction,
     ListObjectsAction,
-    ListStorageAccountsAction,
-    ListUserViewsAction,
-    ListWorkspaceArtifactsAction,
-    LoadAgentSpecAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    ListStorageAccountsAction,
+    ListUserViewsAction,
+    ListWorkspaceArtifactsAction,
+    LoadAgentSpecAction,
     LoopAction,
     MCPToolAction,
     ManageAgentSuggestionsAction,
@@ -4119,7 +4127,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1750;
+export const CLASS_REGISTRATIONS_COUNT = 1754;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

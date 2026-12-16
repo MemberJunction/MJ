@@ -1,6 +1,6 @@
 import { configInfo } from '../config.js';
 import { AuthProviderConfig, LogError, LogStatus, LogStatusEx, UserInfo, type IMetadataProvider } from '@memberjunction/core';
-import { AuthProviderFactory, LocalDevProvider } from '@memberjunction/auth-providers';
+import { AuthProviderFactory, IdentityDirectoryProviderFactory, LocalDevProvider } from '@memberjunction/auth-providers';
 import { AuthProviderEngine } from './AuthProviderEngine.js';
 import { RecordRequireVerifiedEmailSetting } from './tokenEmailScreen.js';
 
@@ -42,7 +42,7 @@ export function AssertLocalDevAuthAllowed(env: NodeJS.ProcessEnv = process.env):
  * {@link initializeAuthProvidersFromMetadata}, which runs later in startup once a database
  * connection and a system user exist.
  */
-export function InitializeAuthProviders(): void {
+export function InitializeAuthProviders(options?: { includeDirectoryProviders?: boolean }): void {
   AssertLocalDevAuthAllowed();
 
   const factory = AuthProviderFactory.Instance;
@@ -99,14 +99,56 @@ export function InitializeAuthProviders(): void {
     }
   }
 
+  // Initialize identity directory providers from environment variables so outbound
+  // directory/provisioning operations (WorkOS, Auth0, Entra, Google, or custom plugins)
+  // are ready alongside inbound token verification. Lazy JWKS lookups pass
+  // `{ includeDirectoryProviders: false }` so they do not wipe metadata-registered
+  // directory providers or active OAuth token caches.
+  if (options?.includeDirectoryProviders !== false) {
+    InitializeIdentityDirectoryProviders();
+  }
+
   // NOTE: the "no providers configured" check deliberately does NOT live here any more — see
   // validateAuthProvidersRegistered(). A metadata-only deployment legitimately has an empty
   // authProviders array at this point, and erroring here would cry wolf on every boot.
 }
 
+/**
+ * Discovers and registers configured identity directory providers from environment variables
+ * via {@link IdentityDirectoryProviderFactory.DiscoverFromEnvironment}.
+ *
+ * Metadata rows in `MJ: Authentication Providers` with linked management credentials are
+ * layered on top by {@link AuthProviderEngine.RegisterAll}.
+ */
+export function InitializeIdentityDirectoryProviders(env: NodeJS.ProcessEnv = process.env): number {
+  const factory = IdentityDirectoryProviderFactory.Instance;
+  factory.Clear();
+
+  const discovered = IdentityDirectoryProviderFactory.DiscoverFromEnvironment(env);
+  const registeredNames: string[] = [];
+  for (const dirConfig of discovered) {
+    try {
+      const provider = IdentityDirectoryProviderFactory.CreateProvider(dirConfig);
+      factory.Register(provider);
+      registeredNames.push(dirConfig.Name);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      LogError(`Failed to initialize identity directory provider ${dirConfig.Name}: ${message}`);
+    }
+  }
+
+  if (registeredNames.length > 0) {
+    LogStatusEx({
+      message: `[Auth] Configured ${registeredNames.length} identity directory provider(s) from environment variables: ${registeredNames.join(', ')}`,
+      verboseOnly: true
+    });
+  }
+  return registeredNames.length;
+}
+
 /** @deprecated Use {@link InitializeAuthProviders}. */
-export function initializeAuthProviders(): void {
-  return InitializeAuthProviders();
+export function initializeAuthProviders(options?: { includeDirectoryProviders?: boolean }): void {
+  return InitializeAuthProviders(options);
 }
 
 /**
