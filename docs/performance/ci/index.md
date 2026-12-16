@@ -67,6 +67,25 @@ The [trial](../../../.github/workflows/ci-cold-build-trial.yml) uses standard ru
 
 Both paths run the original root build and verify the regenerated manifests. The aggregate checks task identity, dependency edges and hashes and requires local hits for the first phase. Only same-attempt archives and a task inventory travel between workers. Compare the control with the full interval from first parallel worker start through aggregate completion, including setup and transfer. Sum all three candidate jobs when reporting runner use. A faster compilation phase alone cannot justify switching production.
 
+### Hosted result
+
+In [the first trial](https://github.com/MemberJunction/MJ/actions/runs/49685194824), the standard build finished 19 seconds sooner and used 12 fewer runner-minutes. Keep the current production build. The small time difference is within ordinary runner variation. The extra runner cost is substantial.
+
+| Cold path | Elapsed | Runner-minutes |
+| --- | ---: | ---: |
+| [Standard](https://github.com/MemberJunction/MJ/actions/runs/49685194824/job/153044588697) | 16m 34s | 16.57 |
+| [Split with final verification](https://github.com/MemberJunction/MJ/actions/runs/49685194824/job/153051741720) | 16m 53s | 28.57 |
+
+The [server worker](https://github.com/MemberJunction/MJ/actions/runs/49685194824/job/153044588291) built 263 tasks in a 13m 09s job. The [Angular worker](https://github.com/MemberJunction/MJ/actions/runs/49685194824/job/153044588724) built 155 tasks in 11m 44s. They duplicated 51 tasks. After a two-second gap the final job took another 3m 41s. It restored all 367 first-phase tasks from those archives and passed the regenerated manifest checks. The Angular worker reported three prebuild fallbacks because the CLI was unavailable until the final job. Matching hashes and clean committed manifests alone cannot establish byte-for-byte equality for every output.
+
+## Overlapping merges and cache availability
+
+On [one PR build](https://github.com/MemberJunction/MJ/actions/runs/49685194770/job/153044663145), all 367 first-phase package names and hashes matched the [push build](https://github.com/MemberJunction/MJ/actions/runs/49683343536/job/153038243666) for its base. The PR restored an older cache at 00:39:46 UTC on December 16, 2026. It reused 109 tasks and ran 258 again. The new cache was ready at 00:45:31. Only nine seconds separated the end of the push postbuild from the start of PR cache lookup.
+
+In a sample of 170 PR unit workflows and 27 pushes over approximately 24 hours, 25 first-attempt PR builds succeeded after starting and checking the cache while a push was still preparing its seed. We compared cache misses with first-phase package names and hashes on each overlapping push. Only three PR builds had matching misses and looked up the cache after the push postbuild finished. The windows for early publication were 9, 91 and 241 seconds for 258, 7 and 275 matching misses respectively. These are potential cache hits. Realizing them would also require validation and upload to finish during that window.
+
+Keep merges independent. Before introducing an extra cache publication, measure the time it becomes available, effective cache hits, runner time and transfer cost across multiple overlapping merges. Preserve type checks and the existing verified cache fallback.
+
 ## Local verification
 
 ```sh
