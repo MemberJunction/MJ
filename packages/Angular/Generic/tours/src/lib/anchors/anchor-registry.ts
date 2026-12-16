@@ -347,6 +347,21 @@ export function IsElementVisible(el: HTMLElement): boolean {
       return false;
     }
   }
+  if (typeof el.getBoundingClientRect === 'function') {
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 && rect.height <= 0) {
+      const hasRealLayout =
+        typeof document !== 'undefined' &&
+        document.documentElement != null &&
+        document.documentElement.getBoundingClientRect().width > 0;
+      const hasCustomRect =
+        typeof HTMLElement !== 'undefined' &&
+        el.getBoundingClientRect !== HTMLElement.prototype.getBoundingClientRect;
+      if (hasRealLayout || hasCustomRect) {
+        return false;
+      }
+    }
+  }
   return true;
 }
 

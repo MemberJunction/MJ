@@ -217,6 +217,39 @@ describe('OverlayTourPresenterComponent', () => {
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
     expect(nextSpy).not.toHaveBeenCalled();
 
+    // Dialog semantics live on #floatingDialog wrapping BOTH step content and voice dock, with zero nested dialogs
+    const dialogs = fixture.nativeElement.querySelectorAll('[role="dialog"]');
+    expect(dialogs.length).toBe(1);
+    const outerDialog = dialogs[0] as HTMLElement;
+    expect(outerDialog.classList.contains('mjt-dialog')).toBe(true);
+    expect(outerDialog.getAttribute('aria-modal')).toBe('true');
+    expect(outerDialog.querySelector('mj-tour-voice-dock')).not.toBeNull();
+    expect(outerDialog.getAttribute('aria-labelledby')).toBe('mjt-heading-step-spotlight');
+
+    // Arrow keys inside an arrow-navigable widget (role="radio") must NOT hijack navigation
+    const radio = document.createElement('button');
+    radio.setAttribute('role', 'radio');
+    outerDialog.appendChild(radio);
+    radio.focus();
+    nextSpy.mockClear();
+    radio.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect(nextSpy).not.toHaveBeenCalled();
+
+    // On a non-modal step, Escape outside the tour dialog must NOT dismiss the tour
+    const dismissSpy = vi.fn();
+    fixture.componentInstance.DismissRequested.subscribe(dismissSpy);
+    const nonModalStep = makeStep('Action', 'bottom');
+    fixture.componentRef.setInput('Session', makeSession(nonModalStep));
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    fixture.detectChanges();
+
+    const externalMenu = document.createElement('button');
+    document.body.appendChild(externalMenu);
+    externalMenu.focus();
+    externalMenu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(dismissSpy).not.toHaveBeenCalled();
+
     fixture.destroy();
   });
 });

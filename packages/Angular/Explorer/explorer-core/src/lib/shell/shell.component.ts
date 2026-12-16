@@ -13,7 +13,9 @@ import {
   WorkspaceTab,
   AppAccessResult,
   NavItem,
-  NOTETAKER_APPLICATION_ID
+  NOTETAKER_APPLICATION_ID,
+  MEET_APPLICATION_ID,
+  MeetActiveSessionService
 } from '@memberjunction/ng-base-application';
 import { Metadata, EntityInfo, LogStatus, LogError, StartupManager, CompositeKey, EncodeNewRecordValuesForURL, IsNewEntityRecordUrlId, NEW_ENTITY_RECORD_URL_ID, NEW_RECORD_VALUES_QUERY_PARAM, RecordUrlMatchesTab, ResourceUrlsEquivalent } from '@memberjunction/core';
 import { MJEventType, MJGlobal, uuidv4 , UUIDsEqual } from '@memberjunction/global';
@@ -62,6 +64,7 @@ import {
   ExplorerTourHost,
 } from '../tours/explorer-tour-host.service';
 import {
+  ComputeTypicalTourStepCount,
   TourDefinition,
   TourPreferences,
   TourSessionGuideMode,
@@ -125,6 +128,56 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       return;
     }
     await this.OnAppSwitch(NOTETAKER_APPLICATION_ID);
+  }
+
+  /** Optional singleton tracking an active live Meet LiveKit call across Explorer navigation. */
+  private readonly meetActiveSession = inject(MeetActiveSessionService, { optional: true });
+
+  /** True when the user is currently viewing the active MJ Meet call workspace tab. */
+  public get IsViewingMeetCallTab(): boolean {
+    if (this.IsViewingSystemTab) {
+      return false;
+    }
+    const activeCall = this.meetActiveSession?.Current;
+    const targetAppId = MEET_APPLICATION_ID;
+    const config = this.workspaceManager?.GetConfiguration?.();
+    if (config?.activeTabId && Array.isArray(config.tabs)) {
+      const activeTab = config.tabs.find((t) => t.id === config.activeTabId);
+      if (activeTab && activeCall) {
+        const driverMatches = activeTab.configuration?.['driverClass'] === activeCall.SourceDriverClass;
+        if (driverMatches) {
+          return true;
+        }
+        return UUIDsEqual(activeTab.applicationId, targetAppId) && !IsRecordsRegionTab(activeTab.configuration);
+      }
+      if (activeTab) {
+        return UUIDsEqual(activeTab.applicationId, targetAppId) && !IsRecordsRegionTab(activeTab.configuration);
+      }
+    }
+    return Boolean(this.ActiveApp && UUIDsEqual(this.ActiveApp.ID, targetAppId));
+  }
+
+  /** Switches directly back to the tab hosting the currently active MJ Meet call. */
+  public async OnReturnToMeetCall(): Promise<void> {
+    const activeCall = this.meetActiveSession?.Current;
+    const config = this.workspaceManager?.GetConfiguration?.();
+    const existingTab = config?.tabs?.find((t) => {
+      if (IsRecordsRegionTab(t.configuration)) {
+        return false;
+      }
+      if (activeCall?.SourceDriverClass && t.configuration?.['driverClass'] === activeCall.SourceDriverClass) {
+        return true;
+      }
+      return UUIDsEqual(t.applicationId, MEET_APPLICATION_ID);
+    });
+    if (existingTab) {
+      if (!this.ActiveApp || !UUIDsEqual(this.ActiveApp.ID, existingTab.applicationId)) {
+        await this.appManager.SetActiveApp(existingTab.applicationId);
+      }
+      this.workspaceManager.SetActiveTab(existingTab.id);
+      return;
+    }
+    await this.OnAppSwitch(MEET_APPLICATION_ID);
   }
 
   /** @deprecated Use {@link ActiveApp}. */
@@ -930,10 +983,16 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   public ToursMenuOpen = false;
   public ToursLoading = false;
   public ActiveTourView: TourSessionView | null = null;
-  public SuggestedTours: Array<{ Tour: TourDefinition; RecommendedPrerequisites?: string[] }> = [];
+  public SuggestedTours: Array<{
+    Tour: TourDefinition;
+    RecommendedPrerequisites?: string[];
+    Completed?: boolean;
+    InProgress?: boolean;
+  }> = [];
   public AllAppTourGroups: ExplorerAppTourGroup[] = [];
   public ToursPopoverTab: 'screen' | 'all' | 'paths' = 'screen';
   public LauncherLearningPaths: ExplorerLearningPathSummary[] = [];
+  public ExpandedLearningPathIds = new Set<string>();
   public TourPrefs: TourPreferences = { ...DEFAULT_TOUR_PREFERENCES };
   public readonly TourGuideModeOptions: TourSessionGuideMode[] = ['Visual', 'Chat', 'Voice'];
   public TourVoiceGuideAvailable = false;
@@ -4700,9 +4759,40 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
         this.tourHost.GetAllToursByApplication(),
         this.tourHost.GetLearningPathSummaries(),
       ]);
-      this.SuggestedTours = suggested.slice(0, 8);
+      const statusByTourKey = new Map<string, { Completed: boolean; InProgress: boolean }>();
+      for (const grp of allGroups) {
+        for (const item of grp.Tours) {
+          statusByTourKey.set(item.Tour.TourKey, {
+            Completed: item.Completed,
+            InProgress: item.InProgress,
+          });
+        }
+      }
+      this.SuggestedTours = suggested.slice(0, 8).map((entry) => {
+        const st = statusByTourKey.get(entry.Tour.TourKey);
+        return {
+          ...entry,
+          Completed: st?.Completed ?? false,
+          InProgress: st?.InProgress ?? false,
+        };
+      });
       this.AllAppTourGroups = allGroups;
-      this.LauncherLearningPaths = paths;
+      this.LauncherLearningPaths = [...paths].sort((a, b) => {
+        const aInProgress = a.PercentComplete > 0 && a.PercentComplete < 100;
+        const bInProgress = b.PercentComplete > 0 && b.PercentComplete < 100;
+        if (aInProgress !== bInProgress) return aInProgress ? -1 : 1;
+        const aEssentials = a.Path.PathKey === 'core.essentials' || a.Path.Name === 'MJ Essentials';
+        const bEssentials = b.Path.PathKey === 'core.essentials' || b.Path.Name === 'MJ Essentials';
+        if (aEssentials !== bEssentials) return aEssentials ? -1 : 1;
+        return a.Path.Name.localeCompare(b.Path.Name);
+      });
+      const nextExpanded = new Set<string>();
+      for (const lp of this.LauncherLearningPaths) {
+        if (lp.PercentComplete > 0 && lp.PercentComplete < 100) {
+          nextExpanded.add((lp.Path.ID ?? lp.Path.PathKey).toLowerCase());
+        }
+      }
+      this.ExpandedLearningPathIds = nextExpanded;
       if (this.SuggestedTours.length === 0 && this.AllAppTourGroups.length > 0 && this.ToursPopoverTab === 'screen') {
         this.ToursPopoverTab = 'all';
       }
@@ -4720,6 +4810,30 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     this.ToursMenuOpen = false;
     this.cdr.markForCheck();
     void this.tourHost?.StartTour(tourKey, { LaunchSource: 'Launcher' });
+  }
+
+  public GetTourPathStepCount(tour: TourDefinition): number {
+    return ComputeTypicalTourStepCount(tour);
+  }
+
+  public IsLearningPathExpanded(pathKeyOrId: string | undefined): boolean {
+    if (!pathKeyOrId) {
+      return false;
+    }
+    return this.ExpandedLearningPathIds.has(pathKeyOrId.toLowerCase());
+  }
+
+  public ToggleLearningPathExpanded(pathKeyOrId: string | undefined): void {
+    if (!pathKeyOrId) {
+      return;
+    }
+    const key = pathKeyOrId.toLowerCase();
+    if (this.ExpandedLearningPathIds.has(key)) {
+      this.ExpandedLearningPathIds.delete(key);
+    } else {
+      this.ExpandedLearningPathIds.add(key);
+    }
+    this.cdr.markForCheck();
   }
 
   public ResumeLauncherTour(): void {

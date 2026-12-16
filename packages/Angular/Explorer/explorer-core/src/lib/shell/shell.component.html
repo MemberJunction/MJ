@@ -35,7 +35,7 @@
             class="nav-bar-app-btn"
             [class.active]="IsActiveApp(app)"
             [attr.aria-current]="IsActiveApp(app) ? 'true' : null"
-            [attr.data-mj-tour-anchor]="app.Name === 'Home' ? 'core.shell.home' : null"
+            [attr.data-mj-tour-anchor]="app.Name === 'Home' ? 'core.shell.home' : (app.Name === 'Chat' ? 'core.shell.chat' : null)"
             [title]="app.Name"
             [style.--app-color]="app.GetColor()"
             (click)="onNavBarAppClick(app, $event)"
@@ -111,7 +111,7 @@
             <kbd class="search-btn-kbd desktop-only" aria-hidden="true">{{ OmnibarShortcutLabel }}</kbd>
           </button>
         } @else {
-          <div class="shell-search-bar desktop-only">
+          <div class="shell-search-bar desktop-only" data-mj-tour-anchor="core.shell.omnibar">
             <mj-search-composite
               #shellSearchComposite
               Placeholder="Search everything..."
@@ -130,6 +130,7 @@
             </mj-search-composite>
           </div>
           <button class="search-btn search-btn-mobile" title="Search everything"
+            data-mj-tour-anchor="core.shell.omnibar"
             [attr.aria-label]="'Search everything (' + OmnibarShortcutLabel + ')'"
             (click)="OnHeaderSearchClick()">
             <i class="fa-solid fa-magnifying-glass"></i>
@@ -223,6 +224,7 @@
               class="nav-bar-app-btn"
               [class.active]="IsActiveApp(app)"
               [attr.aria-current]="IsActiveApp(app) ? 'true' : null"
+              [attr.data-mj-tour-anchor]="app.Name === 'Chat' ? 'core.shell.chat' : (app.Name === 'Home' ? 'core.shell.home' : null)"
               [title]="app.Name"
               [style.--app-color]="app.GetColor()"
               (click)="onNavBarAppClick(app, $event)"
@@ -407,12 +409,19 @@
                             <button type="button" class="tours-item-row" (click)="StartLauncherTour(entry.Tour.TourKey)">
                               <span class="tours-item-icon"><i class="fa-solid fa-compass" aria-hidden="true"></i></span>
                               <span class="tours-item-copy">
-                                <span class="tours-item-name">{{ entry.Tour.Name }}</span>
+                                <span class="tours-item-name-row">
+                                  <span class="tours-item-name">{{ entry.Tour.Name }}</span>
+                                  @if (entry.Completed) {
+                                    <span class="tours-status-badge is-completed">✓ Completed</span>
+                                  } @else if (entry.InProgress) {
+                                    <span class="tours-status-badge is-in-progress">In Progress</span>
+                                  }
+                                </span>
                                 @if (entry.Tour.Description) {
                                   <span class="tours-item-desc">{{ entry.Tour.Description }}</span>
                                 }
                                 <span class="tours-item-meta">
-                                  {{ entry.Tour.Steps.length }} steps
+                                  {{ GetTourPathStepCount(entry.Tour) }} steps
                                   @if (entry.Tour.EstimatedMinutes) {
                                     · ~{{ entry.Tour.EstimatedMinutes }} min
                                   }
@@ -449,7 +458,7 @@
                                     <span class="tours-item-desc">{{ item.Tour.Description }}</span>
                                   }
                                   <span class="tours-item-meta">
-                                    {{ item.Tour.Steps.length }} steps
+                                    {{ GetTourPathStepCount(item.Tour) }} steps
                                     @if (item.Tour.EstimatedMinutes) {
                                       · ~{{ item.Tour.EstimatedMinutes }} min
                                     }
@@ -472,28 +481,36 @@
                         <div class="tours-path-list">
                           @for (lp of LauncherLearningPaths; track lp.Path.ID) {
                             <div class="tours-path-row">
-                              <div class="tours-path-head">
-                                <span class="tours-path-name">{{ lp.Path.Name }}</span>
+                              <button
+                                type="button"
+                                class="tours-path-head tours-path-toggle"
+                                [attr.aria-expanded]="IsLearningPathExpanded(lp.Path.ID ?? lp.Path.PathKey)"
+                                (click)="ToggleLearningPathExpanded(lp.Path.ID ?? lp.Path.PathKey)">
+                                <span class="tours-path-name">
+                                  <i [class]="IsLearningPathExpanded(lp.Path.ID ?? lp.Path.PathKey) ? 'fa-solid fa-chevron-down' : 'fa-solid fa-chevron-right'" aria-hidden="true"></i>
+                                  {{ lp.Path.Name }}
+                                </span>
                                 <span class="tours-path-pct">{{ lp.CompletedCount }}/{{ lp.TotalCount }}</span>
-                              </div>
+                              </button>
                               @if (lp.Path.Description) {
                                 <div class="tours-item-desc">{{ lp.Path.Description }}</div>
                               }
                               <div class="tours-path-bar" role="progressbar" [attr.aria-valuenow]="lp.PercentComplete" aria-valuemin="0" aria-valuemax="100">
                                 <div class="tours-path-bar-fill" [style.width.%]="lp.PercentComplete"></div>
                               </div>
-                              <div class="tours-path-checklist">
-                                @for (stepTour of lp.Tours; track stepTour.TourKey) {
-                                  <button type="button" class="tours-path-tour-btn" (click)="StartLauncherTour(stepTour.TourKey)">
-                                    <i [class]="stepTour.Completed ? 'fa-solid fa-circle-check is-done' : stepTour.InProgress ? 'fa-solid fa-circle-half-stroke is-active' : 'fa-regular fa-circle'" aria-hidden="true"></i>
-                                    <span class="tours-path-tour-name">{{ stepTour.Name }}</span>
-                                    <span class="tours-path-tour-cta">{{ stepTour.Completed ? 'Replay' : stepTour.InProgress ? 'Resume' : 'Start' }}</span>
-                                  </button>
-                                }
-                              </div>
-                              @if (lp.NextTourKey) {
+                              @if (IsLearningPathExpanded(lp.Path.ID ?? lp.Path.PathKey)) {
+                                <div class="tours-path-checklist">
+                                  @for (stepTour of lp.Tours; track stepTour.TourKey) {
+                                    <button type="button" class="tours-path-tour-btn" (click)="StartLauncherTour(stepTour.TourKey)">
+                                      <i [class]="stepTour.Completed ? 'fa-solid fa-circle-check is-done' : stepTour.InProgress ? 'fa-solid fa-circle-half-stroke is-active' : 'fa-regular fa-circle'" aria-hidden="true"></i>
+                                      <span class="tours-path-tour-name">{{ stepTour.Name }}</span>
+                                      <i class="fa-solid fa-chevron-right tours-item-arrow" aria-hidden="true"></i>
+                                    </button>
+                                  }
+                                </div>
+                              } @else if (lp.NextTourKey) {
                                 <button type="button" class="tours-path-next" (click)="StartLauncherTour(lp.NextTourKey)">
-                                  <i class="fa-solid fa-play" aria-hidden="true"></i> Continue: {{ lp.NextTourName }}
+                                  <i class="fa-solid fa-play" aria-hidden="true"></i> {{ lp.PercentComplete > 0 ? 'Continue' : 'Start' }}: {{ lp.NextTourName }}
                                 </button>
                               }
                             </div>
@@ -791,3 +808,9 @@
 
 <!-- Generic User Impersonation Dialog ("View As User...") -->
 <mj-user-impersonation-dialog></mj-user-impersonation-dialog>
+
+<!-- Persistent Explorer-wide Floating PiP overlay for an active MJ Meet call -->
+<mj-meet-floating-pip
+  [Hidden]="IsViewingMeetCallTab"
+  (ReturnRequested)="OnReturnToMeetCall()">
+</mj-meet-floating-pip>

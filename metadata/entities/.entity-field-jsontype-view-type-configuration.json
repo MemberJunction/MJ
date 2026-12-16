@@ -23,6 +23,10 @@
           ],
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: View Types&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-14T19:03:42.389Z",
+            "checksum": "ccb6bbd60af2e2df0b616c05899777c8dd085581d8777834169c8557737d685e"
           }
         }
       ]

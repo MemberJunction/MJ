@@ -27,10 +27,10 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
   template: `
     <div
       class="mjt-step-content"
-      role="dialog"
-      aria-modal="true"
-      [attr.aria-labelledby]="StepHeadingId"
-      [attr.aria-describedby]="Step.Body ? StepBodyId : null"
+      [attr.role]="HostedInDialog ? null : 'dialog'"
+      [attr.aria-modal]="HostedInDialog ? null : 'true'"
+      [attr.aria-labelledby]="HostedInDialog ? null : StepHeadingId"
+      [attr.aria-describedby]="HostedInDialog ? null : (Step.Body ? StepBodyId : null)"
     >
       @if (IsWelcomeHero) {
         <div class="mjt-hero-banner">
@@ -102,7 +102,7 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
         </div>
       }
 
-      <div class="mjt-footer">
+      <div class="mjt-footer" [attr.aria-busy]="Session.IsTransitioning ? 'true' : null">
         <div class="mjt-footer-meta">
           @if (ShowProgress) {
             <mj-tour-progress-rail
@@ -112,11 +112,23 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
           }
         </div>
         <div class="mjt-footer-actions">
+          @if (!IsLastStep) {
+            <button
+              type="button"
+              mjButton
+              variant="flat"
+              [disabled]="!!Session.IsTransitioning"
+              (click)="OnDismiss()"
+            >
+              {{ SecondaryLabel }}
+            </button>
+          }
           @if (ShowNextTourButton) {
             <button
               type="button"
               mjButton
               variant="secondary"
+              [disabled]="!!Session.IsTransitioning"
               (click)="OnStartNextTour()"
             >
               Start next tour
@@ -127,6 +139,7 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
               type="button"
               mjButton
               variant="secondary"
+              [disabled]="!!Session.IsTransitioning"
               (click)="OnBack()"
             >
               Back
@@ -136,17 +149,10 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
             type="button"
             mjButton
             variant="primary"
+            [disabled]="!!Session.IsTransitioning"
             (click)="OnPrimary()"
           >
-            {{ PrimaryLabel }}
-          </button>
-          <button
-            type="button"
-            mjButton
-            variant="flat"
-            (click)="OnDismiss()"
-          >
-            {{ SecondaryLabel }}
+            {{ Session.IsTransitioning ? 'Loading…' : PrimaryLabel }}
           </button>
         </div>
       </div>
@@ -209,6 +215,16 @@ export class ModalStepRenderer extends BaseTourStepRenderer<IModalStepConfig> im
       ? (this.Step.IsLastStep ?? this.Step.StepIndex >= this.Step.TotalSteps - 1)
       : false;
     return isLast ? 'Done' : 'Get started';
+  }
+
+  public get IsLastStep(): boolean {
+    if (!this.Step) {
+      return false;
+    }
+    if (this.Step.Configuration?.Variant === 'summary') {
+      return true;
+    }
+    return this.Step.IsLastStep ?? this.Step.StepIndex >= this.Step.TotalSteps - 1;
   }
 
   public get SecondaryLabel(): string {

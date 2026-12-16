@@ -135,7 +135,7 @@
                     <td>
                       <span class="mj-role-count-badge">
                         <i class="fa-solid fa-user-shield"></i>
-                        <span>{{ row.roleCount === 0 ? 'All Users' : row.roleCount + ' Role(s)' }}</span>
+                        <span>{{ row.accessSummary }}</span>
                       </span>
                     </td>
                     <td class="mj-text-right">
@@ -332,8 +332,14 @@
       <div class="mj-form-group">
         <label class="mj-form-label">Role Access Permissions</label>
         <div class="mj-form-hint">
-          Select specific roles permitted to access this storage account. If no roles are selected, all authorized users have access.
+          Select the roles permitted to use this storage account. An account with no grants of any kind is open to every user.
         </div>
+        @if (EditingAccountUneditedGrantsNote; as note) {
+          <div class="mj-form-hint mj-unedited-grants-note">
+            <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+            {{ note }}
+          </div>
+        }
         <div class="mj-roles-checklist">
           @for (role of Roles; track role.ID) {
             <label class="mj-role-check-item">

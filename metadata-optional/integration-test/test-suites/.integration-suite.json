@@ -3103,8 +3103,19 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT239 - Guided Tours Server Lifecycle and Persistence",
+            "TestID": "@lookup:MJ: Tests.Name=IT239 - AI Configuration Vendor Ranking and CLI Failover",
             "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "C6B6F980-4CEA-416B-8DFB-C4AAB7982820"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT240 - Guided Tours Server Lifecycle and Persistence",
+            "Sequence": 50,
             "Status": "Active"
           },
           "primaryKey": {

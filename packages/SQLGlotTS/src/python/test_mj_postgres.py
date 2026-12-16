@@ -683,7 +683,8 @@ check("sys.columns existence guard → information_schema.columns (no sys.* emit
       "    ALTER TABLE ${flyway:defaultSchema}.Foo ADD Bar INT NULL;\n"
       "END",
       must_contain=["DO $$", "NOT EXISTS (SELECT 1 FROM information_schema.columns",
-                    "table_schema = '${flyway:defaultSchema}'", "table_name = 'Foo'",
+                    "table_schema = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace('${flyway:defaultSchema}'))",
+                    "table_name = 'Foo'",
                     "column_name = 'Bar'", 'ADD COLUMN "Bar" INT'],
       must_not_contain=["sys.", "OBJECT_ID"])
 
@@ -704,7 +705,8 @@ check("sys.indexes guard → pg_indexes",
       "BEGIN\n"
       "    CREATE INDEX IDX_AUTO_MJ_FKEY_Entity_ParentID ON [${flyway:defaultSchema}].[Entity] ([ParentID]);\n"
       "END",
-      must_contain=["pg_indexes", "schemaname = '${flyway:defaultSchema}'",
+      must_contain=["pg_indexes",
+                    "schemaname = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace('${flyway:defaultSchema}'))",
                     "tablename = 'Entity'", "indexname = 'IDX_AUTO_MJ_FKEY_Entity_ParentID'",
                     "CREATE INDEX"],
       must_not_contain=["sys.", "OBJECT_ID"])
@@ -728,7 +730,8 @@ check("block-less IF NOT EXISTS(sys.indexes) CREATE INDEX → pg_indexes DO bloc
       "      AND object_id = OBJECT_ID('${flyway:defaultSchema}.CompanyIntegrationRun'))\n"
       "    CREATE INDEX IDX_AUTO_MJ_FKEY_CompanyIntegrationRun_ScheduledJobRunID\n"
       "        ON ${flyway:defaultSchema}.CompanyIntegrationRun ([ScheduledJobRunID]);",
-      must_contain=["DO $$", "pg_indexes", "schemaname = '${flyway:defaultSchema}'",
+      must_contain=["DO $$", "pg_indexes",
+                    "schemaname = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace('${flyway:defaultSchema}'))",
                     "tablename = 'CompanyIntegrationRun'",
                     "indexname = 'IDX_AUTO_MJ_FKEY_CompanyIntegrationRun_ScheduledJobRunID'",
                     "CREATE INDEX", "END IF;"],
@@ -1347,6 +1350,463 @@ check("INSERT ... SELECT coerces known BIT columns (bare & aliased 1/0) to TRUE/
       "SELECT 1, 0, 1 AS IsPrimaryKey, 0 AS IsDeleted, 1 AS Sequence, (SELECT 1) WHERE NOT EXISTS (SELECT 1 FROM ${flyway:defaultSchema}.SampleMeta);",
       must_contain=['SELECT TRUE, FALSE, TRUE AS "IsPrimaryKey", FALSE AS "IsDeleted", 1 AS "Sequence", (SELECT 1)'],
       must_not_contain=['SELECT 1, 0,', '1 AS "IsPrimaryKey"', '0 AS "IsDeleted"', 'TRUE AS "Sequence"', '(SELECT TRUE)'])
+
+# --- Issue #7618: ${mjSchema} sentinel protection, composed sibling schemas & leak invariants ---
+def check_7618(name, sql, must_contain=(), must_not_contain=(), expect_unhandled=0):
+    """Wrapper around check() that also enforces the zero-sentinel-leak and zero-"mjSchema"
+    invariants across `sql`, `unhandled`, and `dropped` (issue #7618 R4/R5)."""
+    global _failures
+    check(
+        name,
+        sql,
+        must_contain=must_contain,
+        must_not_contain=(*must_not_contain, "__mj_flyway_", '"mjSchema"'),
+        expect_unhandled=expect_unhandled,
+    )
+    r = mj_transpile(sql)
+    leaks = []
+    for bucket in ("sql", "unhandled", "dropped"):
+        for item in r[bucket]:
+            txt = item if isinstance(item, str) else item.get("snippet", "")
+            if "__mj_flyway_" in txt or '"mjSchema"' in txt:
+                leaks.append(f"{bucket}: {txt!r}")
+    if leaks:
+        _failures += 1
+        print(f"FAIL {name} (sentinel/mjSchema leak): {leaks}")
+
+
+# 1. Exact #7618 reproduction: unbracketed & bracketed ${mjSchema} FK in CREATE TABLE
+check_7618(
+    "issue #7618: CREATE TABLE with unbracketed ${mjSchema}.[User](ID) FK transpiles without parse-error",
+    """
+    CREATE TABLE ${flyway:defaultSchema}.SocialPostPublishAttempt (
+        ID UNIQUEIDENTIFIER NOT NULL DEFAULT NEWSEQUENTIALID(),
+        ResolvedByUserID UNIQUEIDENTIFIER NULL,
+        CONSTRAINT PK_SocialPostPublishAttempt PRIMARY KEY (ID),
+        CONSTRAINT FK_SocialPostPublishAttempt_ResolvedByUser FOREIGN KEY (ResolvedByUserID)
+            REFERENCES ${mjSchema}.[User](ID) ON DELETE NO ACTION
+    );
+    """,
+    must_contain=[
+        'CREATE TABLE ${flyway:defaultSchema}."SocialPostPublishAttempt"',
+        'REFERENCES ${mjSchema}."User" ("ID") ON DELETE NO ACTION',
+    ],
+    must_not_contain=['"${mjSchema}"'],
+)
+check_7618(
+    "issue #7618: CREATE TABLE with bracketed [${mjSchema}].[User](ID) FK emits unquoted ${mjSchema}",
+    """
+    CREATE TABLE [${flyway:defaultSchema}].[SocialPostPublishAttempt] (
+        [ID] UNIQUEIDENTIFIER NOT NULL,
+        [ResolvedByUserID] UNIQUEIDENTIFIER NULL,
+        CONSTRAINT [FK_Attempt_User] FOREIGN KEY ([ResolvedByUserID])
+            REFERENCES [${mjSchema}].[User]([ID]) ON DELETE NO ACTION
+    );
+    """,
+    must_contain=['REFERENCES ${mjSchema}."User" ("ID") ON DELETE NO ACTION'],
+    must_not_contain=['"${mjSchema}"'],
+)
+
+# 2. Guarded IF NOT EXISTS ... BEGIN INSERT ... END on bare & bracketed ${mjSchema}
+check_7618(
+    "issue #7618: IF NOT EXISTS / INSERT on bare ${mjSchema}.Entity transpiles to PG DO block",
+    "IF NOT EXISTS (SELECT 1 FROM ${mjSchema}.Entity WHERE ID = '00000000-0000-0000-0000-000000000001') "
+    "BEGIN INSERT INTO ${mjSchema}.Entity (ID, Name) VALUES ('00000000-0000-0000-0000-000000000001', N'Foo'); END",
+    must_contain=[
+        'IF NOT EXISTS (SELECT 1 FROM ${mjSchema}."Entity"',
+        'INSERT INTO ${mjSchema}."Entity" ("ID", "Name")',
+    ],
+    must_not_contain=['"${mjSchema}"'],
+)
+check_7618(
+    "issue #7618: IF NOT EXISTS / INSERT on bracketed [${mjSchema}].[Entity] emits unquoted ${mjSchema}",
+    "IF NOT EXISTS (SELECT 1 FROM [${mjSchema}].[Entity] WHERE [ID] = '00000000-0000-0000-0000-000000000001') "
+    "BEGIN INSERT INTO [${mjSchema}].[Entity] ([ID], [Name]) VALUES ('00000000-0000-0000-0000-000000000001', N'Foo'); END",
+    must_contain=[
+        'IF NOT EXISTS (SELECT 1 FROM ${mjSchema}."Entity"',
+        'INSERT INTO ${mjSchema}."Entity" ("ID", "Name")',
+    ],
+    must_not_contain=['"${mjSchema}"'],
+)
+
+# 3. R1: Bare and bracketed composed sibling-app schemas (${mjSchema}_BizAppsCommon & ${flyway:defaultSchema}_Ext)
+check_7618(
+    "issue #7618 R1: bracketed [${mjSchema}_BizAppsCommon] in CREATE VIEW & CREATE SCHEMA stays unquoted",
+    "CREATE SCHEMA [${mjSchema}_BizAppsCommon];\nGO\n"
+    "CREATE VIEW ${flyway:defaultSchema}.vwT AS SELECT o.ID FROM [${mjSchema}_BizAppsCommon].[Organization] o;",
+    must_contain=[
+        "CREATE SCHEMA ${mjSchema}_BizAppsCommon",
+        'FROM ${mjSchema}_BizAppsCommon."Organization" AS "o"',
+    ],
+    must_not_contain=['"${mjSchema}_BizAppsCommon"', '"_BizAppsCommon"'],
+)
+check_7618(
+    "issue #7618 R1: bare composed ${mjSchema}_BizAppsCommon in ALTER COLUMN is not split",
+    "ALTER TABLE ${mjSchema}_BizAppsCommon.Person ALTER COLUMN Foo NVARCHAR(50) NOT NULL;",
+    must_contain=['ALTER TABLE ${mjSchema}_BizAppsCommon."Person" ALTER COLUMN "Foo" TYPE VARCHAR(50)'],
+    must_not_contain=['"_BizAppsCommon"'],
+)
+check_7618(
+    "issue #7618 R1: bare composed ${mjSchema}_BizAppsCommon in ADD CONSTRAINT DEFAULT is not split",
+    "ALTER TABLE ${mjSchema}_BizAppsCommon.Person ADD CONSTRAINT DF_Person_Foo DEFAULT (N'bar') FOR [Foo];",
+    must_contain=['ALTER TABLE ${mjSchema}_BizAppsCommon."Person" ALTER COLUMN "Foo" SET DEFAULT \'bar\''],
+    must_not_contain=['"_BizAppsCommon"'],
+)
+check_7618(
+    "issue #7618 R1: bare composed ${mjSchema}_BizAppsCommon in DROP INDEX is not split",
+    "DROP INDEX IX_Foo ON ${mjSchema}_BizAppsCommon.Person;",
+    must_contain=['DROP INDEX IF EXISTS ${mjSchema}_BizAppsCommon."IX_Foo"'],
+    must_not_contain=['"_BizAppsCommon"'],
+)
+check_7618(
+    "issue #7618 R1: bare composed ${mjSchema}_BizAppsCommon in OBJECT_ID sys.columns guard is not split",
+    "IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('${mjSchema}_BizAppsCommon.Person') AND name = 'Foo') "
+    "BEGIN ALTER TABLE ${mjSchema}_BizAppsCommon.Person ADD Foo INT NULL; END",
+    must_contain=[
+        "table_schema = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace('${mjSchema}_BizAppsCommon'))",
+        'ALTER TABLE ${mjSchema}_BizAppsCommon."Person" ADD COLUMN "Foo" INT NULL',
+    ],
+    must_not_contain=["'_BizAppsCommon'", '"_BizAppsCommon"'],
+)
+check_7618(
+    "issue #7618 Q2: composed [${flyway:defaultSchema}_Ext] also emits unquoted via shared _macro_ident",
+    "CREATE VIEW ${flyway:defaultSchema}.vwExt AS SELECT x.ID FROM [${flyway:defaultSchema}_Ext].[Item] x;",
+    must_contain=['FROM ${flyway:defaultSchema}_Ext."Item" AS "x"'],
+    must_not_contain=['"${flyway:defaultSchema}_Ext"'],
+)
+
+# 4. R2: Blockless IF OBJECT_ID ... DROP TABLE parity between ${mjSchema} and ${flyway:defaultSchema}
+# (27.18.0 emits DROP TABLE IF EXISTS; 30.x reports IF-BLOCK — assert exact dialect parity & zero corruption)
+_r2_fly = mj_transpile("IF OBJECT_ID('${flyway:defaultSchema}.User', 'U') IS NOT NULL DROP TABLE ${flyway:defaultSchema}.[User];")
+_r2_mjs = mj_transpile("IF OBJECT_ID('${mjSchema}.User', 'U') IS NOT NULL DROP TABLE ${mjSchema}.[User];")
+_r2_mjs_sql_norm = [s.replace("${mjSchema}", "${flyway:defaultSchema}") for s in _r2_mjs["sql"]]
+_r2_flat = " ".join(_r2_mjs["sql"] + [u["snippet"] for u in _r2_mjs["unhandled"]] + [d["snippet"] for d in _r2_mjs["dropped"]])
+if (
+    _r2_mjs_sql_norm != _r2_fly["sql"]
+    or [u["kind"] for u in _r2_mjs["unhandled"]] != [u["kind"] for u in _r2_fly["unhandled"]]
+    or [d["kind"] for d in _r2_mjs["dropped"]] != [d["kind"] for d in _r2_fly["dropped"]]
+    or "${mjSchema}" not in _r2_flat
+    or any(bad in _r2_flat for bad in ('"mjSchema"', "'mjSchema'", "STRUCT(", "ROW(", "__mj_flyway_"))
+):
+    _failures += 1
+    print(f"FAIL issue #7618 R2 blockless IF OBJECT_ID parity:\n  fly={_r2_fly}\n  mjs={_r2_mjs}")
+else:
+    print("ok   issue #7618 R2: blockless IF OBJECT_ID DROP TABLE matches ${flyway:defaultSchema} twin with no STRUCT/mjSchema corruption")
+
+# 5. R4: Silent-corruption shapes on bare ${mjSchema} (DEFAULT, ALTER COLUMN, DROP INDEX, sys.*, DCL, BIT registry)
+check_7618(
+    "issue #7618 R4: ALTER TABLE ${mjSchema}.[Entity] ADD CONSTRAINT DEFAULT preserves ${mjSchema}",
+    "ALTER TABLE ${mjSchema}.[Entity] ADD CONSTRAINT DF_Entity_Flag DEFAULT (1) FOR [IncludeInAPI];",
+    must_contain=['ALTER TABLE ${mjSchema}."Entity" ALTER COLUMN "IncludeInAPI" SET DEFAULT 1'],
+)
+check_7618(
+    "issue #7618 R4: ALTER TABLE ${mjSchema}.[Entity] ALTER COLUMN preserves ${mjSchema}",
+    "ALTER TABLE ${mjSchema}.[Entity] ALTER COLUMN Foo NVARCHAR(50) NOT NULL;",
+    must_contain=['ALTER TABLE ${mjSchema}."Entity" ALTER COLUMN "Foo" TYPE VARCHAR(50), ALTER COLUMN "Foo" SET NOT NULL'],
+)
+check_7618(
+    "issue #7618 R4: DROP INDEX ON ${mjSchema}.[Entity] preserves ${mjSchema}",
+    "DROP INDEX IX_Foo ON ${mjSchema}.[Entity];",
+    must_contain=['DROP INDEX IF EXISTS ${mjSchema}."IX_Foo"'],
+)
+check_7618(
+    "issue #7618 R4: sys.columns OBJECT_ID('${mjSchema}.Entity') guard preserves ${mjSchema}",
+    "IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('${mjSchema}.Entity') AND name = 'Foo') "
+    "BEGIN ALTER TABLE ${mjSchema}.[Entity] ADD Foo INT NULL; END",
+    must_contain=[
+        "table_schema = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace('${mjSchema}'))",
+        "table_name = 'Entity'",
+        "column_name = 'Foo'",
+    ],
+    must_not_contain=["'mjSchema'"],
+)
+check_7618(
+    "issue #7618 R4: sys.indexes OBJECT_ID('${mjSchema}.Entity') guard preserves ${mjSchema}",
+    "IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('${mjSchema}.Entity') AND name = 'IX_Foo') "
+    "BEGIN CREATE INDEX IX_Foo ON ${mjSchema}.[Entity](Name); END",
+    must_contain=[
+        "schemaname = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace('${mjSchema}'))",
+        "tablename = 'Entity'",
+        "indexname = 'IX_Foo'",
+    ],
+    must_not_contain=["'mjSchema'"],
+)
+check_7618(
+    "issue #7618 R4: sys.tables + SCHEMA_ID('${mjSchema}') guard preserves ${mjSchema}",
+    "IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'Foo' AND schema_id = SCHEMA_ID('${mjSchema}')) "
+    "BEGIN CREATE TABLE ${mjSchema}.[Foo] (ID INT NOT NULL); END",
+    must_contain=['to_regclass(\'${mjSchema}."Foo"\') IS NULL', 'CREATE TABLE ${mjSchema}."Foo"'],
+)
+check_7618(
+    "issue #7618 R4: IF OBJECT_ID('${mjSchema}.spFoo', 'P') routine GRANT preserves ${mjSchema}",
+    "IF OBJECT_ID('${mjSchema}.spFoo', 'P') IS NOT NULL BEGIN GRANT EXECUTE ON ${mjSchema}.[spFoo] TO [cdp_UI]; END",
+    must_contain=["n.oid = to_regnamespace('${mjSchema}')", "p.proname = 'spFoo'", 'GRANT EXECUTE ON ROUTINE %s TO "cdp_UI"'],
+)
+check_7618(
+    "issue #7618 R4: _collect_bit_columns registers BIT columns on CREATE TABLE with bare ${mjSchema} FK for later batches",
+    """
+    CREATE TABLE ${flyway:defaultSchema}.T2 (
+        ID UNIQUEIDENTIFIER NOT NULL PRIMARY KEY,
+        IsOn BIT NOT NULL,
+        UserID UNIQUEIDENTIFIER NULL REFERENCES ${mjSchema}.[User](ID)
+    );
+    GO
+    ALTER TABLE ${flyway:defaultSchema}.T2 ADD CONSTRAINT DF_T2_IsOn DEFAULT (1) FOR [IsOn];
+    GO
+    INSERT INTO ${flyway:defaultSchema}.T2 (ID, IsOn) VALUES ('00000000-0000-0000-0000-000000000001', 1);
+    GO
+    UPDATE ${flyway:defaultSchema}.T2 SET IsOn = 0 WHERE IsOn = 1;
+    """,
+    must_contain=[
+        'ALTER COLUMN "IsOn" SET DEFAULT TRUE',
+        "VALUES ('00000000-0000-0000-0000-000000000001', TRUE)",
+        'SET "IsOn" = FALSE',
+        'WHERE "IsOn" = TRUE',
+    ],
+    must_not_contain=['SET DEFAULT 1', 'SET "IsOn" = 0', 'WHERE "IsOn" = 1'],
+)
+check_7618(
+    "issue #7618: string literal containing '${mjSchema}' is preserved verbatim",
+    "INSERT INTO ${flyway:defaultSchema}.Note (Body) VALUES (N'Core schema is ${mjSchema}.Entity');",
+    must_contain=["'Core schema is ${mjSchema}.Entity'"],
+)
+_rv_mj = mj_transpile("EXEC sp_refreshview '${mjSchema}.vwUsers';")
+_rv_def = mj_transpile("EXEC sp_refreshview '${flyway:defaultSchema}.vwUsers';")
+_rv_mj_norm = repr(_rv_mj).replace("${mjSchema}", "<SCHEMA>")
+_rv_def_norm = repr(_rv_def).replace("${flyway:defaultSchema}", "<SCHEMA>")
+if (
+    "__mj_flyway_" in _rv_mj_norm
+    or _rv_mj_norm != _rv_def_norm
+    or (_rv_def["dropped"] and ([d["kind"] for d in _rv_mj["dropped"]] != ["SP-REFRESHVIEW"]
+                                or _rv_mj["dropped"][0]["snippet"] != "${mjSchema}.vwUsers"))
+):
+    _failures += 1
+    print(f"FAIL issue #7618 sp_refreshview on ${{mjSchema}}: {_rv_mj}")
+else:
+    print("ok   issue #7618: sp_refreshview on ${mjSchema} matches ${flyway:defaultSchema} parity without sentinel leak")
+
+# 6. R5: Gap snippet truncation restores sentinels BEFORE slicing at 80 chars
+for _label, _macro, _prefix in (
+    ("${mjSchema}", "${mjSchema}", "DECLARE @v INT = (SELECT 1 FROM dbo.Thing AS t JOIN "),
+    ("${flyway:defaultSchema}", "${flyway:defaultSchema}", "DECLARE @v INT = (SELECT 1 FROM Thing AS t JOIN "),
+):
+    # Rendered T-SQL expands `INT` to `AS INTEGER`, putting `_macro` at char 59 / 55:
+    # sentinel length (22 / 28) crosses char 80 (81 / 83 > 80, so post-slice restore would leak
+    # `__mj_flyway_...`), whereas pre-truncation restore fits the whole macro inside 80 chars (70 / 78).
+    _snip_sql = f"{_prefix}{_macro}.Entity AS e ON e.ID = t.ID);"
+    _snip_res = mj_transpile(_snip_sql)
+    _snip_txt = _snip_res["unhandled"][0]["snippet"] if _snip_res["unhandled"] else ""
+    if len(_snip_res["unhandled"]) != 1 or "__mj_flyway_" in _snip_txt or _macro not in _snip_txt or len(_snip_txt) > 80:
+        _failures += 1
+        print(f"FAIL issue #7618 R5 snippet pre-truncation restore for {_label}: {_snip_res}")
+    else:
+        print(f"ok   issue #7618 R5: gap snippet restores {_label} before 80-char truncation")
+
+# 7. B1 (0005 review): Composed macro-prefixed COLUMN and TABLE names stay double-quoted,
+# while composed SCHEMA qualifiers stay unquoted (preserving mixed-case "__mj_CreatedAt" / "__mj_UpdatedAt")
+check_7618(
+    "issue #7618 B1: bare and bracketed composed column names in UPDATE SET stay double-quoted for both macros",
+    "UPDATE ${flyway:defaultSchema}.Thing SET ${flyway:defaultSchema}_UpdatedAt = GETUTCDATE(), [${mjSchema}_CreatedAt] = GETUTCDATE() WHERE ${mjSchema}_UpdatedAt IS NULL;",
+    must_contain=[
+        'UPDATE ${flyway:defaultSchema}."Thing"',
+        'SET "${flyway:defaultSchema}_UpdatedAt" = NOW()',
+        '"${mjSchema}_CreatedAt" = NOW()',
+        'WHERE "${mjSchema}_UpdatedAt" IS NULL',
+    ],
+)
+check_7618(
+    "issue #7618 B1: bare and bracketed composed column names in ALTER TABLE ADD COLUMN stay double-quoted",
+    "ALTER TABLE [${mjSchema}_BizAppsCommon].[Thing] ADD [${flyway:defaultSchema}_CreatedAt] DATETIMEOFFSET NOT NULL DEFAULT GETUTCDATE(), ${mjSchema}_UpdatedAt DATETIMEOFFSET NULL;",
+    must_contain=[
+        'ALTER TABLE ${mjSchema}_BizAppsCommon."Thing"',
+        'ADD COLUMN "${flyway:defaultSchema}_CreatedAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()',
+        'ADD COLUMN "${mjSchema}_UpdatedAt" TIMESTAMPTZ NULL',
+    ],
+)
+check_7618(
+    "issue #7618 B1: composed column names in INSERT column list stay double-quoted for both macros",
+    "INSERT INTO [${mjSchema}].[Entity] ([ID], [Name], [${mjSchema}_CreatedAt], ${flyway:defaultSchema}_UpdatedAt) VALUES ('a', 'X', GETUTCDATE(), GETUTCDATE());",
+    must_contain=[
+        'INSERT INTO ${mjSchema}."Entity" ("ID", "Name", "${mjSchema}_CreatedAt", "${flyway:defaultSchema}_UpdatedAt")',
+    ],
+)
+check_7618(
+    "issue #7618 B1: composed column names in CREATE VIEW SELECT list (2-part and 3-part) stay double-quoted while composed schema stays unquoted",
+    "CREATE VIEW ${flyway:defaultSchema}.vwThing AS SELECT [${mjSchema}_BizAppsCommon].[Thing].[ID], t.${flyway:defaultSchema}_CreatedAt, [${mjSchema}_BizAppsCommon].[Thing].[${mjSchema}_UpdatedAt] FROM [${mjSchema}_BizAppsCommon].[Thing] t;",
+    must_contain=[
+        'CREATE VIEW ${flyway:defaultSchema}."vwThing"',
+        '${mjSchema}_BizAppsCommon."Thing"."ID"',
+        '"t"."${flyway:defaultSchema}_CreatedAt"',
+        '${mjSchema}_BizAppsCommon."Thing"."${mjSchema}_UpdatedAt"',
+        'FROM ${mjSchema}_BizAppsCommon."Thing" AS "t"',
+    ],
+)
+check_7618(
+    "issue #7618 B1: composed column names in CREATE INDEX and CREATE TABLE stay double-quoted",
+    "CREATE TABLE ${flyway:defaultSchema}.Thing (ID UNIQUEIDENTIFIER NOT NULL, ${flyway:defaultSchema}_CreatedAt DATETIMEOFFSET NOT NULL, [${mjSchema}_UpdatedAt] DATETIMEOFFSET NOT NULL); "
+    "CREATE INDEX IX_Thing_Audit ON [${mjSchema}_BizAppsCommon].[Thing] (${flyway:defaultSchema}_CreatedAt, [${mjSchema}_UpdatedAt]);",
+    must_contain=[
+        '"${flyway:defaultSchema}_CreatedAt" TIMESTAMPTZ NOT NULL',
+        '"${mjSchema}_UpdatedAt" TIMESTAMPTZ NOT NULL',
+        'CREATE INDEX "IX_Thing_Audit" ON ${mjSchema}_BizAppsCommon."Thing"("' + '${flyway:defaultSchema}_CreatedAt", "${mjSchema}_UpdatedAt")',
+    ],
+)
+check_7618(
+    "issue #7618 B1: regex _emit_table_ref quotes composed table name (last token) while unquoting schema qualifier",
+    "ALTER TABLE ${mjSchema}.[${mjSchema}_Thing] ALTER COLUMN [${flyway:defaultSchema}_UpdatedAt] DATETIMEOFFSET NOT NULL;",
+    must_contain=[
+        'ALTER TABLE ${mjSchema}."${mjSchema}_Thing" ALTER COLUMN "${flyway:defaultSchema}_UpdatedAt" TYPE TIMESTAMPTZ, ALTER COLUMN "${flyway:defaultSchema}_UpdatedAt" SET NOT NULL',
+    ],
+)
+check_7618(
+    "issue #7618 B1: composed schema in CREATE SCHEMA, DROP SCHEMA, GRANT ON SCHEMA, and schema.fn() stays unquoted",
+    "CREATE SCHEMA [${mjSchema}_BizAppsCommon]; "
+    "DROP SCHEMA IF EXISTS [${flyway:defaultSchema}_Ext]; "
+    "GRANT USAGE ON SCHEMA [${mjSchema}_BizAppsCommon] TO [cdp_UI]; "
+    "SELECT [${mjSchema}_BizAppsCommon].[fnGetOrg](1);",
+    must_contain=[
+        "CREATE SCHEMA ${mjSchema}_BizAppsCommon;",
+        "DROP SCHEMA IF EXISTS ${flyway:defaultSchema}_Ext;",
+        'GRANT USAGE ON SCHEMA ${mjSchema}_BizAppsCommon TO "cdp_UI";',
+        'SELECT ${mjSchema}_BizAppsCommon."fnGetOrg"(1);',
+    ],
+    must_not_contain=['"${mjSchema}_BizAppsCommon"', '"${flyway:defaultSchema}_Ext"'],
+)
+
+# ==============================================================================
+# Issue #7670: Catalog-guard schema resolution via to_regnamespace / to_regclass
+# matching DDL quoting (macros unquoted so PG folds; literals double-quoted so PG
+# preserves exact case; pg_namespace subquery instead of ::text; full escaping).
+# ==============================================================================
+
+# 1. Macro exact, macro composed (bare & bracketed), and unqualified default across
+#    sys.columns, sys.indexes, and routine DCL
+for _label, _obj_expr, _expected_sch in (
+    ("exact ${mjSchema}", "${mjSchema}.Person", "${mjSchema}"),
+    ("bare composed ${mjSchema}_BizAppsCommon", "${mjSchema}_BizAppsCommon.Person", "${mjSchema}_BizAppsCommon"),
+    ("bracketed composed [${mjSchema}_BizAppsCommon]", "[${mjSchema}_BizAppsCommon].[Person]", "${mjSchema}_BizAppsCommon"),
+    ("unqualified default", "Person", "${flyway:defaultSchema}"),
+):
+    check_7618(
+        f"issue #7670: sys.columns ({_label}) uses unquoted macro in to_regnamespace subquery",
+        f"IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('{_obj_expr}') AND name = 'Bio') "
+        f"BEGIN ALTER TABLE {_obj_expr} ADD Bio NVARCHAR(100) NULL; END",
+        must_contain=[
+            f"table_schema = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace('{_expected_sch}'))",
+            "table_name = 'Person'",
+            "column_name = 'Bio'",
+        ],
+        must_not_contain=["::text"],
+    )
+    check_7618(
+        f"issue #7670: sys.indexes ({_label}) uses unquoted macro in to_regnamespace subquery",
+        f"IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('{_obj_expr}') AND name = 'IX_Person_Bio') "
+        f"BEGIN CREATE INDEX IX_Person_Bio ON {_obj_expr} (Bio); END",
+        must_contain=[
+            f"schemaname = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace('{_expected_sch}'))",
+            "tablename = 'Person'",
+            "indexname = 'IX_Person_Bio'",
+        ],
+        must_not_contain=["::text"],
+    )
+
+for _label, _proc_expr, _expected_sch in (
+    ("exact ${mjSchema}", "${mjSchema}.spSyncPerson", "${mjSchema}"),
+    ("bare composed ${mjSchema}_BizAppsCommon", "${mjSchema}_BizAppsCommon.spSyncPerson", "${mjSchema}_BizAppsCommon"),
+    ("bracketed composed [${mjSchema}_BizAppsCommon]", "[${mjSchema}_BizAppsCommon].[spSyncPerson]", "${mjSchema}_BizAppsCommon"),
+    ("unqualified default", "spSyncPerson", "${flyway:defaultSchema}"),
+):
+    check_7618(
+        f"issue #7670: routine DCL ({_label}) uses n.oid = to_regnamespace('{_expected_sch}')",
+        f"IF OBJECT_ID('{_proc_expr}', 'P') IS NOT NULL BEGIN GRANT EXECUTE ON {_proc_expr} TO [cdp_UI]; END",
+        must_contain=[
+            f"WHERE n.oid = to_regnamespace('{_expected_sch}') AND p.proname = 'spSyncPerson'",
+        ],
+        must_not_contain=["n.nspname =", "::text"],
+    )
+
+# 2. Literal mixed-case schema written three ways ([__mj_UDT], __mj_UDT, "__mj_UDT") —
+#    all emit double-quoted '"__mj_UDT"' across to_regnamespace and to_regclass (R1 + R2)
+for _spelling, _tbl_expr, _proc_expr in (
+    ("bracketed [__mj_UDT]", "[__mj_UDT].[Foo]", "[__mj_UDT].[spFoo]"),
+    ("bare __mj_UDT", "__mj_UDT.Foo", "__mj_UDT.spFoo"),
+    ('double-quoted "__mj_UDT"', '"__mj_UDT"."Foo"', '"__mj_UDT"."spFoo"'),
+):
+    check_7618(
+        f"issue #7670 R1: literal mixed-case {_spelling} in sys.columns quotes schema in to_regnamespace",
+        f"IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('{_tbl_expr}') AND name = 'Bar') "
+        f"BEGIN ALTER TABLE {_tbl_expr} ADD Bar INT NULL; END",
+        must_contain=[
+            'table_schema = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace(\'"__mj_UDT"\'))',
+            'ALTER TABLE "__mj_UDT"."Foo" ADD COLUMN "Bar" INT NULL',
+        ],
+        must_not_contain=["::text", "to_regnamespace('__mj_UDT')"],
+    )
+    check_7618(
+        f"issue #7670 R1: literal mixed-case {_spelling} in sys.indexes quotes schema in to_regnamespace",
+        f"IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID('{_tbl_expr}') AND name = 'IX_Foo_Bar') "
+        f"BEGIN CREATE INDEX IX_Foo_Bar ON {_tbl_expr} (Bar); END",
+        must_contain=[
+            'schemaname = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace(\'"__mj_UDT"\'))',
+        ],
+        must_not_contain=["::text", "to_regnamespace('__mj_UDT')"],
+    )
+    check_7618(
+        f"issue #7670 R1: literal mixed-case {_spelling} in routine DCL quotes schema in to_regnamespace",
+        f"IF OBJECT_ID('{_proc_expr}', 'P') IS NOT NULL BEGIN GRANT EXECUTE ON {_proc_expr} TO [cdp_UI]; END",
+        must_contain=[
+            'WHERE n.oid = to_regnamespace(\'"__mj_UDT"\') AND p.proname = \'spFoo\'',
+        ],
+        must_not_contain=["::text", "to_regnamespace('__mj_UDT')"],
+    )
+    check_7618(
+        f"issue #7670 R2: literal mixed-case {_spelling} in sys.objects and table DCL quotes schema in to_regclass",
+        f"IF NOT EXISTS (SELECT 1 FROM sys.objects WHERE object_id = OBJECT_ID('{_tbl_expr}') AND type = 'U') "
+        f"BEGIN CREATE TABLE {_tbl_expr} (ID INT NOT NULL); END\nGO\n"
+        f"IF OBJECT_ID('{_tbl_expr}', 'U') IS NOT NULL BEGIN GRANT SELECT ON {_tbl_expr} TO [cdp_UI]; END",
+        must_contain=[
+            'to_regclass(\'"__mj_UDT"."Foo"\') IS NULL',
+            'IF to_regclass(\'"__mj_UDT"."Foo"\') IS NOT NULL THEN',
+        ],
+        must_not_contain=['to_regclass(\'__mj_UDT."Foo"\')'],
+    )
+
+# 3. Literal lowercase [__mj] emits quoted '"__mj"' in both to_regnamespace and to_regclass
+check_7618(
+    "issue #7670 R1+R2: literal lowercase [__mj] emits double-quoted '\"__mj\"' across guards",
+    "IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('[__mj].[Entity]') AND name = 'X') "
+    "BEGIN ALTER TABLE [__mj].[Entity] ADD X INT NULL; END\nGO\n"
+    "IF OBJECT_ID('[__mj].[Entity]', 'U') IS NOT NULL BEGIN GRANT SELECT ON [__mj].[Entity] TO [cdp_UI]; END",
+    must_contain=[
+        'table_schema = (SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace(\'"__mj"\'))',
+        'IF to_regclass(\'"__mj"."Entity"\') IS NOT NULL THEN',
+    ],
+)
+
+# 4. SCHEMA_ID('...') branch with macro and with literal
+check_7618(
+    "issue #7670 R1+R2: sys.tables SCHEMA_ID with composed macro vs literal schema",
+    "IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'Person' AND schema_id = SCHEMA_ID('${mjSchema}_BizAppsCommon')) "
+    "BEGIN CREATE TABLE ${mjSchema}_BizAppsCommon.[Person] (ID INT NOT NULL); END\nGO\n"
+    "IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'Widget' AND schema_id = SCHEMA_ID('__mj_UDT')) "
+    "BEGIN CREATE TABLE [__mj_UDT].[Widget] (ID INT NOT NULL); END",
+    must_contain=[
+        'to_regclass(\'${mjSchema}_BizAppsCommon."Person"\') IS NULL',
+        'to_regclass(\'"__mj_UDT"."Widget"\') IS NULL',
+    ],
+)
+
+# 5. Escaping double quotes inside a literal schema name (R4)
+check_7618(
+    'issue #7670 R4: double-quote inside literal schema name is doubled in to_regnamespace and to_regclass',
+    'IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(\'[my"schema].[Foo]\') AND name = \'Bar\') '
+    'BEGIN ALTER TABLE [my"schema].[Foo] ADD Bar INT NULL; END\nGO\n'
+    'IF OBJECT_ID(\'[my"schema].[Foo]\', \'U\') IS NOT NULL BEGIN GRANT SELECT ON [my"schema].[Foo] TO [cdp_UI]; END',
+    must_contain=[
+        'to_regnamespace(\'"my""schema"\')',
+        'to_regclass(\'"my""schema"."Foo"\')',
+    ],
+)
 
 check_exp_attribute_references()
 

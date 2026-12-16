@@ -10,6 +10,7 @@ import {
   EntityInfo,
   EntitySaveOptions,
   UserInfo,
+  WellKnownUserSource,
   type IEntityDataProvider,
   type IMetadataProvider,
 } from '@memberjunction/core';
@@ -178,6 +179,31 @@ describe('BaseModelRunner run record lifecycle', () => {
     expect(run.RerunFromPromptRunID).toBe('rerun-run-222');
 
     await runner.WaitForPendingPromptRunSaves();
+  });
+
+  it('CreateRunRecord writes the run as the system user and attributes it to the context user (MJ#7634)', async () => {
+    // A UI/Developer/Integration user may INSERT a standalone prompt run but the read filter hides it
+    // (D50), so a save made as that user cannot read its row back and fails. The run is the platform's
+    // own log: it is written as the system user, and UserID still names who ran the prompt.
+    const runner = new TestModelRunner();
+    const fakeProvider = createFakeProvider();
+    const contextUser = new UserInfo(undefined, { ID: 'ui-user-1', Name: 'UI User', UserRoles: [] });
+    const systemUser = new UserInfo(undefined, { ID: 'system-user-1', Name: 'System', UserRoles: [] });
+    const getSystemUser = vi.spyOn(WellKnownUserSource.prototype, 'GetSystemUser').mockResolvedValue(systemUser);
+    try {
+      const run = await runner.invokeCreateRunRecord(
+        createMockPrompt(),
+        createMockModel(),
+        { prompt: createMockPrompt(), provider: fakeProvider, contextUser },
+        new Date()
+      );
+      await runner.WaitForPendingPromptRunSaves();
+
+      expect(fakeProvider.GetEntityObject).toHaveBeenCalledWith('MJ: AI Prompt Runs', systemUser);
+      expect(run.UserID).toBe('ui-user-1');
+    } finally {
+      getSystemUser.mockRestore();
+    }
   });
 
   it('CreateRunRecord: the fields applyRequestFields sets are on the row the INSERT saves', async () => {

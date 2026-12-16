@@ -419,14 +419,19 @@ interface TestAlert {
     /* ===== Lower Grid ===== */
     .lower-grid {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       gap: 24px;
+    }
+
+    .lower-grid > * {
+      min-width: 0;
     }
 
     .right-column {
       display: flex;
       flex-direction: column;
       gap: 24px;
+      min-width: 0;
     }
 
     /* ===== Recent Runs ===== */
@@ -590,13 +595,31 @@ interface TestAlert {
     /* ===== Responsive ===== */
     @media (max-width: 900px) {
       .lower-grid {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
       }
     }
 
     @media (max-width: 640px) {
-      .dashboard-container { padding: 16px; }
-      .kpi-row { grid-template-columns: 1fr; }
+      .dashboard-container {
+        padding: 16px;
+        padding-bottom: 96px;
+      }
+      .kpi-row { grid-template-columns: minmax(0, 1fr); }
+      .section-header { padding: 14px 16px; }
+      .run-row {
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 10px 14px;
+      }
+      .run-row-right {
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .suite-health-row {
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 8px 14px;
+      }
     }
   `]
 })

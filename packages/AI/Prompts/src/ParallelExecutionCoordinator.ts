@@ -16,7 +16,7 @@ import {
   JudgeRanking,
 } from './ParallelExecution';
 import { AIEngine } from '@memberjunction/aiengine';
-import { AIPromptParams, ResolvePromptRunUserID, type AIPromptExecutionScope } from '@memberjunction/ai-core-plus';
+import { AIPromptParams, GetPromptRunLogEntityObject, ResolvePromptRunUserID, type AIPromptExecutionScope } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from './AIPromptRunner';
 
 /**
@@ -1043,7 +1043,8 @@ export class ParallelExecutionCoordinator extends AIPromptRunner implements IPar
     omitResultAndMessagesInRunLog: boolean = false,
   ): Promise<MJAIPromptRunEntityExtended> {
     try {
-      const promptRun = await this.Provider.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', task.contextUser);
+      // Written as the system user so the INSERT can read its row back under RLS (MJ#7634).
+      const promptRun = await GetPromptRunLogEntityObject(this.Provider, task.contextUser);
       promptRun.NewRecord();
 
       promptRun.PromptID = task.prompt.ID;

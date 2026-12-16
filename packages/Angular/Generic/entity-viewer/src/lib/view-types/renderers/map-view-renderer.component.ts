@@ -133,7 +133,8 @@ export interface MapViewConfig extends Omit<MapViewConfigSpec, 'renderMode' | 'd
                   (CloseAllRequested)="ResetDrilldownTabs()"
                   (OpenAsGridFilterRequested)="OnOpenAsGridFilter($event)"
                   (RowClicked)="OnDrilldownRowClicked($event)"
-                  (RowDoubleClicked)="OnDrilldownRowDoubleClicked($event)">
+                  (RowDoubleClicked)="OnDrilldownRowDoubleClicked($event)"
+                  (OpenRelatedRecordRequested)="OpenRelatedRecordRequested.emit($event)">
                 </mj-drilldown-tabs-pane>
               </div>
             </mj-split-pane>
@@ -650,6 +651,8 @@ export class MapViewRendererComponent
   @Output() configChanged = new EventEmitter<MapViewConfig>();
   @Output() dataRequest = new EventEmitter<ViewDataRequest>();
   @Output() DrilldownToGridRequested = new EventEmitter<ViewDrilldownFilterRequest>();
+  /** NAVIGATION: a drill-down grid foreign-key click asks the outer app to open the related record. */
+  @Output() OpenRelatedRecordRequested: NonNullable<IViewRenderer['OpenRelatedRecordRequested']> = new EventEmitter();
 
   // ---- Render state ----
   public ActiveRenderMode: MapRenderMode = 'point';
@@ -842,8 +845,9 @@ export class MapViewRendererComponent
    * and opens a matching tab in `<mj-drilldown-tabs-pane>`.
    */
   public ApplySpatialBoundsFilter(bounds: MapBoundingBoxFilter): Record<string, unknown>[] {
+    const pointFor = this.createPointReader();
     const matched = this.records.filter((rec) => {
-      const pt = this.extractGeoPoint(rec);
+      const pt = pointFor(rec);
       return pt != null && SpatialFilterUtil.PointInBoundingBox(pt, bounds);
     });
     this._config = { ...this._config, spatialBoundsFilter: bounds };
@@ -858,8 +862,9 @@ export class MapViewRendererComponent
    * and opens a matching tab in `<mj-drilldown-tabs-pane>`.
    */
   public ApplySpatialPolygonFilter(polygon: readonly GeoPoint2D[], label = 'Lasso Selection'): Record<string, unknown>[] {
+    const pointFor = this.createPointReader();
     const matched = this.records.filter((rec) => {
-      const pt = this.extractGeoPoint(rec);
+      const pt = pointFor(rec);
       return pt != null && SpatialFilterUtil.PointInPolygon(pt, polygon);
     });
     this.openCustomDrilldownTab(`spatial_poly_${polygon.length}_${matched.length}`, label, matched, 'var(--mj-brand-primary)');
@@ -875,7 +880,8 @@ export class MapViewRendererComponent
 
   public OpenUnmappedDrilldown(): void {
     if (this.SpatialHealth.UnmappedCount === 0) return;
-    const unmapped = this.records.filter((r) => this.extractGeoPoint(r) == null);
+    const pointFor = this.createPointReader();
+    const unmapped = this.records.filter((r) => pointFor(r) == null);
     this.openCustomDrilldownTab('map_unmapped', 'Unmapped Records', unmapped, 'var(--mj-status-warning)');
   }
 
@@ -1020,8 +1026,9 @@ export class MapViewRendererComponent
 
   private recomputeSpatialState(): void {
     let mappedCount = 0;
+    const pointFor = this.createPointReader();
     for (const rec of this.records ?? []) {
-      if (this.extractGeoPoint(rec) != null) {
+      if (pointFor(rec) != null) {
         mappedCount++;
       }
     }
@@ -1071,9 +1078,15 @@ export class MapViewRendererComponent
       }));
   }
 
-  private extractGeoPoint(record: Record<string, unknown>): GeoPoint2D | null {
+  /** Resolve the current entity and overrides once for a single synchronous scan. */
+  private createPointReader(): (record: Record<string, unknown>) => GeoPoint2D | null {
+    if (!this.records?.length) return () => null;
     const latField = this.EffectiveLatitudeField;
     const lngField = this.EffectiveLongitudeField;
+    return record => this.extractGeoPoint(record, latField, lngField);
+  }
+
+  private extractGeoPoint(record: Record<string, unknown>, latField: string, lngField: string): GeoPoint2D | null {
     const rawLat = record[latField];
     const rawLng = record[lngField];
     if (rawLat == null || rawLng == null || rawLat === '' || rawLng === '') return null;

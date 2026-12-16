@@ -368,3 +368,45 @@ export function ComputeTourGraphLayout(
 
     return { Positions, Bounds, Ranks };
 }
+
+/**
+ * Computes the typical single-path step count from the start step to a terminal step
+ * (e.g., 6 steps on a branching tour that has 8 total authored steps across 3 branches).
+ * Falls back to `tour.Steps.length` when the tour has no explicit edges.
+ */
+export function ComputeTypicalTourStepCount(tour: TourDefinition): number {
+    if (!tour.Steps || tour.Steps.length === 0) {
+        return 0;
+    }
+    if (!tour.Paths || tour.Paths.length === 0) {
+        return tour.Steps.length;
+    }
+    const compiled = CompileTourGraph(tour);
+    const startNode = compiled.Repository.GetStartNodes()[0];
+    if (!startNode) {
+        return tour.Steps.length;
+    }
+
+    const memo = new Map<string, number>();
+    const dfs = (nodeId: string, visiting: Set<string>): number => {
+        const cached = memo.get(nodeId);
+        if (cached !== undefined) {
+            return cached;
+        }
+        if (visiting.has(nodeId)) {
+            return 1;
+        }
+        visiting.add(nodeId);
+        const outgoing = compiled.Repository.GetOutgoingEdges(nodeId);
+        let bestChild = 0;
+        for (const edge of outgoing) {
+            bestChild = Math.max(bestChild, dfs(edge.destinationNodeId, visiting));
+        }
+        visiting.delete(nodeId);
+        const total = 1 + bestChild;
+        memo.set(nodeId, total);
+        return total;
+    };
+
+    return Math.max(1, dfs(startNode.id, new Set<string>()));
+}

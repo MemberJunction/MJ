@@ -49,10 +49,10 @@ interface InteractiveCallbacksProp {
   template: `
     <div
       class="mjt-step-content"
-      role="dialog"
-      aria-modal="true"
-      [attr.aria-labelledby]="StepHeadingId"
-      [attr.aria-describedby]="Step.Body ? StepBodyId : null"
+      [attr.role]="HostedInDialog ? null : 'dialog'"
+      [attr.aria-modal]="HostedInDialog ? null : 'true'"
+      [attr.aria-labelledby]="HostedInDialog ? null : StepHeadingId"
+      [attr.aria-describedby]="HostedInDialog ? null : (Step.Body ? StepBodyId : null)"
     >
       <mj-tour-step-header
         [Step]="Step"

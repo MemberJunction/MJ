@@ -99,6 +99,35 @@ describe('SetDataset — the fourth write funnel', () => {
 describe('deepFreezeCacheValue — shallow-frozen input must not skip the subtree', () => {
     beforeEach(() => resetLocalCacheManager());
 
+    test('a storage promotion must walk past shallow freezes before recording the array', () => {
+        const nested = { Theme: 'dark' };
+        const results = Object.freeze([Object.freeze({ nested })]);
+        expect(LocalCacheManager.IsFullyFrozenResultArray(results)).toBe(false);
+        const payload = LocalCacheManager.FreezeSharedCachePayload({ results });
+        expect(payload.results).toBe(results);
+        expect(Object.isFrozen(nested)).toBe(true);
+        expect(LocalCacheManager.IsFullyFrozenResultArray(results)).toBe(true);
+    });
+
+    test('does not grant proof to an array supplied by a changing accessor or a partial walk', () => {
+        const unvisited = Object.freeze([{ Value: 'mutable' }]);
+        let reads = 0;
+        LocalCacheManager.FreezeSharedCachePayload({ get results() { return ++reads === 1 ? [] : unvisited; } });
+        expect(reads).toBe(1);
+        expect(LocalCacheManager.IsFullyFrozenResultArray(unvisited)).toBe(false);
+
+        const results = [{ Value: 'visited before failure' }];
+        const partial = { results, get broken(): never { throw new Error('freeze interrupted'); } };
+        const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            expect(LocalCacheManager.FreezeSharedCachePayload(partial)).toBe(partial);
+            expect(Object.isFrozen(results)).toBe(true);
+            expect(LocalCacheManager.IsFullyFrozenResultArray(results)).toBe(false);
+        } finally {
+            log.mockRestore();
+        }
+    });
+
     test('freezes nested values even when the container arrived already frozen', async () => {
         // A caller that froze its own array before handing it over reports `isFrozen` on the
         // container while every row inside is still writable. Short-circuiting on isFrozen

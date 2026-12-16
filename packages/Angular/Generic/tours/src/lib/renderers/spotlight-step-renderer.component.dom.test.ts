@@ -71,9 +71,7 @@ describe('SpotlightStepRenderer', () => {
     expect(dialog.getAttribute('aria-modal')).toBe('true');
     expect(dialog.getAttribute('aria-labelledby')).toBe(h2.id);
     expect(dialog.getAttribute('aria-describedby')).toBe(body.id);
-    expect(fixture.nativeElement.querySelector('.mjt-awaiting-pill')?.textContent).toContain(
-      'Interactive highlight active',
-    );
+    expect(fixture.nativeElement.querySelector('.mjt-awaiting-pill')).toBeNull();
     expect(fixture.nativeElement.querySelector('mj-tour-progress-rail')).not.toBeNull();
   });
 

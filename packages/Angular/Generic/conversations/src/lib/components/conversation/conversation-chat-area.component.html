@@ -41,24 +41,30 @@
     }"></ng-container>
   } @else if (conversation || HasPreConversationHeader) {
     @if (!AccessDeniedMessage) {
-    <!-- Default header — also renders BEFORE a conversation exists when the
-         embedder has pre-conversation chrome to surface (currently just the
-         mode picker — agent / share / export / members / artifacts all
-         require a conversation row and stay hidden). Lets embedded surfaces
-         like the Form Builder cockpit show the mode picker above the
-         empty-state on a fresh chat instead of waiting for the first
-         message to round-trip. -->
+    <!-- Keep the same title bar from New Conversation through automatic naming.
+         The host can also supply header controls without selecting a chat. -->
     <div class="chat-header" (keydown.escape)="OnViewEscape($event)">
       <div class="chat-info" [class.with-sidebar-toggle]="showSidebarToggle">
         @if (showSidebarToggle) {
-          <button class="sidebar-toggle-btn"
-            (click)="sidebarToggleClicked.emit()"
-            title="Show conversations">
-            <i class="fa-solid fa-table-columns"></i>
-          </button>
+          <div class="chat-navigation">
+            <button class="sidebar-toggle-btn" type="button"
+              (click)="sidebarToggleClicked.emit()"
+              title="Show conversations" aria-label="Show conversations">
+              <i class="fa-solid fa-table-columns" aria-hidden="true"></i>
+            </button>
+            @if (conversation && NewConversationRequested.observed) {
+              <button mjButton Variant="icon" Size="sm" type="button"
+                (click)="NewConversationRequested.emit()"
+                title="New conversation" aria-label="New conversation">
+                <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
+              </button>
+            }
+          </div>
+        }
+        @if (conversation || ShowNewConversationTitle) {
+          <ng-container *ngTemplateOutlet="titleBar"></ng-container>
         }
         @if (conversation) {
-          <ng-container *ngTemplateOutlet="titleBar"></ng-container>
           @if (HomeThreadAgent; as homeAgent) {
             <span class="primary-thread-header-badge"
                   data-testid="primary-thread-header-badge"
@@ -119,7 +125,7 @@
             <span class="filter-indicator-dot" [class.filter-indicator-dot--active]="SourceFilterMode !== 'all'" aria-hidden="true"></span>
           </button>
         }
-        @if (ForkSummaries.length > 0) {
+        @if (conversation && ForkSummaries.length > 0) {
           <button mjButton #forksButton Variant="flat" Size="sm" class="forks-button" [class.active]="ShowForksPopover"
             aria-haspopup="dialog" [attr.aria-expanded]="ShowForksPopover" [attr.aria-controls]="ShowForksPopover ? ForksPopoverID : null"
             (click)="ToggleForksPopover()" title="Forks in this conversation">
@@ -128,13 +134,13 @@
             <span class="forks-count">{{ ForkSummaries.length }}</span>
           </button>
         }
-        @if (allowPinning && pinnedMessageCount > 0) {
+        @if (conversation && allowPinning && pinnedMessageCount > 0) {
           <button class="pin-chip" [class.active]="showPinsPanel" (click)="TogglePinsPanel()" title="View pinned messages">
             <i class="fa-solid fa-thumbtack"></i>
             <span class="pin-chip-count">{{ pinnedMessageCount }}</span>
           </button>
         }
-        @if (showArtifactIndicator && artifactCountDisplay > 0) {
+        @if (conversation && showArtifactIndicator && artifactCountDisplay > 0) {
           <button class="artifact-indicator" (click)="viewArtifacts()" title="View artifacts">
             <i class="fa-solid fa-cube"></i>
             <span class="artifact-badge">{{ artifactCountDisplay }}</span>
@@ -150,7 +156,7 @@
             <span class="btn-label">Browser</span>
           </button>
         }
-        @if (memberCount > 1) {
+        @if (conversation && memberCount > 1) {
           <button class="chat-members" (click)="toggleMembersModal()" title="View members">
             <i class="fa-solid fa-users"></i>
             <span class="members-badge">{{ memberCount }}</span>
@@ -324,7 +330,96 @@
     <div class="chat-messages-pane"
       [class.full-width]="!showArtifactPanel && !SelectedTaskGraphPanel && !ShowRemoteBrowserPanel"
       [class.hidden]="isArtifactPaneMaximized">
-      @if (isLoadingConversation) {
+      @let feedback = SendFeedback;
+      <ng-template #delivery>
+        @if (feedback.length) {
+          @let avatar = SendingAvatar;
+          @for (turn of feedback; track turn.AttemptID) {
+            @let failed = turn.Stage === 'failed';
+            @if (ShowSendingText(turn)) {
+              <div class="message-item user-message send-feedback" [class.send-failed]="failed"
+                   [class.send-with-footer]="!failed && !turn.ExpectedAgentID && ReservePendingActions">
+                <div class="message-avatar" aria-hidden="true">
+                  <div class="avatar-circle user-avatar">
+                    @if (avatar?.imageUrl; as image) {
+                      <img [src]="image" alt="" class="avatar-image" />
+                    } @else {
+                      <i [class]="avatar?.iconClass || 'fas fa-user'"></i>
+                    }
+                  </div>
+                </div>
+                <div class="message-content">
+                  <div class="message-header">
+                    <span class="message-sender">{{ CurrentUser.Name }}</span>
+                    @if (failed) {
+                      <span class="delivery-status" role="alert">
+                        <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i> Not sent
+                      </span>
+                    } @else {
+                      <span class="message-time">{{ turn.SubmittedAt | date:'short' }}</span>
+                    }
+                    @if (turn.Stage === 'uploading') {
+                      <span class="delivery-status" role="status">
+                        <span class="delivery-dot" aria-hidden="true"></span>
+                        Uploading attachments…
+                      </span>
+                    }
+                  </div>
+                  <div class="message-text send-preview" role="status" dir="auto">{{ SendPreview(turn.Text) }}</div>
+                  @for (file of turn.Attachments; track file.id) {
+                    <div class="send-file"><i class="fa-solid fa-paperclip" aria-hidden="true"></i> {{ file.fileName }}</div>
+                  }
+                  @if (failed && !EffectiveReadOnly) {
+                    <div class="send-recovery">
+                      <button mjButton Variant="outline" Size="sm" type="button" (click)="RetrySend(turn)">
+                        <i class="fa-solid fa-rotate-right" aria-hidden="true"></i> Retry
+                      </button>
+                      <button mjButton Variant="flat" Size="sm" type="button" (click)="EditSend(turn)">Edit</button>
+                    </div>
+                    @if (EditingBlocked === turn.AttemptID) {
+                      <div role="alert">Finish or clear your current draft to edit this message.</div>
+                    }
+                  }
+                </div>
+              </div>
+            } @else if (turn.Stage === 'uploading' || turn.Stage === 'routing') {
+              <div class="delivery-status send-routing" role="status">
+                <span class="delivery-dot" aria-hidden="true"></span>
+                {{ turn.Stage === 'uploading' ? 'Uploading attachments…' : 'Checking for an agent reply…' }}
+              </div>
+            }
+            @if (PreparingAgent(turn); as agent) {
+              <div class="message-item ai-message send-agent-preview" role="status">
+                <div class="message-avatar" aria-hidden="true">
+                  <div class="avatar-circle ai-avatar" [class.avatar-has-image]="agent.Image && FailedAgentImage !== agent.Image">
+                    @if (agent.Image && FailedAgentImage !== agent.Image) {
+                      <img [src]="agent.Image" alt="" class="avatar-image"
+                           (error)="FailedAgentImage = agent.Image" />
+                    } @else {
+                      <i class="fas" [ngClass]="agent.Icon"></i>
+                    }
+                  </div>
+                </div>
+                <div class="message-content">
+                  <div class="message-header"><span class="message-sender">{{ agent.Name }}</span></div>
+                  <div class="message-text">Getting ready…</div>
+                </div>
+              </div>
+            }
+          }
+        }
+      </ng-template>
+      @if (ChatStartupFailed && !AccessDeniedMessage) {
+        <div class="history-unavailable" role="status">
+          <span>{{ RetryingHistory ? 'Opening chat…' : 'Couldn’t open chat.' }}</span>
+          <button mjButton type="button" Variant="outline" Size="sm" [disabled]="RetryingHistory"
+                  (click)="RetryChatStartup()">Try again</button>
+        </div>
+      } @else if (feedback.length && (isLoadingConversation || ((isNewConversation || !conversationId) && FirstTurnFeedback?.Stage === 'sending'))) {
+        <div class="chat-messages-container">
+          <ng-container *ngTemplateOutlet="delivery"></ng-container>
+        </div>
+      } @else if (isLoadingConversation) {
         <!-- Loading State - checked FIRST to prevent empty state flash. The branch
              always short-circuits the panes below; showLoadingState only controls
              whether the built-in spinner renders (hosts with their own loading
@@ -391,6 +486,7 @@
             (sidebarToggleClicked)="sidebarToggleClicked.emit()"
             (messageSent)="onEmptyStateMessageSent($event)">
           </mj-conversation-empty-state>
+          <ng-container *ngTemplateOutlet="delivery"></ng-container>
         }
       } @else if ((isNewConversation || !conversationId) && suppressNewConversationEmptyState) {
         <!-- Pre-conversation normal-view: empty message list + emptyStateMode input.
@@ -398,7 +494,9 @@
              visible on first open instead of the centered welcome card. First send
              routes through onEmptyStateMessageSent which creates the conversation. -->
         <div class="chat-messages-wrapper">
-          <div class="chat-messages-container"></div>
+          <div class="chat-messages-container">
+            <ng-container *ngTemplateOutlet="delivery"></ng-container>
+          </div>
           <div class="chat-input-container">
             @if (ReadOnly) {
               <div class="read-only-banner" role="status">
@@ -461,7 +559,7 @@
             </div>
           }
           <!-- Upload Indicator Overlay (centered in conversation area) -->
-          @if (isUploadingAttachments) {
+          @if (isUploadingAttachments && !feedback.length) {
             <div class="upload-indicator-overlay">
               <mj-loading [text]="uploadingMessage" size="medium"></mj-loading>
             </div>
@@ -498,9 +596,17 @@
             </div>
           }
           <div class="chat-messages-container" #scrollContainer (scroll)="checkScroll()" (keydown.escape)="OnViewEscape($event)">
+            @if (HistoryUnavailable) {
+              <div class="history-unavailable" role="status">
+                <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
+                <span>{{ RetryingHistory ? 'Loading messages…' : 'Couldn’t load earlier messages.' }}</span>
+                <button mjButton type="button" Variant="outline" Size="sm" [disabled]="RetryingHistory"
+                        (click)="RetryHistory()">Try again</button>
+              </div>
+            }
             <mj-conversation-message-list
               [Provider]="Provider"
-              [showEmptyFill]="showEmptyFill"
+              [showEmptyFill]="showEmptyFill && !HistoryUnavailable && !feedback.length"
               [showDateNavigation]="showDateNavigation"
               [showAgentRunDetails]="showAgentRunDetails"
               [showReactions]="showReactions"
@@ -565,6 +671,7 @@
               (TaskGraphPanelRequested)="OnTaskGraphPanelRequested($event)"
               (ScrollToMessageRequested)="OnJumpToMessage($event)">
             </mj-conversation-message-list>
+            <ng-container *ngTemplateOutlet="delivery"></ng-container>
 
             <!-- Scroll to Bottom Icon (positioned within scroll container for proper centering) -->
             @if (showScrollToBottomIcon && DisplayMessages.length > 0) {
@@ -665,6 +772,7 @@
                     [initialAttachments]="shouldDeliverPendingMessageTo(inputRef.conversationId) ? pendingAttachments : null"
                     (initialMessageAutoSendStarted)="onInitialMessageAutoSendStarted($event)"
                     (initialMessageAutoSendFailed)="onInitialMessageAutoSendFailed($event)"
+                    [TrackSend]="TrackSend"
                     (messageSent)="onMessageSent($event)"
                     (MessageStreamed)="OnMessageStreamed($event)"
                     (agentResponse)="onAgentResponse($event)"

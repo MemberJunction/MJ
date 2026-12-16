@@ -531,3 +531,30 @@
   background: var(--mj-status-warning-bg);
   color: var(--mj-status-warning-text);
 }
+
+@media (max-width: 768px) {
+  .config-list-header {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .config-list-panel {
+    max-height: 45dvh;
+    border-right: none;
+    border-bottom: 1px solid var(--mj-border-default);
+  }
+
+  .config-detail-panel {
+    width: 100%;
+    padding-bottom: 84px;
+  }
+
+  .detail-row {
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .detail-actions {
+    flex-wrap: wrap;
+  }
+}

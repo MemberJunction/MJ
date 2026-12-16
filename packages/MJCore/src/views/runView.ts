@@ -311,6 +311,7 @@ export const SERVER_ONLY_RUN_VIEW_PARAMS: ReadonlyArray<keyof RunViewParams> = [
     'TimeZone',
     'ServerProperties',
     'PreserveRestrictedApiCiphertext',
+    'ReadOnlyColumnarResult',
 ];
 
 /** A copy of client-supplied run params without the {@link SERVER_ONLY_RUN_VIEW_PARAMS} fields. */
@@ -619,6 +620,11 @@ export class RunViewParams {
      *
      * Cost is `1 + K` queries for K named collections, regardless of row count.
      *
+     * Each collection's query reads **every** child of **every** parent in the result set, unpaged:
+     * the child entity's `UserViewMaxRows` cap does not apply, because a collection either holds all
+     * of its children or the load throws. When child sets are large, limit the number of parents
+     * (`MaxRows`, a narrower `ExtraFilter`, or keyset pages with `AfterKey`) rather than relying on a cap.
+     *
      * @remarks
      * Omitted by default. Nothing loads children unless you ask, which keeps grids and pickers —
      * the overwhelming majority of view usage — free of any child-loading cost.
@@ -737,6 +743,10 @@ export class RunViewParams {
      * store ciphertext at rest).
      */
     PreserveRestrictedApiCiphertext?: boolean;
+
+    /** Server transport only. The columnar encoder accepts immutable results,
+     * including Date-normalized copies. Does not bypass projection or read hooks. */
+    ReadOnlyColumnarResult?: boolean;
 
     /**
      * Optional TTL (time-to-live) in milliseconds for cached results when CacheLocal is true.

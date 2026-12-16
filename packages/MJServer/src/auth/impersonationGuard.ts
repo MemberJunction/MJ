@@ -150,6 +150,8 @@ export const IMPERSONATION_FORBIDDEN_ENTITY_NAMES: ReadonlyArray<string> = Objec
     'MJ: Magic Link Redemptions',
     'MJ: Artifact Guest Share Links',
     'MJ: Public Links',
+    'MJ: Public Endpoints',
+    'MJ: Page Domains',
     'MJ: List Invitations',
 ]);
 
@@ -181,7 +183,7 @@ const WRITE_FORBIDDEN_ENTITY_LOWER_SET: ReadonlySet<string> = new Set(
  * explicitly listed in {@link IMPERSONATION_FORBIDDEN_ENTITY_NAMES}.
  */
 const SENSITIVE_ENTITY_NAME_PATTERN =
-    /(?:^|:\s*)(?:api\s*keys?|api\s*key\s*(?:scopes?|applications?|usage\s*logs?)|credentials?|credential\s*(?:types?|categories?)|encryption\s*keys?|o\s*auth\s*(?:tokens?|client\s*registrations?|authorization\s*states?)|magic\s*link\s*(?:invites?|redemptions?)|public\s*links?|access\s*control\s*rules?|row\s*level\s*security\s*filters?)$/i;
+    /(?:^|:\s*)(?:api\s*keys?|api\s*key\s*(?:scopes?|applications?|usage\s*logs?)|credentials?|credential\s*(?:types?|categories?)|encryption\s*keys?|o\s*auth\s*(?:tokens?|client\s*registrations?|authorization\s*states?)|magic\s*link\s*(?:invites?|redemptions?)|public\s*(?:links?|endpoints?)|access\s*control\s*rules?|row\s*level\s*security\s*filters?)$/i;
 
 /**
  * Strict field-name pattern for real credential/secret columns (excludes LLM token counters,

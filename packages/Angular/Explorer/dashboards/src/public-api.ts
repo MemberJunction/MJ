@@ -120,7 +120,6 @@ export {
   ActionsOverviewComponent,
   CodeManagementComponent,
   EntityIntegrationComponent,
-  SecurityPermissionsComponent,
   // Action Explorer components
   ActionExplorerComponent,
   ActionTreePanelComponent,

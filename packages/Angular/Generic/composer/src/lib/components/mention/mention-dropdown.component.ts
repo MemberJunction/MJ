@@ -36,6 +36,13 @@ const POPULATION_FILTER_OPTIONS: readonly PopulationFilterOption[] = [
   { Value: 'people', Label: 'People' },
 ];
 
+/** When no personal derived agents exist in scope, collapse `My Agents` + `Shared` into one `Agents` pill so users never hit an empty dead-end tab. */
+const POPULATION_FILTER_OPTIONS_NO_PERSONAL: readonly PopulationFilterOption[] = [
+  { Value: 'all', Label: 'All' },
+  { Value: 'shared', Label: 'Agents' },
+  { Value: 'people', Label: 'People' },
+];
+
 const SEARCH_FIELD_OPTIONS: readonly SearchFieldOption[] = [
   { Value: 'all', Label: 'All Fields', ShortLabel: 'All Fields' },
   { Value: 'name', Label: 'Name Only', ShortLabel: 'Name' },
@@ -127,8 +134,35 @@ export class MentionDropdownComponent implements OnInit, OnDestroy {
   /** Current typed query after the trigger character, used for safe highlight rendering. */
   @Input() SearchQuery: string = '';
 
+  private _populationFilter: ComposerPopulationFilter = 'all';
+  private _hasMyAgents: boolean = true;
+
   /** Active population filter for `'@'` suggestions. */
-  @Input() PopulationFilter: ComposerPopulationFilter = 'all';
+  @Input()
+  set PopulationFilter(value: ComposerPopulationFilter) {
+    if (!this._hasMyAgents && value === 'my-agents') {
+      this._populationFilter = 'all';
+      this.PopulationFilterChange.emit('all');
+      return;
+    }
+    this._populationFilter = value;
+  }
+  get PopulationFilter(): ComposerPopulationFilter {
+    return this._populationFilter;
+  }
+
+  /** Whether the current '@' scope includes any personal derived agents (`isMyAgent`). When false, collapses `My Agents` + `Shared` into `Agents`. */
+  @Input()
+  set HasMyAgents(value: boolean) {
+    this._hasMyAgents = value;
+    if (!value && this._populationFilter === 'my-agents') {
+      this._populationFilter = 'all';
+      this.PopulationFilterChange.emit('all');
+    }
+  }
+  get HasMyAgents(): boolean {
+    return this._hasMyAgents;
+  }
 
   /** Active search-field scope for `'@'` suggestions. */
   @Input() SearchField: ComposerSearchField = 'all';
@@ -212,6 +246,10 @@ export class MentionDropdownComponent implements OnInit, OnDestroy {
     return this.ActiveTrigger === '@';
   }
 
+  public get VisiblePopulationFilterOptions(): readonly PopulationFilterOption[] {
+    return this.HasMyAgents ? POPULATION_FILTER_OPTIONS : POPULATION_FILTER_OPTIONS_NO_PERSONAL;
+  }
+
   public get ActiveSearchFieldLabel(): string {
     return (
       this.SearchFieldOptions.find((o) => o.Value === this.SearchField)?.ShortLabel ?? 'All Fields'
@@ -266,9 +304,11 @@ export class MentionDropdownComponent implements OnInit, OnDestroy {
     event.preventDefault();
     event.stopPropagation();
     this.ScopeMenuOpen = false;
-    if (this.PopulationFilter !== filter) {
-      this.PopulationFilter = filter;
-      this.PopulationFilterChange.emit(filter);
+    const effectiveFilter: ComposerPopulationFilter =
+      !this.HasMyAgents && filter === 'my-agents' ? 'all' : filter;
+    if (this.PopulationFilter !== effectiveFilter) {
+      this.PopulationFilter = effectiveFilter;
+      this.PopulationFilterChange.emit(effectiveFilter);
     }
   }
 

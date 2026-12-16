@@ -18,7 +18,6 @@ import { Subscription } from 'rxjs';
 import { BaseTourStepRenderer } from '../renderers/base-step-renderer';
 import { EnsureStepRendererLoaded, ResolveTourStepRendererKey } from '../renderers/lazy-step-renderers';
 import { EnsureStandardTourRenderersRegistered } from '../renderers/register-standard-renderers';
-import { TourCardHairlineComponent } from '../renderers/tour-step-chrome.component';
 import { BaseTourPresenter } from './base-tour-presenter';
 import { TourVoiceDockComponent, type TourVoiceBarContext } from './tour-voice-dock.component';
 
@@ -32,7 +31,7 @@ EnsureStandardTourRenderersRegistered();
 @Component({
   selector: 'mj-tour-side-panel-presenter',
   standalone: true,
-  imports: [TourCardHairlineComponent, TourVoiceDockComponent],
+  imports: [TourVoiceDockComponent],
   encapsulation: ViewEncapsulation.None,
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -42,7 +41,6 @@ EnsureStandardTourRenderersRegistered();
 
     @if (Session && Session.CurrentStep; as step) {
       <aside class="mjt-sidepanel" role="complementary" [attr.aria-label]="Session.TourName">
-        <mj-tour-card-hairline [StepIndex]="step.StepIndex" [StepCount]="Session.StepCount" />
         <div class="mjt-sidepanel-header">
           <div>
             <div class="mjt-progress">Step {{ step.StepIndex + 1 }} of {{ Session.StepCount }}</div>
@@ -73,7 +71,7 @@ EnsureStandardTourRenderersRegistered();
               (click)="OnSelectCompletedStep(item)"
             >
               <span>{{ IsStepCompleted(item) ? '✓' : ($index + 1) }}</span>
-              <span>{{ item }}</span>
+              <span>{{ GetStepTitle(item) }}</span>
             </button>
           }
         </div>
@@ -121,6 +119,10 @@ export class SidePanelTourPresenterComponent
 
   public IsStepCompleted(stepKey: string): boolean {
     return Boolean(this.Session?.CompletedStepKeys.includes(stepKey));
+  }
+
+  public GetStepTitle(stepKey: string): string {
+    return this.Session?.StepTitlesByKey?.[stepKey] ?? stepKey;
   }
 
   public OnSelectCompletedStep(stepKey: string): void {

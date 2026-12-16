@@ -2,9 +2,10 @@ import { Args, Command, Flags } from '@oclif/core';
 import { UpgradeApp } from '@memberjunction/open-app-engine';
 import ora from 'ora-classic';
 import chalk from 'chalk';
-import { BuildOrchestratorContext } from '../../utils/open-app-context.js';
+import { BuildOrchestratorContext, CloseConnectionPool } from '../../utils/open-app-context.js';
 import { ParseDependenciesFromHead } from '../../utils/dependencies-from-head.js';
 import { ClearSharedCacheAfterWrite } from '../../lib/shared-cache.js';
+import { ReconcileDerivedSecurityAfterAppChange } from '../../lib/derived-security.js';
 
 /**
  * CLI command: `mj app upgrade <name>`.
@@ -41,6 +42,10 @@ export default class AppUpgrade extends Command {
       description: 'Skip interactive prompts; post-upgrade hooks use environment variables / defaults (for CI/headless upgrades)',
       default: false,
     }),
+    'allow-disabled': Flags.boolean({
+      description: 'Exit 0 even when package installation fails and leaves the app Disabled',
+      default: false,
+    }),
     'dependencies-from-head': Flags.string({
       description:
         "For development: read the dependencies of this installed app from its repository's default branch, instead of those recorded for its installed version. Repeat for more apps, or give 'all'",
@@ -75,9 +80,27 @@ export default class AppUpgrade extends Command {
       );
 
       if (result.Success) {
-        spinner.succeed(chalk.green(`Upgraded ${result.AppName} to v${result.Version}`));
+        const leftDisabled = result.Status === 'Disabled';
+        if (leftDisabled) {
+          const label = `Upgraded ${result.AppName} to v${result.Version} (status: Disabled — package install failed)`;
+          if (flags['allow-disabled']) {
+            spinner.warn(chalk.yellow(label));
+          } else {
+            spinner.fail(chalk.red(label));
+            failed = true;
+          }
+        } else {
+          spinner.succeed(chalk.green(`Upgraded ${result.AppName} to v${result.Version}`));
+        }
+        // The app's migrations granted its roles in SQL, which neither builds field-security rows nor
+        // compiles native RLS predicates. Do it before the cache clear so the clear covers these writes.
+        await ReconcileDerivedSecurityAfterAppChange('mj app upgrade', {
+          Log: (message) => this.log(message),
+          Warn: (message) => this.warn(message),
+        });
+        const derivedSecurityEntities = ['MJ: Entity Field Permissions', 'MJ: Row Level Security Filters'];
         const cacheReport = result.MutatedEntityNames && result.MutatedEntityNames.length > 0
-          ? await ClearSharedCacheAfterWrite('mj app upgrade', undefined, result.MutatedEntityNames)
+          ? await ClearSharedCacheAfterWrite('mj app upgrade', undefined, [...result.MutatedEntityNames, ...derivedSecurityEntities])
           : await ClearSharedCacheAfterWrite('mj app upgrade');
         if (cacheReport) {
           if (cacheReport.Ok) this.log(cacheReport.Message);
@@ -94,6 +117,9 @@ export default class AppUpgrade extends Command {
       spinner.fail('Upgrade failed');
       const message = error instanceof Error ? error.message : String(error);
       this.error(message);
+    } finally {
+      spinner.stop();
+      await CloseConnectionPool?.().catch(() => undefined);
     }
     // Outside the try on purpose: oclif's exit() works by throwing, and the catch above would
     // swallow it — printing a second failure line and exiting 2 with "EEXIT: 1".

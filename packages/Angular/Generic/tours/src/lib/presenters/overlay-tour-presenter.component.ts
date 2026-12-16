@@ -29,10 +29,13 @@ import {
   TourSpotlightOverlayComponent,
   type SpotlightCutoutRect,
 } from '../overlay/tour-spotlight-overlay.component';
-import { BaseTourStepRenderer } from '../renderers/base-step-renderer';
+import {
+  BaseTourStepRenderer,
+  GetTourStepBodyId,
+  GetTourStepHeadingId,
+} from '../renderers/base-step-renderer';
 import { EnsureStepRendererLoaded, ResolveTourStepRendererKey } from '../renderers/lazy-step-renderers';
 import { EnsureStandardTourRenderersRegistered } from '../renderers/register-standard-renderers';
-import { TourCardHairlineComponent } from '../renderers/tour-step-chrome.component';
 import { BaseTourPresenter } from './base-tour-presenter';
 import { TourVoiceDockComponent, type TourVoiceBarContext } from './tour-voice-dock.component';
 
@@ -71,7 +74,7 @@ const MODAL_STEP_TYPES = new Set([
 @Component({
   selector: 'mj-tour-overlay-presenter',
   standalone: true,
-  imports: [TourSpotlightOverlayComponent, TourCardHairlineComponent, TourVoiceDockComponent],
+  imports: [TourSpotlightOverlayComponent, TourVoiceDockComponent],
   encapsulation: ViewEncapsulation.None,
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -117,7 +120,13 @@ const MODAL_STEP_TYPES = new Set([
 
       @if (step.StepType === 'Banner') {
         <div #overlayRoot class="mjt-banner--floating">
-          <div #floatingDialog>
+          <div
+            #floatingDialog
+            role="dialog"
+            aria-modal="false"
+            [attr.aria-labelledby]="StepHeadingId(step)"
+            [attr.aria-describedby]="HasStepBody(step) ? StepBodyId(step) : null"
+          >
             <ng-container #stepHost></ng-container>
             <mj-tour-voice-dock
               [Session]="Session"
@@ -146,13 +155,16 @@ const MODAL_STEP_TYPES = new Set([
           <div
             #floatingDialog
             class="mjt-dialog"
+            role="dialog"
+            [attr.aria-modal]="isModalStep(step) ? 'true' : 'false'"
+            [attr.aria-labelledby]="StepHeadingId(step)"
+            [attr.aria-describedby]="HasStepBody(step) ? StepBodyId(step) : null"
             [class.mjt-dialog--modal]="isModalStep(step)"
             [class.mjt-dialog--centered]="isCenteredModal(step)"
             [class.mjt-dialog--popover]="!isModalStep(step) && !isCenteredModal(step)"
             [style.left.px]="isCenteredModal(step) ? null : posX()"
             [style.top.px]="isCenteredModal(step) ? null : posY()"
           >
-            <mj-tour-card-hairline [StepIndex]="step.StepIndex" [StepCount]="Session.StepCount" />
             @if (!isCenteredModal(step) && arrowSide() !== 'center') {
               <div
                 class="mjt-arrow"
@@ -368,6 +380,22 @@ export class OverlayTourPresenterComponent
     this.focusManager.FocusStepDialog();
   }
 
+  public StepHeadingId(step: TourStepView): string {
+    return GetTourStepHeadingId(step.StepKey);
+  }
+
+  public StepBodyId(step: TourStepView): string {
+    return GetTourStepBodyId(step.StepKey);
+  }
+
+  public HasStepBody(step: TourStepView): boolean {
+    if (step.StepType === 'Choice') {
+      const cfg = step.Configuration as { Question?: string } | undefined;
+      return Boolean(cfg?.Question || step.Body);
+    }
+    return Boolean(step.Body);
+  }
+
   private syncRendererInputs(
     ref: ComponentRef<BaseTourStepRenderer>,
     step: TourStepView,
@@ -380,6 +408,7 @@ export class OverlayTourPresenterComponent
     ref.setInput('VoiceGuideActive', this.VoiceGuideActive);
     ref.setInput('EstimatedMinutes', this.EstimatedMinutes);
     ref.setInput('AvailableTourKeys', this.AvailableTourKeys);
+    ref.setInput('HostedInDialog', step.StepType !== 'Beacon');
   }
 
   private refreshPositioningAndInert(): void {

@@ -60,8 +60,8 @@ describe('TourStepHeaderComponent, TourProgressRailComponent & TourCardHairlineC
     fixture.componentRef.setInput('ShowProgress', true);
     fixture.detectChanges();
 
-    expect(fixture.nativeElement.querySelector('.mjt-progress')?.textContent).toContain(
-      'Step 2 of 4 · Interactive Guide',
+    expect(fixture.nativeElement.querySelector('.mjt-progress')?.textContent?.trim()).toBe(
+      'Step 2 of 4',
     );
     const h2 = fixture.nativeElement.querySelector('h2.mjt-title') as HTMLHeadingElement;
     expect(h2.id).toBe('mjt-heading-step-2');

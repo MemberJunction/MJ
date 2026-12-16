@@ -18,6 +18,16 @@ import {
   PivotNumberFormat,
 } from '@memberjunction/viewing-core';
 
+/** Formatters live for one synchronous pass. A later rebuild resolves
+ * the reader's current locale and time zone again. */
+interface CardFormatters {
+  CalendarDay?: Intl.DateTimeFormat;
+  Timestamp?: Intl.DateTimeFormat;
+  Currency?: Intl.NumberFormat;
+  WholeCurrency?: Intl.NumberFormat;
+  Decimal?: Intl.NumberFormat;
+}
+
 /**
  * Precomputed display field value for a card, resolved once per record per
  * (records/filter/template) change rather than via per-CD method calls.
@@ -474,6 +484,8 @@ export class EntityCardsComponent extends BaseAngularComponent implements OnChan
     return this.GetTextValue(record, fieldName, maxLength);
   }
 
+  private cardFormatters?: CardFormatters;
+
   GetDateValue(record: Record<string, unknown>, fieldName: string): string {
     const value = record[fieldName];
     if (value === null || value === undefined) return '-';
@@ -485,8 +497,12 @@ export class EntityCardsComponent extends BaseAngularComponent implements OnChan
       // A `date` column is a calendar day that arrives as UTC midnight; a local-zone formatter
       // would land on the previous day for every reader west of Greenwich (MJ#4210). A timestamp
       // names an instant and stays in local time.
-      if (this.isDateOnlyField(fieldName)) return FormatDateOnly(date, options);
-      return date.toLocaleDateString(undefined, options);
+      const dateOnly = this.isDateOnlyField(fieldName);
+      const formats = this.cardFormatters;
+      if (!formats) return dateOnly ? FormatDateOnly(date, options) : date.toLocaleDateString(undefined, options);
+      const key = dateOnly ? 'CalendarDay' : 'Timestamp';
+      formats[key] ??= new Intl.DateTimeFormat(undefined, dateOnly ? { ...options, timeZone: 'UTC' } : options);
+      return formats[key].format(date);
     } catch {
       return String(value);
     }
@@ -593,7 +609,13 @@ export class EntityCardsComponent extends BaseAngularComponent implements OnChan
    */
   private buildCardViewModels(): void {
     const records = this.EffectiveRecords;
-    this.CardViewModels = records.map((record, index) => this.buildCardViewModel(record, index));
+    const previous = this.cardFormatters;
+    this.cardFormatters = {};
+    try {
+      this.CardViewModels = records.map((record, index) => this.buildCardViewModel(record, index));
+    } finally {
+      this.cardFormatters = previous;
+    }
   }
 
   /**
@@ -896,13 +918,17 @@ export class EntityCardsComponent extends BaseAngularComponent implements OnChan
     if (raw === null || raw === undefined || raw === '') return '';
     const num = typeof raw === 'number' ? raw : Number(raw);
     if (!Number.isFinite(num)) return String(raw);
+    const formats = this.cardFormatters ?? {};
     switch (this.MetricFormat) {
-      case 'currency':
-        return new Intl.NumberFormat('en-US', {
+      case 'currency': {
+        const key = Math.abs(num) >= 1000 ? 'WholeCurrency' : 'Currency';
+        formats[key] ??= new Intl.NumberFormat('en-US', {
           style: 'currency',
           currency: 'USD',
-          maximumFractionDigits: Math.abs(num) >= 1000 ? 0 : 2,
-        }).format(num);
+          maximumFractionDigits: key === 'WholeCurrency' ? 0 : 2,
+        });
+        return formats[key].format(num);
+      }
       case 'percent':
         return `${(Math.abs(num) <= 1 ? num * 100 : num).toFixed(1)}%`;
       case 'integer':
@@ -910,7 +936,8 @@ export class EntityCardsComponent extends BaseAngularComponent implements OnChan
       case 'compact':
         return FieldFormatterCore.FormatCompactNumber(num, this.MetricField ?? '');
       default:
-        return num.toLocaleString('en-US', { maximumFractionDigits: 2 });
+        formats.Decimal ??= new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+        return formats.Decimal.format(num);
     }
   }
 }

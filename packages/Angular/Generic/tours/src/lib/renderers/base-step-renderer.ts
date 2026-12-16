@@ -31,6 +31,8 @@ export abstract class BaseTourStepRenderer<TConfig extends object = object> exte
   @Input() public VoiceGuideActive = false;
   @Input() public EstimatedMinutes?: number;
   @Input() public AvailableTourKeys: ReadonlySet<string> | null = null;
+  /** True when the enclosing presenter container already provides `role="dialog"` semantics. */
+  @Input() public HostedInDialog = false;
 
   @Output() public NextRequested = new EventEmitter<TourStepIntentEventArgs>();
   @Output() public BackRequested = new EventEmitter<TourStepIntentEventArgs>();
@@ -43,11 +45,11 @@ export abstract class BaseTourStepRenderer<TConfig extends object = object> exte
   @Output() public DemonstrateRequested = new EventEmitter<{ ConfirmedMutation?: boolean }>();
 
   public get StepHeadingId(): string {
-    return `mjt-heading-${sanitizeIdSegment(this.Step?.StepKey ?? 'step')}`;
+    return GetTourStepHeadingId(this.Step?.StepKey);
   }
 
   public get StepBodyId(): string {
-    return `mjt-body-${sanitizeIdSegment(this.Step?.StepKey ?? 'step')}`;
+    return GetTourStepBodyId(this.Step?.StepKey);
   }
 
   public get ProgressLabel(): string {
@@ -60,6 +62,16 @@ export abstract class BaseTourStepRenderer<TConfig extends object = object> exte
   public FormatBodyHtml(body: string | undefined): string {
     return FormatSafeTourMarkdown(body ?? '');
   }
+}
+
+/** Returns the canonical `id` for a tour step's dialog heading (`aria-labelledby`). */
+export function GetTourStepHeadingId(stepKey: string | null | undefined): string {
+  return `mjt-heading-${sanitizeIdSegment(stepKey ?? 'step')}`;
+}
+
+/** Returns the canonical `id` for a tour step's dialog body (`aria-describedby`). */
+export function GetTourStepBodyId(stepKey: string | null | undefined): string {
+  return `mjt-body-${sanitizeIdSegment(stepKey ?? 'step')}`;
 }
 
 /**

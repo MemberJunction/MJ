@@ -4,8 +4,16 @@
             class="tool"
             [class.active]="ActiveTool === entry.Tool"
             [title]="entry.Title"
+            [attr.aria-label]="entry.Title"
+            [attr.aria-keyshortcuts]="entry.Kbd.toLowerCase()"
             (click)="SelectTool(entry.Tool)">
-      <i [class]="entry.Icon"></i><span class="kbd">{{ entry.Kbd }}</span>
+      <!-- The name comes from aria-label, not from content: content would be the hint letter
+           alone ("P") and, while a flyout is open, its swatch text too. The hint is decorative;
+           the shortcut itself is announced through aria-keyshortcuts whether or not it shows. -->
+      <i [class]="entry.Icon" aria-hidden="true"></i>
+      @if (ShowShortcutHints) {
+        <span class="kbd" aria-hidden="true">{{ entry.Kbd }}</span>
+      }
 
       @if (entry.Tool === 'pen' && ActiveTool === 'pen') {
         <span class="pen-flyout" (click)="$event.stopPropagation()">
@@ -74,10 +82,10 @@
   }
 
   <div class="tool-sep"></div>
-  <button type="button" class="tool" title="Undo" [disabled]="!CanUndo" (click)="Undo.emit()">
-    <i class="fa-solid fa-rotate-left"></i>
+  <button type="button" class="tool" title="Undo" aria-label="Undo" [disabled]="!CanUndo" (click)="Undo.emit()">
+    <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
   </button>
-  <button type="button" class="tool" title="Redo" [disabled]="!CanRedo" (click)="Redo.emit()">
-    <i class="fa-solid fa-rotate-right"></i>
+  <button type="button" class="tool" title="Redo" aria-label="Redo" [disabled]="!CanRedo" (click)="Redo.emit()">
+    <i class="fa-solid fa-rotate-right" aria-hidden="true"></i>
   </button>
 </div>

@@ -1,9 +1,11 @@
 import { createHash, createHmac } from 'node:crypto';
-import { BaseSingleton } from '@memberjunction/global';
+import { BaseSingleton, MJGlobal } from '@memberjunction/global';
+import { LogError, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { LocalTelemetrySignalBridge, type TelemetryCountBucket, type FeatureUsageBucket } from './LocalTelemetrySignalBridge';
 import { BaseTelemetrySink, ConsentTierSatisfies, type ConsentTier, type SinkAckResult, type SinkExecutionContext } from './BaseTelemetrySink';
 import {
   ValidateTelemetryRecord,
+  AssertTelemetrySchemaAllowlist,
   HEALTH_REPORT_SHARE_SCHEMA,
   DAILY_USAGE_SHARE_SCHEMA,
   MINUTE_USAGE_SHARE_SCHEMA,
@@ -13,6 +15,7 @@ import {
   type MinuteUsageShareRecord,
   type FeatureUsageShareRecord,
 } from './TelemetrySchemaDsl';
+import { BaseTelemetryPayloadProvider, type TelemetryPayloadSectionData, type TelemetryRow } from './BaseTelemetryPayloadProvider';
 
 function toDayString(iso: string): string {
   if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
@@ -39,6 +42,33 @@ export interface TelemetryPackagePayload {
   FeatureUsage?: {
     DailyBuckets: readonly FeatureUsageShareRecord[];
   };
+  /** Present when a registered provider's tier is granted. */
+  Sections?: Record<string, TelemetryPayloadSectionData>;
+}
+
+/** The window and identity used to build the provider sections of a package. */
+export interface BuildSectionsRequest {
+  ToExclusive: Date;
+  /** Watermark of each section key, where the section's next window starts (inclusive); a missing key means the section has none. */
+  FromBySection: Readonly<Record<string, Date | null>>;
+  ContextUser: UserInfo;
+  Provider?: IMetadataProvider;
+}
+
+/** The start of the current UTC hour. */
+export function StartOfCurrentUTCHour(now: Date = new Date()): Date {
+  const d = new Date(now);
+  d.setUTCMinutes(0, 0, 0);
+  return d;
+}
+
+/** Number of shared rows in each provider section of a package. */
+export function SectionRowCounts(pkg: TelemetryPackage): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const [key, section] of Object.entries(pkg.Payload.Sections ?? {})) {
+    counts[key] = Object.values(section.Tables).reduce((sum, rows) => sum + rows.length, 0);
+  }
+  return counts;
 }
 
 /** A fully-built, hashed (but not yet signed) telemetry package, ready to preview or dispatch. */
@@ -79,6 +109,9 @@ export interface BuildPackageOptions {
    * equal to this watermark are excluded, preventing re-transmission of previously sent days.
    */
   WatermarkDate?: string;
+
+  /** The time that decides the current UTC day for `CompletedDaysOnly`. Defaults to the clock. */
+  Now?: Date;
 }
 
 /**
@@ -125,7 +158,7 @@ export class ShareLayerPackager extends BaseSingleton<ShareLayerPackager> {
       throw new Error('ShareLayerPackager.BuildPackage: cannot build a package at ConsentTier \'Off\' — no data may ever be packaged at that tier.');
     }
 
-    const currentUtcDay = toDayString(new Date().toISOString());
+    const currentUtcDay = toDayString((options?.Now ?? new Date()).toISOString());
     const isDateEligible = (day: string): boolean => {
       if (options?.CompletedDaysOnly && day >= currentUtcDay) {
         return false;
@@ -264,16 +297,83 @@ export class ShareLayerPackager extends BaseSingleton<ShareLayerPackager> {
       }
     }
 
+    return this.finalizePackage(payload);
+  }
+
+  private finalizePackage(payload: TelemetryPackagePayload): TelemetryPackage {
     const payloadJson = JSON.stringify(payload);
     const payloadHashHex = createHash('sha256').update(payloadJson).digest('hex');
     return { Payload: payload, PayloadJson: payloadJson, PayloadHashHex: payloadHashHex };
   }
 
+  /** One instance of each registered payload provider, by key. */
+  public GetPayloadProviders(): BaseTelemetryPayloadProvider[] {
+    const keys = new Map<string, string>();
+    for (const reg of MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseTelemetryPayloadProvider)) {
+      const key = reg.Key?.trim();
+      if (key && !keys.has(key.toLowerCase())) keys.set(key.toLowerCase(), key);
+    }
+    const providers: BaseTelemetryPayloadProvider[] = [];
+    for (const key of keys.values()) {
+      const res = MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseTelemetryPayloadProvider>(BaseTelemetryPayloadProvider, key);
+      if (res.Resolved && res.Instance) providers.push(res.Instance);
+    }
+    return providers;
+  }
+
+  /** Builds the package with the core sections and every provider section the tier allows. */
+  public async BuildPackageWithSectionsAsync(
+    tier: ConsentTier,
+    request: BuildSectionsRequest,
+    source: TelemetryBucketSource = LocalTelemetrySignalBridge.Instance,
+    options?: BuildPackageOptions,
+  ): Promise<TelemetryPackage> {
+    const payload = { ...this.BuildPackage(tier, source, options).Payload };
+    const sections: Record<string, TelemetryPayloadSectionData> = {};
+    for (const provider of this.GetPayloadProviders()) {
+      if (!ConsentTierSatisfies(tier, provider.RequiredConsentTier)) continue;
+      const section = await this.buildSection(provider, request);
+      if (section) sections[provider.SectionKey] = section;
+    }
+    if (Object.keys(sections).length > 0) payload.Sections = sections;
+    return this.finalizePackage(payload);
+  }
+
+  private async buildSection(provider: BaseTelemetryPayloadProvider, request: BuildSectionsRequest): Promise<TelemetryPayloadSectionData | null> {
+    for (const schema of Object.values(provider.Tables)) AssertTelemetrySchemaAllowlist(schema);
+    let rows: Record<string, TelemetryRow[]>;
+    try {
+      rows = await provider.CollectRows({
+        From: request.FromBySection[provider.SectionKey] ?? null,
+        ToExclusive: request.ToExclusive,
+        ContextUser: request.ContextUser,
+        Provider: request.Provider,
+      });
+    } catch (err) {
+      LogError(`Telemetry provider '${provider.SectionKey}' failed: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
+    return this.validateSectionRows(provider, rows, request.ToExclusive);
+  }
+
+  /** Keeps the valid rows of each declared table; rows of undeclared tables are ignored. */
+  private validateSectionRows(provider: BaseTelemetryPayloadProvider, rows: Record<string, TelemetryRow[]>, windowEnd: Date): TelemetryPayloadSectionData {
+    const tables: Record<string, readonly TelemetryRow[]> = {};
+    let dropped = 0;
+    for (const [table, schema] of Object.entries(provider.Tables)) {
+      const tableRows = rows[table] ?? [];
+      const valid = tableRows.filter((row) => ValidateTelemetryRecord(schema, row).Valid);
+      dropped += tableRows.length - valid.length;
+      tables[table] = valid;
+    }
+    return { SchemaVersion: provider.SchemaVersion, WindowEndIso: windowEnd.toISOString(), Tables: tables, DroppedRowCount: dropped };
+  }
+
   /**
-   * Administrator-facing inspection: builds the exact package that would be sent at `tier`,
-   * without signing or dispatching it. This is `mj telemetry preview`'s underlying call —
-   * identical to {@link BuildPackage}, named separately so call sites read as "I am only looking,
-   * not sending" (see `docs/telemetry-shareable-schema.md` §6.2).
+   * Builds the core package that would be sent at `tier`, without signing or dispatching it.
+   * Identical to {@link BuildPackage}, named so that call sites read as "only looking, not sending".
+   * The administrator preview (`Health.PreviewSharePackage`, see `docs/telemetry-shareable-schema.md`
+   * §6.2) uses {@link BuildPackageWithSectionsAsync}, which adds the provider sections.
    */
   public PreviewNextPackage(
     tier: ConsentTier,

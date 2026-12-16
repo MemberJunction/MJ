@@ -625,10 +625,28 @@ export const GuidedToursChecks: NamedCheck[] = [
             );
             Assert(!guestDenied.Success && guestDenied.ResultCode === 'FORBIDDEN', 'Guest callers must be rejected by ClaimGuestRuns.');
 
-            // Authenticated user claims the guest run
-            const claimed = await claimOp.ExecuteServer(
+            // Authenticated user without verified ReturningVisitorContext.VisitorKey must be rejected
+            const unverifiedDenied = await claimOp.ExecuteServer(
                 { VisitorKey: visitorKey },
                 { provider: ctx.Provider, user: UserA, emitProgress: () => undefined },
+            );
+            Assert(
+                !unverifiedDenied.Success && unverifiedDenied.ResultCode === 'FORBIDDEN',
+                'Callers without a verified ReturningVisitorContext.VisitorKey claim must be rejected by ClaimGuestRuns.',
+            );
+
+            // Authenticated user with verified ReturningVisitorContext.VisitorKey claims the guest run
+            const verifiedUserA = new UserInfo(ctx.Provider, {
+                ID: UserA.ID,
+                Name: UserA.Name,
+                Email: UserA.Email,
+                IsActive: true,
+                UserRoles: UserA.UserRoles,
+            });
+            verifiedUserA.ReturningVisitorContext = { VisitorKey: visitorKey };
+            const claimed = await claimOp.ExecuteServer(
+                { VisitorKey: visitorKey },
+                { provider: ctx.Provider, user: verifiedUserA, emitProgress: () => undefined },
             );
             Assert(claimed.Success, `ClaimGuestRuns failed: ${claimed.ErrorMessage ?? 'unknown'}`);
             AssertEqual(claimed.Output?.ClaimedRunCount, 1, 'Expected ClaimedRunCount === 1.');

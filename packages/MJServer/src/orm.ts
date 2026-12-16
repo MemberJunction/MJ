@@ -40,4 +40,18 @@ const createMSSQLConfig = (): sql.config => {
   return mssqlConfig;
 };
 
+/**
+ * Only the separately configured read-only SQL Server pool is eligible.
+ * mssql's default probe catches server-side failures invisible to the socket.
+ * Leave the key absent for that default. An explicit undefined disables checks.
+ */
+export function CreateReadOnlyMSSQLConfig(
+  user: string,
+  password: string,
+  validation?: typeof configInfo.databaseSettings.connectionPool.readOnlyValidation
+): sql.config & { validateConnection?: 'socket' } {
+  const base = { ...createMSSQLConfig(), user, password };
+  return validation === 'socket' ? { ...base, validateConnection: 'socket' } : base;
+}
+
 export default createMSSQLConfig;

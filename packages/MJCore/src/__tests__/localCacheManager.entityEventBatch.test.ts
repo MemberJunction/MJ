@@ -205,6 +205,38 @@ describe('LocalCacheManager entity-event batches', () => {
         expect(await rows(UNFILTERED)).toBeNull();
     });
 
+    it('omits pending slots before storage even when a batch closes during a mixed read', async () => {
+        const owner = newOwner();
+        const other = 'Gadgets|_|_|-1|0|_|_';
+        await manager.SetRunViewResult(other, { EntityName: 'Gadgets' } as RunViewParams, [{ ID: 'g' }], '');
+        const get = vi.spyOn(storage, 'GetItems');
+        manager.BeginEntityEventBatch(owner);
+        raise(owner, 'save', { ID: '3', Name: 'three' });
+        const read = manager.GetRunViewResults([UNFILTERED, other, UNFILTERED]);
+        await manager.EndEntityEventBatch(owner, true);
+        const hits = await read;
+        expect(hits.get(UNFILTERED)).toBeNull();
+        expect(hits.get(other)?.results).toEqual([{ ID: 'g' }]);
+        expect([...hits.keys()]).toEqual([UNFILTERED, other]);
+        expect(get.mock.calls[0][0]).toEqual([other]);
+    });
+
+    it('rechecks newly pending slots and counts one miss per distinct key', async () => {
+        const owner = newOwner();
+        const before = manager.GetStats().misses;
+        const read = manager.GetRunViewResults([UNFILTERED, UNFILTERED]);
+        manager.BeginEntityEventBatch(owner);
+        raise(owner, 'save', { ID: '3', Name: 'three' });
+        const result = await read;
+        expect(result.get(UNFILTERED)).toBeNull();
+        expect(manager.GetStats().misses).toBe(before + 1);
+        const get = vi.spyOn(storage, 'GetItems');
+        expect((await manager.GetRunViewResults([UNFILTERED, UNFILTERED])).get(UNFILTERED)).toBeNull();
+        expect(get).not.toHaveBeenCalled();
+        expect(manager.GetStats().misses).toBe(before + 2);
+        await manager.EndEntityEventBatch(owner, true);
+    });
+
     it('while a batch holds changes for an entity, its slots read as misses and fills are not stored', async () => {
         const owner = newOwner();
         manager.BeginEntityEventBatch(owner);

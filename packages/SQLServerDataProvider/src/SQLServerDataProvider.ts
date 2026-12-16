@@ -71,6 +71,7 @@ import {
   type RLSStampScope,
   type RLSStampSQLParts,
   type RLSStatementClassification,
+  type DeclaredQueryRelation,
 } from '@memberjunction/core';
 import { NodeFileSystemProvider } from './NodeFileSystemProvider';
 import {
@@ -104,9 +105,12 @@ import {
   type RowFilterBoundParameter,
   RecordChangeSnapshotColumnKindOf,
   ExtractRLSRuleHashFromSQL,
+  ParseDeclaredRelationReferenceRows,
 } from '@memberjunction/generic-database-provider';
 import type {
   DatabasePoolStats,
+  DeclaredRelationReference,
+  DeclaredRelationReferenceRow,
   DescribeStatementResult,
   RLSIntrospectionQueryRunner,
   RLSLiveEnforcementState,
@@ -143,6 +147,7 @@ import { EscapeSQLString, GetGlobalObjectStore, IsByteArray, IsValidUUID, TryBas
 import { SQLServerDialect, SQLDialect } from '@memberjunction/sql-dialect';
 import { RewriteEffectivePrincipalsViewToMSTVF, SQLSERVER_MSTVF_NAME, SQLSERVER_SESSION_USER_ID_EXPR } from './rlsEnforcementDriver.js';
 import { ExecuteWithDeadlockRetry } from './deadlockRetry';
+import { BuildSQLServerDeclaredRelationReferencesSQL } from './declaredRelationReferenceSQL';
 
 interface SQLServerRLSMstvfCapability {
   readonly canBypassOrOwner: boolean;
@@ -1463,6 +1468,23 @@ export class SQLServerDataProvider
       ...(catalogWarning ? { CatalogWarning: catalogWarning } : {}),
       ...(unreadableSchemas.length > 0 ? { UnreadableSchemas: unreadableSchemas.map((s) => s.toLowerCase()) } : {}),
     };
+  }
+
+  /**
+   * What each declared query relation reads directly, from `sys.sql_expression_dependencies`, for
+   * the saved-query relation gate (#7624). See {@link BuildSQLServerDeclaredRelationReferencesSQL}
+   * for which relations count as readable.
+   */
+  protected override async LoadDeclaredRelationReferences(
+    relations: readonly DeclaredQueryRelation[]
+  ): Promise<Map<string, DeclaredRelationReference[]>> {
+    const rows = (await this.ExecuteSQL(
+      BuildSQLServerDeclaredRelationReferencesSQL(relations),
+      undefined,
+      MarkInternalRLSSessionStampSkip({ description: 'read what declared query relations read', ignoreLogging: true }, 'clear-only'),
+      this.CurrentUser
+    )) as DeclaredRelationReferenceRow[] | undefined;
+    return ParseDeclaredRelationReferenceRows(rows ?? []);
   }
 
   public override async IntrospectLiveRLSEnforcementState(

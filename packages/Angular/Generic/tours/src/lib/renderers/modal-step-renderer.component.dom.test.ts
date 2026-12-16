@@ -116,7 +116,7 @@ describe('ModalStepRenderer', () => {
   it('renders checkpoint/summary variant with Back, NextTourRequested, and DismissRequested', () => {
     const step = makeModalStep(
       { Variant: 'checkpoint', NextTourKey: 'core.advanced', SecondaryButtonText: 'Close' },
-      { StepIndex: 3, Body: '' },
+      { StepIndex: 1, TotalSteps: 4, Body: '' },
     );
     const fixture = TestBed.createComponent(ModalStepRenderer);
     fixture.componentRef.setInput('Step', step);

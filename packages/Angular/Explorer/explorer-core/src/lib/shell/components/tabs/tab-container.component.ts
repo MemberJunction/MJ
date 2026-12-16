@@ -27,9 +27,11 @@ import {
   WorkspaceTab,
   LayoutNode,
   FlattenLayoutToSingleStack,
-  TabService
+  TabService,
+  MEET_APPLICATION_ID,
+  MeetActiveSessionService
 } from '@memberjunction/ng-base-application';
-import { MJGlobal } from '@memberjunction/global';
+import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent, HomeAppPinService, NavigationService, IsRecordTabsStyle, IsRecordsTabConfiguration, IsRecordsRegionTab, IsRecordDockedToWorkspace, RECORD_DOCKED_TO_WORKSPACE_KEY, GetRecordSourceContext, SafeDetectChanges, ExplorerBreakpointService, ResolveRecordTypeIcon, ResolveRecordTabDisplayTitle,
   GetDeletedRecordFromEvent, RecordTabShowsRecord, RemoveDeletedRecordFromOrigin, OriginToTabConfiguration, OriginHasReturnTarget,
   NormalizeRecordIdForMatch } from '@memberjunction/ng-shared';
@@ -1128,8 +1130,11 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     private cdr: ChangeDetectorRef
   ) {
     super();
-    // Initialize component cache manager
-    this.cacheManager = new ComponentCacheManager(this.appRef, this.navigationService);
+    // Initialize component cache manager, preserving components hosting an active MJ Meet call
+    const meetSession = inject(MeetActiveSessionService, { optional: true });
+    this.cacheManager = new ComponentCacheManager(this.appRef, this.navigationService, (info) =>
+      Boolean(meetSession?.HasActiveCall && UUIDsEqual(info.applicationId, MEET_APPLICATION_ID))
+    );
   }
 
   ngOnInit(): void {

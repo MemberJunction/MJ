@@ -89,20 +89,35 @@ export class TourFocusManager {
       return;
     }
 
+    const dialog = callbacks.GetDialogElement();
+    const isModal = callbacks.IsModal();
+    const withinDialog = isEventWithinDialog(dialog, event);
+
     if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
-      callbacks.OnDismiss();
+      // Only dismiss the tour when focus/target is inside the tour dialog (or on a modal
+      // step when focus fell back to document.body). Never hijack Escape from app menus/dialogs.
+      const allowEscape =
+        withinDialog ||
+        (isModal &&
+          typeof document !== 'undefined' &&
+          (document.activeElement === null || document.activeElement === document.body));
+      if (allowEscape) {
+        event.preventDefault();
+        event.stopPropagation();
+        callbacks.OnDismiss();
+      }
       return;
     }
 
     if (
       (event.key === 'ArrowLeft' || event.key === 'ArrowRight') &&
+      withinDialog &&
       !event.altKey &&
       !event.ctrlKey &&
       !event.metaKey &&
       !event.shiftKey &&
-      !isEditableKeyboardTarget(event.target)
+      !isEditableKeyboardTarget(event.target) &&
+      !isArrowNavigableWidgetTarget(event.target)
     ) {
       if (event.key === 'ArrowLeft' && callbacks.OnBack) {
         event.preventDefault();
@@ -185,6 +200,46 @@ function findFocusableInOrSelf(el: HTMLElement): HTMLElement {
     el.setAttribute('tabindex', '-1');
   }
   return el;
+}
+
+const ARROW_NAVIGABLE_ROLES = [
+  'grid',
+  'treegrid',
+  'tablist',
+  'tab',
+  'tree',
+  'treeitem',
+  'menu',
+  'menubar',
+  'menuitem',
+  'menuitemradio',
+  'menuitemcheckbox',
+  'listbox',
+  'option',
+  'slider',
+  'spinbutton',
+  'radiogroup',
+  'radio',
+];
+
+const ARROW_NAVIGABLE_SELECTOR = ARROW_NAVIGABLE_ROLES.map((r) => `[role="${r}"]`).join(', ');
+
+function isEventWithinDialog(dialog: HTMLElement | null, event: KeyboardEvent): boolean {
+  if (!dialog) {
+    return false;
+  }
+  if (event.target instanceof Node && dialog.contains(event.target)) {
+    return true;
+  }
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  return active instanceof Node && dialog.contains(active);
+}
+
+function isArrowNavigableWidgetTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  return target.closest(ARROW_NAVIGABLE_SELECTOR) !== null;
 }
 
 function isEditableKeyboardTarget(target: EventTarget | null): boolean {

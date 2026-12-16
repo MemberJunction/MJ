@@ -734,3 +734,16 @@
     display: none;
   }
 }
+
+/* The last save's refusal, in the pinned footer beside the buttons. */
+.footer-message {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-line;
+}
+
+/* A role the signed-in administrator may not grant or remove. */
+.role-card.locked {
+  cursor: not-allowed;
+  opacity: 0.6;
+}

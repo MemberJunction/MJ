@@ -551,6 +551,9 @@ export class MJAIPromptRunEntityServer extends MJAIPromptRunEntityExtended {
         try {
             // Load the parent prompt run using entity's provider
             const md = this.ProviderToUse as any as IMetadataProvider;
+            // Reuses this run's own identity: the system user when the run came from
+            // GetPromptRunLogEntityObject (MJ#7634), so the parent row stays readable to its writer.
+            // prompt-run-writer-ok: same identity as the child run being saved
             const parent = await md.GetEntityObject<MJAIPromptRunEntityServer>(
                 'MJ: AI Prompt Runs',
                 this.ContextCurrentUser

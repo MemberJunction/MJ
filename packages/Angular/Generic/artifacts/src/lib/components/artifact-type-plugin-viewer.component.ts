@@ -165,6 +165,9 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
   private loadedArtifactID: string | null = null;
   private loadedVersionID: string | null = null;
 
+  /** Applied together with the version so a reused plugin never opens history as a live document. */
+  @Input() IsHistoricalVersion = false;
+
   @Input() set artifactVersion(value: MJArtifactVersionEntity) {
     const changed = this._artifactVersion !== value;
     this._artifactVersion = value;
@@ -253,7 +256,7 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
   @Input() set readonly(value: boolean) {
     this._readonly = value;
     if (this.componentRef) {
-      this.componentRef.setInput('readonly', value);
+      this.componentRef.setInput('readonly', this.IsHistoricalVersion || value);
       this.componentRef.changeDetectorRef.detectChanges();
     }
   }
@@ -808,15 +811,15 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
   }
 
   private applyPluginInputs(componentRef: ComponentRef<BaseArtifactViewerPluginComponent>): void {
+    // Some plugins start a session synchronously in their version setter.
+    componentRef.setInput('IsHistoricalVersion', this.IsHistoricalVersion);
+    componentRef.setInput('readonly', this.IsHistoricalVersion || this.readonly);
     componentRef.setInput('artifactVersion', this.artifactVersion);
     if (this.Provider) {
       componentRef.setInput('Provider', this.Provider);
     }
     if (this.height !== undefined) {
       componentRef.setInput('height', this.height);
-    }
-    if (this.readonly !== undefined) {
-      componentRef.setInput('readonly', this.readonly);
     }
     if (this.cssClass !== undefined) {
       componentRef.setInput('cssClass', this.cssClass);

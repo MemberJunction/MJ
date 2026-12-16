@@ -5,6 +5,13 @@ import { RoleInfo } from '@memberjunction/core';
 import { MJUserEntity } from '@memberjunction/core-entities';
 import { AgentPermissionsService, PermissionRow } from '../services/agent-permissions.service';
 import { UUIDsEqual } from '@memberjunction/global';
+import {
+    AgentAccessNode,
+    AgentDefaultAccessKind,
+    AncestorRunGate,
+    ClassifyAgentDefaultAccess,
+    DescribeAncestorRunGate,
+} from './agent-access-summary.model';
 
 /** Simple name/ID pair for the grantee search-select */
 interface GranteeOption {
@@ -39,6 +46,7 @@ export class AgentPermissionsPanelComponent implements OnInit {
     set Agent(value: MJAIAgentEntityExtended | null) {
         const prev = this._agent;
         this._agent = value;
+        this.AccessSubject = { BaseAgentID: value?.BaseAgentID ?? null };
         if (value && value !== prev) {
             this.loadData();
         }
@@ -55,6 +63,22 @@ export class AgentPermissionsPanelComponent implements OnInit {
     public IsSaving = false;
     public Rows: PermissionRow[] = [];
     public OwnerName: string | null = null;
+    /** Set when the agent's permission rows could not be read; the access banner then says so. */
+    public LoadError: string | null = null;
+    /** The agent fields that decide what "no permission rows" means (root vs derived). */
+    public AccessSubject: Pick<AgentAccessNode, 'BaseAgentID'> = { BaseAgentID: null };
+    /** How the agent's `BaseAgentID` ancestors limit who can run it. */
+    public AncestorGate: AncestorRunGate = { Kind: 'none' };
+
+    /** What the agent's own permission rows (or their absence) mean for users other than its owner. */
+    public get DefaultAccess(): AgentDefaultAccessKind {
+        return ClassifyAgentDefaultAccess(this.AccessSubject, this.Rows.length);
+    }
+
+    /** Plain-language note on how ancestors limit running, or `null` when they don't. */
+    public get AncestorNotice(): string | null {
+        return DescribeAncestorRunGate(this.AncestorGate);
+    }
 
     // --- Form state ---
     public IsFormOpen = false;
@@ -95,16 +119,41 @@ export class AgentPermissionsPanelComponent implements OnInit {
     // =========================================================================
 
     private async loadData(): Promise<void> {
-        if (!this._agent) return;
+        const agent = this._agent;
+        if (!agent) return;
         this.IsLoading = true;
+        this.LoadError = null;
         this.cdr.markForCheck();
 
         try {
-            this.Rows = await this.permsSvc.LoadAll(this._agent.ID);
-            this.OwnerName = await this.permsSvc.ResolveOwnerName(this._agent.OwnerUserID || null);
+            const [rows, gate] = await Promise.all([
+                this.permsSvc.LoadAll(agent.ID),
+                this.permsSvc.LoadAncestorRunGate(agent),
+            ]);
+            this.Rows = rows;
+            this.AncestorGate = gate;
+        } catch (error: unknown) {
+            this.Rows = [];
+            this.LoadError = errorMessageOf(error);
+        }
+        try {
+            this.OwnerName = await this.permsSvc.ResolveOwnerName(agent.OwnerUserID || null);
+        } catch {
+            this.OwnerName = null;
         } finally {
             this.IsLoading = false;
             this.cdr.markForCheck();
+        }
+    }
+
+    /** Reloads the rows after a save or delete; a failed read surfaces as {@link LoadError}. */
+    private async refreshRows(agentId: string): Promise<void> {
+        try {
+            this.Rows = await this.permsSvc.RefreshPermissions(agentId);
+            this.LoadError = null;
+        } catch (error: unknown) {
+            this.Rows = [];
+            this.LoadError = errorMessageOf(error);
         }
     }
 
@@ -151,7 +200,7 @@ export class AgentPermissionsPanelComponent implements OnInit {
         if (!this._agent) return;
         const deleted = await this.permsSvc.DeletePermission(row.Entity);
         if (deleted) {
-            this.Rows = await this.permsSvc.RefreshPermissions(this._agent.ID);
+            await this.refreshRows(this._agent.ID);
             this.PermissionsChanged.emit();
             this.cdr.markForCheck();
         }
@@ -280,13 +329,13 @@ export class AgentPermissionsPanelComponent implements OnInit {
 
             if (!saved) {
                 if (baselineCreated) {
-                    this.Rows = await this.permsSvc.RefreshPermissions(this._agent.ID);
+                    await this.refreshRows(this._agent.ID);
                 }
                 this.ErrorMessage = 'Failed to save permission. Please check your access and try again.';
                 return;
             }
 
-            this.Rows = await this.permsSvc.RefreshPermissions(this._agent.ID);
+            await this.refreshRows(this._agent.ID);
             this.resetForm();
             this.PermissionsChanged.emit();
         } catch (err) {
@@ -342,4 +391,8 @@ export class AgentPermissionsPanelComponent implements OnInit {
             this.FilteredGrantees = this.FilteredGrantees.slice(0, 20);
         }
     }
+}
+
+function errorMessageOf(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
 }

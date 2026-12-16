@@ -40,6 +40,7 @@ import {
     BaseRealtimeBridge,
     BaseTelephonyBridge,
     BridgeAvatarFailure,
+    type BridgeConfiguration,
     BridgeMediaFrame,
     BridgeMediaTrackKind,
     BridgeParticipantInfo,
@@ -70,12 +71,15 @@ import { MultiAgentRoomCoordinator, RoomCoordinatorLimits, RoomFloorState } from
 import { FullDuplexTurnGate, HumanSpeechDetector, OutputGateResult, OutputVerdict } from './full-duplex-turn-gate';
 import { DtmfCoalescer } from './dtmf-coalescer';
 import { AppendTranscriptTurn, BridgeTranscriptTurn, BuildPriorTranscript } from './bridge-prior-transcript';
+import { BuildRoomRosterContextNote, DedupeRoomHumans, RoomRosterHuman } from './room-roster-context';
 
 /**
  * Entity names — centralised so the `MJ:`-prefix convention is applied in exactly one place.
  */
 const SESSION_BRIDGE_ENTITY = 'MJ: AI Agent Session Bridges';
 const SESSION_BRIDGE_PARTICIPANT_ENTITY = 'MJ: AI Agent Session Bridge Participants';
+/** {@link ActiveBridgeSession.LastRosterSignature} once a session has been told everyone else left. */
+const ROOM_EMPTY_SIGNATURE = '[room:empty]';
 
 /**
  * Grace window after the last human leaves a room before the bot auto-leaves. Long enough that a page
@@ -181,6 +185,16 @@ export interface BridgeTranscriptLine {
     SpeakerParticipantID?: string;
     /** The final transcript text for the turn. */
     Text: string;
+    /** When true, this final line refines/replaces the previous persisted row for this speaker role. */
+    ReplacesPrevious?: boolean;
+    /** When true, this represents model-authored internal thought and MUST NOT be persisted. */
+    IsThought?: boolean;
+    /** `'normal'` conversation speech or `'narration'` progress updates. */
+    Kind?: 'normal' | 'narration';
+    /** Epoch-ms start timestamp of the utterance. */
+    UtteranceStartMs?: number;
+    /** Epoch-ms end timestamp of the utterance. */
+    UtteranceEndMs?: number;
 }
 
 /**
@@ -415,7 +429,7 @@ export interface StartBridgeSessionParams {
     DisableAutoResponse?: boolean;
 
     /** Per-session bridge configuration (resolved credential refs, region, …) passed to the driver. */
-    Configuration?: Record<string, unknown>;
+    Configuration?: BridgeConfiguration;
 
     /**
      * Optional server-side channel-plane host (Part A — the generic channel wiring). When supplied,
@@ -622,6 +636,18 @@ export interface ActiveBridgeSession {
     TurnTakingAnnounced?: boolean;
 
     /**
+     * The last room-roster context note sent to this session (model-native mode). A roster broadcast skips a session
+     * whose note would be identical, so a roster event that changes nothing this agent can see sends nothing.
+     */
+    LastRosterSignature?: string;
+
+    /**
+     * The humans this session's driver last reported in the room (from its participant roster). Feeds the room-roster
+     * context note; absent when the provider reports no roster.
+     */
+    KnownHumanParticipants?: Array<{ Identity: string; DisplayName: string }>;
+
+    /**
      * Whether the model's blind auto-response is OFF for this session (multi-agent meeting). When `true`
      * the bridge is the sole speech trigger — a `Speak` decision issues one `RequestSpokenUpdate`. When
      * `false` the model auto-responds and the engine stays hands-off (forcing would double-fire).
@@ -654,6 +680,12 @@ export interface ActiveBridgeSession {
      * copy, not N. Elected at connect (first session in the room); re-elected if the scribe leaves.
      */
     IsTranscriptScribe: boolean;
+
+    /** Most recent advertised agent state (`initializing` | `listening` | `thinking` | `speaking` | `idle`). */
+    CurrentAgentState?: 'idle' | 'initializing' | 'listening' | 'thinking' | 'speaking';
+
+    /** Epoch timestamp captured on the first partial transcript fragment of an active utterance. */
+    PendingUtteranceStartMs?: number;
 
     /**
      * Whether this session currently holds the room's speaking floor (multi-agent floor control). Set when
@@ -1213,6 +1245,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
 
             this.activeSessions.set(bridgeRow.ID.toLowerCase(), active);
             this.announceTurnTaking(active.RoomKey); // after registration, so the newcomer is counted among the room's agents
+            this.broadcastRoomRosterContext(active.RoomKey);
             LogStatus(`[AIBridgeEngine] Bridge session ${bridgeRow.ID} connected via ${params.Provider.Name}`);
             return active;
         } catch (err) {
@@ -1245,6 +1278,8 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             active.Ending = true; // ignore model-loss signals that race the teardown
             await this.disconnectDriver(active, reason);
             this.activeSessions.delete(key);
+            // The agents still in the room learn this one left (model-native mode).
+            this.broadcastRoomRosterContext(active.RoomKey);
             // Forget its first-frame diagnostics. A frame that arrives after this can't add the id back: an ending bridge
             // records none.
             this.diagInbound.delete(active.SessionBridgeID);
@@ -1443,6 +1478,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 return;
             }
             const track: BridgeMediaTrackKind = 'audio-out';
+            this.transitionAgentState(active, 'speaking');
             Bridge.SendMedia(track, this.arrayBufferToFrame(chunk, track));
         });
 
@@ -1526,6 +1562,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 this.releaseRoomFloor(active);
             }
         }
+        this.transitionAgentState(active, 'listening');
         this.notifyBargeIn(active);
     }
 
@@ -1610,6 +1647,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         try {
             active.Bridge.OnParticipantChange((participants: BridgeParticipantInfo[]) => {
                 void this.upsertParticipants(active, participants);
+                this.onRosterParticipantsChanged(active, participants);
                 // Auto-leave an emptied room: the dominant teardown path (the user just closes the tab never
                 // calls StopBridgeSession), so without this the bot lingers Connected and its co-agent run
                 // dangles in Running forever. Routed through the normal stop, so the run finalizes cleanly.
@@ -1926,19 +1964,30 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             }
             active.LastActivityMs = Date.now(); // any transcript = the session is alive (drives the idle sweep)
             if (!t.IsFinal) {
+                if (active.PendingUtteranceStartMs === undefined) {
+                    active.PendingUtteranceStartMs = Date.now();
+                }
                 return; // partials fire per-word — act only on a completed turn (and don't flood the log)
+            }
+            const utteranceEndMs = Date.now();
+            const utteranceStartMs = active.PendingUtteranceStartMs ?? utteranceEndMs;
+            active.PendingUtteranceStartMs = undefined;
+            if (t.IsThought === true) {
+                return; // F12: internal model thoughts are never persisted or broadcast into room conversation
             }
             LogStatusEx({ message: `[AIBridgeEngine][diag] transcript(final): role=${t.Role} text="${(t.Text ?? '').slice(0, 80)}" (bridge ${active.SessionBridgeID})`, verboseOnly: true });
             if (t.Role === 'user') {
                 active.LastUserSpeechEndMs = performance.now();
             }
-            if (t.Role === 'user' || t.Role === 'assistant') {
+            if ((t.Role === 'user' || t.Role === 'assistant') && t.Kind !== 'narration') {
                 AppendTranscriptTurn(active.TranscriptTail, { Role: t.Role, Text: t.Text ?? '' });
             }
             // Persist the transcript: this session's own sink, or the unified room transcript (scribe only).
-            this.emitTranscriptLine(active, t);
-            // Record into the room's diarized lookback so the moderator (and observability) see the full thread.
-            this.recordRoomTurn(active, t);
+            this.emitTranscriptLine(active, t, utteranceStartMs, utteranceEndMs);
+            if (t.Kind !== 'narration') {
+                // Record into the room's diarized lookback so the moderator (and observability) see the full thread.
+                this.recordRoomTurn(active, t);
+            }
 
             if (t.Role === 'assistant') {
                 // Full-duplex gate: settle the turn first so a short acknowledgement is reclassified as a backchannel.
@@ -1949,6 +1998,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 if (active.HoldsFloor) {
                     this.releaseRoomFloor(active);
                 }
+                this.transitionAgentState(active, 'listening');
                 this.onAgentTurnCompleted(active, t.Text ?? '');
                 return;
             }
@@ -2034,9 +2084,12 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     /** Evaluates ONE agent's addressed-matcher against a user utterance and acts on the decision (fallback path). */
     private evaluateUserTurnForAgent(active: ActiveBridgeSession, text: string): void {
         const segment: TurnTranscriptSegment = { Text: text, IsAgent: false, EndMs: Date.now() };
-        const decision = active.TurnPolicy.EvaluateTurn({ Segment: segment });
+        const decision = active.TurnPolicy.EvaluateTurn({
+            Segment: segment,
+            ChatAvailable: this.isChatAvailable(active),
+        });
         LogStatusEx({ message: `[AIBridgeEngine][diag] turn decision=${decision.Action} for user turn "${(text ?? '').slice(0, 60)}" (bridge ${active.SessionBridgeID})`, verboseOnly: true });
-        this.applyTurnDecision(active, decision.Action);
+        this.applyTurnDecision(active, decision.Action, text, decision.Reason);
     }
 
     /** All active bridged sessions sharing a room (by external room key), case-insensitive. */
@@ -2049,6 +2102,67 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             }
         }
         return out;
+    }
+
+    // ── Model-native room awareness (default, MJ_REALTIME_MODERATOR_MODE !== 'on') ─────────────────────────
+
+    /**
+     * Records the humans a session's driver now reports and, when that changes who is in the room, re-broadcasts the
+     * room roster to its agents.
+     */
+    private onRosterParticipantsChanged(active: ActiveBridgeSession, participants: BridgeParticipantInfo[]): void {
+        const humans = DedupeRoomHumans(
+            participants
+                .filter((p) => !p.IsAgent && !IsAgentParticipantIdentity(p.ExternalId))
+                .map((p) => ({ Identity: p.ExternalId, DisplayName: p.DisplayName?.trim() || p.ExternalId })),
+        );
+        const before = (active.KnownHumanParticipants ?? []).map((h) => h.Identity.toLowerCase()).sort().join('|');
+        const after = humans.map((h) => h.Identity.toLowerCase()).sort().join('|');
+        active.KnownHumanParticipants = humans;
+        if (before !== after) {
+            this.broadcastRoomRosterContext(active.RoomKey);
+        }
+    }
+
+    /**
+     * Tells every agent in a room who is in it right now — its own name and specialty, the people present, the other
+     * AI agents with their specialties — plus natural conversational norms when the room is shared. This is how
+     * model-native turn-taking works: no moderator and no turn-taking tools, just a model that knows the room.
+     * Deduplicated per session ({@link ActiveBridgeSession.LastRosterSignature}). A no-op in moderator mode, whose
+     * agents are framed by the moderator path instead.
+     *
+     * @param roomKey The room to broadcast in (no-op when `undefined`).
+     */
+    private broadcastRoomRosterContext(roomKey: string | undefined): void {
+        if (!roomKey || process.env.MJ_REALTIME_MODERATOR_MODE === 'on') {
+            return;
+        }
+        const agents = this.roomAgents(roomKey).filter((a) => !a.Ending);
+        const humans = DedupeRoomHumans(agents.flatMap((a) => a.KnownHumanParticipants ?? []));
+        for (const agent of agents) {
+            this.sendRosterNote(agent, agents, humans);
+        }
+    }
+
+    /** Sends one session its roster note when it differs from the last one it got. */
+    private sendRosterNote(agent: ActiveBridgeSession, roomAgents: ActiveBridgeSession[], humans: RoomRosterHuman[]): void {
+        const others = roomAgents
+            .filter((a) => a.SessionBridgeID !== agent.SessionBridgeID)
+            .map((a) => ({ Name: this.speakerLabel(a, true), Role: a.AgentRole }));
+        const note = BuildRoomRosterContextNote({ Self: { Name: this.speakerLabel(agent, true), Role: agent.AgentRole }, OtherAgents: others, Humans: humans });
+        if (note === null) {
+            // Alone now: say so once, if this session was ever told about others.
+            if (agent.LastRosterSignature !== undefined && agent.LastRosterSignature !== ROOM_EMPTY_SIGNATURE) {
+                agent.RealtimeSession.SendContextNote?.('[room] Everyone else has left the room; you are now on your own.');
+                agent.LastRosterSignature = ROOM_EMPTY_SIGNATURE;
+            }
+            return;
+        }
+        if (note === agent.LastRosterSignature) {
+            return;
+        }
+        agent.RealtimeSession.SendContextNote?.(note);
+        agent.LastRosterSignature = note;
     }
 
     // ── Room turn moderator (LLM router) — the multi-agent path used when SetTurnModerator is wired ─────────
@@ -2288,9 +2402,15 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
      * @param active The live bridged session.
      * @param action The decided action (`Speak` / `PostToChat` / `Silent`).
      */
-    private applyTurnDecision(active: ActiveBridgeSession, action: 'Speak' | 'PostToChat' | 'Silent'): void {
+    private applyTurnDecision(
+        active: ActiveBridgeSession,
+        action: 'Speak' | 'PostToChat' | 'Silent',
+        triggerText?: string,
+        reason?: string,
+    ): void {
         switch (action) {
             case 'Speak':
+                this.transitionAgentState(active, 'thinking');
                 if (active.DisableAutoResponse) {
                     this.triggerMeetingSpeak(active);
                 } else {
@@ -2300,15 +2420,41 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                     // Rely on auto-response.
                 }
                 break;
-            case 'PostToChat':
-                // Bridge chat is a Phase 2 channel surface; the hook is here so the wiring is complete.
-                // A chat-capable driver/channel will consume this once the server-side channel plane lands.
-                LogStatus(`[AIBridgeEngine] Turn decision PostToChat for bridge ${active.SessionBridgeID} (chat hook).`);
+            case 'PostToChat': {
+                const chatText = buildPostToChatMessage(triggerText, reason);
+                if (chatText.length > 0) {
+                    void active.Bridge.SendChatMessage(chatText).catch((err) => {
+                        LogError(
+                            `[AIBridgeEngine] PostToChat SendChatMessage failed for bridge ${active.SessionBridgeID}: ${err instanceof Error ? err.message : String(err)}`,
+                        );
+                    });
+                }
+                LogStatus(`[AIBridgeEngine] Turn decision PostToChat published for bridge ${active.SessionBridgeID}.`);
                 break;
+            }
             case 'Silent':
             default:
                 break;
         }
+    }
+
+    private isChatAvailable(active: ActiveBridgeSession): boolean {
+        return active.Bridge.SendChatMessage !== BaseRealtimeBridge.prototype.SendChatMessage;
+    }
+
+    private transitionAgentState(
+        active: ActiveBridgeSession,
+        next: 'idle' | 'initializing' | 'listening' | 'thinking' | 'speaking',
+    ): void {
+        if (active.CurrentAgentState === next) {
+            return;
+        }
+        active.CurrentAgentState = next;
+        void active.Bridge.SetAgentState(next).catch((err) => {
+            LogError(
+                `[AIBridgeEngine] SetAgentState('${next}') failed for bridge ${active.SessionBridgeID}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+        });
     }
 
     // ──────────────────────────────────────────────────────────────────────────────
@@ -2438,7 +2584,9 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     private wireTurnTakingTools(active: ActiveBridgeSession): void {
         const moderatorMode = process.env.MJ_REALTIME_MODERATOR_MODE === 'on';
         const isFullDuplex = active.FullDuplex;
-        if (isFullDuplex && !moderatorMode) {
+        // Model-native mode (the default): no turn-taking tools, except for an explicit model-side opt-in on a
+        // turn-based model. The room roster note ({@link broadcastRoomRosterContext}) carries the turn-taking norms.
+        if (!moderatorMode && !(active.AddressingMode === 'ModelSide' && !isFullDuplex)) {
             return;
         }
         if (!active.RoomKey || !(active.AddressingMode === 'ModelSide' || active.TurnGate)) {
@@ -2757,7 +2905,15 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
      * @param active The scribe session.
      * @param t The final transcript line.
      */
-    private emitTranscriptLine(active: ActiveBridgeSession, t: RealtimeTranscript): void {
+    private emitTranscriptLine(
+        active: ActiveBridgeSession,
+        t: RealtimeTranscript,
+        utteranceStartMs: number,
+        utteranceEndMs: number,
+    ): void {
+        if (t.IsThought === true) {
+            return;
+        }
         const sink = active.TranscriptSink ?? (active.IsTranscriptScribe ? this.transcriptSink : undefined);
         if (!sink || !active.RoomKey) {
             return;
@@ -2779,6 +2935,11 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                     // "a user". Falls back to undefined when the provider doesn't diarize.
                     SpeakerParticipantID: isAgentSpeech ? active.BotParticipantID : active.LastInboundSpeaker,
                     Text: text,
+                    ReplacesPrevious: t.ReplacesPrevious,
+                    IsThought: t.IsThought,
+                    Kind: t.Kind,
+                    UtteranceStartMs: utteranceStartMs,
+                    UtteranceEndMs: utteranceEndMs,
                 },
                 active.ContextUser,
                 active.MetadataProvider,
@@ -3231,7 +3392,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     private async failBridgeRow(
         row: MJAIAgentSessionBridgeEntity,
         params: StartBridgeSessionParams,
-        cause: unknown,
+        cause: Error | string | object,
     ): Promise<void> {
         LogError(
             `[AIBridgeEngine] Bridge ${row.ID} failed to connect via ${params.Provider.Name}: ` +
@@ -3408,4 +3569,13 @@ function frameVideoFacts(frame: RealtimeVideoFrame, streamInit: Fmp4Init | null 
     const video = streamInit?.Tracks.find((track) => track.Handler === 'vide');
     const streamSize = video?.Width && video.Height ? { Width: video.Width, Height: video.Height } : {};
     return { ...streamSize, KeyFrame: frame.KeyFrame };
+}
+
+function buildPostToChatMessage(triggerText?: string, reason?: string): string {
+    const cleanedReason = reason?.trim() ?? '';
+    const cleanedTrigger = triggerText?.trim() ?? '';
+    if (cleanedReason.length > 0 && cleanedTrigger.length > 0) {
+        return `${cleanedReason} ("${cleanedTrigger.slice(0, 120)}")`;
+    }
+    return cleanedReason || cleanedTrigger;
 }

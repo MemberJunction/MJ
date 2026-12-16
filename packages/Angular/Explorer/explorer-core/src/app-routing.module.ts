@@ -9,6 +9,7 @@ import { OAuthCallbackComponent } from './lib/oauth/oauth-callback.component';
 import { ClaimRedeemComponent } from './lib/identity-claims/claim-redeem.component';
 import { OfficeConnectComponent } from './lib/office/office-connect.component';
 import { PublicArtifactGuestComponent } from './lib/public-guest/public-artifact-guest.component';
+import { PublicMeetingGuestComponent } from './lib/public-guest/public-meeting-guest.component';
 import { OFFICE_CONNECT_ROUTE_PATH } from '@memberjunction/excel-addin';
 import {
   CHAT_COLLECTIONS_ROUTE,
@@ -805,6 +806,16 @@ const routes: Routes = [
   {
     path: 'guest/artifact',
     component: PublicArtifactGuestComponent
+  },
+
+  // External guest meeting routes — standalone routes accessible without full Explorer auth chrome.
+  {
+    path: 'meet/:code',
+    component: PublicMeetingGuestComponent
+  },
+  {
+    path: 'guest/meet',
+    component: PublicMeetingGuestComponent
   },
 
   // App-scoped resource routes (new pattern)

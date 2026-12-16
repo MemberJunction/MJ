@@ -3,10 +3,10 @@
         [Title]="ContainerTitle"
         [Icon]="ContainerIcon"
         [Subtitle]="ContainerSubtitle">
-        @if (ActiveSection) {
+        @if (ActiveSectionLabel) {
             <div meta>
                 <mj-badge class="admin-active-section-badge" Tone="info" Variant="subtle" Size="sm" Pill>
-                    {{ ActiveSection }}
+                    {{ ActiveSectionLabel }}
                 </mj-badge>
             </div>
         }

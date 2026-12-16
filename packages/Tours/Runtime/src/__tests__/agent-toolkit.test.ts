@@ -243,16 +243,24 @@ describe('TourAgentToolkit', () => {
         expect(backRes['CurrentStepKey']).toBe('choice-1');
         await byName.get('TourSelectChoice')!.Handler({ ChoiceKey: 'stage' });
 
-        // TourDemonstrateStep requires confirmation first
+        // TourDemonstrateStep requires confirmation first — and ignores any model-supplied ConfirmedMutation=true
         const needConfirm = await byName.get('TourDemonstrateStep')!.Handler({});
         expect(needConfirm['Success']).toBe(false);
         expect(needConfirm['RequiresConfirmation']).toBe(true);
         expect(needConfirm['ConfirmationPrompt']).toBe('Update stage to Closed Won?');
 
-        // Confirmed demonstration succeeds and advances to done-step
-        const confirmed = await byName.get('TourDemonstrateStep')!.Handler({ ConfirmedMutation: true });
-        expect(confirmed['Success']).toBe(true);
-        expect(confirmed['CurrentStepKey']).toBe('done-step');
+        const selfConfirmBlocked = await byName.get('TourDemonstrateStep')!.Handler({ ConfirmedMutation: true });
+        expect(selfConfirmBlocked['Success']).toBe(false);
+        expect(selfConfirmBlocked['RequiresConfirmation']).toBe(true);
+        expect(byName.get('TourDemonstrateStep')!.InputSchema.properties).toEqual({});
+
+        // UI-driven confirmation directly on TourSession succeeds and advances to done-step
+        const confirmed = await toolkit.ActiveSession!.DemonstrateCurrentStep({
+            UserInitiated: true,
+            ConfirmedMutation: true,
+        });
+        expect(confirmed.Success).toBe(true);
+        expect(toolkit.ActiveSession!.CurrentStepKey).toBe('done-step');
 
         // TourAdvanceStep finishes the tour
         const adv = await byName.get('TourAdvanceStep')!.Handler({});

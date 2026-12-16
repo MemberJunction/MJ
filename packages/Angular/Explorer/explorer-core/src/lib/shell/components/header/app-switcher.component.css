@@ -540,6 +540,10 @@
   .launcher-kbd-hints {
     display: none; /* No hardware-keyboard hints on touch */
   }
+  .app-switcher-button {
+    padding: var(--mj-space-1-5);
+    gap: var(--mj-space-1);
+  }
   .app-switcher-button .app-label {
     display: none; /* Icon-only trigger — the 390px header has no room for a name */
   }
