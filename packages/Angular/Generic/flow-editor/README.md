@@ -145,7 +145,15 @@ that package exists. A preset is a named, pre-configured instance of an existing
 — one of `FLOW_STEP_PRESET_BASE_TYPES` (`Action`, `Sub-Agent`, `Prompt`, `Human`, `External`, `Wait`,
 `ForEach`, `While`; never `Decision`, never the compiler-rejected `Custom`, checked at runtime too) —
 so the compiler and dispatcher can always run it. A `Wait` preset sets exactly one of `until` or
-`durationSeconds`; applying it drops the base step's other field so the step stays valid.
+`durationSeconds`; applying it drops the base step's other field so the step stays valid. Those are
+the only timing keys the compiler reads, and `ValidateFlowStepDomainPreset` (which `Register` and
+`GetPresets` apply) refuses a `Wait` preset whose timing would not run:
+
+| Key | Accepted | Refused |
+|---|---|---|
+| `durationSeconds` | a finite number of seconds greater than zero (`60`) | `0`, negatives, `NaN`, `Infinity`, non-numbers |
+| `until` | an ISO-8601 timestamp (`'2027-01-01T00:00:00Z'`) or `'payload.<path>'` | empty or whitespace strings, unparseable text, non-strings |
+| `duration` | never — the compiler ignores it, so use `durationSeconds` | always |
 
 ```typescript
 import { RegisterClass } from '@memberjunction/global';

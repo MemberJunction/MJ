@@ -17,9 +17,11 @@
  *
  * **Tracking consent fails closed.** Machine (bot) events never exit anyone. When an event carries a
  * visitor, the visitor's consent must be AUTHORITATIVELY readable and must permit tracking: a failed
- * lookup, a missing or malformed visitor, an erased visitor, `TrackingConsentState = 'Denied'`, Global
- * Privacy Control, or `ConsentCategories.analytics = false` all refuse the decision. (`'Unknown'`
- * consent is not denial — the project's explicit policy for unprompted visitors.)
+ * lookup, a missing or malformed visitor, a visitor row whose `TrackingConsentState` / `IsErased` is
+ * absent or not a known value (unreadable to this principal, or corrupt), an erased visitor,
+ * `TrackingConsentState = 'Denied'`, Global Privacy Control, or `ConsentCategories.analytics = false`
+ * all refuse the decision. Only an EXPLICIT `'Granted'` or `'Unknown'` passes (`'Unknown'` consent is
+ * not denial — the project's explicit policy for unprompted visitors).
  *
  * @module @memberjunction/task-graph
  */
@@ -30,7 +32,7 @@ import {
     type MJVisitorEntity_IVisitorConfiguration,
     type MJWorkflowEnrollmentEntity,
 } from '@memberjunction/core-entities';
-import { IsValidUUID } from '@memberjunction/global';
+import { IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { ResolveServiceUser } from './queue-dispatch';
 import { TaskGraphService } from './TaskGraphService';
 import { EnrollmentRowLockResource, RunUnderEnrollmentLock } from './workflow-enrollment-lock';
@@ -137,6 +139,12 @@ export type TrackingConsentVerdict = 'Allowed' | 'Denied' | 'Unverified';
 type VisitorConsentRow = Pick<MJVisitorEntity, 'ID' | 'TrackingConsentState' | 'IsErased' | 'Configuration'>;
 
 /**
+ * The ONLY consent states that permit tracking. Anything else — `'Denied'`, a missing field, `null`,
+ * or an unrecognized value — refuses (see {@link EvaluateTrackingConsent}).
+ */
+const TRACKING_PERMITTED_CONSENT_STATES: ReadonlyArray<VisitorConsentRow['TrackingConsentState']> = ['Granted', 'Unknown'];
+
+/**
  * Evaluates tracking consent for an engagement event — FAIL CLOSED (see the module doc). An event
  * with no visitor at all is principal-attributed server-side traffic with no consent record to
  * consult, and is allowed. Exported for tests.
@@ -160,9 +168,13 @@ export async function EvaluateTrackingConsent(
     );
     if (!lookup.Success) return 'Unverified';
     const visitor = lookup.Results?.[0];
-    if (!visitor) return 'Unverified';
+    if (!visitor || !UUIDsEqual(visitor.ID, event.VisitorID)) return 'Unverified';
     if (visitor.IsErased === true) return 'Denied';
     if (visitor.TrackingConsentState === 'Denied') return 'Denied';
+    // Fail closed on an ABSENT or unknown consent state / erasure flag: a row whose consent fields
+    // did not come back (field-level security, a narrowed projection, corrupt data) proves nothing.
+    if (visitor.IsErased !== false) return 'Unverified';
+    if (!TRACKING_PERMITTED_CONSENT_STATES.includes(visitor.TrackingConsentState)) return 'Unverified';
     const config = parseVisitorConfiguration(visitor.Configuration);
     if (config === 'Malformed') return 'Unverified';
     if (config?.GlobalPrivacyControl === true) return 'Denied';

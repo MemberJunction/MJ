@@ -9,9 +9,10 @@
  * compensate (H5), the requesting user's authorization context (H7), canonical subject keys on a
  * case-sensitive dialect (M3), and strict chunk validation (L1).
  */
+import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { IsValidUUID, UUIDsEqual } from '@memberjunction/global';
+import { RunView, type IMetadataProvider, type MagicLinkScope, type UserInfo } from '@memberjunction/core';
+import { GetGlobalObjectStore, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     TaskGraphQueueRegistry,
     type TaskGraphWorkQueuePublishRequest,
@@ -29,7 +30,6 @@ import {
     ResolveReenrollmentPolicy,
     SerializedJSONBytes,
     SubjectIdentity,
-    SubjectRecordIDVariants,
     ValidateEnrollmentSubject,
 } from '../workflow-enrollment-policy';
 import {
@@ -42,7 +42,9 @@ import {
     type WorkflowEnrollmentGraphStartRequest,
     type WorkflowEnrollmentGraphStartResult,
 } from '../workflow-enrollment-types';
-import { DeliveryTimestampMs, ValidateEnrollChunkPayload, WorkflowEnrollmentService, type WorkflowEnrollmentUserResolver } from '../WorkflowEnrollmentService';
+import { BuildSubjectRecordIDPredicate } from '../workflow-enrollment-store';
+import { DeliveryTimestampMs, UserCacheEnrollmentUserResolver, ValidateEnrollChunkPayload, WorkflowEnrollmentService, type WorkflowEnrollmentUserResolver } from '../WorkflowEnrollmentService';
+import { ENROLLMENT_DELIVERY_IDENTITY_KEY } from '../workflow-enrollment-types';
 import { AGENT_ID, CONTACT_ENTITY_ID, EnrollmentWorld, LIST_ID, MakeTestUser, TEST_USER, type WorldDialect } from './workflow-enrollment-world';
 
 /** Captures every publish (typed per test as enrollment chunks) and can script per-chunk outcomes. */
@@ -84,9 +86,11 @@ function isChunkPayload(value: unknown): value is WorkflowEnrollChunkPayload {
 class RecordingStarter implements WorkflowEnrollmentGraphStarter {
     public Started: string[] = [];
     public Principals: UserInfo[] = [];
+    public Inputs: Array<Record<string, unknown>> = [];
     public Fail: WorkflowEnrollmentGraphStartResult | null = null;
     public async StartEnrollmentGraph(req: WorkflowEnrollmentGraphStartRequest): Promise<WorkflowEnrollmentGraphStartResult> {
         this.Principals.push(req.ContextUser);
+        this.Inputs.push(req.ContextInputs);
         if (this.Fail) return this.Fail;
         this.Started.push(req.Enrollment.ID);
         return { Success: true, RootTaskID: crypto.randomUUID() };
@@ -177,11 +181,19 @@ describe('WorkflowEnrollmentService.EnrollAudience — chunked workflow.enroll d
 
     it('collapses subjects repeated inside one request, UUID-insensitively but text case-distinct', async () => {
         const uuid = 'D0000000-0000-4000-8000-0000000000AA';
-        const result = await enroll({ Subjects: [{ RecordID: uuid }, { RecordID: uuid.toLowerCase() }, { RecordID: 'acct-ABC' }, { RecordID: 'acct-abc' }, { RecordID: ' ' }] });
+        const result = await enroll({ Subjects: [{ RecordID: uuid }, { RecordID: uuid.toLowerCase() }, { RecordID: 'acct-ABC' }, { RecordID: 'acct-abc' }] });
         expect(result.QueuedCount).toBe(3);
-        expect(result.DuplicateInRequestCount).toBe(2);
+        expect(result.DuplicateInRequestCount).toBe(1);
         // M3: UUID-shaped keys travel canonical (lower-case); text keys keep their case.
         expect(publisher.Requests[0].Payload.Subjects.map((s) => s.RecordID)).toEqual([uuid.toLowerCase(), 'acct-ABC', 'acct-abc']);
+    });
+
+    it.each([['   '], [''], ['\t\n']])('L1: refuses a blank subject RecordID %j instead of reporting success (review repro)', async (blank) => {
+        const result = await enroll({ Subjects: [{ RecordID: blank }] });
+        expect(result.Success).toBe(false);
+        expect(result.QueuedCount).toBe(0);
+        expect(result.ErrorMessage).toMatch(/Subjects\[0\]\.RecordID must be a non-empty string/);
+        expect(publisher.Requests).toHaveLength(0);
     });
 
     it('reuses a caller-supplied BatchID so a re-publish is idempotent at the queue', async () => {
@@ -427,6 +439,69 @@ describe('H2 — Multiple / Cooldown eligibility + insert are serialized per sub
 
         expect(starter.Started).toHaveLength(1);
     });
+
+    it('H2: redelivering an old FAILED Multiple batch never starts a second live run next to a newer one (review repro)', async () => {
+        const batchA = 'A1000000-0000-4000-8000-00000000000A';
+        const batchB = 'B1000000-0000-4000-8000-00000000000B';
+        const failedA = world.SeedEnrollment({ SubjectRecordID: 'contact-0', ReenrollmentKey: `default:run:${batchA.toLowerCase()}`, Status: 'Failed', RootTaskID: null, CompletedAt: new Date() });
+        world.SeedEnrollment({ SubjectRecordID: 'contact-0', ReenrollmentKey: `default:run:${batchB.toLowerCase()}`, Status: 'Waiting', RootTaskID: randomUUID() });
+        await enroll({ Configuration: { ReenrollmentPolicy: 'Multiple' }, BatchID: batchA });
+        const [r] = await processAll();
+
+        expect(r.StartedGraphCount).toBe(0);
+        expect(r.RecoveredIDs).toEqual([]);
+        expect(r.Skipped).toEqual([{ RecordID: 'contact-0', Reason: 'AlreadyActive' }]);
+        expect(starter.Started).toHaveLength(0);
+        expect(world.Enrollments.filter((e) => e.Status === 'Active' || e.Status === 'Waiting')).toHaveLength(1);
+        expect(world.EnrollmentByID(failedA.ID)).toMatchObject({ Status: 'Failed', RootTaskID: null });
+    });
+
+    it('H2: the failed batch IS recovered once no other run is live', async () => {
+        const batchA = 'A1000000-0000-4000-8000-00000000000A';
+        const failedA = world.SeedEnrollment({ SubjectRecordID: 'contact-0', ReenrollmentKey: `default:run:${batchA.toLowerCase()}`, Status: 'Failed', RootTaskID: null });
+        world.SeedEnrollment({ SubjectRecordID: 'contact-0', ReenrollmentKey: 'default:run:b1000000-0000-4000-8000-00000000000b', Status: 'Completed', RootTaskID: randomUUID() });
+        await enroll({ Configuration: { ReenrollmentPolicy: 'Multiple' }, BatchID: batchA });
+        const [r] = await processAll();
+        expect(r.RecoveredIDs).toEqual([failedA.ID]);
+        expect(starter.Started).toEqual([failedA.ID]);
+    });
+
+    it('H2: under Cooldown, a failed row is not recovered while another run is inside its cooldown', async () => {
+        const chunkMs = Date.now();
+        const windowKey = `default:cd:${Math.floor(chunkMs / 3_600_000)}`;
+        world.SeedEnrollment({ SubjectRecordID: 'contact-0', ReenrollmentKey: windowKey, Status: 'Failed', RootTaskID: null });
+        world.SeedEnrollment({ SubjectRecordID: 'contact-0', ReenrollmentKey: 'default:cd:1', Status: 'Completed', RootTaskID: randomUUID(), CompletedAt: new Date(chunkMs - 60_000) });
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(chunkMs);
+        await enroll({ Configuration: { ReenrollmentPolicy: 'Cooldown', CooldownHours: 1 } });
+        vi.useRealTimers();
+        const [r] = await processAll();
+        expect(r.Skipped).toEqual([{ RecordID: 'contact-0', Reason: 'CooldownActive' }]);
+        expect(starter.Started).toHaveLength(0);
+    });
+
+    it('H3 (pure): only the same BATCH is a DuplicateDelivery — a re-activated membership event in a new batch enrolls', () => {
+        const policy = ResolveReenrollmentPolicy({ ReenrollmentPolicy: 'Cooldown', CooldownHours: 1 });
+        const event = 'e1000000-0000-4000-8000-000000000001';
+        const done: PriorEnrollmentRow = {
+            ID: 'a', Status: 'Completed', ReenrollmentKey: 'default:cd:1', RootTaskID: 'r', EnrolledAt: new Date(0), CompletedAt: new Date(0),
+            DeliveryIdentity: 'b1000000-0000-4000-8000-000000000001',
+        };
+        const later = 10 * 3_600_000;
+        expect(EvaluateReenrollment(policy, [done], 'default', later, event, 'B1000000-0000-4000-8000-000000000001')).toEqual({ Outcome: 'Skip', Reason: 'DuplicateDelivery' });
+        expect(EvaluateReenrollment(policy, [done], 'default', later, event, 'b2000000-0000-4000-8000-000000000002').Outcome).toBe('Enroll');
+        expect(EvaluateReenrollment(policy, [done], 'default', later, event).Outcome).toBe('Enroll');
+    });
+
+    it('H2 (pure): EvaluateReenrollment refuses Resume while another related run is live, ignores other never-started rows', () => {
+        const policy = ResolveReenrollmentPolicy({ ReenrollmentPolicy: 'Multiple' });
+        const failed: PriorEnrollmentRow = { ID: 'a', Status: 'Failed', ReenrollmentKey: 'default:run:x', RootTaskID: null, EnrolledAt: new Date(), CompletedAt: null };
+        const live: PriorEnrollmentRow = { ID: 'b', Status: 'Waiting', ReenrollmentKey: 'default:run:y', RootTaskID: 'r', EnrolledAt: new Date(), CompletedAt: null };
+        const orphan: PriorEnrollmentRow = { ID: 'c', Status: 'Active', ReenrollmentKey: 'default:run:z', RootTaskID: null, EnrolledAt: new Date(), CompletedAt: null };
+        expect(EvaluateReenrollment(policy, [failed, live], 'default', 0, 'x')).toEqual({ Outcome: 'Skip', Reason: 'AlreadyActive' });
+        expect(EvaluateReenrollment(policy, [failed, orphan], 'default', 0, 'x')).toEqual({ Outcome: 'Resume', ReenrollmentKey: 'default:run:x', EnrollmentID: 'a' });
+        expect(EvaluateReenrollment(policy, [failed, { ...live, ReenrollmentKey: 'other:run:y' }], 'default', 0, 'x').Outcome).toBe('Resume');
+    });
 });
 
 describe('H3 — the cooldown window is anchored to the delivery, so a late redelivery is a duplicate', () => {
@@ -446,6 +521,45 @@ describe('H3 — the cooldown window is anchored to the delivery, so a late rede
         expect(late.EnrolledIDs).toHaveLength(0);
         expect(late.Skipped[0]?.Reason).toBe('DuplicateKey');
         expect(starter.Started).toHaveLength(1);
+    });
+
+    it('H3: REPUBLISHING the same BatchID after the queue ledger and the cooldown expired is a DuplicateDelivery (review repro)', async () => {
+        const batch = 'F0000000-0000-4000-8000-0000000000C1';
+        const config = { ReenrollmentPolicy: 'Cooldown' as const, CooldownHours: 1 };
+        await enroll({ Configuration: config, BatchID: batch });
+        const [first] = await processAll();
+        expect(first.EnrolledIDs).toHaveLength(1);
+        world.Enrollments[0].Status = 'Completed';
+        world.Enrollments[0].CompletedAt = new Date();
+        expect(JSON.parse(world.Enrollments[0].Configuration ?? '{}').Custom[ENROLLMENT_DELIVERY_IDENTITY_KEY]).toBe(batch.toLowerCase());
+
+        // Two hours later the WorkQueue has forgotten the DeduplicationKey (3600 s TTL), so the same
+        // batch is accepted again — with a NEW PublishedAt, hence a new cooldown window key.
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(Date.now() + 2 * 3_600_000);
+        await enroll({ Configuration: config, BatchID: batch });
+        const [late] = await processAll();
+        vi.useRealTimers();
+
+        expect(late.EnrolledIDs).toHaveLength(0);
+        expect(late.Skipped).toEqual([{ RecordID: 'contact-0', Reason: 'DuplicateDelivery' }]);
+        expect(world.Enrollments).toHaveLength(1);
+        expect(starter.Started).toHaveLength(1);
+    });
+
+    it('H3: a NEW BatchID after the cooldown expired enrolls normally', async () => {
+        const config = { ReenrollmentPolicy: 'Cooldown' as const, CooldownHours: 1 };
+        await enroll({ Configuration: config, BatchID: 'F0000000-0000-4000-8000-0000000000C1' });
+        await processAll();
+        world.Enrollments[0].Status = 'Completed';
+        world.Enrollments[0].CompletedAt = new Date();
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(Date.now() + 2 * 3_600_000);
+        await enroll({ Configuration: config, BatchID: 'F0000000-0000-4000-8000-0000000000C2' });
+        const [next] = await processAll();
+        vi.useRealTimers();
+        expect(next.EnrolledIDs).toHaveLength(1);
+        expect(world.Enrollments).toHaveLength(2);
     });
 
     it('DeliveryTimestampMs prefers PublishedAt and falls back to the worker clock', () => {
@@ -511,6 +625,27 @@ describe('H4 / H5 — graph start and link failures are recoverable and never or
     });
 });
 
+describe('N2 — a recovered enrollment carries the RECOVERING delivery\'s configuration', () => {
+    it('replaces OLD stored goal rules / source with the NEW request before the graph starts (review repro)', async () => {
+        const OLD = { ReenrollmentPolicy: 'Once' as const, GoalExitRules: [{ EventType: 'OLD' }], ContextInputs: { Offer: 'OLD' } };
+        const NEW = { ReenrollmentPolicy: 'Once' as const, GoalExitRules: [{ EventType: 'NEW' }], ContextInputs: { Offer: 'NEW' } };
+        const failed = world.SeedEnrollment({
+            SubjectRecordID: 'contact-0', ReenrollmentKey: 'default', Status: 'Failed', RootTaskID: null,
+            Configuration: JSON.stringify(OLD), EnrollmentSource: 'API', SourceListID: null,
+        });
+        await enroll({ Configuration: NEW, EnrollmentSource: 'List', SourceListID: LIST_ID });
+        const [r] = await processAll();
+
+        expect(r.RecoveredIDs).toEqual([failed.ID]);
+        expect(starter.Inputs[0]).toMatchObject({ Offer: 'NEW' });
+        const stored = world.EnrollmentByID(failed.ID);
+        const storedConfig = JSON.parse(stored?.Configuration ?? '{}');
+        expect(storedConfig.GoalExitRules).toEqual([{ EventType: 'NEW' }]);
+        expect(storedConfig.ContextInputs).toEqual({ Offer: 'NEW' });
+        expect(stored).toMatchObject({ EnrollmentSource: 'List', SourceListID: LIST_ID, Status: 'Active' });
+    });
+});
+
 describe('H7 — the worker acts for the ORIGINATING user, not the system user', () => {
     it('submits the graph as the requesting user even when the worker runs as another identity', async () => {
         const worker = MakeTestUser({ Email: 'system@example.org' });
@@ -545,6 +680,96 @@ describe('H7 — the worker acts for the ORIGINATING user, not the system user',
         const thrown = await WorkflowEnrollmentService.Instance.ProcessEnrollmentChunk(chunk, world.Provider, TEST_USER);
         expect(thrown.Failed[0]).toMatchObject({ Retryable: true });
     });
+
+    const FILTER = { EntityID: 'E1000000-0000-4000-8000-000000000001', PermissionType: 'Read' as const, FilterID: 'F1000000-0000-4000-8000-000000000001' };
+
+    it('H7: the request\'s APIKeyRowFilters reach the graph starter on a CLONE; the cached user is untouched (review repro)', async () => {
+        const request = MakeTestUser({ ID: TEST_USER.ID });
+        request.APIKeyRowFilters = [FILTER];
+        request.APIKeyActingContext = { ActingOrganizationID: 'org-1', ActingCompanyIDs: ['c1', 'c2'] };
+        await enroll({ ContextUser: request });
+        expect(publisher.Requests[0].Payload.RequesterScope).toEqual({ APIKeyRowFilters: [FILTER], APIKeyActingContext: { ActingOrganizationID: 'org-1', ActingCompanyIDs: ['c1', 'c2'] } });
+        const [r] = await processAll();
+
+        expect(r.StartedGraphCount).toBe(1);
+        expect(starter.Principals[0].APIKeyRowFilters).toEqual([FILTER]);
+        expect(starter.Principals[0].APIKeyActingContext).toEqual({ ActingOrganizationID: 'org-1', ActingCompanyIDs: ['c1', 'c2'] });
+        expect(UUIDsEqual(starter.Principals[0].ID, TEST_USER.ID)).toBe(true);
+        expect(starter.Principals[0]).not.toBe(TEST_USER);
+        expect(TEST_USER.APIKeyRowFilters).toBeUndefined();
+    });
+
+    it('H7: an unscoped request runs as the resolved user unchanged', async () => {
+        await enroll();
+        expect(publisher.Requests[0].Payload.RequesterScope).toBeNull();
+        await processAll();
+        expect(starter.Principals[0]).toBe(TEST_USER);
+    });
+
+    it.each([
+        ['an unrecognized scope key', { APIKeyRowFilters: [], Elevated: true }],
+        ['a binding with a non-UUID filter', { APIKeyRowFilters: [{ ...FILTER, FilterID: "x' OR 1=1" }] }],
+        ['a binding with an unknown permission type', { APIKeyRowFilters: [{ ...FILTER, PermissionType: 'Everything' }] }],
+        ['a non-object scope', 'admin'],
+    ])('H7: a tampered / unrecognized RequesterScope (%s) fails CLOSED and permanently', async (_label, scope) => {
+        await enroll();
+        const chunk = publisher.Requests[0].Payload;
+        const tampered: WorkflowEnrollChunkPayload = JSON.parse(JSON.stringify({ ...chunk, RequesterScope: scope }));
+        const r = await WorkflowEnrollmentService.Instance.ProcessEnrollmentChunk(tampered, world.Provider, TEST_USER);
+        expect(r.Failed.length).toBeGreaterThan(0);
+        expect(r.Failed.every((f) => f.Retryable === false)).toBe(true);
+        expect(starter.Started).toHaveLength(0);
+    });
+
+    it('H7: a request carrying a scope the worker cannot reproduce (magic-link) is refused up front', async () => {
+        const request = MakeTestUser({ ID: TEST_USER.ID });
+        const scope: MagicLinkScope = { ResourceType: 'Conversation', ResourceID: randomUUID() };
+        request.MagicLinkScope = scope;
+        const result = await enroll({ ContextUser: request });
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toContain('magic-link');
+        expect(publisher.Requests).toHaveLength(0);
+    });
+
+    describe('N6 — the default user resolver separates "not found" from "could not look"', () => {
+        const cacheKey = '___SINGLETON__UserCache';
+        afterEach(() => { Reflect.deleteProperty(GetGlobalObjectStore() ?? {}, cacheKey); });
+
+        it('a FAILED MJ: Users read is retryable, never a permanent dead letter (review repro)', async () => {
+            WorkflowEnrollmentService.Instance.RegisterUserResolver(null);
+            expect(WorkflowEnrollmentService.Instance.UserResolver).toBeInstanceOf(UserCacheEnrollmentUserResolver);
+            await enroll();
+            world.FailReads.push('MJ: Users');
+            const [r] = await processAll();
+            expect(r.Failed[0]).toMatchObject({ Retryable: true });
+            expect(r.Failed[0].ErrorMessage).toContain('Reading user');
+        });
+
+        it('an authoritatively absent user is permanent; a present user the cache cannot load is retryable', async () => {
+            WorkflowEnrollmentService.Instance.RegisterUserResolver(null);
+            await enroll();
+            const chunk = publisher.Requests[0].Payload;
+            const missing = await WorkflowEnrollmentService.Instance.ProcessEnrollmentChunk(chunk, world.Provider, TEST_USER);
+            expect(missing.Failed[0]).toMatchObject({ Retryable: false });
+            expect(missing.Failed[0].ErrorMessage).toContain('was not found');
+
+            const worldRunView = vi.mocked(RunView.prototype.RunView).getMockImplementation();
+            if (!worldRunView) throw new Error('the test world must have installed its RunView double');
+            vi.mocked(RunView.prototype.RunView).mockImplementation(async function (this: RunView, params, user) {
+                if (params.EntityName === 'MJ: Users') {
+                    return { Success: true, Results: [{ ID: TEST_USER.ID }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                }
+                return worldRunView.call(this, params, user);
+            });
+            Reflect.set(GetGlobalObjectStore() ?? {}, cacheKey, { UserByID: () => undefined, FindUser: async () => undefined });
+            const flaky = await WorkflowEnrollmentService.Instance.ProcessEnrollmentChunk(chunk, world.Provider, TEST_USER);
+            expect(flaky.Failed[0]).toMatchObject({ Retryable: true });
+
+            Reflect.set(GetGlobalObjectStore() ?? {}, cacheKey, { UserByID: () => TEST_USER });
+            const ok = await WorkflowEnrollmentService.Instance.ProcessEnrollmentChunk(chunk, world.Provider, TEST_USER);
+            expect(ok.StartedGraphCount).toBe(1);
+        });
+    });
 });
 
 describe('M3 / L1 — canonical subject keys and strict chunk validation', () => {
@@ -573,11 +798,25 @@ describe('M3 / L1 — canonical subject keys and strict chunk validation', () =>
         expect(world.Enrollments.map((e) => e.SubjectRecordID).sort()).toEqual(['acct-ABC', 'acct-abc']);
     });
 
-    it('SubjectIdentity / SubjectRecordIDVariants canonicalize UUIDs only', () => {
+    it('M3: a legacy MIXED-case UUID subject row is found on strict PostgreSQL (review repro)', async () => {
+        setup('postgresql');
+        const legacy = 'AaAaAAAA-0000-4000-8000-000000000001';
+        world.SeedEnrollment({ SubjectRecordID: legacy, ReenrollmentKey: 'default', Status: 'Completed', RootTaskID: randomUUID() });
+        await enroll({ Subjects: [{ RecordID: legacy.toLowerCase() }] });
+        const [again] = await processAll();
+        expect(again.Skipped[0]?.Reason).toBe('DuplicateKey');
+        expect(world.Enrollments).toHaveLength(1);
+    });
+
+    it('SubjectIdentity canonicalizes UUIDs only; the store folds case for UUID keys only', () => {
         expect(SubjectIdentity(' D0000000-0000-4000-8000-0000000000AB ')).toBe('d0000000-0000-4000-8000-0000000000ab');
         expect(SubjectIdentity(' Acct-ABC ')).toBe('Acct-ABC');
-        expect(SubjectRecordIDVariants('d0000000-0000-4000-8000-0000000000ab')).toEqual(['d0000000-0000-4000-8000-0000000000ab', 'D0000000-0000-4000-8000-0000000000AB']);
-        expect(SubjectRecordIDVariants('Acct-ABC')).toEqual(['Acct-ABC']);
+        expect(BuildSubjectRecordIDPredicate(['D0000000-0000-4000-8000-0000000000AB'])).toBe("LOWER(SubjectRecordID) = 'd0000000-0000-4000-8000-0000000000ab'");
+        expect(BuildSubjectRecordIDPredicate(['Acct-ABC'])).toBe("SubjectRecordID = 'Acct-ABC'");
+        expect(BuildSubjectRecordIDPredicate(['D0000000-0000-4000-8000-0000000000AB', 'd0000000-0000-4000-8000-0000000000ac', "O'Brien", 'x'])).toBe(
+            "(LOWER(SubjectRecordID) IN ('d0000000-0000-4000-8000-0000000000ab','d0000000-0000-4000-8000-0000000000ac') OR SubjectRecordID IN ('O''Brien','x'))",
+        );
+        expect(BuildSubjectRecordIDPredicate([])).toBe('1=0');
     });
 
     it('refuses a malformed chunk outright (permanent) instead of processing part of it', async () => {

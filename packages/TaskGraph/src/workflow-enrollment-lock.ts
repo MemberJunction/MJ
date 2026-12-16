@@ -112,7 +112,7 @@ async function acquireTransactionLock(db: DatabaseProviderBase, resource: string
         }
         return;
     }
-    const rows = await db.ExecuteSQL<{ LockResult: number | null }>(
+    const rows = await db.ExecuteSQL<{ LockResult: number | string | boolean | null }>(
         `DECLARE @lockResult INT; ` +
         `EXEC @lockResult = sp_getapplock @Resource = ${p0}, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = ${ENROLLMENT_LOCK_TIMEOUT_MS}; ` +
         `SELECT @lockResult AS LockResult;`,
@@ -120,11 +120,27 @@ async function acquireTransactionLock(db: DatabaseProviderBase, resource: string
         { isMutation: false, ignoreLogging: true },
         contextUser,
     );
-    const code = Number(rows?.[0]?.LockResult);
-    // sp_getapplock: 0 = granted, 1 = granted after waiting; negative = timeout / cancelled / deadlock / error.
-    if (!Number.isFinite(code) || code < 0) {
-        throw new EnrollmentLockTimeoutError(resource, `sp_getapplock returned ${Number.isFinite(code) ? code : 'no result'}`);
-    }
+    const code = ParseAppLockResult(rows?.[0]?.LockResult);
+    if (code === null) throw new EnrollmentLockTimeoutError(resource, `sp_getapplock returned no usable result (${String(rows?.[0]?.LockResult)})`);
+    if (code < 0) throw new EnrollmentLockTimeoutError(resource, `sp_getapplock returned ${code}`);
+}
+
+/** `sp_getapplock` return codes that mean the lock was GRANTED (0 = at once, 1 = after waiting). */
+const APP_LOCK_GRANTED_CODES: ReadonlyArray<number> = [0, 1];
+
+/**
+ * Parses an `sp_getapplock` return code STRICTLY. `null` for anything that is not an integer — a
+ * missing row, `null`, `undefined`, a boolean, an empty / whitespace string — because `Number(null)`,
+ * `Number('')` and `Number(false)` are all `0` ("granted") and would let the caller into the critical
+ * section without a lock. Any integer outside {@link APP_LOCK_GRANTED_CODES} is returned as a
+ * negative failure code. Exported for tests.
+ */
+export function ParseAppLockResult(raw: number | string | boolean | null | undefined): number | null {
+    if (raw === null || raw === undefined || typeof raw === 'boolean') return null;
+    if (typeof raw === 'string' && raw.trim() === '') return null;
+    const code = Number(raw);
+    if (!Number.isInteger(code)) return null;
+    return APP_LOCK_GRANTED_CODES.includes(code) ? code : code < 0 ? code : -code;
 }
 
 const inProcessQueues = new Map<string, Promise<void>>();

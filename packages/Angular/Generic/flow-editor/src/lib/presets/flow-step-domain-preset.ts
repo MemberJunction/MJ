@@ -71,9 +71,65 @@ export function IsFlowStepPresetBaseType(value: unknown): value is FlowStepDomai
   return FLOW_STEP_PRESET_BASE_TYPES.some(t => t === value);
 }
 
-/** A Wait step's moment fields. The runtime requires EXACTLY ONE kind: an absolute moment or a duration. */
+/**
+ * A Wait step's moment fields — exactly the names the Flow compiler copies onto the task-graph wait
+ * (`until`, `durationSeconds`); any other key is dropped by the compiler. The runtime requires
+ * EXACTLY ONE kind: an absolute moment or a duration.
+ */
 const WAIT_UNTIL_KEYS: ReadonlyArray<string> = ['until'];
-const WAIT_DURATION_KEYS: ReadonlyArray<string> = ['durationSeconds', 'duration'];
+const WAIT_DURATION_KEYS: ReadonlyArray<string> = ['durationSeconds'];
+
+/**
+ * Wait keys authors reach for that the compiler silently ignores, each mapped to the key to use.
+ * A preset carrying one would compile to the base step's inherited duration, not the one written.
+ */
+const WAIT_UNSUPPORTED_KEYS: ReadonlyMap<string, string> = new Map([['duration', 'durationSeconds']]);
+
+/** `until` may name a value on the payload the step is reached with — the same shape the task-graph validator accepts. */
+const WAIT_UNTIL_PAYLOAD_PATH = /^payload(?:\.[^.\s]+)*$/;
+
+/**
+ * An ISO-8601 calendar date, optionally with a time and offset (`2027-01-01`, `2027-01-01T09:30:00Z`,
+ * `2027-01-01T09:30:00.000+02:00`). `Date.parse` alone is too lenient — it accepts `"1"` or
+ * `"March 3"` — so the shape is checked first and `Date.parse` then rejects impossible values.
+ */
+const ISO_8601_TIMESTAMP = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+
+/** Whether `value` is a non-blank ISO-8601 timestamp or a `payload.<path>` the runtime resolves to one. */
+function isValidWaitUntil(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (WAIT_UNTIL_PAYLOAD_PATH.test(trimmed)) return true;
+  return ISO_8601_TIMESTAMP.test(trimmed) && !Number.isNaN(Date.parse(trimmed));
+}
+
+/** Whether `value` is a usable wait length: a finite number of seconds greater than zero. */
+function isValidWaitDurationSeconds(value: unknown): boolean {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+/** The problems with a Wait preset's timing fields, empty when valid. */
+function validateWaitConfiguration(cfg: Record<string, unknown>): string[] {
+  const problems: string[] = [];
+  for (const [unsupported, supported] of WAIT_UNSUPPORTED_KEYS) {
+    if (unsupported in cfg) {
+      problems.push(`A Wait preset cannot set "${unsupported}" — the Flow compiler ignores it. Use "${supported}" (a number of seconds) instead.`);
+    }
+  }
+  const setsUntil = WAIT_UNTIL_KEYS.some(k => k in cfg);
+  const setsDuration = WAIT_DURATION_KEYS.some(k => k in cfg);
+  if (setsUntil && setsDuration) {
+    problems.push('A Wait preset must set either "until" or a duration ("durationSeconds"), not both.');
+  }
+  if (setsUntil && !isValidWaitUntil(cfg['until'])) {
+    problems.push(`A Wait preset's "until" must be an ISO-8601 timestamp (e.g. "2027-01-01T00:00:00Z") or "payload.<path>" (got ${JSON.stringify(cfg['until']) ?? 'undefined'}).`);
+  }
+  if (setsDuration && !isValidWaitDurationSeconds(cfg['durationSeconds'])) {
+    problems.push(`A Wait preset's "durationSeconds" must be a finite number of seconds greater than zero (got ${String(cfg['durationSeconds'])}).`);
+  }
+  return problems;
+}
 
 /** A ready-made, pre-configured step contributed to the palette. */
 export interface FlowStepDomainPreset {
@@ -170,7 +226,11 @@ export class FlowStepDomainPresetRegistry extends BaseSingleton<FlowStepDomainPr
     for (const preset of this.providerPresets()) {
       if (ValidateFlowStepDomainPreset(preset).length === 0 && !byKey.has(preset.Key)) byKey.set(preset.Key, preset);
     }
-    for (const [key, preset] of this.registered) byKey.set(key, preset);
+    // Re-validated here too: Register checked the preset, but the caller still holds the object and
+    // may have mutated it since — an invalid preset must never reach the palette or be applied.
+    for (const [key, preset] of this.registered) {
+      if (ValidateFlowStepDomainPreset(preset).length === 0) byKey.set(key, preset);
+    }
     return Array.from(byKey.values()).sort(comparePresets);
   }
 
@@ -218,10 +278,7 @@ export function ValidateFlowStepDomainPreset(preset: FlowStepDomainPreset): stri
   if (preset.DefaultConfiguration && (typeof preset.DefaultConfiguration !== 'object' || Array.isArray(preset.DefaultConfiguration))) {
     problems.push('DefaultConfiguration must be a JSON object.');
   } else if (preset.BaseStepType === 'Wait' && preset.DefaultConfiguration) {
-    const cfg = preset.DefaultConfiguration;
-    if (WAIT_UNTIL_KEYS.some(k => k in cfg) && WAIT_DURATION_KEYS.some(k => k in cfg)) {
-      problems.push('A Wait preset must set either "until" or a duration ("durationSeconds"), not both.');
-    }
+    problems.push(...validateWaitConfiguration(preset.DefaultConfiguration));
   }
   return problems;
 }

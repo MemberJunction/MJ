@@ -12,6 +12,7 @@ import type {
     MJWorkflowEnrollmentEntity,
     MJWorkflowEnrollmentEntity_IWorkflowEnrollmentConfiguration,
 } from '@memberjunction/core-entities';
+import type { WorkflowEnrollmentRequesterScope } from './workflow-enrollment-scope';
 
 /** WorkQueue topic (and handler key) for chunked enrollment work. */
 export const WORKFLOW_ENROLL_TOPIC = 'workflow.enroll';
@@ -129,11 +130,16 @@ export interface WorkflowEnrollChunkPayload {
     Configuration: WorkflowEnrollmentConfiguration | null;
     Subjects: WorkflowEnrollmentSubject[];
     RequestedByUserID: string;
+    /**
+     * The originating request's carried restrictions (API-key row filters / acting context), re-stamped
+     * on the requester in the worker. `null` / absent = the request had none. See `workflow-enrollment-scope`.
+     */
+    RequesterScope?: WorkflowEnrollmentRequesterScope | null;
     PublishedAt: string;
 }
 
 /** Why one subject in a chunk did not produce a new enrollment. */
-export type WorkflowEnrollmentSkipReason = 'DuplicateKey' | 'AlreadyActive' | 'CooldownActive' | 'ConcurrentInsert';
+export type WorkflowEnrollmentSkipReason = 'DuplicateKey' | 'DuplicateDelivery' | 'AlreadyActive' | 'CooldownActive' | 'ConcurrentInsert';
 
 /** Outcome of processing one `workflow.enroll` chunk. */
 export interface WorkflowEnrollChunkResult {
@@ -165,7 +171,13 @@ export interface WorkflowEnrollmentSubjectFailure {
 }
 
 /** The fields re-enrollment evaluation reads from prior rows. */
-export type PriorEnrollmentRow = Pick<MJWorkflowEnrollmentEntity, 'ID' | 'Status' | 'ReenrollmentKey' | 'RootTaskID' | 'EnrolledAt' | 'CompletedAt'>;
+export type PriorEnrollmentRow = Pick<MJWorkflowEnrollmentEntity, 'ID' | 'Status' | 'ReenrollmentKey' | 'RootTaskID' | 'EnrolledAt' | 'CompletedAt'> & {
+    /**
+     * The delivery (`BatchID`) that created the row, read from
+     * `Configuration.Custom[`{@link ENROLLMENT_DELIVERY_IDENTITY_KEY}`]`; `null` for rows that predate it.
+     */
+    DeliveryIdentity?: string | null;
+};
 
 /** Verdict of re-enrollment evaluation for one subject. */
 export type ReenrollmentDecision =
@@ -293,3 +305,13 @@ export const MAX_REENROLLMENT_KEY_LENGTH = 200;
 
 /** `SubjectRecordID` column width (NVARCHAR(450)). */
 export const MAX_SUBJECT_RECORD_ID_LENGTH = 450;
+
+/**
+ * Key under `Configuration.Custom` where the worker records the DELIVERY IDENTITY that created an
+ * enrollment — the chunk's `BatchID` (lower-cased). It is the durable idempotency token that outlives
+ * the WorkQueue's de-duplication ledger (the `workflow.enroll` topic forgets a `DeduplicationKey`
+ * after its TTL): a replay of the same batch, however late, is recognized from the rows themselves
+ * and skipped as `DuplicateDelivery`, while a NEW `BatchID` is a new delivery and is evaluated
+ * normally. No schema change — `Custom` is the configuration JSONType's extension bag.
+ */
+export const ENROLLMENT_DELIVERY_IDENTITY_KEY = 'WorkflowEnrollmentDeliveryID';

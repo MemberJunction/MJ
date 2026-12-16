@@ -11,7 +11,18 @@
  *   link is saved) and callable any time an enrollment is suspected stale.
  * - {@link WorkflowEnrollmentProgressSync.ReconcileLiveEnrollments} — the durable backstop for
  *   frames that were dropped (a host died mid-apply) or whose save failed: re-derives every live,
- *   linked enrollment from its graph.
+ *   linked enrollment from its graph, AND retries every outstanding goal-exit cancellation
+ *   ({@link WorkflowEnrollmentProgressSync.ReconcilePendingGoalCancellations}) — independently of any
+ *   new event or frame, so a cancel that failed on an idle graph (parked on a long Wait) is still
+ *   retried until it is confirmed.
+ *
+ * **A frame is only as good as the durable rows behind it.** Frames can arrive out of order (a
+ * delayed `TaskWaiting` for task A after task B already started). Under the enrollment lock a `Step`
+ * frame is checked against the graph's durable task rows: it is applied only while its task is still
+ * the graph's current work (running / parked, not finished, not superseded by a newer running task);
+ * otherwise the enrollment is re-derived from the rows instead. And when the graph SETTLES, the
+ * enrollment's final step is taken from the graph's last-active task, so a stale or missing
+ * `CurrentStepID` never becomes the permanent funnel attribution.
  *
  * **Every write is conditional on CURRENT durable state.** Each enrollment is re-read under its
  * enrollment lock (see `workflow-enrollment-lock.ts`) immediately before the write, and only a row
@@ -51,6 +62,7 @@ import {
 } from './WorkflowEnrollmentGoalExit';
 import { EnrollmentRowLockResource, RunUnderEnrollmentLock } from './workflow-enrollment-lock';
 import { EnrollmentTransitionForFrame, IsLiveEnrollmentStatus, SettledEnrollmentStatus, type EnrollmentFrameTransition } from './workflow-enrollment-policy';
+import { GOAL_EXIT_CANCEL_PENDING_MARKER } from './workflow-enrollment-types';
 import { ReloadEnrollment, SaveEnrollment, WORKFLOW_ENROLLMENTS_ENTITY } from './workflow-enrollment-store';
 import { LIVE_ENROLLMENT_STATUSES, type WorkflowEnrollmentGraphCanceller } from './workflow-enrollment-types';
 
@@ -78,6 +90,9 @@ export interface ResolvedTaskStep {
 
 type StepRow = Pick<MJAIAgentStepEntity, 'ID' | 'Name' | 'AgentID'>;
 type GraphTaskRow = Pick<MJTaskEntity, 'ID' | 'Name' | 'Status' | 'ClaimedBy' | 'Configuration' | 'StartedAt'>;
+type SettledTaskRow = Pick<MJTaskEntity, 'ID' | 'Name' | 'Status' | 'StartedAt' | 'CompletedAt'>;
+type StepTransition = Extract<EnrollmentFrameTransition, { Kind: 'Step' }>;
+type SettledTransition = Extract<EnrollmentFrameTransition, { Kind: 'Settled' }>;
 type CachedStep = { Row: StepRow | null; ExpiresAtMs: number };
 
 /** Applies task-graph progress onto the enrollments that own the graph. */
@@ -141,6 +156,7 @@ export class WorkflowEnrollmentProgressSync {
         // A resumed graph with nothing running and nothing parked is about to run — it is Active.
         const transition: EnrollmentFrameTransition | null = derived ?? (onResume ? { Kind: 'Resumed' } : null);
         if (!transition) return false;
+        if (transition.Kind === 'Settled') return this.settleHeld(enrollment, transition, provider, serviceUser);
         const step = transition.Kind === 'Step' ? await this.resolveTaskStep(provider, serviceUser, transition.TaskID, transition.TaskName) : null;
         return this.saveTransition(enrollment, transition, step);
     }
@@ -163,6 +179,69 @@ export class WorkflowEnrollmentProgressSync {
      * Returns how many enrollments changed.
      */
     public async ReconcileLiveEnrollments(provider: IMetadataProvider, contextUser: UserInfo, agentID?: string): Promise<number> {
+        const live = await this.reconcileLiveOnly(provider, contextUser, agentID);
+        const cancelled = await this.ReconcilePendingGoalCancellations(provider, contextUser, agentID);
+        return live + cancelled;
+    }
+
+    /**
+     * Retries the graph cancellation of every EXITED enrollment still carrying the pending-cancel
+     * marker (see `GOAL_EXIT_CANCEL_PENDING_MARKER`) — the independent recovery for a goal-exit cancel
+     * that failed. Nothing else has to happen first: no new engagement event, no graph frame. Each
+     * row is re-read under its enrollment lock; the marker is cleared only once the cancel is
+     * CONFIRMED. Keyset-paged. Returns how many cancellations were confirmed.
+     */
+    public async ReconcilePendingGoalCancellations(provider: IMetadataProvider, contextUser: UserInfo, agentID?: string): Promise<number> {
+        const serviceUser = ResolveServiceUser(contextUser);
+        const statusList = EXITED_ENROLLMENT_STATUSES.map((s) => `'${s}'`).join(',');
+        const agentFilter = agentID && IsValidUUID(agentID) ? ` AND AgentID='${agentID}'` : '';
+        const markerFilter = ` AND ExitReason LIKE '%${EscapeSQLString(GOAL_EXIT_CANCEL_PENDING_MARKER)}'`;
+        let afterID: string | null = null;
+        let confirmed = 0;
+        for (;;) {
+            const keyset: string = afterID ? ` AND ID > '${EscapeSQLString(afterID)}'` : '';
+            const page = await RunView.FromMetadataProvider(provider).RunView<Pick<MJWorkflowEnrollmentEntity, 'ID' | 'RootTaskID'>>(
+                {
+                    EntityName: WORKFLOW_ENROLLMENTS_ENTITY,
+                    ExtraFilter: `Status IN (${statusList}) AND RootTaskID IS NOT NULL${markerFilter}${agentFilter}${keyset}`,
+                    OrderBy: 'ID ASC',
+                    Fields: ['ID', 'RootTaskID'],
+                    MaxRows: RECONCILE_PAGE_SIZE,
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                serviceUser,
+            );
+            if (!page.Success) throw new Error(`Reading enrollments with outstanding cancellations failed: ${page.ErrorMessage}`);
+            const rows = page.Results ?? [];
+            for (const row of rows) {
+                try {
+                    if (await this.retryPendingCancellation(row.ID, provider, serviceUser)) confirmed++;
+                } catch (e) {
+                    LogError(`[WorkflowEnrollmentProgress] Cancel retry for enrollment ${row.ID} failed: ${e instanceof Error ? e.message : String(e)}`);
+                }
+            }
+            if (rows.length < RECONCILE_PAGE_SIZE) return confirmed;
+            afterID = rows[rows.length - 1].ID;
+        }
+    }
+
+    /** One outstanding cancellation: lock, re-read, re-check, cancel, clear the marker on confirmation. */
+    private async retryPendingCancellation(enrollmentID: string, provider: IMetadataProvider, serviceUser: UserInfo): Promise<boolean> {
+        return RunUnderEnrollmentLock(provider, serviceUser, EnrollmentRowLockResource(enrollmentID), async () => {
+            const current = await ReloadEnrollment(provider, serviceUser, enrollmentID);
+            if (!current || !current.RootTaskID || !IsExitedEnrollmentStatus(current.Status) || !HasPendingCancelMarker(current.ExitReason)) return false;
+            const cancelled = await CancelExitedEnrollmentGraphHeld(current, this.resolveCanceller(), provider, serviceUser);
+            if (!cancelled.Cancelled) {
+                LogError(`[WorkflowEnrollmentProgress] Graph ${current.RootTaskID} of exited enrollment ${current.ID} still not cancelled: ${cancelled.ErrorMessage}`);
+                return false;
+            }
+            return true;
+        });
+    }
+
+    /** The live-enrollment half of {@link ReconcileLiveEnrollments}. */
+    private async reconcileLiveOnly(provider: IMetadataProvider, contextUser: UserInfo, agentID?: string): Promise<number> {
         const serviceUser = ResolveServiceUser(contextUser);
         const statusList = LIVE_ENROLLMENT_STATUSES.map((s) => `'${s}'`).join(',');
         const agentFilter = agentID && IsValidUUID(agentID) ? ` AND AgentID='${agentID}'` : '';
@@ -231,8 +310,66 @@ export class WorkflowEnrollmentProgressSync {
             }
             if (!IsLiveEnrollmentStatus(current.Status)) return false;
             if (transition.Kind === 'Resumed') return this.ReconcileHeld(current, provider, serviceUser, true);
-            return this.saveTransition(current, transition, step);
+            if (transition.Kind === 'Settled') return this.settleHeld(current, transition, provider, serviceUser);
+            return this.applyStepFrameHeld(current, transition, step, provider, serviceUser);
         });
+    }
+
+    /**
+     * A `Step` frame, validated against the graph's DURABLE rows (caller holds the enrollment lock).
+     * Applied only while its task is still the graph's current work; a stale / superseded frame
+     * re-derives the enrollment from the rows instead, so a delayed frame never moves it backwards.
+     */
+    private async applyStepFrameHeld(
+        current: MJWorkflowEnrollmentEntity,
+        transition: StepTransition,
+        step: ResolvedTaskStep | null,
+        provider: IMetadataProvider,
+        serviceUser: UserInfo,
+    ): Promise<boolean> {
+        if (!current.RootTaskID) return false;
+        const rows = await this.loadGraphRows(provider, serviceUser, current.RootTaskID);
+        const root = rows.find((r) => UUIDsEqual(r.ID, current.RootTaskID));
+        const children = rows.filter((r) => r !== root);
+        if (IsStepFrameCurrent(transition, children)) return this.saveTransition(current, transition, step);
+        const derived = this.transitionFromRows(root, children);
+        if (!derived) return false;
+        if (derived.Kind === 'Settled') return this.settleHeld(current, derived, provider, serviceUser);
+        const derivedStep = derived.Kind === 'Step' ? await this.resolveTaskStep(provider, serviceUser, derived.TaskID, derived.TaskName) : null;
+        return this.saveTransition(current, derived, derivedStep);
+    }
+
+    /**
+     * Settles an enrollment (caller holds the enrollment lock), first pointing it at the graph's
+     * LAST-ACTIVE task — the step the journey actually ended on — when its current step is missing or
+     * stale (an out-of-order frame, a dropped frame, a failed save).
+     */
+    private async settleHeld(current: MJWorkflowEnrollmentEntity, transition: SettledTransition, provider: IMetadataProvider, serviceUser: UserInfo): Promise<boolean> {
+        if (!IsLiveEnrollmentStatus(current.Status)) return false;
+        if (current.RootTaskID) {
+            const last = LastActiveTask(await this.loadAllChildren(provider, serviceUser, current.RootTaskID));
+            if (last && !UUIDsEqual(last.ID, current.CurrentTaskID)) {
+                const step = await this.resolveTaskStep(provider, serviceUser, last.ID, last.Name);
+                ApplyEnrollmentTransition(current, { Kind: 'Step', Status: 'Active', TaskID: last.ID, TaskName: last.Name }, step);
+            }
+        }
+        return this.saveTransition(current, transition, null);
+    }
+
+    /** Every child task of a graph, any status — the input to settle-time step attribution. */
+    private async loadAllChildren(provider: IMetadataProvider, user: UserInfo, rootTaskID: string): Promise<SettledTaskRow[]> {
+        const result = await RunView.FromMetadataProvider(provider).RunView<SettledTaskRow>(
+            {
+                EntityName: 'MJ: Tasks',
+                ExtraFilter: `ParentID='${rootTaskID}'`,
+                Fields: ['ID', 'Name', 'Status', 'StartedAt', 'CompletedAt'],
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            user,
+        );
+        if (!result.Success) throw new Error(`Loading the tasks of graph ${rootTaskID} failed: ${result.ErrorMessage}`);
+        return result.Results ?? [];
     }
 
     /**
@@ -348,11 +485,52 @@ export class WorkflowEnrollmentProgressSync {
     }
 }
 
-function startedMs(row: GraphTaskRow): number {
-    const value = row.StartedAt;
+function startedMs(row: Pick<GraphTaskRow, 'StartedAt'>): number {
+    return timeMs(row.StartedAt);
+}
+
+function timeMs(value: Date | string | null | undefined): number {
     if (!value) return 0;
     const ms = value instanceof Date ? value.getTime() : Date.parse(String(value));
     return Number.isFinite(ms) ? ms : 0;
+}
+
+/**
+ * Whether a `Step` frame still describes the graph's current work, judged against the graph's
+ * durable child rows (only `In Progress` / `Pending` children — a finished task is absent). Exported
+ * for tests.
+ *
+ * - The frame's task must still be there (not finished, not foreign to the graph).
+ * - `Active` (`TaskStarted`): the task is `In Progress` and no OTHER running task started after it.
+ * - `Waiting` (`TaskWaiting` / `TaskAwaitingHuman`): the task is parked (`Pending` + a parking
+ *   marker) and nothing is running — a running task is newer progress than any parked one.
+ */
+export function IsStepFrameCurrent(transition: StepTransition, children: ReadonlyArray<GraphTaskRow>): boolean {
+    const task = children.find((c) => UUIDsEqual(c.ID, transition.TaskID));
+    if (!task) return false;
+    const running = children.filter((c) => c.Status === 'In Progress');
+    if (transition.Status === 'Active') {
+        return task.Status === 'In Progress' && !running.some((r) => r !== task && startedMs(r) > startedMs(task));
+    }
+    const parked = task.Status === 'Pending' && (task.ClaimedBy === WAITING_STEP_MARKER || task.ClaimedBy === HUMAN_TASK_NOTIFIED_MARKER);
+    return parked && running.length === 0;
+}
+
+/**
+ * The task a settled graph last worked on — the latest by completion (else start) time among the
+ * tasks that ever started. `null` when none did. Exported for tests.
+ */
+export function LastActiveTask<T extends Pick<SettledTaskRow, 'ID' | 'StartedAt' | 'CompletedAt'>>(children: ReadonlyArray<T>): T | null {
+    let best: T | null = null;
+    let bestMs = 0;
+    for (const child of children) {
+        const ms = Math.max(timeMs(child.CompletedAt), timeMs(child.StartedAt));
+        if (ms > 0 && (best === null || ms > bestMs)) {
+            best = child;
+            bestMs = ms;
+        }
+    }
+    return best;
 }
 
 /**

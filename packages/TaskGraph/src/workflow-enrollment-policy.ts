@@ -26,6 +26,18 @@
  * the worker's clock, so a redelivery of the same chunk after the cooldown expired derives the same
  * key and is absorbed as a duplicate instead of starting a second journey.
  *
+ * A REPUBLISH of the same batch is a different story: `EnrollAudience` stamps a fresh `PublishedAt`,
+ * and once the queue's de-duplication ledger has forgotten the batch nothing upstream recognizes it.
+ * So every enrollment also records the `BatchID` that created it (see `ENROLLMENT_DELIVERY_IDENTITY_KEY`),
+ * and a related row carrying the same batch makes the delivery a `DuplicateDelivery`, whatever window
+ * it lands in. (A NEW batch is a new delivery; the list watcher's content-derived batch changes when
+ * a membership row is re-updated, so a genuine re-activation is never mistaken for a replay.)
+ *
+ * **Recovery never breaks the live-run invariant.** A row whose graph never started is RESUMED by the
+ * next delivery of its key — but only when no OTHER related enrollment is running (or, under
+ * `Cooldown`, inside its cooldown). Otherwise resuming an old failed batch would start a second live
+ * journey next to a newer one.
+ *
  * @module @memberjunction/task-graph
  */
 import { IsValidUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
@@ -158,14 +170,27 @@ export function EvaluateReenrollment(
     baseKey: string,
     nowMs: number,
     runIdentity: string,
+    deliveryBatchID?: string,
 ): ReenrollmentDecision {
     const key = BuildReenrollmentKey(policy, baseKey, nowMs, runIdentity);
     const related = priorRows.filter((r) => KeyDerivesFromBase(r.ReenrollmentKey, baseKey));
     const sameKey = related.find((r) => r.ReenrollmentKey === key);
+    if (sameKey && !IsResumableEnrollment(sameKey)) return { Outcome: 'Skip', Reason: 'DuplicateKey' };
+    const others = related.filter((r) => r !== sameKey);
+    // The same BATCH already produced an enrollment for this subject under another key (a late
+    // republish after the queue ledger expired) — the durable idempotency token says "already done".
+    if (deliveryBatchID && others.some((r) => SameDeliveryIdentity(r.DeliveryIdentity, deliveryBatchID))) {
+        return { Outcome: 'Skip', Reason: 'DuplicateDelivery' };
+    }
     if (sameKey) {
-        return IsResumableEnrollment(sameKey)
-            ? { Outcome: 'Resume', ReenrollmentKey: key, EnrollmentID: sameKey.ID }
-            : { Outcome: 'Skip', Reason: 'DuplicateKey' };
+        // Recovering a never-started row must not start a SECOND live run, nor a run inside a cooldown.
+        // Other never-started rows are not running (they are recoverable themselves), so they never block.
+        const started = others.filter((r) => !IsResumableEnrollment(r));
+        if (started.some((r) => IsLiveEnrollmentStatus(r.Status))) return { Outcome: 'Skip', Reason: 'AlreadyActive' };
+        if (policy.Policy === 'Cooldown' && started.some((r) => withinCooldown(r, policy.CooldownMs, nowMs))) {
+            return { Outcome: 'Skip', Reason: 'CooldownActive' };
+        }
+        return { Outcome: 'Resume', ReenrollmentKey: key, EnrollmentID: sameKey.ID };
     }
     if (policy.Policy === 'Once') return { Outcome: 'Enroll', ReenrollmentKey: key };
     if (related.some((r) => IsLiveEnrollmentStatus(r.Status))) return { Outcome: 'Skip', Reason: 'AlreadyActive' };
@@ -173,6 +198,18 @@ export function EvaluateReenrollment(
         return { Outcome: 'Skip', Reason: 'CooldownActive' };
     }
     return { Outcome: 'Enroll', ReenrollmentKey: key };
+}
+
+/** The normalized form of a delivery identity (a UUID is lower-cased; anything else is trimmed). */
+export function NormalizeDeliveryIdentity(identity: string): string {
+    const trimmed = identity.trim();
+    return IsValidUUID(trimmed) ? NormalizeUUID(trimmed) : trimmed;
+}
+
+/** Whether a stored delivery identity names the same delivery (batch) as `identity`. */
+export function SameDeliveryIdentity(stored: string | null | undefined, identity: string): boolean {
+    if (!stored || !identity) return false;
+    return recordKeysEqual(stored.trim(), identity.trim());
 }
 
 function withinCooldown(row: PriorEnrollmentRow, cooldownMs: number, nowMs: number): boolean {
@@ -190,16 +227,6 @@ function withinCooldown(row: PriorEnrollmentRow, cooldownMs: number, nowMs: numb
 export function SubjectIdentity(recordID: string): string {
     const trimmed = recordID.trim();
     return IsValidUUID(trimmed) ? NormalizeUUID(trimmed) : trimmed;
-}
-
-/**
- * Every spelling a lookup must match for one subject key: the canonical form, plus — for a UUID —
- * its upper-case form, so rows written by a writer that did not canonicalize are still found on a
- * case-sensitive PostgreSQL comparison. A non-UUID key has exactly one spelling.
- */
-export function SubjectRecordIDVariants(recordID: string): string[] {
-    const canonical = SubjectIdentity(recordID);
-    return IsValidUUID(canonical) ? [canonical, canonical.toUpperCase()] : [canonical];
 }
 
 /**

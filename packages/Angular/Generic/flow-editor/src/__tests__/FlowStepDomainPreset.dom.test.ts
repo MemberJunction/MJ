@@ -387,3 +387,106 @@ describe('FlowStepDomainPreset — custom preset configuration', () => {
     expect(plain.Type).toBe('Action');
   });
 });
+
+/**
+ * A provider shipping Wait presets whose timing the compiler would ignore or the runtime would
+ * reject — the plain-JavaScript contributor runtime validation exists for.
+ */
+@RegisterClass(FlowStepDomainPresetProvider, 'SpecInvalidWaitPresets')
+class SpecInvalidWaitPresetProvider extends FlowStepDomainPresetProvider {
+  public GetPresets(): FlowStepDomainPreset[] {
+    return [
+      { ...nurtureEmail, Key: 'spec.bad-wait.duration', Domain: 'Engagement', BaseStepType: 'Wait', DefaultConfiguration: { duration: 60 } },
+      { ...nurtureEmail, Key: 'spec.bad-wait.until', Domain: 'Engagement', BaseStepType: 'Wait', DefaultConfiguration: { until: '' } },
+      { ...nurtureEmail, Key: 'spec.bad-wait.negative', Domain: 'Engagement', BaseStepType: 'Wait', DefaultConfiguration: { durationSeconds: -1 } },
+    ];
+  }
+}
+
+describe('FlowStepDomainPreset — N4: Wait preset timing', () => {
+  const waitPreset = (key: string, cfg: Record<string, unknown>): FlowStepDomainPreset =>
+    ({ ...nurtureEmail, Key: key, Domain: 'Timing', Label: `Wait ${key}`, BaseStepType: 'Wait', DefaultConfiguration: cfg });
+
+  const invalid: Array<[string, Record<string, unknown>, string]> = [
+    ['duration', { duration: 60 }, 'Use "durationSeconds"'],
+    ['until-empty', { until: '' }, '"until" must be an ISO-8601 timestamp'],
+    ['until-blank', { until: '   ' }, '"until" must be an ISO-8601 timestamp'],
+    ['until-garbage', { until: 'not-a-date' }, '"until" must be an ISO-8601 timestamp'],
+    ['seconds-negative', { durationSeconds: -1 }, '"durationSeconds" must be a finite number of seconds greater than zero'],
+    ['seconds-zero', { durationSeconds: 0 }, '"durationSeconds" must be a finite number of seconds greater than zero'],
+    ['seconds-nan', { durationSeconds: Number.NaN }, '"durationSeconds" must be a finite number of seconds greater than zero'],
+  ];
+
+  it.each(invalid)('refuses %s at validation and registration, and keeps it out of the palette', (key, cfg, message) => {
+    const preset = waitPreset(`spec.n4.${key}`, cfg);
+    expect(ValidateFlowStepDomainPreset(preset)).toEqual([expect.stringContaining(message)]);
+    expect(registry().Register(preset)).toBe(false);
+    expect(registry().GetPreset(preset.Key)).toBeNull();
+    expect(new AgentFlowTransformerService().GetNodeTypeConfigs().some(t => t.PresetKey === preset.Key)).toBe(false);
+  });
+
+  it('drops a ClassFactory provider\'s invalid Wait presets while its valid neighbours still load', () => {
+    void SpecInvalidWaitPresetProvider;
+    const keys = registry().GetPresets().map(p => p.Key);
+    expect(keys).toEqual(['spec.cool-off', 'spec.wait-for-reply']);
+  });
+
+  it('accepts a positive durationSeconds and an ISO-8601 until, and offers both in the palette', () => {
+    const seconds = waitPreset('spec.n4.seconds', { durationSeconds: 60 });
+    const until = waitPreset('spec.n4.until', { until: '2027-01-01T00:00:00Z' });
+    expect(ValidateFlowStepDomainPreset(seconds)).toEqual([]);
+    expect(ValidateFlowStepDomainPreset(until)).toEqual([]);
+    expect(registry().Register(seconds)).toBe(true);
+    expect(registry().Register(until)).toBe(true);
+    const paletteKeys = new AgentFlowTransformerService().GetNodeTypeConfigs().map(t => t.PresetKey);
+    expect(paletteKeys).toEqual(expect.arrayContaining(['spec.n4.seconds', 'spec.n4.until']));
+  });
+
+  it('withdraws a registered preset whose timing is made invalid after registration', () => {
+    const cfg: Record<string, unknown> = { durationSeconds: 60 };
+    const preset = waitPreset('spec.n4.mutated', cfg);
+    expect(registry().Register(preset)).toBe(true);
+    cfg['durationSeconds'] = -1;
+    expect(registry().GetPreset(preset.Key)).toBeNull();
+  });
+
+  it('drops a valid ISO until preset as a Wait that does NOT inherit the base durationSeconds, and compiles it', async () => {
+    registry().Register(waitPreset('spec.n4.until', { until: '2027-01-01T00:00:00Z' }));
+    vi.useFakeTimers();
+    const editor = makeEditor();
+    editor.AgentID = 'agent-1';
+    await editor.AddNode(dropped(presetType('spec.n4.until')));
+    vi.runOnlyPendingTimers();
+    vi.useRealTimers();
+
+    const [step] = editor.Steps;
+    expect(step.StepType).toBe('Wait');
+    const configuration = JSON.parse(step.Configuration ?? '{}');
+    expect(configuration).toEqual({ until: '2027-01-01T00:00:00Z', [FLOW_STEP_PRESET_CONFIG_KEY]: 'spec.n4.until' });
+    expect('durationSeconds' in configuration).toBe(false);
+
+    const compiled = CompileFlowToTaskGraph(
+      [{
+        ID: 'a0000000-0000-4000-8000-000000000002', Name: step.Name, Description: null, StepType: 'Wait', StartingStep: true, Status: 'Active',
+        ActionID: null, SubAgentID: null, PromptID: null, LoopBodyType: null, Configuration: step.Configuration,
+        ActionInputMapping: null, ActionOutputMapping: null, TimeoutSeconds: null, RetryCount: 0, OnErrorBehavior: 'fail',
+        PositionX: 0, PositionY: 0, Width: 200, Height: 80,
+      }],
+      [],
+      { WorkflowName: 'Fixed date', Reasoning: 'spec', Isolation: null, ResolveAgentName: () => null, ResolveActionName: () => null, ResolvePromptName: () => null, TraversalMode: 'sequential' },
+    );
+    expect(compiled.Errors).toEqual([]);
+    expect(compiled.Success).toBe(true);
+  });
+
+  it('drops a valid durationSeconds preset with the preset length, not the base 3,600 seconds', async () => {
+    registry().Register(waitPreset('spec.n4.seconds', { durationSeconds: 60 }));
+    vi.useFakeTimers();
+    const editor = makeEditor();
+    editor.AgentID = 'agent-1';
+    await editor.AddNode(dropped(presetType('spec.n4.seconds')));
+    vi.runOnlyPendingTimers();
+    vi.useRealTimers();
+    expect(JSON.parse(editor.Steps[0].Configuration ?? '{}')).toEqual({ durationSeconds: 60, [FLOW_STEP_PRESET_CONFIG_KEY]: 'spec.n4.seconds' });
+  });
+});

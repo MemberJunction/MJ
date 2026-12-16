@@ -27,9 +27,9 @@
  */
 import { type IMetadataProvider, RunView, type RunViewParams, type RunViewResult, type UserInfo } from '@memberjunction/core';
 import type { MJAIAgentEntity, MJAIAgentStepPathEntity } from '@memberjunction/core-entities';
-import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
+import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine-base';
 import { MJEnvironmentEntityExtended } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDMap } from '@memberjunction/global';
+import { EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
     CompileFlowToTaskGraph,
     type FlowCompilerPath,
@@ -165,15 +165,41 @@ export class FlowAgentEnrollmentGraphStarter implements WorkflowEnrollmentGraphS
 }
 
 /**
+ * The enrollment's agent-run authorization check, distinguishing "denied" from "could not decide".
+ *
+ * `AIAgentPermissionHelper.HasPermission` fails closed by converting ANY error — including a
+ * transient failure to load the permission cache — into "denied". For an interactive request that
+ * is right; for an enrollment it is wrong, because the worker dead-letters a denial permanently, so
+ * one database blip would discard valid work on its first attempt. Here a load failure, or an agent
+ * the (freshly loaded) cache does not know yet, THROWS — which the worker retries — and only a
+ * successfully computed denial returns `false`. The decision itself is the helper's own
+ * `ComputeEffectivePermissionsSync` (RBAC matrix + ancestor `CanRun` invariant), so the semantics
+ * cannot drift.
+ */
+export class EnrollmentAgentPermissions {
+    /** `true` / `false` = the user may / may not run the agent. Throws when that cannot be decided. */
+    public static async CanRun(agentID: string, user: UserInfo): Promise<boolean> {
+        await AIEngineBase.Instance.Config(false, user);
+        const agents = AIEngineBase.Instance.Agents;
+        const agent = agents.find((a) => UUIDsEqual(a.ID, agentID));
+        if (!agent) {
+            throw new Error(`Agent ${agentID} is not in the AI metadata cache yet, so its run permission cannot be evaluated (transient).`);
+        }
+        return AIAgentPermissionHelper.ComputeEffectivePermissionsSync(agent, agents, AIEngineBase.Instance.AgentPermissions, user).canRun;
+    }
+}
+
+/**
  * Why `user` may not start a journey on `agent`, or `null` when they may: the agent must be `Active`,
- * of type {@link ENROLLMENT_AGENT_TYPE}, and runnable by the user. Exported for tests.
+ * of type {@link ENROLLMENT_AGENT_TYPE}, and runnable by the user. THROWS (retryable) when the run
+ * permission cannot be evaluated — see {@link EnrollmentAgentPermissions}. Exported for tests.
  */
 export async function AgentRunProblem(agent: AgentRow, user: UserInfo): Promise<string | null> {
     if (agent.Status !== 'Active') return `Agent '${agent.Name}' is ${agent.Status}, not Active; it cannot start a workflow.`;
     if ((agent.Type ?? '').trim().toLowerCase() !== ENROLLMENT_AGENT_TYPE.toLowerCase()) {
         return `Agent '${agent.Name}' is a ${agent.Type ?? 'untyped'} agent, not a ${ENROLLMENT_AGENT_TYPE} agent; only Flow agents run enrollments.`;
     }
-    if (!(await AIAgentPermissionHelper.HasPermission(agent.ID, user, 'run'))) {
+    if (!(await EnrollmentAgentPermissions.CanRun(agent.ID, user))) {
         return `User ${user.Email ?? user.ID} may not run agent '${agent.Name}'.`;
     }
     return null;

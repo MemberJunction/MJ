@@ -80,6 +80,7 @@ export interface TaskRow {
     ClaimedBy: string | null;
     Configuration: string | null;
     StartedAt: Date | null;
+    CompletedAt?: Date | null;
 }
 
 export interface ListDetailRow {
@@ -235,14 +236,32 @@ export interface EnrollmentEntityDouble {
     GetDeniedReadFields(user: UserInfo): Set<string>;
 }
 
+/**
+ * Presents a narrow double as a wide type WITHOUT a type assertion: a forwarding `Proxy` over a
+ * null-prototype target. Every property read, write and method call lands on the double itself
+ * (methods are bound to it), so the wide-typed view and the double can never drift apart, and no
+ * `instanceof` check against a real class can be fooled (the target has no prototype).
+ */
+function presentAs<TWide extends object>(double: object): TWide {
+    const target: TWide = Object.create(null);
+    return new Proxy(target, {
+        get: (_target, property) => {
+            const value: unknown = Reflect.get(double, property);
+            return typeof value === 'function' ? value.bind(double) : value;
+        },
+        set: (_target, property, value) => Reflect.set(double, property, value),
+        has: (_target, property) => Reflect.has(double, property),
+    });
+}
+
 /** The single boundary where the provider double is presented as an `IMetadataProvider`. */
 export function AsMetadataProvider(double: EnrollmentProviderDouble): IMetadataProvider {
-    return double as unknown as IMetadataProvider;
+    return presentAs<IMetadataProvider>(double);
 }
 
 /** The single boundary where an enrollment double is presented as the generated entity class. */
 export function AsEnrollmentEntity(double: FakeEnrollment): MJWorkflowEnrollmentEntity {
-    return double as unknown as MJWorkflowEnrollmentEntity;
+    return presentAs<MJWorkflowEnrollmentEntity>(double);
 }
 
 /** Permission profile of the world's single entity-metadata double. */
@@ -445,11 +464,13 @@ export class EnrollmentWorld {
         return this.Tasks.filter((t) => this.matches(t, filter));
     }
 
-    /** List details: AND-chain incl. `__mj_UpdatedAt >= / <=`, ordered, paged, ms-rounded like a driver. */
+    /** List details: AND-chain incl. `__mj_UpdatedAt >= / <= / <`, ordered (`ID` alone or time then ID), paged, ms-rounded like a driver. */
     private answerListDetails(params: RunViewParams, filter: string): unknown[] {
         const asRow = (d: ListDetailRow) => ({ ID: d.ID, ListID: d.ListID, RecordID: d.RecordID, Status: d.Status, __mj_UpdatedAt: d.UpdatedAtMicros });
+        const byID = typeof params.OrderBy === 'string' && params.OrderBy.startsWith('ID');
         const rows = this.ListDetails.filter((d) => this.matches(asRow(d), filter))
-            .sort((a, b) => a.UpdatedAtMicros - b.UpdatedAtMicros || a.ID.localeCompare(b.ID))
+            // Ordinal on the normalized ID — the same order the `ID > 'x'` clause below compares in.
+            .sort((a, b) => (byID ? 0 : a.UpdatedAtMicros - b.UpdatedAtMicros) || (NormalizeUUID(a.ID) < NormalizeUUID(b.ID) ? -1 : NormalizeUUID(a.ID) > NormalizeUUID(b.ID) ? 1 : 0))
             .slice(0, params.MaxRows && params.MaxRows > 0 ? params.MaxRows : undefined);
         return rows.map((d) => ({ ID: d.ID, RecordID: d.RecordID, Status: d.Status, __mj_UpdatedAt: new Date(Math.round(d.UpdatedAtMicros / 1000)) }));
     }
@@ -457,7 +478,7 @@ export class EnrollmentWorld {
     /**
      * Evaluates the filter dialect the enrollment modules emit: top-level `OR` / `AND` (respecting
      * parentheses and quotes), `F='v'`, `F IN (...)`, `F NOT IN (...)`, `F > 'v'`, and — for the
-     * microsecond `__mj_UpdatedAt` column — `>=` / `<=` / `>` against an ISO literal.
+     * microsecond `__mj_UpdatedAt` column — `>=` / `<=` / `>` / `<` against an ISO literal.
      */
     private matches(row: object, filter: string): boolean {
         const text = stripOuterParens(filter.trim());
@@ -470,22 +491,54 @@ export class EnrollmentWorld {
     }
 
     private matchesClause(row: object, clause: string): boolean {
+        // `LOWER(col) = 'v'` / `LOWER(col) IN (...)` — the ONLY case folding either dialect applies to a text column.
+        const lowerEq = clause.match(/^LOWER\(([A-Za-z_]+)\)\s*=\s*'((?:[^']|'')*)'$/i);
+        if (lowerEq) return lowerOf(columnOf(row, lowerEq[1])) === lowerEq[2].replace(/''/g, "'");
+        const lowerIn = clause.match(/^LOWER\(([A-Za-z_]+)\)\s+IN\s+\((.*)\)$/i);
+        if (lowerIn) return parseInList(lowerIn[2]).includes(lowerOf(columnOf(row, lowerIn[1])) ?? '');
+        const nullCheck = clause.match(/^([A-Za-z_]+)\s+IS\s+(NOT\s+)?NULL$/i);
+        if (nullCheck) {
+            const value = columnOf(row, nullCheck[1]);
+            const isNull = value === null || value === undefined;
+            return nullCheck[2] ? !isNull : isNull;
+        }
+        // `col LIKE '%suffix'` / `'prefix%'` / `'%infix%'` — case per the dialect, like `=`.
+        const like = clause.match(/^([A-Za-z_]+)\s+LIKE\s+'((?:[^']|'')*)'$/i);
+        if (like) {
+            const value = columnOf(row, like[1]);
+            if (value === null || value === undefined) return false;
+            const pattern = like[2].replace(/''/g, "'");
+            const text = String(value);
+            const fold = (v: string) => (this.Dialect === 'sqlserver' ? v.toLowerCase() : v);
+            const core = fold(pattern.replace(/^%/, '').replace(/%$/, ''));
+            const subject = fold(text);
+            if (pattern.startsWith('%') && pattern.endsWith('%')) return subject.includes(core);
+            if (pattern.startsWith('%')) return subject.endsWith(core);
+            if (pattern.endsWith('%')) return subject.startsWith(core);
+            return subject === core;
+        }
         const eq = clause.match(/^([A-Za-z_]+)\s*=\s*'((?:[^']|'')*)'$/);
         if (eq) return this.ColumnEquals(eq[1], columnOf(row, eq[1]), eq[2].replace(/''/g, "'"));
         const notIn = clause.match(/^([A-Za-z_]+)\s+NOT\s+IN\s+\((.*)\)$/i);
         if (notIn) return !parseInList(notIn[2]).some((v) => this.ColumnEquals(notIn[1], columnOf(row, notIn[1]), v));
         const inMatch = clause.match(/^([A-Za-z_]+)\s+IN\s+\((.*)\)$/i);
         if (inMatch) return parseInList(inMatch[2]).some((v) => this.ColumnEquals(inMatch[1], columnOf(row, inMatch[1]), v));
-        const range = clause.match(/^(__mj_UpdatedAt)\s*(>=|<=|>)\s*'([^']+)'$/);
+        const range = clause.match(/^(__mj_UpdatedAt)\s*(>=|<=|>|<)\s*'([^']+)'$/);
         if (range) {
             const micros = Number(columnOf(row, range[1]));
             const bound = Date.parse(range[3]) * 1000;
-            return range[2] === '>=' ? micros >= bound : range[2] === '<=' ? micros <= bound : micros > bound;
+            return range[2] === '>=' ? micros >= bound : range[2] === '<=' ? micros <= bound : range[2] === '<' ? micros < bound : micros > bound;
         }
         const greater = clause.match(/^([A-Za-z_]+)\s*>\s*'([^']+)'$/);
         if (greater) return String(columnOf(row, greater[1])).toLowerCase() > greater[2].toLowerCase();
         throw new Error(`Test world cannot evaluate clause: ${clause}`);
     }
+}
+
+/** `LOWER()` of a column value, as SQL computes it (`null` stays `null`). */
+function lowerOf(value: unknown): string | null {
+    if (value === null || value === undefined) return null;
+    return (value instanceof Date ? value.toISOString() : String(value)).toLowerCase();
 }
 
 /** Removes parentheses that wrap the WHOLE expression. */

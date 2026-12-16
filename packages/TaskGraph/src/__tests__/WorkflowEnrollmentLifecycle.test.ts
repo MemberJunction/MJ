@@ -12,9 +12,9 @@
  */
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DatabaseProviderBase, EntityInfo, type ExecuteSQLOptions, type UserInfo } from '@memberjunction/core';
+import { DatabaseProviderBase, EntityInfo, RunView, type ExecuteSQLOptions, type UserInfo } from '@memberjunction/core';
 import { TaskNode, type TaskGraphSpec } from '@memberjunction/ai-core-plus';
-import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
+import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine-base';
 import { UUIDsEqual } from '@memberjunction/global';
 import { AdvanceWatermark, BuildWatermarkFilter, ListDeltaEnrollmentWatcher, PageBatchID, type ListDeltaWatermark } from '../ListDeltaEnrollmentWatcher';
 import { TaskGraphQueueRegistry, type TaskGraphWorkQueuePublishRequest, type TaskGraphWorkQueuePublishResult, type TaskGraphWorkQueuePublisher } from '../queue-dispatch';
@@ -32,7 +32,7 @@ import {
 } from '../workflow-enrollment-types';
 import { BuildFunnelCounts, BuildFunnelGroupBySQL, ResolveFunnelFieldAccess } from '../WorkflowEnrollmentFunnel';
 import { EvaluateTrackingConsent, HasPendingCancelMarker, WithPendingCancelMarker, WithoutPendingCancelMarker } from '../WorkflowEnrollmentGoalExit';
-import { AgentRunProblem, FlowAgentEnrollmentGraphStarter, WithEnrollmentInputs } from '../WorkflowEnrollmentGraphStarter';
+import { AgentRunProblem, EnrollmentAgentPermissions, FlowAgentEnrollmentGraphStarter, WithEnrollmentInputs } from '../WorkflowEnrollmentGraphStarter';
 import { STEP_CACHE_TTL_MS, WorkflowEnrollmentProgressSync } from '../WorkflowEnrollmentProgress';
 import { WorkflowEnrollmentService } from '../WorkflowEnrollmentService';
 import { CombineTaskGraphObservers, WorkflowEnrollmentTaskGraphObserver } from '../WorkflowEnrollmentTaskGraphObserver';
@@ -72,6 +72,19 @@ function seedLinkedEnrollment(over: Partial<EnrollmentRow> = {}) {
 
 const frame = (over: Partial<TaskGraphFrame> & Pick<TaskGraphFrame, 'Kind' | 'ParentTaskID'>): TaskGraphFrame => ({ ...over });
 
+/** Monotonic task clock so "started later" is unambiguous between steps of one test. */
+let taskClockMs = Date.UTC(2026, 11, 1);
+const taskRow = (taskID: string) => {
+    const task = world.Tasks.find((t) => UUIDsEqual(t.ID, taskID));
+    if (!task) throw new Error(`no task ${taskID}`);
+    return task;
+};
+/** The durable state a TaskStarted frame announces: the dispatcher claimed the task. */
+const startTask = (taskID: string) => Object.assign(taskRow(taskID), { Status: 'In Progress', ClaimedBy: 'dispatcher', StartedAt: new Date(++taskClockMs) });
+/** The durable state a TaskWaiting / TaskAwaitingHuman frame announces: the task is parked. */
+const parkTask = (taskID: string, marker: string = WAITING_STEP_MARKER) => Object.assign(taskRow(taskID), { Status: 'Pending', ClaimedBy: marker });
+const completeTask = (taskID: string) => Object.assign(taskRow(taskID), { Status: 'Complete', ClaimedBy: null, CompletedAt: new Date(++taskClockMs) });
+
 /** Cancels every non-terminal child of the root, as `TaskGraphService.Cancel` does; can be told to fail. */
 class RecordingCanceller implements WorkflowEnrollmentGraphCanceller {
     public Cancelled: string[] = [];
@@ -108,6 +121,7 @@ afterEach(() => {
 describe('Enrollment progress synchronization (RootTaskID / CurrentTaskID / CurrentStepID / CurrentStepName)', () => {
     it('TaskStarted → Active on the Flow step the task compiled from', async () => {
         const { enrollment, rootID, welcomeID } = seedLinkedEnrollment();
+        startTask(welcomeID);
         const changed = await WorkflowEnrollmentService.Instance.ApplyGraphFrame(
             frame({ Kind: 'TaskStarted', ParentTaskID: rootID, TaskID: welcomeID, TaskName: 'Send welcome (task)' }), world.Provider, TEST_USER);
 
@@ -118,10 +132,12 @@ describe('Enrollment progress synchronization (RootTaskID / CurrentTaskID / Curr
     it('TaskWaiting → Waiting, GraphResumed re-derives state, GraphSettled → Completed with CompletedAt', async () => {
         const { enrollment, rootID, waitID } = seedLinkedEnrollment();
         const svc = WorkflowEnrollmentService.Instance;
+        parkTask(waitID);
         await svc.ApplyGraphFrame(frame({ Kind: 'TaskWaiting', ParentTaskID: rootID, TaskID: waitID, TaskName: 'Wait 3 days (task)' }), world.Provider, TEST_USER);
         expect(world.EnrollmentByID(enrollment.ID)).toMatchObject({ Status: 'Waiting', CurrentStepID: STEP_WAIT, CurrentStepName: 'Wait 3 Days' });
 
         // Resumed with nothing running and nothing parked: the graph is about to run → Active.
+        taskRow(waitID).ClaimedBy = null;
         await svc.ApplyGraphFrame(frame({ Kind: 'GraphResumed', ParentTaskID: rootID }), world.Provider, TEST_USER);
         expect(world.EnrollmentByID(enrollment.ID)?.Status).toBe('Active');
 
@@ -141,6 +157,7 @@ describe('Enrollment progress synchronization (RootTaskID / CurrentTaskID / Curr
 
     it('TaskAwaitingHuman → Waiting; a failed graph settles Failed with an exit reason', async () => {
         const { enrollment, rootID, welcomeID } = seedLinkedEnrollment();
+        parkTask(welcomeID, HUMAN_TASK_NOTIFIED_MARKER);
         await WorkflowEnrollmentService.Instance.ApplyGraphFrame(frame({ Kind: 'TaskAwaitingHuman', ParentTaskID: rootID, TaskID: welcomeID }), world.Provider, TEST_USER);
         expect(world.EnrollmentByID(enrollment.ID)?.Status).toBe('Waiting');
         await WorkflowEnrollmentService.Instance.ApplyGraphFrame(frame({ Kind: 'GraphSettled', ParentTaskID: rootID, Status: 'Failed' }), world.Provider, TEST_USER);
@@ -155,8 +172,10 @@ describe('Enrollment progress synchronization (RootTaskID / CurrentTaskID / Curr
             { ID: foreignTask, ParentID: rootID, Name: 'Borrowed', Status: 'Pending', ClaimedBy: null, Configuration: JSON.stringify({ stepId: FOREIGN_STEP }), StartedAt: null },
             { ID: adHocTask, ParentID: rootID, Name: 'Ad hoc', Status: 'Pending', ClaimedBy: null, Configuration: JSON.stringify({ stepId: 'step1' }), StartedAt: null },
         );
+        startTask(foreignTask);
         await WorkflowEnrollmentService.Instance.ApplyGraphFrame(frame({ Kind: 'TaskStarted', ParentTaskID: rootID, TaskID: foreignTask }), world.Provider, TEST_USER);
         expect(world.EnrollmentByID(enrollment.ID)).toMatchObject({ CurrentStepID: null, CurrentStepName: 'Borrowed', CurrentTaskID: foreignTask });
+        startTask(adHocTask);
         await WorkflowEnrollmentService.Instance.ApplyGraphFrame(frame({ Kind: 'TaskStarted', ParentTaskID: rootID, TaskID: adHocTask }), world.Provider, TEST_USER);
         expect(world.EnrollmentByID(enrollment.ID)).toMatchObject({ CurrentStepID: null, CurrentStepName: 'Ad hoc' });
     });
@@ -180,6 +199,7 @@ describe('Enrollment progress synchronization (RootTaskID / CurrentTaskID / Curr
         // Host A links (via the service, which reconciles with its own instance).
         await WorkflowEnrollmentService.Instance.LinkEnrollmentToGraph(world.LoadEnrollment(enrollment), rootID, world.Provider, TEST_USER);
         // Host B's next frame must NOT be discarded by a stale "unlinked" memory.
+        parkTask(waitID);
         expect(await hostB.ApplyFrame(frame({ Kind: 'TaskWaiting', ParentTaskID: rootID, TaskID: waitID }), world.Provider, TEST_USER)).toBe(1);
         expect(world.EnrollmentByID(enrollment.ID)).toMatchObject({ Status: 'Waiting', CurrentStepID: STEP_WAIT });
         expect(hostA).toBeDefined();
@@ -244,6 +264,7 @@ describe('Enrollment progress synchronization (RootTaskID / CurrentTaskID / Curr
         const { rootID, welcomeID } = seedLinkedEnrollment();
         const now = { ms: Date.now() };
         const sync = new WorkflowEnrollmentProgressSync(undefined, () => now.ms);
+        startTask(welcomeID);
         await sync.ApplyFrame(frame({ Kind: 'TaskStarted', ParentTaskID: rootID, TaskID: welcomeID }), world.Provider, TEST_USER);
         const step = world.Steps.find((s) => UUIDsEqual(s.ID, STEP_WELCOME));
         if (step) step.Name = 'Send Welcome Email v2';
@@ -263,6 +284,7 @@ describe('Enrollment progress synchronization (RootTaskID / CurrentTaskID / Curr
         const { enrollment, rootID, welcomeID } = seedLinkedEnrollment();
         const observer = new WorkflowEnrollmentTaskGraphObserver({ CreateProvider: async () => world.Provider }, TEST_USER);
         const combined = CombineTaskGraphObservers({ OnFrame: () => { throw new Error('broadcaster down'); } }, observer, undefined);
+        startTask(welcomeID);
 
         combined?.OnFrame(frame({ Kind: 'TaskStarted', ParentTaskID: rootID, TaskID: welcomeID }));
         combined?.OnFrame(frame({ Kind: 'GraphSettled', ParentTaskID: rootID, Status: 'Complete' }));
@@ -270,6 +292,89 @@ describe('Enrollment progress synchronization (RootTaskID / CurrentTaskID / Curr
 
         expect(world.EnrollmentByID(enrollment.ID)).toMatchObject({ Status: 'Completed', CurrentStepID: STEP_WELCOME });
         expect(CombineTaskGraphObservers()).toBeUndefined();
+    });
+
+    it('H11: a DELAYED TaskWaiting for a finished task never moves the enrollment back, and settle keeps the real last step (review repro)', async () => {
+        const { enrollment, rootID, welcomeID, waitID } = seedLinkedEnrollment();
+        const svc = WorkflowEnrollmentService.Instance;
+        // Task A (welcome) ran and finished; task B (wait) is running; the enrollment points to B.
+        startTask(welcomeID);
+        completeTask(welcomeID);
+        startTask(waitID);
+        await svc.ApplyGraphFrame(frame({ Kind: 'TaskStarted', ParentTaskID: rootID, TaskID: waitID }), world.Provider, TEST_USER);
+        expect(world.EnrollmentByID(enrollment.ID)).toMatchObject({ Status: 'Active', CurrentTaskID: waitID, CurrentStepID: STEP_WAIT });
+
+        // A delayed TaskWaiting(A) arrives now.
+        await svc.ApplyGraphFrame(frame({ Kind: 'TaskWaiting', ParentTaskID: rootID, TaskID: welcomeID }), world.Provider, TEST_USER);
+        expect(world.EnrollmentByID(enrollment.ID)).toMatchObject({ Status: 'Active', CurrentTaskID: waitID, CurrentStepID: STEP_WAIT, CurrentStepName: 'Wait 3 Days' });
+
+        // The graph completes and settles.
+        completeTask(waitID);
+        taskRow(rootID).Status = 'Complete';
+        await svc.ApplyGraphFrame(frame({ Kind: 'GraphSettled', ParentTaskID: rootID, Status: 'Complete' }), world.Provider, TEST_USER);
+        await svc.ReconcileLiveEnrollments(world.Provider, TEST_USER, AGENT_ID);
+        expect(world.EnrollmentByID(enrollment.ID)).toMatchObject({ Status: 'Completed', CurrentTaskID: waitID, CurrentStepID: STEP_WAIT, CurrentStepName: 'Wait 3 Days' });
+    });
+
+    it('H11: GraphSettled repairs a STALE current step (a dropped frame left the enrollment on A) from the graph\'s last-active task', async () => {
+        const { enrollment, rootID, welcomeID, waitID } = seedLinkedEnrollment();
+        startTask(welcomeID);
+        await WorkflowEnrollmentService.Instance.ApplyGraphFrame(frame({ Kind: 'TaskStarted', ParentTaskID: rootID, TaskID: welcomeID }), world.Provider, TEST_USER);
+        completeTask(welcomeID);
+        startTask(waitID); // its TaskStarted frame was dropped
+        completeTask(waitID);
+        taskRow(rootID).Status = 'Complete';
+        await WorkflowEnrollmentService.Instance.ApplyGraphFrame(frame({ Kind: 'GraphSettled', ParentTaskID: rootID, Status: 'Complete' }), world.Provider, TEST_USER);
+        expect(world.EnrollmentByID(enrollment.ID)).toMatchObject({ Status: 'Completed', CurrentTaskID: waitID, CurrentStepID: STEP_WAIT });
+    });
+
+    it('H11: a TaskStarted for an OLDER running branch does not supersede a newer running task', async () => {
+        const { enrollment, rootID, welcomeID, waitID } = seedLinkedEnrollment();
+        startTask(welcomeID);
+        startTask(waitID);
+        await WorkflowEnrollmentService.Instance.ApplyGraphFrame(frame({ Kind: 'TaskStarted', ParentTaskID: rootID, TaskID: welcomeID }), world.Provider, TEST_USER);
+        expect(world.EnrollmentByID(enrollment.ID)).toMatchObject({ CurrentTaskID: waitID, CurrentStepID: STEP_WAIT });
+    });
+
+    it('H10: an outstanding goal-exit cancel on an IDLE graph is retried by the reconcile sweep alone (review repro A)', async () => {
+        const canceller = new RecordingCanceller();
+        WorkflowEnrollmentService.Instance.RegisterGraphCanceller(canceller);
+        const { enrollment, rootID, waitID } = seedLinkedEnrollment({
+            SubjectRecordID: 'contact-9', Configuration: JSON.stringify({ GoalExitRules: [{ EventType: 'Form Submit' }] }),
+        });
+        parkTask(waitID); // parked on a long Wait — no more frames will come
+        canceller.FailWith = 'database unavailable';
+        const exit = await WorkflowEnrollmentService.Instance.HandleEngagementEvent(
+            { ID: randomUUID(), EventType: 'Form Submit', PrincipalEntityID: CONTACT_ENTITY_ID, PrincipalRecordID: 'contact-9', SourceEntityID: null, SourceRecordID: null, VisitorID: null, IsMachineEvent: false },
+            world.Provider, TEST_USER,
+        );
+        expect(exit.PendingCancelEnrollmentIDs).toEqual([enrollment.ID]);
+        expect(HasPendingCancelMarker(world.EnrollmentByID(enrollment.ID)?.ExitReason)).toBe(true);
+
+        canceller.FailWith = null;
+        const attemptsBefore = canceller.Cancelled.length;
+        const changed = await WorkflowEnrollmentService.Instance.ReconcileLiveEnrollments(world.Provider, TEST_USER);
+
+        expect(canceller.Cancelled.length).toBe(attemptsBefore + 1);
+        expect(UUIDsEqual(canceller.Cancelled[canceller.Cancelled.length - 1], rootID)).toBe(true);
+        expect(changed).toBeGreaterThanOrEqual(1);
+        expect(world.EnrollmentByID(enrollment.ID)?.Status).toBe('Exited Goal');
+        expect(HasPendingCancelMarker(world.EnrollmentByID(enrollment.ID)?.ExitReason)).toBe(false);
+        expect(taskRow(waitID).Status).toBe('Cancelled');
+
+        // Confirmed once — a further sweep has nothing left to retry.
+        await WorkflowEnrollmentService.Instance.Progress.ReconcilePendingGoalCancellations(world.Provider, TEST_USER);
+        expect(canceller.Cancelled.length).toBe(attemptsBefore + 1);
+    });
+
+    it('H10: the sweep keeps the marker while the cancel still fails', async () => {
+        const canceller = new RecordingCanceller();
+        WorkflowEnrollmentService.Instance.RegisterGraphCanceller(canceller);
+        const { enrollment } = seedLinkedEnrollment({ Status: 'Exited Goal', ExitReason: WithPendingCancelMarker('Goal reached') });
+        canceller.FailWith = 'still down';
+        expect(await WorkflowEnrollmentService.Instance.Progress.ReconcilePendingGoalCancellations(world.Provider, TEST_USER)).toBe(0);
+        expect(canceller.Cancelled).toHaveLength(1);
+        expect(HasPendingCancelMarker(world.EnrollmentByID(enrollment.ID)?.ExitReason)).toBe(true);
     });
 });
 
@@ -343,6 +448,48 @@ describe("EngagementEvent goal-exit hook → Status = 'Exited Goal'", () => {
             ['unknown (unprompted) consent', () => visitor({ TrackingConsentState: 'Unknown' }), 'Allowed'],
         ])('%s → %s', async (_label, arrange, verdict) => {
             expect(await EvaluateTrackingConsent({ VisitorID: arrange() }, world.Provider, TEST_USER)).toBe(verdict);
+        });
+
+        it('H8: a successful lookup MISSING TrackingConsentState is Unverified, never Allowed (review repro)', async () => {
+            const id = randomUUID();
+            vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async <T>() => ({
+                Success: true, Results: [{ ID: id, IsErased: false, Configuration: null }] as T[], RowCount: 1, TotalRowCount: 1,
+                ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '',
+            }));
+            expect(await EvaluateTrackingConsent({ VisitorID: id }, world.Provider, TEST_USER)).toBe('Unverified');
+        });
+
+        it('H8: null / unrecognized consent state, missing IsErased, or a row for another visitor are Unverified', async () => {
+            for (const row of [
+                { TrackingConsentState: null, IsErased: false },
+                { TrackingConsentState: 'Maybe', IsErased: false },
+                { TrackingConsentState: 'Granted' },
+                { TrackingConsentState: 'Granted', IsErased: null },
+            ]) {
+                const id = randomUUID();
+                vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async <T>() => ({
+                    Success: true, Results: [{ ID: id, Configuration: null, ...row }] as T[], RowCount: 1, TotalRowCount: 1,
+                    ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '',
+                }));
+                expect(await EvaluateTrackingConsent({ VisitorID: id }, world.Provider, TEST_USER)).toBe('Unverified');
+            }
+            const asked = randomUUID();
+            vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async <T>() => ({
+                Success: true, Results: [{ ID: randomUUID(), TrackingConsentState: 'Granted', IsErased: false, Configuration: null }] as T[],
+                RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '',
+            }));
+            expect(await EvaluateTrackingConsent({ VisitorID: asked }, world.Provider, TEST_USER)).toBe('Unverified');
+        });
+
+        it('H8: a goal event whose visitor lacks a consent state never exits anyone', async () => {
+            const { enrollment } = seedLinkedEnrollment({ SubjectRecordID: 'contact-7', Configuration: goalConfig });
+            const id = randomUUID();
+            world.Visitors.push({ ID: id, TrackingConsentState: 'Granted', IsErased: false, Configuration: null });
+            const visitorRow = world.Visitors[world.Visitors.length - 1];
+            Reflect.deleteProperty(visitorRow, 'TrackingConsentState');
+            const result = await WorkflowEnrollmentService.Instance.HandleEngagementEvent(goalEvent({ VisitorID: id }), world.Provider, TEST_USER);
+            expect(result.SkippedReason).toBe('ConsentUnverified');
+            expect(world.EnrollmentByID(enrollment.ID)?.Status).toBe('Active');
         });
 
         it('a FAILED visitor lookup refuses the exit (review repro)', async () => {
@@ -566,10 +713,10 @@ describe('ListDeltaEnrollmentWatcher — MJ: Lists membership deltas auto-enroll
 
     it('PageBatchID is a stable UUID of the page content', () => {
         const rows = [{ ID: 'A1000000-0000-4000-8000-000000000001', RecordID: 'x', Status: 'Active' as const, __mj_UpdatedAt: new Date(baseMicros / 1000) }];
-        const id = PageBatchID(LIST_ID, AGENT_ID, null, rows);
+        const id = PageBatchID(LIST_ID, AGENT_ID, undefined, null, rows);
         expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-        expect(PageBatchID(LIST_ID.toLowerCase(), AGENT_ID, null, rows)).toBe(id);
-        expect(PageBatchID(LIST_ID, AGENT_ID, null, [{ ...rows[0], RecordID: 'y', __mj_UpdatedAt: new Date(baseMicros / 1000 + 1) }])).not.toBe(id);
+        expect(PageBatchID(LIST_ID.toLowerCase(), AGENT_ID, undefined, null, rows)).toBe(id);
+        expect(PageBatchID(LIST_ID, AGENT_ID, undefined, null, [{ ...rows[0], RecordID: 'y', __mj_UpdatedAt: new Date(baseMicros / 1000 + 1) }])).not.toBe(id);
     });
 
     it('fails clearly for a list that does not exist', async () => {
@@ -654,6 +801,40 @@ describe('GetStepFunnelCounts — O(1) grouped counts, governed like a RunView r
         expect(ResolveFunnelFieldAccess({ GetDeniedReadFields: () => new Set(['currentstepid']) }, TEST_USER)).toEqual({ StepID: false, StepName: true });
     });
 
+    it('N3: step ID hidden by FLS, step name readable — steps A and B stay in SEPARATE buckets (review repro)', async () => {
+        world.Permissions.DeniedReadFields = ['currentstepid'];
+        const capture: { sql?: string; params?: unknown[] } = {};
+        const funnel = await WorkflowEnrollmentService.Instance.GetStepFunnelCounts(
+            AGENT_ID,
+            sqlProvider(
+                [
+                    { CurrentStepName: 'A', Status: 'Active', EnrollmentCount: 1 },
+                    { CurrentStepName: 'B', Status: 'Active', EnrollmentCount: 1 },
+                    { CurrentStepName: null, Status: 'Active', EnrollmentCount: 4 },
+                    { CurrentStepName: 'A', Status: 'Completed', EnrollmentCount: 2 },
+                ],
+                capture,
+            ),
+            TEST_USER,
+        );
+        expect(capture.sql).toContain('GROUP BY [CurrentStepName], [Status]');
+        expect(funnel.Steps).toHaveLength(3);
+        expect(funnel.Steps.find((s) => s.CurrentStepName === 'A')).toMatchObject({ CurrentStepID: null, ActiveCount: 1, CompletedCount: 2, TotalCount: 3 });
+        expect(funnel.Steps.find((s) => s.CurrentStepName === 'B')).toMatchObject({ CurrentStepID: null, ActiveCount: 1, TotalCount: 1 });
+        expect(funnel.Steps.find((s) => s.CurrentStepName === null)).toMatchObject({ CurrentStepID: null, ActiveCount: 4, TotalCount: 4 });
+        expect(funnel.Totals).toMatchObject({ ActiveCount: 6, CompletedCount: 2, TotalCount: 8 });
+    });
+
+    it('N3: only rows with NEITHER a step ID nor a step name share the unassigned bucket', () => {
+        const funnel = BuildFunnelCounts(AGENT_ID, 'GroupBy', [
+            { CurrentStepID: null, CurrentStepName: null, Status: 'Active', EnrollmentCount: 2 },
+            { CurrentStepID: null, CurrentStepName: null, Status: 'Waiting', EnrollmentCount: 1 },
+            { CurrentStepID: null, CurrentStepName: 'ad-hoc task', Status: 'Active', EnrollmentCount: 5 },
+            { CurrentStepID: STEP_WAIT, CurrentStepName: 'Wait 3 Days', Status: 'Waiting', EnrollmentCount: 7 },
+        ]);
+        expect(funnel.Steps.map((s) => [s.CurrentStepName, s.TotalCount])).toEqual([[null, 3], ['ad-hoc task', 5], ['Wait 3 Days', 7]]);
+    });
+
     it('falls back to the entity view (same shape) on a provider that cannot run SQL', async () => {
         world.SeedEnrollment({ CurrentStepID: STEP_WELCOME, CurrentStepName: 'Send Welcome Email', Status: 'Active' });
         world.SeedEnrollment({ CurrentStepID: STEP_WAIT, CurrentStepName: 'Wait 3 Days', Status: 'Waiting', ReenrollmentKey: 'b' });
@@ -681,7 +862,7 @@ describe('FlowAgentEnrollmentGraphStarter', () => {
 
     beforeEach(() => {
         world.Agents.push({ ID: AGENT_ID, Name: 'Nurture', Isolation: null, Status: 'Active', Type: 'Flow' });
-        vi.spyOn(AIAgentPermissionHelper, 'HasPermission').mockResolvedValue(true);
+        vi.spyOn(EnrollmentAgentPermissions, 'CanRun').mockResolvedValue(true);
     });
 
     it('stamps the subject on root nodes only and makes the journey durable with no continuation', () => {
@@ -705,7 +886,7 @@ describe('FlowAgentEnrollmentGraphStarter', () => {
         expect(await AgentRunProblem(agent, TEST_USER)).toBeNull();
         expect(await AgentRunProblem({ ...agent, Status: 'Disabled' }, TEST_USER)).toContain('not Active');
         expect(await AgentRunProblem({ ...agent, Type: 'Loop' }, TEST_USER)).toContain('not a Flow agent');
-        vi.spyOn(AIAgentPermissionHelper, 'HasPermission').mockResolvedValue(false);
+        vi.spyOn(EnrollmentAgentPermissions, 'CanRun').mockResolvedValue(false);
         expect(await AgentRunProblem(agent, TEST_USER)).toContain('may not run');
 
         world.Agents[0].Status = 'Disabled';
@@ -728,6 +909,25 @@ describe('FlowAgentEnrollmentGraphStarter', () => {
         expect(submit).not.toHaveBeenCalled();
     });
 
+    it('N6: a permission cache that cannot load is RETRYABLE, never a permanent "may not run" (review repro)', async () => {
+        vi.mocked(EnrollmentAgentPermissions.CanRun).mockRestore();
+        vi.spyOn(AIEngineBase.Instance, 'Config').mockRejectedValue(new Error('connection reset'));
+        const denied = vi.spyOn(AIAgentPermissionHelper, 'HasPermission');
+        await expect(AgentRunProblem({ ID: AGENT_ID, Name: 'Nurture', Isolation: null, Status: 'Active', Type: 'Flow' }, TEST_USER)).rejects.toThrow('connection reset');
+        world.Steps.push({ ID: STEP_WAIT, Name: 'Wait 3 Days', AgentID: AGENT_ID, StepType: 'Wait', StartingStep: true, Status: 'Active', Configuration: JSON.stringify({ durationSeconds: 60 }) });
+        const result = await new FlowAgentEnrollmentGraphStarter().StartEnrollmentGraph(request());
+        expect(result).toMatchObject({ Success: false, Retryable: true });
+        expect(result.ErrorMessage).toContain('connection reset');
+        expect(denied).not.toHaveBeenCalled();
+    });
+
+    it('N6: an agent the loaded permission cache does not know yet is retryable; a computed denial is permanent', async () => {
+        vi.mocked(EnrollmentAgentPermissions.CanRun).mockRestore();
+        vi.spyOn(AIEngineBase.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(AIEngineBase.Instance, 'Agents', 'get').mockReturnValue([]);
+        await expect(EnrollmentAgentPermissions.CanRun(AGENT_ID, TEST_USER)).rejects.toThrow(/not in the AI metadata cache/);
+    });
+
     it('H7: submits as the originating requester', async () => {
         const requester = MakeTestUser({ Email: 'marketer@example.org' });
         const submit = vi.spyOn(TaskGraphService.prototype, 'Submit').mockResolvedValue({ Success: true, ParentTaskID: randomUUID() });
@@ -735,7 +935,7 @@ describe('FlowAgentEnrollmentGraphStarter', () => {
         world.Steps.push({ ID: STEP_WAIT, Name: 'Wait 3 Days', AgentID: AGENT_ID, StepType: 'Wait', StartingStep: true, Status: 'Active', Configuration: JSON.stringify({ durationSeconds: 60 }) });
         const result = await new FlowAgentEnrollmentGraphStarter().StartEnrollmentGraph(request(requester));
         expect(result.Success).toBe(true);
-        expect(AIAgentPermissionHelper.HasPermission).toHaveBeenCalledWith(AGENT_ID, requester, 'run');
+        expect(EnrollmentAgentPermissions.CanRun).toHaveBeenCalledWith(AGENT_ID, requester);
         expect(submit.mock.calls[0][1].ContextUser).toBe(requester);
     });
 });

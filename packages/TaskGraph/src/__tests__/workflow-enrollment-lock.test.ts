@@ -10,6 +10,7 @@ import {
     EnrollmentLockTimeoutError,
     EnrollmentRowLockResource,
     EnrollmentSubjectLockResource,
+    ParseAppLockResult,
     RunUnderEnrollmentLock,
 } from '../workflow-enrollment-lock';
 import { AGENT_ID, CONTACT_ENTITY_ID, EnrollmentWorld, TEST_USER } from './workflow-enrollment-world';
@@ -24,7 +25,7 @@ interface SqlDouble {
  * A real `DatabaseProviderBase` instance (so `instanceof` holds, no cast) whose SQL and transaction
  * primitives are recorded. Built from the prototype because the base class is abstract.
  */
-function sqlDouble(platform: 'sqlserver' | 'postgresql', lockResult = 0): SqlDouble {
+function sqlDouble(platform: 'sqlserver' | 'postgresql', lockResult: number | string | boolean | null | undefined = 0): SqlDouble {
     const statements: SqlDouble['Statements'] = [];
     const settled: SqlDouble['Settled'] = [];
     const provider: DatabaseProviderBase = Object.create(DatabaseProviderBase.prototype);
@@ -80,6 +81,29 @@ describe('RunUnderEnrollmentLock — transactional SQL providers', () => {
         await expect(RunUnderEnrollmentLock(db.Provider, TEST_USER, 'r', async () => { ran = true; })).rejects.toBeInstanceOf(EnrollmentLockTimeoutError);
         expect(ran).toBe(false);
         expect(db.Settled).toEqual(['Rollback']);
+    });
+
+    it('N7 — a NULL sp_getapplock result is a lock failure: EnrollmentLockTimeoutError, work never runs', async () => {
+        const db = sqlDouble('sqlserver', null);
+        let ran = false;
+        await expect(RunUnderEnrollmentLock(db.Provider, TEST_USER, 'r', async () => { ran = true; })).rejects.toBeInstanceOf(EnrollmentLockTimeoutError);
+        expect(ran).toBe(false);
+        expect(db.Settled).toEqual(['Rollback']);
+    });
+
+    it('N7 — undefined, boolean, empty and non-integer lock results never count as granted', async () => {
+        for (const bad of [false, true, '', '   ', 'abc', 0.5]) {
+            const db = sqlDouble('sqlserver', bad);
+            let ran = false;
+            await expect(RunUnderEnrollmentLock(db.Provider, TEST_USER, 'r', async () => { ran = true; })).rejects.toBeInstanceOf(EnrollmentLockTimeoutError);
+            expect(ran).toBe(false);
+        }
+        expect(ParseAppLockResult(0)).toBe(0);
+        expect(ParseAppLockResult(1)).toBe(1);
+        expect(ParseAppLockResult('1')).toBe(1);
+        expect(ParseAppLockResult(-3)).toBe(-3);
+        expect(ParseAppLockResult(null)).toBeNull();
+        expect(ParseAppLockResult(undefined)).toBeNull();
     });
 
     it('resource names are stable, case-insensitive in their UUID parts, bounded, and distinct per subject', () => {

@@ -2,13 +2,19 @@
  * Unit harness for workflow-enrollment-slice6.check.mjs: drives the SAME check against an in-memory
  * world on both dialect personalities, so the check's own logic is proven before it ever meets a
  * database:
- *   - SQL Server: upper-case UUIDs, every text comparison case-insensitive (CI collation).
+ *   - SQL Server: upper-case UUIDs, every text comparison (`=`, `IN`, `LIKE`) case-insensitive (CI
+ *     collation).
  *   - PostgreSQL: lower-case UUIDs; ONLY uuid-typed columns compare case-insensitively — text columns
- *     (`SubjectRecordID`, `RecordID`, keys, names) compare EXACTLY, as PostgreSQL does. A UUID-shaped
- *     value stored in a text column is case-sensitive here too, so a missing canonicalization fails.
+ *     (`SubjectRecordID` is NVARCHAR/text, as are `RecordID`, keys, names, `ExitReason`) compare
+ *     EXACTLY, `LIKE` included, as PostgreSQL does. The ONLY case folding is an explicit
+ *     `LOWER(col)` predicate. A UUID-shaped value stored in a text column is case-sensitive here too,
+ *     so a missing canonicalization (or a missing `LOWER`) fails.
  *
  * Saves of `MJ: Engagement Events` raise the same `BaseEntity` save event a real entity raises, so the
- * check's production post-save goal-exit listener is exercised end to end.
+ * check's production post-save goal-exit listener is exercised end to end. The dispatcher's guarded
+ * park write (`spTaskGraphMarkWaiting`, reached through the real `TaskClaimStore`) is the one
+ * procedure the world executes, with the procedure's own guard. Effective row filters (API-key
+ * bindings) are applied to every read the way a real provider applies them.
  *
  *   node --test packages/IntegrationTests/checks/workflow-enrollment-slice6.test.mjs
  */
@@ -25,6 +31,31 @@ const ENTITY_IDS = {
     'MJ: Workflow Enrollments': 'E6000000-0000-4000-8000-000000000002',
 };
 const FLOW_TYPE_ID = 'E6000000-0000-4000-8000-0000000000F1';
+
+/**
+ * The row-level security filter the world's metadata carries by default: enrollments already placed
+ * on a step. Bound to a user through an API-key binding, it partially restricts the journey's rows.
+ */
+const STEP_PLACED_RLS_FILTER = { ID: 'E6000000-0000-4000-8000-0000000000A1', Name: 'Slice6 placed on a step', FilterText: 'CurrentStepName IS NOT NULL' };
+
+/** Step types `spTaskGraphMarkWaiting` parks — the procedure's own guard. */
+const PARKABLE_STEP_TYPES = new Set(['External', 'Wait', 'Human']);
+
+/** The assertions a full, unskipped run reports, in order. */
+const FULL_RUN_ASSERTIONS = [
+    'chunked-workflow-enroll-dispatch-and-once-dedup',
+    'legacy-mixed-case-subject-dedups-once',
+    'list-delta-auto-enroll-without-duplicates',
+    'live-step-sync-waiting-only-after-durable-park',
+    'goal-exit-sets-exited-goal-and-cancels-waits',
+    'goal-exit-cancel-recovered-by-reconcile',
+    'funnel-counts-view-fallback',
+    'funnel-row-filter-governance',
+    'funnel-field-security-step-name-buckets',
+];
+
+/** Every entity the check seeds into; all must be empty after a run. */
+const SEEDED_ENTITIES = ['MJ: Workflow Enrollments', 'MJ: AI Agents', 'MJ: AI Agent Steps', 'MJ: Lists', 'MJ: List Details', 'MJ: Engagement Events', 'MJ: Tasks'];
 
 const isUUID = (v) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 
@@ -73,14 +104,28 @@ function makeComparer(caseInsensitive) {
             if (UUID_COLUMNS.has(column) && isUUID(x) && isUUID(b)) return x.toLowerCase() === b.toLowerCase();
             return caseInsensitive ? x.toLowerCase() === b.toLowerCase() : x === b;
         },
+        /** `LOWER(col) = 'v'`: the column folded explicitly, then compared under the dialect's collation. */
+        eqLower(a, b) {
+            const x = norm(a);
+            if (x === null) return false;
+            const folded = x.toLowerCase();
+            return caseInsensitive ? folded === b.toLowerCase() : folded === b;
+        },
+        /** `col LIKE 'pattern'` (`%` any run, `_` one character) under the dialect's collation. */
+        like(a, pattern) {
+            const x = norm(a);
+            if (x === null) return false;
+            const body = Array.from(pattern, (ch) => (ch === '%' ? '.*' : ch === '_' ? '.' : ch.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&'))).join('');
+            return new RegExp(`^${body}$`, caseInsensitive ? 'is' : 's').test(x);
+        },
         compare(column, a, op, b) {
             if (column.startsWith('__mj_')) {
                 const x = ms(a);
                 const y = Date.parse(b);
-                return op === '>=' ? x >= y : op === '<=' ? x <= y : x > y;
+                return op === '>=' ? x >= y : op === '<=' ? x <= y : op === '<' ? x < y : x > y;
             }
             const x = String(a ?? '').toLowerCase();
-            return op === '>' ? x > b.toLowerCase() : op === '>=' ? x >= b.toLowerCase() : x <= b.toLowerCase();
+            return op === '>' ? x > b.toLowerCase() : op === '>=' ? x >= b.toLowerCase() : op === '<' ? x < b.toLowerCase() : x <= b.toLowerCase();
         },
     };
 }
@@ -94,21 +139,37 @@ function evaluate(row, filter, cmp) {
     const ands = splitTopLevel(text, 'AND');
     if (ands.length > 1) return ands.every((part) => evaluate(row, part, cmp));
     if (text.startsWith('(') && text.endsWith(')')) return evaluate(row, text.slice(1, -1), cmp);
-    let m = text.match(/^\[?(\w+)\]?\s+NOT\s+IN\s+\((.*)\)$/i);
+    let m = text.match(/^1\s*=\s*([01])$/);
+    if (m) return m[1] === '1';
+    m = text.match(/^LOWER\(\[?(\w+)\]?\)\s+IN\s+\((.*)\)$/i);
+    if (m) return unquoteList(m[2]).some((v) => cmp.eqLower(row[m[1]], v));
+    m = text.match(/^LOWER\(\[?(\w+)\]?\)\s*=\s*'((?:[^']|'')*)'$/i);
+    if (m) return cmp.eqLower(row[m[1]], m[2].replace(/''/g, "'"));
+    m = text.match(/^\[?(\w+)\]?\s+NOT\s+IN\s+\((.*)\)$/i);
     if (m) return !unquoteList(m[2]).some((v) => cmp.eq(m[1], row[m[1]], v));
     m = text.match(/^\[?(\w+)\]?\s+IN\s+\((.*)\)$/i);
     if (m) return unquoteList(m[2]).some((v) => cmp.eq(m[1], row[m[1]], v));
     m = text.match(/^\[?(\w+)\]?\s+IS\s+NULL$/i);
     if (m) return row[m[1]] === null || row[m[1]] === undefined;
-    m = text.match(/^\[?(\w+)\]?\s*(>=|<=|>)\s*'([^']*)'$/);
+    m = text.match(/^\[?(\w+)\]?\s+IS\s+NOT\s+NULL$/i);
+    if (m) return row[m[1]] !== null && row[m[1]] !== undefined;
+    m = text.match(/^\[?(\w+)\]?\s+(NOT\s+)?LIKE\s+'((?:[^']|'')*)'$/i);
+    if (m) return cmp.like(row[m[1]], m[3].replace(/''/g, "'")) !== Boolean(m[2]);
+    m = text.match(/^\[?(\w+)\]?\s*(>=|<=|>|<)\s*'([^']*)'$/);
     if (m) return cmp.compare(m[1], row[m[1]], m[2], m[3]);
     m = text.match(/^\[?(\w+)\]?\s*=\s*'((?:[^']|'')*)'$/);
     if (m) return cmp.eq(m[1], row[m[1]], m[2].replace(/''/g, "'"));
     throw new Error(`In-memory world cannot evaluate: ${text}`);
 }
 
-/** In-memory provider standing in for SQL Server / PostgreSQL. */
-function createWorld({ platformKey }) {
+/**
+ * In-memory provider standing in for SQL Server / PostgreSQL.
+ *
+ * - `rowFilters`: the row-level security filters in its metadata (API-key bindings resolve to them).
+ * - `refusePark`: the park procedure refuses every task (as a lost race / non-Pending row would),
+ *   proving the check depends on the DURABLE park and not on the frame alone.
+ */
+function createWorld({ platformKey, rowFilters = [STEP_PLACED_RLS_FILTER], refusePark = false }) {
     const upperIds = platformKey === 'sqlserver';
     const cmp = makeComparer(platformKey === 'sqlserver');
     const newId = () => (upperIds ? randomUUID().toUpperCase() : randomUUID());
@@ -192,10 +253,46 @@ function createWorld({ platformKey }) {
         }
     }
 
+    /** One stable entity double per name (a real provider's metadata objects are stable too). */
+    const entities = new Map();
+    const entityByName = (name) => {
+        if (entities.has(name)) return entities.get(name);
+        const info = {
+            ID: ENTITY_IDS[name] ?? newId(),
+            Name: name,
+            SchemaName: '__mj',
+            BaseView: 'vwWorkflowEnrollments',
+            // A user with no roles is a restricted reader (exactly what a real role-less user is).
+            GetUserPermisions: (user) => {
+                const perms = new EntityUserPermissionInfo();
+                const privileged = user?.Type?.trim().toLowerCase() === 'owner' || (user?.UserRoles?.length ?? 0) > 0;
+                perms.CanRead = privileged;
+                perms.CanCreate = privileged;
+                perms.CanUpdate = privileged;
+                perms.CanDelete = privileged;
+                return perms;
+            },
+            GetDeniedReadFields: () => new Set(),
+            // The API-key layer of EntityInfo.GetEffectiveRowFilterWhereClause: every binding for this
+            // entity + permission AND-composed; a binding whose filter is not in metadata matches nothing.
+            GetEffectiveRowFilterWhereClause: (user, type = 'Read') => (user?.APIKeyRowFilters ?? [])
+                .filter((b) => cmp.eq('EntityID', b.EntityID, info.ID) && b.PermissionType === type)
+                .map((b) => {
+                    const filter = rowFilters.find((f) => cmp.eq('ID', f.ID, b.FilterID));
+                    return filter ? `(${filter.FilterText})` : '(1=0)';
+                })
+                .join(' AND '),
+        };
+        entities.set(name, info);
+        return info;
+    };
+
     const project = (row, fields) => (fields ? Object.fromEntries(fields.map((f) => [f, row[f] ?? null])) : { ...row });
-    const runView = async (params) => {
+    /** A provider read: the caller's filter AND the caller's effective row filter, as every real read applies it. */
+    const runView = async (params, user) => {
         const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
-        let rows = table(params.EntityName).filter((r) => evaluate(r, filter, cmp));
+        const rowFilter = entityByName(params.EntityName).GetEffectiveRowFilterWhereClause(user, 'Read', '');
+        let rows = table(params.EntityName).filter((r) => evaluate(r, filter, cmp) && evaluate(r, rowFilter, cmp));
         const orderBy = typeof params.OrderBy === 'string' ? params.OrderBy : '';
         if (orderBy.startsWith('__mj_UpdatedAt')) {
             rows = rows.slice().sort((a, b) => a.__mj_UpdatedAt - b.__mj_UpdatedAt || String(a.ID).toLowerCase().localeCompare(String(b.ID).toLowerCase()));
@@ -209,55 +306,92 @@ function createWorld({ platformKey }) {
         return { Success: true, Results: results, ErrorMessage: '' };
     };
 
+    /** `spTaskGraphMarkWaiting`, with the procedure's guard: Pending, unclaimed, a parkable step type. */
+    const markWaiting = ([taskID, marker, dueAt, correlationKey, payloadAtStart, inputTainted]) => {
+        const row = table('MJ: Tasks').find((t) => cmp.eq('ID', t.ID, taskID));
+        if (refusePark || !row || row.Status !== 'Pending' || row.ClaimedBy != null || !PARKABLE_STEP_TYPES.has(row.StepType)) return [{ AffectedRows: 0 }];
+        const config = row.Configuration ? JSON.parse(row.Configuration) : {};
+        let start;
+        try {
+            start = payloadAtStart ? JSON.parse(payloadAtStart) : undefined;
+        } catch {
+            start = undefined;
+        }
+        config.runtime = { ...(config.runtime ?? {}), ...(start !== undefined ? { payloadAtStart: start } : {}), isInputTainted: inputTainted ?? true };
+        Object.assign(row, {
+            ClaimedBy: marker,
+            StartedAt: row.StartedAt ?? new Date(),
+            DueAt: dueAt ?? row.DueAt ?? null,
+            CorrelationKey: correlationKey ?? row.CorrelationKey ?? null,
+            Configuration: JSON.stringify(config),
+            __mj_UpdatedAt: new Date(),
+        });
+        return [{ AffectedRows: 1 }];
+    };
+
+    const quote = (name) => (platformKey === 'sqlserver' ? `[${name}]` : `"${name}"`);
     const provider = {
         PlatformKey: platformKey,
         CurrentUser: null,
+        MJCoreSchemaName: '__mj',
         Tables: tables,
-        EntityByName(name) {
-            return {
-                ID: ENTITY_IDS[name] ?? newId(),
-                Name: name,
-                SchemaName: '__mj',
-                BaseView: 'vwWorkflowEnrollments',
-                // A user with no roles is a restricted reader (exactly what a real role-less user is).
-                GetUserPermisions: (user) => {
-                    const info = new EntityUserPermissionInfo();
-                    const privileged = user?.Type?.trim().toLowerCase() === 'owner' || (user?.UserRoles?.length ?? 0) > 0;
-                    info.CanRead = privileged;
-                    info.CanCreate = privileged;
-                    info.CanUpdate = privileged;
-                    info.CanDelete = privileged;
-                    return info;
-                },
-                GetDeniedReadFields: () => new Set(),
-                GetEffectiveRowFilterWhereClause: () => '',
-            };
+        RowLevelSecurityFilters: rowFilters,
+        EntityByName: entityByName,
+        QuoteIdentifier: quote,
+        QuoteSchemaAndView: (schema, view) => `${quote(schema)}.${quote(view)}`,
+        BuildParameterPlaceholder: (i) => (platformKey === 'sqlserver' ? `@p${i}` : `$${i + 1}`),
+        Dialect: {
+            ProcedureCallSyntax: (schema, proc, placeholders) => (platformKey === 'sqlserver'
+                ? `EXEC ${quote(schema)}.${quote(proc)} ${placeholders.join(', ')}`
+                : `SELECT * FROM ${quote(schema)}.${quote(proc)}(${placeholders.join(', ')})`),
+        },
+        /** The only statement the world runs: the dispatcher's guarded park. Anything else fails loudly. */
+        async ExecuteSQL(sql, params = []) {
+            if (/\bspTaskGraphMarkWaiting\b/.test(sql)) return markWaiting(params);
+            throw new Error(`In-memory world cannot execute: ${sql}`);
         },
         async GetEntityObject(entityName) {
             return new Record(entityName);
         },
         RunView: runView,
-        async RunViews(all) {
-            return Promise.all(all.map(runView));
+        async RunViews(all, user) {
+            return Promise.all(all.map((params) => runView(params, user)));
         },
     };
 
-    /** Test graph starter: writes a root task plus one task per agent step, keyed by stepId. */
+    /**
+     * Test graph starter: a root task plus one task per agent step, shaped like the Flow compiler's
+     * rows — the step's `StepType`, and `Configuration` carrying `stepId` plus the node config
+     * (`wait` / `external`) the dispatcher reads when it reaches the step.
+     */
+    const nodeConfig = (step) => {
+        const authored = step.Configuration ? JSON.parse(step.Configuration) : {};
+        if (step.StepType === 'Wait') return { wait: { durationSeconds: authored.durationSeconds } };
+        if (step.StepType === 'External') return { external: { domain: authored.domain } };
+        return {};
+    };
     const graphStarter = {
         async StartEnrollmentGraph({ Enrollment }) {
             const rootID = newId();
-            table('MJ: Tasks').push({ ID: rootID, ParentID: null, Name: 'Journey', Status: 'In Progress', ClaimedBy: null, Configuration: null, StartedAt: new Date() });
+            table('MJ: Tasks').push({ ID: rootID, ParentID: null, Name: 'Journey', Status: 'In Progress', StepType: null, ClaimedBy: null, Configuration: null, StartedAt: new Date(), CompletedAt: null, DueAt: null, CorrelationKey: null });
             for (const step of table('MJ: AI Agent Steps').filter((s) => cmp.eq('AgentID', s.AgentID, Enrollment.AgentID))) {
-                table('MJ: Tasks').push({ ID: newId(), ParentID: rootID, Name: `${step.Name} (task)`, Status: 'Pending', ClaimedBy: null, Configuration: JSON.stringify({ stepId: step.ID }), StartedAt: null });
+                table('MJ: Tasks').push({
+                    ID: newId(), ParentID: rootID, Name: `${step.Name} (task)`, Status: 'Pending', StepType: step.StepType, ClaimedBy: null,
+                    Configuration: JSON.stringify({ stepId: step.ID, ...nodeConfig(step) }), StartedAt: null, CompletedAt: null, DueAt: null, CorrelationKey: null,
+                });
             }
             return { Success: true, RootTaskID: rootID };
         },
     };
-    /** Test canceller: cancels every non-terminal child, as TaskGraphService.Cancel does. */
+    /** Test canceller: cancels every non-terminal child and the root, as TaskGraphService.Cancel does. */
     const graphCanceller = {
         async CancelEnrollmentGraph(rootTaskID) {
             for (const t of table('MJ: Tasks')) {
-                if (cmp.eq('ParentID', t.ParentID, rootTaskID) && (t.Status === 'Pending' || t.Status === 'In Progress')) t.Status = 'Cancelled';
+                const inGraph = cmp.eq('ParentID', t.ParentID, rootTaskID) || cmp.eq('ID', t.ID, rootTaskID);
+                if (inGraph && (t.Status === 'Pending' || t.Status === 'In Progress')) {
+                    t.Status = 'Cancelled';
+                    t.CompletedAt = new Date();
+                }
             }
             return { Success: true };
         },
@@ -276,27 +410,31 @@ function ownerUser() {
     });
 }
 
+function runAgainst(world, overrides = {}) {
+    return runWorkflowEnrollmentSlice6DbCheck(world.provider, {
+        User: ownerUser(),
+        GraphStarter: world.graphStarter,
+        GraphCanceller: world.graphCanceller,
+        ...overrides,
+    });
+}
+
+function assertCleanedUp(world) {
+    for (const name of SEEDED_ENTITIES) {
+        assert.equal(world.table(name).length, 0, `${name} must be cleaned up`);
+    }
+}
+
 describe('workflow-enrollment-slice6 check (in-memory, both dialect personalities)', () => {
     for (const platformKey of ['sqlserver', 'postgresql']) {
         it(`passes every Slice 6 assertion and cleans up after itself on ${platformKey}`, async () => {
             const world = createWorld({ platformKey });
-            const report = await runWorkflowEnrollmentSlice6DbCheck(world.provider, {
-                User: ownerUser(),
-                GraphStarter: world.graphStarter,
-                GraphCanceller: world.graphCanceller,
-            });
+            const report = await runAgainst(world);
             assert.equal(report.passed, true);
             assert.equal(report.platform, platformKey);
-            assert.deepEqual(report.assertions, [
-                'chunked-workflow-enroll-dispatch-and-once-dedup',
-                'list-delta-auto-enroll-without-duplicates',
-                'live-step-sync-waiting-on-compiled-flow-step',
-                'goal-exit-sets-exited-goal-and-cancels-waits',
-                'funnel-counts-view-fallback',
-            ]);
-            for (const name of ['MJ: Workflow Enrollments', 'MJ: AI Agents', 'MJ: AI Agent Steps', 'MJ: Lists', 'MJ: List Details', 'MJ: Engagement Events', 'MJ: Tasks']) {
-                assert.equal(world.table(name).length, 0, `${name} must be cleaned up`);
-            }
+            assert.deepEqual(report.assertions, FULL_RUN_ASSERTIONS);
+            assert.deepEqual(report.skipped, []);
+            assertCleanedUp(world);
         });
     }
 
@@ -310,13 +448,54 @@ describe('workflow-enrollment-slice6 check (in-memory, both dialect personalitie
         assert.equal(mssql.eq('SubjectRecordID', upper, upper.toLowerCase()), true);
     });
 
+    it('folds case ONLY through LOWER(col), and implements IS NOT NULL, LIKE and 1=0 per dialect', () => {
+        const legacy = { SubjectRecordID: 'AaAaAAAA-0000-4000-8000-00000000BEEF', ExitReason: 'Converted (graph cancellation pending)', CurrentStepName: null };
+        const canonical = legacy.SubjectRecordID.toLowerCase();
+        const pg = makeComparer(false);
+        const mssql = makeComparer(true);
+
+        // The exact predicate misses a legacy spelling on PostgreSQL; LOWER() finds it on both.
+        assert.equal(evaluate(legacy, `SubjectRecordID = '${canonical}'`, pg), false);
+        assert.equal(evaluate(legacy, `SubjectRecordID = '${canonical}'`, mssql), true);
+        for (const cmp of [pg, mssql]) {
+            assert.equal(evaluate(legacy, `LOWER(SubjectRecordID) = '${canonical}'`, cmp), true);
+            assert.equal(evaluate(legacy, `LOWER(SubjectRecordID) IN ('${randomUUID()}','${canonical}')`, cmp), true);
+            assert.equal(evaluate(legacy, `(LOWER(SubjectRecordID) IN ('${randomUUID()}') OR SubjectRecordID IN ('acct-1','${legacy.SubjectRecordID}'))`, cmp), true);
+            assert.equal(evaluate(legacy, '1=0', cmp), false);
+            assert.equal(evaluate(legacy, 'ExitReason IS NOT NULL', cmp), true);
+            assert.equal(evaluate(legacy, 'CurrentStepName IS NOT NULL', cmp), false);
+            assert.equal(evaluate(legacy, "ExitReason LIKE '% (graph cancellation pending)'", cmp), true);
+            assert.equal(evaluate(legacy, "ExitReason LIKE 'Converted%'", cmp), true);
+            assert.equal(evaluate(legacy, "ExitReason LIKE '%cancellation%'", cmp), true);
+            assert.equal(evaluate(legacy, "ExitReason LIKE 'pending%'", cmp), false);
+        }
+        // LOWER() folds the column, not the literal: an upper-case literal never matches on PostgreSQL.
+        assert.equal(evaluate(legacy, `LOWER(SubjectRecordID) = '${legacy.SubjectRecordID}'`, pg), false);
+        // LIKE is case-sensitive on PostgreSQL, case-insensitive under SQL Server's CI collation.
+        assert.equal(evaluate(legacy, "ExitReason LIKE '% (GRAPH CANCELLATION PENDING)'", pg), false);
+        assert.equal(evaluate(legacy, "ExitReason LIKE '% (GRAPH CANCELLATION PENDING)'", mssql), true);
+        assert.throws(() => evaluate(legacy, 'SubjectRecordID ILIKE \'x\'', pg), /cannot evaluate/);
+    });
+
     it('fails loudly (and still cleans up) when the goal exit cannot cancel the journey graph', async () => {
         const world = createWorld({ platformKey: 'sqlserver' });
         const brokenCanceller = { async CancelEnrollmentGraph() { return { Success: false, ErrorMessage: 'cancel refused' }; } };
-        await assert.rejects(
-            runWorkflowEnrollmentSlice6DbCheck(world.provider, { User: ownerUser(), GraphStarter: world.graphStarter, GraphCanceller: brokenCanceller }),
-            /cancel refused|Failures/,
-        );
+        await assert.rejects(runAgainst(world, { GraphCanceller: brokenCanceller }), /cancel refused|Failures/);
         assert.equal(world.table('MJ: Workflow Enrollments').length, 0);
+    });
+
+    it('fails (and still cleans up) when the dispatcher park write does not land — a frame alone proves nothing', async () => {
+        const world = createWorld({ platformKey: 'postgresql', refusePark: true });
+        await assert.rejects(runAgainst(world), /Reach must confirm the park/);
+        assertCleanedUp(world);
+    });
+
+    it('reports the row-filter governance assertion as SKIPPED, never silently passed, when no filter qualifies', async () => {
+        const world = createWorld({ platformKey: 'postgresql', rowFilters: [] });
+        const report = await runAgainst(world);
+        assert.equal(report.assertions.includes('funnel-row-filter-governance'), false);
+        assert.deepEqual(report.skipped.map((s) => s.Assertion), ['funnel-row-filter-governance']);
+        assert.match(report.skipped[0].Reason, /no MJ: Row Level Security Filters/);
+        assertCleanedUp(world);
     });
 });

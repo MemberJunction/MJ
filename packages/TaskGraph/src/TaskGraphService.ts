@@ -1893,7 +1893,12 @@ export class TaskGraphService {
      * on a task in some other graph would gate nothing and silently lie to the person who set it.
      */
     public async SetBreakpoints(parentTaskID: string, taskIDs: string[], context: TaskGraphSubmitContext) {
-        const children = await this.loadChildren(parentTaskID, context);
+        let children: MJTaskEntity[];
+        try {
+            children = await this.loadChildren(parentTaskID, context);
+        } catch (e) {
+            return this.controlResult(false, undefined, e instanceof Error ? e.message : String(e));
+        }
         const childIDs = new Set(children.map((c) => c.ID.toLowerCase()));
         const foreign = taskIDs.filter((id) => !childIDs.has(id.toLowerCase()));
         if (foreign.length > 0) {
@@ -2792,7 +2797,14 @@ export class TaskGraphService {
             },
             user,
         );
-        return (result.Success ? result.Results : []) ?? [];
+        // A FAILED read is never "no children". Every caller acts on emptiness — Cancel would take its
+        // childless-graph branch and report `Cancelled: true` while the graph's tasks kept running
+        // (and a goal-exit caller would then clear its durable cancel intent); materialization would
+        // persist the graph a second time. Throwing lets each caller fail (and its caller retry).
+        if (!result.Success) {
+            throw new Error(`Loading the tasks of workflow run ${parentTaskID} failed: ${result.ErrorMessage ?? 'unknown error'}`);
+        }
+        return result.Results ?? [];
     }
 
     private enqueueCorrelationKeyForPersist(parentTaskID: string, taskID: string | undefined, configured: string | undefined): string | null {

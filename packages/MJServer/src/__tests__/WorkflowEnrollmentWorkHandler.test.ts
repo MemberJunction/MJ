@@ -9,7 +9,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BaseEntity, BaseEntityEvent, DatabaseProviderBase, type IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { MJEngagementEventEntity } from '@memberjunction/core-entities';
+import { MJEngagementEventEntity, type MJWorkQueueTopicEntity } from '@memberjunction/core-entities';
 import { MJEventType, MJGlobal, ShutdownRegistry } from '@memberjunction/global';
 import {
     TaskGraphQueueRegistry,
@@ -19,8 +19,12 @@ import {
 } from '@memberjunction/task-graph';
 import { WorkQueueEngine } from '@memberjunction/work-queue-engine';
 import type { PublishRequest, PublishResult, WorkContext, WorkJson, WorkMessage } from '@memberjunction/work-queue-core';
-import { ToTaskGraphPublishResult, WorkQueueTaskGraphPublisherAdapter } from '../services/TaskGraphWorkQueueService.js';
-import { StartWorkflowEnrollmentLifecycle, StopWorkflowEnrollmentLifecycle } from '../services/WorkflowEnrollmentLifecycle.js';
+import { EnsureWorkQueueConfigured, ToTaskGraphPublishResult, WorkQueueTaskGraphPublisherAdapter } from '../services/TaskGraphWorkQueueService.js';
+import {
+    ENROLLMENT_UNAVAILABLE_NO_DISPATCHER,
+    StartWorkflowEnrollmentLifecycle,
+    StopWorkflowEnrollmentLifecycle,
+} from '../services/WorkflowEnrollmentLifecycle.js';
 import {
     EnrollmentChunkOutcome,
     ParseWorkflowEnrollChunkPayload,
@@ -28,6 +32,12 @@ import {
     WorkflowEnrollmentWorkHandler,
     type ReleasableProviderFactory,
 } from '../services/WorkflowEnrollmentWorkHandler.js';
+
+/** A topic row carrying only what the publisher reads (its Name); null-prototype so nothing else resolves. */
+function topicRow(name: string): MJWorkQueueTopicEntity {
+    const row: MJWorkQueueTopicEntity = Object.create(null);
+    return Object.assign(row, { Name: name });
+}
 
 const TEST_USER = new UserInfo(null, { ID: '10000000-0000-4000-8000-0000000000E1', Name: 'Enroll Tester', Email: 'enroll@example.org', Type: 'Owner', IsActive: true, UserRoles: [] });
 
@@ -121,9 +131,27 @@ describe('ParseWorkflowEnrollChunkPayload (L1 — strict, shared validation)', (
         ['an unknown policy', { Configuration: { ReenrollmentPolicy: 'Always' } }, 'ReenrollmentPolicy'],
         ['a Cooldown without hours', { Configuration: { ReenrollmentPolicy: 'Cooldown' } }, 'CooldownHours'],
         ['a rule that matches nothing', { Configuration: { GoalExitRules: [{}] } }, 'matches nothing'],
+        ['an unrecognized requester-scope key', { RequesterScope: { APIKeyRowFilters: [], Bypass: true } }, "unrecognized key 'Bypass'"],
+        ['a tampered row-filter binding', { RequesterScope: { APIKeyRowFilters: [{ EntityID: 'E1000000-0000-4000-8000-000000000001', PermissionType: 'Read', FilterID: "x' OR 1=1" }] } }, 'FilterID'],
+        ['a non-object requester scope', { RequesterScope: 'admin' }, 'RequesterScope'],
     ])('refuses %s (the whole envelope, never a silent partial)', (_label, over, expected) => {
         const parsed = ParseWorkflowEnrollChunkPayload({ ...validPayload(), ...over });
         expect('Error' in parsed && parsed.Error).toContain(expected);
+    });
+});
+
+describe('ParseWorkflowEnrollChunkPayload — H7 requester scope survives the wire', () => {
+    it('carries the request\'s API-key row filters and acting context through to the service payload', () => {
+        const scope = {
+            APIKeyRowFilters: [{ EntityID: 'E1000000-0000-4000-8000-000000000001', PermissionType: 'Read', FilterID: 'F1000000-0000-4000-8000-000000000001' }],
+            APIKeyActingContext: { ActingOrganizationID: 'org-1', ActingCompanyIDs: ['c1'] },
+        };
+        const parsed = ParseWorkflowEnrollChunkPayload({ ...validPayload(), RequesterScope: scope });
+        if ('Error' in parsed) throw new Error(parsed.Error);
+        expect(parsed.Payload.RequesterScope).toEqual(scope);
+        const none = ParseWorkflowEnrollChunkPayload(validPayload());
+        if ('Error' in none) throw new Error(none.Error);
+        expect(none.Payload.RequesterScope).toBeNull();
     });
 });
 
@@ -162,6 +190,28 @@ describe('WorkflowEnrollmentWorkHandler (H6 — outcomes by failure class)', () 
         vi.spyOn(WorkflowEnrollmentService.Instance, 'ProcessEnrollmentChunk').mockRejectedValue(new Error('db down'));
         expect(await handler().Handle(message(validPayload()), context(1))).toEqual({ Kind: 'Retry', Reason: 'db down' });
         expect(await handler().Handle(message(validPayload()), context(3))).toEqual({ Kind: 'DeadLetter', Reason: 'db down' });
+    });
+
+    it('N6: a requester lookup that FAILS (infrastructure) retries — it never dead-letters on attempt 1 (review repro)', async () => {
+        WorkflowEnrollmentService.Instance.RegisterUserResolver({ ResolveUser: async () => { throw new Error('Reading user failed: connection reset'); } });
+        try {
+            const first = await handler().Handle(message(validPayload()), context(1, 5));
+            expect(first.Kind).toBe('Retry');
+            expect(first.Kind === 'Retry' && first.Reason).toContain('connection reset');
+        } finally {
+            WorkflowEnrollmentService.Instance.RegisterUserResolver(null);
+        }
+    });
+
+    it('N6: an AUTHORITATIVELY unknown requester still dead-letters at once', async () => {
+        WorkflowEnrollmentService.Instance.RegisterUserResolver({ ResolveUser: async () => null });
+        try {
+            const outcome = await handler().Handle(message(validPayload()), context(1, 5));
+            expect(outcome.Kind).toBe('DeadLetter');
+            expect(outcome.Kind === 'DeadLetter' && outcome.Reason).toContain('was not found');
+        } finally {
+            WorkflowEnrollmentService.Instance.RegisterUserResolver(null);
+        }
     });
 
     it('dead-letters an invalid payload without touching the service', async () => {
@@ -288,6 +338,68 @@ describe('StartWorkflowEnrollmentLifecycle (H12 — every node, any platform)', 
         expect(first.Listener.IsRunning).toBe(false);
     });
 
+    it('N5: an explicit stop resolves only after an in-flight reconcile sweep finished and released its provider (review repro)', async () => {
+        let releaseSweep: () => void = () => undefined;
+        const sweepGate = new Promise<void>((resolve) => { releaseSweep = resolve; });
+        vi.spyOn(WorkflowEnrollmentService.Instance, 'ReconcileLiveEnrollments').mockImplementation(async () => { await sweepGate; return 0; });
+        const released: IMetadataProvider[] = [];
+        const lifecycle = StartWorkflowEnrollmentLifecycle(
+            { CreateProvider: async () => PROVIDER, ReleaseProvider: async (p) => { released.push(p); } },
+            TEST_USER,
+            { RunReconciler: true, DispatcherSupported: true },
+        );
+        const sweep = lifecycle.Reconciler?.RunOnce();
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(lifecycle.Reconciler?.IsSweeping).toBe(true);
+
+        let stopped = false;
+        const stopping = StopWorkflowEnrollmentLifecycle().then(() => { stopped = true; });
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(stopped).toBe(false);
+        expect(released).toEqual([]);
+
+        releaseSweep();
+        await stopping;
+        await sweep;
+        expect(stopped).toBe(true);
+        expect(released).toEqual([PROVIDER]);
+        expect(lifecycle.Reconciler?.IsSweeping).toBe(false);
+    });
+
+    it('N5: after ShutdownRegistry.ShutdownAll(), starting again yields a FRESH running listener (review repro)', async () => {
+        const providers: ReleasableProviderFactory = { CreateProvider: async () => PROVIDER };
+        const first = StartWorkflowEnrollmentLifecycle(providers, TEST_USER, { RunReconciler: false, DispatcherSupported: true });
+        await ShutdownRegistry.Instance.ShutdownAll();
+        ShutdownRegistry.Instance.ResetForTests();
+        expect(first.Listener.IsRunning).toBe(false);
+
+        const restarted = StartWorkflowEnrollmentLifecycle(providers, TEST_USER, { RunReconciler: false, DispatcherSupported: true });
+        expect(restarted).not.toBe(first);
+        expect(restarted.Listener.IsRunning).toBe(true);
+    });
+
+    it('H12: a host whose database cannot be dispatched (PostgreSQL today) REFUSES enrollment instead of stranding journeys', async () => {
+        StartWorkflowEnrollmentLifecycle({ CreateProvider: async () => PROVIDER }, TEST_USER, { RunReconciler: false, DispatcherSupported: false });
+        expect(WorkflowEnrollmentService.Instance.EnrollmentUnavailableReason).toBe(ENROLLMENT_UNAVAILABLE_NO_DISPATCHER);
+        const publish = vi.spyOn(WorkQueueEngine.Instance, 'PublishAs');
+        const result = await WorkflowEnrollmentService.Instance.EnrollAudience({
+            AgentID: 'A0000000-0000-4000-8000-000000000001', SubjectEntityID: 'E0000000-0000-4000-8000-000000000001',
+            Subjects: [{ RecordID: 'c-1' }], ContextUser: TEST_USER,
+        });
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toContain('no task-graph dispatcher');
+        expect(publish).not.toHaveBeenCalled();
+
+        const parsed = ParseWorkflowEnrollChunkPayload(validPayload());
+        if ('Error' in parsed) throw new Error(parsed.Error);
+        const chunk = await WorkflowEnrollmentService.Instance.ProcessEnrollmentChunk(parsed.Payload, PROVIDER, TEST_USER);
+        expect(chunk.Failed.every((f) => f.Retryable)).toBe(true);
+        expect(chunk.StartedGraphCount).toBe(0);
+
+        await StopWorkflowEnrollmentLifecycle();
+        expect(WorkflowEnrollmentService.Instance.EnrollmentUnavailableReason).toBeNull();
+    });
+
     it('runs the progress reconciler where asked, registered for shutdown', async () => {
         const reconcile = vi.spyOn(WorkflowEnrollmentService.Instance, 'ReconcileLiveEnrollments').mockResolvedValue(2);
         const released: IMetadataProvider[] = [];
@@ -307,6 +419,7 @@ describe('StartWorkflowEnrollmentLifecycle (H12 — every node, any platform)', 
 describe('WorkQueueTaskGraphPublisherAdapter (H1 / H3)', () => {
     it('hands the producer\'s DeduplicationKey to the engine\'s real field, and preserves rejection details', async () => {
         const captured: Array<PublishRequest<WorkJson>> = [];
+        vi.spyOn(WorkQueueEngine.Instance, 'Topics', 'get').mockReturnValue([topicRow('workflow.enroll')]);
         vi.spyOn(WorkQueueEngine.Instance, 'PublishAs').mockImplementation(async <T extends WorkJson>(_topic: string, requests: PublishRequest<T>[]) => {
             captured.push(...requests);
             const results: PublishResult[] = [
@@ -325,6 +438,31 @@ describe('WorkQueueTaskGraphPublisherAdapter (H1 / H3)', () => {
         expect(captured[0].Attributes?.idempotencyKey).toBe('k-0');
         expect(out[0]).toEqual({ WorkItemId: 'm-1', Status: 'Accepted', MessageId: 'k-0' });
         expect(out[1]).toEqual({ WorkItemId: '', Status: 'Rejected', MessageId: 'k-1', ErrorCode: 'PayloadTooLarge', ErrorMessage: 'Envelope is 300000 bytes', Retryable: false });
+    });
+
+    it('H12: configures WorkQueueEngine ON DEMAND so an API-only node publishes cold (review repro)', async () => {
+        const topics: MJWorkQueueTopicEntity[] = [];
+        vi.spyOn(WorkQueueEngine.Instance, 'Topics', 'get').mockImplementation(() => topics);
+        const config = vi.spyOn(WorkQueueEngine.Instance, 'Config').mockImplementation(async () => { topics.push(topicRow('workflow.enroll')); });
+        vi.spyOn(WorkQueueEngine.Instance, 'PublishAs').mockResolvedValue([{ MessageID: 'm-1', Status: 'Accepted' }]);
+        const base = { Topic: 'workflow.enroll', HandlerKey: 'workflow.enroll', CorrelationId: 'c', SubjectType: 'MJ: AI Agents', SubjectId: 'a', Payload: { x: 1 } };
+        const out = await new WorkQueueTaskGraphPublisherAdapter().Publish([{ ...base, IdempotencyKey: 'k-0' }], TEST_USER, PROVIDER);
+        expect(config).toHaveBeenCalledTimes(1);
+        expect(config).toHaveBeenCalledWith(false, TEST_USER, PROVIDER);
+        expect(out[0].Status).toBe('Accepted');
+
+        // Already configured and the topic is known: no further configuration.
+        await EnsureWorkQueueConfigured('workflow.enroll', TEST_USER, PROVIDER);
+        expect(config).toHaveBeenCalledTimes(1);
+    });
+
+    it('H12: a topic missing from an already-loaded engine triggers exactly one refresh', async () => {
+        const topics: MJWorkQueueTopicEntity[] = [topicRow('comms.send')];
+        vi.spyOn(WorkQueueEngine.Instance, 'Topics', 'get').mockImplementation(() => topics);
+        const config = vi.spyOn(WorkQueueEngine.Instance, 'Config').mockResolvedValue(undefined);
+        await EnsureWorkQueueConfigured('workflow.enroll', TEST_USER, PROVIDER);
+        expect(config).toHaveBeenCalledTimes(1);
+        expect(config).toHaveBeenCalledWith(true, TEST_USER, PROVIDER);
     });
 
     it('ToTaskGraphPublishResult keeps a Duplicate as a non-rejection', () => {

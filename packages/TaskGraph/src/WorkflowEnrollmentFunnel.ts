@@ -12,7 +12,8 @@
  * carried on the session, the same clause every provider read applies) is appended; and field-level
  * read permission is honoured: `AgentID` and `Status` must be readable (the funnel is meaningless
  * otherwise and is refused), while an unreadable `CurrentStepID` / `CurrentStepName` is simply not
- * grouped on — those buckets collapse into the unassigned bucket / carry no name.
+ * grouped on. With the step ID hidden, buckets are keyed by the readable step NAME (steps `A` and `B`
+ * stay separate); only rows with neither an ID nor a name share the unassigned bucket.
  *
  * A provider that cannot run SQL (a client-side GraphQL provider) falls back to a narrow
  * `RunView` projection grouped in memory; the result shape is identical and `Strategy` says which
@@ -174,20 +175,30 @@ function addToBucket(bucket: FunnelTotals, status: WorkflowEnrollmentStatus, cou
 }
 
 /**
- * Folds grouped rows into per-step buckets plus totals. Steps are keyed through a `UUIDMap` (so an
- * upper-case SQL Server ID and a lower-case PostgreSQL ID land in one bucket); enrollments not yet
- * on a step share the `null` bucket. Exported for unit tests.
+ * Folds grouped rows into per-step buckets plus totals. A row is bucketed by, in order:
+ *
+ * 1. its `CurrentStepID`, through a `UUIDMap` (an upper-case SQL Server ID and a lower-case
+ *    PostgreSQL ID land in one bucket);
+ * 2. otherwise its `CurrentStepName` — the ID can be null because field-level security hid it, and
+ *    then two different steps must NOT be merged into one bucket;
+ * 3. otherwise the single unassigned (`null`, `null`) bucket — enrollments not yet on a step.
+ *
+ * Exported for unit tests.
  */
 export function BuildFunnelCounts(agentID: string, strategy: WorkflowStepFunnelCounts['Strategy'], rows: ReadonlyArray<FunnelGroupRow>): WorkflowStepFunnelCounts {
     const byStep = new UUIDMap<WorkflowStepFunnelBucket>();
+    const byName = new Map<string, WorkflowStepFunnelBucket>();
     const ordered: WorkflowStepFunnelBucket[] = [];
     let unassigned: WorkflowStepFunnelBucket | null = null;
     const totals = emptyTotals();
     for (const row of rows) {
-        let bucket = row.CurrentStepID ? byStep.Get(row.CurrentStepID) : (unassigned ?? undefined);
+        const stepID = row.CurrentStepID || null;
+        const stepName = row.CurrentStepName || null;
+        let bucket = stepID ? byStep.Get(stepID) : stepName !== null ? byName.get(stepName) : (unassigned ?? undefined);
         if (!bucket) {
-            bucket = { CurrentStepID: row.CurrentStepID ?? null, CurrentStepName: row.CurrentStepName ?? null, ...emptyTotals() };
-            if (row.CurrentStepID) byStep.Set(row.CurrentStepID, bucket);
+            bucket = { CurrentStepID: stepID, CurrentStepName: stepName, ...emptyTotals() };
+            if (stepID) byStep.Set(stepID, bucket);
+            else if (stepName !== null) byName.set(stepName, bucket);
             else unassigned = bucket;
             ordered.push(bucket);
         }

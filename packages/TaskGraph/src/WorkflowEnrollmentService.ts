@@ -26,9 +26,9 @@
  * @module @memberjunction/task-graph
  */
 import { randomUUID } from 'node:crypto';
-import { type IMetadataProvider, LogError, type UserInfo } from '@memberjunction/core';
+import { type IMetadataProvider, LogError, RunView, type UserInfo } from '@memberjunction/core';
 import type { MJWorkflowEnrollmentEntity } from '@memberjunction/core-entities';
-import { BaseSingleton, GetGlobalObjectStore, IsValidUUID } from '@memberjunction/global';
+import { BaseSingleton, GetGlobalObjectStore, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     IsRejectedPublishResult,
     ResolveServiceUser,
@@ -54,6 +54,7 @@ import {
     IsLiveEnrollmentStatus,
     IsResumableEnrollment,
     IsUniqueConstraintViolation,
+    NormalizeDeliveryIdentity,
     ResolveReenrollmentPolicy,
     SerializedJSONBytes,
     SubjectIdentity,
@@ -65,10 +66,13 @@ import {
 import {
     LoadPriorEnrollments,
     ReloadEnrollment,
+    RequireUUID,
     SaveEnrollment,
+    SerializeEnrollmentConfiguration,
     WORKFLOW_ENROLLMENTS_ENTITY,
     type PriorEnrollmentRecord,
 } from './workflow-enrollment-store';
+import { ApplyRequesterScope, CaptureRequesterScope, ParseRequesterScope, type WorkflowEnrollmentRequesterScope } from './workflow-enrollment-scope';
 import {
     DEFAULT_ENROLLMENT_CHUNK_SIZE,
     DEFAULT_ENROLLMENT_MAX_PAYLOAD_BYTES,
@@ -107,7 +111,11 @@ const REJECTION_RETRY_BACKOFF_MS = 50;
 
 /** Resolves the originating principal of an enrollment chunk. */
 export interface WorkflowEnrollmentUserResolver {
-    /** The active user with this ID, or `null` when no such user exists. May throw on infrastructure failure. */
+    /**
+     * The user with this ID, or `null` when the database AUTHORITATIVELY says no such user exists.
+     * MUST throw on an infrastructure failure (a failed read, an unavailable cache) — the worker
+     * retries a throw, while `null` dead-letters the chunk at once.
+     */
     ResolveUser(userID: string, provider: IMetadataProvider, serviceUser: UserInfo): Promise<UserInfo | null>;
 }
 
@@ -118,16 +126,28 @@ type UserCacheLike = {
 };
 
 /**
- * Default resolver: the server's `UserCache` (`FindUser` falls back to an authoritative single-row
- * read on a miss). A process with no `UserCache` resolves nobody — fail closed.
+ * Default resolver. The server's `UserCache` answers a hit from memory. On a miss the user's
+ * EXISTENCE is decided by a direct `MJ: Users` read whose `Success` is checked — `UserCache.FindUser`
+ * swallows lookup errors into `undefined`, which would turn a transient outage into a permanent
+ * "user not found" dead letter. A user that exists but the cache cannot materialize, or a process
+ * with no `UserCache`, is an infrastructure problem: it throws (retryable), never `null`.
  */
 export class UserCacheEnrollmentUserResolver implements WorkflowEnrollmentUserResolver {
-    public async ResolveUser(userID: string): Promise<UserInfo | null> {
+    public async ResolveUser(userID: string, provider: IMetadataProvider, serviceUser: UserInfo): Promise<UserInfo | null> {
         const store = GetGlobalObjectStore() as { ___SINGLETON__UserCache?: UserCacheLike } | null;
         const cache = store?.___SINGLETON__UserCache;
-        if (!cache) return null;
-        const found = cache.FindUser ? await cache.FindUser({ ID: userID }) : cache.UserByID?.(userID);
-        return found ?? null;
+        const cached = cache?.UserByID?.(userID);
+        if (cached) return cached;
+        const lookup = await RunView.FromMetadataProvider(provider).RunView<{ ID: string }>(
+            { EntityName: 'MJ: Users', ExtraFilter: `ID='${RequireUUID(userID, 'UserID')}'`, Fields: ['ID'], ResultType: 'simple', BypassCache: true },
+            serviceUser,
+        );
+        if (!lookup.Success) throw new Error(`Reading user ${userID} failed: ${lookup.ErrorMessage ?? 'unknown error'}`);
+        if (!(lookup.Results ?? []).some((row) => UUIDsEqual(row.ID, userID))) return null;
+        if (!cache?.FindUser) throw new Error(`User ${userID} exists but no UserCache is available in this process to materialize it.`);
+        const found = await cache.FindUser({ ID: userID });
+        if (!found) throw new Error(`User ${userID} exists but the UserCache could not load it (transient).`);
+        return found;
     }
 }
 
@@ -160,7 +180,7 @@ interface ChunkContext {
 /** What one subject's locked enrollment attempt produced. */
 type SubjectOutcome =
     | { Kind: 'Skipped'; Reason: WorkflowEnrollmentSkipReason }
-    | { Kind: 'Enrolled'; Enrollment: MJWorkflowEnrollmentEntity; Recovered: boolean }
+    | { Kind: 'Enrolled'; Enrollment: MJWorkflowEnrollmentEntity; Recovered: boolean; DeliveryIdentity: string }
     | { Kind: 'Failed'; ErrorMessage: string; Retryable: boolean };
 
 /**
@@ -179,6 +199,7 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
     private graphStarter: WorkflowEnrollmentGraphStarter | null = null;
     private graphCanceller: WorkflowEnrollmentGraphCanceller | null = null;
     private userResolver: WorkflowEnrollmentUserResolver | null = null;
+    private unavailableReason: string | null = null;
     private readonly progress = new WorkflowEnrollmentProgressSync(() => this.GraphCanceller);
     private readonly goalExit = new WorkflowEnrollmentGoalExitHook(() => this.GraphCanceller);
 
@@ -221,6 +242,22 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
         this.userResolver = resolver;
     }
 
+    /**
+     * Why this host must refuse enrollment work, or `null` when it accepts it. Set by the host when no
+     * task-graph dispatcher can ever run against its database (e.g. a PostgreSQL deployment today):
+     * accepting an enrollment there would insert journeys that never advance, so `EnrollAudience`
+     * refuses up front and the worker fails chunks RETRYABLY without writing anything (a host on the
+     * same database that CAN dispatch may pick the redelivery up; otherwise it dead-letters).
+     */
+    public get EnrollmentUnavailableReason(): string | null {
+        return this.unavailableReason;
+    }
+
+    /** Suspends (with a reason) or resumes (`null`) enrollment on this host. */
+    public SetEnrollmentUnavailable(reason: string | null): void {
+        this.unavailableReason = reason?.trim() || null;
+    }
+
     /** Progress sync used by {@link ApplyGraphFrame} and graph linking. */
     public get Progress(): WorkflowEnrollmentProgressSync {
         return this.progress;
@@ -231,6 +268,7 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
         this.graphStarter = null;
         this.graphCanceller = null;
         this.userResolver = null;
+        this.unavailableReason = null;
         this.progress.ResetState();
     }
 
@@ -251,9 +289,14 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
             Success: true, BatchID: batchID, QueuedCount: 0, ChunkCount: 0, DuplicateInRequestCount: 0,
             RejectedCount: 0, RejectedChunks: [], WorkItemIDs: [],
         };
+        if (this.unavailableReason) return { ...empty, Success: false, ErrorMessage: `Workflow enrollment is unavailable on this host: ${this.unavailableReason}` };
         const baseKey = request.ReenrollmentKey?.trim() || DEFAULT_REENROLLMENT_BASE_KEY;
         const problems = ValidateEnrollAudienceRequest(request, baseKey);
         if (problems.length > 0) return { ...empty, Success: false, ErrorMessage: problems.join(' ') };
+        // The worker must act with THIS request's restrictions, not just its user ID (see workflow-enrollment-scope).
+        const captured = CaptureRequesterScope(request.ContextUser);
+        if ('Error' in captured) return { ...empty, Success: false, ErrorMessage: captured.Error };
+        const requesterScope = captured.Scope;
 
         const { Unique: subjects, DuplicateCount } = DedupeSubjects(request.Subjects, baseKey);
         if (subjects.length === 0) return { ...empty, DuplicateInRequestCount: DuplicateCount };
@@ -261,7 +304,7 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
         // One timestamp for the whole request: every chunk carries the same `PublishedAt`, so every
         // subject's cooldown window is computed from the same delivery anchor.
         const publishedAt = new Date().toISOString();
-        const header = this.buildChunkPayload(request, batchID, baseKey, [], 0, 0, publishedAt);
+        const header = this.buildChunkPayload(request, batchID, baseKey, [], 0, 0, publishedAt, requesterScope);
         const headerBytes = SerializedJSONBytes(header) + CHUNK_HEADER_DIGIT_SLACK_BYTES;
         const maxBytes = request.MaxChunkPayloadBytes ?? DEFAULT_ENROLLMENT_MAX_PAYLOAD_BYTES - ENROLLMENT_ENVELOPE_RESERVE_BYTES;
         const { Chunks: chunks, Oversized } = ChunkItemsByBudget(subjects, request.ChunkSize ?? DEFAULT_ENROLLMENT_CHUNK_SIZE, maxBytes, headerBytes);
@@ -275,7 +318,7 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
                     `(first: '${Oversized[0].RecordID.slice(0, 40)}'); trim their ContextInputs. Nothing was queued.`,
             };
         }
-        const publishRequests = chunks.map((chunk, i) => this.buildChunkRequest(request, batchID, baseKey, chunk, i, chunks.length, publishedAt));
+        const publishRequests = chunks.map((chunk, i) => this.buildChunkRequest(request, batchID, baseKey, chunk, i, chunks.length, publishedAt, requesterScope));
         const outcomes = await this.publishChunks(publishRequests, request);
 
         const rejected: EnrollAudienceRejectedChunk[] = [];
@@ -358,6 +401,7 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
         chunkIndex: number,
         chunkCount: number,
         publishedAt: string,
+        requesterScope: WorkflowEnrollmentRequesterScope | null,
     ): WorkflowEnrollChunkPayload {
         return {
             Kind: 'Workflow.EnrollChunk',
@@ -372,6 +416,7 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
             Configuration: request.Configuration ?? null,
             Subjects: subjects,
             RequestedByUserID: request.ContextUser.ID,
+            RequesterScope: requesterScope,
             PublishedAt: publishedAt,
         };
     }
@@ -384,6 +429,7 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
         chunkIndex: number,
         chunkCount: number,
         publishedAt: string,
+        requesterScope: WorkflowEnrollmentRequesterScope | null,
     ): TaskGraphWorkQueuePublishRequest<WorkflowEnrollChunkPayload> {
         const idempotencyKey = `${WORKFLOW_ENROLL_TOPIC}:${batchID}:${chunkIndex}`;
         return {
@@ -396,7 +442,7 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
             DeduplicationKey: idempotencyKey,
             SubjectType: 'MJ: AI Agents',
             SubjectId: request.AgentID,
-            Payload: this.buildChunkPayload(request, batchID, baseKey, subjects, chunkIndex, chunkCount, publishedAt),
+            Payload: this.buildChunkPayload(request, batchID, baseKey, subjects, chunkIndex, chunkCount, publishedAt, requesterScope),
         };
     }
 
@@ -422,6 +468,7 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
 
         const problems = ValidateEnrollChunkPayload(payload);
         if (problems.length > 0) return failAll(`Invalid workflow.enroll chunk: ${problems.join(' ')}`, false);
+        if (this.unavailableReason) return failAll(`Workflow enrollment is unavailable on this host: ${this.unavailableReason}`, true);
 
         const requester = await this.resolveRequester(payload, provider, serviceUser);
         if ('ErrorMessage' in requester) return failAll(requester.ErrorMessage, requester.Retryable);
@@ -444,9 +491,11 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
     }
 
     /**
-     * Resolves the chunk's originating user and checks they may create enrollments. A missing or
-     * malformed ID, an unknown or inactive user, or a user without permission is PERMANENT; a lookup
-     * that throws is retryable.
+     * Resolves the chunk's originating user, re-stamps the request's carried restrictions on a clone
+     * of it (`RequesterScope` — see `workflow-enrollment-scope`), and checks they may create
+     * enrollments. A missing or malformed ID, a malformed / unrecognized scope, an AUTHORITATIVELY
+     * unknown or inactive user, or a user without permission is PERMANENT; a lookup that throws
+     * (infrastructure) is retryable.
      */
     private async resolveRequester(
         payload: WorkflowEnrollChunkPayload,
@@ -465,12 +514,15 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
         }
         if (!user) return { ErrorMessage: `Requesting user ${userID} was not found.`, Retryable: false };
         if (user.IsActive === false) return { ErrorMessage: `Requesting user ${userID} is inactive.`, Retryable: false };
+        const scope = ParseRequesterScope(payload.RequesterScope);
+        if ('Error' in scope) return { ErrorMessage: `Refusing an unrecognized requester scope: ${scope.Error}`, Retryable: false };
+        const scoped = ApplyRequesterScope(user, scope.Scope, provider);
         const entity = provider.EntityByName(WORKFLOW_ENROLLMENTS_ENTITY);
         if (!entity) return { ErrorMessage: `Entity '${WORKFLOW_ENROLLMENTS_ENTITY}' is not in metadata.`, Retryable: false };
-        if (!entity.GetUserPermisions(user).CanCreate) {
-            return { ErrorMessage: `Requesting user ${user.Email ?? userID} may not create ${WORKFLOW_ENROLLMENTS_ENTITY}.`, Retryable: false };
+        if (!entity.GetUserPermisions(scoped).CanCreate) {
+            return { ErrorMessage: `Requesting user ${scoped.Email ?? userID} may not create ${WORKFLOW_ENROLLMENTS_ENTITY}.`, Retryable: false };
         }
-        return { User: user };
+        return { User: scoped };
     }
 
     private async enrollSubject(subject: WorkflowEnrollmentSubject, ctx: ChunkContext): Promise<void> {
@@ -485,7 +537,7 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
 
         // Cheap pre-filter against the chunk's bulk-loaded rows: an obvious skip needs no lock. Only
         // the verdict re-evaluated under the lock below is ever acted on.
-        const preliminary = EvaluateReenrollment(ctx.Policy, ctx.PriorBySubject.get(recordID) ?? [], baseKey, ctx.DeliveryMs, runIdentity);
+        const preliminary = EvaluateReenrollment(ctx.Policy, ctx.PriorBySubject.get(recordID) ?? [], baseKey, ctx.DeliveryMs, runIdentity, ctx.Payload.BatchID);
         if (preliminary.Outcome === 'Skip') {
             ctx.Result.Skipped.push({ RecordID: recordID, Reason: preliminary.Reason });
             return;
@@ -523,7 +575,7 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
                 const rows = ctx.PriorBySubject.get(recordID) ?? [];
                 rows.push({
                     ID: e.ID, SubjectRecordID: e.SubjectRecordID, Status: e.Status, ReenrollmentKey: e.ReenrollmentKey,
-                    RootTaskID: e.RootTaskID, EnrolledAt: e.EnrolledAt, CompletedAt: e.CompletedAt,
+                    RootTaskID: e.RootTaskID, EnrolledAt: e.EnrolledAt, CompletedAt: e.CompletedAt, DeliveryIdentity: outcome.DeliveryIdentity,
                 });
                 ctx.PriorBySubject.set(recordID, rows);
                 return;
@@ -546,16 +598,17 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
     ): Promise<SubjectOutcome> {
         const p = ctx.Payload;
         const fresh = await LoadPriorEnrollments(ctx.Provider, ctx.ServiceUser, p.AgentID, p.SubjectEntityID, [recordID]);
-        const decision = EvaluateReenrollment(ctx.Policy, fresh, baseKey, ctx.DeliveryMs, runIdentity);
+        const decision = EvaluateReenrollment(ctx.Policy, fresh, baseKey, ctx.DeliveryMs, runIdentity, p.BatchID);
         if (decision.Outcome === 'Skip') return { Kind: 'Skipped', Reason: decision.Reason };
 
+        const deliveryIdentity = NormalizeDeliveryIdentity(p.BatchID);
         let enrollment: MJWorkflowEnrollmentEntity;
         if (decision.Outcome === 'Resume') {
-            const resumed = await this.resumeEnrollment(decision.EnrollmentID, ctx);
+            const resumed = await this.resumeEnrollment(decision.EnrollmentID, deliveryIdentity, ctx);
             if ('Kind' in resumed) return resumed;
             enrollment = resumed.Enrollment;
         } else {
-            const inserted = await this.insertEnrollment(recordID, decision.ReenrollmentKey, ctx);
+            const inserted = await this.insertEnrollment(recordID, decision.ReenrollmentKey, deliveryIdentity, ctx);
             if ('Kind' in inserted) return inserted;
             enrollment = inserted.Enrollment;
         }
@@ -580,12 +633,13 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
             await this.compensateUnlinkedGraph(enrollment, started.RootTaskID, message, ctx);
             return { Kind: 'Failed', ErrorMessage: message, Retryable: true };
         }
-        return { Kind: 'Enrolled', Enrollment: enrollment, Recovered: decision.Outcome === 'Resume' };
+        return { Kind: 'Enrolled', Enrollment: enrollment, Recovered: decision.Outcome === 'Resume', DeliveryIdentity: deliveryIdentity };
     }
 
     private async insertEnrollment(
         recordID: string,
         key: string,
+        deliveryIdentity: string,
         ctx: ChunkContext,
     ): Promise<{ Enrollment: MJWorkflowEnrollmentEntity } | SubjectOutcome> {
         const p = ctx.Payload;
@@ -598,7 +652,7 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
         enrollment.SourceListID = p.SourceListID;
         enrollment.Status = 'Active';
         enrollment.ReenrollmentKey = key;
-        enrollment.Configuration = p.Configuration ? JSON.stringify(p.Configuration) : null;
+        enrollment.Configuration = SerializeEnrollmentConfiguration(p.Configuration, deliveryIdentity);
         enrollment.EnrolledAt = new Date();
         const saved = await SaveEnrollment(enrollment);
         if (saved.Success) return { Enrollment: enrollment };
@@ -606,10 +660,22 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
         return { Kind: 'Failed', ErrorMessage: saved.ErrorMessage ?? 'Save failed.', Retryable: true };
     }
 
-    /** Re-arms an unlinked enrollment (start failed / worker died before link) for another start. */
-    private async resumeEnrollment(enrollmentID: string, ctx: ChunkContext): Promise<{ Enrollment: MJWorkflowEnrollmentEntity } | SubjectOutcome> {
+    /**
+     * Re-arms an unlinked enrollment (start failed / worker died before link) for another start.
+     *
+     * The row's journey definition is REPLACED by the recovering delivery's — `Configuration` (goal
+     * exits, policy, inputs, delivery identity), `EnrollmentSource` and `SourceListID` — and saved
+     * BEFORE the graph is compiled, so the stored goal-exit rules always describe the journey whose
+     * inputs the graph actually received. Keeping the old configuration next to new graph inputs
+     * would let the journey exit on the wrong conversion event.
+     */
+    private async resumeEnrollment(enrollmentID: string, deliveryIdentity: string, ctx: ChunkContext): Promise<{ Enrollment: MJWorkflowEnrollmentEntity } | SubjectOutcome> {
+        const p = ctx.Payload;
         const enrollment = await ReloadEnrollment(ctx.Provider, ctx.ServiceUser, enrollmentID);
         if (!enrollment || !IsResumableEnrollment(enrollment)) return { Kind: 'Skipped', Reason: 'DuplicateKey' };
+        enrollment.Configuration = SerializeEnrollmentConfiguration(p.Configuration, deliveryIdentity);
+        enrollment.EnrollmentSource = p.EnrollmentSource;
+        enrollment.SourceListID = p.SourceListID;
         enrollment.Status = 'Active';
         enrollment.CompletedAt = null;
         enrollment.ExitReason = null;
@@ -776,11 +842,18 @@ export function ValidateEnrollAudienceRequest(request: EnrollAudienceRequest, ba
     const keyProblem = ValidateReenrollmentBaseKey(baseKey);
     if (keyProblem) problems.push(keyProblem);
     problems.push(...ValidateEnrollmentConfiguration(request.Configuration));
-    for (const subject of request.Subjects) {
-        // Blank keys are dropped by de-duplication (counted as in-request duplicates), not refused.
-        if (!subject.RecordID?.trim()) continue;
-        const subjectProblem = ValidateEnrollmentSubject(subject);
-        if (subjectProblem) problems.push(subjectProblem);
+    if (!Array.isArray(request.Subjects)) {
+        problems.push('Subjects must be an array.');
+    } else {
+        for (const [i, subject] of request.Subjects.entries()) {
+            // A blank / whitespace RecordID is REFUSED — never silently dropped and reported as success.
+            if (!subject || typeof subject.RecordID !== 'string' || !subject.RecordID.trim()) {
+                problems.push(`Subjects[${i}].RecordID must be a non-empty string.`);
+                continue;
+            }
+            const subjectProblem = ValidateEnrollmentSubject(subject);
+            if (subjectProblem) problems.push(`Subjects[${i}]: ${subjectProblem}`);
+        }
     }
     if (request.ChunkSize !== undefined && !(Number.isInteger(request.ChunkSize) && request.ChunkSize > 0)) {
         problems.push('ChunkSize must be a positive integer.');
@@ -808,5 +881,7 @@ export function ValidateEnrollChunkPayload(payload: WorkflowEnrollChunkPayload):
     if (keyProblem) problems.push(keyProblem);
     problems.push(...ValidateEnrollmentConfiguration(payload.Configuration));
     if (!Array.isArray(payload.Subjects) || payload.Subjects.length === 0) problems.push('Subjects must be a non-empty array.');
+    const scope = ParseRequesterScope(payload.RequesterScope);
+    if ('Error' in scope) problems.push(scope.Error);
     return problems;
 }

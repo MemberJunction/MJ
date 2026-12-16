@@ -110,6 +110,7 @@ export class WorkQueueTaskGraphPublisherAdapter implements TaskGraphWorkQueuePub
     ): Promise<TaskGraphWorkQueuePublishResult[]> {
         if (requests.length === 0) return [];
         const topic = requests[0].Topic;
+        await EnsureWorkQueueConfigured(topic, contextUser, provider);
         const wqRequests: PublishRequest<WorkJson>[] = requests.map((req) => ({
             Payload: toWorkJsonValue(req.Payload),
             CorrelationID: req.CorrelationId,
@@ -128,6 +129,23 @@ export class WorkQueueTaskGraphPublisherAdapter implements TaskGraphWorkQueuePub
             Provider: provider,
         });
         return results.map((r, i) => ToTaskGraphPublishResult(r, requests[i].IdempotencyKey));
+    }
+}
+
+/**
+ * Configures `WorkQueueEngine` on demand before a publish, so a node that never started the
+ * background WorkQueue HOST (an API-only replica) can still publish cold — the same pattern the Comms
+ * enqueue hook uses. A topic missing from an already-loaded engine triggers ONE refresh (topic
+ * metadata synced after startup); a topic that is still missing is left to the engine to reject
+ * (`TopicNotFound`), never guessed at. Exported for tests.
+ */
+export async function EnsureWorkQueueConfigured(topic: string, contextUser: UserInfo, provider?: IMetadataProvider): Promise<void> {
+    const engine = WorkQueueEngine.Instance;
+    if (engine.Topics.length === 0) {
+        await engine.Config(false, contextUser, provider);
+    }
+    if (!engine.Topics.some((t) => t.Name === topic)) {
+        await engine.Config(true, contextUser, provider);
     }
 }
 

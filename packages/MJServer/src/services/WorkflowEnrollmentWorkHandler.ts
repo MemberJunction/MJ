@@ -3,7 +3,11 @@
  *
  * - {@link WorkflowEnrollmentWorkHandler} — the `workflow.enroll` WorkQueue worker. Each message is
  *   one chunk published by `WorkflowEnrollmentService.EnrollAudience`; the handler hands it to
- *   `ProcessEnrollmentChunk`, which is idempotent under redelivery, so a retry is always safe.
+ *   `ProcessEnrollmentChunk`, which is idempotent under redelivery, so a retry is always safe. The
+ *   chunk's `RequesterScope` (the originating request's API-key restrictions) is validated strictly
+ *   here and re-stamped on the requester by the service. Infrastructure failures while resolving or
+ *   authorizing the requester are RETRYABLE; only authoritative answers (no such user, inactive,
+ *   denied) dead-letter at once.
  *   Outcomes follow the failure class: a malformed envelope or a PERMANENT subject failure (invalid
  *   subject, unknown/inactive/unauthorized requester, agent that cannot run) dead-letters at once;
  *   TRANSIENT failures retry until `MaxAttempts` and then dead-letter — a chunk with failures is
@@ -22,6 +26,7 @@ import { BaseEntity, type BaseEntityEvent, type IMetadataProvider, LogError, typ
 import { MJEngagementEventEntity } from '@memberjunction/core-entities';
 import { IsValidUUID, MJEventType, MJGlobal, RegisterClass, ShutdownRegistry, type IShutdownable } from '@memberjunction/global';
 import {
+    ParseRequesterScope,
     ValidateEnrollChunkPayload,
     ValidateEnrollmentConfiguration,
     ValidateEnrollmentSubject,
@@ -131,6 +136,10 @@ export function ParseWorkflowEnrollChunkPayload(raw: WorkJson | undefined): { Pa
     const parsedConfiguration = toConfiguration(rec['Configuration']);
     if (parsedConfiguration !== null && 'Error' in parsedConfiguration) return { Error: `Configuration: ${parsedConfiguration.Error}` };
     const configuration: WorkflowEnrollmentConfiguration | null = parsedConfiguration === null || 'Error' in parsedConfiguration ? null : parsedConfiguration.Configuration;
+    // The request's carried restrictions (API-key row filters / acting context): an unrecognized or
+    // malformed scope refuses the whole chunk — it must never run with fewer restrictions than requested.
+    const requesterScope = ParseRequesterScope(rec['RequesterScope']);
+    if ('Error' in requesterScope) return { Error: requesterScope.Error };
     const chunkIndex = rec['ChunkIndex'];
     const chunkCount = rec['ChunkCount'];
     const payload: WorkflowEnrollChunkPayload = {
@@ -146,6 +155,7 @@ export function ParseWorkflowEnrollChunkPayload(raw: WorkJson | undefined): { Pa
         Configuration: configuration,
         Subjects: subjects,
         RequestedByUserID: str('RequestedByUserID') ?? '',
+        RequesterScope: requesterScope.Scope,
         PublishedAt: publishedAt,
     };
     const problems = ValidateEnrollChunkPayload(payload);

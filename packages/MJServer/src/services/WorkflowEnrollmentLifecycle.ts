@@ -14,13 +14,32 @@
  * (publisher + `workflow.enroll` handler), starts the goal-exit listener, and — on nodes that run
  * background workers — a periodic progress reconciler. Each piece registers with `ShutdownRegistry`.
  *
- * ## PostgreSQL dispatcher limitation
+ * ## WorkQueue on API-only nodes
  *
- * The task-graph DISPATCHER (which executes graphs) still boots only against a SQL Server pool. On a
- * host where it is unavailable, enrollment publishing, the `workflow.enroll` worker, goal exits and
- * progress reconciliation all still work: graphs are submitted durably and wait `Pending` until a
- * dispatcher attached to the same database claims them. A deployment with NO SQL Server dispatcher
- * therefore enrolls subjects whose journeys never advance — the startup log says so explicitly.
+ * The publisher bridge does not depend on the background WorkQueue HOST: the publisher adapter
+ * configures `WorkQueueEngine` on demand the first time it publishes (the same pattern the Comms
+ * enqueue hook uses), so an API-only replica that never runs `StartWorkQueueHost` can still publish
+ * `workflow.enroll` cold.
+ *
+ * ## PostgreSQL: enrollment is REFUSED, not silently stranded
+ *
+ * The task-graph DISPATCHER (which executes graphs) boots only against a SQL Server pool — there is
+ * no PostgreSQL dispatcher yet. A host whose database cannot be dispatched (`DispatcherSupported:
+ * false`) would otherwise accept enrollments whose journeys never advance. So such a host marks
+ * enrollment UNAVAILABLE (`WorkflowEnrollmentService.SetEnrollmentUnavailable`): `EnrollAudience`
+ * refuses with the reason, and a `workflow.enroll` chunk that reaches its worker fails retryably
+ * without writing anything. Everything else stays registered — the WorkQueue bridge (other TaskGraph
+ * queue work on PostgreSQL is untouched), the goal-exit listener, and the reconciler, which keep
+ * existing enrollments correct. When PostgreSQL dispatcher parity lands, the host passes
+ * `DispatcherSupported: true` and enrollment opens with no other change.
+ *
+ * ## Stop / restart
+ *
+ * {@link StopWorkflowEnrollmentLifecycle} resolves only after the listener has drained AND any
+ * in-flight reconcile sweep has finished (and released its provider). A process-wide
+ * `ShutdownRegistry.ShutdownAll()` also forgets the cached lifecycle, so a later
+ * {@link StartWorkflowEnrollmentLifecycle} starts a fresh, running one instead of returning the
+ * stopped instance.
  *
  * @module @memberjunction/server
  */
@@ -51,7 +70,25 @@ export interface WorkflowEnrollmentLifecycle {
     Reconciler: WorkflowEnrollmentReconciler | null;
 }
 
+/** Reason recorded when this host's database cannot be dispatched (see the module doc). */
+export const ENROLLMENT_UNAVAILABLE_NO_DISPATCHER =
+    'no task-graph dispatcher can run against this database (the dispatcher supports SQL Server only today), ' +
+    'so enrolled journeys would never advance.';
+
 let current: WorkflowEnrollmentLifecycle | null = null;
+let currentShutdown: IShutdownable | null = null;
+
+/**
+ * Registered with `ShutdownRegistry` alongside the pieces: a process-wide `ShutdownAll()` stops
+ * everything AND forgets the cached lifecycle, so the next start is a fresh one.
+ */
+class WorkflowEnrollmentLifecycleShutdown implements IShutdownable {
+    public readonly ShutdownName = 'WorkflowEnrollmentLifecycle';
+    public constructor(private readonly lifecycle: WorkflowEnrollmentLifecycle) {}
+    public async Shutdown(): Promise<void> {
+        if (current === this.lifecycle) await StopWorkflowEnrollmentLifecycle();
+    }
+}
 
 /**
  * Starts the enrollment lifecycle for this process (idempotent — a second call returns the running
@@ -62,30 +99,44 @@ export function StartWorkflowEnrollmentLifecycle(
     contextUser: UserInfo,
     options: WorkflowEnrollmentLifecycleOptions,
 ): WorkflowEnrollmentLifecycle {
-    if (current) return current;
+    if (current && current.Listener.IsRunning) return current;
+    if (current) {
+        // A stale lifecycle whose pieces were shut down out from under it: discard it, start fresh.
+        current.Reconciler?.Stop();
+        current = null;
+    }
     RegisterTaskGraphWorkQueueBridge();
     const listener = new WorkflowEnrollmentGoalExitListener(providerFactory, contextUser);
     listener.Start();
     const reconciler = options.RunReconciler ? new WorkflowEnrollmentReconciler(providerFactory, contextUser) : null;
     reconciler?.Start();
-    if (!options.DispatcherSupported) {
-        LogStatus(
-            '[WorkflowEnrollment] This host cannot run the task-graph dispatcher (it boots only against SQL Server). ' +
-            'Enrollments are accepted and their graphs submitted durably, but journeys advance only when a dispatcher ' +
-            'attached to this database is running.',
-        );
+    if (options.DispatcherSupported) {
+        WorkflowEnrollmentService.Instance.SetEnrollmentUnavailable(null);
+    } else {
+        WorkflowEnrollmentService.Instance.SetEnrollmentUnavailable(ENROLLMENT_UNAVAILABLE_NO_DISPATCHER);
+        LogStatus(`[WorkflowEnrollment] Enrollment is DISABLED on this host: ${ENROLLMENT_UNAVAILABLE_NO_DISPATCHER} EnrollAudience will refuse requests here.`);
     }
-    current = { Listener: listener, Reconciler: reconciler };
-    return current;
+    const lifecycle: WorkflowEnrollmentLifecycle = { Listener: listener, Reconciler: reconciler };
+    current = lifecycle;
+    currentShutdown = new WorkflowEnrollmentLifecycleShutdown(lifecycle);
+    ShutdownRegistry.Instance.Register(currentShutdown);
+    return lifecycle;
 }
 
-/** Stops and forgets the running lifecycle (tests, controlled restarts). */
+/**
+ * Stops and forgets the running lifecycle (tests, controlled restarts). Resolves only after the
+ * listener has drained and any in-flight reconcile sweep has completed.
+ */
 export async function StopWorkflowEnrollmentLifecycle(): Promise<void> {
     const running = current;
     current = null;
+    if (currentShutdown) {
+        ShutdownRegistry.Instance.Unregister(currentShutdown);
+        currentShutdown = null;
+    }
     if (!running) return;
-    running.Reconciler?.Stop();
-    await running.Listener.Stop();
+    WorkflowEnrollmentService.Instance.SetEnrollmentUnavailable(null);
+    await Promise.all([running.Reconciler?.Shutdown() ?? Promise.resolve(), running.Listener.Stop()]);
 }
 
 /** Periodically re-derives live enrollments from their graphs (dropped frames, failed saves). */
@@ -119,10 +170,15 @@ export class WorkflowEnrollmentReconciler implements IShutdownable {
         }
     }
 
-    /** `ShutdownRegistry` hook: stop the timer and wait for a running sweep. */
+    /** `ShutdownRegistry` hook (and explicit stop): stop the timer and wait for a running sweep to finish. */
     public async Shutdown(): Promise<void> {
         this.Stop();
         await this.running;
+    }
+
+    /** Whether a sweep is in flight. */
+    public get IsSweeping(): boolean {
+        return this.running !== null;
     }
 
     /** One sweep (skipped when the previous one is still running). Returns how many enrollments changed. */
