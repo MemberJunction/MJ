@@ -34,6 +34,8 @@ export { MJRubricEvaluationFormComponentExtended, RubricEvaluationComparePanel, 
 export { MJRubricScaleFormComponentExtended, RubricScaleFormPolicy, RubricScaleLevelsPanel } from './lib/custom/Rubrics/scale-form.component';
 export { MJAIAgentRubricFormComponentExtended, MJRubricBandFormComponentExtended, MJRubricCategoryFormComponentExtended, MJRubricCriterionFormComponentExtended, MJRubricEvaluationScoreFormComponentExtended, MJRubricScaleLevelFormComponentExtended, MJRubricVersionFormComponentExtended, RubricVersionFormPolicy, RubricVersionSummaryPanel } from './lib/custom/Rubrics/record-forms.component';
 export { MLModelFormComponentExtended, LoadMLModelFormComponentExtended, MLModelFormPolicy } from './lib/custom/MLModels/ml-model-form.component';
+export { MJBrandKitFormComponentExtended, LoadMJBrandKitFormComponentExtended, MJBrandKitFormPolicy } from './lib/custom/BrandKits/brand-kit-form.component';
+export { MJSplitTestFormComponentExtended, LoadMJSplitTestFormComponentExtended, MJSplitTestFormPolicy } from './lib/custom/SplitTests/split-test-form.component';
 export { RecordProcessFormComponentExtended, LoadRecordProcessFormComponentExtended, RecordProcessFormPolicy } from './lib/custom/RecordProcesses/record-process-form.component';
 export { PSModelDetailComponent } from './lib/custom/MLModels/ps-model-detail.component';
 export type { PSOpenRecordRequest, PSInitiatorLink } from './lib/custom/MLModels/ps-model-detail-events';

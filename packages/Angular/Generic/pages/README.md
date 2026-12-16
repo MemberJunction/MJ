@@ -70,6 +70,28 @@ default page, and redirect / response-header editors for `Configuration`. Checks
 result and surfaces `LatestResult.CompleteMessage`. Outputs: `BeforeDomainSave` (cancelable),
 `DomainSaved`, `RecordOpenRequested`.
 
+### `<mj-brand-kit-overview>` — `BrandKitOverviewWidgetComponent` (L2)
+
+The visual preview + governance grid for one `MJ: Brand Kits` record: live WCAG 2.1 AA palette
+audit, typography scale, logo assets (signed preview URLs minted through `ProviderToUse` when no
+safe public URL exists), NeverInvent rules and the effective GenerationPolicy 2×2 grid. Inputs:
+`BrandKit`, `Assets`, `Brand`, `Versions`, `PinCounts`, `ShowOpenKitButton`, `ShowUsageSummary`
+(version / brand / pins / WCAG strip) and `RefreshToken` — bump it after mutating the kit to
+recompute (used for live editing on entity forms; malformed JSON degrades instead of throwing).
+Outputs: `OpenKitRequested`, `AuditComputed`. Used by Web Studio → Brand Kits and the
+`MJ: Brand Kits` entity form.
+
+### `<mj-split-test-analytics>` — `SplitTestAnalyticsWidgetComponent` (L2)
+
+Bayesian A/B/n results for one `MJ: Split Tests` record: KPIs, variants table, cumulative
+conversion-rate line chart, 95% credible-interval chart and guardrail goals. Pass host-computed
+`Analytics`, or set `AutoLoad` and it loads through `ProviderToUse` via `LoadSplitTestAnalyticsData`.
+Eight design-token series colors (wrapping beyond 8 arms), de-collided end labels with leader lines
+and a taller chart for 6+ arms. Inputs: `Test`, `Analytics`, `AutoLoad`, `Loading`,
+`ErrorMessage`, `ShowOpenTestButton`. Outputs: `OpenTestRequested`, `RetryRequested`,
+`AnalyticsLoaded`; method `Reload()`. Used by Web Studio → Split Tests and the `MJ: Split Tests`
+entity form.
+
 ## Usage
 
 ```html
@@ -95,7 +117,11 @@ onBeforePublish(e: BeforePagePublishEventArgs): void {
 
 `page-spec-editing.ts` (immutable spec edits, palette, prop-field descriptors, variant overrides) and
 `page-domain-config.ts` (configuration round trip, verification tokens, entity-derived SSL-mode and
-status vocabularies) are Angular-free and exported for reuse.
+status vocabularies), `brand-kit-view-model.ts` (WCAG audit, typography, asset safety, version
+badges, pin counts, policy cells, never-throwing JSON readers), `split-test-analytics.ts`
+(Beta-Binomial statistics mirroring the server `SplitTestEngine`), `split-test-charts.ts` (SVG
+geometry) and `split-test-data.ts` (provider-scoped, keyset-paginated `LoadSplitTestAnalyticsData`)
+are Angular-free and exported for reuse.
 
 ## Testing
 
