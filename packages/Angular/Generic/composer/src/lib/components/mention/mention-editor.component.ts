@@ -350,6 +350,7 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
   public HasMyAgentsInScope: boolean = true;
   private hasEvaluatedMyAgentsInSession: boolean = false;
   private activeSuggestionRequestTrigger: string | null = null;
+  private scopeRefreshPending: boolean = false;
 
   /**
    * Invalidates any in-flight suggestion requests and refreshes an open (or pending) trigger menu
@@ -366,6 +367,10 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
       (this.activeSuggestionRequestTrigger !== null &&
         (!triggerChar || this.activeSuggestionRequestTrigger === triggerChar));
     if (hasOpenOrPendingMenu && matchesActiveTrigger) {
+      // Immediately clear stale rows and block selection (e.g. Tab/Enter/click) until fresh results land.
+      this.MentionSuggestions = [];
+      this.scopeRefreshPending = true;
+      this.cdr.markForCheck();
       void this.fetchSuggestions(this.activeTrigger, this.mentionQuery, this.ShowMentionDropdown);
       return;
     }
@@ -373,6 +378,7 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
     if (matchesActiveTrigger) {
       this.suggestionRequestSeq++;
       this.activeSuggestionRequestTrigger = null;
+      this.scopeRefreshPending = false;
     }
     if (affectsAt) {
       this.HasMyAgentsInScope = true;
@@ -874,6 +880,7 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
     }
 
     this.activeSuggestionRequestTrigger = null;
+    this.scopeRefreshPending = false;
     const merged = resultSets.flat().slice(0, MentionEditorComponent.maxSuggestions);
     this.MentionSuggestions = merged;
 
@@ -967,31 +974,49 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
         this.hasEvaluatedMyAgentsInSession = true;
         return;
       }
-      const probeRequest: ComposerSuggestionRequest = {
-        Query: '',
-        MaxResults: 1,
-        ContextUser: this.CurrentUser ?? null,
-        Provider: this.Provider,
-        PopulationFilter: 'my-agents',
-        SearchField: 'all',
-      };
-      const probeSets = await Promise.all(
-        truncatedProviders.map((p) => p.GetSuggestions(probeRequest).catch(() => [] as MentionSuggestion[]))
-      );
-      if (seq !== this.suggestionRequestSeq) {
-        return;
-      }
-      this.HasMyAgentsInScope = probeSets.some((set) =>
-        set.some((s) => s.type === 'agent' && Boolean(s.isMyAgent))
-      );
-      this.hasEvaluatedMyAgentsInSession = true;
+      await this.probeFallbackProvidersForMyAgents(truncatedProviders, seq);
       return;
     }
 
     if (this.MentionPopulationFilter === 'my-agents' && !query.trim()) {
       this.HasMyAgentsInScope = false;
       this.hasEvaluatedMyAgentsInSession = true;
+      return;
     }
+
+    // When filtered results are inconclusive (e.g. non-empty query under 'my-agents', or mixed '@'
+    // providers where capability providers returned false and fallback providers weren't checked
+    // across the full scope), reuse the empty-query 'my-agents' probe on the fallback providers.
+    if (capabilityProviders.length > 0 || this.MentionPopulationFilter === 'my-agents') {
+      await this.probeFallbackProvidersForMyAgents(
+        fallbackEntries.map((entry) => entry.provider),
+        seq
+      );
+    }
+  }
+
+  private async probeFallbackProvidersForMyAgents(
+    providersToProbe: ComposerTriggerProvider[],
+    seq: number
+  ): Promise<void> {
+    const probeRequest: ComposerSuggestionRequest = {
+      Query: '',
+      MaxResults: 1,
+      ContextUser: this.CurrentUser ?? null,
+      Provider: this.Provider,
+      PopulationFilter: 'my-agents',
+      SearchField: 'all',
+    };
+    const probeSets = await Promise.all(
+      providersToProbe.map((p) => p.GetSuggestions(probeRequest).catch(() => [] as MentionSuggestion[]))
+    );
+    if (seq !== this.suggestionRequestSeq) {
+      return;
+    }
+    this.HasMyAgentsInScope = probeSets.some((set) =>
+      set.some((s) => s.type === 'agent' && Boolean(s.isMyAgent))
+    );
+    this.hasEvaluatedMyAgentsInSession = true;
   }
 
   /**
@@ -1134,6 +1159,9 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
    * Handle mention selection from dropdown
    */
   OnMentionSelected(suggestion: MentionSuggestion): void {
+    if (this.scopeRefreshPending) {
+      return;
+    }
     const matchingProviders = this.activeProviders.filter((p) => p.TriggerChar === this.activeTrigger);
     for (const provider of matchingProviders) {
       provider.OnSuggestionSelected(suggestion, this.CurrentUser ?? null);
@@ -1715,6 +1743,7 @@ export class MentionEditorComponent implements OnInit, AfterViewInit, ControlVal
     // Invalidate any in-flight suggestion fetch so a late response can't reopen the dropdown
     this.suggestionRequestSeq++;
     this.activeSuggestionRequestTrigger = null;
+    this.scopeRefreshPending = false;
     this.ShowMentionDropdown = false;
     this.MentionSuggestions = [];
     this.mentionStartIndex = -1;

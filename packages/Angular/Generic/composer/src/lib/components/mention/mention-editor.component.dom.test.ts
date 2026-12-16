@@ -640,4 +640,130 @@ describe('HasMyAgentsInScope evaluation and reset (MJ-P1-3)', () => {
         expect(f.componentInstance.MentionPopulationFilter).toBe('all');
         expect(f.componentInstance.MentionSuggestions).toEqual([alpine]);
     });
+
+    it('clears stale rows immediately on TriggerProviders replacement so Tab cannot insert a previous-scope suggestion while replacement is pending', async () => {
+        const alpha: MentionSuggestion = {
+            type: 'agent',
+            id: 'alpha-id',
+            name: 'Alpha',
+            displayName: 'Alpha',
+            isMyAgent: true,
+        };
+        const alpine: MentionSuggestion = {
+            type: 'agent',
+            id: 'alpine-id',
+            name: 'Alpine',
+            displayName: 'Alpine',
+            isMyAgent: false,
+        };
+        class InitialProvider extends ComposerTriggerProvider {
+            public override readonly TriggerChar = '@';
+            public override readonly Key = 'initial-alpha';
+            public override async GetSuggestions(): Promise<MentionSuggestion[]> {
+                return [alpha];
+            }
+        }
+        const pendingReplacement: { resolve: ((items: MentionSuggestion[]) => void) | null } = { resolve: null };
+        const onSelectedSpy = vi.fn();
+        class DelayedReplacementProvider extends ComposerTriggerProvider {
+            public override readonly TriggerChar = '@';
+            public override readonly Key = 'delayed-alpine';
+            public override GetSuggestions(): Promise<MentionSuggestion[]> {
+                return new Promise<MentionSuggestion[]>((resolve) => {
+                    pendingReplacement.resolve = resolve;
+                });
+            }
+            public override OnSuggestionSelected(suggestion: MentionSuggestion): void {
+                onSelectedSpy(suggestion);
+            }
+        }
+
+        const f = mount([new InitialProvider()]);
+        await typeText(f, '@Al');
+        expect(f.componentInstance.ShowMentionDropdown).toBe(true);
+        expect(f.componentInstance.MentionSuggestions).toEqual([alpha]);
+
+        // Replace TriggerProviders while Alpha is visible, with a delayed replacement offering only Alpine
+        const replacement = new DelayedReplacementProvider();
+        f.componentRef.setInput('TriggerProviders', [replacement]);
+        f.detectChanges();
+
+        // Stale suggestions must already be cleared before the replacement resolves
+        expect(f.componentInstance.MentionSuggestions).toEqual([]);
+
+        // Pressing Tab before the replacement resolves must NOT insert Alpha or notify the new provider
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+        f.detectChanges();
+        expect(onSelectedSpy).not.toHaveBeenCalled();
+        expect(f.componentInstance.getMentionChipsData()).toEqual([]);
+
+        // Once the replacement resolves, Alpine becomes visible and selectable
+        pendingReplacement.resolve?.([alpine]);
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        await f.whenStable();
+        f.detectChanges();
+
+        expect(f.componentInstance.ShowMentionDropdown).toBe(true);
+        expect(f.componentInstance.MentionSuggestions).toEqual([alpine]);
+    });
+
+    it('mixed @ providers negative case: probes empty fallback provider on non-empty @Al under my-agents and switches to All with Alpine visible', async () => {
+        let includePersonal = true;
+        const alpha: MentionSuggestion = {
+            type: 'agent',
+            id: 'alpha-id',
+            name: 'Alpha',
+            displayName: 'Alpha',
+            isMyAgent: true,
+        };
+        const alpine: MentionSuggestion = {
+            type: 'agent',
+            id: 'alpine-id',
+            name: 'Alpine',
+            displayName: 'Alpine',
+            isMyAgent: false,
+        };
+        class ScopedCapabilityProvider extends ComposerTriggerProvider {
+            public override readonly TriggerChar = '@';
+            public override readonly Key = 'scoped-cap';
+            public HasMyAgentsInScope(): boolean {
+                return includePersonal;
+            }
+            public override async GetSuggestions(req: ComposerSuggestionRequest): Promise<MentionSuggestion[]> {
+                if (req.PopulationFilter === 'my-agents') {
+                    return includePersonal ? [alpha] : [];
+                }
+                return includePersonal ? [alpha, alpine] : [alpine];
+            }
+        }
+        class EmptyFallbackProvider extends ComposerTriggerProvider {
+            public override readonly TriggerChar = '@';
+            public override readonly Key = 'empty-fallback';
+            public override async GetSuggestions(): Promise<MentionSuggestion[]> {
+                return [];
+            }
+        }
+
+        const f = mount([new ScopedCapabilityProvider(), new EmptyFallbackProvider()]);
+        await typeText(f, '@Al');
+        expect(f.componentInstance.HasMyAgentsInScope).toBe(true);
+
+        // Select My Agents while @Al is typed
+        f.componentInstance.OnMentionPopulationFilterChanged('my-agents');
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        await f.whenStable();
+        expect(f.componentInstance.MentionPopulationFilter).toBe('my-agents');
+        expect(f.componentInstance.MentionSuggestions).toEqual([alpha]);
+
+        // Narrow first provider to shared Alpine only — empty fallback provider must be probed so
+        // the menu switches to All with Alpine visible without another keystroke
+        includePersonal = false;
+        f.componentInstance.RefreshTriggerScope('@');
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        await f.whenStable();
+
+        expect(f.componentInstance.HasMyAgentsInScope).toBe(false);
+        expect(f.componentInstance.MentionPopulationFilter).toBe('all');
+        expect(f.componentInstance.MentionSuggestions).toEqual([alpine]);
+    });
 });
