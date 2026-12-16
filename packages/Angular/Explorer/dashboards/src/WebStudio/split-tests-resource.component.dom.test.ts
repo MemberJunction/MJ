@@ -8,7 +8,7 @@ import { NavigationService } from '@memberjunction/ng-shared';
 import { CreateFakeProvider, Query, QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
 import { WebStudioDashboardsModule } from '../web-studio-dashboards.module';
-import type { EngagementEventRow, SplitTestAssignmentRow } from './split-tests-analytics';
+import type { EngagementEventRow, SplitTestAssignmentRow } from '@memberjunction/ng-pages';
 import { SplitTestsResourceComponent } from './split-tests-resource.component';
 
 /**
@@ -232,5 +232,110 @@ describe('SplitTestsResourceComponent (DOM)', () => {
         await component.PromoteWinner();
         await pending;
         expect(tests[1].Save).not.toHaveBeenCalled();
+    });
+});
+
+// ── Open test + 6-arm (A/B/C/D/E/F) coverage ────────────────────────────────────────────────
+
+const SIX_TEST_ID = 'ST000000-0000-4000-8000-000000000006';
+const SIX_KEYS = ['A', 'B', 'C', 'D', 'E', 'F'] as const;
+/** Conversions per 400 exposed visitors: F is the clear winner (13%) over control A (5%). */
+const SIX_CONVERSIONS: Readonly<Record<(typeof SIX_KEYS)[number], number>> = { A: 20, B: 24, C: 26, D: 28, E: 30, F: 52 };
+
+function sixVariantID(key: string): string {
+    return `SV000000-0000-4000-8000-0000000006${key}0`;
+}
+
+function sixArmProvider(tests: TestRow[]) {
+    const variants: Partial<MJSplitTestVariantEntity>[] = SIX_KEYS.map((k, i) => ({
+        ID: sixVariantID(k), SplitTestID: SIX_TEST_ID, VariantKey: k, Name: `Variant ${k}`, IsControl: i === 0, IsHoldout: false, TrafficWeight: 1, AlphaPrior: null, BetaPrior: null,
+    }));
+    const goals = GOALS.map((g) => ({ ...g, SplitTestID: SIX_TEST_ID }));
+    const assignments: SplitTestAssignmentRow[] = [];
+    const events: EngagementEventRow[] = [];
+    for (const key of SIX_KEYS) {
+        for (let i = 0; i < 400; i++) {
+            const vid = `VI0006${key}0-${String(i).padStart(4, '0')}-4000-8000-000000000000`;
+            const exposed = new Date(START + (i % 10) * DAY);
+            assignments.push({ ID: `AS-${vid}`, SplitTestID: SIX_TEST_ID, SplitTestVariantID: sixVariantID(key), VisitorID: vid, PromotedFromVisitorID: null, SubjectKey: vid, AssignedAt: exposed, FirstExposedAt: exposed, ExposureCount: 1 });
+            const ev = (type: EngagementEventRow['EventType'], offset: number): EngagementEventRow => ({ ID: `${type}-${vid}`, VisitorID: vid, EventType: type, Channel: 'Web', SourceEntityID: null, SourceRecordID: null, SplitTestID: SIX_TEST_ID, SplitTestVariantID: sixVariantID(key), IsMachineEvent: false, OccurredAt: new Date(exposed.getTime() + offset) });
+            if (i < SIX_CONVERSIONS[key]) events.push(ev('Form Submit', 3_600_000));
+            if (i % 5 === 0) events.push(ev('Custom', 60_000));
+        }
+    }
+    return CreateFakeProvider<object>({
+        runViewResults: (params: RunViewParams) => {
+            const forTest = typeof params.ExtraFilter === 'string' && params.ExtraFilter.includes(SIX_TEST_ID);
+            switch (params.EntityName) {
+                case 'MJ: Split Tests': return tests;
+                case 'MJ: Pages': return [];
+                case 'MJ: Split Test Variants': return forTest ? variants : [];
+                case 'MJ: Split Test Goals': return forTest ? goals : [];
+                case 'MJ: Split Test Assignments': return forTest ? assignments : [];
+                case 'MJ: Engagement Events': return forTest ? events : [];
+                default: return [];
+            }
+        },
+    });
+}
+
+describe('SplitTestsResourceComponent — Open test + 6-arm tests (DOM)', () => {
+    beforeEach(() => {
+        vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({ CreateSimpleNotification: vi.fn() } as Partial<MJNotificationService> as MJNotificationService);
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('opens the selected test record through NavigationService from the header "Open test" button', async () => {
+        const { fixture, nav, component } = await render();
+        const button = Query(fixture, '[data-testid="st-open-test"]') as HTMLButtonElement | null;
+        expect(button?.classList.contains('mj-btn')).toBe(true);
+        expect(button?.disabled).toBe(false);
+        button?.click();
+        expect(nav.OpenEntityRecord).toHaveBeenCalledTimes(1);
+        expect(nav.OpenEntityRecord.mock.calls[0][0]).toBe('MJ: Split Tests');
+        expect(nav.OpenEntityRecord.mock.calls[0][1].GetValueByFieldName('ID')).toBe(TEST_ID);
+        component.OpenTestRecord();
+        expect(nav.OpenEntityRecord).toHaveBeenCalledTimes(2);
+    });
+
+    it('disables "Open test" when there is no test', async () => {
+        const { fixture } = await render({}, []);
+        expect((Query(fixture, '[data-testid="st-open-test"]') as HTMLButtonElement | null)?.disabled).toBe(true);
+    });
+
+    it('renders all 6 arms with distinct series colors, a dynamic P(F beats A) KPI and Promote F', async () => {
+        const nav = createNavigationStub();
+        const tests = [testRow(SIX_TEST_ID, 'Six-way hero', 'Running')];
+        tests[0].MinSampleSizePerVariant = 100;
+        const fixture = RenderComponentFixture(SplitTestsResourceComponent, {
+            imports: [WebStudioDashboardsModule],
+            providers: [{ provide: NavigationService, useValue: nav }],
+            inputs: { Provider: sixArmProvider(tests), ParentTabId: 'tab-1' },
+            setup: (instance) => {
+                instance.Data = new ResourceData({ Configuration: { queryParams: {} } });
+            },
+        });
+        await settle(fixture);
+
+        const distinct = ['0', '1', '2', '3', '4', '5'];
+        const series = (selector: string): string[] => QueryAll(fixture, selector).map((el) => el.getAttribute('data-series') ?? '');
+        const rows = QueryAll(fixture, '[data-testid="st-variant-row"]');
+        expect(rows).toHaveLength(6);
+        expect(series('[data-testid="st-variant-row"] .st-key')).toEqual(distinct);
+        expect(series('[data-testid="st-line-chart"] path.st-line')).toEqual(distinct);
+        expect(series('[data-testid="st-interval-chart"] circle.st-dot')).toEqual(distinct);
+        expect(QueryAll(fixture, '[data-testid="st-legend-item"]')).toHaveLength(6);
+        const labelYs = QueryAll(fixture, '[data-testid="st-end-label"]').map((l) => Number(l.getAttribute('y'))).sort((a, b) => a - b);
+        expect(labelYs).toHaveLength(6);
+        for (let i = 1; i < labelYs.length; i++) {
+            expect(labelYs[i] - labelYs[i - 1]).toBeGreaterThanOrEqual(14 - 1e-6);
+        }
+        expect(Query(fixture, '[data-testid="st-kpi-prob-label"]')?.textContent?.trim()).toBe('P(F beats A)');
+        expect(Query(fixture, '[data-testid="st-kpi-assigned"]')?.textContent?.trim()).toBe('2,400');
+        expect(QueryAll(fixture, '[data-testid="st-guardrail-arm"]')).toHaveLength(6);
+        expect(Query(fixture, '[data-testid="st-promote"]')?.textContent).toContain('Promote F');
     });
 });

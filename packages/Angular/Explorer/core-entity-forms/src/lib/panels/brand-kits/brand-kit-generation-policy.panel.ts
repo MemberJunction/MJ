@@ -3,6 +3,7 @@ import { IMetadataProvider } from '@memberjunction/core';
 import { MJBrandKitEntity } from '@memberjunction/core-entities';
 import { RegisterClassEx } from '@memberjunction/global';
 import { BaseFormPanel } from '@memberjunction/ng-base-forms';
+import { MJBrandKitFormComponentExtended } from '../../custom/BrandKits/brand-kit-form.component';
 
 /**
  * Brand Kit Generation Policy form panel (`after-fields` slot on `MJ: Brand Kits`).
@@ -26,6 +27,14 @@ import { BaseFormPanel } from '@memberjunction/ng-base-forms';
 export class BrandKitGenerationPolicyPanelComponent extends BaseFormPanel<MJBrandKitEntity> {
   public get HostProvider(): IMetadataProvider | null {
     return this.FormComponent?.ProviderToUse ?? null;
+  }
+
+  /** The structured editor wrote `GenerationPolicy` on the record — let the Brand Kit form's live preview re-render. */
+  public OnPolicyChanged(): void {
+    const form = this.FormComponent;
+    if (form instanceof MJBrandKitFormComponentExtended) {
+      form.OnPreviewFieldChanged();
+    }
   }
 }
 
