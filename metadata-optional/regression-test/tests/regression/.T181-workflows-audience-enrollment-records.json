@@ -1,0 +1,53 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T181 - Workflows Audience Enrollment Records",
+    "Description": "Opens the Data Explorer grid of 'MJ: Workflow Enrollments' and a new-record form without saving, and checks the form's enrollment defaults (Enrollment Source 'Manual', Status 'Active'), that 'List' can be picked as the audience source, and that Status offers the goal-exit and suppression-exit values.",
+    "InputDefinition": "{\n  \"goal\": \"You start on the Data Explorer grid of the 'Workflow Enrollments' entity (if it does not show, navigate to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Workflow%20Enrollments). Wait until the grid renders with its column headers; it may hold no rows. Click the New Record button as the only action of that step. A new Workflow Enrollments form opens. Check that the Enrollment Source field shows 'Manual' and the Status field shows 'Active'. Open the Enrollment Source dropdown as the only action of that step, and on the next step pick 'List'. Then open the Status dropdown as the only action of that step and leave it OPEN: its option list shows values such as 'Active', 'Waiting', 'Completed', 'Exited Goal', 'Exited Suppressed', 'Failed' and 'Cancelled'. Do NOT fill any other field and do NOT click 'Save Changes'. SUCCESS is this state: the new Workflow Enrollments form shows Enrollment Source 'List' and the open Status dropdown lists 'Exited Goal' and 'Exited Suppressed'. Pages can take 10-30s to load — wait, do not navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Workflow%20Enrollments\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t181@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 25,\n  \"judgeValidationCriteria\": [\n    \"The Workflow Enrollments grid of Data Explorer rendered with its column headers, and a new Workflow Enrollments form opened from it\",\n    \"The new form shows Enrollment Source 'List', and the Status field holds its default value 'Active'\",\n    \"The open Status dropdown lists 'Exited Goal' and 'Exited Suppressed' among its options\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 25,
+      "maxExecutionTime": 360000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.6,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.4,
+          "config": {
+            "maxSteps": 25
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.6,
+        "step-count": 0.4
+      }
+    },
+    "Status": "Active",
+    "Tags": "P2,regression,workflows,marketing",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "8024B0D4-43F3-4470-B313-C5D07DCB61B4"
+  }
+}

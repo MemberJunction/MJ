@@ -1,0 +1,53 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T180 - Visitors And Engagement Events",
+    "Description": "Read-only inspection: opens the Data Explorer grid of 'MJ: Visitors' and then the grid of 'MJ: Engagement Events' to check that both render with their visitor and event columns. Engagement events are written only by the server-side ingestion path (the entity has AllowCreateAPI disabled), so the test never creates or edits an event; if a row exists it opens that record read-only and closes it without saving.",
+    "InputDefinition": "{\n  \"goal\": \"This is a READ-ONLY test: never click New Record, Save, Delete or edit any field. You start on the Data Explorer grid of the 'Visitors' entity (if it does not show, navigate to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Visitors). Wait until the Visitors grid renders with its column headers; it may hold no rows. Confirm visitor columns such as 'First Seen At', 'Last Seen At' or 'Status' are present (scroll horizontally if needed). Then navigate to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Engagement%20Events and wait for its grid. Confirm event columns such as 'Event Type', 'Channel', 'Occurred At' or 'Campaign Code' are present; the grid may hold no rows. Engagement events are created only by server-side ingestion, so do NOT try to create one. If the Engagement Events grid has at least one row, open the first row as the only action of that step, wait for the record form, confirm it shows Event Type and Channel values without error, and then return to the grid without changing or saving anything. If the grid is empty, stay on the grid. SUCCESS is this state: both the Visitors grid and the Engagement Events grid rendered with their column headers, and nothing was created, edited or saved, with no error. Pages can take 10-30s to load — wait, do not navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Visitors\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t180@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"The Visitors grid of Data Explorer rendered with visitor column headers (an empty grid is fine)\",\n    \"The Engagement Events grid of Data Explorer rendered with event column headers such as Event Type and Channel (an empty grid is fine)\",\n    \"If an engagement event row existed, its record opened read-only and showed Event Type and Channel without error\",\n    \"No record was created, edited or saved, and no New Record form for Engagement Events was submitted\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 35,
+      "maxExecutionTime": 420000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.6,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.4,
+          "config": {
+            "maxSteps": 35
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.6,
+        "step-count": 0.4
+      }
+    },
+    "Status": "Active",
+    "Tags": "P2,regression,data-explorer,marketing,engagement",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "379A0E8B-B295-4925-AEC8-357703F63CDC"
+  }
+}

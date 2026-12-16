@@ -296,6 +296,9 @@ fails is reported in `Outcomes` and the counts, not in `Success`.
 A send with more recipients than `AsyncThreshold` (default 100) is split into `comms.dispatch` work items of
 `ChunkSize` recipients (default 50) when a work-queue publisher is configured. The result then has
 `IsAsyncRun: true` and no `Outcomes`; read the run's `MJ: Communication Logs` rows for per-recipient results.
+Those rows cover only recipients that reached a log row: a recipient blocked by the compliance gate
+(`NoEndpoint`, `EndpointNotFound`, a suppression or a consent rule) is never logged, so it is invisible in an
+async run (see [section 16.3](#163-audience-sends-sendtoaudience) for the full list and how to account for it).
 
 ### Check before sending
 
@@ -1094,3 +1097,842 @@ Check these against the code before relying on the opposite; they describe the i
 - To preview a regime, enable it with the sender in `Shadow` mode and run representative recipients through
   the gate simulator, which shows the `Shadow mode: would have ...` detail. Sends in `Shadow` mode go out and do
   not record what would have been blocked.
+
+---
+
+## 16. Audience sends, suppression lists, consent bridges and agent endpoints
+
+This section is the developer reference for the APIs that sit on top of the compliance gate: sending to a whole
+audience, keeping a suppression list in step with an `MJ: Lists` segment, recording and importing consent,
+synchronizing consent with an external system of record, addressing AI agents, and accepting delivery webhooks
+from any provider.
+
+### 16.1 Where each API lives
+
+| API | Package | Source |
+|---|---|---|
+| `SendToAudience()` and `CommunicationEngine.Instance.SendToAudience()` | `@memberjunction/communication-engine` | `packages/Communication/engine/src/SendToAudience.ts` |
+| `SuppressionListService` | `@memberjunction/communication-engine` | `packages/Communication/engine/src/SuppressionListService.ts` |
+| `InitiateDoubleOptIn`, `RecordPublicConsent`, `BulkImportConsent`, `SyncExternalConsent` (functions, also `CommunicationEngine.Instance` methods) | `@memberjunction/communication-engine` | `packages/Communication/engine/src/ConsentService.ts` |
+| `BaseCommunicationConsentBridge`, `ExternalConsentDecision`, `ExternalConsentEvalContext`, `ConsentChangeEvent` | `@memberjunction/communication-types` | `packages/Communication/base-types/src/BaseCommunicationConsentBridge.ts` |
+| `StructuredAgentPayload`, `CommunicationJsonObject`, `PrincipalRecordRef` | `@memberjunction/communication-types` | `packages/Communication/base-types/src/DispatchTypes.ts` |
+| `CommsWebhookRouter`, `MountCommsWebhookRouter`, `CreateCommsWebhookRouter`, `CommsWebhookProviderAdapter` | `@memberjunction/server` | `packages/MJServer/src/comms/CommsWebhookRouter.ts`, `CommsWebhookRouterCore.ts` |
+| `AudienceSource` | `@memberjunction/lists-base` | `packages/Lists/base/src/types.ts` |
+
+`@memberjunction/communication-types` is published from `packages/Communication/base-types/`; the
+`packages/Communication/types/` folder contains links to the same source files, not a second package. There is
+no separate `communication-base-types` package — import the bridge base class from
+`@memberjunction/communication-types`.
+
+### 16.2 How the pieces fit
+
+```mermaid
+flowchart TD
+    A["SendToAudience(params)"] --> B["Resolve Source: list, view or adhoc"]
+    B --> C["Subtract ExcludeSources holdouts"]
+    C --> D["Load RecipientField, FullNameField, AdditionalFields"]
+    D --> E["PerRecipientCorrelation per record"]
+    E --> F{"PreviewOnly?"}
+    F -- yes --> P["Return counts and PreviewRecipients, nothing sent"]
+    F -- "no, Envelope given" --> G["Upsert endpoints, then CommunicationEngine.Send"]
+    F -- "no, classic" --> H["SendMessages with ProviderName and Message"]
+    G --> I["Compliance gate per recipient"]
+    I --> J["Suppressions, including list-owned rows"]
+    I --> K["Principal preferences and consent bridges"]
+    I --> L["Agent endpoint: owner principal inheritance"]
+    J --> M["Provider send, log with CorrelationData"]
+    K --> M
+    L --> M
+    M --> N["Provider webhook: POST /comms/webhooks/:provider"]
+    N --> O["comms.activity worker"]
+    O --> Q["Suppressions, preferences, consent audit log"]
+    Q --> R["NotifyConsentBridgesBatch: OnConsentChanged"]
+    S["SuppressionListService.SyncList"] --> J
+    T["InitiateDoubleOptIn / RecordPublicConsent / BulkImportConsent"] --> K
+    U["External system push: SyncExternalConsent"] --> K
+```
+
+### 16.3 Audience sends (`SendToAudience`)
+
+`SendToAudience(args)` is a standalone function; `CommunicationEngine.Instance.SendToAudience(params)` calls it
+with the engine's provider and, when `ContextUser` is omitted, the engine's context user.
+
+**Parameters (`SendAudienceParams`, alias `SendToAudienceParams`)**
+
+| Option | Required | Meaning |
+|---|---|---|
+| `Source` | yes | An `AudienceSource`: `{ kind: 'list', listId }`, `{ kind: 'view', viewId, runtimeParams? }` or `{ kind: 'adhoc', entityName, extraFilter, alternateBaseView? }`. |
+| `ExcludeSources` | no | More `AudienceSource`s whose record IDs are removed before any field is loaded: holdout lists, recent-contact views, campaign suppression segments. An exclude source that resolves records of a different entity makes the call throw. |
+| `RecipientField` | yes | Field holding the address (`'Email'`, `'PhoneNumber'`). Records whose value is empty or whitespace are reported in `Skipped` as `MISSING_RECIPIENT_FIELD`; the value is not otherwise validated here. |
+| `FullNameField` | no | Field copied to `MessageRecipient.FullName`. |
+| `AdditionalFields` | no | Extra fields to load for `PerRecipientCorrelation` or templates. |
+| `PerRecipientCorrelation` | no | `(record, recordId) => CommunicationJsonObject \| undefined`, or a map of record ID to object. Merged over `Envelope.CorrelationData` (per-recipient keys win) and stored on each recipient's `MJ: Communication Logs.CorrelationData`. |
+| `Envelope` + `Payload` | no | Compliance path: dispatches through `CommunicationEngine.Send()`. |
+| `ProviderName` + `ProviderMessageTypeName` + `Message` | no | Classic path: dispatches through `SendMessages()`; `Message.To` is overwritten per recipient. |
+| `Credentials` | no | Per-request provider credentials, forwarded to `SendMessages`. |
+| `PreviewOnly` | no | Resolve, exclude and build the recipient list without sending. |
+| `ContextUser` | yes on the function | Authorization for resolution and sending. |
+| `Provider` | no | Metadata provider scope for resolution and `RunView`. |
+
+**Result (`SendToAudienceResult`)**
+
+| Field | Meaning |
+|---|---|
+| `TotalAudienceSize` | Records the `Source` resolved to, before exclusions |
+| `WillReceiveCount` | **Pre-gate candidates**: records left after exclusions whose `RecipientField` is non-empty. It is not a delivery count — addresses are not validated, and suppressions, preferences, consent bridges and regimes are evaluated afterwards, per recipient, by the gate. Read `SendResult` for what actually happened. |
+| `SkippedCount`, `Skipped` | `AudienceSkipDetail[]` with `Reason`: `EXCLUDED_BY_SOURCE` (removed by `ExcludeSources`), `MISSING_RECIPIENT_FIELD` (empty address) or `INVALID_RECIPIENT_FIELD` (reported for every record of an entity with a composite primary key, which `SendToAudience` does not support; it is not an address-format check) |
+| `ExcludedCount` | Records removed by `ExcludeSources`. **Present only when `ExcludeSources` was supplied** — treat a missing value as "no exclusion sources", not as zero excluded |
+| `Results` | `MessageResult[]` on the classic path; empty in preview and on the compliance path |
+| `SendResult` | The `CommunicationSendResult` on the compliance path |
+| `PreviewRecipients` | `RecordID`, `To`, `FullName`, `CorrelationData`, in preview only |
+| `PreviewOnly` | Echoes the request |
+
+On the compliance path, `SendToAudience` batch-resolves (and creates when missing) the
+`MJ: Communication Endpoints` row for each address and its `MJ: Communication Endpoint Principals` link, then
+passes each recipient as a principal without column-projected `RecordData`, so the principal driver loads
+jurisdiction and attributes from the database exactly as a direct `Send()` would. Exclusions happen before
+the gate; suppressions, preferences and regimes are still enforced per recipient by the gate.
+
+```typescript
+import type { UserInfo } from '@memberjunction/core';
+import { CommunicationEngine, type SendToAudienceResult } from '@memberjunction/communication-engine';
+import type { CommunicationJsonObject, CommunicationRecordData } from '@memberjunction/communication-types';
+
+export interface SummitInviteIDs {
+  AudienceListID: string;
+  HoldoutListID: string;
+  SenderID: string;
+  PreferenceID: string;
+  EmailChannelID: string; // MJ: Communication Base Message Types ID for email
+  SplitTestID: string;
+}
+
+function correlationFor(ids: SummitInviteIDs) {
+  return (record: CommunicationRecordData, recordId: string): CommunicationJsonObject => ({
+    Campaign: 'summit-2027-invite',
+    SplitTestID: ids.SplitTestID,
+    Region: typeof record['Region'] === 'string' ? record['Region'] : null,
+    SubjectRecordID: recordId,
+  });
+}
+
+export async function SendSummitInvite(ids: SummitInviteIDs, contextUser: UserInfo): Promise<SendToAudienceResult> {
+  const engine = CommunicationEngine.Instance;
+  const shared = {
+    Source: { kind: 'list' as const, listId: ids.AudienceListID },
+    ExcludeSources: [{ kind: 'list' as const, listId: ids.HoldoutListID }],
+    RecipientField: 'Email',
+    FullNameField: 'FullName',
+    AdditionalFields: ['Region'],
+    PerRecipientCorrelation: correlationFor(ids),
+    ContextUser: contextUser,
+  };
+
+  const preview = await engine.SendToAudience({ ...shared, PreviewOnly: true });
+  if (preview.WillReceiveCount === 0) {
+    return preview;
+  }
+
+  const result = await engine.SendToAudience({
+    ...shared,
+    Envelope: {
+      SenderID: ids.SenderID,
+      PreferenceID: ids.PreferenceID,
+      MessageClass: 'Marketing',
+      ChannelID: ids.EmailChannelID,
+      CorrelationData: { Campaign: 'summit-2027-invite' },
+    },
+    Payload: {
+      Subject: 'Northstar Labs Summit 2027: your invitation',
+      HTMLBody: '<p>Join Northstar Labs at Summit 2027.</p>',
+    },
+  });
+  if (result.SendResult && !result.SendResult.Success) {
+    throw new Error(result.SendResult.ErrorMessage ?? 'Summit 2027 invite send failed');
+  }
+  return result;
+}
+```
+
+`SendResult.Success` is `false` only when the send could not start (no sender, permission, provider or verified
+domain). Individual recipients the gate blocked or the provider failed leave it `true`; read `BlockedCount`,
+`DeferredCount` and, for inline sends, `Outcomes`. When `SendResult.IsAsyncRun` is `true` the recipients were
+handed to the work queue, `Outcomes` is absent, and per-recipient results arrive later on the
+`MJ: Communication Logs` rows of `SendResult.CommunicationRunID`.
+
+Those log rows are **not** a complete per-recipient record of an async run. Some recipients are stopped before a
+log row is created, and their outcome exists only in the inline `Outcomes` that an async caller never sees:
+
+- Recipients the compliance gate blocks (`NoEndpoint`, `EndpointNotFound`, an active suppression, a consent or
+  jurisdiction rule). `EvaluateEligibility` writes no log, so a blocked recipient leaves no row.
+- Recipients whose log row could not be created or claimed (`Status: 'Failed'`, `Reason` such as
+  `LogCreationFailed`).
+- Every recipient of a chunk refused before it processed anyone (a pre-send check failed or the chunk threw).
+  Such a chunk writes no logs; its `MJ: Communication Run Chunks` row has `Status = 'Failed'` and an
+  `ErrorMessage`.
+
+A missing log row therefore proves neither delivery nor a pending send. Reconcile `TotalCount` against the run's
+logs and its `Failed` chunks, and call `EvaluateEligibility` with the same `Envelope` and recipients before the
+send when you need the blocked recipients and their reasons. (`SendToAudience` with `PreviewOnly: true` does not
+run the compliance gate, so its `WillReceiveCount` does not reveal them.)
+
+### 16.4 Managed suppression lists (`SuppressionListService`)
+
+An `MJ: Communication Suppression Lists` row binds an `MJ: Lists` segment (`ListID`) to suppression scope:
+
+| Field | Meaning |
+|---|---|
+| `Name`, `Description` | Display |
+| `ListID` | The `MJ: Lists` segment whose members are suppressed. "Member" means any `MJ: List Details` row whose `Status` is **not** `Disabled`, `Rejected` or `Error` — so `Active`, `Pending`, `Complete`, `Other` and a blank status all count, not only `Active` |
+| `Reason` | `Admin Block` or `Policy`. A `Policy` list creates `Policy` suppressions only when the sync is given a `SuppressionPolicyID`; without one, its new rows are written with `Reason = 'Admin Block'` (still `Source = 'Policy'`) |
+| `CommunicationSenderID`, `CommunicationPreferenceID`, `BaseMessageTypeID` | Optional scope copied to every suppression the list creates; `null` means all |
+| `AutoSync` | Include in `SyncAllActiveLists` |
+| `LastSyncedAt` | Set at the end of every sync that reaches the write phase — **including one that collected per-member `Errors`**. It is not set by a skipped or aborted sync. A recent `LastSyncedAt` therefore does not prove the last sync was clean; check `Success` and `Errors` |
+| `Status` | `Active`, `Paused` or `Disabled` |
+
+`SuppressionListService.Instance.SyncList(suppressionListID, contextUser, options?)` (or the static
+`SuppressionListService.SyncList`) performs a delta sync:
+
+- Members that are new to the list get an active `MJ: Communication Suppressions` row with
+  `CommunicationSuppressionListID` set to the list.
+- Members that left the list (or whose `MJ: List Details` status is `Disabled`, `Rejected` or `Error`) have
+  **only** rows owned by that same `CommunicationSuppressionListID` revoked (`Status = 'Revoked'`). Every other
+  status — `Active`, `Pending`, `Complete`, `Other` — keeps the record suppressed. A segment that parks
+  not-yet-approved or finished members in `Pending` or `Complete` therefore suppresses them too; move them to
+  `Disabled` (or remove the row) when they should become reachable again.
+- Rows with no `CommunicationSuppressionListID` — unsubscribes, bounces, complaints, admin blocks, policy
+  blocks — and rows owned by other lists are never touched.
+- On a provider with real entity transactions, every suppression write and its
+  `MJ: Communication Consent Audit Logs` row commit together. On a provider without them the service writes the
+  suppression, then the audit row, and on an audit failure runs a best-effort compensating delete or restore;
+  that compensation is not atomic and can itself fail (it is logged), leaving a suppression without its audit
+  row to reconcile. Per-member errors are collected in `Errors`; the rest of the sync continues.
+- Reads are complete or nothing: a partial read aborts before any revoke, so a large list can never lose
+  suppressions to a truncated page.
+
+`SyncSuppressionListOptions`: `Provider`, `SuppressionPolicyID`, `Force`, `Now`. Without `Force`, any list whose
+`Status` is not `Active` is skipped (`Success: true`, `Skipped: true`, `SkipReason`). `Force: true` syncs the list
+whatever its status — `Paused` **and** `Disabled` — so reserve it for deliberate operator action.
+`SyncSuppressionListResult`: `Success`, `SuppressionListID`, `ListID`, `Skipped`, `SkipReason`, `AddedCount`,
+`RevokedCount`, `UnchangedCount`, `TotalMemberCount`, `SyncedAt`, `Errors`.
+`SyncAllActiveLists(contextUser, options?)` runs every `Status = 'Active'` and `AutoSync = 1` list and returns one
+result per list. Nothing in the framework calls it on a timer; schedule it from your host (a scheduled job or
+a Record Process) at the cadence your lists change.
+
+```typescript
+import { Metadata, type UserInfo } from '@memberjunction/core';
+import type { MJCommunicationSuppressionListEntity } from '@memberjunction/core-entities';
+import { SuppressionListService, type SyncSuppressionListResult } from '@memberjunction/communication-engine';
+
+export async function CreateAndSyncPartnerBlockList(
+  partnerListID: string,
+  marketingPreferenceID: string,
+  contextUser: UserInfo,
+): Promise<SyncSuppressionListResult> {
+  const md = new Metadata();
+  const list = await md.GetEntityObject<MJCommunicationSuppressionListEntity>('MJ: Communication Suppression Lists', contextUser);
+  list.NewRecord();
+  list.Name = 'Northstar Labs partner contacts';
+  list.Description = 'Partners are invited directly, never through Summit 2027 marketing sends.';
+  list.ListID = partnerListID;
+  list.Reason = 'Admin Block';
+  list.CommunicationPreferenceID = marketingPreferenceID;
+  list.AutoSync = true;
+  list.Status = 'Active';
+  if (!(await list.Save())) {
+    throw new Error(`Suppression list save failed: ${list.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+  }
+
+  const result = await SuppressionListService.Instance.SyncList(list.ID, contextUser);
+  // Success is false when any member failed, even though the other members were written.
+  if (!result.Success || result.Errors.length > 0) {
+    throw new Error(`Suppression list sync incomplete: ${result.Errors.join('; ')}`);
+  }
+  return result;
+}
+```
+
+### 16.5 Consent lifecycle APIs
+
+Each write saves `MJ: Communication Principal Preferences` and an immutable `MJ: Communication Consent Audit Logs`
+row together — in one transaction on a provider with entity transactions; on a provider without them, with a
+best-effort compensating rollback that is not atomic — and then notifies applicable consent bridges. Each is
+also a method on `CommunicationEngine.Instance` taking `(params, contextUser?)`.
+
+| Function | Use it for | Key parameters | Key results |
+|---|---|---|---|
+| `InitiateDoubleOptIn` | A signup that must be confirmed by email | `Principal`, `PreferenceID`, `SenderID`, `ConsentSource` (default `'Signup Form'`), `ConsentText`, `ConfirmationBaseURL`, `Force`, `IPAddress`, `UserAgent` | `ConfirmationToken`, `ConfirmationURL` (`<base>/comms/confirm/<token>`), `State`, `AlreadyConfirmed`, `SkippedAsStale`, `AuditLogID` |
+| `RecordPublicConsent` | A self-service opt-in or opt-out | `Principal`, `PreferenceID`, `State` (`'Opted In'` or `'Opted Out'`), `RequireDoubleOptIn`, `OptInMethod`, `ConsentText`, `ExpiresAt`, `Force` | `State`, `ConfirmationToken`/`ConfirmationURL` when double opt-in was delegated, `SkippedAsStale` |
+| `BulkImportConsent` | Migrating historical consent | `Items: BulkConsentImportItem[]`, `RecordAuditForOlderEntries` (default `true`), `NotifyBridges` (default `true`) | `Success`, `TotalProcessed`, `ImportedCount`, `AuditEntriesCreated`, `SkippedStaleCount`, `ErrorCount`, `Errors` (`Index`, `Message`) |
+| `SyncExternalConsent` | Applying a change pushed by an external system | a `ConsentChangeEvent` with `OriginBridgeKey`, plus `SyncExternalConsentOptions` | `Applied`, `Reason` (`StaleTimestamp`, `NoChange`, `MissingOriginBridgeKey`, ...), `NotifiedBridgeKeys`, `SkippedOriginBridgeKey`, `BridgeErrors` |
+
+Recency and `Force` are handled per operation. "Stale" means older than the stored `max(ConsentAt, ConfirmedAt)`:
+
+| Operation | Stale change | Existing `'Opted In'` row | `Force` |
+|---|---|---|---|
+| `InitiateDoubleOptIn` | Not applied: `SkippedAsStale` | Left alone: `AlreadyConfirmed`, no new token | Bypasses both checks and starts a new `Pending` with a new token |
+| `RecordPublicConsent` `'Opted In'` | Not applied: `SkippedAsStale` | Overwritten by a non-stale opt-in | Bypasses the recency check |
+| `RecordPublicConsent` `'Opted Out'` | **Always applied** — clamped to the stored timestamp (the requested time is kept on the audit row as `RequestedConsentAt`) | Overwritten | Not needed |
+| `RecordPublicConsent` `'Opted In'` with `RequireDoubleOptIn` | Delegates to `InitiateDoubleOptIn` | As `InitiateDoubleOptIn` | Passed through |
+| `SyncExternalConsent` | Not applied: `Applied: false`, `Reason: 'StaleTimestamp'` — opt-outs included | Overwritten by a non-stale change; an identical state and timestamp is `NoChange` | No `Force` option |
+| `BulkImportConsent` item | Not applied to live state (counted in `SkippedStaleCount`) — opt-outs included; an audit-only row is still appended when `RecordAuditForOlderEntries` is on | Overwritten by a non-stale item — **including one whose `ConsentAt` equals the stored timestamp** | No `Force` option |
+
+Staleness is a **strictly-older** comparison: a change whose timestamp equals the stored
+`max(ConsentAt, ConfirmedAt)` is not stale and is applied (only `SyncExternalConsent` short-circuits an equal
+timestamp, and only when the state is also identical). Two different decisions recorded at the same instant are
+therefore resolved by whichever write lands last, not by which one was "first".
+
+Other rules:
+
+- **Confirmation tokens.** Only `InitiateDoubleOptIn` mints a live confirmation token. A successful confirmation
+  (`POST /comms/confirm/:token`) moves the row to `Opted In` and **keeps** the token on the row, so a repeated
+  visit to the same link is recognized and answered as already confirmed without writing anything. Every later
+  consent transition — `RecordPublicConsent`, `SyncExternalConsent`, a `BulkImportConsent` item that is applied —
+  clears `ConfirmationToken`, so a consumed or superseded token can never be reactivated.
+- **`Pending` is always double opt-in.** An explicit `OptInMethod: 'Single'` on a `Pending` state is rejected;
+  `Pending` rows default to `OptInMethod = 'Double'` and `ConfirmedAt = null`.
+- **Bulk imports commit item by item.** `BulkImportConsent` validates every item's dates first (invalid items
+  are reported in `Errors` and never written), then replays the valid items in ascending `ConsentAt` order.
+  Each item commits on its own, so the call can **partially commit**: `Success` is `false` whenever any item
+  failed, while every item before and after it that succeeded stays written. Inspect `Errors` by `Index`, fix
+  those items and re-import only them. Within one call, items with the same `ConsentAt` for the same
+  principal, preference and sender are applied in their array order, so the last one wins. Bridges are notified
+  once, after the loop, with each principal-preference-sender's final applied state.
+- **Re-importing an applied item can reverse a later decision.** Replay is not idempotent against changes made
+  since the first import, and even an identical item is written again with a new audit row. Example: an import
+  applies `'Opted In'` with `ConsentAt` T (and no later `ConfirmedAt`); the recipient then unsubscribes
+  through `RecordPublicConsent` with a requested time earlier than T, which is clamped to T and stored as
+  `'Opted Out'` at T. Re-importing the original `'Opted In'` item at T is **not** stale (T is not strictly older
+  than T), so it overwrites the opt-out and re-subscribes the recipient. Any other write that lands at exactly
+  the item's `ConsentAt` is exposed the same way. Before replaying, re-import only the failed `Errors[].Index`
+  items, never the whole file, and for each item read the current `MJ: Communication Principal Preferences` row:
+  when its effective timestamp equals the item's `ConsentAt` and its `State` differs, reconcile the conflicting
+  decisions first (an opt-out normally wins) and drop or correct the item instead of replaying it. An item older
+  than the stored timestamp is skipped as stale and only appends an audit-only row when
+  `RecordAuditForOlderEntries` is on.
+
+The confirmation message itself is an ordinary `Transactional` send. Three details decide whether it reaches the
+right inbox and whether you can tell:
+
+- **Address the endpoint you verified, not a raw address.** An `Endpoint: { Address }` that matches no existing
+  `MJ: Communication Endpoints` row for the channel silently falls back to the principal's **first** resolved
+  endpoint, so a typed signup address the principal record does not hold would send the confirmation to a
+  different address. Resolve the principal's endpoints with `ResolveEndpoints`, require the one whose hash
+  matches the signup address, and pass its `CommunicationEndpointID`. Do this **before** calling
+  `InitiateDoubleOptIn`, which writes a `Pending` row and an audit entry as soon as it succeeds.
+- **Branch on each `InitiateDoubleOptIn` outcome separately.** `AlreadyConfirmed: true` means the row is already
+  `Opted In`; `SkippedAsStale: true` means a newer stored decision won. Neither writes anything or returns a
+  `ConfirmationURL`, and they need different handling. A successful start with no `ConfirmationURL` means the
+  `ConfirmationBaseURL` was empty: the `Pending` row and token were saved but there is no link to send.
+- **`Send().Success` is not delivery.** It is `false` only when the send could not start; a recipient the gate
+  blocked or the provider failed leaves it `true`. Inspect the inline `Outcomes`, or, when `IsAsyncRun` is
+  `true`, record `CommunicationRunID` and follow the run's `MJ: Communication Logs` rows — remembering that a
+  gate-blocked recipient never gets a log row (section 16.3), so a confirmation that never shows up in the logs
+  may have been blocked rather than delayed.
+
+```typescript
+import type { UserInfo } from '@memberjunction/core';
+import type { MJCommunicationPrincipalPreferenceEntity } from '@memberjunction/core-entities';
+import { CommunicationEngine, NormalizeEndpointAddress } from '@memberjunction/communication-engine';
+import type { PrincipalRecordRef, ResolvedEndpoint, SendOutcomeStatus } from '@memberjunction/communication-types';
+
+export interface NewsletterSignup {
+  Principal: PrincipalRecordRef;
+  Email: string;
+  PreferenceID: string;   // "Summit 2027 updates"
+  SenderID: string;
+  EmailChannelID: string;
+  IPAddress: string | null;
+  UserAgent: string | null;
+}
+
+export type ConfirmationDispatch =
+  | { Kind: 'AlreadyConfirmed' }
+  | { Kind: 'SkippedAsStale'; State?: MJCommunicationPrincipalPreferenceEntity['State'] }
+  | { Kind: 'Dispatched'; Status: SendOutcomeStatus; CommunicationLogID?: string }
+  | { Kind: 'QueuedAsync'; CommunicationRunID?: string };
+
+/** Inline outcomes that mean the provider accepted the message or it is scheduled. */
+const DISPATCHED_STATUSES: ReadonlySet<SendOutcomeStatus> = new Set<SendOutcomeStatus>(['Sent', 'Queued', 'Deferred']);
+
+async function resolveSignupEndpoint(signup: NewsletterSignup, contextUser: UserInfo): Promise<ResolvedEndpoint> {
+  const wanted = NormalizeEndpointAddress(signup.Email, 'email');
+  if (!wanted) {
+    throw new Error('The signup email address is empty');
+  }
+  const byPrincipal = await CommunicationEngine.Instance.ResolveEndpoints([signup.Principal], signup.EmailChannelID, contextUser);
+  for (const endpoints of byPrincipal.values()) {
+    const match = endpoints.find((endpoint) => endpoint.ValueHash === wanted.ValueHash);
+    if (match) {
+      return match;
+    }
+  }
+  throw new Error('The signup address is not an address of this principal; the confirmation was not sent');
+}
+
+export async function StartSummitNewsletterOptIn(
+  signup: NewsletterSignup,
+  contextUser: UserInfo,
+): Promise<ConfirmationDispatch> {
+  const engine = CommunicationEngine.Instance;
+  // Verify the typed address belongs to this principal BEFORE writing anything: a mismatch must not
+  // leave a Pending row and an audit entry behind.
+  const endpoint = await resolveSignupEndpoint(signup, contextUser);
+
+  const optIn = await engine.InitiateDoubleOptIn(
+    {
+      Principal: signup.Principal,
+      PreferenceID: signup.PreferenceID,
+      SenderID: signup.SenderID,
+      ConsentText: 'Send me Northstar Labs Summit 2027 updates.',
+      ConfirmationBaseURL: 'https://api.northstar-demo.example',
+      IPAddress: signup.IPAddress,
+      UserAgent: signup.UserAgent,
+    },
+    contextUser,
+  );
+  if (!optIn.Success) {
+    throw new Error(optIn.ErrorMessage ?? 'Double opt-in could not be started');
+  }
+  if (optIn.AlreadyConfirmed) {
+    // The row is already 'Opted In'; nothing was written and no new token was minted.
+    return { Kind: 'AlreadyConfirmed' };
+  }
+  if (optIn.SkippedAsStale) {
+    // The stored decision is newer than this request; nothing was written and no URL was built.
+    return { Kind: 'SkippedAsStale', State: optIn.State };
+  }
+  if (!optIn.ConfirmationURL) {
+    // A Pending row and token were saved, but no URL could be built (empty ConfirmationBaseURL).
+    throw new Error('Double opt-in started without a ConfirmationURL; check ConfirmationBaseURL');
+  }
+
+  const sent = await engine.Send(
+    {
+      Envelope: { SenderID: signup.SenderID, MessageClass: 'Transactional', ChannelID: signup.EmailChannelID },
+      Payload: {
+        Subject: 'Confirm your Summit 2027 updates',
+        HTMLBody: `<p><a href="${optIn.ConfirmationURL}">Confirm your subscription</a></p>`,
+      },
+      Recipients: [{ Principal: signup.Principal, Endpoint: { CommunicationEndpointID: endpoint.CommunicationEndpointID } }],
+    },
+    contextUser,
+  );
+  if (!sent.Success) {
+    throw new Error(sent.ErrorMessage ?? 'The confirmation send could not start');
+  }
+  if (sent.IsAsyncRun) {
+    return { Kind: 'QueuedAsync', CommunicationRunID: sent.CommunicationRunID };
+  }
+  const outcome = sent.Outcomes?.[0];
+  if (!outcome || !DISPATCHED_STATUSES.has(outcome.Status)) {
+    throw new Error(`Confirmation email not sent: ${outcome?.Status ?? 'no outcome'} ${outcome?.Reason ?? ''}`.trim());
+  }
+  return { Kind: 'Dispatched', Status: outcome.Status, CommunicationLogID: outcome.CommunicationLogID };
+}
+```
+
+`GET /comms/confirm/:token` shows a confirmation button and `POST /comms/confirm/:token` completes it (section 8);
+the preference becomes `Opted In` with `ConfirmedAt` and its own `Confirmed` audit entry, and bridges are
+notified after the response is sent. The token stays on the confirmed row, so a second `POST` reports
+`AlreadyConfirmed` and writes nothing; the next consent transition clears it.
+
+### 16.6 External consent bridges (`BaseCommunicationConsentBridge`)
+
+A bridge lets an external system of record (a CRM, an association management system, a consent platform)
+take part in every compliance decision without MemberJunction knowing its schema. Bridges are discovered only
+through `MJGlobal.Instance.ClassFactory`.
+
+| Member | Contract |
+|---|---|
+| `BridgeKey` (getter) | Stable unique key, also the `@RegisterClass` key and the echo-loop guard. |
+| `AppliesToEntity(entityID, entityName?)` | Return `true` for the principal entities this bridge governs. |
+| `EvaluateExternalConsent(ctx, contextUser)` | Return `ExternalConsentDecision` (`State`: `'Opted In'`, `'Opted Out'`, `'Pending'` or `'Unknown'`, plus `ConsentAt`, `Reason`, `Source`, `Metadata`). `'Unknown'` defers to MemberJunction's own state. |
+| `OnConsentChanged(event, contextUser)` | Receive MemberJunction-side consent changes. Never called for the bridge whose key equals `event.OriginBridgeKey`. |
+
+A bridge is consulted for **every** governed send to a principal of its entity, whatever the preference,
+sender or channel. If the external system holds one consent flag that stands for one MemberJunction scope — say,
+"Summit 2027 updates" email from one sender — the bridge must answer for exactly that scope and return
+`'Unknown'` for everything else. A bridge that maps every preference, sender and channel onto one external
+boolean lets an unrelated opt-in in the CRM supersede an applicable opt-out in MemberJunction, and pushes
+unrelated MemberJunction opt-outs into the CRM. Restrict both directions to explicitly mapped scopes.
+
+How decisions are applied:
+
+- Bridges are discovered once per send (`ConsentBridgeDiscoveryCache`) and evaluated with bounded concurrency
+  (`EvaluateConsentBridgesBatch`). A bridge that throws during creation, `BridgeKey` or `AppliesToEntity` is
+  isolated and the others still run.
+- Each evaluation has a timeout (`DEFAULT_BRIDGE_EVAL_TIMEOUT_MS`, 5,000 ms). A timeout or exception counts as
+  `'Opted Out'` — bridges fail closed.
+- An external `'Opted In'` overrides a local `'Opted Out'` or `'Pending'` row only when its `ConsentAt` is
+  strictly newer than the local `max(ConsentAt, ConfirmedAt)`; equal or missing timestamps fail closed. It
+  never overrides a local `User Unsubscribe` suppression, and it never fabricates double opt-in or consent-text
+  evidence, so `RequireDoubleOptIn` and `ConsentEvidence` rules still fail closed.
+- Decisions are recorded on the audit snapshot as `ExternalBridgeDecisions`, each tagged with its `BridgeKey`
+  and `Principal`.
+- Notifications (`NotifyConsentBridgesBatch`) have their own timeout (`DEFAULT_BRIDGE_NOTIFY_TIMEOUT_MS`,
+  5,000 ms); public confirmation and preference-center changes notify after the HTTP response finishes.
+
+```typescript
+import type { UserInfo } from '@memberjunction/core';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import {
+  BaseCommunicationConsentBridge,
+  type ConsentChangeEvent,
+  type ExternalConsentDecision,
+  type ExternalConsentEvalContext,
+} from '@memberjunction/communication-types';
+
+/** Your own typed client for the external CRM; not part of MemberJunction. */
+export interface CrmConsentClient {
+  GetEmailConsent(contactID: string): Promise<{ OptedIn: boolean; ChangedAt: Date } | null>;
+  SetEmailConsent(contactID: string, optedIn: boolean, changedAt: Date): Promise<void>;
+}
+
+/** The single MemberJunction consent scope the CRM's email flag stands for. */
+export interface CrmEmailConsentScope {
+  PreferenceID: string;   // MJ: Communication Preferences ID, e.g. "Summit 2027 updates"
+  SenderID: string;       // MJ: Communication Senders ID whose consent the flag records
+  EmailChannelID: string; // MJ: Communication Base Message Types ID for email
+}
+
+export const NORTHSTAR_CRM_BRIDGE_KEY = 'northstar-crm';
+const CONTACT_ENTITY_NAME = 'Contacts';
+
+function sameID(value: string | null | undefined, expected: string): boolean {
+  return typeof value === 'string' && UUIDsEqual(value, expected);
+}
+
+@RegisterClass(BaseCommunicationConsentBridge, NORTHSTAR_CRM_BRIDGE_KEY)
+export class NorthstarCrmConsentBridge extends BaseCommunicationConsentBridge {
+  public static Client: CrmConsentClient | null = null;
+  public static Scope: CrmEmailConsentScope | null = null;
+
+  public get BridgeKey(): string {
+    return NORTHSTAR_CRM_BRIDGE_KEY;
+  }
+
+  public AppliesToEntity(_entityID: string, entityName?: string): boolean {
+    return entityName === CONTACT_ENTITY_NAME;
+  }
+
+  public async EvaluateExternalConsent(ctx: ExternalConsentEvalContext, _contextUser: UserInfo): Promise<ExternalConsentDecision> {
+    const client = NorthstarCrmConsentBridge.Client;
+    const scope = NorthstarCrmConsentBridge.Scope;
+    const inScope =
+      scope !== null &&
+      sameID(ctx.PreferenceID, scope.PreferenceID) &&
+      sameID(ctx.SenderID, scope.SenderID) &&
+      sameID(ctx.ChannelID, scope.EmailChannelID);
+    if (!client || !inScope || ctx.MessageClass === 'Transactional') {
+      return { State: 'Unknown' }; // no opinion outside the one mapped scope
+    }
+    const consent = await client.GetEmailConsent(ctx.Principal.RecordID);
+    if (!consent) {
+      return { State: 'Unknown' };
+    }
+    return {
+      State: consent.OptedIn ? 'Opted In' : 'Opted Out',
+      ConsentAt: consent.ChangedAt,
+      Source: 'Northstar CRM',
+    };
+  }
+
+  public async OnConsentChanged(event: ConsentChangeEvent, _contextUser: UserInfo): Promise<void> {
+    const client = NorthstarCrmConsentBridge.Client;
+    const scope = NorthstarCrmConsentBridge.Scope;
+    // Push only changes to the mapped preference and sender. A null ChannelID means "all channels",
+    // which includes email; a change scoped to another channel is ignored. Sender-global (null SenderID)
+    // and preference-global changes are deliberately not mapped onto the CRM flag.
+    const inScope =
+      scope !== null &&
+      sameID(event.PreferenceID, scope.PreferenceID) &&
+      sameID(event.SenderID, scope.SenderID) &&
+      (event.ChannelID == null || sameID(event.ChannelID, scope.EmailChannelID));
+    if (!client || !inScope || event.State === 'Pending') {
+      return;
+    }
+    await client.SetEmailConsent(event.Principal.RecordID, event.State === 'Opted In', event.ConsentAt);
+  }
+}
+```
+
+When the CRM pushes a change to you, apply it with `SyncExternalConsent`, setting `OriginBridgeKey` so the
+change is not echoed back to the CRM. Apply it to the **same** mapped scope, including its sender: a preference
+row is keyed by principal, preference **and** sender, so dropping `SenderID` would write a sender-global row
+instead of the one the CRM flag represents:
+
+```typescript
+import type { UserInfo } from '@memberjunction/core';
+import { CommunicationEngine, type SyncExternalConsentResult } from '@memberjunction/communication-engine';
+import type { PrincipalRecordRef } from '@memberjunction/communication-types';
+import { NORTHSTAR_CRM_BRIDGE_KEY, type CrmEmailConsentScope } from './NorthstarCrmConsentBridge';
+
+export async function ApplyCrmOptOut(
+  principal: PrincipalRecordRef,
+  scope: CrmEmailConsentScope,
+  changedAt: Date,
+  contextUser: UserInfo,
+): Promise<SyncExternalConsentResult> {
+  const result = await CommunicationEngine.Instance.SyncExternalConsent(
+    {
+      Principal: principal,
+      PreferenceID: scope.PreferenceID,
+      SenderID: scope.SenderID,
+      ChannelID: scope.EmailChannelID,
+      State: 'Opted Out',
+      ConsentAt: changedAt,
+      Source: 'API',
+      OriginBridgeKey: NORTHSTAR_CRM_BRIDGE_KEY,
+    },
+    contextUser,
+  );
+  if (!result.Success) {
+    throw new Error(result.ErrorMessage ?? `External consent sync failed: ${result.Reason ?? 'unknown'}`);
+  }
+  // Applied: false with Reason 'StaleTimestamp' or 'NoChange' is a successful no-op, not an error.
+  return result;
+}
+```
+
+### 16.7 AI agent endpoints (`EndpointKind = 'Agent'`)
+
+`MJ: Communication Endpoints.EndpointKind` is `Human`, `Agent`, `Shared` or `Unknown`. An `Agent` endpoint is an
+address that an AI agent reads on someone's behalf, and carries:
+
+| Field | Meaning |
+|---|---|
+| `AgentProtocol` | `Email`, `SMS`, `A2A`, `MCP`, `Webhook` or `Other` |
+| `OwnerPrincipalEntityID`, `OwnerPrincipalRecordID` | The person or organization the agent acts for |
+| `AgentMetadataJSON` | `AgentCardURL`, `SupportedSchemas`, `AuthScheme`, `CredentialID`, `PreferDualFormat`, `Custom` |
+
+Behavior:
+
+- **The owner's choices bind the agent.** The gate evaluates the owner principal's suppressions, preferences,
+  pending double opt-in, consent expiry and bridge decisions separately from the agent principal's, under
+  these conditions:
+  - **Scope.** Suppressions match the owner like the recipient (same sender chain, channel and preference
+    scope). The owner's preference row is the one for the envelope's `PreferenceID` within the sender chain; an
+    envelope without a `PreferenceID` has no owner preference row to inherit.
+  - **Precedence.** An owner `Opted Out` for the envelope's preference blocks the send whatever its class; an
+    owner `Pending` blocks `Marketing` and `Operational`. An opt-out or block on either side blocks the send, and the agent principal's own opt-in
+    never overrides the owner's opt-out. The one exception is recency: a bridge decision for the **owner**
+    that is `'Opted In'` with a `ConsentAt` strictly newer than the owner's local row supersedes that local
+    `Opted Out` or `Pending`, exactly as for any other principal. A bridge block for the owner is checked
+    before the recipient's own bridge decisions.
+  - **Fallback.** When the agent principal has no preference row, the owner's is used for regime rules,
+    including consent expiry.
+  - **Enforcement mode.** These are ordinary gate decisions, so the sender's `EnforcementMode` applies: under
+    `Shadow` the message is allowed and the would-be reason is kept on the result; under `Off` it is allowed
+    with no reason. Only `Hard Bounce`, `Invalid Address` and `Erased` blocks (from endpoint status or a
+    suppression) are enforced in every mode.
+- **Machine-readable payload.** Set `MessagePayload.AgentPayload` (`StructuredAgentPayload`: `Data`, optional
+  `Schema`, `Protocol`, `Action`, `CorrelationData`). With `PreferDualFormat` not `false`, HTML messages embed a
+  `<script type="application/ld+json" data-mj-agent-payload="true">` block beside the human body, and plain-text
+  messages append the JSON envelope. With `PreferDualFormat: false`, the message is the JSON envelope, with the
+  required unsubscribe URL and postal address inside it and the compliance footer after it.
+- **Headers.** Agent sends add `X-MJ-Endpoint-Kind: Agent`, `X-MJ-Agent-Protocol` and `X-MJ-Agent-Schema`
+  (sanitized; control characters and overlong values fall back to safe defaults).
+- **No leakage.** Only the caller's `AgentPayload.CorrelationData` goes into the envelope; the log's internal
+  `CorrelationData` does not.
+
+```typescript
+import type { MessagePayload } from '@memberjunction/communication-types';
+
+export const SummitAgendaPayload: MessagePayload = {
+  Subject: 'Summit 2027 agenda update',
+  HTMLBody: '<p>The Summit 2027 keynote moved to 9:30.</p>',
+  AgentPayload: {
+    Schema: 'https://schema.org/Event',
+    Action: 'UpdateCalendar',
+    Data: {
+      name: 'Northstar Labs Summit 2027 keynote',
+      startDate: '2027-05-12T09:30:00-05:00',
+      organizer: 'Northstar Labs',
+    },
+    CorrelationData: { Campaign: 'summit-2027-agenda' },
+  },
+};
+```
+
+### 16.8 Provider delivery webhooks (`/comms/webhooks/:provider`)
+
+`CreateCommsWebhookHandler` mounts `CreateCommsWebhookRouter` under `/comms/webhooks`, so MJAPI serves:
+
+| Route | Verification key source |
+|---|---|
+| `POST /comms/webhooks/:provider/:credentialId` | The `MJ: Credentials` row named in the URL |
+| `POST /comms/webhooks/:provider` | The provider's default (for SendGrid, `COMMUNICATION_VENDOR_WEBHOOK_KEY__SENDGRID`) |
+
+`:provider` is a slug (`^[a-z0-9][a-z0-9_-]{1,39}$`, case-insensitive). A request is resolved in this order:
+
+1. **Registered adapters.** `sendgrid` is built in. Add more through `CommsWebhookRouterOptions.Providers` (or
+   `CreateCommsWebhookHandler`'s `WebhookProviders`), or `RegisterProvider(adapter)` on a `CommsWebhookRouter`.
+2. **Dynamic providers.** Otherwise the slug is matched against the loaded `MJ: Communication Providers` by
+   name, and that provider's `BaseCommunicationProvider.ParseNotification` parses the request. Two kinds of
+   request are distinguished:
+   - **Notifications** must report `SignatureValid: true`; anything else is `401`. Their normalized
+     `ActivityEvents` are published to `comms.activity` with `Source: 'provider-webhook'`.
+   - **Endpoint-validation handshakes** (`ParseNotification` returns a `Handshake`) are answered with the
+     provider's echo response and publish nothing. An explicitly invalid signature is still `401`. An
+     unsigned handshake is accepted only when the provider's `GetSubscriptionCapabilities().RequiresEndpointValidation`
+     is `true` **and** the request carries no notifications; its response is forced to `text/plain`. A
+     provider that does not declare `RequiresEndpointValidation` gets no unsigned handshake, and a validation
+     request never doubles as a channel for unsigned notifications.
+3. Neither: `404`.
+
+Responses carry `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. The router reads the raw body
+itself (limit 10 MB), so mount `/comms` before any global JSON body parser, or keep the raw bytes on
+`req.rawBody`, or signature verification fails. Large SendGrid batches are split into queue-sized chunks.
+
+A host that is not MJAPI can mount the router on its own app through `ApiRoute()` with
+`MountCommsWebhookRouter(app, options)` or `new CommsWebhookRouter(options).Mount(app)`.
+
+The `comms.activity` worker reads a `provider-webhook` item's `RawBody` as a JSON array of
+`NormalizedActivityEvent`s, so an adapter verifies the signature, normalizes the provider's events itself, and
+publishes the normalized array:
+
+Validate everything before publishing: the signature's format and value, that the body is JSON at all, and each
+event's field types, event mapping and timestamp. A malformed body gets a controlled `400`, and nothing is
+published unless the whole batch is valid:
+
+```typescript
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import type { CommunicationJsonValue, NormalizedActivityEvent } from '@memberjunction/communication-types';
+import type {
+  CommsWebhookDispatchResponse,
+  CommsWebhookProviderAdapter,
+  CommsWebhookRequestContext,
+} from '@memberjunction/server';
+
+/** The provider's own event shape (illustrative). */
+interface AcmeMailEvent {
+  id: string;
+  type: AcmeMailEventType;
+  email: string;
+  messageId: string;
+  timestamp: number; // Unix seconds
+}
+type AcmeMailEventType = 'delivered' | 'bounce' | 'complaint';
+
+const ACME_EVENT_TYPES: Readonly<Record<AcmeMailEventType, NormalizedActivityEvent['EventType']>> = {
+  delivered: 'Delivered',
+  bounce: 'Hard Bounce',
+  complaint: 'Spam Complaint',
+};
+
+/** Acme signs with hex-encoded HMAC-SHA256: exactly 64 hex characters. */
+const ACME_SIGNATURE_PATTERN = /^[0-9a-f]{64}$/i;
+/** Tolerated clock skew for event timestamps that claim to be in the future (5 minutes). */
+const ACME_MAX_FUTURE_SKEW_SECONDS = 5 * 60;
+
+function isAcmeEventType(value: string): value is AcmeMailEventType {
+  return Object.prototype.hasOwnProperty.call(ACME_EVENT_TYPES, value);
+}
+
+function toAcmeMailEvent(item: CommunicationJsonValue, nowSeconds: number): AcmeMailEvent | null {
+  if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+    return null;
+  }
+  const { id, type, email, messageId, timestamp } = item;
+  if (typeof id !== 'string' || id.trim().length === 0) return null;
+  if (typeof type !== 'string' || !isAcmeEventType(type)) return null;
+  if (typeof email !== 'string' || !email.includes('@')) return null;
+  if (typeof messageId !== 'string' || messageId.trim().length === 0) return null;
+  if (typeof timestamp !== 'number' || !Number.isInteger(timestamp) || timestamp <= 0) return null;
+  if (timestamp > nowSeconds + ACME_MAX_FUTURE_SKEW_SECONDS) return null;
+  return { id, type, email, messageId, timestamp };
+}
+
+function signatureMatches(secret: string, rawBody: Buffer, signature: string): boolean {
+  if (!ACME_SIGNATURE_PATTERN.test(signature)) {
+    return false;
+  }
+  const expected = Buffer.from(createHmac('sha256', secret).update(rawBody).digest('hex'), 'utf8');
+  const supplied = Buffer.from(signature.toLowerCase(), 'utf8');
+  return expected.length === supplied.length && timingSafeEqual(expected, supplied);
+}
+
+function parseJson(rawBody: Buffer): CommunicationJsonValue | undefined {
+  try {
+    const parsed: CommunicationJsonValue = JSON.parse(rawBody.toString('utf8'));
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+/** `communicationProviderID` is the `MJ: Communication Providers` ID registered for Acme Mail. */
+export function CreateAcmeMailWebhookAdapter(communicationProviderID: string): CommsWebhookProviderAdapter {
+  return {
+    ProviderKey: 'acme-mail',
+    async HandleWebhook(ctx: CommsWebhookRequestContext): Promise<CommsWebhookDispatchResponse> {
+      const secret = await ctx.ResolveWebhookKey(ctx.CredentialID);
+      const signature = ctx.Headers['x-acme-signature'];
+      if (!secret || !signature || !signatureMatches(secret, ctx.RawBody, signature)) {
+        return { Status: 401, Body: { error: 'Invalid signature' } };
+      }
+      const parsed = parseJson(ctx.RawBody);
+      if (parsed === undefined) {
+        return { Status: 400, Body: { error: 'Body is not valid JSON' } };
+      }
+      if (!Array.isArray(parsed)) {
+        return { Status: 400, Body: { error: 'Expected a JSON array' } };
+      }
+      const nowSeconds = ctx.NowSeconds();
+      const items = parsed.map((item) => toAcmeMailEvent(item, nowSeconds));
+      const invalidCount = items.filter((item) => item === null).length;
+      if (invalidCount > 0) {
+        return { Status: 400, Body: { error: `${invalidCount} event(s) are malformed; nothing was accepted` } };
+      }
+      const events: NormalizedActivityEvent[] = items
+        .filter((item): item is AcmeMailEvent => item !== null)
+        .map((item) => ({
+          CommunicationProviderID: communicationProviderID,
+          NormalizedAddress: item.email.trim().toLowerCase(),
+          EventType: ACME_EVENT_TYPES[item.type],
+          OccurredAt: new Date(item.timestamp * 1000),
+          ProviderEventID: item.id,
+          ProviderMessageID: item.messageId,
+          IsMachineEvent: false,
+        }));
+      await ctx.PublishActivity({
+        Source: 'provider-webhook',
+        ProviderKey: ctx.ProviderKey,
+        OccurredAt: new Date(nowSeconds * 1000).toISOString(),
+        RawBody: JSON.stringify(events),
+        SignatureVerifiedAtIngress: true,
+      });
+      return { Status: 202, Body: { accepted: events.length } };
+    },
+  };
+}
+```
+
+An adapter's `ResolveWebhookKey` is the router's (by default the SendGrid key lookup); supply
+`CommsWebhookRouterOptions.ResolveWebhookKey` when your adapter keeps its key elsewhere. When the provider
+already has a `BaseCommunicationProvider` driver, implementing `ParseNotification` there is usually simpler:
+the router's dynamic path then verifies, normalizes and publishes for you.
+
+### 16.9 Checklist for these APIs
+
+- [ ] Audience sends that need consent and suppression enforcement use `Envelope` + `Payload`, not the classic
+      `ProviderName` path.
+- [ ] Holdouts are `ExcludeSources`, not suppressions — a holdout member should stay reachable for other sends.
+- [ ] Send results are read past `Success`: blocked and failed recipients are counted in `BlockedCount` and
+      `Outcomes`, and async runs are followed through their `CommunicationRunID` — reconciling `TotalCount`
+      against the logs and `Failed` run chunks, because gate-blocked recipients leave no log row.
+- [ ] Single-recipient sends to a typed address pass a verified `CommunicationEndpointID`, never a raw
+      `Address` that can fall back to another endpoint.
+- [ ] `SyncAllActiveLists` is scheduled, `Policy` lists are synced with a `SuppressionPolicyID`, and every
+      result's `Success` and `Errors` are checked.
+- [ ] `BulkImportConsent` results are inspected item by item (`Errors[].Index`); failed items are re-imported
+      on their own, after reconciling any item whose `ConsentAt` equals a live row's timestamp with a different
+      `State` — an equal-time replay overwrites, so it can undo a later opt-out.
+- [ ] Consent bridges answer within the 5-second timeout, map only explicitly configured preference, sender
+      and channel scopes, and return `'Unknown'` for everything else.
+- [ ] Every inbound external consent change goes through `SyncExternalConsent` with its `OriginBridgeKey`.
+- [ ] Agent endpoints always have `OwnerPrincipalEntityID` / `OwnerPrincipalRecordID` set, and senders that
+      address agents run with `EnforcementMode = 'Enforce'`.
+- [ ] Webhook routes are mounted before any global body parser, and every custom adapter verifies a
+      signature over the raw body before publishing.
