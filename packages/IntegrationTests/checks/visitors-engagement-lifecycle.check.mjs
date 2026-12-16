@@ -778,6 +778,97 @@ async function ensureActiveJurisdiction(provider, systemUser, code, name, trackC
 }
 
 /**
+ * Exercises the SQL-level OPENJSON (SQL Server) / jsonb_typeof (PostgreSQL) fail-closed
+ * conditional UPDATE guard by mutating `Visitor.Configuration` directly in SQL between
+ * `RecordEnrichment`'s initial read and its conditional `UPDATE`, asserting 0 rows updated
+ * and `Success === false` with `Reason === 'enrichment_opt_out'`.
+ */
+export async function verifySqlLevelEnrichmentConsentRace(provider, visitorsEntity, visitorId, systemUser) {
+    const isPgSql =
+        provider.PlatformKey === 'postgresql' || provider.BuildParameterPlaceholder(0).startsWith('$');
+    const visitorsSchema = visitorsEntity.SchemaName ?? provider.ConfigData?.MJCoreSchemaName ?? '__mj';
+    const visitorsTableRef = provider.QuoteSchemaAndView(
+        visitorsSchema,
+        visitorsEntity.BaseTable ?? 'Visitor',
+    );
+    const qCol = (col) => provider.QuoteIdentifier(col);
+    const pIdx = (idx) => provider.BuildParameterPlaceholder(idx);
+    let raceInjected = false;
+    let observedUpdatedCount = -1;
+    let observedConditionalSql = '';
+
+    const sqlRaceProvider = new Proxy(provider, {
+        get(target, prop) {
+            if (prop === 'ExecuteSQL') {
+                return async (query, params, options, user) => {
+                    if (!raceInjected && typeof query === 'string' && query.includes('EnrichmentProfile')) {
+                        raceInjected = true;
+                        observedConditionalSql = query;
+                        const mutateSql = `UPDATE ${visitorsTableRef} SET ${qCol('Configuration')} = ${pIdx(0)} WHERE ${qCol('ID')} = ${pIdx(1)}`;
+                        await target.ExecuteSQL(
+                            mutateSql,
+                            [
+                                JSON.stringify({ ConsentCategories: { enrichment: null } }),
+                                visitorId,
+                            ],
+                            { isMutation: true },
+                            systemUser,
+                        );
+                        const rows = await target.ExecuteSQL(query, params, options, user);
+                        observedUpdatedCount = Number(rows?.[0]?.UpdatedCount ?? -1);
+                        return rows;
+                    }
+                    return target.ExecuteSQL(query, params, options, user);
+                };
+            }
+            const value = Reflect.get(target, prop, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+        },
+    });
+
+    const sqlRaceEnrich = await CoreVisitorService.Instance.RecordEnrichment(
+        {
+            VisitorID: visitorId,
+            EnrichmentProfile: {
+                Provider: 'Clearbit',
+                MatchedAt: '2026-12-12T15:12:00.000Z',
+                CompanyName: 'Race Blocked Co',
+            },
+        },
+        systemUser,
+        sqlRaceProvider,
+    );
+    assert.equal(raceInjected, true, 'Expected SQL-level race proxy to intercept conditional enrichment UPDATE');
+    assert.equal(
+        observedUpdatedCount,
+        0,
+        'Conditional SQL UPDATE must match 0 rows when ConsentCategories.enrichment is non-boolean',
+    );
+    assert.equal(
+        isPgSql
+            ? observedConditionalSql.includes('jsonb_typeof')
+            : observedConditionalSql.includes('OPENJSON'),
+        true,
+        'Conditional SQL UPDATE must enforce dialect-native JSON type checks (OPENJSON / jsonb_typeof)',
+    );
+    assert.equal(sqlRaceEnrich.Success, false);
+    assert.equal(sqlRaceEnrich.Reason, 'enrichment_opt_out');
+    const reloadedSqlRace = await CoreVisitorService.Instance.FindVisitorByID(
+        visitorId,
+        systemUser,
+        provider,
+        { BypassCache: true },
+    );
+    assert.equal(reloadedSqlRace?.EnrichmentProfile, null);
+    return {
+        raceInjected,
+        observedUpdatedCount,
+        observedConditionalSql,
+        result: sqlRaceEnrich,
+    };
+}
+
+/**
  * Live SQL Server / PostgreSQL dual-database integration check exercising the complete
  * anonymous visitor -> PublicEdgeGuard beacon -> engagement.ingest WorkQueue batch ->
  * bot filtering -> EU opt-in consent gating -> 3P enrichment isolation -> cross-device merge ->
@@ -1470,14 +1561,18 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
             const allowedEnrich = await CoreVisitorService.Instance.RecordEnrichment(
                 {
                     VisitorID: dbAllowedConsent.Visitor.ID,
-                    EnrichmentProfile: { Provider: 'Clearbit', CompanyName: 'Allowed Co' },
+                    EnrichmentProfile: {
+                        Provider: 'Clearbit',
+                        MatchedAt: '2026-12-12T15:10:00.000Z',
+                        CompanyName: 'Allowed Co',
+                    },
                 },
                 systemUser,
                 provider,
             );
-            assert.equal(allowedEnrich.Enriched, true);
+            assert.equal(allowedEnrich.Success, true, allowedEnrich.Reason);
 
-            // Fail-closed SQL ConsentCategories check on real SQL Server OPENJSON / PostgreSQL jsonb_typeof
+            // Fail-closed ConsentCategories check (application-layer evaluation)
             const dbMalformedConsent = await CoreVisitorService.Instance.GetOrCreateVisitor(
                 { RawVisitorKey: `db-malformed-cc-${tag}`, JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
                 systemUser,
@@ -1491,12 +1586,17 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
             const malformedEnrich = await CoreVisitorService.Instance.RecordEnrichment(
                 {
                     VisitorID: dbMalformedConsent.Visitor.ID,
-                    EnrichmentProfile: { Provider: 'Clearbit', CompanyName: 'Must Not Persist' },
+                    EnrichmentProfile: {
+                        Provider: 'Clearbit',
+                        MatchedAt: '2026-12-12T15:11:00.000Z',
+                        CompanyName: 'Must Not Persist',
+                    },
                 },
                 systemUser,
                 provider,
             );
-            assert.equal(malformedEnrich.Enriched, false);
+            assert.equal(malformedEnrich.Success, false);
+            assert.equal(malformedEnrich.Reason, 'category_denied');
             const reloadedMalformed = await CoreVisitorService.Instance.FindVisitorByID(
                 dbMalformedConsent.Visitor.ID,
                 systemUser,
@@ -1504,6 +1604,32 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
                 { BypassCache: true },
             );
             assert.equal(reloadedMalformed?.EnrichmentProfile, null);
+
+            // SQL-level OPENJSON (SQL Server) / jsonb_typeof (PostgreSQL) fail-closed rejection when Configuration
+            // is mutated directly in SQL between the initial read and the conditional UPDATE.
+            if (
+                typeof provider.ExecuteSQL === 'function' &&
+                typeof provider.QuoteSchemaAndView === 'function' &&
+                typeof provider.QuoteIdentifier === 'function' &&
+                typeof provider.BuildParameterPlaceholder === 'function'
+            ) {
+                const dbSqlRaceConsent = await CoreVisitorService.Instance.GetOrCreateVisitor(
+                    { RawVisitorKey: `db-sql-race-cc-${tag}`, JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+                    systemUser,
+                    provider,
+                );
+                createdVisitorIds.push(dbSqlRaceConsent.Visitor.ID);
+                dbSqlRaceConsent.Visitor.Configuration = JSON.stringify({
+                    ConsentCategories: { enrichment: true, analytics: true },
+                });
+                assert.equal(await dbSqlRaceConsent.Visitor.Save(), true);
+                await verifySqlLevelEnrichmentConsentRace(
+                    provider,
+                    visitorsEntity,
+                    dbSqlRaceConsent.Visitor.ID,
+                    systemUser,
+                );
+            }
             recordAssertion('db-uuid-parity-descendant-propagation-and-fail-closed-sql-consent');
         });
 

@@ -1,11 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { UserInfo } from '../../MJCore/dist/index.js';
+import { Metadata, SetProvider, UserInfo } from '../../MJCore/dist/index.js';
 import { VISITORS_ENGAGEMENT_WORLD } from '../world/visitors-engagement-world.mjs';
 import {
     buildVisitorWorldEntityInfos,
     runVisitorEngagementLifecycleCheck,
+    runVisitorEngagementLifecycleDbCheck,
 } from './visitors-engagement-lifecycle.check.mjs';
 
 function evaluateClause(row, clause) {
@@ -101,6 +102,15 @@ function createVisitorWorldProvider(platformKey = 'sqlserver') {
             NewRecord() {
                 state.ID = formatUuid(randomUUID());
             },
+            async Load(id) {
+                const found = (tables[entityName] ?? []).find(
+                    (r) => String(r.ID).toLowerCase() === String(id).toLowerCase(),
+                );
+                if (!found) return false;
+                for (const key of Object.keys(state)) delete state[key];
+                Object.assign(state, found);
+                return true;
+            },
             async Save() {
                 const rows = tables[entityName] ?? [];
                 if (!state.ID) state.ID = formatUuid(randomUUID());
@@ -121,6 +131,12 @@ function createVisitorWorldProvider(platformKey = 'sqlserver') {
                 tables[entityName] = rows;
                 return true;
             },
+            async Delete() {
+                const rows = tables[entityName] ?? [];
+                const idx = rows.findIndex((r) => String(r.ID).toLowerCase() === String(state.ID).toLowerCase());
+                if (idx >= 0) rows.splice(idx, 1);
+                return true;
+            },
         };
         return new Proxy(entity, {
             get(target, prop) {
@@ -137,6 +153,10 @@ function createVisitorWorldProvider(platformKey = 'sqlserver') {
                     target[prop] = value;
                     return true;
                 }
+                if (typeof prop === 'string' && prop.endsWith('Object')) {
+                    state[prop.slice(0, -6)] = value == null ? null : JSON.stringify(value);
+                    return true;
+                }
                 state[prop] = value;
                 return true;
             },
@@ -147,6 +167,7 @@ function createVisitorWorldProvider(platformKey = 'sqlserver') {
         Entities: entities,
         PlatformKey: platformKey,
         ProviderType: 'Database',
+        SupportsEntityTransactions: true,
         CurrentUser: new UserInfo(null, {
             ID: formatUuid(VISITORS_ENGAGEMENT_WORLD.users[0].ID),
             Name: VISITORS_ENGAGEMENT_WORLD.users[0].Name,
@@ -157,6 +178,9 @@ function createVisitorWorldProvider(platformKey = 'sqlserver') {
         EntityByName(name) {
             const norm = name.trim().toLowerCase();
             return entities.find((e) => e.Name.toLowerCase() === norm);
+        },
+        async BeginEntityTransaction() {
+            return { IsNested: false, async Commit() {}, async Rollback() {} };
         },
         async GetEntityObject(entityName) {
             return makeEntityProxy(entityName, { ID: '' });
@@ -198,5 +222,35 @@ describe('Visitors & Engagement Events Cross-Stack Integration', () => {
         assert.equal(result.passed, true);
         assert.equal(result.platform, 'postgresql');
         assert.equal(result.assertionsPassed, 13);
+    });
+
+    it('verifies runVisitorEngagementLifecycleDbCheck(provider) end-to-end under SQL Server UUID casing', async () => {
+        const provider = createVisitorWorldProvider('sqlserver');
+        const prevProvider = Metadata.Provider;
+        try {
+            const result = await runVisitorEngagementLifecycleDbCheck(provider);
+            assert.equal(result.passed, true);
+            assert.equal(result.platform, 'sqlserver');
+            assert.ok(result.assertionsPassed >= 11);
+        } finally {
+            if (prevProvider) {
+                SetProvider(prevProvider);
+            }
+        }
+    });
+
+    it('verifies runVisitorEngagementLifecycleDbCheck(provider) end-to-end under PostgreSQL UUID casing', async () => {
+        const provider = createVisitorWorldProvider('postgresql');
+        const prevProvider = Metadata.Provider;
+        try {
+            const result = await runVisitorEngagementLifecycleDbCheck(provider);
+            assert.equal(result.passed, true);
+            assert.equal(result.platform, 'postgresql');
+            assert.ok(result.assertionsPassed >= 11);
+        } finally {
+            if (prevProvider) {
+                SetProvider(prevProvider);
+            }
+        }
     });
 });
