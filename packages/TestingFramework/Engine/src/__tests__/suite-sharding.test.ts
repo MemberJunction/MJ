@@ -139,7 +139,7 @@ describe('EstimateTestWeightSeconds & AssignTestsToShard', () => {
         expect(EstimateTestWeightSeconds(makeTest('3', 'IT146 - Cross Products'))).toBe(
             KNOWN_INTEGRATION_TEST_WEIGHTS_SECONDS.IT146
         );
-        expect(EstimateTestWeightSeconds(makeTest('4', 'IT01 - Server RunView Cache'))).toBe(
+        expect(EstimateTestWeightSeconds(makeTest('4', 'Unprofiled test'))).toBe(
             DEFAULT_TEST_WEIGHT_SECONDS
         );
     });
@@ -171,7 +171,7 @@ describe('EstimateTestWeightSeconds & AssignTestsToShard', () => {
             makeTest('9', 'IT143 - SQL Pipeline Scenario Matrix'),
             makeTest('10', 'IT146 - SQL Pipeline Scenario Cross Products'),
             makeTest('11', 'IT151 - Video Studio Production'),
-            ...Array.from({ length: 30 }, (_, i) => makeTest(`light-${i + 1}`, `IT20${i} - Light Check`)),
+            ...Array.from({ length: 30 }, (_, i) => makeTest(`light-${i + 1}`, `Light Check ${i}`)),
         ];
 
         const shards = [1, 2, 3].map(index => AssignTestsToShard(serverTests, { index, total: 3 }));
@@ -181,14 +181,10 @@ describe('EstimateTestWeightSeconds & AssignTestsToShard', () => {
         expect(allAssignedIds.length).toBe(serverTests.length);
         expect(new Set(allAssignedIds).size).toBe(serverTests.length);
 
-        // 2. IT143 (194s) and IT146 (172s) never land in the same shard, and neither shares a shard with IT02 (60s) + IT142 (55s)
-        const shard1Names = shards[0].map(t => t.Name);
-        const shard2Names = shards[1].map(t => t.Name);
-        const shard3Names = shards[2].map(t => t.Name);
-        expect(shard1Names.some(n => n.startsWith('IT143'))).toBe(true);
-        expect(shard2Names.some(n => n.startsWith('IT146'))).toBe(true);
-        expect(shard3Names.some(n => n.startsWith('IT02'))).toBe(true);
-        expect(shard3Names.some(n => n.startsWith('IT142'))).toBe(true);
+        // The three longest tests in this subset must start separate shards.
+        for (const [index, prefix] of ['IT143', 'IT146', 'IT151'].entries()) {
+            expect(shards[index].some(t => t.Name.startsWith(prefix))).toBe(true);
+        }
 
         // 3. Within every shard, original sequence order is strictly preserved
         const originalOrder = new Map(serverTests.map((t, idx) => [t.ID, idx] as const));
@@ -277,7 +273,7 @@ describe('EstimateTestWeightSeconds & AssignTestsToShard', () => {
             fields: {
                 TestID: string;
                 Sequence: number;
-                Status: string;
+                Status?: string;
             };
         }
         interface RawSuiteRecord {
@@ -316,7 +312,7 @@ describe('EstimateTestWeightSeconds & AssignTestsToShard', () => {
         const rawMembers = deterministicSuite?.relatedEntities?.['MJ: Test Suite Tests'] ?? [];
         const activeMembers: Array<{ test: ShardableTest; sequence: number }> = [];
         for (const member of rawMembers) {
-            if (member.fields.Status !== 'Active') continue;
+            if (member.fields.Status != null && member.fields.Status !== 'Active') continue;
             const lookupPrefix = '@lookup:MJ: Tests.Name=';
             const testName = member.fields.TestID.startsWith(lookupPrefix)
                 ? member.fields.TestID.slice(lookupPrefix.length)
@@ -354,12 +350,21 @@ describe('EstimateTestWeightSeconds & AssignTestsToShard', () => {
         const clientTests = FilterTestsByTransport(orderedTests, 'client');
         expect(serverTests.length + clientTests.length).toBe(orderedTests.length);
 
+        // CI runs the IT128 performance benchmark separately on a quiet runner.
+        const parallelTests = serverTests.filter(t => !t.Name.startsWith('IT128 '));
+        expect(parallelTests).toHaveLength(serverTests.length - 1);
         const serverShards = [1, 2, 3].map(index =>
-            AssignTestsToShard(serverTests, { index, total: 3 })
+            AssignTestsToShard(parallelTests, { index, total: 3 })
         );
         const allServerShardIds = serverShards.flatMap(s => s.map(t => t.ID));
-        expect(allServerShardIds.length).toBe(serverTests.length);
-        expect(new Set(allServerShardIds).size).toBe(serverTests.length);
+        expect(allServerShardIds.length).toBe(parallelTests.length);
+        expect(new Set(allServerShardIds).size).toBe(parallelTests.length);
+
+        // Each of the three longest measured Canon bundles belongs on a different worker.
+        const heavyWorkers = ['IT221 ', 'IT201 ', 'IT224 '].map(prefix =>
+            serverShards.findIndex(shard => shard.some(t => t.Name.startsWith(prefix)))
+        );
+        expect(heavyWorkers.sort()).toEqual([0, 1, 2]);
 
         // Estimated weights across the 3 server shards are balanced within 5 seconds
         const shardWeights = serverShards.map(s =>

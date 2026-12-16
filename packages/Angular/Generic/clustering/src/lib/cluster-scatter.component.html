@@ -18,6 +18,7 @@
             Message="Configure and run clustering to see results" />
     }
 
+    @let is3D = Is3D;
     <!-- SVG scatter plot -->
     @if (Points.length > 0) {
         <svg #svgElement
@@ -50,7 +51,7 @@
             </g>
 
             <!-- Cluster glow + convex hulls + floating semantic badges (2D only) -->
-            @if (!Is3D) {
+            @if (!is3D) {
                 @for (centroid of ClusterCentroids; track TrackCentroidBy($index, centroid)) {
                     <circle [attr.cx]="centroid.Cx"
                             [attr.cy]="centroid.Cy"
@@ -89,32 +90,32 @@
             <!-- Data points (RenderPoints is depth-sorted in 3D) -->
             @for (point of RenderPoints; track TrackPointBy($index, point)) {
                 <circle class="data-point"
-                        [attr.cx]="PX(point)"
-                        [attr.cy]="PY(point)"
-                        [attr.r]="GetPointRadius(point)"
+                        [attr.cx]="PX(point, is3D)"
+                        [attr.cy]="PY(point, is3D)"
+                        [attr.r]="GetPointRadius(point, is3D)"
                         [attr.fill]="GetPointColor(point)"
-                        [attr.opacity]="GetPointOpacity(point)"
+                        [attr.opacity]="GetPointOpacity(point, is3D)"
                         (mouseenter)="OnPointMouseEnter(point, $event)"
                         (mouseleave)="OnPointMouseLeave()"
                         (click)="OnPointClick(point); $event.stopPropagation()"/>
                 @if (ShowOutlierCallouts && IsOutlier(point)) {
                     <circle class="outlier-callout-ring"
                             data-testid="cluster-outlier-ring"
-                            [attr.cx]="PX(point)"
-                            [attr.cy]="PY(point)"
-                            [attr.r]="GetPointRadius(point) + 4"/>
+                            [attr.cx]="PX(point, is3D)"
+                            [attr.cy]="PY(point, is3D)"
+                            [attr.r]="GetPointRadius(point, is3D) + 4"/>
                 }
                 @if (IsHoveredNeighbor(point)) {
                     <circle class="knn-neighbor-ring"
                             data-testid="cluster-knn-neighbor-ring"
-                            [attr.cx]="PX(point)"
-                            [attr.cy]="PY(point)"
-                            [attr.r]="GetPointRadius(point) + 3"/>
+                            [attr.cx]="PX(point, is3D)"
+                            [attr.cy]="PY(point, is3D)"
+                            [attr.r]="GetPointRadius(point, is3D) + 3"/>
                 }
             }
 
             <!-- Floating semantic cluster name badges positioned above each hull -->
-            @if (!Is3D && ShowSemanticLabels) {
+            @if (!is3D && ShowSemanticLabels) {
                 @for (hull of ClusterHulls; track hull.ClusterId) {
                     <g class="cluster-semantic-badge"
                        data-testid="cluster-semantic-badge"
@@ -136,7 +137,7 @@
             }
 
             <!-- 3D cluster labels (at projected centroids; follow rotation) -->
-            @if (Is3D && ColorBy !== 'entity') {
+            @if (is3D && ColorBy !== 'entity') {
                 @for (lbl of ProjectedClusterLabels; track lbl.ClusterId) {
                     @if (GetClusterLabelById(lbl.ClusterId); as text) {
                         <text class="cluster-label cluster-label-3d"
@@ -152,8 +153,8 @@
             @for (point of Points; track TrackPointBy($index, point)) {
                 @if (IsSelected(point)) {
                     <circle class="selection-ring"
-                            [attr.cx]="PX(point)"
-                            [attr.cy]="PY(point)"
+                            [attr.cx]="PX(point, is3D)"
+                            [attr.cy]="PY(point, is3D)"
                             [attr.r]="HighlightRadius + 2"
                             fill="none"
                             [attr.stroke]="GetPointColor(point)"
@@ -166,8 +167,8 @@
             @if (HighlightedKey) {
                 @for (point of Points; track TrackPointBy($index, point)) {
                     @if (IsHighlighted(point)) {
-                        <circle [attr.cx]="PX(point)"
-                                [attr.cy]="PY(point)"
+                        <circle [attr.cx]="PX(point, is3D)"
+                                [attr.cy]="PY(point, is3D)"
                                 [attr.r]="HighlightRadius + 4"
                                 fill="none"
                                 [attr.stroke]="GetPointColor(point)"
@@ -180,7 +181,7 @@
     }
 
     <!-- 3D orbit hint + reset -->
-    @if (Points.length > 0 && Is3D) {
+    @if (Points.length > 0 && is3D) {
         <div class="threed-hint">
             <i class="fa-solid fa-cube"></i>
             <span>3D · drag to rotate</span>

@@ -80,6 +80,8 @@ vi.mock('@memberjunction/core', async () => {
     };
 });
 
+const deleteUserView = vi.hoisted(() => vi.fn<MJUserViewEntity['Delete']>());
+
 vi.mock('../generated/entity_subclasses', () => ({
     MJUserViewEntity: class MockUserViewEntity {
         FilterState: string | null = null;
@@ -104,6 +106,10 @@ vi.mock('../generated/entity_subclasses', () => ({
         ContextCurrentUser: { ID: string; Type: string } | null = null;
         ResultHistory: unknown[] = [];
         Fields: unknown[] = [];
+        LoadFromData() { return Promise.resolve(true); }
+        Load() { return Promise.resolve(true); }
+        Delete(options?: EntityDeleteOptions) { return deleteUserView(options); }
+        RegisterResultHistoryEntry(result: BaseEntityResult) { this.ResultHistory.push(result); }
         Set(_name: string, _value: unknown) { /* no-op */ }
         CheckPermissions() { return true; }
         Save(_options?: unknown) { return Promise.resolve(true); }
@@ -145,7 +151,9 @@ import {
     ViewGridState,
     DEFAULT_AGGREGATE_DISPLAY,
 } from '../custom/MJUserViewEntityExtended';
+import type { BaseEntityResult, EntityDeleteOptions } from '@memberjunction/core';
 import type {
+    MJUserViewEntity,
     MJUserViewEntity_IDisplayState as ViewDisplayState,
     MJUserViewEntity_ITimelineState as ViewTimelineState,
 } from '../generated/entity_subclasses';
@@ -452,6 +460,45 @@ describe('MJUserViewEntityExtended', () => {
 
     beforeEach(() => {
         view = createView();
+    });
+
+    describe('Delete', () => {
+        beforeEach(() => {
+            deleteUserView.mockReset();
+            view = createView({ IsSaved: true, UserID: 'user-1', ContextCurrentUser: { ID: 'user-1', Type: 'User' } });
+        });
+
+        it('waits for the delete before reporting success and clearing cached permissions', async () => {
+            let finish!: (deleted: boolean) => void;
+            deleteUserView.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
+            const options = { SkipEntityAIActions: true };
+            const onComplete = vi.fn();
+            const pending = view.Delete(options).then(onComplete);
+            await Promise.resolve();
+            expect(onComplete).not.toHaveBeenCalled();
+            expect(deleteUserView).toHaveBeenCalledWith(options);
+
+            // BaseEntity resets the record before a successful Delete resolves.
+            Object.assign(view, { IsSaved: false });
+            finish(true);
+            await pending;
+            expect(onComplete).toHaveBeenCalledWith(true);
+            expect(view.UserCanDelete).toBe(false);
+        });
+
+        it('reports a failed delete to the caller', async () => {
+            deleteUserView.mockResolvedValueOnce(false);
+            await expect(view.Delete()).resolves.toBe(false);
+        });
+
+        it('records a denial without calling the provider', async () => {
+            vi.spyOn(view, 'CheckPermissions').mockReturnValue(false);
+            await expect(view.Delete()).resolves.toBe(false);
+            expect(deleteUserView).not.toHaveBeenCalled();
+            expect(view.ResultHistory).toContainEqual(expect.objectContaining({
+                Success: false, Message: 'User does not have permission to delete this view',
+            }));
+        });
     });
 
     // ----------------------------------------------------------------
@@ -1487,6 +1534,35 @@ describe('MJUserViewEntityExtended', () => {
     // ViewEntityInfo getter
     // ----------------------------------------------------------------
     describe('ViewEntityInfo', () => {
+        it('uses the provider bound to each saved view without enumerating metadata', async () => {
+            const id = '8086A525-1F19-4CD3-8444-498AB760E601';
+            for (const name of ['First provider', 'Second provider']) {
+                const info = { ID: id, Name: name };
+                const EntityByID = vi.fn((key: string) => key.toUpperCase() === id ? info : undefined);
+                const provider = {
+                    EntityByID,
+                    get Entities(): never { throw new Error('Unexpected metadata scan'); }
+                };
+                const item = createView({ ProviderToUse: provider, EntityID: id.toLowerCase() });
+                expect(item.ViewEntityInfo).toBe(info);
+                expect(item.ViewEntityInfo).toBe(info);
+                expect(EntityByID).toHaveBeenCalledTimes(1);
+                expect(await item.LoadFromData({ EntityID: id })).toBe(true);
+                expect(await item.Load('saved-view')).toBe(true);
+                expect(EntityByID).toHaveBeenCalledTimes(3);
+                expect(item.ViewEntityInfo).toBe(info);
+                await expect(item.LoadFromData({ EntityID: 'missing' })).rejects.toThrow('Unable to find entity info for entity ID: missing');
+            }
+        });
+
+        it('falls back to case-insensitive search when there is no provider index', async () => {
+            const info = { ID: 'AbC', Name: 'Local entity' };
+            const item = createView({ ProviderToUse: { Entities: [info] } });
+            expect(await item.LoadFromData({ EntityID: 'aBc' })).toBe(true);
+            expect(item.ViewEntityInfo).toBe(info);
+            await expect(item.LoadFromData({ EntityID: 'no-match' })).rejects.toThrow('Unable to find entity info');
+        });
+
         it('should return null by default', () => {
             expect(view.ViewEntityInfo).toBeNull();
         });

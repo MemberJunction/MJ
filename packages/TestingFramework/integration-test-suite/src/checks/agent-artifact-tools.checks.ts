@@ -43,7 +43,7 @@ import type { AgentInvoker } from './_it-live-agent-harness';
 import { UserTurn } from './agent-live-shared';
 import type { ExecuteAgentParams, ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import {
-    ResolveClient, NewMarker, LoadAgentByName, Settle,
+    AssertAgentExecution, ResolveClient, NewMarker, LoadAgentByName, Settle,
     ReadRun, ReadSteps, ReadPromptRunsForAgent, DeepDeleteRunTrees, DeleteMatching, RunWithCompliance,
     IT_FIXTURE_TAG, AgentStepRow
 } from './_it-live-agent-harness';
@@ -250,6 +250,7 @@ async function runReader(fx: ArtifactToolsFixture, conversationDetailId: string,
             fx.ArtifactByRunId.set(runId, mappedArtifactId);
         }
     }
+    await AssertAgentExecution(result, 'IT: Artifact Reader');
     return runId;
 }
 
@@ -291,14 +292,13 @@ async function interrogate(
         async (id) => (await readToolResult(ctx, id))?.tool === tool,
         label,
         3,
-        // What the run ACTUALLY produced: the steps it took and what the model wrote. Distinguishes
-        // "the model declined" from "the tool was never advertised" and from "the response was empty".
+        // Include execution evidence without echoing model text or provider errors.
         async (id) => {
             const steps = await ReadSteps(ctx.Provider, ctx.User, id);
             const shape = steps.map((s) => s.StepType).join(' → ') || '(no steps)';
             const runs = await ReadPromptRunsForAgent(ctx.Provider, ctx.User, [id], fx.ReaderID);
-            const said = runs.map((r) => (r.Result ?? '').slice(0, 700)).join('\n    ---\n') || '(no prompt runs)';
-            return `    steps:    ${shape}\n    model said: ${said}`;
+            const responses = runs.filter(r => r.Result?.trim()).length;
+            return `    steps: ${shape}; prompt runs: ${runs.length}; nonempty responses: ${responses}`;
         }
     );
     const tr = await readToolResult(ctx, runId);

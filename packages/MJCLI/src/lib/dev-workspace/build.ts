@@ -861,7 +861,9 @@ function sortedRecord<T>(record: Record<string, T>): Record<string, T> {
  * unpatched type-graphql and lost MJ's 26 pins until this was done by hand).
  * Rules, all deterministic over codepoint-sorted member names:
  *  - overrides: higher base version wins where comparable, first member wins
- *    otherwise (npm-alias values never parse) — every conflict reported;
+ *    otherwise (npm-alias values never parse) — every conflict reported; a
+ *    member-relative `file:` / `link:` value is re-rooted to `<member>/<path>`,
+ *    because pnpm resolves it against the root that declares it (the parent);
  *  - patchedDependencies: paths re-rooted to `<member>/<path>`; first member
  *    wins a same-key conflict (two patches cannot merge) — reported;
  *  - packageExtensions: first member wins a differing same-key block — reported;
@@ -879,7 +881,7 @@ export function ResolveMemberPnpmBlocks(members: readonly CandidateRepo[]): Memb
   for (const member of [...members].sort((a, b) => (a.Name < b.Name ? -1 : a.Name > b.Name ? 1 : 0))) {
     const block = member.RootPackageJson.pnpm ?? {};
     for (const [name, version] of Object.entries(block.overrides ?? {})) {
-      recordDevDep(overrides, conflicts, name, { Repo: member.Name, Version: version });
+      recordDevDep(overrides, conflicts, name, { Repo: member.Name, Version: rerootOverrideValue(member.Name, version) });
     }
     for (const [pkg, patchPath] of Object.entries(block.patchedDependencies ?? {})) {
       recordFirstWins(patches, conflicts, pkg, { Repo: member.Name, Version: `${member.Name}/${patchPath}` });
@@ -904,6 +906,19 @@ export function ResolveMemberPnpmBlocks(members: readonly CandidateRepo[]): Memb
     Conflicts: [...conflicts.values()],
     Patches: [...patches].map(([pkg, v]) => ({ Package: pkg, Path: v.Version, Repo: v.Repo })).sort((a, b) => (a.Package < b.Package ? -1 : 1)),
   };
+}
+
+/** A `file:` or `link:` override whose path is relative to the member's root: `file:vendor/x.tgz`, `link:./packages/y`. */
+const MEMBER_RELATIVE_PATH_OVERRIDE = /^(file|link):(?![\\/~]|[A-Za-z]:[\\/])(?:\.\/)?(.+)$/;
+
+/**
+ * Re-roots a member-relative `file:` / `link:` override value onto the parent, as patch paths are.
+ * MJ's `xlsx: file:vendor/xlsx-0.20.3.tgz` would otherwise point at `<parent>/vendor`, which does
+ * not exist. Versions, ranges, npm aliases and absolute paths are returned unchanged.
+ */
+function rerootOverrideValue(memberName: string, value: string): string {
+  const match = MEMBER_RELATIVE_PATH_OVERRIDE.exec(value);
+  return match ? `${match[1]}:${memberName}/${match[2]}` : value;
 }
 
 /** The bare package name of an override key: `chalk@^5` -> `chalk`, `@types/node@^4` -> `@types/node`. */

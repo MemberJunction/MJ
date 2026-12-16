@@ -378,7 +378,7 @@ export class EntitySubClassGeneratorBase {
       return `${header}\nexport * from '../schemas/${splitSchemaFileName}.js';${typeImport}${extraImports}${sContent}`;
     }
 
-    const zodContent: string = entities.map((entity: EntityInfo) => this.GenerateSchemaAndType(entity)).join('');
+    const zodContent = this.assembleEntitySchemas(entities);
     return `${this.GenerateEntitySubClassFileHeader(includeLoadModule, usesUUIDsEqual, true, usesTryBase64ToBytes)} \n ${subclassImports}${zodContent} \n ${sContent}`;
   }
 
@@ -399,7 +399,7 @@ export class EntitySubClassGeneratorBase {
    * without BaseEntity or class registrations.
    */
   public AssembleSchemaFile(entities: EntityInfo[]): string {
-    const zodContent: string = entities.map((entity: EntityInfo) => this.GenerateSchemaAndType(entity)).join('');
+    const zodContent = this.assembleEntitySchemas(entities);
     return `import { z } from "zod";\n\n${zodContent}`;
   }
 
@@ -1762,7 +1762,26 @@ ${validationFunctions.length > 0 ? '\n' + validationFunctions : ''}`
     }
   }
 
-  public GenerateSchemaAndType(entity: EntityInfo): string {
+  /** Both split and monolithic files share one factory. Standalone snippets remain self-contained. */
+  private assembleEntitySchemas(entities: EntityInfo[]): string {
+    const schemas = entities.map(entity => this.GenerateSchemaAndType(entity, true)).join('');
+    if (!schemas) return '';
+    return `/**
+ * Keep a regular ZodObject while deferring field construction. Memoize the
+ * shape because Zod can invoke its factory again on every .shape access.
+ */
+function deferredEntitySchema<Fields extends z.ZodRawShape>(build: () => ReturnType<typeof z.object<Fields>>) {
+  type Schema = ReturnType<typeof build>;
+  // Hosts without Zod 3's late.object keep ordinary eager construction.
+  const lazyCreate = (z.ZodObject as typeof z.ZodObject & { lazycreate?: (shape: () => Fields) => Schema }).lazycreate;
+  let fields: Fields | undefined;
+  return lazyCreate ? lazyCreate(() => fields ??= build().shape) : build();
+}
+
+${schemas}`;
+  }
+
+  public GenerateSchemaAndType(entity: EntityInfo, deferFields = false): string {
     let content: string = '';
     if (entity.PrimaryKeys.length === 0) {
       logStatus(`SKIPPING SCHEMA GENERATION: Entity ${entity.Name} has no primary keys in metadata. If using soft primary keys, ensure metadata was refreshed after applySoftPKFKConfig().`);
@@ -1816,13 +1835,22 @@ ${validationFunctions.length > 0 ? '\n' + validationFunctions : ''}`
 
       const schemaName: string = `${entity.ClassName}Schema`;
       const jsonSchemaBlock = jsonSchemaConsts.size > 0 ? `\n${Array.from(jsonSchemaConsts.values()).join('\n\n')}\n` : '';
+      // Keep the field lines and z.object block recognizable by the generated-schema readers.
+      // Only this side-effect-free factory can be dropped by bundlers. Entity registrations must run.
+      const definition = deferFields
+        ? `/* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+${fields}
+  });
+})`
+        : `z.object({
+${fields}
+})`;
       content = `${jsonSchemaBlock}
 /**
  * zod schema definition for the entity ${entity.Name}
  */
-export const ${schemaName} = z.object({
-${fields}
-});
+export const ${schemaName} = ${definition};
 
 export type ${entity.ClassName}EntityType = z.infer<typeof ${schemaName}>;
 `;

@@ -10,6 +10,7 @@ import {
     ClassifyPerMetricTimingStatus,
     ComputeCalibratedRatio,
     ComputeMedian,
+    MeasureDatestampsOnlySaves,
     MeasurePairedSpeedup,
     MeasureSuiteCalibration,
     PRIMITIVES_CALIBRATION_SPEC,
@@ -134,6 +135,46 @@ describe('benchmark-timing (PB15 / PB17 / PB18 median speedup)', () => {
         expect(result.FastMedianMs).toBe(0.25);
         expect(result.BaselineMedianMs).toBe(5);
         expect(result.MedianSpeedupRatio).toBe(20);
+    });
+});
+
+describe('PB13 datestamps_only ten-save timing', () => {
+    it.each([
+        { durations: [27.21, 61.21, 28.62], median: 28.62, status: 'PASS' },
+        { durations: [50.03, 27.21, 61.21], median: 50.03, status: 'FAIL' },
+    ])('keeps all batches and gates repeated delays for $durations', async ({ durations, median, status }) => {
+        let now = 0;
+        const indices: number[] = [];
+        const timing = await MeasureDatestampsOnlySaves(async (index) => {
+            indices.push(index);
+            now += durations[Math.floor(index / 10)] / 10;
+        }, () => now);
+        expect(indices).toEqual(Array.from({ length: 30 }, (_, i) => i));
+        expect(timing).toEqual({ SamplesMs: durations, MedianMs: median });
+        const { CIBaselinePostgres: profile, Gates: gates } = loadCommittedWave4Baseline();
+        const calibration = [profile!.PrimitivesCalibrationMs];
+        expect(ClassifyCalibratedRatioStatus({
+            CurrentRatio: ComputeCalibratedRatio(timing.MedianMs, calibration),
+            BaselineRatio: ComputeCalibratedRatio(profile!.Primitives.DatestampsOnly10SavesMs, calibration),
+            WarnMultiplier: gates.MaxAggregatePrimitivesMultiplierWarn,
+            FailMultiplier: gates.MaxAggregatePrimitivesMultiplierFail,
+            StrictTiming: false,
+        })).toBe(status);
+    });
+
+    it('propagates a save failure immediately even after two good batches', async () => {
+        let calls = 0;
+        await expect(MeasureDatestampsOnlySaves(async () => {
+            if (++calls === 21) throw new Error('save failed');
+        }, () => calls)).rejects.toThrow('save failed');
+        expect(calls).toBe(21);
+    });
+
+    it.each([0, -1, Number.NaN, Infinity])('rejects even one invalid sample (%s)', async (invalid) => {
+        let now = 0;
+        await expect(MeasureDatestampsOnlySaves(async (index) => {
+            now += index === 10 ? invalid - 9 : 1;
+        }, () => now)).rejects.toThrow('invalid elapsed time for batch 2');
     });
 });
 

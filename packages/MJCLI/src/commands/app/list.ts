@@ -1,7 +1,7 @@
 import { Command, Flags } from '@oclif/core';
 import { ListInstalledApps } from '@memberjunction/open-app-engine';
 import chalk from 'chalk';
-import { BuildContextUser } from '../../utils/open-app-context.js';
+import { BuildContextUser, CloseConnectionPool } from '../../utils/open-app-context.js';
 
 /** Minimal shape for rendering the app list table. */
 interface InstalledAppRow {
@@ -46,6 +46,8 @@ export default class AppList extends Command {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.error(message);
+    } finally {
+      await CloseConnectionPool?.().catch(() => undefined);
     }
   }
 }

@@ -2662,6 +2662,32 @@ def _qualified_obj(obj: str) -> tuple[str, str]:
     return schema, table
 
 
+def _guard_schema_ident(raw_schema: str) -> str:
+    """Format `raw_schema` as a PostgreSQL `to_regnamespace`/`to_regclass` schema identifier
+    embedded inside a single-quoted SQL string literal, matching how DDL emits that schema:
+      - exact or composed schema macro (`_macro_ident` hit) → unquoted (PG folds after substitution)
+      - literal schema name → double-quoted (`"` doubled) so PG preserves exact case
+    Single quotes are doubled for safe embedding inside `'...'`."""
+    macro = _macro_ident(raw_schema)
+    ident = macro if macro is not None else '"' + raw_schema.replace('"', '""') + '"'
+    return ident.replace("'", "''")
+
+
+def _guard_regclass_arg(raw_schema: str, raw_obj: str) -> str:
+    """Format `(raw_schema, raw_obj)` for `to_regclass('...')`, matching DDL quoting for both."""
+    sch_ident = _guard_schema_ident(raw_schema)
+    obj_ident = ('"' + raw_obj.replace('"', '""') + '"').replace("'", "''")
+    return f"{sch_ident}.{obj_ident}"
+
+
+def _guard_schema_subquery(raw_schema: str) -> str:
+    """Resolve `raw_schema` to its stored `pg_namespace.nspname` via `to_regnamespace`.
+    Keep the `pg_namespace` subquery — never shorten to `to_regnamespace(...)::text`, because
+    the `::text` cast re-quotes mixed-case names (e.g. `"__mj_UDT"`), which never equals
+    `information_schema.columns.table_schema` or `pg_indexes.schemaname`."""
+    return f"(SELECT nspname FROM pg_catalog.pg_namespace WHERE oid = to_regnamespace('{_guard_schema_ident(raw_schema)}'))"
+
+
 def _sys_guard_residue_ok(cond: str) -> bool:
     """True when the guard's WHERE clause consists only of recognized predicates joined
     by AND — i.e. nothing semantically load-bearing would be dropped in translation."""
@@ -2690,15 +2716,19 @@ def _translate_sys_guard(cond: str, neg: bool) -> str | None:
         return None
     if sys_tables == {"columns"} and obj and name:
         sch, tbl = _qualified_obj(obj.group("obj"))
+        tbl_lit = tbl.replace("'", "''")
+        col_lit = name.group("name").replace("'", "''")
         return (
-            f"{exists} (SELECT 1 FROM information_schema.columns WHERE table_schema = '{sch}' "
-            f"AND table_name = '{tbl}' AND column_name = '{name.group('name')}')"
+            f"{exists} (SELECT 1 FROM information_schema.columns WHERE table_schema = {_guard_schema_subquery(sch)} "
+            f"AND table_name = '{tbl_lit}' AND column_name = '{col_lit}')"
         )
     if sys_tables == {"indexes"} and obj and name:
         sch, tbl = _qualified_obj(obj.group("obj"))
+        tbl_lit = tbl.replace("'", "''")
+        idx_lit = name.group("name").replace("'", "''")
         return (
-            f"{exists} (SELECT 1 FROM pg_indexes WHERE schemaname = '{sch}' "
-            f"AND tablename = '{tbl}' AND indexname = '{name.group('name')}')"
+            f"{exists} (SELECT 1 FROM pg_indexes WHERE schemaname = {_guard_schema_subquery(sch)} "
+            f"AND tablename = '{tbl_lit}' AND indexname = '{idx_lit}')"
         )
     if sys_tables == {"objects"} and obj:
         # Only a user-table check ('U' — in OBJECT_ID's 2nd arg or a type predicate) maps
@@ -2707,7 +2737,7 @@ def _translate_sys_guard(cond: str, neg: bool) -> str | None:
         if type_arg != "U" and not _re.search(r"\btype\s*(?:=\s*N?'U'|IN\s*\(\s*N?'U'\s*\))", cond, _re.IGNORECASE):
             return None
         sch, tbl = _qualified_obj(obj.group("obj"))
-        return f"to_regclass('{sch}.\"{tbl}\"') IS {'NULL' if neg else 'NOT NULL'}"
+        return f"to_regclass('{_guard_regclass_arg(sch, tbl)}') IS {'NULL' if neg else 'NOT NULL'}"
     if sys_tables == {"tables"} and (obj or name):
         if obj:
             sch, tbl = _qualified_obj(obj.group("obj"))
@@ -2715,7 +2745,7 @@ def _translate_sys_guard(cond: str, neg: bool) -> str | None:
             tbl = name.group("name")
             ms = _re.search(r"\bSCHEMA_ID\s*\(\s*N?'([^']+)'\s*\)", cond, _re.IGNORECASE)
             sch = ms.group(1) if ms else FLYWAY_MACRO
-        return f"to_regclass('{sch}.\"{tbl}\"') IS {'NULL' if neg else 'NOT NULL'}"
+        return f"to_regclass('{_guard_regclass_arg(sch, tbl)}') IS {'NULL' if neg else 'NOT NULL'}"
     return None
 
 
@@ -2837,7 +2867,7 @@ def _transpile_if_object_id_dcl(m: _IfObjectIdDclMatch) -> tuple[str, list[dict]
     if not pg_stmts or unhandled:
         return "", (unhandled or [{"kind": "IF-OBJECT-ID-DCL", "snippet": _gap_snippet(m.group(0))}]), dropped
 
-    sch_lit = sch.replace("'", "''")
+    sch_ident = _guard_schema_ident(sch)
     name_lit = obj_name.replace("'", "''")
 
     if obj_type in ("P", "FN", "TF", "IF", "PC"):
@@ -2863,7 +2893,7 @@ def _transpile_if_object_id_dcl(m: _IfObjectIdDclMatch) -> tuple[str, list[dict]
             "    SELECT p.oid::regprocedure AS sig\n"
             "    FROM pg_catalog.pg_proc p\n"
             "    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace\n"
-            f"    WHERE n.nspname = '{sch_lit}' AND p.proname = '{name_lit}'\n"
+            f"    WHERE n.oid = to_regnamespace('{sch_ident}') AND p.proname = '{name_lit}'\n"
             "  LOOP\n"
             f"{body_lines}\n"
             "  END LOOP;\n"
@@ -2878,7 +2908,7 @@ def _transpile_if_object_id_dcl(m: _IfObjectIdDclMatch) -> tuple[str, list[dict]
     do = (
         "DO $$\n"
         "BEGIN\n"
-        f"  IF to_regclass('{sch_lit}.\"{name_lit}\"') IS NOT NULL THEN\n"
+        f"  IF to_regclass('{_guard_regclass_arg(sch, obj_name)}') IS NOT NULL THEN\n"
         f"{guarded_lines}\n"
         "  END IF;\n"
         "END $$;"

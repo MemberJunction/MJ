@@ -10,6 +10,10 @@
 
 On GitHub choose **Download raw file**. Share the HTML alone for an offline review, or give the ZIP to an engineer who wants to reproduce the measurements. The ZIP includes the same HTML. Report and test status inside these files describe the captured revisions. Each experiment identifies its own comparison.
 
+## Follow-up studies
+
+[Four-worker scaling efficiency](efficiency/index.md) revisits the 52–67% results, compares individual workers, checks database and browser costs, and ranks the next experiments.
+
 ## What changed
 
 | Workload | Before | After | What to watch |

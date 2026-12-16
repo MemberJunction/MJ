@@ -133,6 +133,24 @@ export function spatialCluster(
     radiusDegrees: number
 ): SpatialClusterResult[];
 
+/** Group projected points using the map's current pixel coordinates. Without
+ * a projection the engine uses its existing geographic clustering fallback. */
+export function clusterPointsByPixel<TLatLng, TPoint extends {
+    lat: number;
+    lng: number;
+    latLng: TLatLng;
+    record: object;
+}>(
+    map: { latLngToContainerPoint(point: TLatLng): { x: number; y: number } } | null,
+    pointItems: readonly TPoint[],
+    radiusPx?: number
+): Array<{
+    centerLat: number;
+    centerLng: number;
+    points: TPoint[];
+    records: TPoint['record'][];
+}>;
+
 /** Ray-casting point-in-polygon test. Ring uses GeoJSON [lng, lat] pairs. */
 export function pointInPolygon(lat: number, lng: number, ring: Array<[number, number]>): boolean;
 

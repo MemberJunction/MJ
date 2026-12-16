@@ -76,7 +76,7 @@ class TestableSoftKeys extends ManageMetadataBase {
    protected qsql(sql: string): string { return sql; }
 
    public testConflicts(tables: SoftPKFKTableConfig[]): SoftFKConflict[] { return this.findConflictingSoftForeignKeys(tables); }
-   public testTarget(fields: SoftFKTargetField[], name: string, caseSensitive: boolean): SoftFKTargetCheck { return this.checkSoftFKTarget(fields, name, caseSensitive); }
+   public testTarget(fields: SoftFKTargetField[], name: string, caseSensitive: boolean, sourceHasInstanceCode = false): SoftFKTargetCheck { return this.checkSoftFKTarget(fields, name, caseSensitive, sourceHasInstanceCode); }
    public testUniqueness(target: SoftFKTargetCheck, indexes: SoftFKUniqueIndexMembership[]): SoftFKTargetCheck { return this.uniquenessFromIndexes(target, indexes); }
    public async testApply(tables: SoftPKFKTableConfig[]): Promise<number> { return this.applySoftKeysToTables({} as CodeGenConnection, tables, false); }
 
@@ -344,5 +344,25 @@ describe('uniquenessFromIndexes', () => {
    it('does not count a single-column index the column is only INCLUDEd in', () => {
       expect(gen.testUniqueness(flagged, [{ KeyColumnCount: 1, IsIncludedColumn: true }]))
          .toEqual({ ResolvedName: 'code', IsUnique: false, NotUniqueReason: 'it is only an INCLUDE column of a unique index' });
+   });
+});
+
+describe('checkSoftFKTarget — multi-instance shared-schema composite PKs', () => {
+   const gen = new TestableSoftKeys([]);
+   const sharedBlastFields: SoftFKTargetField[] = [
+      { Name: 'id', IsPrimaryKey: true, IsUnique: false },
+      { Name: '__mj_integration_InstanceCode', IsPrimaryKey: true, IsUnique: false },
+      { Name: 'name', IsPrimaryKey: false, IsUnique: false },
+   ];
+
+   it('treats id as unique when paired with __mj_integration_InstanceCode and the referencing table also carries __mj_integration_InstanceCode', () => {
+      const check = gen.testTarget(sharedBlastFields, 'id', false, true);
+      expect(check).toEqual({ ResolvedName: 'id', IsUnique: true });
+   });
+
+   it('still flags id as non-unique when the referencing table does NOT carry __mj_integration_InstanceCode', () => {
+      const check = gen.testTarget(sharedBlastFields, 'id', false, false);
+      expect(check.IsUnique).toBe(false);
+      expect(check.NotUniqueReason).toContain('2-column primary key');
    });
 });

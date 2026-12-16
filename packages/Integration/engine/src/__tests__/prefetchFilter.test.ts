@@ -53,6 +53,17 @@ describe('buildContentHashPrefetchFilter (MJ#3047 — reserved-word PK content-h
                 '("a" = \'x\' AND "b" = \'\')',
             );
         });
+
+        it('factors a shared constant PK column across a multi-row batch into AND + IN', () => {
+            const filter = BuildContentHashPrefetchFilter(
+                ['id', '__mj_integration_InstanceCode'],
+                ['101|sidecar', '102|sidecar', '103|sidecar'],
+                sqlServer
+            );
+            expect(filter).toBe(
+                "[__mj_integration_InstanceCode] = 'sidecar' AND [id] IN ('101','102','103')"
+            );
+        });
     });
 });
 

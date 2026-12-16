@@ -311,6 +311,7 @@ export const SERVER_ONLY_RUN_VIEW_PARAMS: ReadonlyArray<keyof RunViewParams> = [
     'TimeZone',
     'ServerProperties',
     'PreserveRestrictedApiCiphertext',
+    'ReadOnlyColumnarResult',
 ];
 
 /** A copy of client-supplied run params without the {@link SERVER_ONLY_RUN_VIEW_PARAMS} fields. */
@@ -737,6 +738,10 @@ export class RunViewParams {
      * store ciphertext at rest).
      */
     PreserveRestrictedApiCiphertext?: boolean;
+
+    /** Server transport only. The columnar encoder accepts immutable results,
+     * including Date-normalized copies. Does not bypass projection or read hooks. */
+    ReadOnlyColumnarResult?: boolean;
 
     /**
      * Optional TTL (time-to-live) in milliseconds for cached results when CacheLocal is true.
