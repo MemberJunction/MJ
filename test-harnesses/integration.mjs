@@ -15,6 +15,7 @@ import { runS1LibsComponentResolutionCheck } from '../packages/IntegrationTests/
 import { runDataExplorerUserViewsCheck } from '../packages/IntegrationTests/checks/data-explorer-user-views.check.mjs';
 import { runBrandCoreSlice1DbCheck } from '../packages/IntegrationTests/checks/brand-core-slice1.check.mjs';
 import { runPublicEdgeSecurityDbCheck } from '../packages/IntegrationTests/checks/public-edge-security.check.mjs';
+import { runCommsV2ConsentBridgeDbCheck } from '../packages/IntegrationTests/checks/comms-v2-consent-bridge.check.mjs';
 import { runVisitorEngagementLifecycleDbCheck } from '../packages/IntegrationTests/checks/visitors-engagement-lifecycle.check.mjs';
 
 const CHECKS = {
@@ -25,6 +26,7 @@ const CHECKS = {
     'data-explorer-user-views': runDataExplorerUserViewsCheck,
     'brand-core-slice1': runBrandCoreSlice1DbCheck,
     'public-edge-security': runPublicEdgeSecurityDbCheck,
+    'comms-v2-consent-bridge': runCommsV2ConsentBridgeDbCheck,
     'visitors-engagement-lifecycle': runVisitorEngagementLifecycleDbCheck,
 };
 
