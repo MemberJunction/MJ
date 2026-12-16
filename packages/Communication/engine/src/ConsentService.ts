@@ -1721,7 +1721,12 @@ function buildConfirmationUrl(baseUrl: string | undefined, token: string): strin
   if (!baseUrl || !baseUrl.trim()) {
     return undefined;
   }
-  const trimmed = baseUrl.trim().replace(/\/+$/, '');
+  const rawTrimmed = baseUrl.trim();
+  let end = rawTrimmed.length;
+  while (end > 0 && rawTrimmed[end - 1] === '/') {
+    end--;
+  }
+  const trimmed = end === rawTrimmed.length ? rawTrimmed : rawTrimmed.slice(0, end);
   const prefix = trimmed.toLowerCase().endsWith('/comms') ? trimmed : `${trimmed}/comms`;
   return `${prefix}/confirm/${token}`;
 }

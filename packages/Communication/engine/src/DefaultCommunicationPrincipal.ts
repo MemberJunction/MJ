@@ -217,11 +217,8 @@ function normalizeUrlEndpointAddress(trimmed: string): NormalizedAddress | null 
   if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
     return null;
   }
-  const authority = parsed.username
-    ? `${parsed.username}${parsed.password ? `:${parsed.password}` : ''}@${parsed.host}`
-    : parsed.host;
   const pathname = parsed.pathname === '/' ? '' : parsed.pathname;
-  const normalized = `${parsed.protocol}//${authority}${pathname}${parsed.search}${parsed.hash}`;
+  const normalized = `${parsed.protocol}//${parsed.host}${pathname}${parsed.search}${parsed.hash}`;
   return {
     RawValue: trimmed,
     NormalizedValue: normalized,

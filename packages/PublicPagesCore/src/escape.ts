@@ -117,7 +117,22 @@ export function SerializeJsonForScript(value: PageJsonValue): string {
         .replace(/\u2029/g, '\\u2029');
 }
 
-/** Strips every HTML tag and decodes nothing — produces plain text safe to escape and render. */
+/**
+ * Strips every HTML tag and stray angle bracket in a single linear pass and decodes nothing —
+ * produces plain text safe to escape and render.
+ */
 export function StripHtmlTags(value: string): string {
-    return value.replace(/<[^>]*>/g, '');
+    let out = '';
+    let inTag = false;
+    for (let i = 0; i < value.length; i++) {
+        const ch = value[i];
+        if (ch === '<') {
+            inTag = true;
+        } else if (ch === '>') {
+            inTag = false;
+        } else if (!inTag) {
+            out += ch;
+        }
+    }
+    return out;
 }

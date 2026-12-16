@@ -66,14 +66,28 @@ export function NormalizePageSlug(text: string | null | undefined): string | nul
     if (typeof text !== 'string') {
         return null;
     }
-    const slug = text
-        .normalize('NFKD')
-        .replace(/[̀-ͯ]/g, '')
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, MAX_PAGE_SLUG_LENGTH)
-        .replace(/-+$/g, '');
+    const stripped = text.normalize('NFKD').toLowerCase();
+    let slug = '';
+    let pendingHyphen = false;
+    for (let i = 0; i < stripped.length && slug.length < MAX_PAGE_SLUG_LENGTH; i++) {
+        const ch = stripped[i];
+        if (ch >= '\u0300' && ch <= '\u036f') {
+            continue;
+        }
+        const isAsciiAlnum = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9');
+        if (isAsciiAlnum) {
+            if (pendingHyphen && slug.length > 0) {
+                if (slug.length + 1 >= MAX_PAGE_SLUG_LENGTH) {
+                    break;
+                }
+                slug += '-';
+            }
+            slug += ch;
+            pendingHyphen = false;
+        } else if (slug.length > 0) {
+            pendingHyphen = true;
+        }
+    }
     return IsValidPageSlug(slug) ? slug : null;
 }
 

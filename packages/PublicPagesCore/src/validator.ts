@@ -5,6 +5,7 @@
  */
 import { BlockRegistry, ContainsUnsafeMarkup, SanitizeJsonValue } from './block-registry.js';
 import { IsSafeCssValue, IsSafeCssVariableName, SanitizeThemeTokenOverrides } from './css.js';
+import { StripHtmlTags } from './escape.js';
 import { ClonePageJson, IsPageJsonObject, ParsePageJson } from './json.js';
 import type {
     IPageBlock,
@@ -484,7 +485,7 @@ function sanitizeVariantOverride(override: IPageVariantOverride, registry: Block
     for (const field of ['Title', 'MetaDescription'] as const) {
         const text = override[field];
         if (typeof text === 'string' && !ContainsUnsafeMarkup(text)) {
-            clean[field] = text.replace(/<[^>]*>/g, '').slice(0, MAX_TITLE_LENGTH);
+            clean[field] = StripHtmlTags(text).slice(0, MAX_TITLE_LENGTH);
         }
     }
     if (Array.isArray(override.HiddenBlockIDs)) {
