@@ -1700,12 +1700,40 @@ import {
     WorkflowValidateServerOperation,
 } from '@memberjunction/task-graph';
 
-// @memberjunction/messaging-adapters (4 classes)
+// @memberjunction/messaging-adapters (32 classes)
 import {
+    AudioArtifactPreviewer,
+    BinaryArtifactPreviewer,
+    CodeArtifactFileExporter,
+    CodeArtifactPreviewer,
+    ComponentArtifactFileExporter,
+    CsvArtifactPreviewer,
+    DataArtifactFileExporter,
     DataArtifactPreviewer,
+    DocxArtifactPreviewer,
     EmailUtilityMailboxExtension,
+    HtmlArtifactFileExporter,
+    HtmlArtifactPreviewer,
+    ImageArtifactPreviewer,
+    JsonArtifactFileExporter,
+    JsonArtifactPreviewer,
+    MLExperimentResultsArtifactPreviewer,
+    MarkdownArtifactFileExporter,
+    MarkdownArtifactPreviewer,
+    PdfArtifactPreviewer,
+    PlainTextArtifactPreviewer,
     SlackMessagingExtension,
+    SlideDeckArtifactFileExporter,
+    SlideDeckArtifactPreviewer,
+    SpreadsheetArtifactFileExporter,
+    SpreadsheetArtifactPreviewer,
+    StoredFileArtifactFileExporter,
+    SvgArtifactFileExporter,
+    SvgArtifactPreviewer,
     TeamsMessagingExtension,
+    VideoArtifactPreviewer,
+    VideoProductionArtifactPreviewer,
+    WhiteboardArtifactPreviewer,
 } from '@memberjunction/messaging-adapters';
 
 // @memberjunction/scheduling-engine (16 classes)
@@ -3575,10 +3603,38 @@ const CLASS_REGISTRATIONS_6: any[] = [
     WorkflowDraftServerOperation,
     WorkflowSaveServerOperation,
     WorkflowValidateServerOperation,
+    AudioArtifactPreviewer,
+    BinaryArtifactPreviewer,
+    CodeArtifactFileExporter,
+    CodeArtifactPreviewer,
+    ComponentArtifactFileExporter,
+    CsvArtifactPreviewer,
+    DataArtifactFileExporter,
     DataArtifactPreviewer,
+    DocxArtifactPreviewer,
     EmailUtilityMailboxExtension,
+    HtmlArtifactFileExporter,
+    HtmlArtifactPreviewer,
+    ImageArtifactPreviewer,
+    JsonArtifactFileExporter,
+    JsonArtifactPreviewer,
+    MLExperimentResultsArtifactPreviewer,
+    MarkdownArtifactFileExporter,
+    MarkdownArtifactPreviewer,
+    PdfArtifactPreviewer,
+    PlainTextArtifactPreviewer,
     SlackMessagingExtension,
+    SlideDeckArtifactFileExporter,
+    SlideDeckArtifactPreviewer,
+    SpreadsheetArtifactFileExporter,
+    SpreadsheetArtifactPreviewer,
+    StoredFileArtifactFileExporter,
+    SvgArtifactFileExporter,
+    SvgArtifactPreviewer,
     TeamsMessagingExtension,
+    VideoArtifactPreviewer,
+    VideoProductionArtifactPreviewer,
+    WhiteboardArtifactPreviewer,
     ActionLogRetentionScheduledJobDriver,
     ActionScheduledJobDriver,
     AgentRunSweepScheduledJobDriver,
@@ -3730,6 +3786,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJSearchScopeEntityServer,
     MJSearchScopeGraphEntityServer,
     MJTagEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     MJTagScopeEntityServer,
     MJTaskDependencyEntityServer,
     MJTaskEntityServer,
@@ -3758,10 +3818,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     WorkSurfaceDisconnectConnectedAccountServerOperation,
     WorkSurfaceDisconnectPreferenceServerOperation,
     EntityDataGridRelatedEntityGenerator,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     JoinGridRelatedEntityGenerator,
     PostgreSQLCodeGenProvider,
     SQLServerCodeGenProvider,
@@ -3934,6 +3990,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetRecordListMembershipAction,
     GetRecordsAction,
     GetRoutineRunResultsAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     GetSignatureStatusAction,
     GetSkillDetailsAction,
     GetStockPriceAction,
@@ -3962,10 +4022,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ImportCanonTaxonomyAction,
     InspectGovernedArtifactAction,
     IntegrationActionExecutor,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     InviteToListAction,
     JSONTransformAction,
     ListAvailableRhythmsAction,
@@ -4151,7 +4207,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1766;
+export const CLASS_REGISTRATIONS_COUNT = 1794;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
