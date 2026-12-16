@@ -19,6 +19,7 @@ import { runPublicEdgeSecurityDbCheck } from '../packages/IntegrationTests/check
 import { runCommsV2ConsentBridgeDbCheck } from '../packages/IntegrationTests/checks/comms-v2-consent-bridge.check.mjs';
 import { runVisitorEngagementLifecycleDbCheck } from '../packages/IntegrationTests/checks/visitors-engagement-lifecycle.check.mjs';
 import { runWorkflowEnrollmentSlice6DbCheck } from '../packages/IntegrationTests/checks/workflow-enrollment-slice6.check.mjs';
+import { runPagesSlice7DbCheck } from '../packages/IntegrationTests/checks/pages-slice7.check.mjs';
 
 const CHECKS = {
     'record-artifact-permissions': runRecordArtifactPermissionsCheck,
@@ -31,6 +32,7 @@ const CHECKS = {
     'comms-v2-consent-bridge': runCommsV2ConsentBridgeDbCheck,
     'visitors-engagement-lifecycle': runVisitorEngagementLifecycleDbCheck,
     'workflow-enrollment-slice6': () => runWorkflowEnrollmentSlice6DbCheck(),
+    'pages-slice7': () => runPagesSlice7DbCheck(),
 };
 
 function parseArgs(argv) {

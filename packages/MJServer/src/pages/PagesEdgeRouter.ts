@@ -1,0 +1,902 @@
+/**
+ * @fileoverview `PagesEdgeRouter` — server-side rendering of published MJ Pages on MJAPI.
+ *
+ * Mounted pre-auth by `MountPublicCoreRoutes` at `ApiRoute(PAGES_MOUNT_PATH)`. Per request it:
+ * 1. creates an isolated provider + configured public principal (never the global provider);
+ * 2. resolves the host (`Host`, or `X-Forwarded-Host` when trusted) or an explicit `/domain/:hostname`;
+ * 3. loads the serving `MJ: Page Domains` row, applies safe redirects, headers, and favicon;
+ * 4. loads the `Published` page and its pinned published `MJ: Page Versions` row;
+ * 5. validates and sanitizes `SpecJSON`;
+ * 6. runs `PublicEdgeGuard` (the page's `MJ: Public Endpoints` policy, or a default page policy);
+ * 7. assigns the split-test variant BEFORE any HTML exists (no flash of original content);
+ * 8. resolves the pinned BrandKit version and compiles `--mj-page-*` tokens;
+ * 9. renders with a fresh nonce and a strict CSP;
+ * 10. records a consent-aware `Page View` engagement event after the response is sent.
+ *
+ * `HEAD` requests are strictly read-only: no visitor creation, no split-test assignment or
+ * exposure, no session minting, no `Set-Cookie`, and no engagement event.
+ * @module @memberjunction/server/pages
+ */
+import { randomBytes } from 'node:crypto';
+import express, { type Request, type Response, type Router } from 'express';
+import { LogError, type UserInfo } from '@memberjunction/core';
+import type { MJPageDomainEntity, MJPageEntity, MJPageVersionEntity } from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
+import {
+    BlockRegistry,
+    BuildPageCspHeader,
+    EscapeHtml,
+    IsValidPageSlug,
+    IsValidVariantKey,
+    NormalizePageHostname,
+    NormalizeCspOrigin,
+    ParseAndSanitizePageSpec,
+    RenderPageDocument,
+    type IPageConfiguration,
+    type IPageSpec,
+} from '@memberjunction/public-pages-core';
+import { SplitTestEngine } from '@memberjunction/split-tests';
+import { ResolveConfiguredPrincipal } from '../auth/principals.js';
+import { CreateIsolatedProvider } from '../isolatedProvider.js';
+import { LooksLikeBot } from '../realtimeWidget/widgetCore.js';
+import { PublicEdgeGuard, type PublicEdgeGuardResult } from '../publicEdge/PublicEdgeGuard.js';
+import { ParsePublicEndpointRecord, type ResolvedPublicEndpoint } from '../publicEdge/PublicEndpointResolver.js';
+import { ReadRequestHeader } from '../publicEdge/PublicClientIdentityResolver.js';
+import { EvaluatePageConsent, PAGES_CONSENT_COOKIE, type PageConsentDecision } from './pagesConsent.js';
+import { PagesDataAccess, type PageEngagementEventInput, type PagesDataProvider } from './pagesData.js';
+import {
+    BuildPageCookie,
+    BuildPageURL,
+    ExtractPageAttribution,
+    HasAttributionParams,
+    HasPrivacySignal,
+    MatchDomainRedirect,
+    ReadQueryString,
+    ReadRequestCookies,
+    ResolveRequestHostname,
+    SanitizeDomainResponseHeaders,
+    SplitPageSegments,
+} from './pagesRequest.js';
+import {
+    DefaultPagesBrandResolver,
+    type IPagesBrandResolver,
+    type IPagesSplitTestAssigner,
+    type IPageViewEnricher,
+    type PageBrandResolution,
+} from './pagesSeams.js';
+import { DefaultPagesVisitorResolver, PAGES_VISITOR_COOKIE, type IPagesVisitorResolver } from './pagesVisitor.js';
+
+/** Mount path (relative to MJAPI's base path) for public MJ Pages. */
+export const PAGES_MOUNT_PATH = '/pages';
+/** Beacon sub-path (underscore prefix can never collide with a page slug). */
+export const PAGES_BEACON_PATH = '/_beacon';
+/** Session cookie (analytics consent only). */
+export const PAGES_SESSION_COOKIE = 'mj_ps';
+/** Split-test assignment cookie (`<SplitTestID>:<VariantKey>`, functional). */
+export const PAGES_ASSIGNMENT_COOKIE = 'mj_stv';
+/** Visitor cookie lifetime. */
+export const DEFAULT_VISITOR_COOKIE_MAX_AGE_SECONDS = 31_536_000; // 365 days: first-party anonymous visitor key lifetime
+/** Split-test assignment cookie lifetime. */
+export const DEFAULT_ASSIGNMENT_COOKIE_MAX_AGE_SECONDS = 7_776_000; // 90 days: covers the longest typical split-test run
+/** Max beacon payload accepted. */
+const BEACON_BODY_LIMIT = '8kb'; // ResourceGuard: a beacon is a few hundred bytes of JSON
+/** Bytes of entropy in a per-request CSP nonce. */
+/**
+ * Page re-reads allowed when the published pointer moves between the page read and the version
+ * read (a concurrent publish). One publish moves the pointer once; two re-reads also cover
+ * back-to-back publishes while bounding the work an unpublished page can cost a request.
+ */
+const PUBLISHED_POINTER_REREAD_LIMIT = 2; // see rationale above: one pointer move per publish, plus one back-to-back publish
+
+const NONCE_BYTES = 16; // CSP3 §7.1: at least 128 bits of nonce entropy
+/** Bytes of entropy in a session ID. */
+const SESSION_ID_BYTES = 16; // 128-bit opaque session identifier
+/** Default per-client budget for page HTML when no `MJ: Public Endpoints` policy exists. */
+export const DEFAULT_PAGE_RATE_LIMIT = Object.freeze({ WindowMs: 60_000, MaxRequests: 120 }); // 2 req/s sustained per client: far above human browsing, throttles scrapers
+/**
+ * Beacon event types a browser may report (the island bootstrapper also reports hydrated form
+ * submissions and checkout starts). `Page View` is server-recorded only; completed checkouts and
+ * split-test goals come from trusted server paths, never from an unauthenticated beacon.
+ */
+export const BEACON_EVENT_TYPES: readonly PageEngagementEventInput['EventType'][] = ['Page CTA', 'Form Start', 'Form View', 'Form Submit', 'Checkout Start', 'Widget Open', 'Video Play'];
+
+/** Per-request isolated data context. */
+export interface PagesRequestContext {
+    Provider: PagesDataProvider;
+    ContextUser: UserInfo;
+}
+
+/** Options for {@link CreatePagesEdgeRouter}. Every dependency is injectable for testing. */
+export interface PagesEdgeRouterOptions {
+    /** Builds the per-request provider + principal (default: `CreateIsolatedProvider` + `ResolveConfiguredPrincipal`). */
+    CreateRequestContext?: () => Promise<PagesRequestContext | null>;
+    /** `User.Name`/`User.Email` of the read principal (default env `MJ_PAGES_CONTEXT_USER`, else the server principal ladder). */
+    ContextUserForLookup?: string;
+    Guard?: PublicEdgeGuard;
+    SplitTestAssigner?: IPagesSplitTestAssigner;
+    BrandResolver?: IPagesBrandResolver;
+    VisitorResolver?: IPagesVisitorResolver;
+    PageViewEnrichers?: readonly IPageViewEnricher[];
+    Registry?: BlockRegistry;
+    /** Honor `X-Forwarded-Host` (only behind a proxy that overwrites it). Default false. */
+    TrustForwardedHost?: boolean;
+    /** Absolute or site-relative beacon URL (default `/pages/_beacon`). */
+    BeaconURL?: string;
+    /** Island module origins allowed for every page (merged with each version's `AllowedIslandOrigins`). */
+    AllowedIslandOrigins?: readonly string[];
+    /** Nonce generator (default `crypto.randomBytes(16).toString('base64')`). */
+    GenerateNonce?: () => string;
+    /** Clock override for tests. */
+    Now?: () => Date;
+}
+
+/** A route target extracted from the URL. */
+interface PageRouteTarget {
+    ExplicitHost: string | null;
+    Segments: string[];
+}
+
+/** Everything resolved before rendering. */
+interface ResolvedPage {
+    Domain: MJPageDomainEntity | null;
+    Page: MJPageEntity;
+    Version: MJPageVersionEntity;
+    Spec: IPageSpec;
+}
+
+/** Split-test outcome used for rendering and logging. */
+interface PageVariantAssignment {
+    SplitTestID: string;
+    VariantKey: string | null;
+    VariantID: string | null;
+}
+
+class PageHttpError extends Error {
+    constructor(public readonly StatusCode: number, message: string) {
+        super(message);
+    }
+}
+
+/** Server-side renderer for published MJ Pages. */
+export class PagesEdgeRouter {
+    private readonly guard: PublicEdgeGuard;
+    private readonly assigner: IPagesSplitTestAssigner;
+    private readonly brandResolver: IPagesBrandResolver;
+    private readonly visitorResolver: IPagesVisitorResolver;
+    private readonly enrichers: readonly IPageViewEnricher[];
+    private readonly registry: BlockRegistry;
+    private readonly beaconURL: string;
+    private readonly pendingWrites = new Set<Promise<void>>();
+
+    constructor(private readonly options: PagesEdgeRouterOptions = {}) {
+        this.guard = options.Guard ?? new PublicEdgeGuard();
+        this.assigner = options.SplitTestAssigner ?? SplitTestEngine.Instance;
+        this.brandResolver = options.BrandResolver ?? new DefaultPagesBrandResolver();
+        this.visitorResolver = options.VisitorResolver ?? new DefaultPagesVisitorResolver();
+        this.enrichers = options.PageViewEnrichers ?? [];
+        this.registry = options.Registry ?? BlockRegistry.Default;
+        this.beaconURL = options.BeaconURL ?? `${PAGES_MOUNT_PATH}${PAGES_BEACON_PATH}`;
+    }
+
+    /** Express router: beacon, explicit-domain routes, verified-domain root, and slug paths. */
+    public CreateRouter(): Router {
+        const router = express.Router();
+        router.post(PAGES_BEACON_PATH, express.text({ type: ['text/plain', 'application/json'], limit: BEACON_BODY_LIMIT }), (req, res) => this.track(this.HandleBeacon(req, res)));
+        router.get('/domain/:hostname', (req, res) => this.HandlePage(req, res, { ExplicitHost: readHostParam(req), Segments: [] }));
+        router.get('/domain/:hostname/*path', (req, res) => this.HandlePage(req, res, { ExplicitHost: readHostParam(req), Segments: readWildcard(req) }));
+        router.get('/', (req, res) => this.HandlePage(req, res, { ExplicitHost: null, Segments: [] }));
+        router.get('/*path', (req, res) => this.HandlePage(req, res, { ExplicitHost: null, Segments: readWildcard(req) }));
+        return router;
+    }
+
+    /** Resolves when every queued engagement write has settled (tests, graceful shutdown). */
+    public async WhenIdle(): Promise<void> {
+        while (this.pendingWrites.size > 0) {
+            await Promise.allSettled(Array.from(this.pendingWrites));
+        }
+    }
+
+    /** Renders one page request. Never throws; always answers. */
+    public async HandlePage(req: Request, res: Response, target: PageRouteTarget): Promise<void> {
+        try {
+            const context = await this.createRequestContext();
+            if (!context) {
+                throw new PageHttpError(503, 'Pages are temporarily unavailable.');
+            }
+            await this.renderPage(req, res, target, context);
+        } catch (error) {
+            this.sendError(res, error);
+        }
+    }
+
+    private async renderPage(req: Request, res: Response, target: PageRouteTarget, context: PagesRequestContext): Promise<void> {
+        const data = new PagesDataAccess(context.Provider, context.ContextUser);
+        const hostname = target.ExplicitHost ?? ResolveRequestHostname(req, this.options.TrustForwardedHost === true);
+        const domain = await this.resolveDomain(data, hostname, target.ExplicitHost !== null);
+        if (domain && this.applyDomainRedirect(res, domain, target.Segments)) {
+            return;
+        }
+        const resolved = await this.resolvePublishedPage(data, domain, target.Segments);
+        const endpoint = await this.resolveEndpoint(data, resolved);
+        const guard = await this.guard.EvaluateRequest(req, { Endpoint: endpoint, SkipWriteBotChecks: true, AllowedMethods: ['GET', 'HEAD'], Provider: context.Provider });
+        if (!guard.Allowed || guard.PreflightHandled) {
+            this.sendGuardDecision(res, guard);
+            return;
+        }
+        await this.renderAllowed(req, res, { Data: data, Context: context, Resolved: resolved, Endpoint: endpoint, Guard: guard, Hostname: hostname });
+    }
+
+    private async renderAllowed(req: Request, res: Response, state: RenderState): Promise<void> {
+        const { Resolved: resolved } = state;
+        const cookies = ReadRequestCookies(req);
+        const consent = EvaluatePageConsent({
+            Configuration: ToPageConfiguration(resolved.Page.ConfigurationObject),
+            Cookies: cookies,
+            PrivacySignal: HasPrivacySignal(req),
+            CountryCode: state.Guard.ClientIdentity?.CountryCode ?? null,
+        });
+        const isMachine = LooksLikeBot(ReadRequestHeader(req, 'user-agent'));
+        const mutates = req.method === 'GET';
+        const setCookies: string[] = [];
+        const visitorID = mutates ? await this.resolveVisitor(req, state.Context, resolved, consent, isMachine, cookies, setCookies) : null;
+        const assigned = await this.assignVariant(req, state.Context, resolved.Page, { VisitorID: visitorID, IsMachine: isMachine, Mutates: mutates }, consent, cookies, setCookies);
+        const assignment = await this.resolveAssignedVariantID(state.Data, assigned);
+        const sessionID = mutates ? this.resolveSession(req, consent, isMachine, cookies, setCookies) : null;
+        const brand = await this.resolveBrand(state.Context, resolved);
+        const nonce = this.options.GenerateNonce?.() ?? randomBytes(NONCE_BYTES).toString('base64');
+        const html = this.renderDocument(req, state, { Consent: consent, IsMachine: isMachine, Assignment: assignment, SessionID: sessionID, Brand: brand, Nonce: nonce });
+        const personalized = IsPersonalizedPageResponse({
+            Page: resolved.Page,
+            Cookies: cookies,
+            SetCookies: setCookies,
+            SessionID: sessionID,
+            VisitorID: visitorID,
+            HasAttribution: HasAttributionParams(ExtractPageAttribution(req)),
+        });
+        this.writeResponseHeaders(res, state, html.Csp, personalized, setCookies);
+        res.status(200).type('html').send(html.Html);
+        if (mutates) {
+            this.track(this.recordPageView(req, state, { Consent: consent, IsMachine: isMachine, Assignment: assignment, SessionID: sessionID, VisitorID: visitorID }));
+        }
+    }
+
+    /**
+     * Fills in the `MJ: Split Test Variants` ID for an assignment that only carries a key (sticky
+     * cookie fallback), so `Page View` and beacon events attribute every arm — control included.
+     */
+    private async resolveAssignedVariantID(data: PagesDataAccess, assignment: PageVariantAssignment | null): Promise<PageVariantAssignment | null> {
+        if (!assignment || assignment.VariantID || !assignment.VariantKey) {
+            return assignment;
+        }
+        try {
+            return { ...assignment, VariantID: await data.FindVariantID(assignment.SplitTestID, assignment.VariantKey) };
+        } catch (error) {
+            LogError(`[Pages] Variant lookup failed for split test ${assignment.SplitTestID}: ${error instanceof Error ? error.message : String(error)}`);
+            return assignment;
+        }
+    }
+
+    private async createRequestContext(): Promise<PagesRequestContext | null> {
+        if (this.options.CreateRequestContext) {
+            return this.options.CreateRequestContext();
+        }
+        const contextUser = ResolveConfiguredPrincipal(this.options.ContextUserForLookup ?? process.env['MJ_PAGES_CONTEXT_USER'], 'Pages');
+        if (!contextUser) {
+            return null;
+        }
+        return { Provider: await CreateIsolatedProvider(), ContextUser: contextUser };
+    }
+
+    private async resolveDomain(data: PagesDataAccess, hostname: string | null, explicit: boolean): Promise<MJPageDomainEntity | null> {
+        const domain = hostname ? await data.FindServingDomain(hostname) : null;
+        if (!domain && explicit) {
+            throw new PageHttpError(404, 'Page not found.');
+        }
+        return domain;
+    }
+
+    private applyDomainRedirect(res: Response, domain: MJPageDomainEntity, segments: string[]): boolean {
+        const redirect = MatchDomainRedirect(domain.ConfigurationObject?.Redirects, `/${segments.join('/')}`);
+        if (!redirect) {
+            return false;
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', redirect.StatusCode === 301 ? 'public, max-age=3600' : 'no-store');
+        res.redirect(redirect.StatusCode, redirect.Location);
+        return true;
+    }
+
+    /** Resolves the page (domain default page for `/`, nested microsite slugs otherwise) and its published version. */
+    private async resolvePublishedPage(data: PagesDataAccess, domain: MJPageDomainEntity | null, segments: string[]): Promise<ResolvedPage> {
+        let page = segments.length === 0 ? await this.resolveRootPage(data, domain) : await this.resolveSlugPath(data, domain, segments);
+        for (let rereads = 0; ; rereads++) {
+            if (!page || page.Status !== 'Published' || !page.CurrentPublishedVersionID) {
+                throw new PageHttpError(404, 'Page not found.');
+            }
+            const version = await data.LoadVersion(page.CurrentPublishedVersionID);
+            if (version && version.Status === 'Published' && UUIDsEqual(version.PageID, page.ID)) {
+                return this.toResolvedPage(domain, page, version);
+            }
+            // The page and its version are separate reads: a publish that commits between them
+            // supersedes the version we were pointed at. Re-read the page and follow its new pointer.
+            const reloaded = rereads < PUBLISHED_POINTER_REREAD_LIMIT ? await data.LoadPage(page.ID) : null;
+            if (!reloaded || !IsSamePageRoute(page, reloaded) || UUIDsEqual(reloaded.CurrentPublishedVersionID, page.CurrentPublishedVersionID)) {
+                throw new PageHttpError(404, 'Page not found.');
+            }
+            page = reloaded;
+        }
+    }
+
+    private toResolvedPage(domain: MJPageDomainEntity | null, page: MJPageEntity, version: MJPageVersionEntity): ResolvedPage {
+        const parsed = ParseAndSanitizePageSpec(version.SpecJSON, { Registry: this.registry });
+        if (!parsed.Spec) {
+            LogError(`[Pages] Published version ${version.ID} has an unusable SpecJSON: ${parsed.Validation.Errors.map((e) => e.Code).join(', ')}`);
+            throw new PageHttpError(500, 'This page is temporarily unavailable.');
+        }
+        return { Domain: domain, Page: page, Version: version, Spec: parsed.Spec };
+    }
+
+    private async resolveRootPage(data: PagesDataAccess, domain: MJPageDomainEntity | null): Promise<MJPageEntity | null> {
+        return domain?.DefaultPageID ? data.LoadPage(domain.DefaultPageID) : null;
+    }
+
+    private async resolveSlugPath(data: PagesDataAccess, domain: MJPageDomainEntity | null, segments: string[]): Promise<MJPageEntity | null> {
+        if (!segments.every((segment) => IsValidPageSlug(segment))) {
+            return null;
+        }
+        let current = await data.FindPageBySlug(segments[0], domain?.ID ?? null);
+        for (const segment of segments.slice(1)) {
+            if (!current) {
+                return null;
+            }
+            const child = await data.FindPageBySlug(segment, domain?.ID ?? null);
+            current = child && UUIDsEqual(child.ParentPageID, current.ID) ? child : null;
+        }
+        return current;
+    }
+
+    private async resolveEndpoint(data: PagesDataAccess, resolved: ResolvedPage): Promise<ResolvedPublicEndpoint> {
+        const row = await data.FindPublicEndpoint(resolved.Page.ID, resolved.Domain?.ID ?? null);
+        return row ? ParsePublicEndpointRecord(row) : BuildDefaultPageEndpoint(resolved.Page);
+    }
+
+    private async resolveVisitor(
+        req: Request,
+        context: PagesRequestContext,
+        resolved: ResolvedPage,
+        consent: PageConsentDecision,
+        isMachine: boolean,
+        cookies: Record<string, string>,
+        setCookies: string[],
+    ): Promise<string | null> {
+        const needed = !isMachine && (resolved.Page.SplitTestID !== null || consent.AnalyticsAllowed);
+        if (!needed) {
+            return null;
+        }
+        const resolution = await this.visitorResolver.ResolveVisitor({
+            Provider: context.Provider,
+            ContextUser: context.ContextUser,
+            ExistingVisitorKey: cookies[PAGES_VISITOR_COOKIE] ?? null,
+            MayMintKey: consent.FunctionalCookiesAllowed,
+            AnalyticsAllowed: consent.AnalyticsAllowed,
+        });
+        if (resolution.VisitorKeyToSet) {
+            setCookies.push(BuildPageCookie(PAGES_VISITOR_COOKIE, resolution.VisitorKeyToSet, { Secure: req.secure, MaxAgeSeconds: DEFAULT_VISITOR_COOKIE_MAX_AGE_SECONDS }));
+        }
+        return resolution.VisitorID;
+    }
+
+    /**
+     * Assigns the split-test variant before rendering. Bots always see control and are never
+     * assigned (no exposure pollution). `HEAD` requests never assign or record exposure (they reuse
+     * a previously issued assignment cookie, else control). When the engine fails, a previously
+     * issued assignment cookie keeps the visitor on their arm; otherwise control is served.
+     */
+    private async assignVariant(
+        req: Request,
+        context: PagesRequestContext,
+        page: MJPageEntity,
+        subject: { VisitorID: string | null; IsMachine: boolean; Mutates: boolean },
+        consent: PageConsentDecision,
+        cookies: Record<string, string>,
+        setCookies: string[],
+    ): Promise<PageVariantAssignment | null> {
+        if (!page.SplitTestID) {
+            return null;
+        }
+        const control: PageVariantAssignment = { SplitTestID: page.SplitTestID, VariantKey: null, VariantID: null };
+        if (subject.IsMachine) {
+            return control;
+        }
+        const fromCookie = readAssignmentCookie(cookies[PAGES_ASSIGNMENT_COOKIE], page.SplitTestID);
+        const visitorID = subject.VisitorID;
+        if (!visitorID || !subject.Mutates) {
+            return fromCookie ?? control;
+        }
+        try {
+            const result = await this.assigner.Assign(
+                {
+                    SplitTestID: page.SplitTestID,
+                    Subject: { SubjectKind: 'Visitor', VisitorID: visitorID },
+                    CarryoverToken: ReadQueryString(req.query, 'mj_stg'),
+                    RecordExposureImmediately: subject.Mutates,
+                    ExposureChannel: 'Web',
+                    IsMachineEvent: false,
+                },
+                { ContextUser: context.ContextUser, Provider: context.Provider, Now: this.now() },
+            );
+            if (consent.FunctionalCookiesAllowed) {
+                setCookies.push(BuildPageCookie(PAGES_ASSIGNMENT_COOKIE, `${page.SplitTestID}:${result.VariantKey}`, { Secure: req.secure, MaxAgeSeconds: DEFAULT_ASSIGNMENT_COOKIE_MAX_AGE_SECONDS }));
+            }
+            return { SplitTestID: page.SplitTestID, VariantKey: result.VariantKey, VariantID: result.VariantID };
+        } catch (error) {
+            LogError(`[Pages] Split test assignment failed for page ${page.ID}: ${error instanceof Error ? error.message : String(error)}`);
+            return fromCookie ?? control;
+        }
+    }
+
+    private resolveSession(req: Request, consent: PageConsentDecision, isMachine: boolean, cookies: Record<string, string>, setCookies: string[]): string | null {
+        if (!consent.AnalyticsAllowed || isMachine) {
+            return null;
+        }
+        const existing = cookies[PAGES_SESSION_COOKIE];
+        if (existing && /^[A-Za-z0-9_-]{16,64}$/.test(existing)) {
+            return existing;
+        }
+        const sessionID = randomBytes(SESSION_ID_BYTES).toString('base64url');
+        setCookies.push(BuildPageCookie(PAGES_SESSION_COOKIE, sessionID, { Secure: req.secure }));
+        return sessionID;
+    }
+
+    private async resolveBrand(context: PagesRequestContext, resolved: ResolvedPage): Promise<PageBrandResolution | null> {
+        try {
+            return await this.brandResolver.Resolve({ Page: resolved.Page, Version: resolved.Version, Provider: context.Provider, ContextUser: context.ContextUser });
+        } catch (error) {
+            LogError(`[Pages] BrandKit resolution failed for page ${resolved.Page.ID}: ${error instanceof Error ? error.message : String(error)}`);
+            return null;
+        }
+    }
+
+    private renderDocument(req: Request, state: RenderState, render: RenderInputs): { Html: string; Csp: string } {
+        const { Page: page, Version: version, Domain: domain, Spec: spec } = state.Resolved;
+        const islandOrigins = [...(this.options.AllowedIslandOrigins ?? []), ...(version.ConfigurationObject?.AllowedIslandOrigins ?? [])];
+        const pageURL = BuildPageURL(req.protocol, state.Hostname, req.originalUrl ?? req.url);
+        const doc = RenderPageDocument({
+            Spec: spec,
+            Title: version.Title ?? page.Name,
+            MetaDescription: version.MetaDescription,
+            VariantKey: render.Assignment?.VariantKey ?? null,
+            Nonce: render.Nonce,
+            Brand: { Style: render.Brand?.Style ?? null, WebTokens: render.Brand?.WebTokens ?? null },
+            Seo: {
+                CanonicalURL: page.ConfigurationObject?.CanonicalURL ?? pageURL,
+                RobotsPolicy: page.RobotsPolicy,
+                FaviconURL: domain?.ConfigurationObject?.FaviconURL ?? null,
+            },
+            Beacon: {
+                Enabled: page.ConfigurationObject?.EnableBeacon === true,
+                Consented: render.Consent.AnalyticsAllowed && !render.IsMachine,
+                Endpoint: this.beaconURL,
+                PageID: page.ID,
+                SessionID: render.SessionID,
+                VariantID: render.Assignment?.VariantID ?? null,
+                SplitTestID: render.Assignment?.SplitTestID ?? null,
+            },
+            AllowedIslandOrigins: islandOrigins,
+            FrameAncestors: state.Endpoint.AllowedFrameDomains,
+            Registry: this.registry,
+            PageID: page.ID,
+        });
+        const beaconOrigin = NormalizeCspOrigin(this.beaconURL);
+        const csp = BuildPageCspHeader({
+            Nonce: doc.Nonce,
+            FrameAncestors: state.Endpoint.AllowedFrameDomains,
+            AllowedIslandOrigins: islandOrigins,
+            ConnectOrigins: beaconOrigin ? [beaconOrigin] : [],
+        });
+        return { Html: doc.Html, Csp: csp };
+    }
+
+    private writeResponseHeaders(res: Response, state: RenderState, csp: string, personalized: boolean, setCookies: string[]): void {
+        for (const [name, value] of Object.entries(SanitizeDomainResponseHeaders(state.Resolved.Domain?.ConfigurationObject?.ResponseHeaders))) {
+            res.setHeader(name, value);
+        }
+        for (const [name, value] of Object.entries(state.Guard.Headers)) {
+            res.setHeader(name, value);
+        }
+        res.setHeader('Content-Security-Policy', csp);
+        if (/frame-ancestors 'none'/.test(csp)) {
+            res.setHeader('X-Frame-Options', 'DENY');
+        } else {
+            res.removeHeader('X-Frame-Options');
+        }
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+        res.setHeader('Cache-Control', this.cacheControl(state.Resolved.Version, personalized));
+        // Cookie is always a cache key: even invariant public HTML must never be replayed over a
+        // request whose cookies the origin would have processed differently.
+        res.setHeader('Vary', 'Cookie, Origin');
+        if (setCookies.length > 0) {
+            res.setHeader('Set-Cookie', setCookies);
+        }
+    }
+
+    /** `private, no-store` when personalized (see {@link IsPersonalizedPageResponse}), else the version TTL, else `no-cache`. */
+    private cacheControl(version: MJPageVersionEntity, personalized: boolean): string {
+        if (personalized) {
+            return 'private, no-store';
+        }
+        const ttl = version.ConfigurationObject?.CacheTTLSeconds;
+        return typeof ttl === 'number' && Number.isFinite(ttl) && ttl > 0 ? `public, max-age=${Math.floor(ttl)}` : 'no-cache';
+    }
+
+    private async recordPageView(req: Request, state: RenderState, view: PageViewInputs): Promise<void> {
+        const page = state.Resolved.Page;
+        const attribution = view.Consent.AnalyticsAllowed ? ExtractPageAttribution(req) : null;
+        const event: PageEngagementEventInput = {
+            EventType: 'Page View',
+            Channel: 'Web',
+            VisitorID: view.Consent.AnalyticsAllowed ? view.VisitorID : null,
+            SourceEntityID: state.Data.EntityID('MJ: Pages'),
+            SourceRecordID: page.ID,
+            SplitTestID: view.Assignment?.SplitTestID ?? null,
+            SplitTestVariantID: view.Assignment?.VariantID ?? null,
+            CampaignCode: attribution?.CampaignCode ?? null,
+            UTMSource: attribution?.UTMSource ?? null,
+            UTMMedium: attribution?.UTMMedium ?? null,
+            UTMCampaign: attribution?.UTMCampaign ?? null,
+            UTMTerm: attribution?.UTMTerm ?? null,
+            UTMContent: attribution?.UTMContent ?? null,
+            ClickID: attribution?.ClickID ?? null,
+            ReferrerHost: attribution?.ReferrerHost ?? null,
+            PageURL: view.Consent.AnalyticsAllowed ? BuildPageURL(req.protocol, state.Hostname, req.originalUrl ?? req.url) : null,
+            SessionID: view.SessionID,
+            IsMachineEvent: view.IsMachine,
+            Properties: serializeEventProperties({
+                Consent: view.Consent.Reason,
+                VariantKey: view.Assignment?.VariantKey ?? null,
+                Host: state.Hostname,
+                CapturedCookies: view.Consent.CapturedCookies,
+            }),
+            OccurredAt: this.now(),
+        };
+        await this.applyEnrichers(event, req, state, view.Consent);
+        await state.Data.SaveEngagementEvent(event);
+    }
+
+    private async applyEnrichers(event: PageEngagementEventInput, req: Request, state: RenderState, consent: PageConsentDecision): Promise<void> {
+        for (const enricher of this.enrichers) {
+            try {
+                await enricher.EnrichPageView(event, {
+                    Page: state.Resolved.Page,
+                    Request: req,
+                    Consent: consent,
+                    ClientIdentity: state.Guard.ClientIdentity ?? null,
+                    TrackingContext: state.Guard.TrackingContext ?? null,
+                });
+            } catch (error) {
+                LogError(`[Pages] Page view enricher failed: ${error instanceof Error ? error.message : String(error)}`);
+            }
+        }
+    }
+
+    /** Records a consented client beacon (`Page CTA`, `Form Start`, ...). Always answers 204 unless rejected. */
+    public async HandleBeacon(req: Request, res: Response): Promise<void> {
+        try {
+            const payload = ParseBeaconPayload(req.body);
+            const context = payload ? await this.createRequestContext() : null;
+            if (!payload || !context) {
+                res.status(payload ? 503 : 400).end();
+                return;
+            }
+            await this.recordBeacon(req, res, payload, context);
+        } catch (error) {
+            LogError(`[Pages] Beacon failed: ${error instanceof Error ? error.message : String(error)}`);
+            if (!res.headersSent) res.status(500).end();
+        }
+    }
+
+    private async recordBeacon(req: Request, res: Response, payload: PageBeaconPayload, context: PagesRequestContext): Promise<void> {
+        const data = new PagesDataAccess(context.Provider, context.ContextUser);
+        const page = await data.LoadPage(payload.PageID);
+        if (!page || page.Status !== 'Published') {
+            res.status(404).end();
+            return;
+        }
+        const guard = await this.guard.EvaluateRequest(req, { Endpoint: BuildDefaultPageEndpoint(page), SkipWriteBotChecks: true, AllowedMethods: ['POST'], Provider: context.Provider });
+        const consent = EvaluatePageConsent({ Configuration: ToPageConfiguration(page.ConfigurationObject), Cookies: ReadRequestCookies(req), PrivacySignal: HasPrivacySignal(req), CountryCode: guard.ClientIdentity?.CountryCode ?? null });
+        if (!guard.Allowed || !consent.AnalyticsAllowed || LooksLikeBot(ReadRequestHeader(req, 'user-agent'))) {
+            res.status(guard.Allowed ? 204 : guard.StatusCode).end();
+            return;
+        }
+        const variantID = await ResolveBeaconVariantID(data, page.SplitTestID, payload);
+        await data.SaveEngagementEvent({
+            ...emptyAttribution(),
+            EventType: payload.EventType,
+            Channel: 'Web',
+            VisitorID: null,
+            SourceEntityID: data.EntityID('MJ: Pages'),
+            SourceRecordID: page.ID,
+            SplitTestID: page.SplitTestID,
+            SplitTestVariantID: variantID,
+            PageURL: null,
+            SessionID: payload.SessionID,
+            IsMachineEvent: false,
+            Properties: serializeEventProperties({ ...payload.Properties, VariantKey: variantID ? payload.VariantKey : null, Source: 'beacon' }),
+            OccurredAt: this.now(),
+        });
+        res.status(204).end();
+    }
+
+    private sendGuardDecision(res: Response, guard: PublicEdgeGuardResult): void {
+        for (const [name, value] of Object.entries(guard.Headers)) {
+            res.setHeader(name, value);
+        }
+        if (guard.PreflightHandled) {
+            res.status(204).end();
+            return;
+        }
+        this.sendError(res, new PageHttpError(guard.StatusCode, guard.StatusCode === 429 ? 'Too many requests. Please try again shortly.' : 'This page is not available.'));
+    }
+
+    private sendError(res: Response, error: Error | PageHttpError | string | object | null | undefined): void {
+        const status = error instanceof PageHttpError ? error.StatusCode : 500;
+        if (!(error instanceof PageHttpError)) {
+            LogError(`[Pages] Render failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        if (res.headersSent) {
+            return;
+        }
+        const message = error instanceof PageHttpError ? error.message : 'This page is temporarily unavailable.';
+        res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(status).type('html').send(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>${EscapeHtml(String(status))}</title></head><body><h1>${EscapeHtml(message)}</h1></body></html>`);
+    }
+
+    private track(work: Promise<void>): void {
+        const tracked = work
+            .catch((error) => LogError(`[Pages] Background write failed: ${error instanceof Error ? error.message : String(error)}`))
+            .finally(() => this.pendingWrites.delete(tracked));
+        this.pendingWrites.add(tracked);
+    }
+
+    private now(): Date {
+        return this.options.Now?.() ?? new Date();
+    }
+}
+
+/** State shared across the render steps of one request. */
+interface RenderState {
+    Data: PagesDataAccess;
+    Context: PagesRequestContext;
+    Resolved: ResolvedPage;
+    Endpoint: ResolvedPublicEndpoint;
+    Guard: PublicEdgeGuardResult;
+    Hostname: string | null;
+}
+
+interface RenderInputs {
+    Consent: PageConsentDecision;
+    IsMachine: boolean;
+    Assignment: PageVariantAssignment | null;
+    SessionID: string | null;
+    Brand: PageBrandResolution | null;
+    Nonce: string;
+}
+
+interface PageViewInputs {
+    Consent: PageConsentDecision;
+    IsMachine: boolean;
+    Assignment: PageVariantAssignment | null;
+    SessionID: string | null;
+    VisitorID: string | null;
+}
+
+/** Validated beacon payload. */
+export interface PageBeaconPayload {
+    PageID: string;
+    EventType: PageEngagementEventInput['EventType'];
+    /** Assigned split-test arm key (control arms included), as stamped on `<mj-pages-beacon>`. */
+    VariantKey: string | null;
+    /** `MJ: Split Test Variants` ID stamped on the beacon (a hint; the server re-resolves it). */
+    VariantID: string | null;
+    /** `MJ: Split Tests` ID the visitor was assigned under. */
+    SplitTestID: string | null;
+    SessionID: string | null;
+    Properties: Record<string, string | number | boolean>;
+}
+
+type BeaconScalar = string | number | boolean | null;
+interface BeaconJsonObject {
+    [key: string]: BeaconScalar | BeaconJsonObject | BeaconScalar[];
+}
+
+/** Parses and validates a beacon body (text or parsed JSON). Returns null when invalid. */
+export function ParseBeaconPayload(body: string | object | null | undefined): PageBeaconPayload | null {
+    let parsed: BeaconJsonObject | null = null;
+    try {
+        const candidate: BeaconJsonObject | BeaconScalar | BeaconScalar[] = typeof body === 'string' ? JSON.parse(body) : (body as BeaconJsonObject | null);
+        parsed = candidate && typeof candidate === 'object' && !Array.isArray(candidate) ? candidate : null;
+    } catch {
+        return null;
+    }
+    if (!parsed) return null;
+    const pageID = parsed['PageID'];
+    const eventType = BEACON_EVENT_TYPES.find((t) => t === parsed?.['EventType']);
+    if (typeof pageID !== 'string' || !UUID_PATTERN.test(pageID) || !eventType) {
+        return null;
+    }
+    const variantKey = parsed['VariantKey'];
+    const variantID = parsed['VariantID'];
+    const splitTestID = parsed['SplitTestID'];
+    const sessionID = parsed['SessionID'];
+    return {
+        PageID: pageID,
+        EventType: eventType,
+        VariantKey: typeof variantKey === 'string' && IsValidVariantKey(variantKey) ? variantKey : null,
+        VariantID: typeof variantID === 'string' && UUID_PATTERN.test(variantID) ? variantID : null,
+        SplitTestID: typeof splitTestID === 'string' && UUID_PATTERN.test(splitTestID) ? splitTestID : null,
+        SessionID: typeof sessionID === 'string' && /^[A-Za-z0-9_-]{16,64}$/.test(sessionID) ? sessionID : null,
+        Properties: sanitizeBeaconProperties(parsed['Properties']),
+    };
+}
+
+/** Shape of a UUID as sent by the browser (any case). */
+const UUID_PATTERN = /^[0-9a-fA-F-]{36}$/;
+
+/**
+ * Resolves the `MJ: Split Test Variants` ID a beacon event is attributed to. The variant is looked
+ * up from the page's CURRENT split test and the beacon's assigned key (so control arms such as `A`
+ * are attributed exactly like treatments, and a forged `VariantID` is never trusted). A beacon
+ * stamped under a different split test than the page now runs is not attributed to any arm.
+ */
+export async function ResolveBeaconVariantID(data: Pick<PagesDataAccess, 'FindVariantID'>, pageSplitTestID: string | null, payload: Pick<PageBeaconPayload, 'VariantKey' | 'SplitTestID'>): Promise<string | null> {
+    if (!pageSplitTestID || !payload.VariantKey) {
+        return null;
+    }
+    if (payload.SplitTestID && !UUIDsEqual(payload.SplitTestID, pageSplitTestID)) {
+        return null;
+    }
+    return data.FindVariantID(pageSplitTestID, payload.VariantKey);
+}
+
+/** Inputs to {@link IsPersonalizedPageResponse}. */
+export interface PagePersonalizationInput {
+    Page: Pick<MJPageEntity, 'SplitTestID' | 'ConfigurationObject'>;
+    /** Cookies sent with the request. */
+    Cookies: Record<string, string>;
+    /** `Set-Cookie` values this response writes. */
+    SetCookies: readonly string[];
+    SessionID: string | null;
+    VisitorID: string | null;
+    /** True when UTM / click-ID / campaign parameters are present. */
+    HasAttribution: boolean;
+}
+
+/** First-party cookies the Pages edge reads or writes; their presence makes a response per-visitor. */
+export const PAGES_STATE_COOKIES: readonly string[] = [PAGES_VISITOR_COOKIE, PAGES_SESSION_COOKIE, PAGES_ASSIGNMENT_COOKIE, PAGES_CONSENT_COOKIE];
+
+/**
+ * True when request processing for a page cannot depend on cookies, consent, privacy signals or
+ * jurisdiction: `functional_only` consent (analytics never run, so no visitor/session is minted
+ * whatever the consent cookie, DNT/GPC or country says) with no split test (no sticky assignment).
+ * Any other consent mode changes origin processing per visitor (an opt-in cookie, a GPC header or
+ * an opt-in jurisdiction), which a shared cache cannot key on, so those pages are never public.
+ */
+export function IsCookieInvariantPage(page: Pick<MJPageEntity, 'SplitTestID' | 'ConfigurationObject'>): boolean {
+    return page.SplitTestID === null && page.ConfigurationObject?.ConsentMode === 'functional_only';
+}
+
+/**
+ * True when two reads of the same page still route to the same URL (slug, domain, parent), so a
+ * re-read after a concurrent publish never serves a page that has since moved away from the request path.
+ */
+export function IsSamePageRoute(
+    original: Pick<MJPageEntity, 'ID' | 'Slug' | 'PageDomainID' | 'ParentPageID'>,
+    reloaded: Pick<MJPageEntity, 'ID' | 'Slug' | 'PageDomainID' | 'ParentPageID'>,
+): boolean {
+    return (
+        UUIDsEqual(original.ID, reloaded.ID) &&
+        original.Slug === reloaded.Slug &&
+        UUIDsEqual(original.PageDomainID, reloaded.PageDomainID) &&
+        UUIDsEqual(original.ParentPageID, reloaded.ParentPageID)
+    );
+}
+
+/**
+ * True when the response must not be shared by caches (`private, no-store` + `Vary: Cookie`):
+ * a page whose processing is not cookie-invariant (see {@link IsCookieInvariantPage}), any Pages
+ * cookie read or written, an active split test, a consent-dependent beacon (its presence and
+ * session ID vary per visitor), a rendered visitor/session ID, or attribution parameters (the visit
+ * must reach the origin to be attributed). Only invariant anonymous HTML may be cached publicly.
+ */
+export function IsPersonalizedPageResponse(input: PagePersonalizationInput): boolean {
+    return (
+        !IsCookieInvariantPage(input.Page) ||
+        input.Page.SplitTestID !== null ||
+        input.SetCookies.length > 0 ||
+        PAGES_STATE_COOKIES.some((name) => input.Cookies[name] !== undefined) ||
+        input.Page.ConfigurationObject?.EnableBeacon === true ||
+        input.SessionID !== null ||
+        input.VisitorID !== null ||
+        input.HasAttribution
+    );
+}
+
+/** Max beacon property keys kept. */
+const MAX_BEACON_PROPERTIES = 10; // ResourceGuard: CTA label + island ID are all the bootstrapper sends
+
+function sanitizeBeaconProperties(value: BeaconJsonObject[string] | undefined): Record<string, string | number | boolean> {
+    const out: Record<string, string | number | boolean> = {};
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        return out;
+    }
+    for (const [key, item] of Object.entries(value).slice(0, MAX_BEACON_PROPERTIES)) {
+        if (!/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(key)) continue;
+        if (typeof item === 'string') out[key] = item.replace(/[\u0000-\u001f<>]/g, '').slice(0, 200);
+        else if (typeof item === 'number' && Number.isFinite(item)) out[key] = item;
+        else if (typeof item === 'boolean') out[key] = item;
+    }
+    return out;
+}
+
+function emptyAttribution(): Pick<PageEngagementEventInput, 'CampaignCode' | 'UTMSource' | 'UTMMedium' | 'UTMCampaign' | 'UTMTerm' | 'UTMContent' | 'ClickID' | 'ReferrerHost'> {
+    return { CampaignCode: null, UTMSource: null, UTMMedium: null, UTMCampaign: null, UTMTerm: null, UTMContent: null, ClickID: null, ReferrerHost: null };
+}
+
+/** Serializes event `Properties` (plain primitives/maps only — never entity data). */
+function serializeEventProperties(properties: Record<string, string | number | boolean | null | Record<string, string>>): string {
+    return JSON.stringify(properties);
+}
+
+/** Projects the generated `Page.Configuration` type onto the core type (drops the free-form `Custom` bag). */
+export function ToPageConfiguration(configuration: MJPageEntity['ConfigurationObject']): IPageConfiguration | null {
+    if (!configuration) {
+        return null;
+    }
+    const { Custom: _custom, ...known } = configuration;
+    return known;
+}
+
+/** The guard policy used when a page has no `MJ: Public Endpoints` row: any origin may GET, framing denied, default rate limit. */
+export function BuildDefaultPageEndpoint(page: Pick<MJPageEntity, 'ID' | 'Slug'>): ResolvedPublicEndpoint {
+    return {
+        ID: page.ID,
+        PublicKey: 'mj-pages-default',
+        Slug: page.Slug,
+        ResourceType: 'Page',
+        ResourceTypeDetails: null,
+        ResourceEntityID: '',
+        ResourceRecordID: page.ID,
+        Status: 'Active',
+        AllowAnyOrigin: true,
+        AllowedOrigins: [],
+        AllowedFrameDomains: [],
+        RequireTurnstile: false,
+        Configuration: { RateLimit: { ...DEFAULT_PAGE_RATE_LIMIT } },
+    };
+}
+
+function readAssignmentCookie(value: string | undefined, splitTestID: string): PageVariantAssignment | null {
+    const [testID, variantKey] = (value ?? '').split(':');
+    if (!testID || !variantKey || !UUIDsEqual(testID, splitTestID) || !IsValidVariantKey(variantKey)) {
+        return null;
+    }
+    return { SplitTestID: splitTestID, VariantKey: variantKey, VariantID: null };
+}
+
+function readHostParam(req: Request): string | null {
+    const value: string | string[] | undefined = Reflect.get(req.params, 'hostname');
+    return typeof value === 'string' ? NormalizePageHostname(value) ?? '' : '';
+}
+
+function readWildcard(req: Request): string[] {
+    const value: string | string[] | undefined = Reflect.get(req.params, 'path');
+    return SplitPageSegments(value);
+}
+
+/** Creates the Express router for MJ Pages (mount with `app.use(ApiRoute(PAGES_MOUNT_PATH), router)`). */
+export function CreatePagesEdgeRouter(options: PagesEdgeRouterOptions = {}): Router {
+    return new PagesEdgeRouter(options).CreateRouter();
+}

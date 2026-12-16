@@ -162,6 +162,7 @@
     "@memberjunction/search-engine": "6.3.0-edge.4",
     "@memberjunction/server": "6.3.0-edge.4",
     "@memberjunction/server-extensions-core": "6.3.0-edge.4",
+    "@memberjunction/split-tests": "6.3.0-edge.4",
     "@memberjunction/storage": "6.3.0-edge.4",
     "@memberjunction/tag-engine-base": "6.3.0-edge.4",
     "@memberjunction/task-graph": "6.3.0-edge.4",

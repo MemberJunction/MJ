@@ -71,6 +71,7 @@ vi.mock('../visitors/EngagementBeaconRouter.js', () => ({
     },
     ENGAGEMENT_BEACON_MOUNT_PATH: '/engagement',
 }));
+vi.mock('../pages/index.js', () => ({ CreatePagesEdgeRouter: stubRouter, PAGES_MOUNT_PATH: '/pages', PAGES_BEACON_PATH: '/_beacon' }));
 
 import {
     MountHealthcheckRoute,
@@ -126,6 +127,7 @@ const ROOT_MOUNTS_BEFORE_5674 = [
     '/oauth',
     '/esignature',
     '/comms',
+    '/pages', // MJ Pages SSR edge (Slice 7)
     '/media',
     '/realtime/sdp-exchange',
     '/magic-link',
@@ -180,6 +182,12 @@ describe('core routes under MJAPI_BASE_PATH=/api', () => {
         mockConfig.configInfo.engagementBeacon = { enabled: true, returnVisitorKeyInResponse: true };
         bootCoreRoutes();
         expect(beaconRouterOptions[1].ReturnVisitorKeyInResponse).toBe(true);
+    });
+
+    it('mounts the MJ Pages edge at ApiRoute(PAGES_MOUNT_PATH)', () => {
+        const { paths } = bootCoreRoutes();
+        expect(paths).toContain('/api/pages');
+        expect(paths).not.toContain('/pages');
     });
 
     it('answers at /api/healthcheck and 404s at the origin root', async () => {

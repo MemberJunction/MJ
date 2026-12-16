@@ -33,6 +33,7 @@ describe('coreReservedServerExtensionRoots', () => {
             exportedStringConst('auth/magicLink/MagicLinkRouter.ts', 'MAGIC_LINK_MOUNT_PATH'),
             exportedStringConst('realtimeWidget/WidgetRouter.ts', 'WIDGET_MOUNT_PATH'),
             exportedStringConst('visitors/EngagementBeaconRouter.ts', 'ENGAGEMENT_BEACON_MOUNT_PATH'),
+            exportedStringConst('pages/PagesEdgeRouter.ts', 'PAGES_MOUNT_PATH'),
         ]);
     });
 
@@ -45,6 +46,7 @@ describe('coreReservedServerExtensionRoots', () => {
                 '/magic-link',
                 '/widget',
                 '/engagement',
+                '/pages',
                 '/healthcheck',
                 '/esignature',
                 '/media',

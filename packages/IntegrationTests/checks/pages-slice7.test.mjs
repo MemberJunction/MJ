@@ -1,0 +1,369 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:net';
+import { UserInfo } from '../../MJCore/dist/index.js';
+import { CreatePagesWorldProvider, CreateSqlDialectPagesProvider, CountSeededPagesWorldRecords, SeedPagesWorld } from '../world/pages-world.mjs';
+import { runPagesSlice7Check, runPagesSlice7DbCheck, StartPagesServer, PAGES_SLICE7_PINNED_PRIMARY, PAGES_SLICE7_LIVE_EDIT_PRIMARY } from './pages-slice7.check.mjs';
+import { BrandKitEngine } from '../../MJCoreEntities/dist/index.js';
+
+/** Every entity the DB check writes; each must be empty after a run, pass or fail. */
+const DB_CHECK_ENTITIES = ['MJ: Pages', 'MJ: Page Versions', 'MJ: Page Domains', 'MJ: Engagement Events', 'MJ: Split Tests', 'MJ: Split Test Variants', 'MJ: Brands', 'MJ: Brand Kits', 'MJ: Brand Kit Versions'];
+
+/** The SQL dialects the DB check must pass on, mirroring the real SQL Server + PostgreSQL providers. */
+const DIALECTS = ['sqlserver', 'postgresql'];
+
+/** Generated slug shape: `summit-` + the first 8 hex chars of a UUID (see `lifecycle` in the check). */
+const SLUG_LOOKUP = /^Slug='(summit-[0-9a-f]{8})' AND (?:PageDomainID='([^']+)'|PageDomainID IS NULL)$/;
+
+/** Upper bound for checks that must fail fast (a listen error must reject, never hang the run). */
+const FAIL_FAST_TIMEOUT_MS = 10_000; // generous for a loopback-only in-memory run that takes ~20ms
+
+/**
+ * The live database test needs a configured database AND an explicit opt-in, so `node --test` on a
+ * developer machine never writes to whatever `DB_DATABASE` happens to point at.
+ */
+const LIVE_DB_SKIP_REASON = !process.env.DB_DATABASE
+  ? 'DB_DATABASE is not set — no integration database configured (set DB_PLATFORM/DB_HOST/DB_PORT/DB_DATABASE/DB_USERNAME/DB_PASSWORD and MJ_INTEGRATION_TEST=1 to run against a real SQL Server or PostgreSQL provider)'
+  : process.env.MJ_INTEGRATION_TEST !== '1'
+    ? 'MJ_INTEGRATION_TEST=1 is not set — the live Pages check writes (and then deletes) fixture rows, so it only runs when explicitly enabled'
+    : false;
+
+function assertNothingLeaked(provider) {
+  for (const entityName of DB_CHECK_ENTITIES) {
+    assert.equal(provider.Rows(entityName).length, 0, `${entityName} left behind: ${JSON.stringify(provider.Rows(entityName).map((r) => r.ID))}`);
+  }
+}
+
+/**
+ * `BrandKitEngine` is a process singleton whose provider binding is first-wins (BaseEngine.SetProvider),
+ * as on a real server where one database provider owns it. Like brand-core-slice1.test.mjs, unbind it
+ * so each test's fresh SQL-dialect provider owns the engine for that test.
+ */
+function resetBrandKitEngineBinding() {
+  const engine = BrandKitEngine.Instance;
+  engine._provider = undefined;
+  engine._loaded = false;
+}
+
+/** A fresh SQL-dialect world (own InstanceConnectionString, FK enforcement, TransactionGroup) that owns BrandKitEngine. */
+function freshDialectWorld(PlatformKey = 'sqlserver') {
+  resetBrandKitEngineBinding();
+  return CreateSqlDialectPagesProvider({ UserInfo, PlatformKey });
+}
+
+const failedView = (message) => ({ Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: message });
+
+/**
+ * Wraps `provider.RunView` so that the FIRST slug lookup Create runs (`FindPageBySlug`) calls
+ * `inject(slug, domainID)` before the lookup executes — i.e. a foreign page appears right before
+ * the create action checks for conflicts.
+ */
+function injectBeforeSlugLookup(provider, inject) {
+  const original = provider.RunView;
+  const state = { Fired: false };
+  provider.RunView = async (params, user) => {
+    const match = params.EntityName === 'MJ: Pages' ? SLUG_LOOKUP.exec(params.ExtraFilter ?? '') : null;
+    if (match && !state.Fired) {
+      state.Fired = true;
+      inject(match[1], match[2] ?? null);
+    }
+    return original(params, user);
+  };
+  return state;
+}
+
+/** Inserts a foreign (not run-owned) Published page with a Published version, as another user would have. */
+function insertForeignPublishedPage(provider, { Name, Slug, PageDomainID }) {
+  const page = provider.Insert('MJ: Pages', {
+    Name, Slug, Status: 'Published', PageKind: 'Landing', PageGoal: 'CTA Click', RobotsPolicy: 'Index, Follow',
+    PageDomainID, ParentPageID: null, BrandID: null, BrandKitID: null, SplitTestID: null, Configuration: null,
+  });
+  const version = provider.Insert('MJ: Page Versions', {
+    PageID: page.ID, VersionNumber: 1, Status: 'Published', Title: Name, MetaDescription: null,
+    SpecJSON: JSON.stringify({ SchemaVersion: 1, Blocks: [] }), Configuration: null, PinnedBrandKitVersionID: null, PublishedAt: new Date(),
+  });
+  page.CurrentPublishedVersionID = version.ID;
+  return { PageID: page.ID, VersionID: version.ID };
+}
+
+function assertRowSurvives(provider, entityName, id, label) {
+  assert.ok(provider.Rows(entityName).some((r) => r.ID === id), `${label} must survive cleanup`);
+}
+
+/** Binds a loopback TCP port and keeps it busy until `release()` is called. */
+async function occupyLoopbackPort() {
+  const blocker = createServer();
+  await new Promise((resolve, reject) => {
+    blocker.once('error', reject);
+    blocker.listen(0, '127.0.0.1', resolve);
+  });
+  return { Port: blocker.address().port, release: () => new Promise((resolve) => blocker.close(resolve)) };
+}
+
+describe('MJ Pages (Slice 7) Cross-Stack Integration Suite', () => {
+  it('seeds a realistic world', () => {
+    const world = CreatePagesWorldProvider({ UserInfo });
+    SeedPagesWorld(world.Provider);
+    assert.ok(CountSeededPagesWorldRecords(world.Provider) >= 6);
+  });
+
+  it('runs create → clone variant → publish (BrandKit pin) → domain SSR → flicker-free split → beacon → metrics', async () => {
+    const report = await runPagesSlice7Check(CreatePagesWorldProvider({ UserInfo }));
+    assert.equal(report.passed, true);
+    assert.equal(report.assertionsPassed, 6);
+  });
+
+  for (const platform of DIALECTS) {
+    it(`[${platform}] DB lifecycle check pins a real branded fixture through a TransactionGroup publish, requires 200 + exact pinned color + variant HTML + persisted events + metrics on its own domain, survives a live kit edit, and cleans up every row`, async () => {
+      const world = freshDialectWorld(platform);
+      const createGroup = world.Provider.CreateTransactionGroup;
+      let transactionGroups = 0;
+      world.Provider.CreateTransactionGroup = async () => {
+        transactionGroups++;
+        return createGroup();
+      };
+      const report = await runPagesSlice7DbCheck(world.Provider, world.User);
+      assert.equal(report.passed, true);
+      assert.equal(transactionGroups, 2, 'BrandKitEngine published the snapshot AND the live edit through the provider TransactionGroup');
+      assert.equal(report.check, 'pages-slice7');
+      assert.equal(report.platform, platform, 'the SQL-dialect provider path ran');
+      if (platform === 'postgresql') assert.equal(report.pageID, report.pageID.toLowerCase(), 'PostgreSQL-cased UUIDs flowed through');
+      else assert.equal(report.pageID, report.pageID.toUpperCase(), 'SQL Server-cased UUIDs flowed through');
+      assert.equal(report.RenderedPrimary, PAGES_SLICE7_PINNED_PRIMARY.toLowerCase(), 'exact pinned primary rendered');
+      assert.equal(report.LatestKitPrimary, PAGES_SLICE7_LIVE_EDIT_PRIMARY, 'the live kit really changed after publish');
+      assert.equal(report.RenderedPrimaryAfterLiveEdit, PAGES_SLICE7_PINNED_PRIMARY.toLowerCase(), 'published page still serves the pinned snapshot');
+      assert.ok(report.PinnedBrandKitVersionID, 'snapshot ID reported');
+      assertNothingLeaked(world.Provider);
+    });
+  }
+
+  it('the SQL-dialect provider enforces foreign keys and rejects unparseable filters like a database', async () => {
+    const { Provider: provider } = freshDialectWorld();
+    const domain = provider.Insert('MJ: Page Domains', { Hostname: 'fk.integration.test', Status: 'Verified', BrandID: null, DefaultPageID: null });
+    provider.Insert('MJ: Pages', { Name: 'FK child', Slug: 'fk-child', PageDomainID: domain.ID });
+    const entity = await provider.GetEntityObject('MJ: Page Domains');
+    assert.equal(await entity.Load(domain.ID), true);
+    assert.equal(await entity.Delete(), false, 'a referenced parent cannot be deleted');
+    assert.match(entity.LatestResult.CompleteMessage, /REFERENCE constraint on MJ: Pages\.PageDomainID/);
+    const bad = await provider.RunView({ EntityName: 'MJ: Pages', ExtraFilter: "Slug LIKE 'fk%'" });
+    assert.equal(bad.Success, false, 'an unsupported clause fails instead of matching every row');
+    const quoted = await provider.RunView({ EntityName: 'MJ: Pages', ExtraFilter: `[Slug]='fk-child' AND "PageDomainID"='${domain.ID.toLowerCase()}'` });
+    assert.equal(quoted.Results.length, 1, 'bracket / double-quote identifiers and case-insensitive UUIDs both resolve');
+  });
+
+  it('DB lifecycle check rejects a router that follows the live kit instead of the pinned snapshot', async () => {
+    const world = freshDialectWorld();
+    // Broken resolver: ignores PinnedBrandKitVersionID and renders whatever the kit currently resolves to.
+    const followLatest = {
+      async Resolve({ Page }) {
+        const live = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: Page.BrandKitID });
+        return live ? { Style: live.Style, WebTokens: live.WebTokens, BrandKitVersionID: live.BrandKitVersion?.ID ?? null } : null;
+      },
+    };
+    await assert.rejects(runPagesSlice7DbCheck(world.Provider, world.User, { BrandResolver: followLatest }), /must keep the pinned BrandKit snapshot color/);
+    assertNothingLeaked(world.Provider);
+  });
+
+  it('DB lifecycle check never accepts a 404 after publishing', async () => {
+    const world = freshDialectWorld();
+    const original = world.Provider.RunView;
+    // Sabotage: slug lookups find nothing, so the freshly published page answers 404.
+    world.Provider.RunView = async (params, user) => (params.EntityName === 'MJ: Pages' ? { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' } : original(params, user));
+    await assert.rejects(runPagesSlice7DbCheck(world.Provider, world.User), /must serve 200, got 404/);
+    world.Provider.RunView = original;
+    assertNothingLeaked(world.Provider);
+  });
+
+  it('DB check cleanup unlinks the published version before deleting versions and reports failed deletes', async () => {
+    const world = freshDialectWorld();
+    const original = world.Provider.GetEntityObject;
+    world.Provider.GetEntityObject = async (name, user) => {
+      const entity = await original(name, user);
+      if (name === 'MJ: Split Tests') entity.Delete = async () => false;
+      return entity;
+    };
+    await assert.rejects(runPagesSlice7DbCheck(world.Provider, world.User), /cleanup failed: MJ: Split Tests/);
+    assert.equal(world.Provider.Rows('MJ: Pages').length, 0);
+    assert.equal(world.Provider.Rows('MJ: Page Versions').length, 0);
+    assert.equal(world.Provider.Rows('MJ: Split Tests').length, 1, 'only the record whose delete failed remains');
+    for (const entityName of ['MJ: Split Test Variants', 'MJ: Page Domains', 'MJ: Brands', 'MJ: Brand Kits', 'MJ: Brand Kit Versions']) {
+      assert.equal(world.Provider.Rows(entityName).length, 0, `a failed delete never skips later cleanup (${entityName})`);
+    }
+  });
+
+  it('a clone failure after the page was created still cleans up the page, its draft, the split test, the domain, and the brand fixture', async () => {
+    const world = freshDialectWorld();
+    const original = world.Provider.RunView;
+    let armed = true;
+    // One-shot sabotage: the clone action's version lookup fails; cleanup's own lookups succeed.
+    world.Provider.RunView = async (params, user) => {
+      if (armed && params.EntityName === 'MJ: Page Versions') {
+        armed = false;
+        return failedView('injected version lookup failure');
+      }
+      return original(params, user);
+    };
+    await assert.rejects(runPagesSlice7DbCheck(world.Provider, world.User), /Clone Page As Split Variant failed/);
+    assert.equal(armed, false, 'the sabotage actually fired');
+    assertNothingLeaked(world.Provider);
+  });
+
+  it('a clone failure whose version lookups keep failing is cleaned up from the ledger and reports both the primary and the cleanup failure', async () => {
+    const world = freshDialectWorld();
+    const original = world.Provider.RunView;
+    world.Provider.RunView = async (params, user) => (params.EntityName === 'MJ: Page Versions' ? failedView('version catalog offline') : original(params, user));
+    const error = await runPagesSlice7DbCheck(world.Provider, world.User).then(() => null, (e) => e);
+    assert.ok(error instanceof AggregateError, 'primary + cleanup failures are reported together');
+    assert.match(error.message, /Clone Page As Split Variant failed/, 'the primary failure leads the message');
+    assert.match(error.message, /cleanup failed: MJ: Page Versions lookup/, 'the cleanup failure is reported too');
+    assert.match(String(error.cause?.message), /Clone Page As Split Variant failed/, 'the primary failure is the cause');
+    assertNothingLeaked(world.Provider);
+  });
+
+  it('a publish failure still cleans up the page, its versions, the split test, the domain, and the brand fixture', async () => {
+    const world = freshDialectWorld();
+    const original = world.Provider.GetEntityObject;
+    let fired = false;
+    // Sabotage: pointing the page at the newly published version fails.
+    world.Provider.GetEntityObject = async (name, user) => {
+      const entity = await original(name, user);
+      if (name === 'MJ: Pages') {
+        const save = entity.Save;
+        entity.Save = async () => {
+          if (entity.Status !== 'Published') return save();
+          fired = true;
+          entity.LatestResult = { CompleteMessage: 'injected page save failure' };
+          return false;
+        };
+      }
+      return entity;
+    };
+    await assert.rejects(runPagesSlice7DbCheck(world.Provider, world.User), /Publish Page failed/);
+    assert.equal(fired, true, 'the sabotage actually fired');
+    assertNothingLeaked(world.Provider);
+  });
+
+  it('SLUG_CONFLICT on the run domain: a pre-existing same-slug page and its Published version survive cleanup (never discovered by slug)', async () => {
+    const world = freshDialectWorld();
+    let foreign = null;
+    const sabotage = injectBeforeSlugLookup(world.Provider, (slug, domainID) => {
+      foreign = insertForeignPublishedPage(world.Provider, { Name: 'Existing partner summit page', Slug: slug, PageDomainID: domainID });
+    });
+    const error = await runPagesSlice7DbCheck(world.Provider, world.User).then(() => null, (e) => e);
+    assert.equal(sabotage.Fired, true, 'the foreign page was injected right before Create looked up the slug');
+    assert.ok(error, 'the check fails');
+    assert.match(error.message, /Create Page From Brief failed: SLUG_CONFLICT/, 'Create refused the taken slug');
+    assertRowSurvives(world.Provider, 'MJ: Pages', foreign.PageID, 'the pre-existing page');
+    assertRowSurvives(world.Provider, 'MJ: Page Versions', foreign.VersionID, "the pre-existing page's Published version");
+    const survivor = world.Provider.Rows('MJ: Pages').find((r) => r.ID === foreign.PageID);
+    assert.equal(survivor.CurrentPublishedVersionID, foreign.VersionID, 'the foreign page was not even unlinked');
+    assert.equal(world.Provider.Rows('MJ: Pages').length, 1, 'no other page exists');
+    // The foreign page still references the run's domain (and through it, the run's brand), so the
+    // database refuses those two deletes; cleanup reports that instead of touching the foreign rows.
+    assert.ok(error instanceof AggregateError, 'blocked owned deletes are reported with the primary failure');
+    assert.match(error.message, /MJ: Page Domains .*REFERENCE constraint on MJ: Pages\.PageDomainID/);
+    for (const entityName of ['MJ: Split Tests', 'MJ: Split Test Variants', 'MJ: Brand Kits', 'MJ: Brand Kit Versions', 'MJ: Engagement Events']) {
+      assert.equal(world.Provider.Rows(entityName).length, 0, `${entityName} owned by the run is still cleaned up`);
+    }
+  });
+
+  it('SLUG_CONFLICT on a caller-owned domain: the pre-existing page, its version, and the domain all survive; every run-owned row is removed', async () => {
+    const world = freshDialectWorld();
+    const shared = world.Provider.Insert('MJ: Page Domains', { Hostname: 'events.partner.integration.test', Status: 'Verified', SSLMode: 'Reverse Proxy', BrandID: null, DefaultPageID: null, Configuration: null });
+    let foreign = null;
+    injectBeforeSlugLookup(world.Provider, (slug, domainID) => {
+      foreign = insertForeignPublishedPage(world.Provider, { Name: 'Existing partner summit page', Slug: slug, PageDomainID: domainID });
+    });
+    await assert.rejects(runPagesSlice7DbCheck(world.Provider, world.User, { PageDomainID: shared.ID, Hostname: shared.Hostname }), (error) => {
+      assert.ok(!(error instanceof AggregateError), `cleanup itself is clean: ${error.message}`);
+      assert.match(error.message, /SLUG_CONFLICT/);
+      return true;
+    });
+    assert.ok(foreign && foreign.PageID, 'the foreign page was injected');
+    assert.ok(world.Provider.Rows('MJ: Pages')[0]?.PageDomainID === shared.ID, 'the foreign page is on the caller-owned domain');
+    assertRowSurvives(world.Provider, 'MJ: Pages', foreign.PageID, 'the pre-existing page');
+    assertRowSurvives(world.Provider, 'MJ: Page Versions', foreign.VersionID, "the pre-existing page's Published version");
+    assertRowSurvives(world.Provider, 'MJ: Page Domains', shared.ID, 'the caller-owned domain');
+    assert.equal(world.Provider.Rows('MJ: Pages').length, 1);
+    assert.equal(world.Provider.Rows('MJ: Page Versions').length, 1);
+    for (const entityName of ['MJ: Split Tests', 'MJ: Split Test Variants', 'MJ: Brands', 'MJ: Brand Kits', 'MJ: Brand Kit Versions']) {
+      assert.equal(world.Provider.Rows(entityName).length, 0, `${entityName} owned by the run is cleaned up`);
+    }
+  });
+
+  it('a same-slug page on another domain (and a domain-less one) does not conflict and survives a passing run', async () => {
+    const world = freshDialectWorld();
+    const otherDomain = world.Provider.Insert('MJ: Page Domains', { Hostname: 'other.partner.integration.test', Status: 'Verified', SSLMode: 'Reverse Proxy', BrandID: null, DefaultPageID: null, Configuration: null });
+    const foreign = [];
+    const sabotage = injectBeforeSlugLookup(world.Provider, (slug) => {
+      foreign.push(insertForeignPublishedPage(world.Provider, { Name: 'Other domain summit page', Slug: slug, PageDomainID: otherDomain.ID }));
+      foreign.push(insertForeignPublishedPage(world.Provider, { Name: 'Domain-less summit page', Slug: slug, PageDomainID: null }));
+    });
+    const report = await runPagesSlice7DbCheck(world.Provider, world.User);
+    assert.equal(sabotage.Fired, true);
+    assert.equal(report.passed, true, 'a same slug on a different domain is not a conflict');
+    for (const { PageID, VersionID } of foreign) {
+      assertRowSurvives(world.Provider, 'MJ: Pages', PageID, 'the cross-domain same-slug page');
+      assertRowSurvives(world.Provider, 'MJ: Page Versions', VersionID, "the cross-domain page's Published version");
+    }
+    assert.equal(world.Provider.Rows('MJ: Pages').length, 2, 'only the two foreign pages remain');
+    assert.equal(world.Provider.Rows('MJ: Page Versions').length, 2);
+    assert.deepEqual(world.Provider.Rows('MJ: Page Domains').map((d) => d.ID), [otherDomain.ID], 'only the foreign domain remains');
+    for (const entityName of ['MJ: Split Tests', 'MJ: Split Test Variants', 'MJ: Brands', 'MJ: Brand Kits', 'MJ: Brand Kit Versions', 'MJ: Engagement Events']) {
+      assert.equal(world.Provider.Rows(entityName).length, 0, `${entityName} left behind`);
+    }
+  });
+
+  it('a Create that inserted the page but failed before reporting its ID is recovered by its run name AND run domain', async () => {
+    const world = freshDialectWorld();
+    // Without entity transactions Create falls back to compensating writes; make that compensation fail.
+    world.Provider.SupportsEntityTransactions = false;
+    const original = world.Provider.GetEntityObject;
+    const fired = { VersionSave: false, PageUndo: false };
+    world.Provider.GetEntityObject = async (name, user) => {
+      const entity = await original(name, user);
+      if (name === 'MJ: Page Versions') {
+        const save = entity.Save;
+        entity.Save = async () => {
+          if (fired.VersionSave || entity.VersionNumber !== 1) return save();
+          fired.VersionSave = true;
+          entity.LatestResult = { CompleteMessage: 'injected draft save failure' };
+          return false;
+        };
+      }
+      if (name === 'MJ: Pages') {
+        const del = entity.Delete;
+        entity.Delete = async () => {
+          if (fired.PageUndo || !fired.VersionSave) return del();
+          fired.PageUndo = true;
+          entity.LatestResult = { CompleteMessage: 'injected compensation failure' };
+          return false;
+        };
+      }
+      return entity;
+    };
+    await assert.rejects(runPagesSlice7DbCheck(world.Provider, world.User), /Create Page From Brief failed/);
+    assert.deepEqual(fired, { VersionSave: true, PageUndo: true }, 'Create inserted the page and could not undo it');
+    assertNothingLeaked(world.Provider);
+  });
+
+  it('a listen failure (port already in use) rejects promptly instead of hanging, and data cleanup still runs', { timeout: FAIL_FAST_TIMEOUT_MS }, async () => {
+    const busy = await occupyLoopbackPort();
+    try {
+      await assert.rejects(StartPagesServer({ CreateRequestContext: async () => ({}) }, { Port: busy.Port }), /EADDRINUSE/, 'StartPagesServer surfaces the listen error');
+      const world = freshDialectWorld();
+      await assert.rejects(runPagesSlice7DbCheck(world.Provider, world.User, { ServerPort: busy.Port }), /EADDRINUSE/);
+      assertNothingLeaked(world.Provider);
+    } finally {
+      await busy.release();
+    }
+  });
+
+  it('live database: runs the registered pages-slice7 check against a real SQL Server / PostgreSQL provider', { skip: LIVE_DB_SKIP_REASON }, async () => {
+    resetBrandKitEngineBinding();
+    const report = await runPagesSlice7DbCheck();
+    assert.equal(report.passed, true);
+    assert.equal(report.check, 'pages-slice7');
+    assert.equal(report.RenderedPrimaryAfterLiveEdit, PAGES_SLICE7_PINNED_PRIMARY.toLowerCase());
+  });
+});

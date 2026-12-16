@@ -297,6 +297,11 @@ export { UserRoutinesResourceComponent, LoadUserRoutinesResource } from './UserR
 export * from './video-studio-dashboards.module';
 export * from './VideoStudio';
 
+// Pages app — compose, preview, version and publish public pages (MJ Pages)
+export * from './pages-dashboards.module';
+export { PagesResourceComponent, LoadPagesResource, PAGES_PUBLISH_ACTION_NAME } from './Pages/pages-resource.component';
+export * from './Pages/pages-agent-context';
+
 // Chief of Staff app: one resource component per nav item
 export { BaseChiefOfStaffPage, type ChiefOfStaffClientTool } from './ChiefOfStaff/chief-of-staff-page-base';
 export { ChiefOfStaffOverviewComponent, LoadChiefOfStaffOverview } from './ChiefOfStaff/chief-of-staff-overview.component';

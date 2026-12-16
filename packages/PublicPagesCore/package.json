@@ -1,0 +1,33 @@
+{
+  "name": "@memberjunction/public-pages-core",
+  "type": "module",
+  "version": "6.3.0-edge.4",
+  "description": "MemberJunction: Public Pages Core - zero-dependency L0 library for MJ Pages: typed page-spec AST, schema validation and XSS-safe sanitization, extensible block registry, BrandKit CSS variable compilation with WCAG contrast checks, nonce-protected SSR rendering with lazy islands, and shared public-page path/URL helpers.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "/dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc && tsc-alias -f",
+    "test": "vitest run"
+  },
+  "author": "MemberJunction.com",
+  "license": "BUSL-1.1",
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  }
+}

@@ -131,6 +131,12 @@ const loadNgDashboardsModule = {
   load: () => import('@memberjunction/ng-dashboards/module').then(() => {})
 };
 
+// --- @memberjunction/ng-dashboards → ./pages-dashboards.module (1 entries) ---
+const loadNgDashboardsPagesDashboardsModule = {
+  chunkId: '@memberjunction/ng-dashboards/pages-dashboards.module',
+  load: () => import('@memberjunction/ng-dashboards/pages-dashboards.module').then(() => {})
+};
+
 // --- @memberjunction/ng-dashboards → ./predictive-studio-dashboards.module (8 entries) ---
 const loadNgDashboardsPredictiveStudioDashboardsModule = {
   chunkId: '@memberjunction/ng-dashboards/predictive-studio-dashboards.module',
@@ -356,6 +362,9 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   // @memberjunction/ng-dashboards → ./module
   'BaseResourceComponent::DatabaseDesignerDashboard': loadNgDashboardsModule,
 
+  // @memberjunction/ng-dashboards → ./pages-dashboards.module
+  'BaseResourceComponent::PagesResource': loadNgDashboardsPagesDashboardsModule,
+
   // @memberjunction/ng-dashboards → ./predictive-studio-dashboards.module
   'BaseFormPanel::form-panel:MJ: AI Agent Runs:decision-log': loadNgDashboardsPredictiveStudioDashboardsModule,
   'BaseFormPanel::form-panel:MJ: ML Evaluation Protocols:versions': loadNgDashboardsPredictiveStudioDashboardsModule,
@@ -415,4 +424,4 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
 
 };
 
-export const LAZY_FEATURE_CONFIG_COUNT = 167;
+export const LAZY_FEATURE_CONFIG_COUNT = 168;
