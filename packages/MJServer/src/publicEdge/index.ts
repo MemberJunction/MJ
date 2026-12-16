@@ -102,4 +102,6 @@ export {
     type PublicEdgeGuardOptions,
     type PublicEdgeGuardResult,
     type PublicEdgeGuardedRequest,
+    type PublicEdgeWriteBotCheckOptions,
+    type PublicEdgeWriteBotCheckResult,
 } from './PublicEdgeGuard.js';

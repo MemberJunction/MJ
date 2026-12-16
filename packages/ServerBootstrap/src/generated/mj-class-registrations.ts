@@ -2232,7 +2232,7 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (24 classes)
+// @memberjunction/server (25 classes)
 import {
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
@@ -2250,6 +2250,7 @@ import {
     CommsVerifySendingDomainServerOperation,
     CommunicationSubscriptionRenewalDriver,
     CreateGuestShareLinkServerOperation,
+    EngagementIngestWorkHandler,
     GCPPubSubBroadcastProvider,
     MJEntityPermissionEntityServer,
     MJTenantFilterMiddleware,
@@ -4038,6 +4039,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     CommsVerifySendingDomainServerOperation,
     CommunicationSubscriptionRenewalDriver,
     CreateGuestShareLinkServerOperation,
+    EngagementIngestWorkHandler,
     GCPPubSubBroadcastProvider,
     MJEntityPermissionEntityServer,
     MJTenantFilterMiddleware,
@@ -4081,7 +4083,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1733;
+export const CLASS_REGISTRATIONS_COUNT = 1734;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

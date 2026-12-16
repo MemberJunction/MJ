@@ -16,6 +16,7 @@ import { runDataExplorerUserViewsCheck } from '../packages/IntegrationTests/chec
 import { runBrandCoreSlice1DbCheck } from '../packages/IntegrationTests/checks/brand-core-slice1.check.mjs';
 import { runPublicEdgeSecurityDbCheck } from '../packages/IntegrationTests/checks/public-edge-security.check.mjs';
 import { runCommsV2ConsentBridgeDbCheck } from '../packages/IntegrationTests/checks/comms-v2-consent-bridge.check.mjs';
+import { runVisitorEngagementLifecycleDbCheck } from '../packages/IntegrationTests/checks/visitors-engagement-lifecycle.check.mjs';
 
 const CHECKS = {
     'record-artifact-permissions': runRecordArtifactPermissionsCheck,
@@ -26,6 +27,7 @@ const CHECKS = {
     'brand-core-slice1': runBrandCoreSlice1DbCheck,
     'public-edge-security': runPublicEdgeSecurityDbCheck,
     'comms-v2-consent-bridge': runCommsV2ConsentBridgeDbCheck,
+    'visitors-engagement-lifecycle': runVisitorEngagementLifecycleDbCheck,
 };
 
 function parseArgs(argv) {

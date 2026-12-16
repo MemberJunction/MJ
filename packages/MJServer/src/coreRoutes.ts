@@ -5,6 +5,9 @@
  * `MJAPI_BASE_PATH=/api` and check every registered path. `serve()` still decides the ORDER (relative
  * to compression, the auth middleware, server extensions and Apollo); these functions only mount.
  *
+ * The public anonymous-visitor engagement beacon (`/engagement`) is mounted by
+ * {@link MountEngagementBeaconPublicRoute}, gated by `engagementBeacon.enabled` (`MJ_ENGAGEMENT_BEACON_ENABLED`).
+ *
  * ALL new custom routes, webhooks and integrations belong in Server Extensions
  * (guides/SERVER_EXTENSIONS_GUIDE.md), not here.
  */
@@ -28,6 +31,9 @@ import { CreateMagicLinkHandler, CreateMagicLinkJwksRouter, MagicLinkService, Re
 import { CreateWidgetHandler, WIDGET_MOUNT_PATH } from './realtimeWidget/index.js';
 import { CreateRealtimeVerifyRouter, REALTIME_VERIFY_MOUNT_PATH, RealtimeSessionVerificationService } from './realtimeSessions/index.js';
 import { CreateAuthProviderCatalogRouter, AUTH_CATALOG_MOUNT_PATH } from './auth/AuthProviderCatalogRouter.js';
+import { MountEngagementBeaconRoute } from './visitors/MountEngagementBeaconRoute.js';
+import type { EngagementBeaconRouterOptions } from './visitors/EngagementBeaconRouter.js';
+import { CreateIsolatedProvider } from './isolatedProvider.js';
 import { AssertLocalDevAuthAllowed, IsLocalDevAuthEnabled, RegisterLocalDevAuthProvider } from './auth/localDevAuth.js';
 import type { StartupLogger } from './logging/StartupLogger.js';
 import { GenericDatabaseProvider } from '@memberjunction/generic-database-provider';
@@ -320,6 +326,42 @@ function mountRealtimeVerify(app: Application, log: RouteLog): void {
     }
     app.use(ApiRoute(REALTIME_VERIFY_MOUNT_PATH), cors<cors.CorsRequest>(), CreateRealtimeVerifyRouter());
     log.LogIf('verbose', `[RealtimeVerify] Public routes registered at ${ApiRoute(REALTIME_VERIFY_MOUNT_PATH)}/:token (GET) and ${ApiRoute(REALTIME_VERIFY_MOUNT_PATH)} (POST)`);
+}
+
+/**
+ * Public anonymous-visitor engagement beacon (`/engagement/events`, `/beacon`, `/consent`, `/forget`), mounted
+ * pre-auth because PublicEdgeGuard verifies each request against an Active `MJ: Public Endpoints` row.
+ * Skipped when `engagementBeacon.enabled` is false. Every request resolves exactly one fresh isolated provider
+ * (`CreateIsolatedProvider`, flagged `ProviderAlreadyIsolated` so the router never clones it again), shared by the
+ * endpoint lookup and the `/forget` / `/consent` transactions — never the shared global provider.
+ * `options` supply host callbacks (notably `ResolveContextUser`) and may override any config-derived setting.
+ * Returns the mount path, or `undefined` when disabled.
+ */
+export function MountEngagementBeaconPublicRoute(
+    app: Application,
+    log: RouteLog,
+    options: EngagementBeaconRouterOptions = {},
+): string | undefined {
+    const beaconConfig = configInfo.engagementBeacon;
+    if (beaconConfig?.enabled === false) {
+        log.LogIf('verbose', '[Visitors] Public engagement beacon disabled (engagementBeacon.enabled = false)');
+        return undefined;
+    }
+    const mountPath = MountEngagementBeaconRoute(app, {
+        ResolveProvider: () => CreateIsolatedProvider(),
+        ProviderAlreadyIsolated: true,
+        RequireOptInWhenJurisdictionUnknown: beaconConfig?.requireOptInWhenJurisdictionUnknown ?? true,
+        CookieSameSite: beaconConfig?.cookieSameSite ?? 'Lax',
+        SecureCookies: beaconConfig?.secureCookies ?? true,
+        CookieDomain: beaconConfig?.cookieDomain,
+        ReturnVisitorKeyInResponse: beaconConfig?.returnVisitorKeyInResponse ?? false,
+        TrustProxyHeaders: beaconConfig?.trustProxyHeaders ?? false,
+        TrustCloudflareHeaders: beaconConfig?.trustCloudflareHeaders ?? false,
+        PreflightAllowedOrigins: beaconConfig?.preflightAllowedOrigins,
+        ...options,
+    });
+    log.LogIf('verbose', `[Visitors] Public engagement beacon registered at ${mountPath}/events and ${mountPath}/beacon`);
+    return mountPath;
 }
 
 /** `/health/extensions` — always mounted; an empty array when no extensions loaded. */
