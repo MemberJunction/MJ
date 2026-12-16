@@ -578,7 +578,7 @@ describe('HasMyAgentsInScope evaluation and reset (MJ-P1-3)', () => {
 
     it('RefreshTriggerScope invalidates in-flight suggestions and refreshes open menu when scope narrows in place', async () => {
         let allowedPersonal = true;
-        let resolveFirstFetch: ((items: MentionSuggestion[]) => void) | null = null;
+        const pendingFirstFetch: { resolve: ((items: MentionSuggestion[]) => void) | null } = { resolve: null };
         const alpha: MentionSuggestion = {
             type: 'agent',
             id: 'alpha-id',
@@ -604,7 +604,7 @@ describe('HasMyAgentsInScope evaluation and reset (MJ-P1-3)', () => {
                 if (this.firstCall) {
                     this.firstCall = false;
                     return new Promise<MentionSuggestion[]>((resolve) => {
-                        resolveFirstFetch = resolve;
+                        pendingFirstFetch.resolve = resolve;
                     });
                 }
                 if (req.PopulationFilter === 'my-agents') {
@@ -632,7 +632,7 @@ describe('HasMyAgentsInScope evaluation and reset (MJ-P1-3)', () => {
         f.componentInstance.RefreshTriggerScope('@');
 
         // Late resolution of the superseded request must be ignored
-        resolveFirstFetch?.([alpha]);
+        pendingFirstFetch.resolve?.([alpha]);
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
         await f.whenStable();
 
