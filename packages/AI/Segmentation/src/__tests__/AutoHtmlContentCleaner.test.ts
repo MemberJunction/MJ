@@ -92,18 +92,29 @@ describe('AutoHtmlContentCleaner', () => {
         expect(result.Content).not.toContain('Sponsored Webinar');
     });
 
-    it('handles HTML fragments lacking <html> or <body> tags', () => {
+    it('handles HTML fragments and valid body-less HTML5 documents lacking <body> tags', () => {
         const fragment = `<div class="post"><h2>Fragment Heading</h2><p>${'Standalone HTML fragment body content for segmenter boundary testing. '.repeat(3)}</p></div>`;
-        const result = cleaner.Clean({ Content: fragment, MimeType: 'text/html' });
+        const fragmentResult = cleaner.Clean({ Content: fragment, MimeType: 'text/html' });
+        expect(fragmentResult.Success).toBe(true);
+        expect(fragmentResult.Content).toContain('Standalone HTML fragment body content');
 
-        expect(result.Success).toBe(true);
-        expect(result.Content).toContain('Standalone HTML fragment body content');
+        const bodyless = `<html><head><title>Bodyless</title></head><h1>Bodyless Heading</h1><p>${'Bodyless valid HTML5 paragraph without an explicit body element. '.repeat(3)}</p></html>`;
+        const bodylessResult = cleaner.Clean({ Content: bodyless, MimeType: 'text/html' });
+        expect(bodylessResult.Success).toBe(true);
+        expect(bodylessResult.Content).toContain('Bodyless valid HTML5 paragraph');
+
+        const commented = `<!-- <html> --><article><h1>Commented</h1><p>${'Article prose after a commented html tag should remain intact. '.repeat(3)}</p></article>`;
+        const commentedResult = cleaner.Clean({ Content: commented, MimeType: 'text/html' });
+        expect(commentedResult.Success).toBe(true);
+        expect(commentedResult.Content).toContain('Article prose after a commented html tag');
     });
 
     it('falls back to HtmlContentCleaner when Defuddle under-extracts a sparse page below MinContentLength', () => {
+        // Defuddle picks the short <article> (< 100 chars), so the MinContentLength guard MUST fire and fall back to HtmlContentCleaner.
         const sparsePage = `<!doctype html><html><head><title>Directory</title></head><body>
           <nav>Home | Directory</nav>
-          <div class="cards">
+          <article><h1>Redis OSS</h1><p>Fast.</p></article>
+          <div class="tiles">
             <div class="card"><span>Alpha Service: Real-time ingestion and schema validation across distributed queues.</span></div>
             <div class="card"><span>Beta Service: Vector storage with deterministic cosine normalization and replayable snapshots.</span></div>
             <div class="card"><span>Gamma Service: Structured segmentation preserving headings and paragraph boundaries.</span></div>
@@ -118,22 +129,50 @@ describe('AutoHtmlContentCleaner', () => {
         });
 
         expect(result.Success).toBe(true);
-        expect(result.Content).toContain('Alpha Service');
-        expect(result.Content).toContain('Beta Service');
+        expect(result.Content).toContain('Alpha Service: Real-time ingestion');
+        expect(result.Content).toContain('Beta Service: Vector storage');
+        expect(result.Content).toContain('Gamma Service: Structured segmentation');
         expect(result.Content).not.toContain('Home | Directory');
         expect(result.Content).not.toContain('Copyright 2026');
     });
 
+    it('skips Defuddle and falls back cleanly within budget on deeply nested and oversized HTML', () => {
+        const depth = 1_500;
+        const payload = 'Deeply nested HTML text preserved via guarded HtmlContentCleaner fallback. '.repeat(4).trim();
+        const deepHtml = `<!doctype html><html><head><title>Deep</title></head><body>${'<div>'.repeat(depth)}<p>${payload}</p>${'</div>'.repeat(depth)}</body></html>`;
+
+        const deepStart = performance.now();
+        const deepResult = cleaner.Clean({ Content: deepHtml, MimeType: 'text/html' });
+        const deepElapsedMs = performance.now() - deepStart;
+        expect(deepElapsedMs).toBeLessThan(500);
+        expect(deepResult.Success).toBe(true);
+        expect(deepResult.Content).toContain('Deeply nested HTML text preserved');
+
+        const oversizedHtml = `<!doctype html><html><head><title>Oversized</title></head><body><main><p>Oversized cleaner fallback marker preserved.</p><p>${'B'.repeat(5_000_100)}</p></main></body></html>`;
+        const sizeStart = performance.now();
+        const sizeResult = cleaner.Clean({ Content: oversizedHtml, MimeType: 'text/html' });
+        const sizeElapsedMs = performance.now() - sizeStart;
+        expect(sizeElapsedMs).toBeLessThan(500);
+        expect(sizeResult.Success).toBe(true);
+        expect(sizeResult.Content).toContain('Oversized cleaner fallback marker preserved.');
+    });
+
     it('delegates to HtmlContentCleaner when explicit IncludeSelectors are configured', () => {
+        // Put a long <article> alongside a smaller target div so Defuddle would keep <article> and drop .custom-only.
+        const pageWithArticleAndCustom = `<!doctype html><html><head><title>Mixed</title></head><body>
+          <article><h1>Primary Story</h1><p>${'Long primary article prose that Defuddle would always pick if IncludeSelectors were ignored. '.repeat(5)}</p></article>
+          <div class="custom-only"><p>Only this custom block should survive when IncludeSelectors targets it.</p></div>
+        </body></html>`;
+
         const result = cleaner.Clean({
-            Content: NON_SEMANTIC_PAGE,
+            Content: pageWithArticleAndCustom,
             MimeType: 'text/html',
-            Options: { IncludeSelectors: ['.post-container'] },
+            Options: { IncludeSelectors: ['.custom-only'] },
         });
 
         expect(result.Success).toBe(true);
-        expect(result.Content).toContain('Migrating legacy search pipelines');
-        expect(result.Content).not.toContain('Accept all cookies');
+        expect(result.Content).toContain('Only this custom block should survive');
+        expect(result.Content).not.toContain('Long primary article prose');
     });
 
     it('applies ExcludeSelectors and IncludeImageAltText options', () => {

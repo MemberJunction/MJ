@@ -125,11 +125,56 @@ describe('TransformHtml', () => {
     expect(content).not.toContain('Subscribe to our newsletter');
   });
 
+  it('preserves valid body-less HTML5 documents when ExtractMainContent is false and true', () => {
+    const bodyless = '<html><head><title>Bodyless Page</title></head><p>Direct paragraph without an explicit body tag.</p></html>';
+    const commentedHtmlTag = '<!-- <html> --><div class="wrap"><p>Content following a commented html tag.</p></div>';
+    const headWithoutHtml = '<head><title>Head Only</title></head><p>Paragraph after standalone head tag.</p>';
+    const trailingAfterBody = '<!doctype html><html><body><p>Inside body.</p></body><p>Trailing after closing body.</p></html>';
+
+    expect(TransformHtml(bodyless, { OutputType: 'text', ExtractMainContent: false, IncludeMetadata: true, MaxLength: 100_000 })).toMatchObject({
+      metadata: { title: 'Bodyless Page' },
+    });
+    expect(
+      TransformHtml(bodyless, { OutputType: 'text', ExtractMainContent: false, IncludeMetadata: false, MaxLength: 100_000 }).content,
+    ).toContain('Direct paragraph without an explicit body tag.');
+    expect(
+      (
+        TransformHtml(bodyless, { OutputType: 'json', ExtractMainContent: false, IncludeMetadata: false, MaxLength: 100_000 })
+          .content as { text: string }
+      ).text,
+    ).toContain('Direct paragraph without an explicit body tag.');
+    expect(
+      TransformHtml(commentedHtmlTag, { OutputType: 'text', ExtractMainContent: false, IncludeMetadata: false, MaxLength: 100_000 }).content,
+    ).toContain('Content following a commented html tag.');
+    expect(
+      TransformHtml(headWithoutHtml, { OutputType: 'text', ExtractMainContent: false, IncludeMetadata: false, MaxLength: 100_000 }).content,
+    ).toContain('Paragraph after standalone head tag.');
+    expect(
+      TransformHtml(trailingAfterBody, { OutputType: 'text', ExtractMainContent: false, IncludeMetadata: false, MaxLength: 100_000 }).content,
+    ).toContain('Trailing after closing body.');
+
+    const bodylessArticle = `<html><head><title>Bodyless Article</title></head><h1>Heading</h1><p>${'Substantial bodyless article prose that remains extractable when no body tag is written. '.repeat(3)}</p></html>`;
+    const extractedBodyless = TransformHtml(bodylessArticle, {
+      OutputType: 'text',
+      ExtractMainContent: true,
+      IncludeMetadata: true,
+      MaxLength: 100_000,
+    });
+    expect(extractedBodyless.content).toContain('Substantial bodyless article prose');
+    expect((extractedBodyless.metadata as Record<string, unknown>).title).toBe('Bodyless Article');
+
+    const commentedArticle = `<!-- <html> --><article><h1>Commented Tag</h1><p>${'Article text preceded by an HTML comment mentioning an html opening tag. '.repeat(3)}</p></article>`;
+    expect(
+      TransformHtml(commentedArticle, { OutputType: 'text', ExtractMainContent: true, IncludeMetadata: false, MaxLength: 100_000 }).content,
+    ).toContain('Article text preceded by an HTML comment');
+  });
+
   it('falls back to the legacy selector cascade when Defuddle yields fewer than 100 trimmed characters on a non-trivial page', () => {
-    // Sparse card-grid page where Defuddle has no article paragraphs, while #content holds > 100 chars.
-    const sparseGridPage = `<!doctype html><html><head><title>Catalog</title></head><body>
+    // Defuddle selects the tiny <article> (< 100 chars), so the threshold guard MUST fire and fall back to #content.
+    const sparseArticleWithGrid = `<!doctype html><html><head><title>Catalog</title></head><body>
       <nav>Home | Products | Contact</nav>
       <div id="content">
+        <article><h1>Redis OSS</h1><p>Fast.</p></article>
         <div class="card"><h3>Alpha</h3><span>Fast in-memory cache engine for low-latency workloads and distributed sessions.</span></div>
         <div class="card"><h3>Beta</h3><span>Vector search engine with hybrid keyword and semantic indexing across millions of items.</span></div>
         <div class="card"><h3>Gamma</h3><span>Streaming pipeline with deterministic checkpointing and replayable event logs.</span></div>
@@ -137,7 +182,7 @@ describe('TransformHtml', () => {
       <footer>Copyright 2026</footer>
     </body></html>`;
 
-    const result = TransformHtml(sparseGridPage, {
+    const result = TransformHtml(sparseArticleWithGrid, {
       OutputType: 'text',
       ExtractMainContent: true,
       IncludeMetadata: false,
@@ -148,12 +193,57 @@ describe('TransformHtml', () => {
     const content = result.content as string;
     expect(content).toContain('Fast in-memory cache engine');
     expect(content).toContain('Vector search engine');
+    expect(content).toContain('Streaming pipeline with deterministic checkpointing');
     expect(content).not.toContain('Home | Products | Contact');
   });
 
-  it('preserves raw metadata keys and layers normalized author, published, siteName, and description when ExtractMainContent is true', () => {
+  it('skips Defuddle and completes quickly via guarded fallback on deeply nested and oversized HTML', () => {
+    const depth = 1_500;
+    const payload = 'Deeply nested payload content preserved through guarded fallback extraction. '.repeat(4).trim();
+    const deepHtml = `<!doctype html><html><head><title>Deep</title></head><body>${'<div>'.repeat(depth)}<p>${payload}</p>${'</div>'.repeat(depth)}</body></html>`;
+
+    const textStart = performance.now();
+    const textResult = TransformHtml(deepHtml, {
+      OutputType: 'text',
+      ExtractMainContent: true,
+      IncludeMetadata: true,
+      MaxLength: 100_000,
+    });
+    const textElapsedMs = performance.now() - textStart;
+    expect(textElapsedMs).toBeLessThan(500);
+    expect(textResult.content).toContain('Deeply nested payload content preserved');
+    expect((textResult.metadata as Record<string, unknown>).title).toBe('Deep');
+
+    const mdStart = performance.now();
+    const mdResult = TransformHtml(deepHtml, {
+      OutputType: 'markdown',
+      ExtractMainContent: true,
+      IncludeMetadata: false,
+      MaxLength: 100_000,
+    });
+    const mdElapsedMs = performance.now() - mdStart;
+    expect(mdElapsedMs).toBeLessThan(500);
+    expect(mdResult.content).toContain('Deeply nested payload content preserved');
+
+    const oversizedHtml = `<!doctype html><html><head><title>Huge</title></head><body><main><p>Oversized guard marker text preserved cleanly.</p><p>${'A'.repeat(5_000_100)}</p></main></body></html>`;
+    const sizeStart = performance.now();
+    const sizeResult = TransformHtml(oversizedHtml, {
+      OutputType: 'text',
+      ExtractMainContent: true,
+      IncludeMetadata: false,
+      MaxLength: 100_000,
+    });
+    const sizeElapsedMs = performance.now() - sizeStart;
+    expect(sizeElapsedMs).toBeLessThan(500);
+    expect(sizeResult.content).toContain('Oversized guard marker text preserved cleanly.');
+  });
+
+  it('preserves raw metadata keys and prefers structured tags over Defuddle heuristics when ExtractMainContent is true', () => {
+    // DC.creator populates structured.author ('Grace Hopper') while Defuddle's byline heuristic reads 'Byline Author',
+    // pinning structured-over-Defuddle precedence on author as well as published/siteName/description.
     const richPage = `<!doctype html><html><head>
       <title>Release Notes</title>
+      <meta name="DC.creator" content="Grace Hopper">
       <meta name="description" content="Structured summary from meta description">
       <meta property="og:type" content="article">
       <meta property="og:site_name" content="Example Engineering">
@@ -162,12 +252,11 @@ describe('TransformHtml', () => {
       <script type="application/ld+json">${JSON.stringify({
         '@context': 'https://schema.org',
         '@type': 'Article',
-        author: { '@type': 'Person', name: 'Ada Lovelace' },
         datePublished: '2026-11-17',
         publisher: { '@type': 'Organization', name: 'Fallback Publisher' },
       })}</script>
     </head><body>
-      <article><h1>Release Notes</h1><p>${'Detailed release highlights for version 6.3 covering extraction performance and accuracy. '.repeat(4)}</p></article>
+      <article><h1>Release Notes</h1><p class="author">Byline Author</p><p>${'Detailed release highlights for version 6.3 covering extraction performance and accuracy. '.repeat(4)}</p></article>
     </body></html>`;
 
     const result = TransformHtml(richPage, {
@@ -180,28 +269,33 @@ describe('TransformHtml', () => {
 
     expect(result.metadata).toEqual({
       title: 'Release Notes',
+      'DC.creator': 'Grace Hopper',
+      author: 'Grace Hopper',
       description: 'Structured summary from meta description',
       'og:type': 'article',
       'og:site_name': 'Example Engineering',
       'article:published_time': '2026-11-18T14:00:00Z',
       canonical: 'https://engineering.example.org/releases/6-3',
-      author: 'Ada Lovelace',
       published: '2026-11-18T14:00:00Z',
       siteName: 'Example Engineering',
     });
   });
 
-  it('does not fabricate example.com siteName or placeholder dates when Url and date tags are omitted', () => {
+  it('does not fabricate example.com siteName, relative link origins, or placeholder dates when Url and date tags are omitted', () => {
     const undatedPage = `<!doctype html><html><head><title>Plain Essay</title></head><body>
-      <article><h1>Plain Essay</h1><p>${'A standalone essay with no date metadata and no source URL passed to the transform. '.repeat(4)}</p></article>
+      <article><h1>Plain Essay</h1><p>${'A standalone essay with no date metadata and no source URL passed to the transform. '.repeat(4)} Read <a href="/docs/x">the docs</a>.</p></article>
     </body></html>`;
 
     const result = TransformHtml(undatedPage, {
-      OutputType: 'text',
+      OutputType: 'markdown',
       ExtractMainContent: true,
       IncludeMetadata: true,
       MaxLength: 100_000,
     });
+
+    const content = result.content as string;
+    expect(content).toContain('[the docs](/docs/x)');
+    expect(content).not.toContain('example.com');
 
     const meta = result.metadata as Record<string, unknown>;
     expect(meta.title).toBe('Plain Essay');

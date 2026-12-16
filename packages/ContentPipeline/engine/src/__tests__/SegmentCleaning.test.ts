@@ -511,6 +511,16 @@ describe('which cleaner runs for an item, by its file type', () => {
         await new SegmentStage().Run(nonUrlRecord, context({ CleanerKey: 'UrlCapturingCleaner' }));
         expect(capturedUrl).toBeUndefined();
 
+        capturedUrl = 'sentinel';
+        const fileUrlRecord = typedItem('Hello file URL context.', 'html', 'file:///etc/passwd');
+        await new SegmentStage().Run(fileUrlRecord, context({ CleanerKey: 'UrlCapturingCleaner' }));
+        expect(capturedUrl).toBeUndefined();
+
+        capturedUrl = 'sentinel';
+        const urnRecord = typedItem('Hello URN context.', 'html', 'urn:isbn:0451450523');
+        await new SegmentStage().Run(urnRecord, context({ CleanerKey: 'UrlCapturingCleaner' }));
+        expect(capturedUrl).toBeUndefined();
+
         const nonSemanticHtml =
             '<!doctype html><html><head><title>Article</title></head><body>' +
             '<div class="cookie-banner">Accept all cookies now.</div>' +

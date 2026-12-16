@@ -7,14 +7,16 @@
  * when no worker is available.
  *
  * Security note: `defuddle` (`>= 0.19.1`, past CVE-2026-61824 / CVE-2026-30830) is run strictly
- * synchronously with `useAsync: false` (zero network requests). When `OutputType` is `'html'`,
- * returned HTML is untrusted third-party markup and must be sanitized before browser rendering.
+ * synchronously with `useAsync: false` (zero network requests) and is guarded by linear DOM-depth
+ * and HTML-size pre-checks. When `OutputType` is `'html'`, returned HTML is untrusted third-party
+ * markup and must be sanitized before browser rendering.
  *
  * @module @memberjunction/core-actions
  */
 
 import Defuddle from 'defuddle';
 import type { DefuddleResponse } from 'defuddle';
+import { JSDOM } from 'jsdom';
 import { parseHTML } from 'linkedom';
 import TurndownService from 'turndown';
 import { ParsePdf } from '@memberjunction/document-parsing';
@@ -22,8 +24,11 @@ import { ParsePdf } from '@memberjunction/document-parsing';
 /** Minimum trimmed characters required to accept extracted main content before falling back to the selector cascade (matches MJ #6995). */
 const MIN_MAIN_CONTENT_CHARS = 100; // Matches existing extractMainContent selector threshold and #6995 sparse-page fallback
 
-/** Default synthetic base URL used for linkedom DOM properties when the caller did not supply an HTTP(S) URL. */
-const SYNTHETIC_BASE_URL = 'https://example.com/';
+/** Maximum HTML character length sent to Defuddle before falling back to the legacy selector path (MJ #7828). */
+const MAX_DEFUDDLE_HTML_CHARS = 5_000_000; // 5 MB cap clears real 2 MB technical reference pages while bounding synchronous Defuddle work on huge HTML inputs
+
+/** Maximum element nesting depth sent to Defuddle before falling back to the legacy selector path (MJ #7828). */
+const MAX_DEFUDDLE_DOM_DEPTH = 256; // Bounds Defuddle quadratic tree traversal on deeply nested crafted markup
 
 /** Selectors tried in order when falling back from Defuddle to the legacy container heuristic. */
 const LEGACY_MAIN_SELECTORS = ['main', 'article', '[role="main"]', '.content', '#content', '.post', '.article'] as const;
@@ -53,6 +58,14 @@ interface StructuredPageMetadata {
   description?: string;
 }
 
+/** Internal result from the `ExtractMainContent: true` branch. */
+interface DefuddleExtractionOutcome {
+  contentHtml: string;
+  metadata?: Record<string, unknown>;
+  /** True when the depth/size pre-guard tripped so downstream text/structure conversion uses linkedom safely. */
+  guardedFallback: boolean;
+}
+
 let turndownService: TurndownService | null = null;
 
 /** The shared HTML-to-Markdown converter, configured the way the action always has. */
@@ -78,11 +91,13 @@ export function TruncateContent(content: string, maxLength: number): string {
 /**
  * Converts an HTML page into the requested output, the shape `processHtml` has always returned.
  *
- * When `ExtractMainContent` is `true`, uses synchronous `defuddle` backed by `linkedom` (with
- * zero network calls) and falls back to the legacy CSS selector cascade if Defuddle throws,
- * returns empty output, or yields fewer than 100 trimmed characters on a non-trivial body.
- * When `OutputType` is `'html'`, the returned HTML is untrusted and must not be rendered
- * unsanitized in a browser.
+ * When `ExtractMainContent` is `false`, preserves exact legacy JSDOM parsing behavior for
+ * metadata, text, markdown, and JSON structure. When `ExtractMainContent` is `true`, uses
+ * synchronous `defuddle` backed by `linkedom` (zero network calls, bounded by HTML-size and
+ * DOM-depth pre-guards) and falls back to the legacy CSS selector cascade if a guard trips,
+ * Defuddle throws, returns empty HTML, or yields fewer than 100 trimmed characters on a
+ * non-trivial body. When `OutputType` is `'html'`, returned HTML is untrusted third-party
+ * markup and must not be rendered unsanitized in a browser.
  */
 export function TransformHtml(html: string, options: HtmlTransformOptions): Record<string, unknown> {
   const {
@@ -99,15 +114,17 @@ export function TransformHtml(html: string, options: HtmlTransformOptions): Reco
   };
 
   let contentHtml: string;
+  let useGuardedTextPath = false;
   if (extractMain) {
     const extracted = extractMainContentWithDefuddle(html, includeMetadata, sourceUrl);
     contentHtml = extracted.contentHtml;
+    useGuardedTextPath = extracted.guardedFallback;
     if (includeMetadata) {
       result.metadata = extracted.metadata;
     }
   } else {
     if (includeMetadata) {
-      result.metadata = extractRawHtmlMetadataFromHtml(html);
+      result.metadata = extractHtmlMetadataJsdom(html);
     }
     contentHtml = html;
   }
@@ -116,12 +133,13 @@ export function TransformHtml(html: string, options: HtmlTransformOptions): Reco
   if (outputType === 'markdown') {
     content = GetTurndown().turndown(contentHtml);
   } else if (outputType === 'text') {
-    content = HtmlToText(contentHtml);
+    content = useGuardedTextPath ? htmlToTextLinkedom(contentHtml) : HtmlToText(contentHtml);
   } else if (outputType === 'json') {
-    const doc = parseLinkedomDocument(contentHtml);
+    const doc = useGuardedTextPath ? parseLinkedomDocument(contentHtml) : new JSDOM(contentHtml).window.document;
+    const textContent = useGuardedTextPath ? htmlToTextLinkedom(contentHtml) : HtmlToText(contentHtml);
     result.content = {
       html: TruncateContent(contentHtml, maxLength),
-      text: TruncateContent(HtmlToText(contentHtml), maxLength),
+      text: TruncateContent(textContent, maxLength),
       markdown: TruncateContent(GetTurndown().turndown(contentHtml), maxLength),
       structure: extractStructure(doc),
     };
@@ -167,22 +185,88 @@ export async function TransformPdf(data: Uint8Array, options: PdfTransformOption
   return result;
 }
 
-/** Plain text, without scripts or styles. */
+/** Plain text, without scripts or styles (preserves exact HTML5 JSDOM parsing semantics). */
 export function HtmlToText(html: string): string {
+  const dom = new JSDOM(html);
+  const doc = dom.window.document;
+  doc.querySelectorAll('script, style').forEach((el) => el.remove());
+  return doc.body.textContent || '';
+}
+
+/** Plain text extraction using body-safe `linkedom` (used for internal length checks and depth-guarded fallbacks). */
+function htmlToTextLinkedom(html: string): string {
   const doc = parseLinkedomDocument(html);
   doc.querySelectorAll('script, style').forEach((el) => el.remove());
   return doc.body?.textContent || '';
 }
 
+/** Title, meta tags and canonical URL using legacy JSDOM (exact parity for `ExtractMainContent: false`). */
+function extractHtmlMetadataJsdom(html: string): Record<string, unknown> {
+  const dom = new JSDOM(html);
+  return extractRawHtmlMetadata(dom.window.document);
+}
+
+/** Strip HTML comments linearly before checking for explicit root tags so commented tags don't fool fragment detection. */
+function stripHtmlComments(html: string): string {
+  let out = '';
+  let pos = 0;
+  while (pos < html.length) {
+    const start = html.indexOf('<!--', pos);
+    if (start === -1) {
+      out += html.slice(pos);
+      break;
+    }
+    out += html.slice(pos, start);
+    const end = html.indexOf('-->', start + 4);
+    if (end === -1) {
+      break;
+    }
+    pos = end + 3;
+  }
+  return out;
+}
+
 /**
- * Ensure HTML fragments have an enclosing `<html><body>...</body></html>` wrapper when parsed by
- * `linkedom` so `document.documentElement` and `document.body` always exist.
+ * Ensure HTML fragments have an enclosing `<html>...</html>` wrapper when parsed by `linkedom`
+ * so `document.documentElement` always exists and standalone `<head>`/`<body>` inputs stay intact.
  */
 function ensureHtmlDocument(html: string): string {
-  if (/<html[\s>]/i.test(html)) {
+  const withoutComments = stripHtmlComments(html);
+  if (/<html[\s>]/i.test(withoutComments)) {
     return html;
   }
+  if (/<head[\s>]/i.test(withoutComments) || /<body[\s>]/i.test(withoutComments)) {
+    return `<!DOCTYPE html><html>${html}</html>`;
+  }
   return `<!DOCTYPE html><html><head></head><body>${html}</body></html>`;
+}
+
+/**
+ * Normalize a `linkedom` document so `doc.body` exists and owns any stray non-`<head>` children
+ * placed directly under `<html>` (e.g., valid HTML5 pages omitting `<body>` or trailing markup after `</body>`).
+ */
+function ensureDocumentBody(doc: Document): void {
+  const root = doc.documentElement;
+  if (!root) {
+    return;
+  }
+  let body = doc.body;
+  if (!body) {
+    body = doc.createElement('body');
+    root.appendChild(body);
+  }
+  for (const child of Array.from(root.childNodes)) {
+    if (child === body) {
+      continue;
+    }
+    if (child.nodeType === 1 && (child as Element).tagName.toUpperCase() === 'HEAD') {
+      continue;
+    }
+    if (child.nodeType === 3 && !child.textContent?.trim()) {
+      continue;
+    }
+    body.appendChild(child);
+  }
 }
 
 /** Normalize an optional caller URL to a valid HTTP(S) URL string, or `null` when absent/invalid. */
@@ -196,17 +280,22 @@ function normalizeHttpUrl(rawUrl?: string): string | null {
       return parsed.href;
     }
   } catch {
-    // Ignore malformed URLs and fall back to synthetic base URL
+    // Ignore malformed URLs
   }
   return null;
 }
 
-/** Parse HTML with `linkedom` and apply the URL, `styleSheets`, and `getComputedStyle` shims required by Defuddle. */
+/**
+ * Parse HTML with `linkedom`, ensure `doc.body` exists for body-less HTML5 documents, and apply
+ * the URL (`about:blank` when no source URL is supplied so relative links never acquire a
+ * synthetic hostname), `styleSheets`, and `getComputedStyle` shims required by Defuddle.
+ */
 function parseLinkedomDocument(html: string, pageUrl?: string): Document {
   const { document: doc } = parseHTML(ensureHtmlDocument(html));
-  const effectiveUrl = pageUrl ?? SYNTHETIC_BASE_URL;
+  ensureDocumentBody(doc);
+  const effectiveUrl = pageUrl ?? 'about:blank';
   for (const prop of ['URL', 'baseURI', 'documentURI'] as const) {
-    if (!doc[prop] || doc[prop] === 'about:blank') {
+    if (!doc[prop] || (pageUrl && doc[prop] === 'about:blank')) {
       try {
         Object.defineProperty(doc, prop, { value: effectiveUrl, configurable: true });
       } catch {
@@ -235,6 +324,28 @@ function parseLinkedomDocument(html: string, pageUrl?: string): Document {
   return doc;
 }
 
+/** Iteratively checks whether any element in `root` exceeds `maxDepth` (linear O(nodes), zero recursion). */
+function exceedsMaxDomDepth(root: Element | null, maxDepth: number): boolean {
+  if (!root) {
+    return false;
+  }
+  const stack: Array<{ node: Element; depth: number }> = [{ node: root, depth: 1 }];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) {
+      break;
+    }
+    if (current.depth > maxDepth) {
+      return true;
+    }
+    const children = current.node.children;
+    for (let i = children.length - 1; i >= 0; i--) {
+      stack.push({ node: children[i], depth: current.depth + 1 });
+    }
+  }
+  return false;
+}
+
 /** Trim an optional string to a non-empty value or `undefined`. */
 function nonEmptyString(value: unknown): string | undefined {
   if (typeof value !== 'string') {
@@ -244,9 +355,12 @@ function nonEmptyString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-/** Title, meta tags and canonical URL from an HTML string (preserves exact legacy output shape). */
-function extractRawHtmlMetadataFromHtml(html: string): Record<string, unknown> {
-  return extractRawHtmlMetadata(parseLinkedomDocument(html));
+/** Escape plain text for safe inclusion in a minimal HTML `<p>` wrapper on depth-guarded fallback. */
+function escapeHtmlText(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
 }
 
 /** Title, meta tags and canonical URL from an already-parsed Document. */
@@ -377,21 +491,45 @@ function extractJsonLdAuthorName(author: unknown): string | undefined {
 }
 
 /**
- * Run synchronous Defuddle on a single `linkedom` document (zero network calls) and fall back to
- * the legacy selector cascade if Defuddle throws, returns empty HTML, or yields fewer than
- * {@link MIN_MAIN_CONTENT_CHARS} trimmed characters on a non-trivial body.
+ * Run synchronous Defuddle on a single `linkedom` document (zero network calls) guarded by
+ * HTML-size and DOM-depth pre-checks, falling back to the legacy selector cascade when a guard
+ * trips, Defuddle throws, returns empty HTML, or yields fewer than {@link MIN_MAIN_CONTENT_CHARS}
+ * trimmed characters on a non-trivial body.
  */
 function extractMainContentWithDefuddle(
   html: string,
   includeMetadata: boolean,
   sourceUrl?: string,
-): { contentHtml: string; metadata?: Record<string, unknown> } {
+): DefuddleExtractionOutcome {
   const explicitUrl = normalizeHttpUrl(sourceUrl);
+
+  // Guard 1: skip Defuddle on oversized HTML inputs.
+  if (html.length > MAX_DEFUDDLE_HTML_CHARS) {
+    const doc = parseLinkedomDocument(html, explicitUrl ?? undefined);
+    const rawMetadata = includeMetadata ? extractRawHtmlMetadata(doc) : undefined;
+    const structuredMeta = includeMetadata && rawMetadata ? extractStructuredMetadata(doc, rawMetadata) : undefined;
+    const contentHtml = extractMainContentFallbackFromDoc(doc, true);
+    const metadata = includeMetadata && rawMetadata && structuredMeta
+      ? mergeEnrichedMetadata(rawMetadata, structuredMeta, null)
+      : undefined;
+    return { contentHtml, metadata, guardedFallback: true };
+  }
+
   const doc = parseLinkedomDocument(html, explicitUrl ?? undefined);
 
-  // Capture raw + structured metadata and raw body size before Defuddle mutates the document.
+  // Capture raw + structured metadata before Defuddle mutates the document.
   const rawMetadata = includeMetadata ? extractRawHtmlMetadata(doc) : undefined;
   const structuredMeta = includeMetadata && rawMetadata ? extractStructuredMetadata(doc, rawMetadata) : undefined;
+
+  // Guard 2: skip Defuddle when element nesting exceeds MAX_DEFUDDLE_DOM_DEPTH (O(nodes), iterative).
+  if (exceedsMaxDomDepth(doc.documentElement, MAX_DEFUDDLE_DOM_DEPTH)) {
+    const contentHtml = extractMainContentFallbackFromDoc(doc, true);
+    const metadata = includeMetadata && rawMetadata && structuredMeta
+      ? mergeEnrichedMetadata(rawMetadata, structuredMeta, null)
+      : undefined;
+    return { contentHtml, metadata, guardedFallback: true };
+  }
+
   const rawBodyTextLength = measureVisibleTextLength(doc);
 
   let defuddleResult: DefuddleResponse | null = null;
@@ -406,7 +544,7 @@ function extractMainContentWithDefuddle(
 
   let contentHtml: string | null = null;
   if (defuddleResult && typeof defuddleResult.content === 'string' && defuddleResult.content.trim().length > 0) {
-    const extractedTextLength = HtmlToText(defuddleResult.content).trim().length;
+    const extractedTextLength = htmlToTextLinkedom(defuddleResult.content).trim().length;
     const meetsMinLength =
       extractedTextLength >= MIN_MAIN_CONTENT_CHARS ||
       (rawBodyTextLength < MIN_MAIN_CONTENT_CHARS && extractedTextLength > 0);
@@ -420,11 +558,11 @@ function extractMainContentWithDefuddle(
   }
 
   if (!includeMetadata || !rawMetadata || !structuredMeta) {
-    return { contentHtml };
+    return { contentHtml, guardedFallback: false };
   }
 
-  const metadata = mergeEnrichedMetadata(rawMetadata, structuredMeta, defuddleResult, explicitUrl !== null);
-  return { contentHtml, metadata };
+  const metadata = mergeEnrichedMetadata(rawMetadata, structuredMeta, defuddleResult);
+  return { contentHtml, metadata, guardedFallback: false };
 }
 
 /** Measure trimmed visible text length on a document without mutating it (excludes script/style/noscript). */
@@ -446,15 +584,12 @@ function mergeEnrichedMetadata(
   rawMetadata: Record<string, unknown>,
   structured: StructuredPageMetadata,
   defuddleResult: DefuddleResponse | null,
-  hasExplicitUrl: boolean,
 ): Record<string, unknown> {
   const merged: Record<string, unknown> = { ...rawMetadata };
 
   const author = structured.author ?? nonEmptyString(defuddleResult?.author);
   const published = structured.published ?? nonEmptyString(defuddleResult?.published);
-  const rawDefuddleSite = nonEmptyString(defuddleResult?.site);
-  const defuddleSite = !hasExplicitUrl && rawDefuddleSite === 'example.com' ? undefined : rawDefuddleSite;
-  const siteName = structured.siteName ?? defuddleSite;
+  const siteName = structured.siteName ?? nonEmptyString(defuddleResult?.site);
   const description = structured.description ?? nonEmptyString(defuddleResult?.description);
 
   if (author) {
@@ -482,18 +617,38 @@ function mergeEnrichedMetadata(
 /** Legacy selector cascade fallback when Defuddle fails or under-extracts a sparse page. */
 function extractMainContentFallback(html: string): string {
   const doc = parseLinkedomDocument(html);
+  return extractMainContentFallbackFromDoc(doc, false);
+}
 
+/**
+ * Run the legacy selector cascade on a parsed `linkedom` document. When `flattenDeepTree` is true
+ * (depth/size guard tripped), collapses deeply nested markup to flat `<p>` text so downstream
+ * Turndown / JSDOM steps cannot stall or overflow the call stack either.
+ */
+function extractMainContentFallbackFromDoc(doc: Document, flattenDeepTree: boolean): string {
   doc.querySelectorAll('script, style, nav, header, footer, aside').forEach((el) => el.remove());
 
+  let target: Element | null = null;
   for (const selector of LEGACY_MAIN_SELECTORS) {
     const element = doc.querySelector(selector);
     if (element && element.textContent && element.textContent.trim().length > MIN_MAIN_CONTENT_CHARS) {
-      return element.innerHTML;
+      target = element;
+      break;
     }
   }
+  if (!target) {
+    target = doc.body ?? doc.documentElement;
+  }
+  if (!target) {
+    return '';
+  }
 
-  const body = doc.querySelector('body');
-  return body ? body.innerHTML : html;
+  if (flattenDeepTree && exceedsMaxDomDepth(target, MAX_DEFUDDLE_DOM_DEPTH)) {
+    const flatText = (target.textContent || '').replace(/\s+/g, ' ').trim();
+    return flatText.length > 0 ? `<p>${escapeHtmlText(flatText)}</p>` : '';
+  }
+
+  return target.innerHTML;
 }
 
 /** Headings, links and images. */

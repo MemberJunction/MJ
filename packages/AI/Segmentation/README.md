@@ -46,6 +46,24 @@ ai-vectors` would make it circular.)
 The ordering in `SuggestSegmenterKey` encodes the quality hierarchy: a real transcript beats document
 structure, which beats uniform windows.
 
+## Built-in content cleaners
+
+| Key | Class | Best for |
+|---|---|---|
+| `Html` | `HtmlContentCleaner` | Curated HTML sources with per-site `IncludeSelectors` / `ExcludeSelectors` (default for `text/html`). |
+| `AutoHtml` | `AutoHtmlContentCleaner` | Untuned web sources without `<main>`/`<article>` landmarks or per-site selectors. Opt-in; runs synchronous `defuddle` + `linkedom` with fallback to `Html`. |
+| `PlainText` | `PlainTextContentCleaner` | Non-HTML text (whitespace normalization while preserving paragraph boundaries). |
+
+### Opt-in `AutoHtml` rollout
+
+`Html` remains the default HTML cleaner so existing curated sources keep identical chunks and
+embeddings. To switch an untuned web source to selector-free cleaning without re-fetching remote
+pages (`HtmlExtractor` retains the raw HTML on `MJ: Content Items.Text`):
+
+1. Configure `CleanerKey = 'AutoHtml'` on the target Content Source (or its `Configuration` / `Cleaners` map).
+2. Trigger targeted re-segmentation for that source's items by setting `SegmentationStatus = 'Pending'` while leaving `ExtractionStatus = 'Complete'`.
+3. `SegmentStage` re-cleans the stored raw HTML with `AutoHtml`, mints updated chunks, and `DeleteStage` cleans up superseded vectors automatically.
+
 ## Usage
 
 ```typescript
