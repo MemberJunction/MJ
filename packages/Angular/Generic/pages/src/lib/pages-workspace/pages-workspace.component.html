@@ -181,7 +181,8 @@
 
           <div class="pw-compose">
             <mj-page-block-editor class="pw-editor"
-              [Spec]="WorkingSpec" [Registry]="EffectiveRegistry" [Readonly]="IsLoadingPage"
+              [Spec]="WorkingSpec" [Registry]="Registry" [WidgetTypes]="WidgetTypes"
+              [Provider]="ProviderToUse" [Readonly]="IsLoadingPage"
               [BrandStyle]="BrandStyle" [BrandWebTokens]="BrandWebTokens"
               (SpecChange)="OnSpecChange($event)"></mj-page-block-editor>
 

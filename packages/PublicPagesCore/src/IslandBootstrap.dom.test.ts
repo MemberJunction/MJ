@@ -427,3 +427,81 @@ describe('R3 #12: a custom element whose constructor fails is never reported as 
         expect(element?.textContent).toBe('Doors open May 1');
     });
 });
+
+describe('External widget island conversion beacons', () => {
+    it('passes EmitBeacon on islandContext and forwards custom island conversion CustomEvents to /pages/_beacon', async () => {
+        const sent: Array<{ Url: string; Payload: Record<string, string | number | boolean | null | Record<string, string | number | boolean | null>> }> = [];
+        const sendBeacon = vi.fn((url: string, body?: BodyInit | null) => {
+            if (body instanceof Blob) {
+                const reader = new FileReader();
+                reader.onload = () => {
+                    sent.push({ Url: url, Payload: JSON.parse(String(reader.result)) });
+                };
+                reader.readAsText(body);
+            }
+            return true;
+        });
+        Object.defineProperty(navigator, 'sendBeacon', { value: sendBeacon, configurable: true, writable: true });
+
+        let capturedEmit: ((type: string, props?: Record<string, string>) => void) | null = null;
+        customElements.define('x-beacon-widget', class extends HTMLElement {
+            public islandContext?: { EmitBeacon?: (type: string, props?: Record<string, string>) => void };
+            connectedCallback(): void {
+                capturedEmit = this.islandContext?.EmitBeacon ?? null;
+            }
+        });
+
+        document.body.dataset['pageId'] = 'page-123';
+        document.body.dataset['variantKey'] = 'B';
+        const islandHtml = RenderIslandMarkup(
+            {
+                Kind: 'custom',
+                BlockID: 'reg-block',
+                Component: 'x-beacon-widget',
+                WidgetCode: 'event-registration',
+                ConversionEventType: 'Form Submit',
+                FallbackHtml: '<p>Loading…</p>',
+            },
+            [],
+        );
+        document.body.innerHTML =
+            '<mj-pages-beacon data-endpoint="/pages/_beacon" data-page-id="page-123" data-variant-key="B" data-variant-id="var-b" data-split-test-id="test-1" data-session-id="sess-9"></mj-pages-beacon>' +
+            islandHtml;
+        new Function(PAGE_ISLAND_BOOTSTRAP_SCRIPT)();
+
+        const island = document.querySelector('mj-page-island') as HTMLElement;
+        await vi.waitFor(() => expect(island.dataset['islandState']).toBe('hydrated'));
+        expect(capturedEmit).not.toBeNull();
+
+        capturedEmit!('Form Submit', { TicketCount: '2' });
+        island.dispatchEvent(new CustomEvent('mj-page-widget-event', { bubbles: true, detail: { Source: 'custom-el' } }));
+        island.dispatchEvent(new CustomEvent('mj-page-checkout-start', { bubbles: true, detail: { Plan: 'Pro' } }));
+        island.dispatchEvent(new CustomEvent('mj-page-checkout-complete', { bubbles: true, detail: { OrderID: 'ord-1' } }));
+
+        await vi.waitFor(() => expect(sent).toHaveLength(4));
+        expect(sent[0]).toMatchObject({
+            Url: '/pages/_beacon',
+            Payload: {
+                PageID: 'page-123',
+                VariantKey: 'B',
+                VariantID: 'var-b',
+                SplitTestID: 'test-1',
+                SessionID: 'sess-9',
+                EventType: 'Form Submit',
+                Properties: { IslandID: 'reg-block', WidgetCode: 'event-registration', TicketCount: '2' },
+            },
+        });
+        expect(sent[1].Payload).toMatchObject({
+            EventType: 'Form Submit',
+            Properties: { IslandID: 'reg-block', WidgetCode: 'event-registration', Source: 'custom-el' },
+        });
+        expect(sent[2].Payload).toMatchObject({
+            EventType: 'Checkout Start',
+            Properties: { IslandID: 'reg-block', WidgetCode: 'event-registration', Plan: 'Pro' },
+        });
+        expect(sent[3].Payload).toMatchObject({
+            EventType: 'Checkout Complete',
+            Properties: { IslandID: 'reg-block', WidgetCode: 'event-registration', OrderID: 'ord-1' },
+        });
+    });
+});

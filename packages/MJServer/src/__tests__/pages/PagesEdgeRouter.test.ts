@@ -739,7 +739,7 @@ describe('PagesEdgeRouter', () => {
             expect(ParseBeaconPayload(JSON.stringify({ PageID: pageID, EventType: 'Page CTA', VariantKey: 'A', VariantID: VARIANT_A_ID, SplitTestID: 'not-a-uuid' }))).toMatchObject({ VariantKey: 'A', VariantID: VARIANT_A_ID, SplitTestID: null });
         });
 
-        it.each(['Form Submit', 'Checkout Start'])('accepts island %s beacons and attributes them to the assigned arm', async (eventType) => {
+        it.each(['Form Submit', 'Checkout Start', 'Checkout Complete'])('accepts island %s beacons and attributes them to the assigned arm', async (eventType) => {
             const res = await fetch(`${harness.BaseURL}/pages/_beacon`, {
                 method: 'POST',
                 headers: { 'content-type': 'text/plain', 'user-agent': BROWSER_UA },
@@ -751,7 +751,7 @@ describe('PagesEdgeRouter', () => {
             expect(harness.World.Provider.Rows('MJ: Engagement Events')[0]).toMatchObject({ EventType: eventType, SplitTestVariantID: VARIANT_A_ID });
         });
 
-        it.each(['Page View', 'Checkout Complete', 'Split Test Goal'])('rejects server-only %s beacons', (eventType) => {
+        it.each(['Page View', 'Split Test Goal'])('rejects server-only %s beacons', (eventType) => {
             expect(ParseBeaconPayload(JSON.stringify({ PageID: VARIANT_A_ID, EventType: eventType }))).toBeNull();
         });
 
