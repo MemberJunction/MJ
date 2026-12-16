@@ -189,7 +189,7 @@ describe('Visitors & Engagement Events Cross-Stack Integration', () => {
         const result = await runVisitorEngagementLifecycleCheck(provider);
         assert.equal(result.passed, true);
         assert.equal(result.platform, 'sqlserver');
-        assert.equal(result.assertionsPassed, 12);
+        assert.equal(result.assertionsPassed, 13);
     });
 
     it('verifies identical end-to-end visitor & engagement lifecycle under PostgreSQL lowercase UUID casing', async () => {
@@ -197,6 +197,6 @@ describe('Visitors & Engagement Events Cross-Stack Integration', () => {
         const result = await runVisitorEngagementLifecycleCheck(provider);
         assert.equal(result.passed, true);
         assert.equal(result.platform, 'postgresql');
-        assert.equal(result.assertionsPassed, 12);
+        assert.equal(result.assertionsPassed, 13);
     });
 });

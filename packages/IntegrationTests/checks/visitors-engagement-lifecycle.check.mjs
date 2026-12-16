@@ -17,6 +17,7 @@ import {
     BuildRetroactiveAttributionSQL,
     EngagementEventService,
     EngagementIngestWorkHandler,
+    SanitizePageURL,
 } from '../../MJServer/dist/visitors/EngagementEventService.js';
 import {
     InMemorySlidingWindowRateLimiter,
@@ -478,10 +479,15 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
         assert.ok(pgAttributionSql.includes('LEFT JOIN "__mj"."Visitor" AS v ON v."ID" = e."VisitorID"'));
         assert.ok(pgAttributionSql.includes('e."IsMachineEvent" = FALSE'));
         assert.ok(pgAttributionSql.includes('COALESCE(v."IsErased", FALSE) = FALSE'));
+        assert.ok(
+            pgAttributionSql.includes(
+                `LOWER(COALESCE(e."PrincipalRecordID", v."PrincipalRecordID")) = '${resolvedPrincipal.recordId.toLowerCase()}'`,
+            ),
+        );
 
         const attributedEvents = await EngagementEventService.Instance.QueryRetroactiveAttribution(
             {
-                Principal: { EntityID: resolvedPrincipal.entityId, RecordID: resolvedPrincipal.recordId },
+                Principal: { EntityID: resolvedPrincipal.entityId, RecordID: resolvedPrincipal.recordId.toUpperCase() },
                 ExcludeMachineEvents: true,
             },
             systemUser,
@@ -538,6 +544,7 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
             assert.equal(evRow.SessionID, null);
             assert.equal(evRow.ClickID, null);
             assert.equal(String(evRow.PageURL ?? '').includes('?'), false);
+            assert.equal(String(evRow.PageURL ?? '').includes('#'), false);
         }
 
         // After GDPR erasure, retroactive attribution returns zero events for the erased visitor cluster
@@ -618,6 +625,58 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
         assert.ok(tombstoneVisitor);
         assert.equal(tombstoneVisitor.IsErased, true);
         recordAssertion('post-erasure-isolation-and-tombstone-idempotency-verified');
+
+        // 10. Anonymous merge before PromoteVerifiedIdentity propagates canonical UUID PrincipalRecordID to merged children,
+        //     and SanitizePageURL rejects protocol-relative credentials while stripping #fragment secrets.
+        assert.equal(SanitizePageURL('/magic-link/redeem#access_token=SECRET'), '/magic-link/redeem');
+        assert.equal(SanitizePageURL('//admin:hunter2@evil.example/path#secret'), null);
+
+        const anonChild = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: `anon-child-${randomUUID()}`, JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+            systemUser,
+            provider,
+        );
+        const anonRoot = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: `anon-root-${randomUUID()}`, JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+            systemUser,
+            provider,
+        );
+        const anonMerge = await CoreVisitorService.Instance.MergeVisitorIdentity(
+            { SourceVisitorID: anonChild.Visitor.ID, TargetVisitorID: anonRoot.Visitor.ID },
+            systemUser,
+            provider,
+        );
+        assert.equal(anonMerge.Success, true);
+
+        const upperPrincipalId = randomUUID().toUpperCase();
+        const promotedAnon = await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+            {
+                VisitorID: anonRoot.Visitor.ID,
+                Principal: { EntityID: resolvedPrincipal.entityId, RecordID: upperPrincipalId },
+                ResolutionSource: 'Login',
+            },
+            systemUser,
+            provider,
+        );
+        assert.equal(promotedAnon.Success, true);
+        const repromotedOppositeCase = await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+            {
+                VisitorID: anonRoot.Visitor.ID,
+                Principal: { EntityID: resolvedPrincipal.entityId, RecordID: upperPrincipalId.toLowerCase() },
+                ResolutionSource: 'Login',
+            },
+            systemUser,
+            provider,
+        );
+        assert.equal(repromotedOppositeCase.Success, true);
+        const stampedChild = await CoreVisitorService.Instance.FindVisitorByID(
+            anonChild.Visitor.ID,
+            systemUser,
+            provider,
+            { BypassCache: true },
+        );
+        assert.equal(stampedChild?.PrincipalRecordID, upperPrincipalId.toLowerCase());
+        recordAssertion('cross-dialect-uuid-descendant-propagation-and-url-hardening-verified');
     });
 
     return {
@@ -1235,6 +1294,7 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
                     assert.equal(evRow.SessionID, null);
                     assert.equal(evRow.ClickID, null);
                     assert.equal(String(evRow.PageURL ?? '').includes('?'), false);
+                    assert.equal(String(evRow.PageURL ?? '').includes('#'), false);
                 }
             } finally {
                 if (siblingObserver) {
@@ -1344,6 +1404,107 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
             assert.equal(dupTombstoneRow.IsErased, true);
             createdVisitorIds.push(dupTombstoneRow.ID);
             recordAssertion('db-gdpr-forget-visitor-erasure');
+
+            // 10. Real-DB cross-dialect UUID PrincipalRecordID parity, anonymous merge-before-promote descendant
+            //     propagation, and fail-closed SQL ConsentCategories predicate enforcement (OPENJSON / jsonb_typeof).
+            const dbChild = await CoreVisitorService.Instance.GetOrCreateVisitor(
+                { RawVisitorKey: `db-child-adv-${tag}`, JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+                systemUser,
+                provider,
+            );
+            const dbRoot = await CoreVisitorService.Instance.GetOrCreateVisitor(
+                { RawVisitorKey: `db-root-adv-${tag}`, JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+                systemUser,
+                provider,
+            );
+            createdVisitorIds.push(dbChild.Visitor.ID, dbRoot.Visitor.ID);
+
+            const dbAnonMerge = await CoreVisitorService.Instance.MergeVisitorIdentity(
+                { SourceVisitorID: dbChild.Visitor.ID, TargetVisitorID: dbRoot.Visitor.ID },
+                systemUser,
+                provider,
+            );
+            assert.equal(dbAnonMerge.Success, true, dbAnonMerge.Reason);
+
+            const dbUpperPrincipalUuid = randomUUID().toUpperCase();
+            const dbLowerPrincipalUuid = dbUpperPrincipalUuid.toLowerCase();
+            const dbPromote = await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+                {
+                    VisitorID: dbRoot.Visitor.ID,
+                    Principal: { EntityID: usersEntity.ID, RecordID: dbUpperPrincipalUuid },
+                    ResolutionSource: 'Login',
+                },
+                systemUser,
+                provider,
+            );
+            assert.equal(dbPromote.Success, true, dbPromote.Reason);
+            const dbRepromote = await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+                {
+                    VisitorID: dbRoot.Visitor.ID,
+                    Principal: { EntityID: usersEntity.ID, RecordID: dbLowerPrincipalUuid },
+                    ResolutionSource: 'Login',
+                },
+                systemUser,
+                provider,
+            );
+            assert.equal(dbRepromote.Success, true, dbRepromote.Reason);
+            const dbChildAfterPromote = await CoreVisitorService.Instance.FindVisitorByID(
+                dbChild.Visitor.ID,
+                systemUser,
+                provider,
+                { BypassCache: true },
+            );
+            assert.equal(dbChildAfterPromote?.PrincipalRecordID, dbLowerPrincipalUuid);
+
+            // Exercise non-NULL Configuration conditional SQL predicates on real SQL Server (OPENJSON) & PostgreSQL (jsonb_typeof)
+            const dbAllowedConsent = await CoreVisitorService.Instance.GetOrCreateVisitor(
+                { RawVisitorKey: `db-allowed-cc-${tag}`, JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+                systemUser,
+                provider,
+            );
+            createdVisitorIds.push(dbAllowedConsent.Visitor.ID);
+            dbAllowedConsent.Visitor.Configuration = JSON.stringify({
+                ConsentCategories: { enrichment: true, analytics: true },
+            });
+            assert.equal(await dbAllowedConsent.Visitor.Save(), true);
+            const allowedEnrich = await CoreVisitorService.Instance.RecordEnrichment(
+                {
+                    VisitorID: dbAllowedConsent.Visitor.ID,
+                    EnrichmentProfile: { Provider: 'Clearbit', CompanyName: 'Allowed Co' },
+                },
+                systemUser,
+                provider,
+            );
+            assert.equal(allowedEnrich.Enriched, true);
+
+            // Fail-closed SQL ConsentCategories check on real SQL Server OPENJSON / PostgreSQL jsonb_typeof
+            const dbMalformedConsent = await CoreVisitorService.Instance.GetOrCreateVisitor(
+                { RawVisitorKey: `db-malformed-cc-${tag}`, JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+                systemUser,
+                provider,
+            );
+            createdVisitorIds.push(dbMalformedConsent.Visitor.ID);
+            dbMalformedConsent.Visitor.Configuration = JSON.stringify({
+                ConsentCategories: { enrichment: null },
+            });
+            assert.equal(await dbMalformedConsent.Visitor.Save(), true);
+            const malformedEnrich = await CoreVisitorService.Instance.RecordEnrichment(
+                {
+                    VisitorID: dbMalformedConsent.Visitor.ID,
+                    EnrichmentProfile: { Provider: 'Clearbit', CompanyName: 'Must Not Persist' },
+                },
+                systemUser,
+                provider,
+            );
+            assert.equal(malformedEnrich.Enriched, false);
+            const reloadedMalformed = await CoreVisitorService.Instance.FindVisitorByID(
+                dbMalformedConsent.Visitor.ID,
+                systemUser,
+                provider,
+                { BypassCache: true },
+            );
+            assert.equal(reloadedMalformed?.EnrichmentProfile, null);
+            recordAssertion('db-uuid-parity-descendant-propagation-and-fail-closed-sql-consent');
         });
 
         return {
