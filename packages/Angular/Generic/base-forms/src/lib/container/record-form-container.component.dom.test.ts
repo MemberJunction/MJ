@@ -1342,8 +1342,8 @@ describe('MjRecordFormContainerComponent (DOM) — mobile rail', () => {
     expect(rows.map((r) => r.querySelector('.mj-forms-section-sheet-label')?.textContent?.trim())).toEqual([
       'Details',
       'Payments',
-      'audit',
-      'logs',
+      'Audit',
+      'Logs',
     ]);
     const heading = f.nativeElement.querySelector('.mj-forms-section-sheet-heading') as HTMLElement | null;
     expect(heading?.textContent?.trim()).toBe('More');
@@ -1377,7 +1377,7 @@ describe('MjRecordFormContainerComponent (DOM) — mobile rail', () => {
     expect(f.componentInstance.ChromeActiveGroupKey).toBe('logs');
     expect(filters).toEqual(['log', '']);
     expect(f.componentInstance.SectionSheetOpen).toBe(false);
-    expect(picker(f)?.textContent).toContain('logs');
+    expect(picker(f)?.textContent).toContain('Logs');
   });
 
   it('search filters both first-class and More lists', () => {
@@ -1397,7 +1397,7 @@ describe('MjRecordFormContainerComponent (DOM) — mobile rail', () => {
     search.value = 'aud';
     search.dispatchEvent(new Event('input', { bubbles: true }));
     f.detectChanges();
-    expect(sheetRows(f).map((r) => r.querySelector('.mj-forms-section-sheet-label')?.textContent?.trim())).toEqual(['audit']);
+    expect(sheetRows(f).map((r) => r.querySelector('.mj-forms-section-sheet-label')?.textContent?.trim())).toEqual(['Audit']);
     expect(f.nativeElement.querySelector('.mj-forms-section-sheet-heading')?.textContent?.trim()).toBe('More');
   });
 
