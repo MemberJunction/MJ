@@ -8,16 +8,22 @@ import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
     AfterDraftSaveEventArgs,
     ExtractPromotedSplitTestID,
+    ExtractPublishedVersionID,
+    ExtractPublishResultCode,
     ExtractPublishWarnings,
     IsPagesWorkspacePanel,
+    PagePublicationOutcome,
     PagePublishedEventArgs,
     PagePublishResult,
     PagesWorkspaceComponent,
+    PagesWorkspaceHostNavigation,
     PagesWorkspacePanel,
+    PUBLISH_RECONCILIATION_REQUIRED_CODE,
+    PUBLISH_STALE_CODE,
     PublishPageVersionDirect,
     RecordOpenRequestedEventArgs,
 } from '@memberjunction/ng-pages';
-import { ParsePageJson } from '@memberjunction/public-pages-core';
+import { PageJsonValue, ParsePageJson } from '@memberjunction/public-pages-core';
 import {
     BaseResourceComponent,
     FlushPendingUserJsonSetting,
@@ -130,14 +136,29 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
         this.publishAgentContext();
     }
 
+    /**
+     * Applies `?page=&panel=&variant=`. Once the workspace exists the three go to it as ONE host
+     * navigation, so a page change held by the unsaved-changes prompt never lands its panel/variant
+     * on the page still showing; the bound inputs then mirror what the workspace accepted (re-binding
+     * the refused target would re-trigger the prompt). Before the workspace exists they seed its inputs.
+     */
     private applyQueryParams(params: Record<string, string>): void {
-        if (params['page']) {
-            this.SelectedPageID = params['page'];
+        const nav: PagesWorkspaceHostNavigation = {
+            PageID: params['page'] || undefined,
+            Panel: IsPagesWorkspacePanel(params['panel']) ? params['panel'] : undefined,
+            PreviewVariantKey: params['variant'] || null,
+        };
+        const ws = this.workspace;
+        if (ws) {
+            ws.ApplyHostNavigation(nav);
+            this.SelectedPageID = ws.SelectedPageID;
+            this.ActivePanel = ws.ActivePanel;
+            this.PreviewVariantKey = ws.PreviewVariantKey;
+        } else {
+            this.SelectedPageID = nav.PageID ?? this.SelectedPageID;
+            this.ActivePanel = nav.Panel ?? this.ActivePanel;
+            this.PreviewVariantKey = nav.PreviewVariantKey ?? null;
         }
-        if (IsPagesWorkspacePanel(params['panel'])) {
-            this.ActivePanel = params['panel'];
-        }
-        this.PreviewVariantKey = params['variant'] || null;
         this.cdr.markForCheck();
     }
 
@@ -189,17 +210,26 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
         const origin: PublishOrigin = { PageID: args.PageID, VersionID: args.PageVersionID, VersionNumber: args.VersionNumber, Generation: ++this.publishGeneration };
         this.setPublishing(args.PageVersionID);
         try {
-            const outcome = await this.runPublish(args.PageID, args.PageVersionID);
+            const outcome = await this.runPublishSafely(args.PageID, args.PageVersionID);
             this.notifyPublishOutcome(origin, outcome);
             await this.applyPublishOutcome(origin, outcome);
         } catch (err) {
-            const message = err instanceof Error ? err.message : String(err);
-            LogError(`PagesResource: publish failed: ${message}`);
-            MJNotificationService.Instance.CreateSimpleNotification(`Publishing failed: ${message}`, 'error', 5000);
+            LogError(`PagesResource: applying the publish outcome failed: ${err instanceof Error ? err.message : String(err)}`);
         } finally {
             if (origin.Generation === this.publishGeneration) {
                 this.setPublishing(null);
             }
+        }
+    }
+
+    /** Runs the publish; a thrown error becomes a failed outcome (its effect on the server is then re-read, never assumed). */
+    private async runPublishSafely(pageID: string, pageVersionID: string): Promise<PagePublishResult> {
+        try {
+            return await this.runPublish(pageID, pageVersionID);
+        } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            LogError(`PagesResource: publish failed: ${message}`);
+            return publishRefusal(`Publishing failed: ${message}`);
         }
     }
 
@@ -223,27 +253,34 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
     }
 
     /**
-     * Applies a completed publish to the workspace — only when it is the latest publish and the
-     * workspace still shows the page and version that were published. When the user kept editing
-     * while it ran, the workspace cannot reload without discarding those edits, so it shows the
-     * reload / keep-edits banner instead of silently leaving the published version labeled Draft.
+     * Applies a completed publish to the workspace in two independent steps:
+     *
+     * 1. Publication state — ALWAYS, whatever page/version is showing and whether or not it
+     *    succeeded: the workspace is told the publish settled, so it re-reads (or marks stale) that
+     *    page's versions and refuses saves onto a cached Draft of the affected version until a fresh
+     *    read confirms its status. A failure that left the version Published (reconciliation
+     *    required) is treated as live.
+     * 2. UI — only when the workspace still shows the published page: the reload / keep-edits banner
+     *    (when unsaved edits held the reload back) and the outcome banner.
      */
     private async applyPublishOutcome(origin: PublishOrigin, outcome: PagePublishResult): Promise<void> {
         const ws = this.workspace;
-        if (!ws || !this.isCurrentPublish(origin, ws)) {
+        if (!ws) {
+            return;
+        }
+        const kind = PublicationOutcomeOf(outcome);
+        const live = kind === 'published' || kind === 'reconciliation-required';
+        const versionID = kind === 'reconciliation-required' ? (outcome.PublishedVersionID ?? origin.VersionID) : origin.VersionID;
+        const wasShowing = ws.IsShowingVersion(origin.PageID, origin.VersionID);
+        const settled = await ws.NotifyPublicationSettled({ PageID: origin.PageID, VersionID: versionID, Outcome: kind });
+        if (origin.Generation !== this.publishGeneration || !UUIDsEqual(ws.SelectedPage?.ID ?? null, origin.PageID)) {
             return; // the user moved on: never show page A's outcome on page B
         }
-        if (outcome.Success) {
-            const refreshed = await ws.Refresh();
-            if (!refreshed.Changed && refreshed.Reason === 'unsaved_changes' && this.isCurrentPublish(origin, ws)) {
-                ws.ShowPublishReconcile({ PageID: origin.PageID, VersionID: origin.VersionID, VersionNumber: origin.VersionNumber });
-            }
+        if (live && settled.HeldByUnsavedChanges && ws.IsShowingVersion(origin.PageID, versionID)) {
+            ws.ShowPublishReconcile({ PageID: origin.PageID, VersionID: versionID, VersionNumber: ws.WorkingVersion?.VersionNumber ?? origin.VersionNumber });
         }
-        // after a successful refresh the working version may legitimately change (a newer draft wins), so match the page
-        const stillHere = outcome.Success
-            ? origin.Generation === this.publishGeneration && UUIDsEqual(ws.SelectedPage?.ID ?? null, origin.PageID)
-            : this.isCurrentPublish(origin, ws);
-        if (stillHere) {
+        // after a successful refresh the working version may legitimately change (a newer draft wins), so live outcomes match the page
+        if (outcome.Success || wasShowing) {
             ws.ShowPublishOutcome({ Success: outcome.Success, Message: outcome.Success ? `Published version ${origin.VersionNumber}.` : outcome.Message || 'Publishing failed.', Warnings: outcome.Warnings });
         }
     }
@@ -296,19 +333,31 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
         }
     }
 
+    /**
+     * Runs the installed action. The result code comes from the action's `ResultCode` output param
+     * (the GraphQL client drops the top-level code), falling back to a top-level `ResultCode`. On a
+     * reconciliation-required failure `PublishedVersionID` names the version left Published.
+     */
     private async runPublishAction(provider: GraphQLDataProvider, actionID: string, pageID: string, pageVersionID: string): Promise<PagePublishResult> {
         const params: ActionParam[] = [{ Name: 'PageVersionID', Value: pageVersionID, Type: 'Input' }];
         const result = await new GraphQLActionClient(provider).RunAction(actionID, params);
         const data = ParsePageJson(JSON.stringify(result.Result ?? null));
-        return {
+        const value: PageJsonValue | undefined = data.Ok ? data.Value : undefined;
+        const resultCode = ExtractPublishResultCode(value) ?? (result.ResultCode?.trim() || null);
+        const retainedPublished = !result.Success && resultCode === PUBLISH_RECONCILIATION_REQUIRED_CODE;
+        const outcome: PagePublishResult = {
             Success: result.Success,
             Message: result.Message ?? '',
-            Warnings: data.Ok ? ExtractPublishWarnings(data.Value) : [],
-            PublishedVersionID: result.Success ? pageVersionID : null,
+            Warnings: ExtractPublishWarnings(value),
+            PublishedVersionID: result.Success || retainedPublished ? (ExtractPublishedVersionID(value) ?? pageVersionID) : null,
             PinnedBrandKitVersionID: null,
-            PromotedSplitTestID: data.Ok ? ExtractPromotedSplitTestID(data.Value) : null,
+            PromotedSplitTestID: ExtractPromotedSplitTestID(value),
             Path: 'action',
         };
+        if (resultCode) {
+            outcome.ResultCode = resultCode;
+        }
+        return outcome;
     }
 
     /** Looks the action up by name. `absent` is returned only when the lookup itself succeeded. */
@@ -321,8 +370,15 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
             if (!result.Success) {
                 return { Status: 'failed', Error: result.ErrorMessage || 'the action lookup failed' };
             }
-            const actionID = result.Results?.[0]?.ID;
-            return actionID ? { Status: 'installed', ActionID: actionID } : { Status: 'absent' };
+            const rows = result.Results;
+            if (!Array.isArray(rows)) {
+                return { Status: 'failed', Error: 'the action lookup returned no result set' };
+            }
+            if (rows.length === 0) {
+                return { Status: 'absent' }; // only a successful, empty lookup proves the action is not installed
+            }
+            const actionID = rows[0]?.ID;
+            return actionID ? { Status: 'installed', ActionID: actionID } : { Status: 'failed', Error: 'the action lookup returned a row without an ID' };
         } catch (err) {
             return { Status: 'failed', Error: err instanceof Error ? err.message : String(err) };
         }
@@ -409,7 +465,7 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
         this.IsRefreshing = true;
         try {
             const result = await ws?.Refresh();
-            if (result && !result.Changed) {
+            if (result && !result.Changed && result.Reason === 'unsaved_changes') {
                 return UNSAVED_CHANGES_REFUSAL;
             }
         } finally {
@@ -472,6 +528,20 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
 /** A publish that was refused before any write. */
 function publishRefusal(message: string): PagePublishResult {
     return { Success: false, Message: message, Warnings: [], PublishedVersionID: null, PinnedBrandKitVersionID: null, PromotedSplitTestID: null, Path: 'action' };
+}
+
+/** How a publish ended for the version's persisted state (drives the workspace's publication-state invalidation). */
+export function PublicationOutcomeOf(outcome: PagePublishResult): PagePublicationOutcome {
+    if (outcome.Success) {
+        return 'published';
+    }
+    if (outcome.ResultCode === PUBLISH_RECONCILIATION_REQUIRED_CODE) {
+        return 'reconciliation-required';
+    }
+    if (outcome.ResultCode === PUBLISH_STALE_CODE || outcome.Message.startsWith(PUBLISH_STALE_CODE)) {
+        return 'stale';
+    }
+    return 'failed';
 }
 
 /** True when the provider can run actions over GraphQL (MJ Explorer's normal provider). */

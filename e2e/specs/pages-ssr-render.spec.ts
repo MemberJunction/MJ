@@ -19,9 +19,12 @@
  *     PW_PAGES_SPLIT_SLUG + PW_PAGES_CONTROL_TEXT are set: control visitors get the control copy and
  *     `data-variant-key` = PW_PAGES_CONTROL_KEY (default `A`) — H4 stamps the control key even with
  *     no override — and treatment visitors get PW_PAGES_TREATMENT_TEXT (optional) with key
- *     PW_PAGES_TREATMENT_KEY (default `B`) and never a flash of control copy. When a consented
- *     beacon is present (set PW_PAGES_CONSENT_COOKIE, e.g. `mj_consent=all`) each arm's beacon
- *     attributes AND emitted beacon payload carry that arm's VariantKey / VariantID / SplitTestID.
+ *     PW_PAGES_TREATMENT_KEY (default `B`) and never a flash of control copy. Attribution is
+ *     REQUIRED (PW_PAGES_CONSENT_COOKIE, e.g. `mj_consent=all`, must be set or the test is skipped
+ *     with that reason): every visit must render the consented `<mj-pages-beacon>`, show a visible
+ *     known CTA (PW_PAGES_CTA_SELECTOR, default `[data-mj-cta][href^="#"]`), and clicking it must
+ *     emit at least one beacon whose VariantKey / VariantID / SplitTestID are non-empty and match
+ *     that arm's stamped attribution — for BOTH control and treatment. An emitted `{}` fails.
  *
  * The same assertions run offline (ephemeral router + in-memory world, no MJAPI) in
  * packages/MJServer/src/__tests__/pages/PagesPlaywrightRender.e2e.mjs.
@@ -45,6 +48,8 @@ const CONTROL_KEY = process.env.PW_PAGES_CONTROL_KEY ?? 'A';
 const TREATMENT_KEY = process.env.PW_PAGES_TREATMENT_KEY ?? 'B';
 /** `name=value` consent cookie that makes the page emit its analytics beacon (e.g. `mj_consent=all`). */
 const CONSENT_COOKIE = process.env.PW_PAGES_CONSENT_COOKIE ?? '';
+/** The known in-page CTA every split-arm visit must show and click to emit an attributed beacon. */
+const CTA_SELECTOR = process.env.PW_PAGES_CTA_SELECTOR ?? '[data-mj-cta][href^="#"]';
 /** Source-less custom-island tags the test defines (a host site's bundle would) so they really upgrade. */
 const TEST_ELEMENTS = (process.env.PW_PAGES_TEST_ELEMENTS ?? 'x-countdown').split(',').map((t) => t.trim()).filter((t) => /^[a-z][a-z0-9]*-[a-z0-9-]*$/.test(t));
 /**
@@ -208,6 +213,7 @@ test.describe('MJ Pages SSR', () => {
 
   test('serves both split-test arms correctly with per-arm attribution', async ({ browser }) => {
     test.skip(!SPLIT_SLUG || !CONTROL_TEXT, 'Set PW_PAGES_SPLIT_SLUG and PW_PAGES_CONTROL_TEXT to run.');
+    test.skip(!CONSENT_COOKIE.includes('='), 'Set PW_PAGES_CONSENT_COOKIE (e.g. mj_consent=all): per-arm beacon attribution is required, not optional.');
     const seen = new Map<string, ArmObservation>();
     for (let i = 0; i < MAX_ARM_SAMPLES && !(seen.has(CONTROL_KEY) && seen.has(TREATMENT_KEY)); i++) {
       const observation = await visitAsFreshVisitor(browser);
@@ -217,24 +223,27 @@ test.describe('MJ Pages SSR', () => {
       if (!seen.has(observation.Key)) seen.set(observation.Key, observation);
     }
     expect([...seen.keys()].sort(), `both arms observed within ${MAX_ARM_SAMPLES} fresh visitors`).toEqual([CONTROL_KEY, TREATMENT_KEY].sort());
-    const control = seen.get(CONTROL_KEY)!;
-    const treatment = seen.get(TREATMENT_KEY)!;
-    if (control.Beacon && treatment.Beacon) {
-      expect(control.Beacon.SplitTestID, 'both arms attribute to the same split test').toBe(treatment.Beacon.SplitTestID);
-      expect(control.Beacon.VariantID, 'arms attribute to distinct variants').not.toBe(treatment.Beacon.VariantID);
-    } else {
-      test.info().annotations.push({ type: 'note', description: 'No consented beacon rendered; set PW_PAGES_CONSENT_COOKIE to verify beacon attribution.' });
-    }
+    const control = seen.get(CONTROL_KEY)!.Beacon;
+    const treatment = seen.get(TREATMENT_KEY)!.Beacon;
+    expect(control.SplitTestID, 'both arms attribute to the same split test').toBe(treatment.SplitTestID);
+    expect(control.VariantID, 'arms attribute to distinct variants').not.toBe(treatment.VariantID);
   });
 });
+
+/** Attribution fields carried by one emitted beacon payload (null when the payload omitted them). */
+interface EmittedBeacon {
+  EventType: string | null;
+  VariantKey: string | null;
+  VariantID: string | null;
+  SplitTestID: string | null;
+}
 
 interface BeaconAttribution {
   VariantKey: string | null;
   VariantID: string | null;
   SplitTestID: string | null;
-  /** VariantKey carried by an actually emitted beacon payload (null when no in-page CTA to click). */
-  EmittedVariantKey: string | null;
-  EmittedSplitTestID: string | null;
+  /** Every beacon payload the page POSTed after the CTA click (must be non-empty). */
+  Emitted: EmittedBeacon[];
 }
 
 interface ArmObservation {
@@ -243,7 +252,8 @@ interface ArmObservation {
   CacheControl: string | undefined;
   SawControl: boolean;
   SawTreatment: boolean;
-  Beacon: BeaconAttribution | null;
+  /** Always present: a missing beacon element / CTA / emission fails inside readBeaconAttribution. */
+  Beacon: BeaconAttribution;
 }
 
 /** One brand-new visitor (fresh context = no visitor/assignment cookies) loading the split page. */
@@ -275,38 +285,51 @@ async function visitAsFreshVisitor(browser: Browser): Promise<ArmObservation> {
   }
 }
 
-/** Reads the consented beacon's attributes and, when an in-page CTA exists, the payload it emits. */
-async function readBeaconAttribution(page: Page): Promise<BeaconAttribution | null> {
+/** Parses an emitted beacon body; an absent or empty body yields all-null fields (which then fail attribution). */
+function parseBeaconPayload(body: string | null): EmittedBeacon {
+  const parsed = JSON.parse(body && body.length > 0 ? body : '{}') as Partial<Record<keyof EmittedBeacon, string | null>>;
+  return { EventType: parsed.EventType ?? null, VariantKey: parsed.VariantKey ?? null, VariantID: parsed.VariantID ?? null, SplitTestID: parsed.SplitTestID ?? null };
+}
+
+/**
+ * Reads the consented beacon's attributes, then clicks the known CTA and captures every beacon the
+ * page emits. The beacon element, a visible CTA, and at least one emitted payload are all REQUIRED.
+ */
+async function readBeaconAttribution(page: Page): Promise<BeaconAttribution> {
   const attrs = await page.evaluate(() => {
     const el = document.querySelector('mj-pages-beacon[data-endpoint]');
     if (!(el instanceof HTMLElement)) return null;
     return { Endpoint: el.dataset['endpoint'] ?? '', VariantKey: el.dataset['variantKey'] ?? null, VariantID: el.dataset['variantId'] ?? null, SplitTestID: el.dataset['splitTestId'] ?? null };
   });
-  if (!attrs) return null;
-  const cta = page.locator('[data-mj-cta][href^="#"]').first();
-  let emitted: { VariantKey: string | null; SplitTestID: string | null } | null = null;
-  if ((await cta.count()) > 0) {
-    const endpointPath = new URL(attrs.Endpoint, API_URL).pathname;
-    const beaconRequest = page.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === endpointPath);
-    await cta.click();
-    const payload = JSON.parse((await beaconRequest).postData() ?? '{}') as { VariantKey?: string | null; SplitTestID?: string | null };
-    emitted = { VariantKey: payload.VariantKey ?? null, SplitTestID: payload.SplitTestID ?? null };
-  }
-  return { VariantKey: attrs.VariantKey, VariantID: attrs.VariantID, SplitTestID: attrs.SplitTestID, EmittedVariantKey: emitted?.VariantKey ?? null, EmittedSplitTestID: emitted?.SplitTestID ?? null };
+  expect(attrs, 'consented visitor receives the <mj-pages-beacon> element').not.toBeNull();
+  const endpointPath = new URL(attrs!.Endpoint, API_URL).pathname;
+  const beaconPayloads: EmittedBeacon[] = [];
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && new URL(r.url()).pathname === endpointPath) beaconPayloads.push(parseBeaconPayload(r.postData()));
+  });
+  const cta = page.locator(CTA_SELECTOR).first();
+  await expect(cta, `known CTA '${CTA_SELECTOR}' is visible`).toBeVisible();
+  await cta.click();
+  await expect.poll(() => beaconPayloads.length, { message: 'clicking the CTA emits a consented beacon' }).toBeGreaterThan(0);
+  return { VariantKey: attrs!.VariantKey, VariantID: attrs!.VariantID, SplitTestID: attrs!.SplitTestID, Emitted: beaconPayloads };
 }
 
 function expectPrivate(observation: ArmObservation): void {
   expect(observation.CacheControl, 'split-tested responses are never shared-cacheable').toBe('private, no-store');
 }
 
+/** Stamped AND emitted attribution must carry this arm's non-empty VariantKey / VariantID / SplitTestID. */
 function expectBeaconForArm(observation: ArmObservation): void {
-  if (!observation.Beacon) return;
-  expect(observation.Beacon.VariantKey, `beacon attributes arm ${observation.Key}`).toBe(observation.Key);
-  expect(observation.Beacon.VariantID, 'beacon carries the assigned variant ID').toBeTruthy();
-  expect(observation.Beacon.SplitTestID, 'beacon carries the split test ID').toBeTruthy();
-  if (observation.Beacon.EmittedVariantKey !== null) {
-    expect(observation.Beacon.EmittedVariantKey, `emitted beacon payload attributes arm ${observation.Key}`).toBe(observation.Key);
-    expect(observation.Beacon.EmittedSplitTestID).toBe(observation.Beacon.SplitTestID);
+  const beacon = observation.Beacon;
+  expect(beacon.VariantKey, `beacon attributes arm ${observation.Key}`).toBe(observation.Key);
+  expect(beacon.VariantID ?? '', 'beacon carries the assigned variant ID').not.toBe('');
+  expect(beacon.SplitTestID ?? '', 'beacon carries the split test ID').not.toBe('');
+  expect(beacon.Emitted.length, 'at least one beacon was emitted').toBeGreaterThan(0);
+  expect(beacon.Emitted.some((p) => p.EventType === 'Page CTA'), 'the CTA click emitted a Page CTA beacon').toBe(true);
+  for (const payload of beacon.Emitted) {
+    expect(payload.VariantKey, `emitted beacon payload attributes arm ${observation.Key}`).toBe(observation.Key);
+    expect(payload.VariantID, 'emitted beacon payload carries the stamped variant ID').toBe(beacon.VariantID);
+    expect(payload.SplitTestID, 'emitted beacon payload carries the stamped split test ID').toBe(beacon.SplitTestID);
   }
 }
 

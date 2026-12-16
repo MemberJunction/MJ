@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, in
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 import { LogError, RunView } from '@memberjunction/core';
 import { BrandKitEngine, MJPageEntity, MJPageVersionEntity, UserInfoEngine } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { MJAlertComponent, MJButtonDirective, MJEmptyStateComponent, MJTabNavComponent, TabConfig } from '@memberjunction/ng-ui-components';
@@ -65,8 +65,11 @@ export interface PagesWorkspaceNavigationOptions {
     Interactive?: boolean;
 }
 
-/** Why a navigation request did not change the workspace. */
-export type PagesWorkspaceNavigationRefusal = 'unsaved_changes' | 'already_selected';
+/**
+ * Why a navigation request did not change the workspace. `superseded`: a newer selection replaced
+ * the one this request was loading, so its result was dropped instead of being applied.
+ */
+export type PagesWorkspaceNavigationRefusal = 'unsaved_changes' | 'already_selected' | 'superseded';
 
 /** Result of a navigation request. `Changed: false` never discards anything. */
 export interface PagesWorkspaceNavigationResult {
@@ -74,13 +77,31 @@ export interface PagesWorkspaceNavigationResult {
     Reason?: PagesWorkspaceNavigationRefusal;
 }
 
+/**
+ * A navigation the host derived from its own state (in MJ Explorer, the `?page=&panel=&variant=`
+ * query params), applied as ONE unit by {@link PagesWorkspaceComponent.ApplyHostNavigation}.
+ * `undefined` leaves that part unchanged; `PreviewVariantKey: null` selects the control layout.
+ */
+export interface PagesWorkspaceHostNavigation {
+    PageID?: string | null;
+    Panel?: PagesWorkspacePanel | null;
+    PreviewVariantKey?: string | null;
+}
+
+/** The panel / preview part of a host navigation, staged until its page change is accepted. */
+export type PagesWorkspaceHostView = Pick<PagesWorkspaceHostNavigation, 'Panel' | 'PreviewVariantKey'>;
+
 /** A navigation waiting on the user's Save / Discard / Cancel decision. */
 export interface PendingWorkspaceNavigation {
     Kind: 'select' | 'refresh';
     /** Target page for `select`. */
     PageID: string | null;
-    /** True when the host pushed the selection (via `SelectedPageID`) rather than a click. */
+    /** True when the host pushed the selection (via `SelectedPageID` / `ApplyHostNavigation`) rather than a click. */
     FromHost: boolean;
+    /** Host-requested panel, applied only if the page change is accepted (dropped when it is refused). */
+    Panel?: PagesWorkspacePanel;
+    /** Host-requested preview variant (`null` = control), applied only if the page change is accepted. */
+    PreviewVariantKey?: string | null;
 }
 
 /** The user's answer to the unsaved-changes prompt. */
@@ -101,6 +122,44 @@ export interface PublishReconcileState {
 
 /** The user's answer to the publish-reconcile banner: reload the published version, or keep the edits as a new draft. */
 export type PublishReconcileDecision = 'reload' | 'keep';
+
+/**
+ * How a host-run publish of one version ended, as far as that version's persisted state goes:
+ * `published` and `reconciliation-required` (a failed publish that left the version Published) mean
+ * the server now holds it as Published; `failed` and `stale` mean it should still be a Draft.
+ */
+export type PagePublicationOutcome = 'published' | 'reconciliation-required' | 'failed' | 'stale';
+
+/** Tells the workspace that a publish of (`PageID`, `VersionID`) finished — whatever page it shows now. */
+export interface PagePublicationSettledNotice {
+    PageID: string;
+    VersionID: string;
+    Outcome: PagePublicationOutcome;
+}
+
+/** What {@link PagesWorkspaceComponent.NotifyPublicationSettled} could do with the cached copies. */
+export interface PagePublicationSettledResult {
+    /** The selected page's versions were reloaded from the server. */
+    Refreshed: boolean;
+    /** The selected page had unsaved edits: they were kept (only the version list could be reloaded beneath them). */
+    HeldByUnsavedChanges: boolean;
+}
+
+/** A version whose persisted state is unknown since a publish settled on it. */
+interface UncertainVersion {
+    PageID: string;
+    /** The publish left it Published on the server, so a freshly loaded `Draft` row is a stale read. */
+    ExpectPublished: boolean;
+}
+
+/** Result of reading a page's versions: `Ok: false` means the read failed (never "the page has no versions"). */
+interface VersionsLoad {
+    Ok: boolean;
+    Versions: MJPageVersionEntity[];
+}
+
+/** How a reload that keeps the unsaved working copy ended. */
+type UnderEditsReload = 'reloaded' | 'failed' | 'superseded';
 
 const PAGES_ENTITY = 'MJ: Pages';
 const PAGE_VERSIONS_ENTITY = 'MJ: Page Versions';
@@ -139,6 +198,13 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
     /** The working version's spec as last read from / written to the database (the Discard baseline). */
     private lastPersistedSpecJSON: string | null = null;
     private _publishingVersionID: string | null = null;
+    /**
+     * Versions a host-run publish settled on whose persisted state has not been re-read yet. Saving
+     * onto a cached `Draft` entity of one of them is refused until a fresh load confirms its status.
+     */
+    private readonly uncertainVersions = new UUIDMap<UncertainVersion>();
+    /** Pages whose cached rows predate a publish; their next version read bypasses caches. */
+    private readonly stalePages = new UUIDSet();
 
     /**
      * The page to open. Changing it after init loads that page — unless the working spec has
@@ -258,6 +324,8 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
     public PublishWarnings: string[] = [];
     /** A server-side publish the unsaved working copy has not been reconciled with (shown in a banner). */
     public PublishReconcile: PublishReconcileState | null = null;
+    /** True while the user's reconcile choice reloads; the banner stays (and saving stays blocked) until it is confirmed. */
+    public IsResolvingReconcile = false;
 
     // ── Lifecycle ─────────────────────────────────────────────────────────────────────────────
 
@@ -279,12 +347,69 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         }
         // `Force` consents to dropping the edits that exist now — never to edits made while the list loads.
         const revision = this.editRevision;
+        const generation = this.selectionGeneration;
         await this.loadPages();
         if (this.editRevision !== revision) {
             return { Changed: false, Reason: 'unsaved_changes' };
         }
+        if (generation !== this.selectionGeneration && this.isSelectionResolved()) {
+            // a newer selection already loaded (or is loading) its page: reloading here would load it twice
+            return { Changed: false, Reason: 'superseded' };
+        }
         await this.loadSelectedPage();
         return { Changed: true };
+    }
+
+    /** True when `SelectedPage` is the page `SelectedPageID` asks for (both may be null). */
+    private isSelectionResolved(): boolean {
+        return this._selectedPageID === null ? this.SelectedPage === null : UUIDsEqual(this.SelectedPage?.ID ?? null, this._selectedPageID);
+    }
+
+    /**
+     * Applies a host navigation (page + panel + preview variant) as one unit. Same page: the panel and
+     * variant apply at once and `StateChange` fires. Another page with unsaved edits: the page change
+     * waits on the Save / Discard / Cancel prompt and the panel/variant are staged with it — applied
+     * only when the change is accepted, dropped when it is refused. Never emits `SelectionChanged`
+     * (the host already knows what it asked for).
+     */
+    public ApplyHostNavigation(nav: PagesWorkspaceHostNavigation): PagesWorkspaceNavigationResult {
+        const target = nav.PageID === undefined ? this._selectedPageID : nav.PageID || null;
+        if (this.isCurrentSelection(target)) {
+            if (this.PendingNavigation?.Kind === 'select' && this.PendingNavigation.FromHost) {
+                this.PendingNavigation = null; // the host came back to the page that is showing
+            }
+            this.applyHostView(nav);
+            this.notifyStateChange();
+            return { Changed: true };
+        }
+        if (this.initialized && this.IsDirty) {
+            this.PendingNavigation = { Kind: 'select', PageID: target, FromHost: true, ...stagedHostView(nav) };
+            this.notifyStateChange();
+            return { Changed: false, Reason: 'unsaved_changes' };
+        }
+        this._selectedPageID = target;
+        this.applyHostView(nav);
+        if (this.initialized) {
+            void this.loadSelectedPage(); // announces the accepted navigation through StateChange
+        }
+        return { Changed: true };
+    }
+
+    private isCurrentSelection(pageID: string | null): boolean {
+        return pageID === null ? this._selectedPageID === null : UUIDsEqual(pageID, this._selectedPageID);
+    }
+
+    /** Applies a host-requested panel / preview variant (no preference write: host-bound state is the host's). */
+    private applyHostView(view: PagesWorkspaceHostView): void {
+        if (view.Panel && IsPagesWorkspacePanel(view.Panel)) {
+            this._activePanel = view.Panel;
+            this.activePanelFromHost = true;
+        }
+        if (view.PreviewVariantKey !== undefined) {
+            this._previewVariantKey = view.PreviewVariantKey || null;
+            this.refreshPreview();
+        }
+        this.cdr.markForCheck();
     }
 
     /** Returns a refusal (and, for interactive calls, opens the prompt) when unsaved edits would be lost. */
@@ -312,7 +437,7 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         this.PendingNavigation = null;
         if (decision === 'cancel') {
             if (pending.FromHost) {
-                this.SelectionChanged.emit(this._selectedPageID);
+                this.reannounceHostState();
             }
             this.notifyStateChange();
             return;
@@ -335,11 +460,22 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         await this.continueNavigation(pending);
     }
 
+    /**
+     * After a refused host navigation: re-announces the page, panel and preview variant that are
+     * actually showing, so a host that already reflected the refused target (e.g. in its URL) resyncs.
+     */
+    private reannounceHostState(): void {
+        this.SelectionChanged.emit(this._selectedPageID);
+        this.ActivePanelChanged.emit(this._activePanel);
+        this.PreviewVariantChanged.emit(this._previewVariantKey);
+    }
+
     private async continueNavigation(pending: PendingWorkspaceNavigation): Promise<void> {
         if (pending.Kind === 'refresh') {
             await this.Refresh({ Force: true });
         } else if (pending.FromHost) {
             this._selectedPageID = pending.PageID;
+            this.applyHostView(pending); // the staged panel/variant land only now that the page change is accepted
             await this.loadSelectedPage();
         } else {
             this.SelectPage(pending.PageID, { Force: true });
@@ -444,7 +580,8 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         return { Changed: true };
     }
 
-    private async loadPages(): Promise<void> {
+    /** Reloads the page list. Returns false when the read failed (the previous list is kept). */
+    private async loadPages(): Promise<boolean> {
         this.IsLoading = true;
         this.LoadError = null;
         this.cdr.markForCheck();
@@ -456,12 +593,14 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
             );
             if (!result.Success) {
                 this.LoadError = result.ErrorMessage || 'Failed to load pages.';
-                return;
+                return false;
             }
             this.Pages = result.Results ?? [];
+            return true;
         } catch (err) {
             this.LoadError = err instanceof Error ? err.message : String(err);
             LogError(`PagesWorkspace: page load failed: ${this.LoadError}`);
+            return false;
         } finally {
             this.IsLoading = false;
             this.notifyStateChange();
@@ -511,12 +650,15 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         this.IsLoadingPage = true;
         this.notifyStateChange();
         try {
-            const versions = await this.loadVersions(page.ID, generation);
+            const loaded = await this.loadVersions(page.ID, generation);
             if (this.isStale(generation, page.ID)) {
                 return; // a newer selection superseded this load
             }
-            this.Versions = versions;
-            this.AdoptWorkingVersion(this.pickWorkingVersion(page, versions));
+            this.Versions = loaded.Versions;
+            this.AdoptWorkingVersion(this.pickWorkingVersion(page, loaded.Versions));
+            if (loaded.Ok) {
+                this.settleUncertainVersions(page.ID, loaded.Versions);
+            }
             const brand = await this.resolveBrand(page, this.WorkingVersion);
             if (this.isStale(generation, page.ID)) {
                 return;
@@ -532,24 +674,38 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         }
     }
 
-    private async loadVersions(pageID: string, generation: number): Promise<MJPageVersionEntity[]> {
+    /** Reads a page's versions; after a publish settled on the page, the read bypasses caches. */
+    private async loadVersions(pageID: string, generation: number): Promise<VersionsLoad> {
         const p = this.ProviderToUse;
-        const result = await RunView.FromMetadataProvider(p).RunView<MJPageVersionEntity>(
-            {
-                EntityName: PAGE_VERSIONS_ENTITY,
-                ExtraFilter: `PageID='${EscapeSQLString(pageID)}'`,
-                OrderBy: 'VersionNumber DESC',
-                ResultType: 'entity_object',
-            },
-            p.CurrentUser,
-        );
-        if (!result.Success) {
-            if (!this.isStale(generation, pageID)) {
-                this.ErrorMessage = result.ErrorMessage || 'Failed to load page versions.';
+        let error: string;
+        try {
+            const result = await RunView.FromMetadataProvider(p).RunView<MJPageVersionEntity>(
+                {
+                    EntityName: PAGE_VERSIONS_ENTITY,
+                    ExtraFilter: `PageID='${EscapeSQLString(pageID)}'`,
+                    OrderBy: 'VersionNumber DESC',
+                    ResultType: 'entity_object',
+                    BypassCache: this.needsFreshVersions(pageID),
+                },
+                p.CurrentUser,
+            );
+            if (result.Success) {
+                return { Ok: true, Versions: result.Results ?? [] };
             }
-            return [];
+            error = result.ErrorMessage || 'Failed to load page versions.';
+        } catch (err) {
+            error = err instanceof Error ? err.message : String(err);
+            LogError(`PagesWorkspace: version load failed: ${error}`);
         }
-        return result.Results ?? [];
+        if (!this.isStale(generation, pageID)) {
+            this.ErrorMessage = error;
+        }
+        return { Ok: false, Versions: [] };
+    }
+
+    /** True when a publish settled on the page since its versions were last read. */
+    private needsFreshVersions(pageID: string): boolean {
+        return this.stalePages.Has(pageID) || [...this.uncertainVersions.Values()].some((v) => UUIDsEqual(v.PageID, pageID));
     }
 
     /** Latest draft wins; otherwise the current published version; otherwise the newest version. */
@@ -738,14 +894,25 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         return this.draftSaveBlockReason() !== null;
     }
 
-    /** Why saving onto the working version is unsafe right now (the server is publishing / has published it), or null. */
+    /**
+     * Why saving onto the working version is unsafe right now, or null: the server is publishing it,
+     * has published it (until the user reconciles), or a publish settled on it and its cached Draft
+     * entity has not been re-read since.
+     */
     private draftSaveBlockReason(): string | null {
-        const workingID = this.WorkingVersion?.ID ?? null;
-        if (workingID && UUIDsEqual(workingID, this._publishingVersionID)) {
+        const working = this.WorkingVersion;
+        const workingID = working?.ID ?? null;
+        if (!working || !workingID) {
+            return null;
+        }
+        if (UUIDsEqual(workingID, this._publishingVersionID)) {
             return 'This version is being published. Wait for publishing to finish before saving.';
         }
-        if (workingID && this.PublishReconcile && UUIDsEqual(workingID, this.PublishReconcile.VersionID)) {
+        if (this.PublishReconcile && UUIDsEqual(workingID, this.PublishReconcile.VersionID)) {
             return `Version ${this.PublishReconcile.VersionNumber} was published. Reload it or keep your edits as a new draft first.`;
+        }
+        if (working.Status === 'Draft' && this.uncertainVersions.Has(workingID)) {
+            return `Version ${working.VersionNumber} was just published or its publish could not be confirmed. Reload the page before saving onto it.`;
         }
         return null;
     }
@@ -929,12 +1096,13 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
     /**
      * Called by the host when a publish of the working version succeeded but the workspace could not
      * reload because the user kept editing while it ran. Shows the reload / keep-edits banner and
-     * refuses saves onto the now-published version until the user decides.
+     * refuses saves onto the now-published version until the user decides AND the reload confirms it.
      */
     public ShowPublishReconcile(state: PublishReconcileState): void {
         if (!this.IsShowingVersion(state.PageID, state.VersionID)) {
             return;
         }
+        this.markPublicationUncertain({ PageID: state.PageID, VersionID: state.VersionID, Outcome: 'published' });
         this.PublishReconcile = { ...state };
         this.notifyStateChange();
     }
@@ -942,45 +1110,169 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
     /**
      * Answers the publish-reconcile banner. `reload` drops the edits and shows the published version.
      * `keep` reloads the page and its versions underneath the edits, so the working version becomes
-     * the published record and the next save creates a new draft instead of rewriting live content.
+     * the freshly read published record and the next save creates a new draft. The banner — and the
+     * save block — stay until the reload succeeds and confirms the version's persisted state; a
+     * refused, failed, superseded or stale reload keeps them.
      */
     public async ResolvePublishReconcile(decision: PublishReconcileDecision): Promise<void> {
         const reconcile = this.PublishReconcile;
-        if (!reconcile) {
+        if (!reconcile || this.IsResolvingReconcile) {
             return;
         }
-        this.PublishReconcile = null;
-        if (decision === 'reload') {
-            await this.Refresh({ Force: true });
-            return;
+        this.IsResolvingReconcile = true;
+        this.notifyStateChange();
+        try {
+            if (decision === 'reload') {
+                await this.reloadPublishedVersion(reconcile);
+            } else {
+                await this.keepEditsOverPublished(reconcile);
+            }
+        } finally {
+            this.IsResolvingReconcile = false;
+            this.notifyStateChange();
         }
-        await this.reloadUnderEdits(reconcile);
     }
 
-    /** Reloads the page list and versions while keeping the working spec, its dirty state and the selection. */
-    private async reloadUnderEdits(reconcile: PublishReconcileState): Promise<void> {
-        const generation = this.selectionGeneration;
-        await this.loadPages();
-        const page = this.Pages.find((p) => UUIDsEqual(p.ID, reconcile.PageID)) ?? null;
-        if (!page || this.isStale(generation, reconcile.PageID)) {
+    private async reloadPublishedVersion(reconcile: PublishReconcileState): Promise<void> {
+        const result = await this.Refresh({ Force: true });
+        if (result.Changed) {
+            this.finishReconcile(reconcile, null, `Reloaded version ${reconcile.VersionNumber}, the live version.`);
             return;
         }
-        const versions = await this.loadVersions(page.ID, generation);
-        const fresh = versions.find((v) => UUIDsEqual(v.ID, reconcile.VersionID)) ?? null;
-        if (this.isStale(generation, page.ID) || !fresh) {
-            if (!fresh && !this.isStale(generation, page.ID)) {
-                this.PublishReconcile = reconcile; // could not confirm the published state; keep saving blocked
-                this.ErrorMessage = 'Could not reload the published version. Try again.';
-                this.notifyStateChange();
-            }
+        const failure = result.Reason === 'unsaved_changes'
+            ? 'You kept editing while the published version reloaded. Choose again: reload it, or keep your edits.'
+            : 'The page changed while reloading. Try again.';
+        this.finishReconcile(reconcile, failure, '');
+    }
+
+    private async keepEditsOverPublished(reconcile: PublishReconcileState): Promise<void> {
+        const outcome = await this.reloadPageUnderEdits(reconcile.PageID);
+        const failure = outcome === 'reloaded' ? null : 'Could not reload the published version. Try again.';
+        this.finishReconcile(reconcile, failure, `Version ${reconcile.VersionNumber} is live. Your edits will be saved as a new draft.`);
+    }
+
+    /** Clears the banner only when the reload confirmed the published state; otherwise keeps it (and the save block). */
+    private finishReconcile(reconcile: PublishReconcileState, failure: string | null, success: string): void {
+        if (!UUIDsEqual(this.SelectedPage?.ID ?? null, reconcile.PageID)) {
+            this.PublishReconcile = null; // another page is showing; the uncertain-version guard still protects this one
             return;
+        }
+        if (!failure && this.isReconcileSettled(reconcile)) {
+            this.PublishReconcile = null;
+            this.StatusMessage = success;
+            this.ErrorMessage = null;
+            return;
+        }
+        this.PublishReconcile = reconcile;
+        this.ErrorMessage = failure ?? `The server still reports version ${reconcile.VersionNumber} as a draft. Reload again before saving.`;
+    }
+
+    /** True once a fresh read confirmed the reconciled version's state and the editor no longer holds a stale Draft of it. */
+    private isReconcileSettled(reconcile: PublishReconcileState): boolean {
+        const working = this.WorkingVersion;
+        const staleDraft = working !== null && working.Status === 'Draft' && UUIDsEqual(working.ID, reconcile.VersionID);
+        return !this.uncertainVersions.Has(reconcile.VersionID) && !staleDraft;
+    }
+
+    /**
+     * Reloads the page row and its versions while keeping the working spec, its dirty state and the
+     * selection. The working entity is swapped for its freshly read copy (so its persisted status is
+     * current) unless a save replaced it while the reload ran.
+     */
+    private async reloadPageUnderEdits(pageID: string): Promise<UnderEditsReload> {
+        const generation = this.selectionGeneration;
+        const workingBefore = this.WorkingVersion;
+        const pagesLoaded = await this.loadPages();
+        const page = this.Pages.find((p) => UUIDsEqual(p.ID, pageID)) ?? null;
+        if (this.isStale(generation, pageID)) {
+            return 'superseded';
+        }
+        if (!pagesLoaded || !page) {
+            return 'failed';
+        }
+        const loaded = await this.loadVersions(page.ID, generation);
+        if (this.isStale(generation, page.ID)) {
+            return 'superseded';
+        }
+        if (!loaded.Ok) {
+            return 'failed';
         }
         this.SelectedPage = page;
-        this.Versions = versions;
-        this.WorkingVersion = fresh;
-        this.lastPersistedSpecJSON = fresh.SpecJSON;
-        this.StatusMessage = `Version ${reconcile.VersionNumber} is live. Your edits will be saved as a new draft.`;
+        this.Versions = this.mergeFreshVersions(loaded.Versions, this.WorkingVersion === workingBefore && !this.IsSaving);
+        this.settleUncertainVersions(page.ID, loaded.Versions);
         this.notifyStateChange();
+        return 'reloaded';
+    }
+
+    /**
+     * The fresh version list, with the working version handled: adopted as the fresh copy when
+     * `adoptFresh`, otherwise kept as the in-memory entity (a save landed while the list loaded).
+     */
+    private mergeFreshVersions(fresh: MJPageVersionEntity[], adoptFresh: boolean): MJPageVersionEntity[] {
+        const working = this.WorkingVersion;
+        if (!working) {
+            return fresh;
+        }
+        const freshWorking = fresh.find((v) => UUIDsEqual(v.ID, working.ID)) ?? null;
+        if (freshWorking && adoptFresh) {
+            this.WorkingVersion = freshWorking;
+            this.lastPersistedSpecJSON = freshWorking.SpecJSON;
+            return fresh;
+        }
+        return freshWorking ? fresh.map((v) => (v === freshWorking ? working : v)) : [working, ...fresh];
+    }
+
+    // ── Publication settlement (host-run publishes, whatever page is showing) ────────────────
+
+    /**
+     * Called by the host whenever ANY publish finishes — success or failure, whichever page and
+     * version the workspace shows now. Flags the version as publish-uncertain (saves onto its cached
+     * Draft entity are refused until a fresh read confirms its status), then refreshes what it can:
+     * the selected page reloads (beneath unsaved edits when there are any); another page is marked
+     * stale and the page list reloads, so selecting it later reads it fresh.
+     */
+    public async NotifyPublicationSettled(notice: PagePublicationSettledNotice): Promise<PagePublicationSettledResult> {
+        this.markPublicationUncertain(notice);
+        this.notifyStateChange();
+        if (!UUIDsEqual(this.SelectedPage?.ID ?? null, notice.PageID)) {
+            this.stalePages.Add(notice.PageID);
+            await this.loadPages(); // refresh the rows (status, live version); the selection is untouched
+            return { Refreshed: false, HeldByUnsavedChanges: false };
+        }
+        if (this.IsDirty) {
+            const outcome = await this.reloadPageUnderEdits(notice.PageID);
+            return { Refreshed: outcome === 'reloaded', HeldByUnsavedChanges: true };
+        }
+        const refreshed = await this.Refresh();
+        return { Refreshed: refreshed.Changed, HeldByUnsavedChanges: refreshed.Reason === 'unsaved_changes' };
+    }
+
+    private markPublicationUncertain(notice: PagePublicationSettledNotice): void {
+        const expectPublished = notice.Outcome === 'published' || notice.Outcome === 'reconciliation-required';
+        const prior = this.uncertainVersions.Get(notice.VersionID);
+        this.uncertainVersions.Set(notice.VersionID, { PageID: notice.PageID, ExpectPublished: expectPublished || (prior?.ExpectPublished ?? false) });
+    }
+
+    /**
+     * Clears the publish-uncertain flag of every version of `pageID` whose persisted state the fresh
+     * read confirms. A flag stays when the version is missing from the read, when a publish left it
+     * Published but the read still says Draft (a stale read), or when the editor holds an older
+     * in-memory entity of it than the one just read.
+     */
+    private settleUncertainVersions(pageID: string, fresh: MJPageVersionEntity[]): void {
+        const freshByID = IndexByUUID(fresh);
+        for (const [versionID, state] of [...this.uncertainVersions]) {
+            const read = UUIDsEqual(state.PageID, pageID) ? freshByID.Get(versionID) : undefined;
+            if (!read || (state.ExpectPublished && read.Status === 'Draft')) {
+                continue;
+            }
+            const working = this.WorkingVersion;
+            if (working && UUIDsEqual(working.ID, versionID) && working !== read) {
+                continue;
+            }
+            this.uncertainVersions.Delete(versionID);
+        }
+        this.stalePages.Delete(pageID);
     }
 
     // ── New page ──────────────────────────────────────────────────────────────────────────────
@@ -1097,4 +1389,16 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
             LogError(`PagesWorkspace: could not persist ${key}: ${err instanceof Error ? err.message : String(err)}`);
         }
     }
+}
+
+/** The panel / variant part of a host navigation, with only the parts the host actually set. */
+function stagedHostView(nav: PagesWorkspaceHostNavigation): Pick<PendingWorkspaceNavigation, 'Panel' | 'PreviewVariantKey'> {
+    const staged: Pick<PendingWorkspaceNavigation, 'Panel' | 'PreviewVariantKey'> = {};
+    if (nav.Panel && IsPagesWorkspacePanel(nav.Panel)) {
+        staged.Panel = nav.Panel;
+    }
+    if (nav.PreviewVariantKey !== undefined) {
+        staged.PreviewVariantKey = nav.PreviewVariantKey || null;
+    }
+    return staged;
 }

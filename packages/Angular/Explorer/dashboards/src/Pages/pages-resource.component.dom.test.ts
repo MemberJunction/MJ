@@ -65,13 +65,13 @@ type FailingPageRow = Partial<Omit<MJPageEntity, 'LatestResult'>> & { LatestResu
 
 type ProviderRow = Partial<MJPageEntity> | Partial<MJPageVersionEntity> | FailingPageRow | { ID: string };
 
-function createProvider(options: { ActionInstalled?: boolean; ActionLookupFails?: boolean; CanRunActions?: boolean; Pages?: ProviderRow[]; Versions?: ProviderRow[] } = {}) {
+function createProvider(options: { ActionInstalled?: boolean; ActionLookupFails?: boolean; ActionRows?: ProviderRow[]; CanRunActions?: boolean; Pages?: ProviderRow[]; Versions?: ProviderRow[] } = {}) {
     const provider = CreateFakeProvider<ProviderRow>({
         runViewResults: (params: RunViewParams) => {
             switch (params.EntityName) {
                 case 'MJ: Pages': return options.Pages ?? PAGES;
                 case 'MJ: Page Versions': return versionsForPage(options.Versions ?? VERSIONS, typeof params.ExtraFilter === 'string' ? params.ExtraFilter : undefined);
-                case 'MJ: Actions': return options.ActionInstalled === false ? [] : [{ ID: ACTION_ID }];
+                case 'MJ: Actions': return options.ActionRows ?? (options.ActionInstalled === false ? [] : [{ ID: ACTION_ID }]);
                 default: return [];
             }
         },
@@ -215,7 +215,7 @@ describe('PagesResourceComponent (DOM)', () => {
         expect(PAGES_PUBLISH_ACTION_NAME).toBe('Pages: Publish Page');
     });
 
-    it('surfaces a failed publish without refreshing', async () => {
+    it('surfaces a failed publish as an error notification', async () => {
         vi.spyOn(GraphQLActionClient.prototype, 'RunAction').mockResolvedValue({ Success: false, Message: 'Version has validation errors.' } as Awaited<ReturnType<GraphQLActionClient['RunAction']>>);
         const { component } = await render({ page: PAGE_ID });
         await component.OnPagePublished(new PagePublishedEventArgs(PAGE_ID, VERSION_ID, 1));
@@ -496,5 +496,234 @@ describe('PagesResourceComponent — R2: action lookup, publish completion scopi
         });
         expect(await ws.SaveDraft()).toBe(false);
         expect(nav.SetAgentContext.mock.calls.length).toBeGreaterThan(before);
+    });
+});
+
+const V2_ID = 'V0000000-0000-4000-8000-000000000002';
+
+/** A recording `MJ: Page Versions` row. */
+type VersionRow = Partial<MJPageVersionEntity> & { Save: Mock<() => Promise<boolean>> };
+
+function versionRow(id: string, versionNumber: number, status: MJPageVersionEntity['Status']): VersionRow {
+    return { ...VERSIONS[0], ID: id, VersionNumber: versionNumber, Status: status, Save: vi.fn(async () => true) };
+}
+
+/** v2 Draft (the working version) + v1 Draft of page A — for publishing v1 from the Versions tab while composing v2. */
+function twoDraftRows(): VersionRow[] {
+    return [versionRow(V2_ID, 2, 'Draft'), versionRow(VERSION_ID, 1, 'Draft')];
+}
+
+/** The server's next read of version `id` returns a fresh row in `status`. */
+function serverSets(rows: VersionRow[], id: string, status: MJPageVersionEntity['Status']): VersionRow {
+    const index = rows.findIndex((r) => r.ID === id);
+    rows[index] = versionRow(id, rows[index].VersionNumber ?? 1, status);
+    return rows[index];
+}
+
+/** Runs `before` ahead of every RunView the provider serves (to hold or count reads). */
+function interceptRunView(provider: ReturnType<typeof createProvider>, before: (params: RunViewParams) => Promise<void>): void {
+    const target = provider as typeof provider & IRunViewProvider;
+    const real = target.RunView.bind(target);
+    Object.assign(provider, {
+        RunView: async (params: RunViewParams, user?: UserInfo): Promise<RunViewResult> => {
+            await before(params);
+            return real(params, user);
+        },
+    });
+}
+
+function reconciliationResult(versionID: string): RunActionResult {
+    return {
+        Success: false,
+        Message: 'ROLLBACK_RECONCILIATION_REQUIRED: the page pointer could not be restored.',
+        Result: [
+            { Name: 'ResultCode', Value: 'ROLLBACK_RECONCILIATION_REQUIRED', Type: 'Output' },
+            { Name: 'PublishedVersionID', Value: versionID, Type: 'Output' },
+        ],
+    } as object as RunActionResult;
+}
+
+describe('PagesResourceComponent — R3: publication settlement, action lookup rows, superseded refresh, host navigation (DOM)', () => {
+    let notify: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+        vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockImplementation(() => undefined);
+        vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+        vi.spyOn(UserInfoEngine.Instance, 'SetSetting').mockImplementation(async () => true);
+        notify = vi.fn();
+        vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({ CreateSimpleNotification: notify } as Partial<MJNotificationService> as MJNotificationService);
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('#7a: publishing v1 from the Versions tab while composing v2 refreshes the versions — v1 then opens as Published', async () => {
+        const rows = twoDraftRows();
+        const staleV1 = rows[1];
+        vi.spyOn(GraphQLActionClient.prototype, 'RunAction').mockImplementation(async () => {
+            serverSets(rows, VERSION_ID, 'Published'); // the server published v1
+            return { Success: true, Message: 'ok' } as RunActionResult;
+        });
+        const { fixture, component } = await render({ page: PAGE_ID }, createProvider({ Versions: rows }));
+        const ws = workspaceOf(fixture);
+        expect(ws.WorkingVersion?.ID).toBe(V2_ID);
+
+        await component.OnPagePublished(new PagePublishedEventArgs(PAGE_ID, VERSION_ID, 1));
+        await settle(fixture);
+
+        const v1 = ws.Versions.find((v) => v.ID === VERSION_ID) as MJPageVersionEntity;
+        expect(v1.Status).toBe('Published');
+        ws.EditVersion(v1);
+        expect(ws.WorkingVersion?.Status).toBe('Published'); // a save would create a new draft, never rewrite v1
+        expect(staleV1.Save).not.toHaveBeenCalled();
+    });
+
+    it('#7a: when the re-read still reports the published v1 as a Draft, selecting v1 cannot save onto it', async () => {
+        const rows = twoDraftRows();
+        vi.spyOn(GraphQLActionClient.prototype, 'RunAction').mockResolvedValue({ Success: true, Message: 'ok' } as RunActionResult);
+        const { fixture, component } = await render({ page: PAGE_ID }, createProvider({ Versions: rows }));
+        const ws = workspaceOf(fixture);
+
+        await component.OnPagePublished(new PagePublishedEventArgs(PAGE_ID, VERSION_ID, 1));
+        await settle(fixture);
+
+        const v1 = ws.Versions.find((v) => v.ID === VERSION_ID) as MJPageVersionEntity;
+        ws.EditVersion(v1);
+        ws.OnSpecChange({ SchemaVersion: 1, Blocks: [{ ID: 'hero-1', Type: 'hero', Props: { Headline: 'Onto live v1?' } }] });
+        expect(ws.IsDraftSaveBlocked).toBe(true);
+        expect(await ws.SaveDraft()).toBe(false);
+        expect(rows[1].Save).not.toHaveBeenCalled();
+    });
+
+    it('#7b: a FAILED publish that left the version Published (reconciliation required) blocks saving onto it', async () => {
+        const rows = [versionRow(VERSION_ID, 1, 'Draft')];
+        vi.spyOn(GraphQLActionClient.prototype, 'RunAction').mockResolvedValue(reconciliationResult(VERSION_ID));
+        const { fixture, component } = await render({ page: PAGE_ID }, createProvider({ Versions: rows }));
+        const ws = workspaceOf(fixture);
+
+        await component.OnPagePublished(new PagePublishedEventArgs(PAGE_ID, VERSION_ID, 1));
+        await settle(fixture);
+
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('ROLLBACK_RECONCILIATION_REQUIRED'), 'error', 5000);
+        ws.OnSpecChange({ SchemaVersion: 1, Blocks: [{ ID: 'hero-1', Type: 'hero', Props: { Headline: 'Save again?' } }] });
+        expect(ws.IsDraftSaveBlocked).toBe(true);
+        expect(await ws.SaveDraft()).toBe(false);
+        expect(rows[0].Save).not.toHaveBeenCalled();
+    });
+
+    it('#7b: edits made during a reconciliation-required publish get the reconcile banner, and saving stays blocked', async () => {
+        const rows = [versionRow(VERSION_ID, 1, 'Draft')];
+        const gate = deferred<RunActionResult>();
+        vi.spyOn(GraphQLActionClient.prototype, 'RunAction').mockReturnValue(gate.Promise);
+        const { fixture, component } = await render({ page: PAGE_ID }, createProvider({ Versions: rows }));
+        const ws = workspaceOf(fixture);
+
+        const publishing = component.OnPagePublished(new PagePublishedEventArgs(PAGE_ID, VERSION_ID, 1));
+        await settle(fixture);
+        ws.OnSpecChange({ SchemaVersion: 1, Blocks: [{ ID: 'hero-1', Type: 'hero', Props: { Headline: 'Typed mid-publish' } }] });
+        gate.Resolve(reconciliationResult(VERSION_ID));
+        await publishing;
+        await settle(fixture);
+
+        expect(ws.PublishReconcile).toEqual({ PageID: PAGE_ID, VersionID: VERSION_ID, VersionNumber: 1 });
+        expect(await ws.SaveDraft()).toBe(false);
+        expect(rows[0].Save).not.toHaveBeenCalled();
+    });
+
+    it('#10: a successful action lookup whose row has no ID fails closed — nothing is published directly', async () => {
+        const { saves, page, draft } = recordingRows();
+        const runAction = vi.spyOn(GraphQLActionClient.prototype, 'RunAction');
+        const provider = createProvider({ ActionRows: [{ ID: '' }], Pages: [page, PAGES[1]], Versions: [draft] });
+        const { component } = await render({ page: PAGE_ID }, provider);
+
+        await component.OnPagePublished(new PagePublishedEventArgs(PAGE_ID, VERSION_ID, 1));
+
+        expect(runAction).not.toHaveBeenCalled();
+        expect(saves).toEqual([]);
+        expect(draft.Status).toBe('Draft');
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('row without an ID'), 'error', 5000);
+        expect(notify).not.toHaveBeenCalledWith(expect.stringContaining('Published version'), 'success', 3000);
+    });
+
+    it("#11: page A's delayed post-publish refresh never loads page B a second time after the user moved to B", async () => {
+        vi.spyOn(GraphQLActionClient.prototype, 'RunAction').mockResolvedValue({ Success: true, Message: 'ok' } as RunActionResult);
+        const otherVersion = { ...VERSIONS[0], ID: 'V0000000-0000-4000-8000-0000000000B1', PageID: OTHER_PAGE_ID, Title: 'Annual Report' };
+        const provider = createProvider({ Versions: [VERSIONS[0], otherVersion] });
+        const { fixture, component } = await render({ page: PAGE_ID }, provider);
+        const ws = workspaceOf(fixture);
+        const gate = deferred<void>();
+        const otherReads: string[] = [];
+        interceptRunView(provider, async (params) => {
+            if (params.EntityName === 'MJ: Page Versions' && String(params.ExtraFilter).includes(OTHER_PAGE_ID)) {
+                otherReads.push(String(params.ExtraFilter));
+            }
+            return params.EntityName === 'MJ: Pages' ? gate.Promise : undefined;
+        });
+
+        const publishing = component.OnPagePublished(new PagePublishedEventArgs(PAGE_ID, VERSION_ID, 1));
+        await settle(fixture);
+        ws.SelectPage(OTHER_PAGE_ID);
+        await settle(fixture);
+        gate.Resolve();
+        await publishing;
+        await settle(fixture);
+
+        expect(otherReads).toHaveLength(1);
+        expect(ws.SelectedPage?.ID).toBe(OTHER_PAGE_ID);
+        expect(ws.WorkingVersion?.ID).toBe(otherVersion.ID);
+        expect(ws.StatusMessage ?? '').not.toContain('Published version 1');
+    });
+
+    it('#14: a same-page navigation that changes panel + variant republishes the agent context at once', async () => {
+        const { fixture, nav, component } = await render({ page: PAGE_ID });
+        const lastContext = (): Record<string, unknown> => nav.SetAgentContext.mock.calls.at(-1)?.[1] as Record<string, unknown>;
+        const access = component as object as { OnQueryParamsChanged(p: Record<string, string>, s: 'popstate' | 'deeplink'): void };
+
+        access.OnQueryParamsChanged({ page: PAGE_ID, panel: 'versions', variant: 'B' }, 'popstate');
+        expect(lastContext()).toMatchObject({ ActivePanel: 'versions', PreviewVariantKey: 'B' });
+        await settle(fixture);
+        expect(workspaceOf(fixture).ActivePanel).toBe('versions');
+        expect(Query(fixture, '[data-testid="pw-versions"]')).not.toBeNull();
+    });
+
+    it("#14: a dirty A → B navigation never applies B's panel / variant to A; they land only once B is accepted", async () => {
+        const { fixture, nav, component } = await render({ page: PAGE_ID });
+        const ws = workspaceOf(fixture);
+        const lastContext = (): Record<string, unknown> => nav.SetAgentContext.mock.calls.at(-1)?.[1] as Record<string, unknown>;
+        const access = component as object as { OnQueryParamsChanged(p: Record<string, string>, s: 'popstate' | 'deeplink'): void };
+        ws.OnSpecChange({ SchemaVersion: 1, Blocks: [{ ID: 'hero-1', Type: 'hero', Props: { Headline: 'Unsaved' } }] });
+
+        access.OnQueryParamsChanged({ page: OTHER_PAGE_ID, panel: 'domains', variant: 'B' }, 'popstate');
+        await settle(fixture);
+        expect(ws.SelectedPage?.ID).toBe(PAGE_ID);
+        expect(ws.ActivePanel).toBe('compose');
+        expect(ws.PreviewVariantKey).toBeNull();
+        expect(lastContext()).toMatchObject({ SelectedPageID: PAGE_ID, PendingPageID: OTHER_PAGE_ID, ActivePanel: 'compose', PreviewVariantKey: null });
+
+        await ws.ResolvePendingNavigation('discard');
+        await settle(fixture);
+        expect(ws.SelectedPage?.ID).toBe(OTHER_PAGE_ID);
+        expect(ws.ActivePanel).toBe('domains');
+        expect(ws.PreviewVariantKey).toBe('B');
+        expect(lastContext()).toMatchObject({ SelectedPageID: OTHER_PAGE_ID, PendingPageID: null, ActivePanel: 'domains', PreviewVariantKey: 'B' });
+    });
+
+    it('#14: a refused dirty A → B navigation drops the staged panel / variant and resyncs the URL to what is showing', async () => {
+        const { fixture, nav, component } = await render({ page: PAGE_ID });
+        const ws = workspaceOf(fixture);
+        const access = component as object as { OnQueryParamsChanged(p: Record<string, string>, s: 'popstate' | 'deeplink'): void };
+        ws.OnSpecChange({ SchemaVersion: 1, Blocks: [{ ID: 'hero-1', Type: 'hero', Props: { Headline: 'Unsaved' } }] });
+
+        access.OnQueryParamsChanged({ page: OTHER_PAGE_ID, panel: 'domains', variant: 'B' }, 'popstate');
+        await settle(fixture);
+        await ws.ResolvePendingNavigation('cancel');
+        await settle(fixture);
+
+        expect(ws.SelectedPage?.ID).toBe(PAGE_ID);
+        expect(ws.ActivePanel).toBe('compose');
+        expect(ws.PreviewVariantKey).toBeNull();
+        expect(nav.UpdateTabQueryParams).toHaveBeenCalledWith('tab-1', { page: PAGE_ID, variant: null }, expect.anything());
+        expect(nav.UpdateTabQueryParams).toHaveBeenCalledWith('tab-1', { panel: 'compose' }, expect.anything());
     });
 });

@@ -100,9 +100,11 @@ function comparable(value) {
   return String(value ?? '').toLowerCase();
 }
 
-function evalClause(row, clause) {
+function evalClause(row, clause, strict) {
   const c = clause.trim();
-  let m = /^(\w+)\s+IS\s+NULL$/i.exec(c);
+  let m = /^(\w+)\s+IS\s+NOT\s+NULL$/i.exec(c);
+  if (m) return row[m[1]] !== null && row[m[1]] !== undefined;
+  m = /^(\w+)\s+IS\s+NULL$/i.exec(c);
   if (m) return row[m[1]] === null || row[m[1]] === undefined;
   m = /^(\w+)\s+IN\s*\((.*)\)$/i.exec(c);
   if (m) return m[2].split(',').map(parseLiteral).some((v) => comparable(row[m[1]]) === comparable(v));
@@ -112,18 +114,61 @@ function evalClause(row, clause) {
     const e = String(parseLiteral(m[3]));
     return m[2] === '>=' ? a >= e : a <= e;
   }
+  m = /^(\w+)\s*<>\s*(.+)$/.exec(c);
+  if (m) return comparable(row[m[1]]) !== comparable(parseLiteral(m[2]));
   m = /^(\w+)\s*=\s*(.+)$/.exec(c);
   if (m) return comparable(row[m[1]]) === comparable(parseLiteral(m[2]));
+  // A SQL engine rejects what it cannot parse; the strict (SQL-dialect) mode does the same instead
+  // of silently matching every row.
+  if (strict) throw new Error(`Unsupported ExtraFilter clause: ${c}`);
   return true;
 }
 
-export function EvalPagesFilter(row, filter) {
-  if (!filter || !filter.trim()) return true;
-  return filter.split(/\s+AND\s+/i).every((clause) => evalClause(row, clause));
+/** Strips SQL Server `[Field]` and PostgreSQL `"Field"` identifier quoting so both dialects evaluate alike. */
+function unquoteIdentifiers(filter) {
+  return filter.replace(/\[(\w+)\]|"(\w+)"/g, (_all, bracketed, quoted) => bracketed ?? quoted);
 }
 
-/** In-memory provider that behaves like an MJ database provider for the Pages entities. */
-export function CreatePagesWorldProvider({ UserInfo }) {
+/** Evaluates an `AND`-joined ExtraFilter. `strict` throws on a clause it cannot evaluate (as a database would). */
+export function EvalPagesFilter(row, filter, strict = false) {
+  if (!filter || !filter.trim()) return true;
+  return unquoteIdentifiers(filter).split(/\s+AND\s+/i).every((clause) => evalClause(row, clause, strict));
+}
+
+/**
+ * Foreign keys the SQL-dialect provider enforces on delete (child entity, FK column, parent entity),
+ * mirroring the real schema (see the generated `MJ: Pages` / `MJ: Page Versions` / … entity classes),
+ * so a cleanup that deletes in the wrong order — or a row that is still referenced — fails like it
+ * would on SQL Server or PostgreSQL instead of silently succeeding.
+ */
+export const PAGES_WORLD_FOREIGN_KEYS = [
+  ['MJ: Pages', 'PageDomainID', 'MJ: Page Domains'],
+  ['MJ: Pages', 'CurrentPublishedVersionID', 'MJ: Page Versions'],
+  ['MJ: Pages', 'ParentPageID', 'MJ: Pages'],
+  ['MJ: Pages', 'SplitTestID', 'MJ: Split Tests'],
+  ['MJ: Pages', 'BrandKitID', 'MJ: Brand Kits'],
+  ['MJ: Pages', 'BrandID', 'MJ: Brands'],
+  ['MJ: Page Versions', 'PageID', 'MJ: Pages'],
+  ['MJ: Page Versions', 'PinnedBrandKitVersionID', 'MJ: Brand Kit Versions'],
+  ['MJ: Page Domains', 'BrandID', 'MJ: Brands'],
+  ['MJ: Page Domains', 'DefaultPageID', 'MJ: Pages'],
+  ['MJ: Split Test Variants', 'SplitTestID', 'MJ: Split Tests'],
+  ['MJ: Engagement Events', 'SplitTestVariantID', 'MJ: Split Test Variants'],
+  ['MJ: Engagement Events', 'SplitTestID', 'MJ: Split Tests'],
+  ['MJ: Brand Kits', 'BrandID', 'MJ: Brands'],
+  ['MJ: Brand Kits', 'CurrentPublishedVersionID', 'MJ: Brand Kit Versions'],
+  ['MJ: Brand Kit Versions', 'BrandKitID', 'MJ: Brand Kits'],
+];
+
+/**
+ * In-memory provider that behaves like an MJ database provider for the Pages entities.
+ *
+ * `Dialect` (optional) switches on SQL-dialect realism — see {@link CreateSqlDialectPagesProvider}.
+ */
+export function CreatePagesWorldProvider({ UserInfo, Dialect = null }) {
+  const strict = Dialect !== null;
+  // SQL Server returns UUIDs upper-case, PostgreSQL lower-case; callers must compare case-insensitively.
+  const newID = () => (Dialect?.PlatformKey === 'postgresql' ? randomUUID().toLowerCase() : randomUUID().toUpperCase());
   const tables = new Map();
   const rows = (name) => {
     if (!tables.has(name)) tables.set(name, []);
@@ -142,9 +187,10 @@ export function CreatePagesWorldProvider({ UserInfo }) {
     const state = { ...initial };
     const target = {
       LatestResult: { CompleteMessage: '' },
+      TransactionGroup: null,
       NewRecord() {
         for (const key of Object.keys(state)) delete state[key];
-        state.ID = randomUUID().toUpperCase();
+        state.ID = newID();
         return true;
       },
       async Load(id) {
@@ -154,7 +200,20 @@ export function CreatePagesWorldProvider({ UserInfo }) {
         return true;
       },
       async Save() {
-        if (!state.ID) state.ID = randomUUID().toUpperCase();
+        if (target.TransactionGroup) {
+          // Like BaseEntity: a Save inside a TransactionGroup is deferred until Submit().
+          const group = target.TransactionGroup;
+          group.Enlist(async () => {
+            target.TransactionGroup = null;
+            try {
+              return await proxy.Save();
+            } finally {
+              target.TransactionGroup = group;
+            }
+          });
+          return true;
+        }
+        if (!state.ID) state.ID = newID();
         const list = rows(entityName);
         const idx = list.findIndex((r) => comparable(r.ID) === comparable(state.ID));
         if (idx >= 0) list[idx] = { ...state };
@@ -162,6 +221,11 @@ export function CreatePagesWorldProvider({ UserInfo }) {
         return true;
       },
       async Delete() {
+        const blocker = strict ? findReferencingRow(entityName, state.ID) : null;
+        if (blocker) {
+          target.LatestResult = { CompleteMessage: `The DELETE statement conflicted with the REFERENCE constraint on ${blocker.Entity}.${blocker.Field} (row ${blocker.ID})` };
+          return false;
+        }
         const list = rows(entityName);
         const idx = list.findIndex((r) => comparable(r.ID) === comparable(state.ID));
         if (idx >= 0) list.splice(idx, 1);
@@ -171,7 +235,7 @@ export function CreatePagesWorldProvider({ UserInfo }) {
         return { ...state };
       },
     };
-    return new Proxy(target, {
+    const proxy = new Proxy(target, {
       get(t, prop) {
         if (typeof prop !== 'string' || prop in t) return Reflect.get(t, prop);
         if (prop.endsWith('Object')) {
@@ -188,9 +252,24 @@ export function CreatePagesWorldProvider({ UserInfo }) {
         return Reflect.set(t, prop, value);
       },
     });
+    return proxy;
+  };
+  /** First row whose FK column still points at `parentID` in `parentEntity`, or null. */
+  const findReferencingRow = (parentEntity, parentID) => {
+    for (const [childEntity, field, parent] of PAGES_WORLD_FOREIGN_KEYS) {
+      if (parent !== parentEntity) continue;
+      const row = rows(childEntity).find((r) => r[field] && comparable(r[field]) === comparable(parentID));
+      if (row) return { Entity: childEntity, Field: field, ID: row.ID };
+    }
+    return null;
   };
   const runView = async (params) => {
-    let list = rows(params.EntityName).filter((r) => EvalPagesFilter(r, params.ExtraFilter));
+    let list;
+    try {
+      list = rows(params.EntityName).filter((r) => EvalPagesFilter(r, params.ExtraFilter, strict));
+    } catch (error) {
+      return { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: error instanceof Error ? error.message : String(error) };
+    }
     if (params.OrderBy) {
       const [field, dir] = params.OrderBy.split(/\s+/);
       list = [...list].sort((a, b) => (Number(a[field]) - Number(b[field])) * (String(dir).toUpperCase() === 'DESC' ? -1 : 1));
@@ -206,7 +285,7 @@ export function CreatePagesWorldProvider({ UserInfo }) {
     CurrentUser: user,
     SupportsEntityTransactions: true,
     Insert(name, row) {
-      const withID = { ID: randomUUID().toUpperCase(), ...row };
+      const withID = { ID: newID(), ...row };
       rows(name).push(withID);
       return withID;
     },
@@ -236,7 +315,59 @@ export function CreatePagesWorldProvider({ UserInfo }) {
       return Promise.all(list.map((p) => runView(p)));
     },
   };
+  if (Dialect) Object.assign(provider, sqlDialectMembers(Dialect, tables));
   return { Provider: provider, User: user };
+}
+
+/** Provider members a real `SQLServerDataProvider` / `PostgreSQLDataProvider` exposes that the ORM paths branch on. */
+function sqlDialectMembers(dialect, tables) {
+  return {
+    PlatformKey: dialect.PlatformKey,
+    ProviderType: 'Database',
+    // Unique per provider so BaseEngine's per-connection engine registry never mixes two worlds.
+    InstanceConnectionString: `pages-slice7-${dialect.PlatformKey}-memory-${randomUUID()}`,
+    /** Real TransactionGroup semantics: enlisted saves run at Submit(); any failure restores every table. */
+    async CreateTransactionGroup() {
+      const ops = [];
+      return {
+        Enlist(op) {
+          ops.push(op);
+        },
+        AddVariable() {},
+        async Submit() {
+          const snapshot = new Map(Array.from(tables, ([k, list]) => [k, list.map((r) => ({ ...r }))]));
+          const restore = () => {
+            tables.clear();
+            for (const [k, list] of snapshot) tables.set(k, list);
+          };
+          try {
+            for (const op of ops) {
+              if ((await op()) === false) {
+                restore();
+                return false;
+              }
+            }
+            return true;
+          } catch {
+            restore();
+            return false;
+          }
+        },
+      };
+    },
+  };
+}
+
+/**
+ * The Pages world as a SQL-dialect ORM provider (`PlatformKey` `sqlserver` | `postgresql`):
+ * `ProviderType: 'Database'` (server-side publish rules apply), a unique `InstanceConnectionString`,
+ * dialect UUID casing, `[Field]` / `"Field"` identifier quoting, strict filter parsing (an
+ * unparseable clause fails the view instead of matching everything), FK enforcement on delete
+ * ({@link PAGES_WORLD_FOREIGN_KEYS}), and a real deferred-save `CreateTransactionGroup` — so
+ * `BrandKitEngine.PublishBrandKitVersion` takes the same TransactionGroup path it takes on a database.
+ */
+export function CreateSqlDialectPagesProvider({ UserInfo, PlatformKey = 'sqlserver' }) {
+  return CreatePagesWorldProvider({ UserInfo, Dialect: { PlatformKey } });
 }
 
 /** Seeds the world's domain, endpoint, split-test variants, and an already-published split page. */

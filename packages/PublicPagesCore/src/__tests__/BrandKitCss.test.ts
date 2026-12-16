@@ -6,6 +6,9 @@ import {
     ContrastRatio,
     DEFAULT_PAGE_PALETTE,
     FormatContrastRatio,
+    IsBareHexColor,
+    IsCssHexColor,
+    NormalizeCssHexColor,
     NormalizeHexColor,
     ParseHexColor,
     PickAccessibleForeground,
@@ -167,5 +170,78 @@ describe('R2 #13: unrounded WCAG classification, normal-size link threshold, and
         const checks = CompileBrandKitCssVariables().Contrast.Checks;
         expect(checks.map((c) => c.Pair)).toEqual(expect.arrayContaining(['Muted text on Surface', 'Primary links on Background', 'Primary links on Surface']));
         expect(checks.every((c) => c.Passes)).toBe(true);
+    });
+});
+
+describe('R3 #13: the contrast audit only reads colors the emitted CSS actually renders', () => {
+    const pair = (css: ReturnType<typeof CompileBrandKitCssVariables>, name: string) => css.Contrast.Checks.find((c) => c.Pair === name);
+
+    it('classifies CSS hex syntax strictly: a leading # is required; 3/4/6/8 digits are valid', () => {
+        for (const valid of ['#000', '#0000', '#000000', '#00000000', ' #ABCDEF ']) {
+            expect(IsCssHexColor(valid)).toBe(true);
+            expect(IsBareHexColor(valid)).toBe(false);
+        }
+        for (const bare of ['000', '000000', '00000000', 'ffc94a']) {
+            expect(IsCssHexColor(bare)).toBe(false);
+            expect(IsBareHexColor(bare)).toBe(true);
+        }
+        expect(NormalizeCssHexColor('000000')).toBeNull();
+        expect(NormalizeCssHexColor('#000')).toBe('#000000');
+        expect(NormalizeCssHexColor('#00000000')).toBeNull(); // alpha: valid CSS, but not auditable as an opaque color
+        expect(NormalizeHexColor('000000')).toBe('#000000'); // BrandKit palette data is still read leniently and re-emitted with '#'
+    });
+
+    it('rejects a bare-hex primary override: not emitted, warned, and the audit uses the fallback', () => {
+        const css = CompileBrandKitCssVariables({ ThemeTokenOverrides: { '--mj-page-primary': '000000' } });
+        expect(css.CssText).not.toContain('000000');
+        expect(css.Variables['--mj-page-primary']).toBe(DEFAULT_PAGE_PALETTE.Primary);
+        expect(css.Palette.Primary).toBe(DEFAULT_PAGE_PALETTE.Primary);
+        expect(css.Contrast.Warnings.some((w) => w.includes("'--mj-page-primary'") && w.includes("without a leading '#'"))).toBe(true);
+        const links = pair(css, 'Primary links on Background');
+        expect(links?.Foreground).toBe(DEFAULT_PAGE_PALETTE.Primary);
+        expect(links?.Ratio).toBeCloseTo(ContrastRatio(DEFAULT_PAGE_PALETTE.Primary, DEFAULT_PAGE_PALETTE.Background), 9);
+        expect(links?.Ratio).not.toBe(ContrastRatio('#000000', DEFAULT_PAGE_PALETTE.Background));
+    });
+
+    it('falls back to the BrandKit color (not the bare override) when a palette is supplied', () => {
+        const css = CompileBrandKitCssVariables({ Style: { Palette: [{ Name: 'Primary', Value: '#0b5fff' }] }, ThemeTokenOverrides: { '--mj-page-primary': 'ffffff' } });
+        expect(css.Variables['--mj-page-primary']).toBe('#0b5fff');
+        expect(pair(css, 'Primary links on Background')?.Foreground).toBe('#0b5fff');
+    });
+
+    it('rejects a bare-hex on-color override and audits the derived accessible on-color instead', () => {
+        const css = CompileBrandKitCssVariables({ ThemeTokenOverrides: { '--mj-page-on-primary': '000' } });
+        expect(css.Variables['--mj-page-on-primary']).toBe(PickAccessibleForeground(DEFAULT_PAGE_PALETTE.Primary));
+        expect(css.CssText).not.toMatch(/--mj-page-on-primary: 000;/);
+        expect(css.Contrast.Warnings.some((w) => w.includes("'--mj-page-on-primary'"))).toBe(true);
+        expect(pair(css, 'On-primary on Primary')).toMatchObject({ Foreground: ACCESSIBLE_LIGHT_FOREGROUND, Passes: true });
+    });
+
+    it('passes valid #-prefixed overrides through to the CSS and audits them', () => {
+        const css = CompileBrandKitCssVariables({ ThemeTokenOverrides: { '--mj-page-primary': '#000000', '--mj-page-accent': '#000' } });
+        expect(css.CssText).toContain('--mj-page-primary: #000000;');
+        expect(css.CssText).toContain('--mj-page-accent: #000;');
+        expect(css.Palette.Accent).toBe('#000000');
+        expect(pair(css, 'Primary links on Background')).toMatchObject({ Foreground: '#000000', Ratio: 21, Passes: true });
+        expect(css.Contrast.Warnings.some((w) => w.includes("without a leading '#'"))).toBe(false);
+    });
+
+    it('emits an 8-digit alpha hex override but reports it as unverifiable rather than auditing it as opaque', () => {
+        const css = CompileBrandKitCssVariables({ ThemeTokenOverrides: { '--mj-page-text': '#00000000' } });
+        expect(css.CssText).toContain('--mj-page-text: #00000000;');
+        expect(css.Contrast.PassesAA).toBe(false);
+        expect(css.Contrast.Warnings.some((w) => w.includes("'--mj-page-text'") && w.includes('could not be verified'))).toBe(true);
+    });
+
+    it('scores an unparseable explicit on-color override as failing instead of reading it leniently', () => {
+        const css = CompileBrandKitCssVariables({ ThemeTokenOverrides: { '--mj-page-on-accent': 'var(--mj-brand-ink)' } });
+        expect(css.CssText).toContain('--mj-page-on-accent: var(--mj-brand-ink);');
+        expect(pair(css, 'On-accent on Accent')).toMatchObject({ Ratio: 1, Passes: false });
+        expect(css.Contrast.PassesAA).toBe(false);
+    });
+
+    it('leaves bare numeric values alone on non-color tokens', () => {
+        const css = CompileBrandKitCssVariables({ ThemeTokenOverrides: { '--mj-page-heading-weight': '600' } });
+        expect(css.Variables['--mj-page-heading-weight']).toBe('600');
     });
 });

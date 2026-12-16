@@ -37,6 +37,11 @@ export interface PageDomainPageOption {
 
 /** The editable state of one domain (kept off the entity until Save). */
 export interface PageDomainDraft {
+    /**
+     * Identity of the editor session (one per Select / Add domain). Stays the same through edits, so
+     * a save that completes after newer edits can still find — and update — the session it came from.
+     */
+    SessionID: number;
     ID: string | null;
     Hostname: string;
     VerificationToken: string;
@@ -72,6 +77,8 @@ export class PageDomainsPanelComponent extends BaseAngularComponent implements O
      * save captures it so a slow completion never overwrites newer edits or a newly selected domain.
      */
     private editRevision = 0;
+    /** Source of {@link PageDomainDraft.SessionID}: bumped each time a domain is selected or a new one started. */
+    private draftSessionCounter = 0;
 
     /** Fired before a domain is saved. Set `Cancel` to veto; `DomainSaved` will not fire. */
     @Output() BeforeDomainSave = new EventEmitter<BeforeDomainSaveEventArgs>();
@@ -157,12 +164,12 @@ export class PageDomainsPanelComponent extends BaseAngularComponent implements O
     }
 
     private reselectAfterLoad(): void {
-        const id = this.Draft?.ID;
-        if (!id) {
+        const draft = this.Draft;
+        if (!draft?.ID) {
             return;
         }
-        const match = this.Domains.find((d) => UUIDsEqual(d.ID, id));
-        this.Draft = match ? this.draftFromEntity(match) : null;
+        const match = this.Domains.find((d) => UUIDsEqual(d.ID, draft.ID));
+        this.Draft = match ? this.draftFromEntity(match, draft.SessionID) : null;
     }
 
     // ── Selection / drafts ────────────────────────────────────────────────────────────────────
@@ -176,6 +183,7 @@ export class PageDomainsPanelComponent extends BaseAngularComponent implements O
     /** Opens an empty draft for a new domain with a freshly generated verification token. */
     public StartNewDomain(): void {
         this.setDraft({
+            SessionID: this.nextSessionID(),
             ID: null,
             Hostname: '',
             VerificationToken: GenerateVerificationToken(),
@@ -196,15 +204,21 @@ export class PageDomainsPanelComponent extends BaseAngularComponent implements O
         this.cdr.markForCheck();
     }
 
+    private nextSessionID(): number {
+        return ++this.draftSessionCounter;
+    }
+
     /** Replaces the editor draft as a user-driven change (bumps {@link editRevision}). */
     private setDraft(draft: PageDomainDraft | null): void {
         this.Draft = draft;
         this.editRevision++;
     }
 
-    private draftFromEntity(domain: MJPageDomainEntity): PageDomainDraft {
+    /** A draft of a saved domain; a new editor session unless `sessionID` continues an existing one. */
+    private draftFromEntity(domain: MJPageDomainEntity, sessionID: number = this.nextSessionID()): PageDomainDraft {
         const config = ParseDomainConfiguration(domain.Configuration);
         return {
+            SessionID: sessionID,
             ID: domain.ID,
             Hostname: domain.Hostname ?? '',
             VerificationToken: domain.VerificationToken || GenerateVerificationToken(),
@@ -283,11 +297,17 @@ export class PageDomainsPanelComponent extends BaseAngularComponent implements O
 
     // ── Save / status / open ──────────────────────────────────────────────────────────────────
 
-    /** Applies a status transition and saves immediately. */
+    /** Applies a status transition and saves immediately; a failed save puts the editor's status back. */
     public async ApplyStatus(target: PageDomainStatus): Promise<void> {
-        if (this.Draft) {
-            this.setDraft({ ...this.Draft, Status: target });
-            await this.SaveDomain();
+        const draft = this.Draft;
+        if (!draft || this.IsSaving) {
+            return;
+        }
+        this.setDraft({ ...draft, Status: target });
+        const revision = this.editRevision;
+        if (!(await this.SaveDomain()) && this.Draft?.SessionID === draft.SessionID && this.editRevision === revision) {
+            this.Draft = { ...this.Draft, Status: draft.Status }; // the transition did not persist
+            this.cdr.markForCheck();
         }
     }
 
@@ -329,23 +349,30 @@ export class PageDomainsPanelComponent extends BaseAngularComponent implements O
 
     private async persistDraft(draft: PageDomainDraft, hostname: string): Promise<boolean> {
         const savedRevision = this.editRevision;
+        let entity: MJPageDomainEntity | null = null;
+        let snapshot: PageDomainSavedFields | null = null;
         this.IsSaving = true;
         this.cdr.markForCheck();
         try {
-            const entity = await this.resolveEntity(draft);
+            entity = await this.resolveEntity(draft);
             if (!entity) {
-                this.SaveError = 'Could not create a Page Domain record.';
+                this.SaveError = draft.ID ? 'That domain is no longer in the list. Reload and try again.' : 'Could not create a Page Domain record.';
                 return false;
             }
+            snapshot = snapshotSavedFields(entity);
             this.applyDraftToEntity(entity, draft, hostname);
             const saved = await entity.Save();
             if (!saved) {
                 this.SaveError = entity.LatestResult?.CompleteMessage ?? 'Saving the domain failed.';
+                restoreSavedFields(entity, snapshot); // the list keeps showing what is actually saved
                 return false;
             }
-            this.afterSaved(entity, draft.ID, savedRevision);
+            this.afterSaved(entity, draft, savedRevision);
             return true;
         } catch (err) {
+            if (entity && snapshot) {
+                restoreSavedFields(entity, snapshot);
+            }
             this.SaveError = err instanceof Error ? err.message : String(err);
             LogError(`PageDomainsPanel: save failed: ${this.SaveError}`);
             return false;
@@ -376,26 +403,21 @@ export class PageDomainsPanelComponent extends BaseAngularComponent implements O
     }
 
     /**
-     * Applies a completed save. The domain list always reflects the saved record; the editor draft
-     * is replaced only when the user is still on the domain that was saved AND has not edited it
-     * since the save started — otherwise newer edits (or a different selected domain) are kept.
+     * Applies a completed save. The domain list always reflects the saved record. The editor session
+     * the save came from (other sessions are never touched) is replaced by the saved record when it
+     * has no newer edits; when it has, only the record's identity is assigned into it — so the next
+     * save updates this same record instead of creating a duplicate — and the newer edits stay.
      */
-    private afterSaved(entity: MJPageDomainEntity, savedDraftID: string | null, savedRevision: number): void {
-        const isNew = savedDraftID === null;
+    private afterSaved(entity: MJPageDomainEntity, savedDraft: PageDomainDraft, savedRevision: number): void {
+        const isNew = savedDraft.ID === null;
         this.StatusMessage = `Saved ${entity.Hostname}.`;
         this.DomainSaved.emit(new DomainSavedEventArgs(entity.ID, entity.Hostname, isNew));
         this.Domains = isNew ? [...this.Domains, entity] : [...this.Domains];
-        if (this.isDraftUnchangedSince(savedDraftID, savedRevision)) {
-            this.Draft = this.draftFromEntity(entity);
+        const current = this.Draft;
+        if (!current || current.SessionID !== savedDraft.SessionID) {
+            return; // the user moved to another domain while this one saved
         }
-    }
-
-    /** True when the editor still shows the saved domain with no edits made after the save began. */
-    private isDraftUnchangedSince(savedDraftID: string | null, savedRevision: number): boolean {
-        if (!this.Draft || this.editRevision !== savedRevision) {
-            return false;
-        }
-        return savedDraftID === null ? this.Draft.ID === null : UUIDsEqual(this.Draft.ID, savedDraftID);
+        this.Draft = this.editRevision === savedRevision ? this.draftFromEntity(entity, current.SessionID) : { ...current, ID: entity.ID };
     }
 
     /** Asks the host to open the selected domain record. */
@@ -409,4 +431,27 @@ export class PageDomainsPanelComponent extends BaseAngularComponent implements O
         this.SaveError = null;
         this.StatusMessage = null;
     }
+}
+
+/** The `MJ: Page Domains` fields a save writes from the editor (restored on the entity when the save fails). */
+type PageDomainSavedFields = Pick<MJPageDomainEntity, 'Hostname' | 'VerificationToken' | 'SSLMode' | 'Status' | 'DefaultPageID' | 'Configuration'>;
+
+function snapshotSavedFields(entity: MJPageDomainEntity): PageDomainSavedFields {
+    return {
+        Hostname: entity.Hostname,
+        VerificationToken: entity.VerificationToken,
+        SSLMode: entity.SSLMode,
+        Status: entity.Status,
+        DefaultPageID: entity.DefaultPageID,
+        Configuration: entity.Configuration,
+    };
+}
+
+function restoreSavedFields(entity: MJPageDomainEntity, saved: PageDomainSavedFields): void {
+    entity.Hostname = saved.Hostname;
+    entity.VerificationToken = saved.VerificationToken;
+    entity.SSLMode = saved.SSLMode;
+    entity.Status = saved.Status;
+    entity.DefaultPageID = saved.DefaultPageID;
+    entity.Configuration = saved.Configuration;
 }

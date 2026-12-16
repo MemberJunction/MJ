@@ -240,8 +240,10 @@ describe('H5: island hydration bootstrapper', () => {
         expect(script).toContain("if(el.dispatchEvent(ev))throw submitError('no-handler')");
         expect(script).toContain(`ackTimer(${FORM_SUBMIT_ACK_TIMEOUT_MS})`);
         expect(script).toContain("if(!r||!r.ok)throw submitError('http')");
-        // Success (lock + message + notification + beacon) happens only after deliverForm resolves.
-        const deliver = script.indexOf('try{await deliverForm(el,c,values);}');
+        // Success (lock + message + notification + beacon) happens only after deliverForm resolves,
+        // and what is delivered is the immutable snapshot taken when the submission began (R3 #8).
+        expect(script).toContain('const snapshot=Object.freeze(formValues(form));const seq=++st.seq;');
+        const deliver = script.indexOf('try{await deliverForm(el,c,snapshot);}');
         expect(deliver).toBeGreaterThan(-1);
         for (const success of ["form.dataset.formState='submitted'", 'Thanks! Your submission was received.', "'mj-page-form-submit'", "send('Form Submit',detail)"]) {
             expect(script.indexOf(success)).toBeGreaterThan(deliver);

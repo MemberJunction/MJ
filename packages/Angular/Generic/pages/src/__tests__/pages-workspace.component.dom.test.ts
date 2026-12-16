@@ -848,3 +848,286 @@ describe('PagesWorkspaceComponent — R2: no silent discards, immutable discard 
         expect(ws.SelectedPage?.ID).toBe(OTHER_PAGE_ID);
     });
 });
+
+const V3_DRAFT_ID = 'V0000000-0000-4000-8000-000000000004';
+
+/** v3 Draft (the working version), v2 Draft, v1 Published — for publishing a version that is NOT the working one. */
+function threeVersions(): FakeVersion[] {
+    return [
+        new FakeVersion({ ID: V3_DRAFT_ID, VersionNumber: 3, Status: 'Draft', Title: 'Spring Gala', SpecJSON: JSON.stringify(VARIANT_SPEC) }),
+        ...makeVersions(true),
+    ];
+}
+
+/** Replaces version `id` in the server's list with a fresh row in `status` (what the next read returns). */
+function serverSets(versions: FakeVersion[], id: string, status: MJPageVersionEntity['Status']): FakeVersion {
+    const index = versions.findIndex((v) => v.ID === id);
+    const fresh = new FakeVersion({ ...versions[index], Status: status, SaveCount: 0, SaveGate: null, FailNextSave: null });
+    versions[index] = fresh;
+    return fresh;
+}
+
+/** Counts the version reads for one page (and records whether they bypassed caches). */
+function recordVersionReads(provider: IMetadataProvider): RunViewParams[] {
+    const reads: RunViewParams[] = [];
+    interceptRunView(provider, async (params) => {
+        if (params.EntityName === 'MJ: Page Versions') {
+            reads.push(params);
+        }
+    });
+    return reads;
+}
+
+/** `render`, plus the workspace instance. */
+async function renderWs(versions: FakeVersion[], inputs: Record<string, unknown> = {}, created?: FakeVersion) {
+    const rendered = await render(versions, inputs, created);
+    return { ...rendered, ws: rendered.fixture.componentInstance };
+}
+
+describe('PagesWorkspaceComponent — R3: reconcile guard, publication settlement, superseded refresh, host navigation (DOM)', () => {
+    beforeEach(() => {
+        vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockImplementation(() => undefined);
+        vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    /** Renders with unsaved edits on the working draft v2, which the server has just published, and the reconcile banner up. */
+    async function renderReconcile(serverStatus: MJPageVersionEntity['Status'] = 'Published') {
+        const versions = makeVersions(true);
+        const created = new FakeVersion({ ID: '' });
+        const { fixture, provider } = await renderWs(versions, {}, created);
+        const ws = fixture.componentInstance;
+        ws.OnSpecChange(EDITED_SPEC);
+        const localDraft = ws.WorkingVersion as object as FakeVersion;
+        serverSets(versions, DRAFT_ID, serverStatus);
+        ws.ShowPublishReconcile({ PageID: PAGE_ID, VersionID: DRAFT_ID, VersionNumber: 2 });
+        fixture.detectChanges();
+        return { fixture, provider, ws, versions, created, localDraft };
+    }
+
+    it('#6: "Keep my edits" keeps saving blocked until the delayed reload confirms the published state', async () => {
+        const { fixture, provider, ws, created, localDraft } = await renderReconcile();
+        const gate = deferred<void>();
+        interceptRunView(provider, async (params) => (params.EntityName === 'MJ: Pages' ? gate.Promise : undefined));
+
+        Click(fixture, '[data-testid="pw-reconcile-keep"]');
+        fixture.detectChanges();
+        expect(ws.IsResolvingReconcile).toBe(true);
+        expect(Query(fixture, '[data-testid="pw-publish-reconcile"]')).not.toBeNull();
+        expect((Query(fixture, '[data-testid="pw-reconcile-keep"]') as HTMLButtonElement).disabled).toBe(true);
+        expect(ws.IsDraftSaveBlocked).toBe(true);
+        expect(await ws.SaveDraft()).toBe(false); // saving during the delay must not write the stale Draft entity
+        expect(localDraft.SaveCount).toBe(0);
+
+        gate.Resolve();
+        await settle(fixture);
+        expect(ws.PublishReconcile).toBeNull();
+        expect(ws.WorkingVersion?.Status).toBe('Published');
+        expect(ws.WorkingSpec).toBe(EDITED_SPEC);
+        expect(await ws.SaveDraft()).toBe(true);
+        expect(localDraft.SaveCount).toBe(0);
+        expect(created).toMatchObject({ Status: 'Draft', VersionNumber: 3 });
+    });
+
+    it('#6: "Keep my edits" keeps the guard when the reload still reads the version as a Draft (stale read)', async () => {
+        const { fixture, ws, versions } = await renderReconcile('Draft');
+        Click(fixture, '[data-testid="pw-reconcile-keep"]');
+        await settle(fixture);
+
+        const serverCopy = versions.find((v) => v.ID === DRAFT_ID) as FakeVersion;
+        expect(ws.PublishReconcile).toEqual({ PageID: PAGE_ID, VersionID: DRAFT_ID, VersionNumber: 2 });
+        expect(Query(fixture, '[data-testid="pw-publish-reconcile"]')).not.toBeNull();
+        expect(Text(fixture, '[data-testid="pw-error-message"]')).toContain('still reports version 2 as a draft');
+        expect(await ws.SaveDraft()).toBe(false);
+        expect(serverCopy.SaveCount).toBe(0);
+    });
+
+    it('#6: "Keep my edits" keeps the guard when the published version is missing from the reload', async () => {
+        const { fixture, ws, versions, localDraft } = await renderReconcile();
+        versions.splice(versions.findIndex((v) => v.ID === DRAFT_ID), 1);
+        Click(fixture, '[data-testid="pw-reconcile-keep"]');
+        await settle(fixture);
+
+        expect(ws.PublishReconcile).not.toBeNull();
+        expect(await ws.SaveDraft()).toBe(false);
+        expect(localDraft.SaveCount).toBe(0);
+    });
+
+    it('#6: "Reload published version" + editing during the delayed reload keeps the guard and the edits', async () => {
+        const { fixture, provider, ws, localDraft } = await renderReconcile();
+        const gate = deferred<void>();
+        interceptRunView(provider, async (params) => (params.EntityName === 'MJ: Pages' ? gate.Promise : undefined));
+
+        Click(fixture, '[data-testid="pw-reconcile-reload"]');
+        ws.OnSpecChange(EDITED_AGAIN_SPEC); // the user keeps typing while the reload runs
+        expect(await ws.SaveDraft()).toBe(false);
+        gate.Resolve();
+        await settle(fixture);
+
+        expect(ws.IsDirty).toBe(true);
+        expect(ws.WorkingSpec).toBe(EDITED_AGAIN_SPEC);
+        expect(ws.PublishReconcile).toEqual({ PageID: PAGE_ID, VersionID: DRAFT_ID, VersionNumber: 2 });
+        expect(Query(fixture, '[data-testid="pw-publish-reconcile"]')).not.toBeNull();
+        expect(ws.IsDraftSaveBlocked).toBe(true);
+        expect(await ws.SaveDraft()).toBe(false);
+        expect(localDraft.SaveCount).toBe(0);
+    });
+
+    it('#6: "Reload published version" keeps the guard when the reload still reads a stale Draft of the published version', async () => {
+        const { fixture, ws, versions } = await renderReconcile('Draft');
+        Click(fixture, '[data-testid="pw-reconcile-reload"]');
+        await settle(fixture);
+
+        const serverCopy = versions.find((v) => v.ID === DRAFT_ID) as FakeVersion;
+        expect(ws.IsDirty).toBe(false);
+        expect(ws.WorkingVersion).toBe(serverCopy);
+        expect(ws.PublishReconcile).not.toBeNull();
+        ws.OnSpecChange(EDITED_SPEC);
+        expect(await ws.SaveDraft()).toBe(false);
+        expect(serverCopy.SaveCount).toBe(0);
+    });
+
+    it('#7: a publish of a NON-working version (v2 while editing v3) reloads the versions beneath the edits; v2 then opens as Published', async () => {
+        const versions = threeVersions();
+        const created = new FakeVersion({ ID: '' });
+        const { fixture, ws } = await renderWs(versions, {}, created);
+        expect(ws.WorkingVersion?.ID).toBe(V3_DRAFT_ID);
+        const staleV2 = ws.Versions.find((v) => v.ID === DRAFT_ID) as object as FakeVersion;
+        ws.OnSpecChange(EDITED_SPEC);
+        serverSets(versions, DRAFT_ID, 'Published');
+
+        const result = await ws.NotifyPublicationSettled({ PageID: PAGE_ID, VersionID: DRAFT_ID, Outcome: 'published' });
+        await settle(fixture);
+
+        expect(result).toEqual({ Refreshed: true, HeldByUnsavedChanges: true });
+        expect(ws.IsDirty).toBe(true);
+        expect(ws.WorkingVersion?.ID).toBe(V3_DRAFT_ID);
+        expect(ws.WorkingSpec).toBe(EDITED_SPEC);
+        expect(ws.Versions.find((v) => v.ID === DRAFT_ID)?.Status).toBe('Published');
+
+        ws.DiscardChanges();
+        ws.EditVersion(ws.Versions.find((v) => v.ID === DRAFT_ID) as MJPageVersionEntity);
+        ws.OnSpecChange(EDITED_AGAIN_SPEC);
+        expect(await ws.SaveDraft()).toBe(true);
+        expect(staleV2.SaveCount).toBe(0); // the live version was never rewritten
+        expect(created).toMatchObject({ Status: 'Draft', VersionNumber: 4 });
+    });
+
+    it('#7: a stale cached Draft of a version a publish settled on cannot be saved until a fresh read confirms it', async () => {
+        const versions = threeVersions();
+        const { fixture, ws, provider } = await renderWs(versions);
+        const staleV2 = ws.Versions.find((v) => v.ID === DRAFT_ID) as object as FakeVersion;
+        ws.OnSpecChange(EDITED_SPEC);
+        // the version read fails, so the list cannot be refreshed beneath the edits
+        Object.assign(provider, {
+            RunView: async (params: RunViewParams): Promise<RunViewResult> =>
+                ({ Success: params.EntityName !== 'MJ: Page Versions', ErrorMessage: 'versions offline', Results: params.EntityName === 'MJ: Pages' ? [fakePage(PAGE_ID, 'Spring Gala', 'spring-gala', PUBLISHED_ID)] : [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0 } as object as RunViewResult),
+        });
+        const result = await ws.NotifyPublicationSettled({ PageID: PAGE_ID, VersionID: DRAFT_ID, Outcome: 'reconciliation-required' });
+        expect(result).toEqual({ Refreshed: false, HeldByUnsavedChanges: true });
+
+        ws.DiscardChanges();
+        ws.EditVersion(staleV2 as object as MJPageVersionEntity);
+        ws.OnSpecChange(EDITED_AGAIN_SPEC);
+        fixture.detectChanges();
+        expect((Query(fixture, '[data-testid="pw-save-draft"]') as HTMLButtonElement).disabled).toBe(true);
+        expect(await ws.SaveDraft()).toBe(false);
+        expect(staleV2.SaveCount).toBe(0);
+        expect(ws.ErrorMessage).toContain('Reload the page');
+    });
+
+    it('#7: a publish settling on ANOTHER page marks it stale — selecting it reads its versions fresh (bypassing caches)', async () => {
+        const versions = twoPageVersions();
+        const { fixture, ws, provider } = await renderWs(versions);
+        const reads = recordVersionReads(provider);
+
+        const result = await ws.NotifyPublicationSettled({ PageID: OTHER_PAGE_ID, VersionID: OTHER_DRAFT_ID, Outcome: 'published' });
+        expect(result).toEqual({ Refreshed: false, HeldByUnsavedChanges: false });
+        expect(ws.SelectedPage?.ID).toBe(PAGE_ID);
+        expect(reads).toHaveLength(0);
+
+        serverSets(versions, OTHER_DRAFT_ID, 'Published');
+        ws.SelectPage(OTHER_PAGE_ID);
+        await settle(fixture);
+        expect(reads).toHaveLength(1);
+        expect(reads[0].BypassCache).toBe(true);
+        expect(ws.WorkingVersion?.Status).toBe('Published');
+    });
+
+    it('#11: a refresh whose page list arrives after the user selected another page does not load that page a second time', async () => {
+        const { fixture, ws, provider } = await renderWs(twoPageVersions());
+        const gate = deferred<void>();
+        const otherReads: string[] = [];
+        interceptRunView(provider, async (params) => {
+            if (filterText(params).includes(OTHER_PAGE_ID)) {
+                otherReads.push(filterText(params));
+            }
+            return params.EntityName === 'MJ: Pages' ? gate.Promise : undefined;
+        });
+
+        const refreshing = ws.Refresh();
+        ws.SelectPage(OTHER_PAGE_ID);
+        await settle(fixture);
+        gate.Resolve();
+        expect(await refreshing).toEqual({ Changed: false, Reason: 'superseded' });
+        await settle(fixture);
+
+        expect(otherReads).toHaveLength(1);
+        expect(ws.SelectedPage?.ID).toBe(OTHER_PAGE_ID);
+        expect(ws.WorkingVersion?.ID).toBe(OTHER_DRAFT_ID);
+    });
+
+    it('#14: a same-page host navigation applies panel + variant at once and announces it through StateChange', async () => {
+        const { fixture, ws } = await renderWs(makeVersions(true));
+        let changes = 0;
+        ws.StateChange.subscribe(() => changes++);
+
+        expect(ws.ApplyHostNavigation({ PageID: PAGE_ID, Panel: 'versions', PreviewVariantKey: 'B' })).toEqual({ Changed: true });
+        expect(changes).toBeGreaterThan(0);
+        expect(ws.ActivePanel).toBe('versions');
+        expect(ws.PreviewVariantKey).toBe('B');
+        fixture.detectChanges();
+        expect(Query(fixture, '[data-testid="pw-versions"]')).not.toBeNull();
+    });
+
+    it('#14: a host navigation to another page while edits are unsaved stages panel + variant until the change is accepted', async () => {
+        const { fixture, ws } = await renderWs(twoPageVersions());
+        ws.OnSpecChange(EDITED_SPEC);
+
+        expect(ws.ApplyHostNavigation({ PageID: OTHER_PAGE_ID, Panel: 'versions', PreviewVariantKey: 'B' })).toEqual({ Changed: false, Reason: 'unsaved_changes' });
+        fixture.detectChanges();
+        expect(ws.SelectedPage?.ID).toBe(PAGE_ID);
+        expect(ws.ActivePanel).toBe('compose'); // page A never gets page B's panel / variant
+        expect(ws.PreviewVariantKey).toBeNull();
+        expect(ws.PendingNavigation).toEqual({ Kind: 'select', PageID: OTHER_PAGE_ID, FromHost: true, Panel: 'versions', PreviewVariantKey: 'B' });
+
+        Click(fixture, '[data-testid="pw-unsaved-discard"]');
+        await settle(fixture);
+        expect(ws.SelectedPage?.ID).toBe(OTHER_PAGE_ID);
+        expect(ws.ActivePanel).toBe('versions');
+        expect(ws.PreviewVariantKey).toBe('B');
+    });
+
+    it('#14: a refused host navigation drops the staged panel + variant and re-announces what is showing', async () => {
+        const { fixture, ws } = await renderWs(twoPageVersions());
+        const selection = Capture(ws.SelectionChanged);
+        const panels = Capture(ws.ActivePanelChanged);
+        const variants = Capture(ws.PreviewVariantChanged);
+        ws.OnSpecChange(EDITED_SPEC);
+
+        ws.ApplyHostNavigation({ PageID: OTHER_PAGE_ID, Panel: 'domains', PreviewVariantKey: 'B' });
+        await ws.ResolvePendingNavigation('cancel');
+        await settle(fixture);
+
+        expect(ws.SelectedPage?.ID).toBe(PAGE_ID);
+        expect(ws.ActivePanel).toBe('compose');
+        expect(ws.PreviewVariantKey).toBeNull();
+        expect(ws.IsDirty).toBe(true);
+        expect(selection).toEqual([PAGE_ID]);
+        expect(panels).toEqual(['compose']);
+        expect(variants).toEqual([null]);
+    });
+});

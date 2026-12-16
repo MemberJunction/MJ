@@ -136,6 +136,36 @@ export function NormalizeHexColor(value: string | null | undefined): string | nu
     return `#${[rgb.R, rgb.G, rgb.B].map((c) => c.toString(16).padStart(2, '0')).join('')}`;
 }
 
+/** CSS hex color syntax: `#` then 3, 4, 6 or 8 hex digits (the forms CSS Color 4 accepts). */
+const CSS_HEX_COLOR_PATTERN = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+/** Hex digits WITHOUT the leading `#` — invalid as a CSS color, even though {@link ParseHexColor} reads it. */
+const BARE_HEX_COLOR_PATTERN = /^(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+
+/** True when `value` is a syntactically valid CSS hex color (`#000`, `#0000`, `#000000`, `#00000000`). */
+export function IsCssHexColor(value: string | null | undefined): boolean {
+    return typeof value === 'string' && CSS_HEX_COLOR_PATTERN.test(value.trim());
+}
+
+/** True when `value` is hex digits missing their `#` (`000000`), which a browser drops as invalid CSS. */
+export function IsBareHexColor(value: string | null | undefined): boolean {
+    return typeof value === 'string' && BARE_HEX_COLOR_PATTERN.test(value.trim());
+}
+
+/**
+ * Normalizes an EMITTED CSS color value for the contrast audit: lowercase `#rrggbb` only when the
+ * value is a valid, opaque CSS hex color (`#rgb` / `#rrggbb`). Returns null for bare hex (`000000` is
+ * not valid CSS, so auditing it as black would certify a color the browser never renders), for
+ * alpha hex (`#rgba` / `#rrggbbaa`, whose effective color depends on what is behind it), and for
+ * anything else. Unlike {@link NormalizeHexColor} — which reads BrandKit palette data and always
+ * re-emits a `#` form — this is what the audit uses for values that are written to CSS verbatim.
+ */
+export function NormalizeCssHexColor(value: string | null | undefined): string | null {
+    if (!IsCssHexColor(value)) {
+        return null;
+    }
+    return NormalizeHexColor(value);
+}
+
 /** WCAG 2.1 relative luminance of an sRGB color. */
 export function RelativeLuminance(color: RgbColor): number {
     const channel = (c: number): number => {
@@ -307,21 +337,22 @@ function buildShapeVariables(tokens: IBrandWebTokensInput | null): Record<string
 }
 
 /**
- * Folds palette-role overrides into `palette` (mutated). Hex values become the effective role color;
- * non-hex values (for example `var(--x)`) still render but cannot be audited, so they are returned
- * as unverified roles and reported.
+ * Folds palette-role overrides into `palette` (mutated). Valid opaque CSS hex values (`#rgb`,
+ * `#rrggbb`) become the effective role color; other values (for example `var(--x)` or alpha hex
+ * `#rrggbbaa`) still render but cannot be audited, so they are returned as unverified roles and
+ * reported. Bare hex never reaches here — {@link rejectBareHexColorOverrides} removed it.
  */
 function applyPaletteOverrides(palette: Record<PagePaletteRole, string>, overrides: Record<string, string>, warnings: string[]): PagePaletteRole[] {
     const unverified: PagePaletteRole[] = [];
     for (const [name, value] of Object.entries(overrides)) {
         const role = PALETTE_ROLE_VARIABLES[name];
         if (!role) continue;
-        const hex = NormalizeHexColor(value);
+        const hex = NormalizeCssHexColor(value);
         if (hex) {
             palette[role] = hex;
         } else {
             unverified.push(role);
-            warnings.push(`Theme token override '${name}' is not a hex color, so its WCAG contrast could not be verified.`);
+            warnings.push(`Theme token override '${name}' is not an opaque hex color, so its WCAG contrast could not be verified.`);
         }
     }
     return unverified;
@@ -349,7 +380,7 @@ function buildContrastChecks(
         ['Primary large text/UI on Background', palette.Primary, palette.Background, large],
     ];
     const checks = pairs.map(([pair, fg, bg, usage]): ContrastCheck => {
-        const ratio = ContrastRatio(fg, bg);
+        const ratio = auditedContrastRatio(fg, bg);
         const required = usage === normal ? WCAG_AA_NORMAL_TEXT_RATIO : WCAG_AA_LARGE_TEXT_RATIO;
         return { Pair: pair, Foreground: fg, Background: bg, Ratio: ratio, RatioDisplay: FormatContrastRatio(ratio), Required: required, Usage: usage, Passes: ratio >= required };
     });
@@ -364,12 +395,41 @@ function buildContrastChecks(
     return checks;
 }
 
+/**
+ * Contrast ratio of two values exactly as they are EMITTED into CSS: each must be a valid opaque CSS
+ * hex color, otherwise the pair scores 1 (fails) — the audit never reads a color the browser would not.
+ */
+function auditedContrastRatio(foreground: string, background: string): number {
+    const fg = NormalizeCssHexColor(foreground);
+    const bg = NormalizeCssHexColor(background);
+    return fg && bg ? ContrastRatio(fg, bg) : 1;
+}
+
 function sanitizeThemeOverrides(overrides: Record<string, string> | null, warnings: string[]): Record<string, string> {
     const sanitized = SanitizeThemeTokenOverrides(overrides);
     for (const rejected of sanitized.Rejected) {
         warnings.push(`Theme token override '${rejected}' was rejected (only safe --mj-* names and values are allowed).`);
     }
-    return { ...sanitized.Tokens };
+    return rejectBareHexColorOverrides({ ...sanitized.Tokens }, warnings);
+}
+
+/** Color tokens whose value must be a valid CSS color: every palette role plus the on-colors. */
+const COLOR_TOKEN_VARIABLES: ReadonlySet<string> = new Set<string>([...Object.keys(PALETTE_ROLE_VARIABLES), ...ON_COLOR_VARIABLES.map(([name]) => name)]);
+
+/**
+ * Drops color-token overrides written as bare hex (`000000`): CSS ignores them, so the page would
+ * render the default/derived color while an audit that read them as hex would certify a color that
+ * is never shown. Dropping them keeps the emitted CSS and the audit on the same (fallback) value.
+ * Other `--mj-*` tokens are left alone — a bare `600` or `123` is a legitimate unitless value there.
+ */
+function rejectBareHexColorOverrides(tokens: Record<string, string>, warnings: string[]): Record<string, string> {
+    for (const [name, value] of Object.entries(tokens)) {
+        if (COLOR_TOKEN_VARIABLES.has(name) && IsBareHexColor(value)) {
+            delete tokens[name];
+            warnings.push(`Theme token override '${name}' value '${value}' is hex without a leading '#', which is not a valid CSS color; it was ignored and the BrandKit or default color is used instead (write '#${value}').`);
+        }
+    }
+    return tokens;
 }
 
 /** Accepts `:root`, `html`, `body`, or a simple `.class`/`#id`/`[data-x]` selector; else `:root`. */

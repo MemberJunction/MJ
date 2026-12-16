@@ -16,9 +16,18 @@
  * report matching `Pages: Get Page Metrics` counts, and KEEP serving the pinned color after the live
  * kit's primary color is edited and re-published.
  *
- * Cleanup is ledger-driven: every ID is recorded the moment its create succeeds, every delete runs
- * independently (one failure never skips the rest), load/save/delete results are checked, the page's
- * published-version pointer is cleared before versions are deleted, and cleanup failures are
+ * Called with no provider (as `test-harnesses/integration.mjs --check pages-slice7` does), it
+ * connects to the database named by `DB_PLATFORM` / `DB_HOST` / `DB_PORT` / `DB_DATABASE` /
+ * `DB_USERNAME` / `DB_PASSWORD` / `MJ_CORE_SCHEMA` and runs as the first active Owner user.
+ *
+ * Cleanup is ownership-driven: it deletes ONLY records this run proved it created — IDs recorded
+ * after the creating call returned them (page, versions, split test, page domain, brand fixture).
+ * It never discovers rows by slug, so a pre-existing page (the one that makes Create answer
+ * `SLUG_CONFLICT`) or a same-slug page on another domain is never touched. The one query-based
+ * recovery (a Create that inserted a page and then failed before reporting its ID) deletes a page
+ * only when it carries BOTH this run's unique page name AND this run's own page domain. Every delete
+ * runs independently (one failure never skips the rest), load/save/delete results are checked, the
+ * page's published-version pointer is cleared before versions are deleted, and cleanup failures are
  * reported together with — never instead of — the primary failure.
  */
 import assert from 'node:assert/strict';
@@ -26,7 +35,11 @@ import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { BaseAction } from '../../Actions/Engine/dist/index.js';
 import { RunActionParams } from '../../Actions/Base/dist/index.js';
-import { MJGlobal } from '../../MJGlobal/dist/index.js';
+import { MJGlobal, UUIDsEqual, EscapeSQLString } from '../../MJGlobal/dist/index.js';
+import { SetProvider } from '../../MJCore/dist/index.js';
+import { UserCache } from '../../GenericDatabaseProvider/dist/index.js';
+import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '../../PostgreSQLDataProvider/dist/index.js';
+import { SQLServerDataProvider, SQLServerProviderConfigData } from '../../SQLServerDataProvider/dist/index.js';
 import { BrandKitEngine } from '../../MJCoreEntities/dist/index.js';
 import { ValidatePageSpec, BlockRegistry, CORE_BLOCK_TYPES } from '../../PublicPagesCore/dist/index.js';
 import { PagesEdgeRouter, PAGES_MOUNT_PATH, PublishPageAction, DefaultPagesVisitorResolver } from '../../MJServer/dist/pages/index.js';
@@ -34,6 +47,10 @@ import { PAGES_WORLD, BuildSummitSpec, PagesWorldBrandResolver, CreateTreatmentA
 
 const requireFromServer = createRequire(new URL('../../MJServer/package.json', import.meta.url));
 const express = requireFromServer('express');
+const require = createRequire(import.meta.url);
+
+/** Loopback only: the check's HTTP server must never be reachable from another host. */
+const LOOPBACK_HOST = '127.0.0.1';
 
 const BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 
@@ -64,16 +81,39 @@ async function runAction(name, provider, user, inputs, instance) {
   return p;
 }
 
-/** Starts an ephemeral HTTP server hosting the Pages router. Returns `{ baseURL, router, close }`. */
-export async function StartPagesServer(routerOptions) {
+/**
+ * Listens on `port` (0 = ephemeral) and resolves once bound; REJECTS on a listen error (e.g.
+ * `EADDRINUSE`) instead of hanging on a `'listening'` event that never comes. Whichever event fires
+ * first detaches the other listener.
+ */
+function listenOrReject(app, port, host) {
+  return new Promise((resolve, reject) => {
+    const server = app.listen(port, host);
+    const onError = (error) => {
+      server.off('listening', onListening);
+      reject(error);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      resolve(server);
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+  });
+}
+
+/**
+ * Starts an HTTP server hosting the Pages router on loopback. `listen.Port` defaults to 0
+ * (ephemeral). Rejects when the server cannot listen. Returns `{ baseURL, router, close }`.
+ */
+export async function StartPagesServer(routerOptions, listen = {}) {
   const router = new PagesEdgeRouter(routerOptions);
   const app = express();
   app.use(PAGES_MOUNT_PATH, router.CreateRouter());
-  const server = app.listen(0, '127.0.0.1');
-  await new Promise((resolve) => server.once('listening', resolve));
+  const server = await listenOrReject(app, listen.Port ?? 0, LOOPBACK_HOST);
   const { port } = server.address();
   return {
-    baseURL: `http://127.0.0.1:${port}`,
+    baseURL: `http://${LOOPBACK_HOST}:${port}`,
     router,
     close: async () => {
       await router.WhenIdle();
@@ -84,31 +124,33 @@ export async function StartPagesServer(routerOptions) {
 
 /** Adds `id` to a ledger list once (IDs compare case-insensitively, as UUIDs do across platforms). */
 function track(list, id) {
-  if (id && !list.some((existing) => sameID(existing, id))) list.push(id);
+  if (id && !list.some((existing) => UUIDsEqual(existing, id))) list.push(id);
 }
 
-function sameID(a, b) {
-  return String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
-}
-
-/** Every record a lifecycle run creates. Each field is filled the moment its create succeeds. */
+/**
+ * Every record a lifecycle run owns. ID fields are filled only AFTER the creating call returned them.
+ * `OwnedPageName` is not an ID: it is the unique per-run page name, the ownership marker that — only
+ * together with this run's own `DomainID` — lets cleanup recover a page a failed Create inserted.
+ */
 export function NewPagesSlice7Ledger() {
-  return { Slug: null, PageID: null, VersionIDs: [], SplitTestID: null, VariantIDs: [], BrandID: null, BrandKitID: null, BrandKitVersionIDs: [] };
+  return { OwnedPageName: null, DomainID: null, PageID: null, VersionIDs: [], SplitTestID: null, VariantIDs: [], BrandID: null, BrandKitID: null, BrandKitVersionIDs: [] };
 }
 
 async function lifecycle(provider, user, publishInstance, links, created) {
-  // First 8 hex chars of a UUID: unique enough per run, short enough for a readable slug.
-  const slug = `summit-${randomUUID().slice(0, 8)}`;
-  // Recorded before Create runs so cleanup can sweep by slug even if Create fails after inserting rows.
-  created.Slug = slug;
+  // First 8 hex chars of a UUID: unique enough per run, short enough for a readable slug and name.
+  const runTag = randomUUID().slice(0, 8);
+  const slug = `summit-${runTag}`;
+  const pageName = `Harbor Summit 2027 (pages-s7 run ${runTag})`;
+  created.OwnedPageName = pageName;
   const spec = BuildSummitSpec();
   assert.equal(ValidatePageSpec(spec).Valid, true, 'world spec must validate');
   const createdPage = await runAction('Pages: Create Page From Brief', provider, user, {
-    Name: 'Harbor Summit 2027', Slug: slug, Title: 'Harbor Summit 2027', MetaDescription: 'Three days of harbor learning.',
+    Name: pageName, Slug: slug, Title: 'Harbor Summit 2027', MetaDescription: 'Three days of harbor learning.',
     PageKind: 'Event', PageGoal: 'Form Submit', ...(links.BrandKitID ? { BrandKitID: links.BrandKitID } : {}), ...(links.PageDomainID ? { PageDomainID: links.PageDomainID } : {}),
     Layout: spec.Layout, Blocks: JSON.stringify(spec.Blocks),
   });
   const pageID = out(createdPage, 'PageID');
+  // runAction asserted success, so this ID is confirmed: Create returned it for the page it inserted.
   created.PageID = pageID;
   track(created.VersionIDs, out(createdPage, 'PageVersionID'));
   const cloned = await runAction('Pages: Clone Page As Split Variant', provider, user, {
@@ -212,30 +254,111 @@ export const PAGES_SLICE7_LIVE_EDIT_PRIMARY = '#B4231A';
 /**
  * Live database check (SQL Server or PostgreSQL). `provider` must be an initialized MJ database
  * provider and `contextUser` a user with create/delete rights on MJ: Brands, Brand Kits, Brand Kit
- * Versions, Pages, Page Versions, Split Tests, Split Test Variants, and Engagement Events.
+ * Versions, Page Domains, Pages, Page Versions, Split Tests, Split Test Variants, and Engagement
+ * Events. With no `provider` it connects from the `DB_*` environment (see the file header) and runs
+ * as the first active Owner; with no `contextUser` it resolves that user from `UserCache`.
  *
- * Options: `PageDomainID` + `Hostname` (serve on a verified custom domain instead of the domain-less
- * path); `BrandResolver` (router brand-resolver override — tests use it to prove the pinned-color
- * assertion rejects a resolver that follows the live kit).
+ * The run creates and serves on its OWN verified page domain (a unique `*.integration.test`
+ * hostname), so cleanup can prove page ownership. Options: `PageDomainID` + `Hostname` (serve on a
+ * caller-owned domain instead — the run then never deletes that domain, and skips query-based page
+ * recovery because it cannot prove ownership there); `BrandResolver` (router brand-resolver override —
+ * tests use it to prove the pinned-color assertion rejects a resolver that follows the live kit);
+ * `ServerPort` (port for the check's HTTP server, default ephemeral — tests use it to force a listen
+ * failure).
  *
- * Returns `{ passed, pageID, PinnedBrandKitVersionID, RenderedPrimary, RenderedPrimaryAfterLiveEdit, LatestKitPrimary }`.
+ * Returns `{ check, platform, passed, pageID, PinnedBrandKitVersionID, RenderedPrimary, RenderedPrimaryAfterLiveEdit, LatestKitPrimary }`.
  */
-export async function runPagesSlice7DbCheck(provider, contextUser, options = {}) {
+export async function runPagesSlice7DbCheck(provider = null, contextUser = null, options = {}) {
+  const conn = provider ? { platform: provider.PlatformKey ?? 'custom', provider, close: async () => {} } : await connectRealPlatform();
+  try {
+    const user = contextUser ?? (await resolveOwnerUser(conn.provider, !provider));
+    const report = await runDbLifecycle(conn.provider, user, options);
+    return { check: 'pages-slice7', platform: conn.platform, ...report };
+  } finally {
+    await conn.close();
+  }
+}
+
+/** Runs the lifecycle; data cleanup ALWAYS runs (try/finally), then the outcome is settled. */
+async function runDbLifecycle(provider, contextUser, options) {
   const created = NewPagesSlice7Ledger();
   let report = null;
   let primaryError = null;
+  let cleanupFailures = [];
   try {
     const brand = await createDbBrandFixture(provider, contextUser, created);
+    const domain = await resolveDbPageDomain(provider, contextUser, brand, created, options);
     const splitTest = await createDbSplitTest(provider, contextUser, created);
-    const run = await lifecycle(provider, contextUser, undefined, { BrandKitID: brand.BrandKitID, PageDomainID: options.PageDomainID ?? null, SplitTestID: splitTest.ID }, created);
+    const run = await lifecycle(provider, contextUser, undefined, { BrandKitID: brand.BrandKitID, PageDomainID: domain.ID, SplitTestID: splitTest.ID }, created);
     await assertPinnedSnapshot(provider, contextUser, run, brand);
-    report = await verifyDbRender(provider, contextUser, { run, splitTest, brand, created }, options);
+    report = await verifyDbRender(provider, contextUser, { run, splitTest, brand, created, hostname: domain.Hostname }, options);
   } catch (error) {
     primaryError = error;
+  } finally {
+    cleanupFailures = await cleanupDbRun(provider, contextUser, created);
   }
-  const cleanupFailures = await cleanupDbRun(provider, contextUser, created);
   settleDbCheck(primaryError, cleanupFailures);
   return report;
+}
+
+/** The caller-owned domain from options, or a fresh verified domain this run creates and owns. */
+async function resolveDbPageDomain(provider, contextUser, brand, created, options) {
+  if (options.PageDomainID) {
+    assert.ok(options.Hostname, 'options.Hostname is required with options.PageDomainID');
+    return { ID: options.PageDomainID, Hostname: options.Hostname };
+  }
+  // First 8 hex chars of a UUID: a unique, valid DNS label per run. `.test` is reserved (RFC 2606).
+  const suffix = randomUUID().slice(0, 8);
+  const domain = await provider.GetEntityObject('MJ: Page Domains', contextUser);
+  domain.NewRecord();
+  domain.Hostname = `pages-s7-${suffix}.integration.test`;
+  domain.BrandID = brand.BrandID;
+  domain.VerificationToken = `mj-verify-pages-s7-${suffix}`;
+  domain.Status = 'Verified';
+  domain.SSLMode = 'Reverse Proxy';
+  domain.DefaultPageID = null;
+  domain.Configuration = null;
+  await saveOrThrow(domain, 'MJ: Page Domains');
+  created.DomainID = domain.ID;
+  return { ID: domain.ID, Hostname: domain.Hostname };
+}
+
+/** Connects to the database named by the `DB_*` environment, like the other dual-platform checks. */
+async function connectRealPlatform() {
+  const platform = (process.env.DB_PLATFORM ?? 'sqlserver').trim().toLowerCase();
+  const host = process.env.DB_HOST ?? process.env.PG_HOST ?? 'localhost';
+  // Platform default ports (PostgreSQL 5432, SQL Server 1433) when DB_PORT is unset.
+  const port = Number(process.env.DB_PORT ?? process.env.PG_PORT ?? (platform === 'postgresql' ? 5432 : 1433));
+  const database = process.env.DB_DATABASE ?? process.env.PG_DATABASE ?? '';
+  assert.ok(database, 'DB_DATABASE must name the integration database for the live Pages check');
+  const user = process.env.DB_USERNAME ?? process.env.PG_USERNAME ?? (platform === 'postgresql' ? 'mj_admin' : 'sa');
+  const password = process.env.DB_PASSWORD ?? process.env.PG_PASSWORD ?? '';
+  const coreSchema = process.env.MJ_CORE_SCHEMA ?? '__mj';
+  if (platform === 'postgresql') {
+    const provider = new PostgreSQLDataProvider();
+    // 30s connection timeout, matching the other dual-platform checks.
+    const configured = await provider.Config(new PostgreSQLProviderConfigData({ Host: host, Port: port, Database: database, User: user, Password: password }, coreSchema, 30, undefined, undefined, false));
+    assert.equal(configured, true, 'PostgreSQLDataProvider.Config must succeed');
+    return { platform, provider, close: async () => (typeof provider.Dispose === 'function' ? provider.Dispose() : provider.Pool?.end?.()) };
+  }
+  const mssql = require('../../SQLServerDataProvider/node_modules/mssql');
+  const pool = await new mssql.ConnectionPool({ server: host, port, database, user, password, options: { encrypt: false, trustServerCertificate: true } }).connect();
+  const provider = new SQLServerDataProvider();
+  await provider.Config(new SQLServerProviderConfigData(pool, coreSchema, 0, undefined, undefined, false));
+  return { platform: 'sqlserver', provider, close: async () => pool.close() };
+}
+
+/** The first active Owner (else active) user; on a real connection the user cache is refreshed first. */
+async function resolveOwnerUser(provider, isRealConnection) {
+  if (isRealConnection) {
+    // global-provider-ok: harness entry point — this process owns exactly this one connection.
+    SetProvider(provider);
+    await UserCache.Instance.Refresh(provider);
+  }
+  const users = UserCache.Instance?.Users ?? [];
+  const user = users.find((u) => u.IsActive && u.Type?.trim().toLowerCase() === 'owner') ?? users.find((u) => u.IsActive) ?? provider.CurrentUser;
+  assert.ok(user, 'an active Owner user must exist for the Pages DB check');
+  return user;
 }
 
 /**
@@ -296,22 +419,22 @@ async function createDbBrandFixture(provider, contextUser, created) {
   const engine = BrandKitEngine.Instance;
   await engine.Config(true, contextUser, provider);
   const published = await engine.PublishBrandKitVersion({ brandKitId: kit.ID, publishedByUser: contextUser, provider, changeSummary: 'Pages slice 7 check: initial snapshot' });
-  track(created.BrandKitVersionIDs, published.Version?.ID);
   assert.equal(published.Success, true, `BrandKit snapshot publish failed: ${published.ErrorMessage}`);
+  track(created.BrandKitVersionIDs, published.Version?.ID);
   return { BrandID: brand.ID, BrandKitID: kit.ID, PinnedVersionID: published.Version.ID };
 }
 
 /** The published page version must pin exactly the fixture's snapshot, and that snapshot must carry the pinned primary. */
 async function assertPinnedSnapshot(provider, contextUser, run, brand) {
   const pinnedID = out(run.published, 'PinnedBrandKitVersionID');
-  assert.ok(sameID(pinnedID, brand.PinnedVersionID), `PinnedBrandKitVersionID must be the fixture snapshot ${brand.PinnedVersionID}, got ${pinnedID}`);
+  assert.ok(UUIDsEqual(pinnedID, brand.PinnedVersionID), `PinnedBrandKitVersionID must be the fixture snapshot ${brand.PinnedVersionID}, got ${pinnedID}`);
   const version = await provider.GetEntityObject('MJ: Page Versions', contextUser);
   assert.equal(await version.Load(out(run.published, 'PublishedVersionID')), true, 'published page version must load');
   assert.equal(version.Status, 'Published');
-  assert.ok(sameID(version.PinnedBrandKitVersionID, brand.PinnedVersionID), 'persisted PinnedBrandKitVersionID matches the snapshot');
+  assert.ok(UUIDsEqual(version.PinnedBrandKitVersionID, brand.PinnedVersionID), 'persisted PinnedBrandKitVersionID matches the snapshot');
   const snapshot = await provider.GetEntityObject('MJ: Brand Kit Versions', contextUser);
   assert.equal(await snapshot.Load(brand.PinnedVersionID), true, 'pinned BrandKit version must load');
-  assert.ok(sameID(snapshot.BrandKitID, brand.BrandKitID), 'pinned snapshot belongs to the fixture kit');
+  assert.ok(UUIDsEqual(snapshot.BrandKitID, brand.BrandKitID), 'pinned snapshot belongs to the fixture kit');
   assert.equal(primaryOf(snapshot.ConfigurationObject?.Style), PAGES_SLICE7_PINNED_PRIMARY, 'pinned snapshot carries the published primary color');
 }
 
@@ -354,7 +477,7 @@ function renderedPrimary(html) {
  * checks metrics, then edits + re-publishes the live kit and proves the page still renders the pin.
  */
 async function verifyDbRender(provider, contextUser, ctx, options) {
-  const { run, splitTest } = ctx;
+  const { run, splitTest, hostname } = ctx;
   const server = await StartPagesServer({
     CreateRequestContext: async () => ({ Provider: provider, ContextUser: contextUser }),
     // No visitor rows are created; the sticky assignment cookie selects the arm deterministically.
@@ -362,9 +485,9 @@ async function verifyDbRender(provider, contextUser, ctx, options) {
     SplitTestAssigner: { Assign: async () => { throw new Error('assignment is not expected without a visitor'); } },
     BeaconURL: '/pages/_beacon',
     ...(options.BrandResolver ? { BrandResolver: options.BrandResolver } : {}),
-  });
+  }, { Port: options.ServerPort ?? 0 });
   try {
-    const path = options.Hostname ? `/pages/domain/${options.Hostname}/${run.slug}` : `/pages/${run.slug}`;
+    const path = `/pages/domain/${hostname}/${run.slug}`;
     const fetchPage = () => fetch(`${server.baseURL}${path}`, { headers: { 'user-agent': BROWSER_UA, cookie: `mj_stv=${splitTest.ID}:B` } });
     const res = await fetchPage();
     const html = await res.text();
@@ -418,8 +541,8 @@ async function editAndRepublishLiveKit(provider, contextUser, ctx) {
   const engine = BrandKitEngine.Instance;
   await engine.Config(true, contextUser, provider);
   const republished = await engine.PublishBrandKitVersion({ brandKitId: brand.BrandKitID, publishedByUser: contextUser, provider, changeSummary: 'Pages slice 7 check: live edit after page publish' });
-  track(created.BrandKitVersionIDs, republished.Version?.ID);
   assert.equal(republished.Success, true, `BrandKit re-publish failed: ${republished.ErrorMessage}`);
+  track(created.BrandKitVersionIDs, republished.Version?.ID);
   await engine.Config(true, contextUser, provider);
   const latest = await engine.ResolveBrandKit({ brandKitId: brand.BrandKitID });
   const latestPrimary = primaryOf(latest?.Style);
@@ -428,14 +551,14 @@ async function editAndRepublishLiveKit(provider, contextUser, ctx) {
 }
 
 async function assertPersistedEvents(provider, contextUser, pageID, splitTest) {
-  const rv = await provider.RunView({ EntityName: 'MJ: Engagement Events', ExtraFilter: `SourceRecordID='${pageID}'`, ResultType: 'simple' }, contextUser);
+  const rv = await provider.RunView({ EntityName: 'MJ: Engagement Events', ExtraFilter: `SourceRecordID='${EscapeSQLString(pageID)}'`, ResultType: 'simple' }, contextUser);
   assert.equal(rv.Success, true, `MJ: Engagement Events query failed: ${rv.ErrorMessage}`);
   const view = rv.Results.find((e) => e.EventType === 'Page View');
   const submit = rv.Results.find((e) => e.EventType === 'Form Submit');
   assert.ok(view, 'Page View persisted');
   assert.ok(submit, 'Form Submit beacon persisted');
   for (const event of [view, submit]) {
-    assert.ok(sameID(event.SplitTestVariantID, splitTest.TreatmentVariantID), `${event.EventType} attributed to the treatment arm`);
+    assert.ok(UUIDsEqual(event.SplitTestVariantID, splitTest.TreatmentVariantID), `${event.EventType} attributed to the treatment arm`);
   }
 }
 
@@ -444,7 +567,28 @@ function describeError(error) {
 }
 
 /**
- * Deletes everything in the ledger. Every step is independent — a failed load, save, delete, or
+ * The page IDs this run provably owns: the ledger's confirmed `PageID`, plus — only to recover a page
+ * a failed Create inserted without reporting its ID — a page whose Name is EXACTLY this run's unique
+ * name AND whose PageDomainID is this run's OWN domain. Never a slug match: a pre-existing page (the
+ * `SLUG_CONFLICT` cause) or a same-slug page on another domain is never returned.
+ */
+async function findOwnedPageIDs(provider, contextUser, created, step) {
+  const ids = created.PageID ? [created.PageID] : [];
+  if (!created.OwnedPageName || !created.DomainID) return ids;
+  await step('MJ: Pages ownership lookup', async () => {
+    const filter = `Name='${EscapeSQLString(created.OwnedPageName)}' AND PageDomainID='${EscapeSQLString(created.DomainID)}'`;
+    const rv = await provider.RunView({ EntityName: 'MJ: Pages', Fields: ['ID', 'Name', 'PageDomainID'], ExtraFilter: filter, ResultType: 'simple' }, contextUser);
+    if (!rv.Success) throw new Error(rv.ErrorMessage || 'query failed');
+    for (const row of rv.Results ?? []) {
+      // Re-checked here: a case-insensitive collation must not widen the exact-name ownership marker.
+      if (row.Name === created.OwnedPageName && UUIDsEqual(row.PageDomainID, created.DomainID)) track(ids, row.ID);
+    }
+  });
+  return ids;
+}
+
+/**
+ * Deletes every record this run owns. Every step is independent — a failed load, save, delete, or
  * lookup is recorded and the remaining steps still run. Returns failure messages (empty = clean).
  */
 async function cleanupDbRun(provider, contextUser, created) {
@@ -460,7 +604,7 @@ async function cleanupDbRun(provider, contextUser, created) {
   const loadExisting = async (entityName, id) => {
     const entity = await provider.GetEntityObject(entityName, contextUser);
     if (await entity.Load(id)) return entity;
-    const rv = await provider.RunView({ EntityName: entityName, ExtraFilter: `ID='${id}'`, ResultType: 'simple' }, contextUser);
+    const rv = await provider.RunView({ EntityName: entityName, ExtraFilter: `ID='${EscapeSQLString(id)}'`, ResultType: 'simple' }, contextUser);
     if (!rv.Success) throw new Error(`load failed and the existence check failed too (${rv.ErrorMessage})`);
     if ((rv.Results ?? []).length > 0) throw new Error(`load failed though the row exists (${entity.LatestResult?.CompleteMessage ?? 'no detail'})`);
     return null;
@@ -469,10 +613,9 @@ async function cleanupDbRun(provider, contextUser, created) {
     const entity = await loadExisting(entityName, id);
     if (entity && !(await entity.Delete())) throw new Error(entity.LatestResult?.CompleteMessage || 'delete failed');
   });
-  /** Ledger IDs plus whatever `filter` finds; a failed lookup is recorded and the ledger IDs are still returned. */
+  /** Ledger IDs plus the children of an OWNED parent that `filter` finds; a failed lookup is recorded and the ledger IDs are still returned. */
   const idsWhere = async (entityName, filter, known) => {
     const ids = [...known];
-    if (!filter) return ids;
     await step(`${entityName} lookup (${filter})`, async () => {
       const rv = await provider.RunView({ EntityName: entityName, ExtraFilter: filter, ResultType: 'simple' }, contextUser);
       if (!rv.Success) throw new Error(rv.ErrorMessage || 'query failed');
@@ -487,28 +630,31 @@ async function cleanupDbRun(provider, contextUser, created) {
     for (const field of fields) entity[field] = null;
     if (!(await entity.Save())) throw new Error(entity.LatestResult?.CompleteMessage || 'save failed');
   });
-  const deleteAll = async (entityName, filter, known) => {
-    for (const id of await idsWhere(entityName, filter, known)) await deleteByID(entityName, id);
+  /** Deletes the children of an owned parent (`fkField = ownedParentID`) plus any ledger IDs. */
+  const deleteChildren = async (entityName, fkField, ownedParentID, known) => {
+    for (const id of await idsWhere(entityName, `${fkField}='${EscapeSQLString(ownedParentID)}'`, known)) await deleteByID(entityName, id);
   };
 
-  const pageIDs = await idsWhere('MJ: Pages', created.Slug ? `Slug='${created.Slug}'` : null, created.PageID ? [created.PageID] : []);
+  const pageIDs = await findOwnedPageIDs(provider, contextUser, created, step);
   for (const pageID of pageIDs) {
-    await deleteAll('MJ: Engagement Events', `SourceRecordID='${pageID}'`, []);
+    await deleteChildren('MJ: Engagement Events', 'SourceRecordID', pageID, []);
     // The page's FKs to its published version and split test block those deletes: unlink first.
     await unlink('MJ: Pages', pageID, ['CurrentPublishedVersionID', 'SplitTestID']);
-    await deleteAll('MJ: Page Versions', `PageID='${pageID}'`, created.VersionIDs);
+    await deleteChildren('MJ: Page Versions', 'PageID', pageID, created.VersionIDs);
     await deleteByID('MJ: Pages', pageID);
   }
   if (pageIDs.length === 0) for (const id of created.VersionIDs) await deleteByID('MJ: Page Versions', id);
   if (created.SplitTestID) {
-    await deleteAll('MJ: Engagement Events', `SplitTestID='${created.SplitTestID}'`, []);
-    await deleteAll('MJ: Split Test Variants', `SplitTestID='${created.SplitTestID}'`, created.VariantIDs);
+    await deleteChildren('MJ: Engagement Events', 'SplitTestID', created.SplitTestID, []);
+    await deleteChildren('MJ: Split Test Variants', 'SplitTestID', created.SplitTestID, created.VariantIDs);
     await deleteByID('MJ: Split Tests', created.SplitTestID);
   }
+  // Only a domain this run created; a caller-owned domain (options.PageDomainID) is never in the ledger.
+  if (created.DomainID) await deleteByID('MJ: Page Domains', created.DomainID);
   if (created.BrandKitID) {
     // The kit's FK to its current version blocks deleting that version: unlink first.
     await unlink('MJ: Brand Kits', created.BrandKitID, ['CurrentPublishedVersionID']);
-    await deleteAll('MJ: Brand Kit Versions', `BrandKitID='${created.BrandKitID}'`, created.BrandKitVersionIDs);
+    await deleteChildren('MJ: Brand Kit Versions', 'BrandKitID', created.BrandKitID, created.BrandKitVersionIDs);
     await deleteByID('MJ: Brand Kits', created.BrandKitID);
   }
   if (created.BrandID) await deleteByID('MJ: Brands', created.BrandID);

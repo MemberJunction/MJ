@@ -12,16 +12,45 @@
  *   superseded, so a live page never loses its published version mid-publish;
  * - a pending split test staged on the draft (`Configuration.Custom.PendingSplitTestID`) is
  *   promoted to `Page.SplitTestID` and removed from the published version's configuration;
- * - publications of the same page are serialized in-process, and the page, the target version and
- *   every Published version are re-read inside that lock right before writing — a publication whose
- *   target is no longer a Draft (or whose page moved underneath it) is rejected as stale;
+ * - publications of the same page are serialized in-process on a registry SHARED with the server
+ *   action (`Symbol.for('@memberjunction/pages/publishLockByPageId')` on `globalThis`), and the page,
+ *   the target version and every Published version are re-read inside that lock right before
+ *   writing — a publication whose target is no longer the unchanged Draft it validated, whose page
+ *   pointer moved, or whose page Brand/BrandKit changed while the pin was resolved is rejected as stale;
  * - writes run inside `RunInEntityTransaction` when the provider supports entity transactions,
- *   and are undone by compensating writes in reverse order when it does not. Compensation is
- *   dependency-aware: it halts at the first failed undo, and the new version is only demoted after
- *   the persisted page pointer is confirmed to no longer reference it — otherwise the new version
- *   stays Published and the result carries a reconciliation error;
+ *   and are undone by compensating writes in reverse order when it does not;
  * - the version's exact original `SpecJSON` text is restored by compensation (the normalized spec
- *   is only written as part of the undo-protected version save).
+ *   is only written as part of the undo-protected version save), including when a save THROWS.
+ *
+ * ## Write algorithm (identical to the server action's)
+ *
+ * 1. Publish the target. 2. Point the page at it, then re-read the PERSISTED pointer — not ours means
+ * a publisher in another process (no shared lock) repointed it → stale. 3. Supersede the versions
+ * that were Published when the target was re-read. 4. Sweep: re-read the pointer (stale if not ours)
+ * and every version; re-assert our version Published if a concurrent loser superseded it (we hold the
+ * pointer); supersede every other version still Published. 5. Re-check the pointer one final time.
+ *
+ * Compensation (providers without transactions) is newest-first and never clobbers a concurrent
+ * winner; every precondition reads persisted state:
+ * - a swept version is restored to Published only when the pointer now references that version;
+ * - a superseded prior is restored only when the pointer still references our version (a plain
+ *   rollback) or that prior itself, and only while it still holds the `Superseded` we wrote;
+ * - the page pointer is restored only while it still references our version (otherwise a no-op),
+ *   and is BLOCKED when an earlier undo failed or the version it would point back at is not
+ *   persisted `Published` — the page is never pointed at a Superseded version;
+ * - our version is demoted only once the pointer no longer references it (otherwise BLOCKED).
+ * A blocked rollback returns {@link PUBLISH_RECONCILIATION_REQUIRED_CODE} with `PublishedVersionID`
+ * naming the version that was left live.
+ *
+ * Why two racing publishers P (target t) and Q (target q) converge, assuming P wrote the pointer
+ * first: only P writes `t` to the pointer and P only fails once the pointer is no longer `t`, so P's
+ * pointer undo is always a no-op after Q's pointer write. Q's pointer stays `q`, Q's checks pass,
+ * and Q succeeds; Q's sweep supersedes every other Published version and repairs `q` if P had
+ * superseded it, and anything P writes afterwards either restores `q` (pointer = `q`) or demotes `t`
+ * (pointer ≠ `t`). So exactly one version ends Published and it is the page pointer; P fails with
+ * {@link PUBLISH_STALE_CODE} or succeeded first and was then superseded. Without transactions each
+ * precondition is a read followed by a write, so a guard racing an injected save failure can still
+ * need manual reconciliation — which is reported, never hidden.
  *
  * @module @memberjunction/ng-pages
  */
@@ -48,6 +77,18 @@ export const PUBLISH_STALE_CODE = 'STALE_PUBLICATION';
 /** Message prefix when compensation refused to demote a version the live page still points at. */
 export const PARTIAL_ROLLBACK_PREVENTED_PREFIX = 'Partial publish rollback prevented';
 
+/**
+ * Result code (both paths) when a publish failed but compensation deliberately kept the newly
+ * published version live to keep the page consistent. The version named by
+ * {@link PagePublishResult.PublishedVersionID} IS Published on the server and needs reconciliation;
+ * hosts must invalidate any cached Draft copy of it rather than treat the failure as "nothing changed".
+ * Matches the server action's `ROLLBACK_RECONCILIATION_REQUIRED`.
+ */
+export const PUBLISH_RECONCILIATION_REQUIRED_CODE = 'ROLLBACK_RECONCILIATION_REQUIRED';
+
+/** Name of the publish action's output parameter that mirrors its `ResultCode` (the GraphQL action client drops the top-level code). */
+export const PUBLISH_RESULT_CODE_OUTPUT_PARAM = 'ResultCode';
+
 /** How a publish was carried out. */
 export type PagePublishPath = 'action' | 'direct';
 
@@ -61,7 +102,11 @@ export interface PagePublishResult {
     PinnedBrandKitVersionID: string | null;
     /** `Page.SplitTestID` promoted from the draft's staged `PendingSplitTestID`, when any. */
     PromotedSplitTestID: string | null;
-    /** Machine-readable failure code (for example {@link BRANDKIT_PIN_FAILED_CODE}). */
+    /**
+     * Machine-readable failure code (for example {@link BRANDKIT_PIN_FAILED_CODE}). When it is
+     * {@link PUBLISH_RECONCILIATION_REQUIRED_CODE} the publish failed but `PublishedVersionID` names
+     * the version that was left Published.
+     */
     ResultCode?: string;
     Path: PagePublishPath;
 }
@@ -78,10 +123,19 @@ export interface BrandKitPinResult {
 /** Strategy that resolves (or publishes) the BrandKit snapshot a page pins. */
 export type BrandKitPinResolver = (page: MJPageEntity, provider: IMetadataProvider, user: UserInfo) => Promise<BrandKitPinResult>;
 
+/** Serializes `work` against every other publication of the same page (see {@link WithPagePublishLock}). */
+export type PagePublishLock = <T>(pageID: string, work: () => Promise<T>) => Promise<T>;
+
 /** Options for {@link PublishPageVersionDirect}. */
 export interface PublishPageVersionOptions {
     /** Overrides {@link ResolveBrandKitPinForPage} (tests, hosts with their own BrandKit policy). */
     BrandKitPinResolver?: BrandKitPinResolver;
+    /**
+     * Overrides {@link WithPagePublishLock} — the process-wide lock shared with the server action —
+     * for hosts that coordinate publications with a distributed lock. Correctness across processes
+     * never depends on it: the persistence-boundary checks reject a concurrent loser as stale.
+     */
+    PublishLock?: PagePublishLock;
 }
 
 /** The slice of a `BaseEntity` the publisher saves through. */
@@ -97,18 +151,54 @@ interface PublishTarget {
     Others: MJPageVersionEntity[];
 }
 
+/** State captured at the first read, BEFORE the BrandKit pin is awaited, and re-verified right before writing. */
+interface InitialPublishState {
+    Pointer: MJPageEntity['CurrentPublishedVersionID'];
+    SpecJSON: MJPageVersionEntity['SpecJSON'];
+    BrandID: MJPageEntity['BrandID'];
+    BrandKitID: MJPageEntity['BrandKitID'];
+}
+
+/**
+ * What an undo precondition decided: run the undo, skip it as a deliberate no-op (the persisted
+ * state shows it is no longer this publication's to make), or block it with a reconciliation reason.
+ */
+type UndoDecision = { Kind: 'Run' } | { Kind: 'Skip' } | { Kind: 'Block'; Reason: string };
+
+const RUN_UNDO: UndoDecision = { Kind: 'Run' };
+const SKIP_UNDO: UndoDecision = { Kind: 'Skip' };
+
+function blockUndo(reason: string): UndoDecision {
+    return { Kind: 'Block', Reason: reason };
+}
+
 /**
  * Precondition checked before an undo step persists. Receives how many later-recorded undos
- * already failed or were blocked during this rollback. Returns a reason string to BLOCK the undo
- * (the record keeps its newer, still-consistent value), or null to let it run.
+ * already failed or were blocked during this rollback.
  */
-type UndoPrecondition = (priorFailures: number) => Promise<string | null>;
+type UndoPrecondition = (priorFailures: number) => Promise<UndoDecision>;
 
 /** One recorded compensation. */
 interface UndoStep {
     Undo: () => Promise<void>;
     Precondition?: UndoPrecondition;
 }
+
+/** Thrown inside the write boundary when a concurrent publication won; reported as {@link PUBLISH_STALE_CODE} after rollback. */
+class PublishStaleError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'PublishStaleError';
+    }
+}
+
+/** Whether rollback deliberately kept the target version Published (set by its demotion precondition). */
+interface RollbackOutcome {
+    TargetLeftPublished: boolean;
+}
+
+/** Why a version is superseded (decides when compensation may restore it). */
+type SupersedeKind = 'Prior' | 'Sweep';
 
 function fail(message: string, warnings: string[] = [], resultCode?: string): PagePublishResult {
     const result: PagePublishResult = { Success: false, Message: message, Warnings: warnings, PublishedVersionID: null, PinnedBrandKitVersionID: null, PromotedSplitTestID: null, Path: 'direct' };
@@ -134,30 +224,48 @@ class CompensatingWriteLog {
 
     /**
      * Applies `apply`, saves, and on success records an undo that runs `restore` (and re-saves).
-     * `precondition` (checked only when undo writes are persisted) can block that undo when a later
-     * compensation it depends on did not take effect.
+     * A save that returns false OR throws restores the in-memory snapshot before the error
+     * propagates. `precondition` (checked only when undo writes are persisted) can skip or block
+     * that undo depending on the persisted state.
      */
     public async SaveWithUndo(record: SavableRecord, entityName: string, apply: () => void, restore: () => void, precondition?: UndoPrecondition): Promise<void> {
         apply();
-        if (!(await record.Save())) {
+        let saved: boolean;
+        try {
+            saved = await record.Save();
+        } catch (err) {
+            restore();
+            throw err;
+        }
+        if (!saved) {
             restore();
             throw new Error(`Saving ${entityName} failed: ${record.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         }
-        const undo = async (): Promise<void> => {
-            restore();
-            if (this.persistUndo && !(await record.Save())) {
-                throw new Error(`Rolling back ${entityName} failed: ${record.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-            }
-        };
-        this.undoSteps.push({ Undo: undo, Precondition: precondition });
+        this.undoSteps.push({ Undo: () => this.undoWrite(record, entityName, restore), Precondition: precondition });
+    }
+
+    /** Restores the snapshot and (when persisting) re-saves; a save that returns false or throws becomes a rollback error. */
+    private async undoWrite(record: SavableRecord, entityName: string, restore: () => void): Promise<void> {
+        restore();
+        if (!this.persistUndo) {
+            return;
+        }
+        let saved: boolean;
+        try {
+            saved = await record.Save();
+        } catch (err) {
+            throw new Error(`Rolling back ${entityName} failed: ${errorText(err instanceof Error ? err : String(err))}`);
+        }
+        if (!saved) {
+            throw new Error(`Rolling back ${entityName} failed: ${record.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+        }
     }
 
     /**
      * Runs the undo steps in reverse order and returns the messages of steps that failed or were
-     * blocked. Earlier writes are prerequisites of later ones (version published → page pointed at
-     * it → prior superseded), so each step's precondition sees how many later undos already failed
-     * and can refuse to run — undoing an earlier write after a dependent undo failed would leave the
-     * live page pointing at a version that is no longer Published.
+     * blocked (skipped steps are not failures). Earlier writes are prerequisites of later ones
+     * (version published → page pointed at it → priors superseded), so each step's precondition
+     * sees how many later undos already failed and can refuse to run.
      */
     public async Rollback(): Promise<string[]> {
         const steps = [...this.undoSteps].reverse();
@@ -172,13 +280,16 @@ class CompensatingWriteLog {
         return errors;
     }
 
-    /** Runs one undo (after its precondition); returns a failure/blocked message, or null on success. */
+    /** Runs one undo (after its precondition); returns a failure/blocked message, or null on success or skip. */
     private async runStep(step: UndoStep, priorFailures: number): Promise<string | null> {
         try {
             if (this.persistUndo && step.Precondition) {
-                const blocked = await step.Precondition(priorFailures);
-                if (blocked) {
-                    return blocked;
+                const decision = await step.Precondition(priorFailures);
+                if (decision.Kind === 'Skip') {
+                    return null;
+                }
+                if (decision.Kind === 'Block') {
+                    return decision.Reason;
                 }
             }
             await step.Undo();
@@ -271,10 +382,28 @@ async function loadPageAndVersions(provider: IMetadataProvider, pageID: string):
     return [pages as RunViewResult<MJPageEntity>, versions as RunViewResult<MJPageVersionEntity>];
 }
 
+/** Every version of a page as fresh entity objects (no cache), for the post-pointer sweep. */
+async function loadVersionsFresh(provider: IMetadataProvider, pageID: string): Promise<MJPageVersionEntity[]> {
+    const result = await RunView.FromMetadataProvider(provider).RunView<MJPageVersionEntity>(
+        { EntityName: 'MJ: Page Versions', ExtraFilter: `PageID='${EscapeSQLString(pageID)}'`, OrderBy: 'VersionNumber DESC', ResultType: 'entity_object', BypassCache: true },
+        provider.CurrentUser,
+    );
+    if (!result.Success) {
+        throw new Error(`Re-reading the page versions failed: ${result.ErrorMessage || 'unknown error'}`);
+    }
+    return result.Results ?? [];
+}
+
 /** Persisted slice of `MJ: Pages` the rollback reads to confirm the live pointer. */
 interface PersistedPagePointer {
     ID: MJPageEntity['ID'];
     CurrentPublishedVersionID: MJPageEntity['CurrentPublishedVersionID'];
+}
+
+/** Persisted slice of `MJ: Page Versions` the rollback reads to confirm a version's status. */
+interface PersistedVersionStatus {
+    ID: MJPageVersionEntity['ID'];
+    Status: MJPageVersionEntity['Status'];
 }
 
 /** Reads the page's persisted `CurrentPublishedVersionID` straight from the provider (no cache). */
@@ -290,36 +419,91 @@ async function readPersistedPagePointer(provider: IMetadataProvider, pageID: str
     return { Ok: true, PointerID: row.CurrentPublishedVersionID ?? null };
 }
 
+/** Reads a version's persisted `Status` straight from the provider (no cache). */
+async function readPersistedVersionStatus(provider: IMetadataProvider, versionID: string): Promise<{ Ok: true; Status: MJPageVersionEntity['Status'] } | { Ok: false; Error: string }> {
+    const result = await RunView.FromMetadataProvider(provider).RunView<PersistedVersionStatus>(
+        { EntityName: 'MJ: Page Versions', ExtraFilter: `ID='${EscapeSQLString(versionID)}'`, Fields: ['ID', 'Status'], ResultType: 'simple', BypassCache: true },
+        provider.CurrentUser,
+    );
+    const row = result.Success ? (result.Results ?? []).find((v) => UUIDsEqual(v.ID, versionID)) : undefined;
+    if (!row) {
+        return { Ok: false, Error: result.ErrorMessage || `version '${versionID}' could not be re-read` };
+    }
+    return { Ok: true, Status: row.Status };
+}
+
 /**
  * Undo precondition for demoting the newly published version: the persisted page pointer must no
  * longer reference it. If the pointer restore failed (or cannot be confirmed) the version stays
- * Published so the live page never points at a Draft.
+ * Published so the live page never points at a Draft — recorded in `outcome`.
  */
-function pointerReleasedPrecondition(provider: IMetadataProvider, page: MJPageEntity, version: MJPageVersionEntity): UndoPrecondition {
-    return async (): Promise<string | null> => {
+function pointerReleasedPrecondition(provider: IMetadataProvider, page: MJPageEntity, version: MJPageVersionEntity, outcome: RollbackOutcome): UndoPrecondition {
+    return async (): Promise<UndoDecision> => {
         const label = `v${version.VersionNumber} (${version.ID})`;
         const pointer = await readPersistedPagePointer(provider, page.ID);
         if (!pointer.Ok) {
-            return `${PARTIAL_ROLLBACK_PREVENTED_PREFIX}: page pointer could not be verified (${pointer.Error}); ${label} was left Published — reconcile page '${page.Name}' manually.`;
+            outcome.TargetLeftPublished = true;
+            return blockUndo(`${PARTIAL_ROLLBACK_PREVENTED_PREFIX}: page pointer could not be verified (${pointer.Error}); ${label} was left Published — reconcile page '${page.Name}' manually.`);
         }
         if (UUIDsEqual(pointer.PointerID, version.ID)) {
-            return `${PARTIAL_ROLLBACK_PREVENTED_PREFIX}: page pointer still references ${label}; it was left Published so page '${page.Name}' keeps a valid live version — reconcile manually.`;
+            outcome.TargetLeftPublished = true;
+            return blockUndo(`${PARTIAL_ROLLBACK_PREVENTED_PREFIX}: page pointer still references ${label}; it was left Published so page '${page.Name}' keeps a valid live version — reconcile manually.`);
         }
-        return null;
+        return RUN_UNDO;
     };
 }
 
 /**
- * Undo precondition for restoring the page pointer: every prior version superseded by this publish
- * must have been restored to Published first. If one could not be, the pointer stays on the new
- * (still Published) version instead of being pointed back at a Superseded one.
+ * Undo precondition for restoring the page pointer. A no-op once the persisted pointer no longer
+ * references our version (a concurrent publisher owns it). Blocked when a later undo already
+ * failed, or when the version it would point back at is not persisted `Published` — the pointer
+ * then stays on the new (still Published) version instead of a Superseded one.
  */
-function priorsRestoredPrecondition(page: MJPageEntity, version: MJPageVersionEntity): UndoPrecondition {
-    return async (priorFailures: number): Promise<string | null> => {
-        if (priorFailures === 0) {
-            return null;
+function pointerRestorePrecondition(provider: IMetadataProvider, page: MJPageEntity, version: MJPageVersionEntity, priorPointerID: string | null): UndoPrecondition {
+    return async (priorFailures: number): Promise<UndoDecision> => {
+        const label = `v${version.VersionNumber} (${version.ID})`;
+        const pointer = await readPersistedPagePointer(provider, page.ID);
+        if (!pointer.Ok) {
+            return blockUndo(`${PARTIAL_ROLLBACK_PREVENTED_PREFIX}: page pointer could not be verified (${pointer.Error}), so it was left on ${label} — reconcile page '${page.Name}' manually.`);
         }
-        return `${PARTIAL_ROLLBACK_PREVENTED_PREFIX}: a superseded version could not be restored, so the page pointer still references v${version.VersionNumber} (${version.ID}); page '${page.Name}' was left on that Published version — reconcile manually.`;
+        if (!UUIDsEqual(pointer.PointerID, version.ID)) {
+            return SKIP_UNDO;
+        }
+        if (priorFailures > 0) {
+            return blockUndo(`${PARTIAL_ROLLBACK_PREVENTED_PREFIX}: a superseded version could not be restored, so the page pointer still references ${label}; page '${page.Name}' was left on that Published version — reconcile manually.`);
+        }
+        return priorPointerID ? priorPointerTargetPublished(provider, page, label, priorPointerID) : RUN_UNDO;
+    };
+}
+
+/** Runs the pointer restore only when the version it points back at is persisted `Published`. */
+async function priorPointerTargetPublished(provider: IMetadataProvider, page: MJPageEntity, label: string, priorPointerID: string): Promise<UndoDecision> {
+    const prior = await readPersistedVersionStatus(provider, priorPointerID);
+    if (prior.Ok && prior.Status === 'Published') {
+        return RUN_UNDO;
+    }
+    const state = prior.Ok ? prior.Status : `unverifiable (${prior.Error})`;
+    return blockUndo(`${PARTIAL_ROLLBACK_PREVENTED_PREFIX}: the page's previous version (${priorPointerID}) is ${state}, not Published, so the page pointer still references ${label}; page '${page.Name}' was left on that Published version — reconcile manually.`);
+}
+
+/**
+ * Undo precondition for restoring a superseded version to Published: only when the persisted
+ * pointer references that version itself, or — for a prior superseded by this publish — still
+ * references our version (a plain rollback); and only while it still holds the `Superseded` we
+ * wrote. Otherwise a no-op, so a concurrent winner never gains a second Published version.
+ */
+function supersedeRestorePrecondition(provider: IMetadataProvider, target: PublishTarget, superseded: MJPageVersionEntity, kind: SupersedeKind): UndoPrecondition {
+    return async (): Promise<UndoDecision> => {
+        const pointer = await readPersistedPagePointer(provider, target.Page.ID);
+        if (!pointer.Ok) {
+            return blockUndo(`${PARTIAL_ROLLBACK_PREVENTED_PREFIX}: page pointer could not be verified (${pointer.Error}), so superseded v${superseded.VersionNumber} (${superseded.ID}) was not restored — reconcile page '${target.Page.Name}' manually.`);
+        }
+        const plainRollback = kind === 'Prior' && UUIDsEqual(pointer.PointerID, target.Version.ID);
+        if (!plainRollback && !UUIDsEqual(pointer.PointerID, superseded.ID)) {
+            return SKIP_UNDO;
+        }
+        const current = await readPersistedVersionStatus(provider, superseded.ID);
+        return current.Ok && current.Status === 'Superseded' ? RUN_UNDO : SKIP_UNDO;
     };
 }
 
@@ -352,12 +536,26 @@ interface PublishWrite {
 }
 
 /**
- * Publishes the version, repoints the page, then supersedes prior published versions — in that
- * order. Returns the split test promoted onto the page (or null).
+ * Runs the file-overview write algorithm: publish the version, repoint the page, verify the
+ * persisted pointer, supersede the priors, sweep concurrent publications, verify the pointer again.
+ * Returns the split test promoted onto the page (or null).
  */
-async function writePublish(provider: IMetadataProvider, target: PublishTarget, write: PublishWrite, log: CompensatingWriteLog): Promise<string | null> {
+async function writePublish(provider: IMetadataProvider, target: PublishTarget, write: PublishWrite, log: CompensatingWriteLog, outcome: RollbackOutcome): Promise<string | null> {
+    const pendingSplitTestID = ReadPendingSplitTestID(target.Version);
+    await publishTargetVersion(provider, target, write, log, outcome);
+    await pointPageAtTarget(provider, target, pendingSplitTestID, log);
+    await assertPointerStillOurs(provider, target);
+    for (const prior of target.Others.filter((v) => v.Status === 'Published')) {
+        await supersedeVersion(provider, target, prior, 'Prior', log);
+    }
+    await sweepConcurrentPublications(provider, target, log);
+    await assertPointerStillOurs(provider, target);
+    return pendingSplitTestID;
+}
+
+/** Step 1: the draft becomes Published (pin, normalized spec, stamps); undone only once the pointer is released. */
+async function publishTargetVersion(provider: IMetadataProvider, target: PublishTarget, write: PublishWrite, log: CompensatingWriteLog, outcome: RollbackOutcome): Promise<void> {
     const { Page: page, Version: version } = target;
-    const pendingSplitTestID = ReadPendingSplitTestID(version);
     const publishedConfiguration = ConfigurationWithoutPendingSplitTest(version);
     // Snapshot BEFORE mutating — including the exact original SpecJSON text, so compensation
     // restores editorial content byte-for-byte rather than the normalized form.
@@ -383,7 +581,12 @@ async function writePublish(provider: IMetadataProvider, target: PublishTarget, 
         version.PinnedBrandKitVersionID = prevVersion.PinnedBrandKitVersionID;
         version.Configuration = prevVersion.Configuration;
         version.SpecJSON = prevVersion.SpecJSON;
-    }, pointerReleasedPrecondition(provider, page, version));
+    }, pointerReleasedPrecondition(provider, page, version, outcome));
+}
+
+/** Step 2: the page points at the new version (and takes the promoted split test). */
+async function pointPageAtTarget(provider: IMetadataProvider, target: PublishTarget, pendingSplitTestID: string | null, log: CompensatingWriteLog): Promise<void> {
+    const { Page: page, Version: version } = target;
     const prevPage = { Status: page.Status, CurrentPublishedVersionID: page.CurrentPublishedVersionID, SplitTestID: page.SplitTestID };
     await log.SaveWithUndo(page, 'MJ: Pages', () => {
         page.Status = 'Published';
@@ -395,20 +598,68 @@ async function writePublish(provider: IMetadataProvider, target: PublishTarget, 
         page.Status = prevPage.Status;
         page.CurrentPublishedVersionID = prevPage.CurrentPublishedVersionID;
         page.SplitTestID = prevPage.SplitTestID;
-    }, priorsRestoredPrecondition(page, version));
-    for (const prior of target.Others.filter((v) => v.Status === 'Published')) {
-        await log.SaveWithUndo(prior, 'MJ: Page Versions', () => {
-            prior.Status = 'Superseded';
-        }, () => {
-            prior.Status = 'Published';
-        });
+    }, pointerRestorePrecondition(provider, page, version, prevPage.CurrentPublishedVersionID));
+}
+
+/** Marks a version Superseded as an undoable write guarded by {@link supersedeRestorePrecondition}. */
+async function supersedeVersion(provider: IMetadataProvider, target: PublishTarget, superseded: MJPageVersionEntity, kind: SupersedeKind, log: CompensatingWriteLog): Promise<void> {
+    await log.SaveWithUndo(superseded, 'MJ: Page Versions', () => {
+        superseded.Status = 'Superseded';
+    }, () => {
+        superseded.Status = 'Published';
+    }, supersedeRestorePrecondition(provider, target, superseded, kind));
+}
+
+/**
+ * Step 4: re-reads the pointer (stale unless ours) and every version; re-asserts our version when a
+ * concurrent loser superseded it; supersedes every other version still Published.
+ */
+async function sweepConcurrentPublications(provider: IMetadataProvider, target: PublishTarget, log: CompensatingWriteLog): Promise<void> {
+    await assertPointerStillOurs(provider, target);
+    const versions = await loadVersionsFresh(provider, target.Page.ID);
+    await ensureOwnVersionPublished(versions, target);
+    for (const other of versions.filter((v) => v.Status === 'Published' && !UUIDsEqual(v.ID, target.Version.ID))) {
+        await supersedeVersion(provider, target, other, 'Sweep', log);
     }
-    return pendingSplitTestID;
+}
+
+/**
+ * Re-asserts our version as Published (through the fresh entity) when a concurrent loser superseded
+ * it while we hold the pointer. Untracked: step 1's undo restores the whole version row if this
+ * publication later rolls back.
+ */
+async function ensureOwnVersionPublished(versions: MJPageVersionEntity[], target: PublishTarget): Promise<void> {
+    const own = versions.find((v) => UUIDsEqual(v.ID, target.Version.ID));
+    if (!own) {
+        throw new PublishStaleError(`${PUBLISH_STALE_CODE}: version ${target.Version.VersionNumber} disappeared while it was being published`);
+    }
+    if (own.Status === 'Published') {
+        return;
+    }
+    own.Status = 'Published';
+    if (!(await own.Save())) {
+        throw new Error(`Re-publishing version ${target.Version.VersionNumber} failed: ${own.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+    }
+}
+
+/** Persistence-boundary check: the PERSISTED page must still point at our version, else a concurrent publisher won. */
+async function assertPointerStillOurs(provider: IMetadataProvider, target: PublishTarget): Promise<void> {
+    const pointer = await readPersistedPagePointer(provider, target.Page.ID);
+    if (!pointer.Ok) {
+        throw new Error(`Verifying the page pointer failed: ${pointer.Error}`);
+    }
+    if (!UUIDsEqual(pointer.PointerID, target.Version.ID)) {
+        throw new PublishStaleError(
+            `${PUBLISH_STALE_CODE}: page '${target.Page.Name}' was repointed by a concurrent publication while version ${target.Version.VersionNumber} was being published; this publication was rolled back`,
+        );
+    }
 }
 
 /**
  * Publishes a Draft page version directly through `provider` (see the file overview for every
- * guarantee). Never throws: failures come back as `{ Success: false }` with every write undone.
+ * guarantee). Never throws: failures come back as `{ Success: false }` with every write undone —
+ * or, when undoing would leave the live page inconsistent, with
+ * {@link PUBLISH_RECONCILIATION_REQUIRED_CODE} and the version that was left Published.
  */
 export async function PublishPageVersionDirect(
     provider: IMetadataProvider,
@@ -417,37 +668,63 @@ export async function PublishPageVersionDirect(
     pageVersionID: string,
     options: PublishPageVersionOptions = {},
 ): Promise<PagePublishResult> {
+    const lock = options.PublishLock ?? WithPagePublishLock;
     try {
-        return await WithPagePublishLock(pageID, () => publishUnderLock(provider, user, pageID, pageVersionID, options));
+        return await lock(pageID, () => publishUnderLock(provider, user, pageID, pageVersionID, options));
     } catch (err) {
         return fail(`Publishing failed: ${errorText(err instanceof Error ? err : String(err))}`);
     }
 }
 
-/** Tail of the in-flight publication chain per page, keyed by `NormalizeUUID(pageID)`. */
-const pagePublishLocks = new Map<string, Promise<void>>();
+/**
+ * Process-wide registry of in-flight page publications, keyed by `NormalizeUUID(pageID)`; each value
+ * is the tail promise of that page's queue and resolves when the newest holder releases it.
+ *
+ * SHARED CONTRACT: the `Symbol.for` key below is the cross-package contract with
+ * `@memberjunction/server`'s `RunWithPageLock` (the `Pages: Publish Page` action), which keeps an
+ * identical copy of this accessor (packages may not import each other). `Symbol.for` resolves to the
+ * same symbol in every module instance, so both publishers — and duplicate bundles of either —
+ * queue on ONE map. Keep the key string and the tail-promise semantics identical in both copies.
+ */
+const PUBLISH_LOCK_REGISTRY_KEY: unique symbol = Symbol.for('@memberjunction/pages/publishLockByPageId');
+
+/** `globalThis` carrying the shared publish-lock registry. */
+type PublishLockHost = typeof globalThis & { [PUBLISH_LOCK_REGISTRY_KEY]?: Map<string, Promise<void>> };
+
+/** The shared registry, created on first use. */
+function publishLockRegistry(): Map<string, Promise<void>> {
+    const host: PublishLockHost = globalThis;
+    let registry = host[PUBLISH_LOCK_REGISTRY_KEY];
+    if (!registry) {
+        registry = new Map<string, Promise<void>>();
+        host[PUBLISH_LOCK_REGISTRY_KEY] = registry;
+    }
+    return registry;
+}
 
 /**
- * Runs `work` after every earlier publication of the same page (in this process) has settled, so
- * two publishes of one page never interleave their reads and writes. The entry is removed the
- * moment the last queued publication settles, so the map only holds pages with work in flight.
+ * Runs `work` after every earlier publication of the same page in this process has settled — the
+ * server action's included (shared registry) — so two publishes of one page never interleave their
+ * reads and writes. The entry is removed the moment the last queued publication settles, so the
+ * registry only holds pages with work in flight.
  */
 export async function WithPagePublishLock<T>(pageID: string, work: () => Promise<T>): Promise<T> {
+    const registry = publishLockRegistry();
     const key = NormalizeUUID(pageID);
-    const previous = pagePublishLocks.get(key) ?? Promise.resolve();
+    const previous = registry.get(key) ?? Promise.resolve();
     let release: () => void = () => undefined;
     const current = new Promise<void>((resolve) => {
         release = resolve;
     });
     const tail = previous.then(() => current);
-    pagePublishLocks.set(key, tail);
-    await previous;
+    registry.set(key, tail);
     try {
+        await previous;
         return await work();
     } finally {
         release();
-        if (pagePublishLocks.get(key) === tail) {
-            pagePublishLocks.delete(key);
+        if (registry.get(key) === tail) {
+            registry.delete(key);
         }
     }
 }
@@ -462,14 +739,14 @@ async function publishUnderLock(provider: IMetadataProvider, user: UserInfo, pag
     if (!initialSpec.Validation.Valid || !initialSpec.Spec) {
         return fail(`Fix ${initialSpec.Validation.Errors.length} validation error(s) before publishing.`);
     }
-    // Captured now: the pin resolver awaits, and the entity it was read into may be shared/refreshed.
-    const initialPointer = initial.Page.CurrentPublishedVersionID;
+    // Captured now: the pin resolver awaits, and the entities it was read into may be shared/refreshed.
+    const captured = captureInitialState(initial);
     const pin = await (options.BrandKitPinResolver ?? ResolveBrandKitPinForPage)(initial.Page, provider, user);
-    const pinFailure = brandKitPinFailure(initial.Page, pin);
+    const pinFailure = brandKitPinFailure(initial.Page.Name, captured, pin);
     if (pinFailure) {
         return pinFailure;
     }
-    const target = await reloadFreshTarget(provider, initial.Page.ID, pageVersionID, initialPointer);
+    const target = await reloadFreshTarget(provider, initial.Page.ID, pageVersionID, captured);
     if ('Stale' in target) {
         return fail(target.Stale, pin.Warnings, PUBLISH_STALE_CODE);
     }
@@ -480,19 +757,29 @@ async function publishUnderLock(provider: IMetadataProvider, user: UserInfo, pag
     return commitPublish(provider, target, pin, { User: user, PinnedBrandKitVersionID: pin.BrandKitVersionID, NormalizedSpecJSON: JSON.stringify(parsed.Spec) });
 }
 
+/** The pointer, spec text and branding the publication validated and pinned against. */
+function captureInitialState(initial: PublishTarget): InitialPublishState {
+    return {
+        Pointer: initial.Page.CurrentPublishedVersionID,
+        SpecJSON: initial.Version.SpecJSON,
+        BrandID: initial.Page.BrandID,
+        BrandKitID: initial.Page.BrandKitID,
+    };
+}
+
 /**
  * Enforces the branded-page invariant BEFORE writing (mirrors the server action): a page with a
  * BrandKit or Brand must pin a non-empty immutable BrandKit version ID, even when the resolver
- * reports success.
+ * reports success. Judged against the branding captured before the pin was resolved.
  */
-function brandKitPinFailure(page: MJPageEntity, pin: BrandKitPinResult): PagePublishResult | null {
+function brandKitPinFailure(pageName: string, branding: InitialPublishState, pin: BrandKitPinResult): PagePublishResult | null {
     if (!pin.Success) {
         return fail(pin.ErrorMessage ?? `${BRANDKIT_PIN_FAILED_CODE}: BrandKit snapshot could not be pinned; publishing was aborted.`, pin.Warnings, BRANDKIT_PIN_FAILED_CODE);
     }
-    const branded = Boolean(page.BrandKitID || page.BrandID);
+    const branded = Boolean(branding.BrandKitID || branding.BrandID);
     if (branded && !pin.BrandKitVersionID?.trim()) {
         return fail(
-            `${BRANDKIT_PIN_FAILED_CODE}: Page '${page.Name}' has a BrandKit/Brand but no immutable BrandKit version could be pinned; publication was aborted.`,
+            `${BRANDKIT_PIN_FAILED_CODE}: Page '${pageName}' has a BrandKit/Brand but no immutable BrandKit version could be pinned; publication was aborted.`,
             pin.Warnings,
             BRANDKIT_PIN_FAILED_CODE,
         );
@@ -502,16 +789,24 @@ function brandKitPinFailure(page: MJPageEntity, pin: BrandKitPinResult): PagePub
 
 /**
  * Re-reads the page, the target version, and every sibling version right before writing (inside
- * the publish lock). Rejects the publication as stale when the target is no longer a Draft or the
- * page's live pointer moved since the first read (another publisher got there first).
+ * the publish lock). Rejects the publication as stale when the target is no longer a Draft, its
+ * SpecJSON was edited while the pin was being resolved, the page's live pointer moved since the
+ * first read (another publisher got there first), or the page's Brand/BrandKit changed (the pin
+ * would no longer match the page's branding).
  */
-async function reloadFreshTarget(provider: IMetadataProvider, pageID: string, pageVersionID: string, initialPointer: string | null): Promise<PublishTarget | { Stale: string }> {
+async function reloadFreshTarget(provider: IMetadataProvider, pageID: string, pageVersionID: string, initial: InitialPublishState): Promise<PublishTarget | { Stale: string }> {
     const fresh = await loadPublishTarget(provider, pageID, pageVersionID);
     if (typeof fresh === 'string') {
         return { Stale: `${PUBLISH_STALE_CODE}: ${fresh} The publication was rejected because the version changed while it was being prepared.` };
     }
-    if (!UUIDsEqual(fresh.Page.CurrentPublishedVersionID, initialPointer)) {
+    if (fresh.Version.SpecJSON !== initial.SpecJSON) {
+        return { Stale: `${PUBLISH_STALE_CODE}: version ${fresh.Version.VersionNumber} was edited while it was being published; publish again to include the latest draft.` };
+    }
+    if (!UUIDsEqual(fresh.Page.CurrentPublishedVersionID, initial.Pointer)) {
         return { Stale: `${PUBLISH_STALE_CODE}: page '${fresh.Page.Name}' was published by another request while this publication was being prepared; reload and try again.` };
+    }
+    if (!UUIDsEqual(fresh.Page.BrandID, initial.BrandID) || !UUIDsEqual(fresh.Page.BrandKitID, initial.BrandKitID)) {
+        return { Stale: `${PUBLISH_STALE_CODE}: page '${fresh.Page.Name}' changed its Brand/BrandKit while the BrandKit version was being pinned; publish again so the pin matches the page's branding.` };
     }
     return fresh;
 }
@@ -528,14 +823,12 @@ async function commitPublish(provider: IMetadataProvider, target: PublishTarget,
     const capability = transactionCapability(provider);
     const transactional = capability.SupportsEntityTransactions === true && typeof capability.BeginEntityTransaction === 'function';
     const log = new CompensatingWriteLog(!transactional);
+    const outcome: RollbackOutcome = { TargetLeftPublished: false };
     let promotedSplitTestID: string | null;
     try {
-        promotedSplitTestID = await RunInEntityTransaction(capability, () => writePublish(provider, target, write, log));
+        promotedSplitTestID = await RunInEntityTransaction(capability, () => writePublish(provider, target, write, log, outcome));
     } catch (err) {
-        const rollbackErrors = await log.Rollback();
-        const reason = errorText(err instanceof Error ? err : String(err));
-        const suffix = rollbackErrors.length > 0 ? ` Rollback incomplete: ${rollbackErrors.join('; ')}` : ' All changes were rolled back.';
-        return fail(`Publishing failed: ${reason}.${suffix}`, pin.Warnings);
+        return failedCommit(target, pin, err instanceof Error ? err : String(err), await log.Rollback(), outcome);
     }
     return {
         Success: true,
@@ -546,6 +839,25 @@ async function commitPublish(provider: IMetadataProvider, target: PublishTarget,
         PromotedSplitTestID: promotedSplitTestID,
         Path: 'direct',
     };
+}
+
+/**
+ * The result of a failed write boundary, with a machine-readable code: reconciliation when
+ * compensation deliberately left the target Published (it is live — `PublishedVersionID` names it),
+ * stale when a concurrent publication won, otherwise none.
+ */
+function failedCommit(target: PublishTarget, pin: BrandKitPinResult, err: Error | string, rollbackErrors: string[], outcome: RollbackOutcome): PagePublishResult {
+    const reason = errorText(err);
+    const suffix = rollbackErrors.length > 0 ? ` Rollback incomplete: ${rollbackErrors.join('; ')}` : ' All changes were rolled back.';
+    const message = `Publishing failed: ${reason}.${suffix}`;
+    const blocked = rollbackErrors.some((e) => e.includes(PARTIAL_ROLLBACK_PREVENTED_PREFIX));
+    if (blocked && outcome.TargetLeftPublished) {
+        const result = fail(message, pin.Warnings, PUBLISH_RECONCILIATION_REQUIRED_CODE);
+        result.PublishedVersionID = target.Version.ID;
+        result.PinnedBrandKitVersionID = pin.BrandKitVersionID;
+        return result;
+    }
+    return fail(message, pin.Warnings, err instanceof PublishStaleError ? PUBLISH_STALE_CODE : undefined);
 }
 
 function warningsFromValue(value: PageJsonValue | undefined): string[] {
@@ -569,6 +881,18 @@ function warningsFromValue(value: PageJsonValue | undefined): string[] {
  */
 export function ExtractPublishWarnings(resultData: PageJsonValue | undefined): string[] {
     return warningsFromValue(ExtractActionOutputValue(resultData, PUBLISH_WARNINGS_OUTPUT_PARAM));
+}
+
+/** Extracts the `ResultCode` output parameter (mirrored by the publish action on every outcome) from an action result payload. */
+export function ExtractPublishResultCode(resultData: PageJsonValue | undefined): string | null {
+    const value = ExtractActionOutputValue(resultData, PUBLISH_RESULT_CODE_OUTPUT_PARAM);
+    return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
+/** Extracts the `PublishedVersionID` output parameter from an action result payload (present on success and on reconciliation-required failures). */
+export function ExtractPublishedVersionID(resultData: PageJsonValue | undefined): string | null {
+    const value = ExtractActionOutputValue(resultData, 'PublishedVersionID');
+    return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
 
 /** Extracts the `PromotedSplitTestID` output parameter from an action result payload. */

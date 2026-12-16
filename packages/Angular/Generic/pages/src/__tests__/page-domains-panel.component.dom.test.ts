@@ -297,3 +297,111 @@ describe('PageDomainsPanelComponent (DOM)', () => {
         expect(fixture.componentInstance.Domains[0].Hostname).toBe('events.example.org'); // not replaced by the partial batch
     });
 });
+
+describe('PageDomainsPanelComponent — R3: editor sessions and failed saves (DOM)', () => {
+    it('#15: a new domain edited while its first save runs gets the saved ID — the next save updates the same record', async () => {
+        const created = new FakeDomainRecord();
+        const { fixture, provider } = await render([], created);
+        const panel = fixture.componentInstance;
+        const saved = Capture<DomainSavedEventArgs>(panel.DomainSaved);
+        const gate = deferredGate();
+        created.SaveGate = gate.Gate;
+
+        panel.StartNewDomain();
+        panel.OnHostnameInput('promo.example.org');
+        const first = panel.SaveDomain();
+        panel.OnHostnameInput('promo-renamed.example.org'); // typed while the insert is in flight
+        gate.Open();
+        expect(await first).toBe(true);
+        fixture.detectChanges();
+
+        expect(created.ID).toBe('D0000000-0000-4000-8000-0000000000FF');
+        expect(panel.Draft?.ID).toBe(created.ID); // the editor session now knows its record
+        expect(panel.Draft?.Hostname).toBe('promo-renamed.example.org'); // the newer edit is kept
+        expect(panel.IsNewDraft).toBe(false);
+
+        created.SaveGate = null;
+        expect(await panel.SaveDomain()).toBe(true);
+        expect(provider.GetEntityObject).toHaveBeenCalledTimes(1); // no second record was created
+        expect(created.SaveCount).toBe(2);
+        expect(created.Hostname).toBe('promo-renamed.example.org');
+        expect(panel.Domains).toHaveLength(1);
+        expect(saved.map((e) => e.IsNew)).toEqual([true, false]);
+        expect(QueryAll(fixture, '[data-testid="pdp-domain-item"]')).toHaveLength(1);
+    });
+
+    it('#15: a new-domain save that completes after the user started ANOTHER new domain never touches that second editor', async () => {
+        const created = new FakeDomainRecord();
+        const { fixture } = await render([], created);
+        const panel = fixture.componentInstance;
+        const gate = deferredGate();
+        created.SaveGate = gate.Gate;
+
+        panel.StartNewDomain();
+        panel.OnHostnameInput('first.example.org');
+        const first = panel.SaveDomain();
+        panel.StartNewDomain(); // a second, separate new-domain session
+        panel.OnHostnameInput('second.example.org');
+        gate.Open();
+        expect(await first).toBe(true);
+
+        expect(panel.Draft?.ID).toBeNull();
+        expect(panel.Draft?.Hostname).toBe('second.example.org');
+        expect(panel.Domains.map((d) => d.Hostname)).toEqual(['first.example.org']);
+    });
+
+    for (const failure of ['reject', 'throw'] as const) {
+        it(`#15: a ${failure === 'reject' ? 'rejected' : 'thrown'} save of an existing domain shows the error and leaves the listed record as saved`, async () => {
+            const domain = failingExistingDomain(failure);
+            const { fixture } = await render([domain]);
+            const panel = fixture.componentInstance;
+            const saved = Capture(panel.DomainSaved);
+            panel.SelectDomain(panel.Domains[0]);
+            panel.OnHostnameInput('renamed.example.org');
+            panel.OnSSLModeChange('Reverse Proxy');
+
+            expect(await panel.SaveDomain()).toBe(false);
+            fixture.detectChanges();
+
+            expect(Text(fixture, '[data-testid="pdp-save-error"]')).toContain(failure === 'reject' ? 'Hostname must be unique.' : 'connection reset');
+            expect(saved).toHaveLength(0);
+            expect(domain.Hostname).toBe('events.example.org'); // the list snapshot is not corrupted
+            expect(domain.SSLMode).toBe('Platform Managed');
+            expect(Text(fixture, '[data-testid="pdp-domain-item"]')).toContain('events.example.org');
+            expect(panel.Draft?.Hostname).toBe('renamed.example.org'); // the unsaved edit stays in the editor
+
+            panel.SelectDomain(panel.Domains[0]); // reopening shows what is actually saved
+            expect(panel.Draft?.Hostname).toBe('events.example.org');
+        });
+    }
+
+    it('#15: a failed status transition does not show the new status as applied', async () => {
+        const domain = failingExistingDomain('reject');
+        const { fixture } = await render([domain]);
+        const panel = fixture.componentInstance;
+        panel.SelectDomain(panel.Domains[0]);
+
+        await panel.ApplyStatus('Active');
+        fixture.detectChanges();
+
+        expect(domain.Status).toBe('Verified');
+        expect(panel.Draft?.Status).toBe('Verified');
+        expect(Text(fixture, '[data-testid="pdp-save-error"]')).toContain('Hostname must be unique.');
+    });
+});
+
+/** `existingDomain()` whose saves fail: `reject` returns false with a message, `throw` throws. */
+function failingExistingDomain(failure: 'reject' | 'throw'): FakeDomainRecord {
+    const source = existingDomain();
+    const domain = failure === 'reject' ? new FakeDomainRecord('Hostname must be unique.') : new ThrowingDomainRecord();
+    Object.assign(domain, { ID: source.ID, Hostname: source.Hostname, VerificationToken: source.VerificationToken, Status: source.Status, SSLMode: source.SSLMode, Configuration: source.Configuration });
+    return domain;
+}
+
+/** A domain record whose `Save()` throws (a transport failure, not a validation refusal). */
+class ThrowingDomainRecord extends FakeDomainRecord {
+    public override async Save(): Promise<boolean> {
+        this.SaveCount++;
+        throw new Error('connection reset');
+    }
+}

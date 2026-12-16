@@ -205,14 +205,22 @@ export class CompensationBlockedError extends Error {
     }
 }
 
+/**
+ * What a {@link SaveTrackedOptions.BeforeUndo} guard decided: `'Run'` (or no value) restores the
+ * snapshot; `'Skip'` leaves the write in place as a deliberate no-op — not a failure — because the
+ * persisted state shows the undo is no longer this operation's to make (for example a concurrent
+ * publisher now owns the page pointer).
+ */
+export type BeforeUndoDecision = 'Run' | 'Skip';
+
 /** Options for {@link CompensatingWriteLog.SaveTracked}. */
 export interface SaveTrackedOptions {
     /**
      * Runs right before the undo step restores this entity. Throw {@link CompensationBlockedError}
      * to keep the entity as written because a dependent record (already undone, or whose undo
-     * failed) still relies on it.
+     * failed) still relies on it; return `'Skip'` to leave it as written without reporting a failure.
      */
-    BeforeUndo?: () => Promise<void>;
+    BeforeUndo?: () => Promise<BeforeUndoDecision | void>;
 }
 
 /** One undo step that could not be applied during {@link CompensatingWriteLog.Rollback}. */
@@ -256,7 +264,7 @@ export class CompensatingWriteLog {
         this.steps.push({
             Label: `restore ${entityName}`,
             Undo: async () => {
-                if (options.BeforeUndo) await options.BeforeUndo();
+                if (options.BeforeUndo && (await options.BeforeUndo()) === 'Skip') return;
                 restore();
                 await SaveOrThrow(entity, entityName);
             },
@@ -331,29 +339,54 @@ export async function RunCompensatedWrites<T>(provider: PagesDataProvider, work:
     }
 }
 
-/** In-flight per-page critical sections, keyed by `NormalizeUUID(pageID)`. */
-const pageLocks = new Map<string, Promise<void>>();
+/**
+ * Process-wide registry of in-flight page publications, keyed by `NormalizeUUID(pageID)`; each value
+ * is the tail promise of that page's queue and resolves when the newest holder releases it.
+ *
+ * SHARED CONTRACT: the `Symbol.for` key below is the cross-package contract with
+ * `@memberjunction/ng-pages`' `WithPagePublishLock`, which keeps an identical copy of this accessor
+ * (packages may not import each other). Because `Symbol.for` resolves to the same symbol in every
+ * module instance, the server action, the direct publisher, and duplicate bundles of either all
+ * queue on ONE map. Keep the key string and the tail-promise semantics identical in both copies.
+ */
+const PUBLISH_LOCK_REGISTRY_KEY: unique symbol = Symbol.for('@memberjunction/pages/publishLockByPageId');
+
+/** `globalThis` carrying the shared publish-lock registry. */
+type PublishLockHost = typeof globalThis & { [PUBLISH_LOCK_REGISTRY_KEY]?: Map<string, Promise<void>> };
+
+/** The shared registry, created on first use. */
+function publishLockRegistry(): Map<string, Promise<void>> {
+    const host: PublishLockHost = globalThis;
+    let registry = host[PUBLISH_LOCK_REGISTRY_KEY];
+    if (!registry) {
+        registry = new Map<string, Promise<void>>();
+        host[PUBLISH_LOCK_REGISTRY_KEY] = registry;
+    }
+    return registry;
+}
 
 /**
- * Serializes `work` against every other {@link RunWithPageLock} call for the same page in this
- * process (keys compare case-insensitively via `NormalizeUUID`). Waiters run FIFO; a rejected
- * `work` releases the lock like a resolved one. Cross-process safety still comes from the
- * in-transaction re-validation each caller performs before writing.
+ * Serializes `work` against every other publication of the same page in this process — including
+ * `@memberjunction/ng-pages`' direct publisher, which queues on the same shared registry (keys
+ * compare case-insensitively via `NormalizeUUID`). Waiters run FIFO; a rejected `work` releases the
+ * lock like a resolved one. Cross-process safety still comes from the re-validation and
+ * persistence-boundary checks each caller performs while writing.
  */
 export async function RunWithPageLock<T>(pageID: string, work: () => Promise<T>): Promise<T> {
+    const registry = publishLockRegistry();
     const key = NormalizeUUID(pageID);
-    const previous = pageLocks.get(key) ?? Promise.resolve();
+    const previous = registry.get(key) ?? Promise.resolve();
     let release: () => void = () => undefined;
     const held = new Promise<void>((resolve) => {
         release = resolve;
     });
     const tail = previous.then(() => held);
-    pageLocks.set(key, tail);
+    registry.set(key, tail);
     try {
         await previous;
         return await work();
     } finally {
         release();
-        if (pageLocks.get(key) === tail) pageLocks.delete(key);
+        if (registry.get(key) === tail) registry.delete(key);
     }
 }

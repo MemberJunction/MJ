@@ -29,6 +29,11 @@ export interface TestProviderOptions {
     /** Entity names whose RunView returns Success:false. */
     FailRunViewOn?: string[];
     SupportsTransactions?: boolean;
+    /**
+     * Awaited at the start of every Load/Save/Delete/RunView, so race tests can yield to the event
+     * loop and interleave two independent publishers at persistence-operation granularity.
+     */
+    Interleave?: (operation: string) => Promise<void>;
 }
 
 export interface PagesTestProvider extends PagesDataProvider {
@@ -94,12 +99,14 @@ function makeEntity(provider: PagesTestProvider, entityName: string, initial: Ro
             return true;
         },
         async Load(id: string): Promise<boolean> {
+            await provider.Options.Interleave?.(`Load:${entityName}`);
             const found = provider.Rows(entityName).find((r) => asComparable(r['ID']) === asComparable(id));
             if (!found) return false;
             Object.assign(state, found);
             return true;
         },
         async Save(): Promise<boolean> {
+            await provider.Options.Interleave?.(`Save:${entityName}`);
             if (provider.Options.FailSaveOn?.includes(entityName) || provider.Options.FailSaveWhen?.(entityName, { ...state }) === true) {
                 target.LatestResult = { CompleteMessage: `Simulated save failure on ${entityName}` };
                 return false;
@@ -113,6 +120,7 @@ function makeEntity(provider: PagesTestProvider, entityName: string, initial: Ro
             return true;
         },
         async Delete(): Promise<boolean> {
+            await provider.Options.Interleave?.(`Delete:${entityName}`);
             if (provider.Options.FailDeleteOn?.includes(entityName)) {
                 target.LatestResult = { CompleteMessage: `Simulated delete failure on ${entityName}` };
                 return false;
@@ -190,6 +198,7 @@ export function CreatePagesTestProvider(options: TestProviderOptions = {}): Page
         },
         async RunView(params: RunViewParams) {
             provider.RunViewCalls.push(params);
+            await options.Interleave?.(`RunView:${params.EntityName ?? ''}`);
             if (options.FailRunViewOn?.includes(params.EntityName ?? '')) {
                 return { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: 'Simulated failure' };
             }
