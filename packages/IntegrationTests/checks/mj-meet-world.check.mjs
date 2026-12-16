@@ -310,6 +310,48 @@ function checkReplay(world) {
   assert.doesNotMatch(second, /Which teams/);
 }
 
+function valuesEqual(left, right) {
+  if (Object.is(left, right)) return true;
+  if (left == null || right == null || typeof left !== typeof right) return false;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((v, i) => valuesEqual(v, right[i]));
+  }
+  if (typeof left === 'object') {
+    const keys = Object.keys(left);
+    const other = Object.keys(right);
+    return keys.length === other.length && keys.every(k => Object.hasOwn(right, k) && valuesEqual(left[k], right[k]));
+  }
+  return false;
+}
+
+// Compare worlds structurally without echoing raw DB values (e.g. Email, Name, Title, Body, Text) in error messages.
+function assertWorldsMatch(actual, expected, stage) {
+  assert.deepEqual(Object.keys(actual), Object.keys(expected), `Meet world table keys mismatch (${stage})`);
+  for (const key of Object.keys(expected)) {
+    const actualVal = actual[key];
+    const expectedVal = expected[key];
+    if (Array.isArray(expectedVal)) {
+      assert.equal(Array.isArray(actualVal) ? actualVal.length : -1, expectedVal.length,
+        `Meet world ${key} row count mismatch (${stage}): expected ${expectedVal.length}, got ${Array.isArray(actualVal) ? actualVal.length : 'non-array'}`);
+      for (let i = 0; i < expectedVal.length; i++) {
+        const expRow = expectedVal[i];
+        const actRow = actualVal[i];
+        const rowID = String(expRow?.ID ?? actRow?.ID ?? `#${i}`);
+        assert.equal(actRow?.ID, expRow?.ID, `Meet world ${key}[${i}] ID mismatch (${stage})`);
+        const fields = new Set([...Object.keys(expRow ?? {}), ...Object.keys(actRow ?? {})]);
+        const changed = [...fields].filter(f => !valuesEqual(actRow?.[f], expRow?.[f]));
+        if (changed.length > 0) {
+          assert.fail(`Meet world mismatch (${stage}): ${key}[${rowID}] differed on field(s) [${changed.join(', ')}]`);
+        }
+      }
+    } else if (!valuesEqual(actualVal, expectedVal)) {
+      const fields = new Set([...Object.keys(expectedVal ?? {}), ...Object.keys(actualVal ?? {})]);
+      const changed = [...fields].filter(f => !valuesEqual(actualVal?.[f], expectedVal?.[f]));
+      assert.fail(`Meet world mismatch (${stage}): ${key} differed on field(s) [${changed.join(', ')}]`);
+    }
+  }
+}
+
 export async function runMjMeetWorldCheck(dbOverride = null) {
   const db = dbOverride ?? await openDatabase();
   const assertions = [];
@@ -318,9 +360,9 @@ export async function runMjMeetWorldCheck(dbOverride = null) {
   try {
     const seed = await SeedMjMeetWorld(db, MJ_MEET_NOW, run);
     const world = await readMjMeetWorld(db);
-    assert.deepEqual(world, seed);
+    assertWorldsMatch(world, seed, 'after seed');
     await SeedMjMeetWorld(db, MJ_MEET_NOW, run);
-    assert.deepEqual(await readMjMeetWorld(db), world);
+    assertWorldsMatch(await readMjMeetWorld(db), world, 'after idempotent reseed');
     assertions.push('idempotent_seed');
     for (const [name, check] of Object.entries({
       timezone_parity: checkTimes, lifecycle_and_artifacts: checkCards, whiteboard_isolation: checkBoards,
@@ -338,7 +380,7 @@ export async function runMjMeetWorldCheck(dbOverride = null) {
     try {
       await CleanupMjMeetWorld(db, run.inserted);
       if (!errors.length) {
-        assert.deepEqual(await readMjMeetWorld(db), run.before);
+        assertWorldsMatch(await readMjMeetWorld(db), run.before, 'after cleanup');
         assertions.push('cleanup');
       }
     } catch (error) {

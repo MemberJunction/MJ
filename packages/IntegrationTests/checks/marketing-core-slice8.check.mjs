@@ -23,7 +23,7 @@ import {
   MJVisitorEntity,
 } from '../../MJCoreEntities/dist/index.js';
 import { CommsSurfaceAdapter, ExtractCarryoverTokenFromURL } from '../../SplitTestsClient/dist/index.js';
-import { ComputeBanditWeights, ComputeGoalStatistics, EvaluateGuardrailBreaches, SplitTestEngine, VerifyCarryoverToken } from '../../SplitTests/dist/index.js';
+import { ComputeBanditWeights, ComputeGoalStatistics, EvaluateGuardrailBreaches, HashStringToSeed, SplitTestEngine, VerifyCarryoverToken } from '../../SplitTests/dist/index.js';
 import { MARKETING_CORE_DEMO_DOMAIN, MARKETING_CORE_WORLD } from '../world/marketing-core-world.mjs';
 import { CompileBrandKitCssVariables } from '../../PublicPagesCore/dist/index.js';
 // The classifier's own leaf module: `visitors/index.js` also loads the server config (needs a database).
@@ -1799,19 +1799,20 @@ function assertTeamPassesStatistics(engine, entry, summary) {
   const observedOrder = [...stats].sort((a, b) => b.ConversionRate - a.ConversionRate).map((s) => s.VariantKey);
   assert.deepEqual(observedOrder, designedOrder, 'observed conversion rates keep the designed separation across all six arms');
   assert.equal(new Set(stats.map((s) => s.ConversionRate)).size, stats.length, 'no two arms tie on conversion rate');
+  const prodStats = ComputeGoalStatistics(engine.Metrics[primary.Name], { Direction: primary.Direction, Seed: HashStringToSeed(`${entry.Test.ID}:${primary.ID}`) });
   const bandit = ComputeBanditWeights(
     entry.Variants.map((v, i) => ({
       VariantID: v.ID, VariantKey: v.VariantKey, IsHoldout: v.IsHoldout === true, TrafficWeight: v.TrafficWeight,
       ExposedCount: engine.Metrics[primary.Name][i].ExposedCount, ConversionsCount: engine.Metrics[primary.Name][i].ConversionsCount,
-      BayesianProbBeatBest: stats[i].BayesianProbBeatBest,
+      BayesianProbBeatBest: prodStats[i].BayesianProbBeatBest,
     })),
     {
       Strategy: entry.Test.PartitionStrategy, Direction: primary.Direction, MinSampleSizePerVariant: entry.Test.MinSampleSizePerVariant,
-      MinWeightFloor: entry.Test.Configuration.BanditMinWeightFloor, Seed: WEB_STUDIO_WORLD.rngSeed,
+      MinWeightFloor: entry.Test.Configuration.BanditMinWeightFloor, Seed: HashStringToSeed(`${entry.Test.ID}:bandit`),
     },
   );
   assert.equal(bandit.InBurnIn, false);
-  assert.equal(bandit.WeightsShifted, false, 'teamPasses TrafficWeight matches real ComputeBanditWeights');
+  assert.equal(bandit.WeightsShifted, false, 'teamPasses TrafficWeight matches real ComputeBanditWeights under production default seeds');
   return { Leader: leader.VariantKey, LeaderPBest: leader.BayesianProbBeatBest, PBestSum: pBestSum, RateOrder: observedOrder, WeightsShifted: bandit.WeightsShifted };
 }
 
@@ -1833,21 +1834,38 @@ function assertTeamPassesGuardrails(traffic, engine, entry) {
   return guardrails;
 }
 
-/** Positive funnel & exposure telemetry presence for teamPasses (catches stripped Expose / Checkout Start / guardrail rows). */
+/** Positive funnel & exposure telemetry presence and per-visitor/variant/time ordering for teamPasses. */
 function assertTeamPassesTelemetry(traffic, entry) {
   const testEvents = traffic.Events.filter((e) => !e.IsMachineEvent && UUIDsEqual(e.SplitTestID, entry.Test.ID));
   const exposes = testEvents.filter((e) => e.EventType === 'Split Test Expose');
-  const exposedAssignments = traffic.Assignments.filter((a) => UUIDsEqual(a.SplitTestID, entry.Test.ID) && (a.ExposureCount ?? 0) > 0);
-  const expectedExposeEvents = exposedAssignments.reduce((n, a) => n + a.ExposureCount, 0);
-  assert.ok(exposes.length > 0 && exposes.length === expectedExposeEvents, `teamPasses Split Test Expose count (${exposes.length}) matches assignment exposures (${expectedExposeEvents})`);
+  const exposedByKey = new Map();
+  for (const e of exposes) {
+    const k = `${String(e.VisitorID).toLowerCase()}|${String(e.SplitTestVariantID).toLowerCase()}`;
+    const list = exposedByKey.get(k) ?? [];
+    list.push(e);
+    exposedByKey.set(k, list);
+  }
+  const testAssignments = traffic.Assignments.filter((a) => UUIDsEqual(a.SplitTestID, entry.Test.ID));
+  assert.ok(exposes.length > 0 && exposes.length === testAssignments.reduce((n, a) => n + (a.ExposureCount ?? 0), 0), 'teamPasses Split Test Expose count matches assignment exposures');
+  for (const a of testAssignments) {
+    const mine = (exposedByKey.get(`${String(a.VisitorID).toLowerCase()}|${String(a.SplitTestVariantID).toLowerCase()}`) ?? []).sort((x, y) => new Date(x.OccurredAt) - new Date(y.OccurredAt));
+    assert.equal(mine.length, a.ExposureCount ?? 0, `assignment ${a.ID} expose event count matches ExposureCount on same (VisitorID, SplitTestVariantID)`);
+    assert.equal(mine[0] ? new Date(mine[0].OccurredAt).getTime() : null, a.FirstExposedAt ? new Date(a.FirstExposedAt).getTime() : null, `assignment ${a.ID} FirstExposedAt matches`);
+    assert.equal(mine.at(-1) ? new Date(mine.at(-1).OccurredAt).getTime() : null, a.LastExposedAt ? new Date(a.LastExposedAt).getTime() : null, `assignment ${a.ID} LastExposedAt matches`);
+  }
   const starts = testEvents.filter((e) => e.EventType === 'Checkout Start' && e.Channel === 'Product');
   const completes = testEvents.filter((e) => e.EventType === 'Checkout Complete' && e.Channel === 'Product');
   const errors = testEvents.filter((e) => e.EventType === 'Custom' && e.Channel === 'Product' && parseConfig(e.Properties)?.EventName === 'checkout-error');
   const bounces = testEvents.filter((e) => e.EventType === 'Custom' && e.Channel === 'Web' && parseConfig(e.Properties)?.EventName === 'bounce');
   assert.ok(starts.length > 0 && starts.length >= completes.length + errors.length, `teamPasses Checkout Start funnel (${starts.length}) covers completes + errors (${completes.length + errors.length})`);
   assert.ok(errors.length > 0 && bounces.length > 0, 'teamPasses carries positive bounce and checkout-error telemetry');
-  const startedVisitors = new UUIDSet(starts.map((e) => e.VisitorID));
-  for (const e of [...completes, ...errors]) assert.ok(startedVisitors.Has(e.VisitorID), `${e.ID} is preceded by a Checkout Start`);
+  const startsByVisitor = GroupByUUID(starts, (e) => e.VisitorID);
+  for (const e of [...completes, ...errors]) {
+    const match = (startsByVisitor.Get(e.VisitorID) ?? []).some(
+      (s) => UUIDsEqual(s.SplitTestVariantID, e.SplitTestVariantID) && s.SessionID === e.SessionID && new Date(s.OccurredAt).getTime() < new Date(e.OccurredAt).getTime(),
+    );
+    assert.ok(match, `${e.ID} is preceded by a Checkout Start on the same visitor, variant and session`);
+  }
   return { ExposeEvents: exposes.length, CheckoutStarts: starts.length, Bounces: bounces.length, CheckoutErrors: errors.length };
 }
 

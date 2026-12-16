@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { UserInfo } from '../../MJCore/dist/index.js';
 import { UUIDsEqual } from '../../MJGlobal/dist/index.js';
 import { CompileBrandKitCssVariables, RenderPageDocument, ValidatePageSpec } from '../../PublicPagesCore/dist/index.js';
-import { ComputeBanditWeights, ComputeGoalStatistics, SplitTestEngine } from '../../SplitTests/dist/index.js';
+import { ComputeBanditWeights, ComputeGoalStatistics, HashStringToSeed, SplitTestEngine } from '../../SplitTests/dist/index.js';
 import { FormatCanonicalSubjectKey } from '../../SplitTestsClient/dist/index.js';
 // The classifier's own leaf module: `visitors/index.js` also loads the server config (needs a database).
 import { BotEventClassifier } from '../../MJServer/dist/visitors/BotEventClassifier.js';
@@ -701,7 +701,7 @@ describe('Web Studio world: split-test counting matches the production SplitTest
         assert.ok(weight('B') > weight('A') && b.Assigned > a.Assigned, 'post-burn-in weights and assignments both favour B');
     });
 
-    it('keeps ExposureCount, FirstExposedAt and LastExposedAt identical to the Split Test Expose events on every assignment', () => {
+    it('keeps ExposureCount, FirstExposedAt and LastExposedAt identical to the Split Test Expose events and ends bounced hero journeys at +9s', () => {
         const exposes = WORLD_TRAFFIC.Events.filter((e) => !e.IsMachineEvent && e.EventType === 'Split Test Expose');
         for (const a of WORLD_TRAFFIC.Assignments) {
             const mine = exposes.filter((e) => UUIDsEqual(e.VisitorID, a.VisitorID) && UUIDsEqual(e.SplitTestID, a.SplitTestID)).map((e) => e.OccurredAt.getTime()).sort((x, y) => x - y);
@@ -710,6 +710,14 @@ describe('Web Studio world: split-test counting matches the production SplitTest
             assert.equal(a.LastExposedAt?.getTime() ?? null, mine.at(-1) ?? null, `${a.ID} LastExposedAt = last expose`);
         }
         assert.ok(WORLD_TRAFFIC.Assignments.some((a) => UUIDsEqual(a.SplitTestID, WORLD_IDS.tests.hero) && a.ExposureCount > 1), 'hero visitors return to the hero block (repeat exposures)');
+        const heroBounces = new Map(
+            WORLD_TRAFFIC.Events
+                .filter((e) => !e.IsMachineEvent && UUIDsEqual(e.SplitTestID, WORLD_IDS.tests.hero) && e.EventType === 'Custom' && parse(e.Properties)?.EventName === 'bounce')
+                .map((e) => [e.VisitorID, e.OccurredAt.getTime()]),
+        );
+        assert.ok(heroBounces.size > 0);
+        const afterBounce = WORLD_TRAFFIC.Events.filter((e) => !e.IsMachineEvent && heroBounces.has(e.VisitorID) && e.OccurredAt.getTime() > heroBounces.get(e.VisitorID));
+        assert.equal(afterBounce.length, 0, 'bounced hero visitors never emit repeat exposures or downstream page views after bouncing');
     });
 
     it('arms the paused webinar guardrail (enough exposed visitors), sits in the warning band, and stays within the real engine kill threshold', async () => {
@@ -833,19 +841,21 @@ describe('Web Studio world: 6-arm adaptive Thompson Sampling team-pass test', ()
             assert.ok(r.CredibleIntervalLow < r.ConversionRate && r.ConversionRate < r.CredibleIntervalHigh, `${r.VariantKey} engine interval brackets the rate`);
         }
 
-        // M-3: seeded TrafficWeight values equal real ComputeBanditWeights output (WeightsShifted === false).
+        // M-3: seeded TrafficWeight values equal real ComputeBanditWeights output under production default seeds (WeightsShifted === false).
         const t = teamPasses();
+        const primaryGoal = t.Goals[0];
+        const prodStats = ComputeGoalStatistics(engine.Metrics[primaryGoal.Name], { Direction: 'Maximize', Seed: HashStringToSeed(`${t.Test.ID}:${primaryGoal.ID}`) });
         const banditArms = t.Variants.map((v, i) => ({
             VariantID: v.ID, VariantKey: v.VariantKey, IsHoldout: v.IsHoldout === true, TrafficWeight: v.TrafficWeight,
             ExposedCount: engine.Metrics['Team Pass Checkout'][i].ExposedCount, ConversionsCount: engine.Metrics['Team Pass Checkout'][i].ConversionsCount,
-            BayesianProbBeatBest: real[i].BayesianProbBeatBest,
+            BayesianProbBeatBest: prodStats[i].BayesianProbBeatBest,
         }));
         const bandit = ComputeBanditWeights(banditArms, {
             Strategy: t.Test.PartitionStrategy, Direction: 'Maximize', MinSampleSizePerVariant: t.Test.MinSampleSizePerVariant,
-            MinWeightFloor: t.Test.Configuration.BanditMinWeightFloor, Seed: WEB_STUDIO_WORLD.rngSeed,
+            MinWeightFloor: t.Test.Configuration.BanditMinWeightFloor, Seed: HashStringToSeed(`${t.Test.ID}:bandit`),
         });
         assert.equal(bandit.InBurnIn, false);
-        assert.equal(bandit.WeightsShifted, false, 'persisted TrafficWeight already matches ComputeBanditWeights');
+        assert.equal(bandit.WeightsShifted, false, 'persisted TrafficWeight already matches ComputeBanditWeights with production seeds');
         assert.deepEqual(bandit.Weights.map((w) => w.NewWeight), t.Variants.map((v) => v.TrafficWeight));
 
         // H-2: fixture CountSplitTestOutcomes uses the exact same matching semantics as SplitTestEngine (even for other Custom.EventName payloads),
@@ -939,10 +949,9 @@ describe('Web Studio world: 6-arm adaptive Thompson Sampling team-pass test', ()
         const snapshots = mergedRows(db, 'SplitTestSnapshot').filter((r) => r.SplitTestID === WEB_STUDIO_WORLD.teamPassesSplitTest.ID);
         assert.equal(snapshots.length, 18);
         const t = teamPasses();
-        const testIndex = ListWebStudioSplitTests().findIndex((x) => x.Key === 'teamPasses');
         const outcomes = CountSplitTestOutcomes(WORLD_TRAFFIC, 'teamPasses');
         t.Goals.forEach((goal, gi) => {
-            const stats = ComputeArmStatistics(outcomes[goal.Name], goal.Direction, WEB_STUDIO_WORLD.rngSeed + testIndex * 1000 + gi);
+            const stats = ComputeArmStatistics(outcomes[goal.Name], goal.Direction, HashStringToSeed(`${t.Test.ID}:${goal.ID}`));
             for (const arm of outcomes[goal.Name]) {
                 const row = snapshots.find((r) => r.ID === DeterministicUUID(`snapshot:teamPasses:${goal.Name}:${arm.Key}`));
                 assert.ok(row, `${goal.Name} ${arm.Key} snapshot`);
@@ -950,6 +959,16 @@ describe('Web Studio world: 6-arm adaptive Thompson Sampling team-pass test', ()
                 assert.deepEqual([row.ConversionRate, row.BayesianProbBeatBest, row.CredibleIntervalLow, row.CredibleIntervalHigh], [stats[arm.Key].Rate, stats[arm.Key].PBest, stats[arm.Key].Low, stats[arm.Key].High]);
             }
         });
+        // Persisted snapshot BayesianProbBeatBest values themselves require zero bandit weight shift.
+        const primaryGoal = t.Goals[0];
+        const persistedBandit = ComputeBanditWeights(
+            t.Variants.map((v) => {
+                const snap = snapshots.find((r) => r.SplitTestGoalID === primaryGoal.ID && r.SplitTestVariantID === v.ID);
+                return { VariantID: v.ID, VariantKey: v.VariantKey, IsHoldout: false, TrafficWeight: v.TrafficWeight, ExposedCount: snap.ExposedCount, ConversionsCount: snap.ConversionsCount, BayesianProbBeatBest: snap.BayesianProbBeatBest };
+            }),
+            { Strategy: t.Test.PartitionStrategy, Direction: primaryGoal.Direction, MinSampleSizePerVariant: t.Test.MinSampleSizePerVariant, MinWeightFloor: t.Test.Configuration.BanditMinWeightFloor, Seed: HashStringToSeed(`${t.Test.ID}:bandit`) },
+        );
+        assert.equal(persistedBandit.WeightsShifted, false, 'persisted snapshot rows produce WeightsShifted === false under ComputeBanditWeights');
         const d = snapshots.find((r) => r.ID === DeterministicUUID('snapshot:teamPasses:Team Pass Checkout:D'));
         assert.ok(d.BayesianProbBeatBest > 0.9, 'the persisted primary snapshot shows D leading');
         const page = mergedRows(db, 'Page').find((r) => r.ID === DeterministicUUID('page:teams'));
@@ -1054,11 +1073,13 @@ describe('Web Studio world: seed ownership, reseeding and visitor → principal 
         const lookalike = { ID: 'AAAAAAAA-0000-4000-8000-000000000002', VisitorID: current.VisitorID, PageURL: current.PageURL, Properties: JSON.stringify({ WebStudioSeed: 'another-seed' }) };
         const unparseable = { ID: 'AAAAAAAA-0000-4000-8000-000000000003', VisitorID: current.VisitorID, PageURL: current.PageURL, Properties: '{"WebStudioSeed":"mj-web-studio-world"' };
         const stale = { ID: 'AAAAAAAA-0000-4000-8000-000000000004', VisitorID: current.VisitorID, PageURL: current.PageURL, Properties: JSON.stringify({ EventName: 'old-step', WebStudioSeed: WEB_STUDIO_SEED_EVENT_MARKER }) };
-        const legacyUnmarked = { ID: DeterministicUUID('event:traffic-0:checkout-error'), VisitorID: current.VisitorID, PageURL: current.PageURL, Properties: null };
+        const legacyUnmarked = { ID: DeterministicUUID('event:traffic-0:bounce'), VisitorID: current.VisitorID, PageURL: current.PageURL, Properties: JSON.stringify({ EventName: 'bounce', DwellSeconds: 5 }) };
         const stillGenerated = { ID: current.ID.toLowerCase(), VisitorID: current.VisitorID, PageURL: current.PageURL, Properties: current.Properties };
         const candidates = [unrelated, lookalike, unparseable, stale, legacyUnmarked, stillGenerated];
         assert.equal(IsLegacyOriginNextSeedEvent(legacyUnmarked), true);
         assert.equal(IsLegacyOriginNextSeedEvent(unrelated), false);
+        assert.equal(IsLegacyOriginNextSeedEvent({ ID: DeterministicUUID('event:traffic-0:checkout-error'), Properties: null }), false, 'traffic-0 never checked out in origin/next');
+        assert.equal(IsLegacyOriginNextSeedEvent({ ID: DeterministicUUID('event:theo:form-submit'), Properties: null }), false, 'theo never submitted a form in origin/next');
         assert.equal(IsLegacyOriginNextSeedEvent({ ID: DeterministicUUID('event:traffic-0:custom'), Properties: JSON.stringify({ EventName: 'partner-widget-click' }) }), false);
         assert.equal(IsLegacyOriginNextSeedEvent({ ID: DeterministicUUID('event:anon-6:view'), Properties: null }), false, 'anon-6 was crawler, never a human view');
         assert.equal(IsLegacyOriginNextSeedEvent({ ID: DeterministicUUID('event:traffic-0:view'), Properties: JSON.stringify({ CustomKey: 'third-party' }) }), false);
@@ -1159,37 +1180,57 @@ describe('Web Studio world: seed ownership, reseeding and visitor → principal 
         const rows = mergedRows(db, 'SplitTestAssignment');
         assert.equal(rows.some((r) => UUIDsEqual(r.ID, assignment.ID)), false, 'deleted visitor assignment is not resurrected');
         assert.equal(rows.length, WORLD_TRAFFIC.Assignments.length - 1);
+        const expectedHeroCounts = CountSplitTestOutcomes({ ...WORLD_TRAFFIC, Assignments: [...WORLD_TRAFFIC.Assignments.filter((a) => !UUIDsEqual(a.ID, assignment.ID)), surviving[0]] }, 'hero')['Form Submit'];
         const heroPrimarySnapshots = mergedRows(db, 'SplitTestSnapshot').filter((r) => UUIDsEqual(r.SplitTestID, WORLD_IDS.tests.hero) && r.SplitTestGoalID === splitTest('hero').Goals[0].ID);
-        assert.equal(heroPrimarySnapshots.reduce((n, r) => n + r.AssignedCount, 0), WORLD_TRAFFIC.Assignments.filter((a) => UUIDsEqual(a.SplitTestID, WORLD_IDS.tests.hero)).length - 1, 'snapshots use reconciled assignments rather than counting the deleted assignment');
+        for (const arm of expectedHeroCounts) {
+            const snap = heroPrimarySnapshots.find((r) => UUIDsEqual(r.SplitTestVariantID, arm.VariantID));
+            assert.deepEqual([snap.AssignedCount, snap.ExposedCount, snap.ConversionsCount], [arm.Assigned, arm.Exposed, arm.Conversions], `${arm.Key}: snapshot matches surviving DB assignments (including pre-existing principal)`);
+        }
     });
 
-    it('preserves a retained zero-exposure secondary visitor alias after PromoteVisitorAssignments (MergedCount = 1) and counts reconciled snapshots', async () => {
+    it('preserves same-variant merged exposure metrics, keeps promoted variant sticky across reseed revisions, and preserves aligned zero-exposure aliases', async () => {
         const { Provider: provider, User: user } = CreatePagesWorldProvider({ UserInfo });
-        const dAssignment = WORLD_TRAFFIC.Assignments.find((a) => UUIDsEqual(a.SplitTestID, WORLD_IDS.tests.teamPasses) && UUIDsEqual(a.SplitTestVariantID, WORLD_IDS.arms.teamPasses.D) && a.ExposureCount > 0);
-        const fAssignment = WORLD_TRAFFIC.Assignments.find((a) => UUIDsEqual(a.SplitTestID, WORLD_IDS.tests.teamPasses) && UUIDsEqual(a.SplitTestVariantID, WORLD_IDS.arms.teamPasses.F) && a.ExposureCount > 0);
+        const dAssignment = WORLD_TRAFFIC.Assignments.find((a) => UUIDsEqual(a.SplitTestID, WORLD_IDS.tests.teamPasses) && UUIDsEqual(a.SplitTestVariantID, WORLD_IDS.arms.teamPasses.D) && a.ExposureCount === 1);
+        const fAssignment = WORLD_TRAFFIC.Assignments.find((a) => UUIDsEqual(a.SplitTestID, WORLD_IDS.tests.teamPasses) && UUIDsEqual(a.SplitTestVariantID, WORLD_IDS.arms.teamPasses.F) && a.ExposureCount === 1);
+        const sameArmAssignment = WORLD_TRAFFIC.Assignments.find((a) => UUIDsEqual(a.SplitTestID, WORLD_IDS.tests.teamPasses) && UUIDsEqual(a.SplitTestVariantID, WORLD_IDS.arms.teamPasses.D) && !UUIDsEqual(a.ID, dAssignment.ID) && a.ExposureCount === 1);
         const existingPromoted = {
             ...dAssignment, SubjectKind: 'Principal', SubjectKey: FormatCanonicalSubjectKey({ SubjectKind: 'Principal', EntityID: WORLD_IDS.usersEntity, RecordID: WORLD_IDS.owner }),
             EntityID: WORLD_IDS.usersEntity, RecordID: WORLD_IDS.owner, PromotedFromVisitorID: dAssignment.VisitorID,
         };
         provider.Insert('MJ: Split Test Assignments', { ...existingPromoted });
+        provider.Insert('MJ: Split Test Assignments', { ...sameArmAssignment });
         provider.Insert('MJ: Split Test Assignments', { ...fAssignment });
+        await SplitTestEngine.Instance.PromoteVisitorAssignments({ VisitorID: sameArmAssignment.VisitorID, PrincipalEntityID: WORLD_IDS.usersEntity, PrincipalRecordID: WORLD_IDS.owner, SplitTestID: WORLD_IDS.tests.teamPasses }, { ContextUser: user, Provider: provider });
         const merged = await SplitTestEngine.Instance.PromoteVisitorAssignments({ VisitorID: fAssignment.VisitorID, PrincipalEntityID: WORLD_IDS.usersEntity, PrincipalRecordID: WORLD_IDS.owner, SplitTestID: WORLD_IDS.tests.teamPasses }, { ContextUser: user, Provider: provider });
         assert.equal(merged.MergedCount, 1, 'real engine keeps secondary visitor aligned to principal D with ExposureCount = 0');
         const surviving = provider.Rows('MJ: Split Test Assignments');
-        assert.equal(surviving.length, 2);
+        assert.equal(surviving.length, 3);
+        const promotedPrincipal = surviving.find((r) => UUIDsEqual(r.ID, dAssignment.ID));
+        assert.equal(promotedPrincipal.ExposureCount, 2, 'same-variant merge transferred exposure onto the principal');
         const aligned = surviving.find((r) => UUIDsEqual(r.ID, fAssignment.ID));
         assert.equal(aligned.SubjectKind, 'Visitor');
         assert.ok(UUIDsEqual(aligned.SplitTestVariantID, dAssignment.SplitTestVariantID));
         assert.equal(aligned.ExposureCount, 0);
-        assert.equal(aligned.FirstExposedAt, null);
 
         const db = recordingDb([{ Match: isAssignmentLookup, Rows: surviving }]);
         await SeedWebStudioWorld(db, NOW);
         const rows = mergedRows(db, 'SplitTestAssignment');
+        assert.equal(rows.find((r) => UUIDsEqual(r.ID, dAssignment.ID)).ExposureCount, 2, 'reseed keeps engine-merged ExposureCount = 2 on the principal');
         const reseededAlias = rows.find((r) => UUIDsEqual(r.ID, fAssignment.ID));
-        assert.ok(reseededAlias, 'retained secondary visitor row remains present');
         assert.ok(UUIDsEqual(reseededAlias.SplitTestVariantID, dAssignment.SplitTestVariantID), 'reseed keeps the aligned variant D rather than reverting to F');
         assert.deepEqual([reseededAlias.ExposureCount, reseededAlias.FirstExposedAt, reseededAlias.LastExposedAt], [0, null, null], 'reseed keeps ExposureCount = 0 on the retained alias');
+
+        // Cross-revision sticky principal: if a principal was promoted on C while current planned is E, reseed keeps BOTH principal and alias sticky on C.
+        const cPrincipal = { ...dAssignment, SubjectKind: 'Principal', SubjectKey: existingPromoted.SubjectKey, EntityID: WORLD_IDS.usersEntity, RecordID: WORLD_IDS.owner, PromotedFromVisitorID: dAssignment.VisitorID, SplitTestVariantID: WORLD_IDS.arms.teamPasses.C, ExposureCount: 2 };
+        const cAlias = { ...fAssignment, SplitTestVariantID: WORLD_IDS.arms.teamPasses.C, ExposureCount: 0, FirstExposedAt: null, LastExposedAt: null };
+        const firstPass = ReconcileSeedAssignments(WORLD_TRAFFIC.Assignments, [cPrincipal, cAlias]);
+        const secondPass = ReconcileSeedAssignments(WORLD_TRAFFIC.Assignments, firstPass.filter((r) => UUIDsEqual(r.ID, cPrincipal.ID) || UUIDsEqual(r.ID, cAlias.ID)));
+        for (const pass of [firstPass, secondPass]) {
+            assert.ok(UUIDsEqual(pass.find((r) => UUIDsEqual(r.ID, cPrincipal.ID)).SplitTestVariantID, WORLD_IDS.arms.teamPasses.C), 'promoted principal stays sticky on C');
+            const aliasRow = pass.find((r) => UUIDsEqual(r.ID, cAlias.ID));
+            assert.ok(UUIDsEqual(aliasRow.SplitTestVariantID, WORLD_IDS.arms.teamPasses.C), 'alias stays aligned to C across multiple reseeds');
+            assert.equal(aliasRow.ExposureCount, 0);
+        }
 
         const fSnapshot = mergedRows(db, 'SplitTestSnapshot').find((r) => UUIDsEqual(r.SplitTestID, WORLD_IDS.tests.teamPasses) && r.SplitTestGoalID === splitTest('teamPasses').Goals[0].ID && UUIDsEqual(r.SplitTestVariantID, WORLD_IDS.arms.teamPasses.F));
         const dSnapshot = mergedRows(db, 'SplitTestSnapshot').find((r) => UUIDsEqual(r.SplitTestID, WORLD_IDS.tests.teamPasses) && r.SplitTestGoalID === splitTest('teamPasses').Goals[0].ID && UUIDsEqual(r.SplitTestVariantID, WORLD_IDS.arms.teamPasses.D));
@@ -1197,6 +1238,6 @@ describe('Web Studio world: seed ownership, reseeding and visitor → principal 
         assert.equal(fSnapshot.AssignedCount, baseOutcomes.find((a) => a.Key === 'F').Assigned - 1, 'snapshot reflects alias moving off arm F');
         assert.equal(fSnapshot.ExposedCount, baseOutcomes.find((a) => a.Key === 'F').Exposed - 1, 'snapshot reflects zero exposure on the moved alias');
         assert.equal(dSnapshot.AssignedCount, baseOutcomes.find((a) => a.Key === 'D').Assigned + 1, 'snapshot reflects alias moving onto arm D');
-        assert.equal(dSnapshot.ExposedCount, baseOutcomes.find((a) => a.Key === 'D').Exposed, 'zero-exposure alias does not inflate D ExposedCount');
+        assert.equal(dSnapshot.ExposedCount, baseOutcomes.find((a) => a.Key === 'D').Exposed - 1, 'same-variant merge transfers exposure onto the principal and zeros the retained secondary alias');
     });
 });

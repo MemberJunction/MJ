@@ -412,24 +412,52 @@ for (const platform of ['sqlserver', 'postgresql']) {
       assert.equal(countMjMeetWorldRecords(await readMjMeetWorld(db)), 0);
     });
 
-    it('never deletes a row inserted concurrently before INSERT collides on primary key', async t => {
+    it('never deletes a row inserted concurrently before INSERT collides on primary key (including wrapped errors)', async t => {
+      for (const wrapped of [false, true]) {
+        const db = database(t);
+        const query = db.query;
+        let userInserts = 0;
+        let collided = false;
+        db.query = async (sql, params) => {
+          if (sql.startsWith('INSERT INTO') && /\.(?:\[User\]|"User") /.test(sql) && ++userInserts === 2 && !collided) {
+            collided = true;
+            // Simulate a concurrent writer committing Users[1] with a different Email between readMjMeetWorld and INSERT.
+            const foreign = params.slice();
+            foreign[4] = 'concurrent-writer@meet.northstar-demo.example';
+            await query(sql, foreign);
+            if (wrapped) {
+              try {
+                return await query(sql, params);
+              } catch (cause) {
+                throw new Error('Query failed', { cause });
+              }
+            }
+          }
+          return query(sql, params);
+        };
+        await assert.rejects(runMjMeetWorldCheck(db), wrapped ? /Query failed/ : /UNIQUE constraint failed/);
+        assert.equal(collided, true);
+        const surviving = await readMjMeetWorld(db);
+        assert.equal(surviving.Users.length, 1, `concurrently committed User row must survive (wrapped=${wrapped})`);
+        assert.equal(surviving.Users[0].ID, world.Users[1].ID);
+      }
+    });
+
+    it('redacts raw DB field values (such as Email) when a borrowed Meet row mismatches the seed', async t => {
       const db = database(t);
-      const query = db.query;
-      let userInserts = 0;
-      let collided = false;
-      db.query = async (sql, params) => {
-        if (sql.startsWith('INSERT INTO') && /\.(?:\[User\]|"User") /.test(sql) && ++userInserts === 2 && !collided) {
-          collided = true;
-          // Simulate a concurrent writer committing Users[1] between readMjMeetWorld and INSERT.
-          await query(sql, params);
-        }
-        return query(sql, params);
-      };
-      await assert.rejects(runMjMeetWorldCheck(db), /UNIQUE constraint failed/);
-      assert.equal(collided, true);
-      const surviving = await readMjMeetWorld(db);
-      assert.equal(surviving.Users.length, 1, 'concurrently committed User row must not be deleted');
-      assert.equal(surviving.Users[0].ID, world.Users[1].ID);
+      await SeedMjMeetWorld(db);
+      const pg = platform === 'postgresql';
+      const sentinel = 'sensitive-leak-probe@example.invalid';
+      await db.query(
+        `UPDATE ${pg ? '"__mj"."User"' : '[__mj].[User]'} SET ${pg ? '"Email" = $1' : '[Email] = @p1'} WHERE ${pg ? '"ID" = $2' : '[ID] = @p2'}`,
+        [sentinel, world.Users[0].ID],
+      );
+      await assert.rejects(runMjMeetWorldCheck(db), error => {
+        assert.match(error.message, /Users\[.*\] differed on field\(s\) \[Email\]/);
+        assert.equal(error.message.includes(sentinel), false, 'assertion error must not echo raw DB email');
+        assert.equal(error.message.includes(world.Users[0].Email), false, 'assertion error must not echo fixture email');
+        return true;
+      });
     });
   });
 }

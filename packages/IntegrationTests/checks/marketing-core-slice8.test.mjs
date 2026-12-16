@@ -776,10 +776,22 @@ describe('Marketing Core cross-pillar check: 6-arm team-pass bandit', () => {
 
     const withoutExpose = crossPillarTraffic();
     withoutExpose.Events = withoutExpose.Events.filter((e) => !(UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Split Test Expose'));
-    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: withoutExpose }), /Split Test Expose count \(0\) matches assignment exposures/);
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: withoutExpose }), /Split Test Expose count matches assignment exposures/);
 
     const withoutStart = crossPillarTraffic();
     withoutStart.Events = withoutStart.Events.filter((e) => !(UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Checkout Start'));
     await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: withoutStart }), /Checkout Start funnel \(0\) covers completes \+ errors/);
+
+    const badOrder = crossPillarTraffic();
+    const complete = badOrder.Events.find((e) => UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Checkout Complete');
+    const start = badOrder.Events.find((e) => UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Checkout Start' && UUIDsEqual(e.VisitorID, complete.VisitorID));
+    start.OccurredAt = new Date(complete.OccurredAt.getTime() + 60_000);
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: badOrder }), /preceded by a Checkout Start/);
+
+    const wrongVariant = crossPillarTraffic();
+    const complete2 = wrongVariant.Events.find((e) => UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Checkout Complete');
+    const start2 = wrongVariant.Events.find((e) => UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Checkout Start' && UUIDsEqual(e.VisitorID, complete2.VisitorID));
+    start2.SplitTestVariantID = teamPassArmID('A');
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: wrongVariant }), /preceded by a Checkout Start/);
   });
 });

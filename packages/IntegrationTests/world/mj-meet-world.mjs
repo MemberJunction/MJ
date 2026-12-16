@@ -293,15 +293,32 @@ async function setActiveRun(db, transcript, runID) {
   );
 }
 
-function isConstraintError(error) {
+const CONSTRAINT_ERROR_PATTERN = /UNIQUE constraint failed|PRIMARY KEY constraint failed|FOREIGN KEY constraint failed|CHECK constraint failed|NOT NULL constraint failed|duplicate key|violates (?:unique|foreign key|check|not-null) constraint|Violation of (?:PRIMARY|UNIQUE) KEY constraint/i;
+
+function isDirectConstraintError(error) {
   if (!error || typeof error !== 'object') return false;
   const code = String(error.code ?? '');
   const number = Number(error.number ?? error.errcode ?? NaN);
   if (code.startsWith('23')) return true;
   if ([2627, 2601, 547, 515].includes(number)) return true;
   if (code === 'ERR_SQLITE_ERROR' && [19, 275, 531, 787, 1043, 1299, 1555, 1811, 2067, 2579, 2835, 3091].includes(number)) return true;
-  const message = String(error.message ?? '');
-  return /UNIQUE constraint failed|PRIMARY KEY constraint failed|FOREIGN KEY constraint failed|CHECK constraint failed|NOT NULL constraint failed|duplicate key|violates (?:unique|foreign key|check|not-null) constraint|Violation of (?:PRIMARY|UNIQUE) KEY constraint/i.test(message);
+  return CONSTRAINT_ERROR_PATTERN.test(String(error.message ?? ''));
+}
+
+function isConstraintError(error) {
+  const queue = [error];
+  const seen = new Set();
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (!current || typeof current !== 'object' || seen.has(current)) continue;
+    seen.add(current);
+    if (isDirectConstraintError(current)) return true;
+    if (current.cause) queue.push(current.cause);
+    if (current.originalError) queue.push(current.originalError);
+    if (Array.isArray(current.precedingErrors)) queue.push(...current.precedingErrors);
+    if (Array.isArray(current.errors)) queue.push(...current.errors);
+  }
+  return false;
 }
 
 // A check borrows existing rows read-only. Standalone seeding can still repair

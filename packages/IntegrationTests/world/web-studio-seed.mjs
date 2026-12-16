@@ -52,7 +52,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { GroupByUUID, UUIDsEqual } from '../../MJGlobal/dist/index.js';
+import { GroupByUUID, UUIDSet, UUIDsEqual } from '../../MJGlobal/dist/index.js';
 // The same canonical `SplitTestAssignment.SubjectKey` formatter the SplitTestEngine assigns, promotes and matches with.
 import { FormatCanonicalSubjectKey } from '../../SplitTestsClient/dist/index.js';
 
@@ -99,6 +99,16 @@ export function DeterministicUUID(name) {
 /** 64-char synthetic visitor key digest (never a hash of a real browser key). */
 function visitorKeyHash(name) {
     return createHash('sha256').update(`mj-web-studio-visitor-key:${name}`).digest('hex');
+}
+
+/** FNV-1a deterministic seed matching `StatisticsEngine.HashStringToSeed` (so persisted snapshots match the engine). */
+export function HashStringToSeed(input) {
+    let hash = 2166136261;
+    for (let i = 0; i < input.length; i++) {
+        hash ^= input.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    return hash >>> 0;
 }
 
 /** Mulberry32 — deterministic uniform PRNG in (0, 1). */
@@ -407,10 +417,10 @@ export const WEB_STUDIO_WORLD = Object.freeze({
         },
         Variants: [
             { ID: id('variant:teamPasses:A'), VariantKey: 'A', Name: 'Standard Team Seat Grid', IsControl: true, IsHoldout: false, TrafficWeight: 5, ConversionRate: 0.065, BounceRate: 0.44, CheckoutErrorRate: 0.01 },
-            { ID: id('variant:teamPasses:B'), VariantKey: 'B', Name: 'Volume Tier Calculator', IsControl: false, IsHoldout: false, TrafficWeight: 5.035, ConversionRate: 0.095, BounceRate: 0.39, CheckoutErrorRate: 0.012 },
-            { ID: id('variant:teamPasses:C'), VariantKey: 'C', Name: 'Executive ROI Brief + 5-Pack', IsControl: false, IsHoldout: false, TrafficWeight: 8.528, ConversionRate: 0.139, BounceRate: 0.35, CheckoutErrorRate: 0.009 },
-            { ID: id('variant:teamPasses:D'), VariantKey: 'D', Name: 'Interactive Seat Bundler + Priority Workshop', IsControl: false, IsHoldout: false, TrafficWeight: 71.437, ConversionRate: 0.185, BounceRate: 0.28, CheckoutErrorRate: 0.008 },
-            { ID: id('variant:teamPasses:E'), VariantKey: 'E', Name: 'All-Inclusive VIP Team Pass', IsControl: false, IsHoldout: false, TrafficWeight: 5, ConversionRate: 0.082, BounceRate: 0.41, CheckoutErrorRate: 0.014 },
+            { ID: id('variant:teamPasses:B'), VariantKey: 'B', Name: 'Volume Tier Calculator', IsControl: false, IsHoldout: false, TrafficWeight: 5.021, ConversionRate: 0.095, BounceRate: 0.39, CheckoutErrorRate: 0.012 },
+            { ID: id('variant:teamPasses:C'), VariantKey: 'C', Name: 'Executive ROI Brief + 5-Pack', IsControl: false, IsHoldout: false, TrafficWeight: 7.534, ConversionRate: 0.138, BounceRate: 0.35, CheckoutErrorRate: 0.009 },
+            { ID: id('variant:teamPasses:D'), VariantKey: 'D', Name: 'Interactive Seat Bundler + Priority Workshop', IsControl: false, IsHoldout: false, TrafficWeight: 72.438, ConversionRate: 0.185, BounceRate: 0.28, CheckoutErrorRate: 0.008 },
+            { ID: id('variant:teamPasses:E'), VariantKey: 'E', Name: 'All-Inclusive VIP Team Pass', IsControl: false, IsHoldout: false, TrafficWeight: 5.007, ConversionRate: 0.082, BounceRate: 0.41, CheckoutErrorRate: 0.014 },
             { ID: id('variant:teamPasses:F'), VariantKey: 'F', Name: 'Early-Bird Invoice Request Path', IsControl: false, IsHoldout: false, TrafficWeight: 5, ConversionRate: 0.052, BounceRate: 0.47, CheckoutErrorRate: 0.018 },
         ],
         Goals: [
@@ -1170,7 +1180,8 @@ function addHeroPerson(ctx, hero, person, index) {
     const utm = person.Named ? (UTM_MIX.find((u) => u.UTMSource === person.Named.UTMSource) ?? UTM_MIX[0]) : pickUtm(rand());
     const jurisdiction = person.Named?.Jurisdiction ?? pickJurisdiction(rand());
     const visitorID = id(`visitor:${person.Key}`);
-    ctx.visitors.push(buildHeroVisitorRow(ctx, person, visitorID, assignedAt, utm, jurisdiction));
+    const visitor = buildHeroVisitorRow(ctx, person, visitorID, assignedAt, utm, jurisdiction);
+    ctx.visitors.push(visitor);
     if (person.Kind === 'crawler') {
         addCrawlerEvents(ctx, visitorID, assignedAt, arm);
         return;
@@ -1178,12 +1189,12 @@ function addHeroPerson(ctx, hero, person, index) {
     const exposed = arm !== 'H' && (person.Named || person.Kind === 'showcase' ? true : rand() < 0.93);
     const firstExposedAt = exposed ? assignedAt + (2 + rand() * 20) * SECOND_MS : null;
     const exposureTimes = exposed ? heroExposureTimes(ctx, person, firstExposedAt, 1 + Math.floor(rand() * 3)) : [];
-    // ExposureCount, FirstExposedAt and LastExposedAt are exactly the `Split Test Expose` events emitted below.
-    ctx.assignments.push(assignmentRow(ctx, 'hero', arm, person.Key, visitorID, {
+    const assignment = assignmentRow(ctx, 'hero', arm, person.Key, visitorID, {
         AssignedAt: new Date(assignedAt), FirstExposedAt: exposed ? new Date(exposureTimes[0]) : null,
         LastExposedAt: exposed ? new Date(exposureTimes[exposureTimes.length - 1]) : null, ExposureCount: exposureTimes.length,
-    }));
-    const visit = { person, visitorID, assignedAt, firstExposedAt, exposureTimes, arm, utm, rand, ramp: 0.8 + 0.4 * progress };
+    });
+    ctx.assignments.push(assignment);
+    const visit = { person, visitor, assignment, visitorID, assignedAt, firstExposedAt, exposureTimes, arm, utm, rand, ramp: 0.8 + 0.4 * progress };
     if (arm === 'H') addHoldoutVisitEvents(ctx, visit);
     else addHeroVisitEvents(ctx, visit);
 }
@@ -1248,7 +1259,7 @@ function addAdEntryEvent(ctx, v, landing) {
 }
 
 function addHeroVisitEvents(ctx, v) {
-    const { person, assignedAt, firstExposedAt, arm, rand } = v;
+    const { person, visitor, assignment, assignedAt, firstExposedAt, arm, rand } = v;
     const landing = heroLanding(ctx, v, arm);
     const principal = principalOf(ctx, person);
     const at = (ms) => new Date(Math.min(heroEventCeiling(ctx), ms));
@@ -1256,18 +1267,27 @@ function addHeroVisitEvents(ctx, v) {
     if (person.Named?.AdEntry) addAdEntryEvent(ctx, v, landing);
     ctx.events.push(eventRow(ctx, `${person.Key}:view`, { ...landing, ...principal, EventType: 'Page View', OccurredAt: at(assignedAt) }));
     if (firstExposedAt == null) return;
-    v.exposureTimes.forEach((exposedAt, k) => {
-        ctx.events.push(eventRow(ctx, k === 0 ? `${person.Key}:expose` : `${person.Key}:expose:${k}`, { ...landing, ...principal, EventType: 'Split Test Expose', Properties: { ExposureNumber: k + 1 }, OccurredAt: new Date(exposedAt) }));
-    });
     const rate = WEB_STUDIO_WORLD.variants.find((x) => x.VariantKey === arm).ConversionRate * v.ramp;
     const willConvert = person.Named ? person.Named.Key !== 'theo' : rand() < rate;
+    const willBounce = !willConvert && rand() < 0.44;
+    // Bounced visitors leave cleanly at +9s without repeat exposures or downstream page views.
+    const exposureTimes = willBounce ? [v.exposureTimes[0]] : v.exposureTimes;
+    assignment.LastExposedAt = new Date(exposureTimes[exposureTimes.length - 1]);
+    assignment.ExposureCount = exposureTimes.length;
+    exposureTimes.forEach((exposedAt, k) => {
+        ctx.events.push(eventRow(ctx, k === 0 ? `${person.Key}:expose` : `${person.Key}:expose:${k}`, { ...landing, ...principal, EventType: 'Split Test Expose', Properties: { ExposureNumber: k + 1 }, OccurredAt: new Date(exposedAt) }));
+    });
     if (willConvert) {
         const submitAt = firstExposedAt + (3 + rand() * 40) * pace * MINUTE_MS;
         ctx.events.push(eventRow(ctx, `${person.Key}:form-start`, { ...landing, ...principal, EventType: 'Form Start', OccurredAt: at(submitAt - 2 * pace * MINUTE_MS) }));
         ctx.events.push(eventRow(ctx, `${person.Key}:form-submit`, { ...landing, ...principal, EventType: 'Form Submit', Properties: JSON.stringify({ FormKey: 'pk_northstar_summit_2027_registration' }), OccurredAt: at(submitAt) }));
         addCheckoutEvents(ctx, person, landing, principal, submitAt, rand, at, pace);
-    } else if (rand() < 0.44) {
-        ctx.events.push(eventRow(ctx, `${person.Key}:bounce`, { ...landing, ...principal, EventType: 'Custom', Properties: JSON.stringify({ EventName: 'bounce', DwellSeconds: Math.round(3 + rand() * 9) }), OccurredAt: at(firstExposedAt + 9 * SECOND_MS) }));
+    } else if (willBounce) {
+        const bounceAt = at(firstExposedAt + 9 * SECOND_MS);
+        visitor.LastSeenAt = bounceAt;
+        if (visitor.LastTouchAttribution) visitor.LastTouchAttribution = JSON.stringify({ ...JSON.parse(visitor.LastTouchAttribution), CapturedAt: bounceAt.toISOString(), PageURL: WebStudioPageURL('landing') });
+        ctx.events.push(eventRow(ctx, `${person.Key}:bounce`, { ...landing, ...principal, EventType: 'Custom', Properties: JSON.stringify({ EventName: 'bounce', DwellSeconds: Math.round(3 + rand() * 9) }), OccurredAt: bounceAt }));
+        return;
     }
     if (rand() < 0.35 || person.Kind !== 'traffic') {
         ctx.events.push(eventRow(ctx, `${person.Key}:agenda`, { VisitorID: v.visitorID, ...principal, EventType: 'Page View', SourceEntityID: ctx.ids.pagesEntity, SourceRecordID: ctx.ids.pages.agenda, PageURL: WebStudioPageURL('agenda'), SessionID: landing.SessionID, OccurredAt: at(firstExposedAt + (5 + rand() * 50) * pace * MINUTE_MS) }));
@@ -1280,7 +1300,7 @@ function addHeroVisitEvents(ctx, v) {
  * no-test can be measured over assigned visitors.
  */
 function addHoldoutVisitEvents(ctx, v) {
-    const { person, assignedAt, rand } = v;
+    const { person, visitor, assignedAt, rand } = v;
     const landing = heroLanding(ctx, v, 'H');
     const at = (ms) => new Date(Math.min(ctx.now - 30 * SECOND_MS, ms));
     ctx.events.push(eventRow(ctx, `${person.Key}:view`, { ...landing, EventType: 'Page View', OccurredAt: at(assignedAt) }));
@@ -1290,7 +1310,10 @@ function addHoldoutVisitEvents(ctx, v) {
         ctx.events.push(eventRow(ctx, `${person.Key}:form-start`, { ...landing, EventType: 'Form Start', OccurredAt: at(submitAt - 2 * MINUTE_MS) }));
         ctx.events.push(eventRow(ctx, `${person.Key}:form-submit`, { ...landing, EventType: 'Form Submit', Properties: JSON.stringify({ FormKey: 'pk_northstar_summit_2027_registration' }), OccurredAt: at(submitAt) }));
     } else if (rand() < 0.4) {
-        ctx.events.push(eventRow(ctx, `${person.Key}:bounce`, { ...landing, EventType: 'Custom', Properties: JSON.stringify({ EventName: 'bounce', DwellSeconds: Math.round(3 + rand() * 9) }), OccurredAt: at(assignedAt + 9 * SECOND_MS) }));
+        const bounceAt = at(assignedAt + 9 * SECOND_MS);
+        visitor.LastSeenAt = bounceAt;
+        if (visitor.LastTouchAttribution) visitor.LastTouchAttribution = JSON.stringify({ ...JSON.parse(visitor.LastTouchAttribution), CapturedAt: bounceAt.toISOString(), PageURL: WebStudioPageURL('landing') });
+        ctx.events.push(eventRow(ctx, `${person.Key}:bounce`, { ...landing, EventType: 'Custom', Properties: JSON.stringify({ EventName: 'bounce', DwellSeconds: Math.round(3 + rand() * 9) }), OccurredAt: bounceAt }));
     }
 }
 
@@ -2098,16 +2121,20 @@ async function seedTraffic(db, refs, now) {
     await upsert(db, 'SplitTestAssignment', reconciledAssignments);
     await upsert(db, 'EngagementEvent', traffic.Events);
     await pruneStaleEvents(db, traffic);
-    const reconciledTraffic = { ...traffic, Assignments: reconciledAssignments };
-    const outcomes = Object.fromEntries(ListWebStudioSplitTests().map((t) => [t.Key, CountSplitTestOutcomes(reconciledTraffic, t.Key, ids)]));
+    // Include surviving non-seed assignments (such as an existing principal that absorbed a merged seed visitor) so snapshots match the live table.
+    const reconciledIDs = new UUIDSet(reconciledAssignments.map((a) => a.ID));
+    const testIDSet = new UUIDSet(Object.values(refs.tests).map((t) => t.testID));
+    const liveAssignments = [...reconciledAssignments, ...existingAssignments.filter((a) => !reconciledIDs.Has(a.ID) && testIDSet.Has(a.SplitTestID))];
+    const liveTraffic = { ...traffic, Assignments: liveAssignments };
+    const outcomes = Object.fromEntries(ListWebStudioSplitTests().map((t) => [t.Key, CountSplitTestOutcomes(liveTraffic, t.Key, ids)]));
     await seedSnapshots(db, refs, outcomes, now);
-    return { traffic: reconciledTraffic, outcomes };
+    return { traffic: liveTraffic, outcomes };
 }
 
 /** Every existing assignment of the seed's split tests OR carrying one of the seed's deterministic IDs. */
 async function loadExistingAssignments(db, testIDs, plannedIDs) {
     const rows = await db.exec(
-        `SELECT ID, SplitTestID, SubjectKind, SubjectKey, VisitorID, EntityID, RecordID, PromotedFromVisitorID, SplitTestVariantID, ExposureCount, FirstExposedAt, LastExposedAt FROM ${db.table('SplitTestAssignment')}
+        `SELECT ID, SplitTestID, SubjectKind, SubjectKey, VisitorID, EntityID, RecordID, PromotedFromVisitorID, SplitTestVariantID, AssignmentSource, AssignedAt, ExposureCount, FirstExposedAt, LastExposedAt FROM ${db.table('SplitTestAssignment')}
          WHERE SplitTestID IN (SELECT CAST([value] AS UNIQUEIDENTIFIER) FROM OPENJSON(@tests))
             OR ID IN (SELECT CAST([value] AS UNIQUEIDENTIFIER) FROM OPENJSON(@ids))`,
         { tests: JSON.stringify(testIDs), ids: JSON.stringify(plannedIDs) },
@@ -2119,6 +2146,12 @@ const sameSubjectKey = (a, b) => a != null && b != null && String(a).toLowerCase
 
 /** True when `existing` is the planned row after SplitTestEngine promoted its visitor to a principal / user. */
 const isPromotionOf = (existing, planned) => existing.SubjectKind !== 'Visitor' && UUIDsEqual(existing.SplitTestID, planned.SplitTestID) && existing.PromotedFromVisitorID != null && UUIDsEqual(existing.PromotedFromVisitorID, planned.VisitorID);
+
+const pickBoundaryDate = (a, b, latest) => {
+    if (a == null) return b ?? null;
+    if (b == null) return a;
+    return (latest ? new Date(a) >= new Date(b) : new Date(a) <= new Date(b)) ? a : b;
+};
 
 /** True when `owned` is a secondary visitor row retained & aligned as a zero-exposure alias to an already-promoted principal. */
 function isAlignedAliasOf(owned, planned, promotedPrincipalsForTest) {
@@ -2134,8 +2167,16 @@ function reconcileByID(planned, owned, promotedPrincipalsForTest) {
         throw new Error(`Refusing to overwrite non-seed SplitTestAssignment row '${owned.ID}': it belongs to split test '${owned.SplitTestID}', not '${planned.SplitTestID}'.`);
     }
     if (isPromotionOf(owned, planned)) {
-        // Keep the engine's promotion (principal identity) — reseeding refreshes only the measured columns.
-        return { ...planned, SubjectKind: owned.SubjectKind, SubjectKey: owned.SubjectKey, EntityID: owned.EntityID, RecordID: owned.RecordID, PromotedFromVisitorID: owned.PromotedFromVisitorID };
+        // Keep the engine's promoted subject, sticky variant, and any higher engine-merged exposure counts.
+        const ownedExp = owned.ExposureCount != null ? Number(owned.ExposureCount) : null;
+        return {
+            ...planned,
+            SplitTestVariantID: owned.SplitTestVariantID ?? planned.SplitTestVariantID,
+            SubjectKind: owned.SubjectKind, SubjectKey: owned.SubjectKey, EntityID: owned.EntityID, RecordID: owned.RecordID, PromotedFromVisitorID: owned.PromotedFromVisitorID,
+            ExposureCount: ownedExp != null ? Math.max(ownedExp, planned.ExposureCount ?? 0) : planned.ExposureCount,
+            FirstExposedAt: pickBoundaryDate(owned.FirstExposedAt, planned.FirstExposedAt, false),
+            LastExposedAt: pickBoundaryDate(owned.LastExposedAt, planned.LastExposedAt, true),
+        };
     }
     if (isAlignedAliasOf(owned, planned, promotedPrincipalsForTest)) {
         return { ...planned, SplitTestVariantID: owned.SplitTestVariantID, ExposureCount: 0, FirstExposedAt: null, LastExposedAt: null };
@@ -2179,20 +2220,56 @@ export function ReconcileSeedAssignments(planned, existing) {
         .filter(Boolean);
 }
 
-const LEGACY_ORIGIN_NEXT_EVENT_SUFFIXES = ['view', 'expose', 'form-start', 'form-submit', 'checkout-start', 'checkout-error', 'checkout-complete', 'bounce', 'agenda'];
 const LEGACY_ORIGIN_NEXT_PROPERTY_KEYS = new Set(['FormKey', 'EventName', 'Code', 'Item', 'DwellSeconds', 'UserAgentClass']);
 const LEGACY_ORIGIN_NEXT_EVENT_NAMES = new Set(['bounce', 'checkout-error']);
 let cachedLegacyOriginNextEventIDs = null;
 
+/** Exact 3,223 deterministic event IDs produced by `origin/next`'s pre-marker Web Studio seed (`rngSeed = 20270302`). */
 function legacyOriginNextEventIDs() {
     if (cachedLegacyOriginNextEventIDs) return cachedLegacyOriginNextEventIDs;
-    const keys = [];
-    for (let i = 0; i < 1100; i++) keys.push(`traffic-${i}`);
-    for (let i = 1; i <= 5; i++) keys.push(`anon-${i}`);
-    keys.push('elena', 'marcus', 'priya', 'theo', 'ana');
-    const set = new Set([id('event:crawler:view').toLowerCase(), id('event:crawler:expose').toLowerCase()]);
-    for (const k of keys) {
-        for (const s of LEGACY_ORIGIN_NEXT_EVENT_SUFFIXES) set.add(id(`event:${k}:${s}`).toLowerCase());
+    const rand = seededRandom(WEB_STUDIO_WORLD.rngSeed);
+    const rates = [0.092, 0.131];
+    const roster = [
+        ...Array.from({ length: 1100 }, (_, i) => ({ Key: `traffic-${i}`, Kind: 'traffic' })),
+        ...Array.from({ length: 6 }, (_, i) => ({ Key: `anon-${i + 1}`, Kind: i === 5 ? 'crawler' : 'showcase' })),
+        ...['elena', 'marcus', 'priya', 'theo', 'ana'].map((Key) => ({ Key, Kind: 'named' })),
+    ];
+    const set = new Set();
+    const emit = (k) => set.add(id(`event:${k}`).toLowerCase());
+    for (const person of roster) {
+        if (person.Kind === 'traffic') rand();
+        const arm = rand() < 0.34 ? 0 : 1;
+        if (person.Kind !== 'named') pickUtm(rand());
+        if (person.Kind === 'crawler') {
+            emit('crawler:view');
+            emit('crawler:expose');
+            continue;
+        }
+        const exposed = person.Kind !== 'traffic' ? true : rand() < 0.93;
+        if (exposed) {
+            rand();
+            rand();
+        }
+        emit(`${person.Key}:view`);
+        if (!exposed) continue;
+        emit(`${person.Key}:expose`);
+        const willConvert = person.Kind === 'named' ? person.Key !== 'theo' : rand() < rates[arm];
+        if (willConvert) {
+            rand();
+            emit(`${person.Key}:form-start`);
+            emit(`${person.Key}:form-submit`);
+            if (rand() < 0.34 || person.Key === 'ana') {
+                emit(`${person.Key}:checkout-start`);
+                emit(rand() < 0.06 ? `${person.Key}:checkout-error` : `${person.Key}:checkout-complete`);
+            }
+        } else if (rand() < 0.44) {
+            emit(`${person.Key}:bounce`);
+            rand();
+        }
+        if (rand() < 0.35 || person.Kind !== 'traffic') {
+            emit(`${person.Key}:agenda`);
+            rand();
+        }
     }
     cachedLegacyOriginNextEventIDs = set;
     return set;
@@ -2260,11 +2337,11 @@ function snapshotAt(test, now) {
 
 async function seedSnapshots(db, refs, outcomes, now) {
     const rows = [];
-    ListWebStudioSplitTests().forEach((entry, ti) => {
+    ListWebStudioSplitTests().forEach((entry) => {
         const seeded = refs.tests[entry.Key];
         entry.Goals.forEach((goal, gi) => {
             const arms = outcomes[entry.Key][goal.Name];
-            const stats = ComputeArmStatistics(arms, goal.Direction, WEB_STUDIO_WORLD.rngSeed + ti * 1000 + gi);
+            const stats = ComputeArmStatistics(arms, goal.Direction, HashStringToSeed(`${seeded.testID}:${seeded.goalIDs[gi]}`));
             for (const arm of arms) {
                 const s = stats[arm.Key];
                 rows.push({
