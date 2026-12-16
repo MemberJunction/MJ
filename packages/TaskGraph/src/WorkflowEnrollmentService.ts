@@ -537,10 +537,11 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
         // The durable idempotency token: the subject's own activation identity when the source has one
         // (a list watcher's membership version), else the chunk's batch.
         const deliveryIdentity = subject.DeliveryID ?? ctx.Payload.BatchID;
+        const eligibilityMs = SubjectEligibilityTimestampMs(subject, ctx.DeliveryMs);
 
         // Cheap pre-filter against the chunk's bulk-loaded rows: an obvious skip needs no lock. Only
         // the verdict re-evaluated under the lock below is ever acted on.
-        const preliminary = EvaluateReenrollment(ctx.Policy, ctx.PriorBySubject.get(recordID) ?? [], baseKey, ctx.DeliveryMs, runIdentity, deliveryIdentity);
+        const preliminary = EvaluateReenrollment(ctx.Policy, ctx.PriorBySubject.get(recordID) ?? [], baseKey, ctx.DeliveryMs, runIdentity, deliveryIdentity, eligibilityMs);
         if (preliminary.Outcome === 'Skip') {
             ctx.Result.Skipped.push({ RecordID: recordID, Reason: preliminary.Reason });
             return;
@@ -552,16 +553,16 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
                 ctx.Provider,
                 ctx.ServiceUser,
                 EnrollmentSubjectLockResource(ctx.Payload.AgentID, ctx.Payload.SubjectEntityID, recordID, baseKey),
-                (lock) => this.enrollUnderSubjectLock(subject, recordID, baseKey, runIdentity, ctx, lock),
+                (lock) => this.enrollUnderSubjectLock(subject, recordID, baseKey, runIdentity, eligibilityMs, ctx, lock),
             );
         } catch (e) {
             const retryable = e instanceof EnrollmentAttemptRollback ? e.Retryable : true;
             outcome = { Kind: 'Failed', ErrorMessage: e instanceof Error ? e.message : String(e), Retryable: retryable };
         }
-        this.recordOutcome(recordID, outcome, ctx);
+        this.recordOutcome(recordID, baseKey, outcome, ctx);
     }
 
-    private recordOutcome(recordID: string, outcome: SubjectOutcome, ctx: ChunkContext): void {
+    private recordOutcome(recordID: string, baseKey: string, outcome: SubjectOutcome, ctx: ChunkContext): void {
         switch (outcome.Kind) {
             case 'Skipped':
                 ctx.Result.Skipped.push({ RecordID: recordID, Reason: outcome.Reason });
@@ -578,7 +579,7 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
                 const rows = ctx.PriorBySubject.get(recordID) ?? [];
                 rows.push({
                     ID: e.ID, SubjectRecordID: e.SubjectRecordID, Status: e.Status, ReenrollmentKey: e.ReenrollmentKey,
-                    RootTaskID: e.RootTaskID, EnrolledAt: e.EnrolledAt, CompletedAt: e.CompletedAt, DeliveryIdentity: outcome.DeliveryIdentity,
+                    RootTaskID: e.RootTaskID, EnrolledAt: e.EnrolledAt, CompletedAt: e.CompletedAt, DeliveryIdentity: outcome.DeliveryIdentity, BaseKey: baseKey,
                 });
                 ctx.PriorBySubject.set(recordID, rows);
                 return;
@@ -596,23 +597,24 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
         recordID: string,
         baseKey: string,
         runIdentity: string,
+        eligibilityMs: number,
         ctx: ChunkContext,
         lock: EnrollmentLockContext,
     ): Promise<SubjectOutcome> {
         const p = ctx.Payload;
         const fresh = await LoadPriorEnrollments(ctx.Provider, ctx.ServiceUser, p.AgentID, p.SubjectEntityID, [recordID]);
         const rawDeliveryIdentity = subject.DeliveryID ?? p.BatchID;
-        const decision = EvaluateReenrollment(ctx.Policy, fresh, baseKey, ctx.DeliveryMs, runIdentity, rawDeliveryIdentity);
+        const decision = EvaluateReenrollment(ctx.Policy, fresh, baseKey, ctx.DeliveryMs, runIdentity, rawDeliveryIdentity, eligibilityMs);
         if (decision.Outcome === 'Skip') return { Kind: 'Skipped', Reason: decision.Reason };
 
         const deliveryIdentity = NormalizeDeliveryIdentity(rawDeliveryIdentity);
         let enrollment: MJWorkflowEnrollmentEntity;
         if (decision.Outcome === 'Resume') {
-            const resumed = await this.resumeEnrollment(decision.EnrollmentID, deliveryIdentity, ctx);
+            const resumed = await this.resumeEnrollment(decision.EnrollmentID, decision.ReenrollmentKey, baseKey, deliveryIdentity, ctx);
             if ('Kind' in resumed) return resumed;
             enrollment = resumed.Enrollment;
         } else {
-            const inserted = await this.insertEnrollment(recordID, decision.ReenrollmentKey, deliveryIdentity, ctx);
+            const inserted = await this.insertEnrollment(recordID, decision.ReenrollmentKey, baseKey, deliveryIdentity, ctx);
             if ('Kind' in inserted) return inserted;
             enrollment = inserted.Enrollment;
         }
@@ -643,6 +645,7 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
     private async insertEnrollment(
         recordID: string,
         key: string,
+        baseKey: string,
         deliveryIdentity: string,
         ctx: ChunkContext,
     ): Promise<{ Enrollment: MJWorkflowEnrollmentEntity } | SubjectOutcome> {
@@ -656,7 +659,7 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
         enrollment.SourceListID = p.SourceListID;
         enrollment.Status = 'Active';
         enrollment.ReenrollmentKey = key;
-        enrollment.Configuration = SerializeEnrollmentConfiguration(p.Configuration, deliveryIdentity);
+        enrollment.Configuration = SerializeEnrollmentConfiguration(p.Configuration, deliveryIdentity, baseKey);
         enrollment.EnrolledAt = new Date();
         const saved = await SaveEnrollment(enrollment);
         if (saved.Success) return { Enrollment: enrollment };
@@ -667,17 +670,24 @@ export class WorkflowEnrollmentService extends BaseSingleton<WorkflowEnrollmentS
     /**
      * Re-arms an unlinked enrollment (start failed / worker died before link) for another start.
      *
-     * The row's journey definition is REPLACED by the recovering delivery's — `Configuration` (goal
-     * exits, policy, inputs, delivery identity), `EnrollmentSource` and `SourceListID` — and saved
-     * BEFORE the graph is compiled, so the stored goal-exit rules always describe the journey whose
-     * inputs the graph actually received. Keeping the old configuration next to new graph inputs
-     * would let the journey exit on the wrong conversion event.
+     * The row's journey definition is REPLACED by the recovering delivery's — `ReenrollmentKey`,
+     * `Configuration` (goal exits, policy, inputs, delivery identity, exact campaign base key),
+     * `EnrollmentSource` and `SourceListID` — and saved BEFORE the graph is compiled, so the stored
+     * goal-exit rules always describe the journey whose inputs the graph actually received. Keeping the
+     * old configuration next to new graph inputs would let the journey exit on the wrong conversion event.
      */
-    private async resumeEnrollment(enrollmentID: string, deliveryIdentity: string, ctx: ChunkContext): Promise<{ Enrollment: MJWorkflowEnrollmentEntity } | SubjectOutcome> {
+    private async resumeEnrollment(
+        enrollmentID: string,
+        newKey: string,
+        baseKey: string,
+        deliveryIdentity: string,
+        ctx: ChunkContext,
+    ): Promise<{ Enrollment: MJWorkflowEnrollmentEntity } | SubjectOutcome> {
         const p = ctx.Payload;
         const enrollment = await ReloadEnrollment(ctx.Provider, ctx.ServiceUser, enrollmentID);
         if (!enrollment || !IsResumableEnrollment(enrollment)) return { Kind: 'Skipped', Reason: 'DuplicateKey' };
-        enrollment.Configuration = SerializeEnrollmentConfiguration(p.Configuration, deliveryIdentity);
+        enrollment.ReenrollmentKey = newKey;
+        enrollment.Configuration = SerializeEnrollmentConfiguration(p.Configuration, deliveryIdentity, baseKey);
         enrollment.EnrollmentSource = p.EnrollmentSource;
         enrollment.SourceListID = p.SourceListID;
         enrollment.Status = 'Active';
@@ -832,6 +842,17 @@ function groupPriorBySubject(rows: ReadonlyArray<PriorEnrollmentRecord>): Map<st
 export function DeliveryTimestampMs(payload: Pick<WorkflowEnrollChunkPayload, 'PublishedAt'>, nowMs: number = Date.now()): number {
     const published = Date.parse(payload.PublishedAt ?? '');
     return Number.isFinite(published) ? published : nowMs;
+}
+
+/**
+ * The cooldown eligibility clock for one subject: uses the subject's `EventAt` when supplied (a list
+ * watcher's `__mj_UpdatedAt`), so idle late-commit rescans continue to evaluate cooldown as of the
+ * membership change rather than hours later; otherwise uses `deliveryMs`. Exported for tests.
+ */
+export function SubjectEligibilityTimestampMs(subject: Pick<WorkflowEnrollmentSubject, 'EventAt'>, deliveryMs: number): number {
+    if (!subject.EventAt) return deliveryMs;
+    const eventMs = Date.parse(subject.EventAt);
+    return Number.isFinite(eventMs) ? eventMs : deliveryMs;
 }
 
 /** Validates an `EnrollAudience` request; returns every problem found. Exported for tests. */

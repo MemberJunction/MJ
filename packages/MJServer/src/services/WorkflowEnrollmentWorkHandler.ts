@@ -173,6 +173,8 @@ function toSubject(raw: WorkJson): { Subject: WorkflowEnrollmentSubject } | { Er
     if (eventID !== undefined && typeof eventID !== 'string') return { Error: 'EnrollmentEventID must be a string.' };
     const deliveryID = rec['DeliveryID'];
     if (deliveryID !== undefined && typeof deliveryID !== 'string') return { Error: 'DeliveryID must be a string.' };
+    const eventAt = rec['EventAt'];
+    if (eventAt !== undefined && typeof eventAt !== 'string') return { Error: 'EventAt must be a string.' };
     const inputs = rec['ContextInputs'];
     if (inputs !== undefined && !asRecord(inputs)) return { Error: 'ContextInputs must be a JSON object.' };
     const inputRecord = asRecord(inputs);
@@ -181,6 +183,7 @@ function toSubject(raw: WorkJson): { Subject: WorkflowEnrollmentSubject } | { Er
         ...(typeof key === 'string' ? { ReenrollmentKey: key } : {}),
         ...(typeof eventID === 'string' ? { EnrollmentEventID: eventID } : {}),
         ...(typeof deliveryID === 'string' ? { DeliveryID: deliveryID } : {}),
+        ...(typeof eventAt === 'string' ? { EventAt: eventAt } : {}),
         ...(inputRecord ? { ContextInputs: { ...inputRecord } } : {}),
     };
     const problem = ValidateEnrollmentSubject(subject);

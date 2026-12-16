@@ -370,6 +370,7 @@ export class ListDeltaEnrollmentWatcher {
                 RecordID: row.RecordID,
                 EnrollmentEventID: row.ID,
                 DeliveryID: MembershipDeliveryID(request.ListID, request.AgentID, request.ReenrollmentKey, row),
+                EventAt: new Date(updatedMs(row)).toISOString(),
             })),
             EnrollmentSource: 'List',
             SourceListID: request.ListID,

@@ -349,6 +349,26 @@ describe('WorkflowEnrollmentService.EnrollAudience + ProcessEnrollmentChunk — 
         expect(world.Enrollments.map((e) => e.ReenrollmentKey).sort()).toEqual(['spring', 'spring:vip']);
     });
 
+    it('R4-1: Once campaign keys carrying policy-shaped suffixes (spring:run:vip, spring:cd:123, spring:run:<uuid>) never collide with spring', async () => {
+        const pairs: Array<[string, string]> = [
+            ['spring:run:vip', 'spring'],
+            ['spring:cd:123', 'spring'],
+            [`spring:run:${randomUUID()}`, 'spring'],
+        ];
+        for (const [idx, [first, second]] of pairs.entries()) {
+            const recordID = `r4-1-contact-${idx}`;
+            await enroll({
+                Subjects: [
+                    { RecordID: recordID, ReenrollmentKey: first },
+                    { RecordID: recordID, ReenrollmentKey: second },
+                ],
+            });
+            const [result] = await processAll();
+            expect(result.StartedGraphCount, `${first} -> ${second}`).toBe(2);
+            expect(result.Skipped, `${first} -> ${second}`).toEqual([]);
+        }
+    });
+
     it('Multiple: blocks a second run while one is live, allows it once the first has settled', async () => {
         const config = { ReenrollmentPolicy: 'Multiple' as const };
         await enroll({ Configuration: config });
@@ -911,6 +931,18 @@ describe('workflow-enrollment-policy (pure rules behind EnrollAudience)', () => 
         expect(EvaluateReenrollment(once, [unlinkedFailed], 'default', Date.now(), 'b')).toEqual({ Outcome: 'Resume', ReenrollmentKey: 'default', EnrollmentID: unlinkedFailed.ID });
         expect(EvaluateReenrollment(once, [prior({ Status: 'Failed' })], 'default', Date.now(), 'b')).toEqual({ Outcome: 'Skip', Reason: 'DuplicateKey' });
         expect(EvaluateReenrollment(once, [prior({ Status: 'Exited Goal', RootTaskID: null })], 'default', Date.now(), 'b')).toEqual({ Outcome: 'Skip', Reason: 'DuplicateKey' });
+    });
+
+    it('R4-3: resumes an unlinked Failed cooldown enrollment matched by DeliveryIdentity even across window boundaries', () => {
+        const cooldown = ResolveReenrollmentPolicy({ ReenrollmentPolicy: 'Cooldown', CooldownHours: 1 });
+        const delivery = 'D1000000-0000-4000-8000-000000000001';
+        const unlinkedFailed = prior({ Status: 'Failed', RootTaskID: null, ReenrollmentKey: 'default:cd:0', DeliveryIdentity: delivery });
+        const t2HoursLater = 2 * 3_600_000;
+        expect(EvaluateReenrollment(cooldown, [unlinkedFailed], 'default', t2HoursLater, 'new-batch', delivery)).toEqual({
+            Outcome: 'Resume',
+            ReenrollmentKey: 'default:cd:2',
+            EnrollmentID: unlinkedFailed.ID,
+        });
     });
 
     it('recognizes unique violations from SQL Server and PostgreSQL, and nothing else', () => {

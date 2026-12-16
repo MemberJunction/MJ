@@ -169,6 +169,14 @@ export function KeyDerivesFromBase(storedKey: string, baseKey: string): boolean 
     return false;
 }
 
+/** Whether a prior row belongs to campaign `baseKey`: prefers the exact recorded `BaseKey`, falling back to suffix parsing for legacy rows. */
+export function RowBelongsToCampaign(row: Pick<PriorEnrollmentRow, 'ReenrollmentKey' | 'BaseKey'>, baseKey: string): boolean {
+    if (row.BaseKey !== undefined && row.BaseKey !== null && row.BaseKey !== '') {
+        return row.BaseKey === baseKey;
+    }
+    return KeyDerivesFromBase(row.ReenrollmentKey, baseKey);
+}
+
 /** Whether an enrollment status is still live. */
 export function IsLiveEnrollmentStatus(status: WorkflowEnrollmentStatus): boolean {
     return LIVE_ENROLLMENT_STATUSES.includes(status);
@@ -177,8 +185,8 @@ export function IsLiveEnrollmentStatus(status: WorkflowEnrollmentStatus): boolea
 /**
  * Whether a prior row is an enrollment whose graph was never created and linked — inserted by a
  * delivery whose graph start failed (`Failed`, no root) or whose worker died between insert and link
- * (`Active`, no root). Such a row is RESUMED by the next delivery of the same key rather than counted
- * as a duplicate; otherwise one transient start failure would consume the key forever.
+ * (`Active`, no root). Such a row is RESUMED by the next delivery of the same key or delivery identity
+ * rather than counted as a duplicate; otherwise one transient start failure would consume the key forever.
  *
  * A graph that ran and failed always has a `RootTaskID`, so it is never mistaken for one of these.
  */
@@ -200,31 +208,35 @@ export function EvaluateReenrollment(
     nowMs: number,
     runIdentity: string,
     deliveryIdentity?: string,
+    cooldownEvalMs: number = nowMs,
 ): ReenrollmentDecision {
     const key = BuildReenrollmentKey(policy, baseKey, nowMs, runIdentity);
-    const related = priorRows.filter((r) => KeyDerivesFromBase(r.ReenrollmentKey, baseKey));
+    const related = priorRows.filter((r) => RowBelongsToCampaign(r, baseKey));
     const sameKey = related.find((r) => r.ReenrollmentKey === key);
     if (sameKey && !IsResumableEnrollment(sameKey)) return { Outcome: 'Skip', Reason: 'DuplicateKey' };
-    const others = related.filter((r) => r !== sameKey);
-    // The same DELIVERY (the subject's DeliveryID, else its batch) already produced an enrollment for
-    // this subject under another key (a late republish after the queue ledger expired, a list rescan of
-    // an unchanged membership) — the durable idempotency token says "already done".
-    if (deliveryIdentity && others.some((r) => SameDeliveryIdentity(r.DeliveryIdentity, deliveryIdentity))) {
+    const sameDelivery = deliveryIdentity
+        ? related.find((r) => SameDeliveryIdentity(r.DeliveryIdentity, deliveryIdentity))
+        : undefined;
+    if (sameDelivery && !IsResumableEnrollment(sameDelivery)) {
         return { Outcome: 'Skip', Reason: 'DuplicateDelivery' };
     }
-    if (sameKey) {
+    const resumable =
+        (sameKey && IsResumableEnrollment(sameKey) ? sameKey : null) ??
+        (sameDelivery && IsResumableEnrollment(sameDelivery) ? sameDelivery : null);
+    if (resumable) {
         // Recovering a never-started row must not start a SECOND live run, nor a run inside a cooldown.
         // Other never-started rows are not running (they are recoverable themselves), so they never block.
+        const others = related.filter((r) => r !== resumable);
         const started = others.filter((r) => !IsResumableEnrollment(r));
         if (started.some((r) => IsLiveEnrollmentStatus(r.Status))) return { Outcome: 'Skip', Reason: 'AlreadyActive' };
-        if (policy.Policy === 'Cooldown' && started.some((r) => withinCooldown(r, policy.CooldownMs, nowMs))) {
+        if (policy.Policy === 'Cooldown' && started.some((r) => withinCooldown(r, policy.CooldownMs, cooldownEvalMs))) {
             return { Outcome: 'Skip', Reason: 'CooldownActive' };
         }
-        return { Outcome: 'Resume', ReenrollmentKey: key, EnrollmentID: sameKey.ID };
+        return { Outcome: 'Resume', ReenrollmentKey: key, EnrollmentID: resumable.ID };
     }
     if (policy.Policy === 'Once') return { Outcome: 'Enroll', ReenrollmentKey: key };
     if (related.some((r) => IsLiveEnrollmentStatus(r.Status))) return { Outcome: 'Skip', Reason: 'AlreadyActive' };
-    if (policy.Policy === 'Cooldown' && related.some((r) => withinCooldown(r, policy.CooldownMs, nowMs))) {
+    if (policy.Policy === 'Cooldown' && related.some((r) => withinCooldown(r, policy.CooldownMs, cooldownEvalMs))) {
         return { Outcome: 'Skip', Reason: 'CooldownActive' };
     }
     return { Outcome: 'Enroll', ReenrollmentKey: key };
@@ -278,6 +290,9 @@ export function ValidateEnrollmentSubject(subject: WorkflowEnrollmentSubject): s
     }
     if (subject.DeliveryID !== undefined && !IsValidUUID(subject.DeliveryID)) {
         return `DeliveryID '${String(subject.DeliveryID).slice(0, 40)}' is not a valid UUID.`;
+    }
+    if (subject.EventAt !== undefined && (!subject.EventAt.trim() || !Number.isFinite(Date.parse(subject.EventAt)))) {
+        return `EventAt '${String(subject.EventAt).slice(0, 40)}' is not a valid ISO timestamp.`;
     }
     return null;
 }

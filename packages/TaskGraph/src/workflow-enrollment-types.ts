@@ -60,6 +60,12 @@ export interface WorkflowEnrollmentSubject {
      * identity and is evaluated normally.
      */
     DeliveryID?: string;
+    /**
+     * Optional ISO timestamp of the source event (`__mj_UpdatedAt` on a list row). Used for cooldown
+     * eligibility and key derivation so idle late-commit rescans preserve the original activation time
+     * instead of becoming eligible later without a fresh list change.
+     */
+    EventAt?: string;
 }
 
 /** Request accepted by `WorkflowEnrollmentService.EnrollAudience`. */
@@ -183,10 +189,16 @@ export interface WorkflowEnrollmentSubjectFailure {
 /** The fields re-enrollment evaluation reads from prior rows. */
 export type PriorEnrollmentRow = Pick<MJWorkflowEnrollmentEntity, 'ID' | 'Status' | 'ReenrollmentKey' | 'RootTaskID' | 'EnrolledAt' | 'CompletedAt'> & {
     /**
-     * The delivery (`BatchID`) that created the row, read from
+     * The delivery (`BatchID` or list activation ID) that created the row, read from
      * `Configuration.Custom[`{@link ENROLLMENT_DELIVERY_IDENTITY_KEY}`]`; `null` for rows that predate it.
      */
     DeliveryIdentity?: string | null;
+    /**
+     * The exact campaign base re-enrollment key recorded when the row was created/resumed, read from
+     * `Configuration.Custom[`{@link ENROLLMENT_BASE_KEY_IDENTITY_KEY}`]`; prevents colon-containing keys
+     * such as `spring:cd:123` or `spring:run:vip` from colliding with campaign key `spring`.
+     */
+    BaseKey?: string | null;
 };
 
 /** Verdict of re-enrollment evaluation for one subject. */
@@ -325,3 +337,9 @@ export const MAX_SUBJECT_RECORD_ID_LENGTH = 450;
  * normally. No schema change — `Custom` is the configuration JSONType's extension bag.
  */
 export const ENROLLMENT_DELIVERY_IDENTITY_KEY = 'WorkflowEnrollmentDeliveryID';
+
+/**
+ * Key under `Configuration.Custom` recording the caller's exact base `ReenrollmentKey` when the row
+ * was inserted or resumed, distinguishing caller keys containing `:cd:` / `:run:` from policy suffixes.
+ */
+export const ENROLLMENT_BASE_KEY_IDENTITY_KEY = 'WorkflowEnrollmentBaseKey';

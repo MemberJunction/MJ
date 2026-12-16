@@ -542,20 +542,35 @@ export function IsStepFrameCurrent(transition: StepTransition, children: Readonl
 }
 
 /**
- * The task a settled graph last worked on — the latest by completion (else start) time among the
- * tasks that ever started. `null` when none did. Exported for tests.
+ * Deterministic ordering of settled tasks for final funnel attribution: latest activity timestamp
+ * (`max(CompletedAt, StartedAt)`), then latest `CompletedAt`, then latest `StartedAt`, then larger
+ * normalized UUID — independent of DB row order, UUID casing, or locale. Exported for tests.
+ */
+function compareSettledTasks(a: Pick<SettledTaskRow, 'ID' | 'StartedAt' | 'CompletedAt'>, b: Pick<SettledTaskRow, 'ID' | 'StartedAt' | 'CompletedAt'>): number {
+    const aCompleted = timeMs(a.CompletedAt);
+    const bCompleted = timeMs(b.CompletedAt);
+    const aStarted = timeMs(a.StartedAt);
+    const bStarted = timeMs(b.StartedAt);
+    const byActivity = Math.max(bCompleted, bStarted) - Math.max(aCompleted, aStarted);
+    if (byActivity !== 0) return byActivity;
+    const byCompleted = bCompleted - aCompleted;
+    if (byCompleted !== 0) return byCompleted;
+    const byStarted = bStarted - aStarted;
+    if (byStarted !== 0) return byStarted;
+    const idA = NormalizeUUID(a.ID);
+    const idB = NormalizeUUID(b.ID);
+    return idA === idB ? 0 : idA > idB ? -1 : 1;
+}
+
+/**
+ * The task a settled graph last worked on — deterministically the latest by completion (else start)
+ * time, breaking ties by `StartedAt` then normalized task ID among tasks that ever started.
+ * `null` when none did. Exported for tests.
  */
 export function LastActiveTask<T extends Pick<SettledTaskRow, 'ID' | 'StartedAt' | 'CompletedAt'>>(children: ReadonlyArray<T>): T | null {
-    let best: T | null = null;
-    let bestMs = 0;
-    for (const child of children) {
-        const ms = Math.max(timeMs(child.CompletedAt), timeMs(child.StartedAt));
-        if (ms > 0 && (best === null || ms > bestMs)) {
-            best = child;
-            bestMs = ms;
-        }
-    }
-    return best;
+    const started = children.filter((c) => Math.max(timeMs(c.CompletedAt), timeMs(c.StartedAt)) > 0);
+    if (started.length === 0) return null;
+    return started.slice().sort(compareSettledTasks)[0];
 }
 
 /**

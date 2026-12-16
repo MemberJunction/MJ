@@ -407,6 +407,26 @@ describe('Enrollment progress synchronization (RootTaskID / CurrentTaskID / Curr
             expect(SelectCurrentTask([high, running, low])?.Name).toBe('running');
             expect(IsStepFrameCurrent({ Kind: 'Step', Status: 'Waiting', TaskID: high.ID, TaskName: null }, [high, running])).toBe(false);
         });
+
+        it('R4-4: settled tasks with tied CompletedAt timestamps break deterministically across DB row orders (review repro)', async () => {
+            for (const reverseRows of [false, true]) {
+                world.Steps.push({ ID: STEP_WAIT_B, Name: 'Wait 1 Week', AgentID: AGENT_ID });
+                const rootID = randomUUID().toUpperCase();
+                const waitA = '10000000-0000-4000-8000-00000000000A';
+                const waitB = '10000000-0000-4000-8000-00000000000B';
+                world.Tasks = [
+                    { ID: rootID, ParentID: null, Name: 'Nurture', Status: 'Complete', ClaimedBy: null, Configuration: null, StartedAt: new Date(0), CompletedAt: new Date(4_000) },
+                    { ID: waitA, ParentID: rootID, Name: 'Wait 3 days (task)', Status: 'Complete', ClaimedBy: null, Configuration: JSON.stringify({ stepId: STEP_WAIT }), StartedAt: new Date(1_000), CompletedAt: new Date(3_000) },
+                    { ID: waitB, ParentID: rootID, Name: 'Wait 1 week (task)', Status: 'Complete', ClaimedBy: null, Configuration: JSON.stringify({ stepId: STEP_WAIT_B }), StartedAt: new Date(2_000), CompletedAt: new Date(3_000) },
+                ];
+                if (reverseRows) world.Tasks.reverse();
+                const enrollment = world.SeedEnrollment({ RootTaskID: rootID.toLowerCase(), CurrentTaskID: null, CurrentStepID: null, CurrentStepName: null });
+                await WorkflowEnrollmentService.Instance.Progress.ReconcileFromGraph(enrollment, world.Provider, TEST_USER);
+                const after = world.EnrollmentByID(enrollment.ID);
+                expect(after, `reverseRows=${String(reverseRows)}`).toMatchObject({ Status: 'Completed', CurrentTaskID: waitB, CurrentStepID: STEP_WAIT_B });
+                world.Enrollments = [];
+            }
+        });
     });
 
     it('H10: an outstanding goal-exit cancel on an IDLE graph is retried by the reconcile sweep alone (review repro A)', async () => {
@@ -920,6 +940,64 @@ describe('M2 — late commits are swept up, and a Cooldown rescan never re-enrol
         const second = await pass(first.Watermark);
         expect(second.LateCommitRescanCount).toBe(1);
         expect(publisher.Payloads.flatMap((p) => p.Subjects.map((s) => s.RecordID))).toEqual(['member-a']);
+    });
+
+    it('R4-2: idle late-commit sweep does not enroll a previously skipped Cooldown activation hours later (review repro)', async () => {
+        const t1255Ms = T0_MS + 55 * 60 * SECOND_MS;
+        vi.setSystemTime(t1255Ms);
+        const a = addMember('member-a', t1255Ms - 10 * SECOND_MS);
+        const p1 = await pass(null);
+        await work();
+        expect(starter.Started).toEqual(['member-a']);
+        world.Enrollments[0].Status = 'Completed';
+        world.Enrollments[0].CompletedAt = new Date(t1255Ms + SECOND_MS);
+
+        // 13:05:00 -> new cooldown window hour, still within 1h of CompletedAt -> skipped as CooldownActive
+        const t1305Ms = T0_MS + 65 * 60 * SECOND_MS;
+        a.UpdatedAtMicros = t1305Ms * MICROS_PER_MS;
+        vi.setSystemTime(t1305Ms + 10 * SECOND_MS);
+        const p2 = await pass(p1.Watermark);
+        const [skippedChunk] = await work();
+        expect(skippedChunk.Skipped).toEqual([{ RecordID: 'member-a', Reason: 'CooldownActive' }]);
+        expect(starter.Started).toEqual(['member-a']);
+
+        // 15:05:00 -> two hours later with NO new membership change, idle sweep must NOT enroll
+        vi.setSystemTime(t1305Ms + 2 * HOUR_MS + 10 * SECOND_MS);
+        const p3 = await pass(p2.Watermark);
+        expect(p3.DeltaCount).toBe(0);
+        expect(p3.LateCommitRescanCount).toBe(1);
+        const [sweepChunk] = await work();
+        expect(sweepChunk.Skipped).toEqual([{ RecordID: 'member-a', Reason: 'CooldownActive' }]);
+        expect(starter.Started).toEqual(['member-a']);
+    });
+
+    it('R4-3: a failed Cooldown start is recovered cleanly by a full null-watermark rescan once the agent recovers (review repro)', async () => {
+        class RecoverableStarter implements WorkflowEnrollmentGraphStarter {
+            public Inactive = true;
+            public Started: string[] = [];
+            public async StartEnrollmentGraph(req: WorkflowEnrollmentGraphStartRequest): Promise<WorkflowEnrollmentGraphStartResult> {
+                if (this.Inactive) return { Success: false, ErrorMessage: 'agent inactive', Retryable: false };
+                this.Started.push(req.Enrollment.SubjectRecordID);
+                return { Success: true, RootTaskID: randomUUID() };
+            }
+        }
+        const recStarter = new RecoverableStarter();
+        WorkflowEnrollmentService.Instance.RegisterGraphStarter(recStarter);
+
+        addMember('member-a', T0_MS - 10 * SECOND_MS);
+        await pass(null);
+        const [failed] = await work();
+        expect(failed.Failed[0]).toMatchObject({ Retryable: false });
+        expect(world.Enrollments[0]).toMatchObject({ Status: 'Failed', RootTaskID: null });
+
+        // Activate agent, add member B, advance 2h past cooldown window, and full-rescan
+        recStarter.Inactive = false;
+        addMember('member-b', T0_MS + HOUR_MS);
+        vi.setSystemTime(T0_MS + 2 * HOUR_MS);
+        await pass(null);
+        const [rescanned] = await work();
+        expect(rescanned.RecoveredIDs).toEqual([world.Enrollments[0].ID]);
+        expect(recStarter.Started.sort()).toEqual(['member-a', 'member-b']);
     });
 });
 

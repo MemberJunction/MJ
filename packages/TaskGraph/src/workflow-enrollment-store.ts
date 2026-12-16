@@ -10,6 +10,7 @@ import type { MJWorkflowEnrollmentEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, IsValidUUID, NormalizeUUID } from '@memberjunction/global';
 import { SubjectIdentity } from './workflow-enrollment-policy';
 import {
+    ENROLLMENT_BASE_KEY_IDENTITY_KEY,
     ENROLLMENT_DELIVERY_IDENTITY_KEY,
     LIVE_ENROLLMENT_STATUSES,
     type PriorEnrollmentRow,
@@ -88,31 +89,52 @@ export async function LoadPriorEnrollments(
         contextUser,
     );
     if (!result.Success) throw new Error(`Loading prior enrollments failed: ${result.ErrorMessage}`);
-    return (result.Results ?? []).map(({ Configuration, ...row }) => ({ ...row, DeliveryIdentity: ReadDeliveryIdentity(Configuration) }));
+    return (result.Results ?? []).map(({ Configuration, ...row }) => ({
+        ...row,
+        DeliveryIdentity: ReadDeliveryIdentity(Configuration),
+        BaseKey: ReadBaseReenrollmentKey(Configuration),
+    }));
 }
 
-/** The delivery identity recorded in a stored `Configuration` JSON, or `null`. Never throws. */
-export function ReadDeliveryIdentity(configuration: string | null | undefined): string | null {
+function readCustomConfigurationString(configuration: string | null | undefined, key: string): string | null {
     if (!configuration?.trim()) return null;
     try {
         const parsed: unknown = JSON.parse(configuration);
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !('Custom' in parsed)) return null;
         const custom = parsed.Custom;
-        if (!custom || typeof custom !== 'object' || Array.isArray(custom) || !(ENROLLMENT_DELIVERY_IDENTITY_KEY in custom)) return null;
-        const value: unknown = Reflect.get(custom, ENROLLMENT_DELIVERY_IDENTITY_KEY);
+        if (!custom || typeof custom !== 'object' || Array.isArray(custom) || !(key in custom)) return null;
+        const value: unknown = Reflect.get(custom, key);
         return typeof value === 'string' && value.trim() ? value.trim() : null;
     } catch {
         return null;
     }
 }
 
+/** The delivery identity recorded in a stored `Configuration` JSON, or `null`. Never throws. */
+export function ReadDeliveryIdentity(configuration: string | null | undefined): string | null {
+    return readCustomConfigurationString(configuration, ENROLLMENT_DELIVERY_IDENTITY_KEY);
+}
+
+/** The caller's exact base re-enrollment key recorded in stored `Configuration` JSON, or `null`. Never throws. */
+export function ReadBaseReenrollmentKey(configuration: string | null | undefined): string | null {
+    return readCustomConfigurationString(configuration, ENROLLMENT_BASE_KEY_IDENTITY_KEY);
+}
+
 /**
  * The configuration persisted on an enrollment: the request's configuration with the delivery
- * identity recorded under `Custom` (see `ENROLLMENT_DELIVERY_IDENTITY_KEY`). Serialized.
+ * identity and exact campaign base key recorded under `Custom`. Serialized.
  */
-export function SerializeEnrollmentConfiguration(configuration: WorkflowEnrollmentConfiguration | null | undefined, deliveryIdentity: string): string {
+export function SerializeEnrollmentConfiguration(
+    configuration: WorkflowEnrollmentConfiguration | null | undefined,
+    deliveryIdentity: string,
+    baseKey?: string,
+): string {
     const base: WorkflowEnrollmentConfiguration = configuration ? { ...configuration } : {};
-    base.Custom = { ...(configuration?.Custom ?? {}), [ENROLLMENT_DELIVERY_IDENTITY_KEY]: deliveryIdentity };
+    base.Custom = {
+        ...(configuration?.Custom ?? {}),
+        [ENROLLMENT_DELIVERY_IDENTITY_KEY]: deliveryIdentity,
+        ...(baseKey !== undefined ? { [ENROLLMENT_BASE_KEY_IDENTITY_KEY]: baseKey } : {}),
+    };
     return JSON.stringify(base);
 }
 
