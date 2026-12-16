@@ -1,8 +1,8 @@
 /**
  * Pure checks for the Web Studio world seed (no database): fixture hygiene, deterministic IDs and
  * traffic, the four-tab app contract, both brands and their WCAG 2.1 AA kits, all ten pages and their
- * specs, the three split-test lifecycles (Running 3-arm with holdout, Completed with a promoted
- * winner, Paused with an armed guardrail in its warning band), multi-touch journeys and identity
+ * specs, the four split tests in three lifecycles (Running 3-arm with holdout, Completed with a promoted
+ * winner, Paused with an armed guardrail in its warning band, Running 6-arm adaptive Thompson Sampling), multi-touch journeys and identity
  * progression, jurisdiction-aware consent, the GDPR tombstone (replayed through the real
  * `CoreVisitorService`), machine-traffic exclusion (real `BotEventClassifier` + sensitivity probes),
  * outcome counting checked against the real `SplitTestEngine` / `StatisticsEngine`, immutable kit
@@ -28,6 +28,7 @@ import { CoreVisitorService } from '../../MJServer/dist/visitors/CoreVisitorServ
 import {
     BuildBrandKitVersionAssetSnapshot,
     BuildBrandKitVersionConfiguration,
+    BuildDailyCumulativeTrajectories,
     BuildPageSpec,
     BuildPageVersionPlan,
     BuildSummitLandingSpec,
@@ -39,6 +40,7 @@ import {
     DeterministicUUID,
     EvaluateGuardrails,
     IsInBurnIn,
+    IsLegacyOriginNextSeedEvent,
     IsWebStudioSeedOwnedEvent,
     LegacyVisitorSubjectKey,
     ListWebStudioBrands,
@@ -48,6 +50,7 @@ import {
     ResolveTrafficIDs,
     SeedWebStudioWorld,
     SelectStaleSeedEvents,
+    TeamPassesBanditShares,
     WebStudioGdprTombstoneFixture,
     WEB_STUDIO_APPLICATION_ID,
     WEB_STUDIO_EVENT_URL_PREFIXES,
@@ -276,7 +279,7 @@ describe('Web Studio world: pages and page versions', () => {
             assert.equal(pages[name].OnDomain, domain !== null, `${name} legacy OnDomain flag`);
         }
         assert.ok(WEB_STUDIO_WORLD.pages.filter((p) => p.Domain === 'harborline').every((p) => p.Brand === 'harborline'), 'Harborline pages belong to Harborline');
-        assert.deepEqual(WEB_STUDIO_WORLD.pages.filter((p) => p.SplitTestKey).map((p) => `${p.Key}:${p.SplitTestKey}`), ['landing:hero', 'renew:renewal', 'webinars:webinar']);
+        assert.deepEqual(WEB_STUDIO_WORLD.pages.filter((p) => p.SplitTestKey).map((p) => `${p.Key}:${p.SplitTestKey}`), ['landing:hero', 'teams:teamPasses', 'renew:renewal', 'webinars:webinar']);
         assert.equal(new Set(WEB_STUDIO_WORLD.pages.map((p) => `${p.Domain}|${p.Slug}`)).size, 10, 'slugs are unique per domain');
     });
 
@@ -505,7 +508,7 @@ describe('Web Studio world: journeys, consent, GDPR and machine traffic', () => 
         assert.deepEqual(CountGoalOutcomes(unflagged, IDS), CountGoalOutcomes(TRAFFIC, IDS), 'unassigned machine visitors cannot convert even if a flag were lost');
     });
 
-    for (const [testKey, armKey] of [['hero', 'B'], ['hero', 'A'], ['renewal', 'B'], ['webinar', 'A']]) {
+    for (const [testKey, armKey] of [['hero', 'B'], ['hero', 'A'], ['renewal', 'B'], ['webinar', 'A'], ['teamPasses', 'D'], ['teamPasses', 'F']]) {
         it(`a flagged in-window conversion for an exposed ${testKey}/${armKey} non-converter is excluded until its IsMachineEvent flag is lost (fixture + real SplitTestEngine)`, async () => {
             const probe = InjectMachineConversionProbe(WORLD_TRAFFIC, testKey, armKey);
             assert.ok(probe.Assignment.ExposureCount > 0, 'the probe targets an already exposed assignee');
@@ -567,7 +570,7 @@ describe('Web Studio world: idempotent seed against a recording database', () =>
         await SeedWebStudioWorld(second, NOW + 30_000); // same minute → same anchored timeline
         assert.deepEqual(second.calls, first.calls, 'a re-run issues byte-identical statements and parameters');
         assert.equal(summary.Visitors, CountWebStudioWorldPlan().Visitors);
-        assert.deepEqual(Object.keys(summary.SplitTests), ['hero', 'renewal', 'webinar']);
+        assert.deepEqual(Object.keys(summary.SplitTests), ['hero', 'renewal', 'webinar', 'teamPasses']);
         assert.deepEqual(Object.keys(summary.PageIDs).length, 10);
         assert.equal(summary.BrandKitID, WEB_STUDIO_WORLD.brandKit.ID);
         assert.equal(summary.Outcomes, summary.SplitTests.hero.Outcomes, 'legacy Outcomes is the hero test');
@@ -583,6 +586,8 @@ describe('Web Studio world: idempotent seed against a recording database', () =>
         assert.equal(rows('PageVersion'), plan.PageVersions);
         assert.equal(rows('SplitTestVariant'), plan.SplitTestVariants);
         assert.equal(rows('SplitTestSnapshot'), ListWebStudioSplitTests().reduce((n, t) => n + t.Goals.length * t.Variants.length, 0));
+        const teamSnapshots = mergedRows(first, 'SplitTestSnapshot').filter((r) => r.SplitTestID === WEB_STUDIO_WORLD.teamPassesSplitTest.ID);
+        assert.equal(teamSnapshots.length, 18, '6 arms × 3 goals of the team-pass test');
         const prune = first.calls.filter((c) => c.sql.startsWith('SELECT e.ID, e.VisitorID, e.PageURL, e.Properties FROM [__mj].[EngagementEvent]'));
         assert.equal(prune.length, 1, 'one candidate query for stale events');
         assert.equal(prune[0].params.marker, `%"WebStudioSeed":"${WEB_STUDIO_SEED_EVENT_MARKER}"%`, 'candidates must carry the seed ownership marker');
@@ -625,7 +630,7 @@ async function primaryConversions(traffic, testKey, armKey) {
 const shiftMs = (date, ms) => new Date(new Date(date).getTime() + ms);
 
 describe('Web Studio world: split-test counting matches the production SplitTestEngine', () => {
-    it('counts every goal × arm of all three tests exactly as the real SplitTestEngine does, and agrees on the winners with the real StatisticsEngine', async () => {
+    it('counts every goal × arm of all four tests exactly as the real SplitTestEngine does, and agrees on the winners with the real StatisticsEngine', async () => {
         for (const t of ListWebStudioSplitTests()) {
             const fixture = CountSplitTestOutcomes(WORLD_TRAFFIC, t.Key);
             const engine = await ComputeWebStudioEngineGoalMetrics(WORLD_TRAFFIC, t.Key);
@@ -666,7 +671,7 @@ describe('Web Studio world: split-test counting matches the production SplitTest
     });
 
     it('excludes a conversion after AttributionWindowHours and counts one just inside it', async () => {
-        for (const testKey of ['hero', 'renewal', 'webinar']) {
+        for (const testKey of ['hero', 'renewal', 'webinar', 'teamPasses']) {
             const windowMs = splitTest(testKey).Test.AttributionWindowHours * HOUR_MS;
             const a = nonConverter(testKey, 'A', (x) => x.ExposureCount > 0);
             const base = await primaryConversions(WORLD_TRAFFIC, testKey, 'A');
@@ -723,6 +728,191 @@ describe('Web Studio world: split-test counting matches the production SplitTest
         assert.deepEqual(EvaluateEngineGuardrails(engine, control.WarningThreshold).map((b) => b.VariantKey), ['A'], 'the warning threshold is NOT the kill threshold: the engine would kill A only if it were');
         const underSampled = { ...engine, Projections: { ...engine.Projections, SplitTest: { ...engine.Projections.SplitTest, MinSampleSizePerVariant: 10_000 } } };
         assert.deepEqual(EvaluateEngineGuardrails(underSampled, control.WarningThreshold), [], 'without enough exposed visitors the engine could not act at all — the sample size matters');
+    });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 6-arm adaptive Thompson Sampling test (Enterprise Team Passes, arms A–F)
+// ---------------------------------------------------------------------------------------------
+
+const TEAM_ARMS = ['A', 'B', 'C', 'D', 'E', 'F'];
+const teamPasses = () => splitTest('teamPasses');
+const teamPrimary = () => CountSplitTestOutcomes(WORLD_TRAFFIC, 'teamPasses')['Team Pass Checkout'];
+/** Pooled share of NEW assignments per arm across a slice of trajectory days. */
+const pooledTeamShares = (days) => {
+    const totals = Object.fromEntries(TEAM_ARMS.map((k) => [k, days.reduce((n, d) => n + d.Arms[k].AssignedToday, 0)]));
+    const all = Object.values(totals).reduce((n, v) => n + v, 0);
+    return Object.fromEntries(TEAM_ARMS.map((k) => [k, totals[k] / all]));
+};
+
+describe('Web Studio world: 6-arm adaptive Thompson Sampling team-pass test', () => {
+    it('declares six arms A–F (A the control), a checkout primary goal and two guardrails on the Enterprise Team Passes page', () => {
+        const t = teamPasses();
+        assert.deepEqual([t.Test.Name, t.Test.Slug, t.Test.TargetKind, t.Test.PartitionStrategy, t.Test.Status], ['Enterprise Team Passes Offer & Layout', 'enterprise-team-passes-6way', 'Page', 'Thompson Sampling', 'Running']);
+        assert.deepEqual([t.Test.StartedDaysAgo, t.Test.AttributionWindowHours, t.Test.ConfidenceThreshold, t.Test.MinSampleSizePerVariant], [28, 168, 0.95, 120]);
+        assert.equal(t.PageKey, 'teams');
+        assert.equal(WEB_STUDIO_WORLD.pages.find((p) => p.Key === 'teams').SplitTestKey, 'teamPasses');
+        assert.deepEqual(t.Variants.map((v) => [v.VariantKey, v.Name, v.IsControl]), [
+            ['A', 'Standard Team Seat Grid', true], ['B', 'Volume Tier Calculator', false], ['C', 'Executive ROI Brief + 5-Pack', false],
+            ['D', 'Interactive Seat Bundler + Priority Workshop', false], ['E', 'All-Inclusive VIP Team Pass', false], ['F', 'Early-Bird Invoice Request Path', false],
+        ]);
+        assert.equal(t.Variants.reduce((n, v) => n + v.TrafficWeight, 0), 100, 'current bandit weights sum to 100');
+        assert.deepEqual(t.Goals.map((g) => [g.Name, g.GoalRole, g.Direction, g.GuardrailKillThreshold, g.Configuration.EventType, g.Configuration.Channel, g.Configuration.Custom?.EventName ?? null]), [
+            ['Team Pass Checkout', 'Primary', 'Maximize', null, 'Checkout Complete', 'Product', null],
+            ['Team Pass Bounce Rate', 'Guardrail', 'Minimize', 0.65, 'Custom', 'Web', 'bounce'],
+            ['Team Pass Checkout Errors', 'Guardrail', 'Minimize', 0.03, 'Custom', 'Product', 'checkout-error'],
+        ]);
+    });
+
+    it('ships the 6-path team-pass page spec (B–F overrides on control A) that validates and renders each arm without a control flash', () => {
+        const spec = BuildPageSpec('teams');
+        assert.deepEqual(Object.keys(spec.VariantOverrides), ['B', 'C', 'D', 'E', 'F']);
+        const result = ValidatePageSpec(spec);
+        assert.equal(result.Valid, true, JSON.stringify(result.Errors));
+        assert.deepEqual(result.Warnings, []);
+        const cta = (key) => (key === 'A' ? spec.Blocks.find((b) => b.ID === 'hero').Props.CtaLabel : spec.VariantOverrides[key].BlockPropOverrides.hero.CtaLabel);
+        for (const key of TEAM_ARMS) {
+            const html = RenderPageDocument({ Spec: spec, Title: 'Enterprise Team Passes', VariantKey: key }).Html;
+            for (const other of TEAM_ARMS) assert.equal(html.includes(cta(other)), other === key, `${key} renders ${other === key ? 'its own' : `no ${other}`} CTA '${cta(other)}'`);
+        }
+        assert.notEqual(BuildPageSpec('teams').VariantOverrides, spec.VariantOverrides, 'every build returns a fresh overrides object');
+    });
+
+    it('assigns ~2,000 consented visitors with canonical SubjectKeys and seed-marked events, exposing each arm past MinSampleSizePerVariant', () => {
+        const t = teamPasses();
+        const assignments = TRAFFIC.Assignments.filter((a) => a.SplitTestID === RESOLVED.tests.teamPasses);
+        assert.equal(assignments.length, WEB_STUDIO_WORLD.teamPassesVisitorCount);
+        assert.ok(assignments.every((a) => a.SubjectKey === FormatCanonicalSubjectKey({ SubjectKind: 'Visitor', VisitorID: a.VisitorID })), 'canonical SplitTestEngine SubjectKeys');
+        const events = TRAFFIC.Events.filter((e) => e.SplitTestID === RESOLVED.tests.teamPasses);
+        assert.ok(events.length > assignments.length && events.every((e) => IsWebStudioSeedOwnedEvent(e)), 'every team-pass event carries the seed ownership marker');
+        assert.ok(events.every((e) => e.PageURL === `https://summit.${WEB_STUDIO_WORLD.demoDomain}/team-passes`), 'all on the team-pass page');
+        const outcomes = teamPrimary();
+        assert.deepEqual(outcomes.map((a) => a.Key), TEAM_ARMS);
+        for (const arm of outcomes) assert.ok(arm.Exposed >= t.Test.MinSampleSizePerVariant + 10, `${arm.Key}: ${arm.Exposed} exposed comfortably ≥ ${t.Test.MinSampleSizePerVariant}`);
+        assert.ok(outcomes.find((a) => a.Key === 'D').Exposed >= 450, 'the leading arm D has the most exposed visitors (≥ 450)');
+        assert.equal(IsInBurnIn(outcomes, t.Test.MinSampleSizePerVariant), false);
+    });
+
+    it('lets D lead decisively with clearly separated conversion rates, Σ P(best) = 1 and valid 95% credible intervals on all six arms', () => {
+        const outcomes = teamPrimary();
+        const stats = ComputeArmStatistics(outcomes, 'Maximize', WEB_STUDIO_WORLD.rngSeed);
+        assert.ok(stats.D.PBest > 0.9, `P(D best) = ${stats.D.PBest}`);
+        assert.ok(Math.abs(TEAM_ARMS.reduce((n, k) => n + stats[k].PBest, 0) - 1) < 1e-4, 'P(best) sums to 1 across the six arms');
+        for (const k of TEAM_ARMS) {
+            assert.ok(stats[k].Low < stats[k].Rate && stats[k].Rate < stats[k].High, `${k}: ${stats[k].Low} < ${stats[k].Rate} < ${stats[k].High}`);
+            const designed = teamPasses().Variants.find((v) => v.VariantKey === k).ConversionRate;
+            assert.ok(Math.abs(stats[k].Rate - designed) < 0.01, `${k}: observed ${stats[k].Rate} ≈ designed ${designed}`);
+        }
+        assert.deepEqual([...TEAM_ARMS].sort((a, b) => stats[b].Rate - stats[a].Rate), ['D', 'C', 'B', 'E', 'A', 'F'], 'D > C > B > E > A > F');
+        assert.ok(stats.D.Low > stats.A.High, 'D\'s interval sits entirely above control A\'s');
+        assert.equal(stats.A.PValue, null, 'the control has no p-value against itself');
+        assert.ok(stats.D.PValue < 0.001, `D vs control A p = ${stats.D.PValue}`);
+    });
+
+    it('keeps both guardrails armed and healthy on all six arms (fixture and real engine)', async () => {
+        const t = teamPasses();
+        const guardrails = EvaluateGuardrails(CountSplitTestOutcomes(WORLD_TRAFFIC, 'teamPasses'), t.Goals, t.Test.MinSampleSizePerVariant);
+        assert.equal(guardrails.length, 12);
+        for (const g of guardrails) assert.ok(g.Armed && !g.Breach && !g.Warning && g.Rate < g.KillThreshold, `${g.Goal} ${g.Key}: ${g.Rate} < ${g.KillThreshold}`);
+        assert.ok(guardrails.filter((g) => g.Goal === 'Team Pass Checkout Errors').every((g) => g.Rate > 0), 'the checkout-error guardrail has real (sub-threshold) data on every arm');
+        const engine = await ComputeWebStudioEngineGoalMetrics(WORLD_TRAFFIC, 'teamPasses');
+        assert.deepEqual(EvaluateEngineGuardrails(engine), [], 'real EvaluateGuardrailBreaches: no breach on any arm');
+    });
+
+    it('matches the real SplitTestEngine exactly (counts, InBurnIn === false) and the real StatisticsEngine (leader, rates, Σ P(best))', async () => {
+        const engine = await ComputeWebStudioEngineGoalMetrics(WORLD_TRAFFIC, 'teamPasses');
+        const fixture = CountSplitTestOutcomes(WORLD_TRAFFIC, 'teamPasses');
+        for (const goal of teamPasses().Goals) assert.deepEqual(OutcomeTuples(engine.Metrics[goal.Name]), OutcomeTuples(fixture[goal.Name]), goal.Name);
+        assert.equal(engine.InBurnIn, false, 'the real engine: every arm has exited burn-in');
+        const real = ComputeGoalStatistics(engine.Metrics['Team Pass Checkout'], { Direction: 'Maximize', Seed: WEB_STUDIO_WORLD.rngSeed });
+        const ours = ComputeArmStatistics(fixture['Team Pass Checkout'], 'Maximize', WEB_STUDIO_WORLD.rngSeed);
+        assert.equal([...real].sort((a, b) => b.BayesianProbBeatBest - a.BayesianProbBeatBest)[0].VariantKey, 'D');
+        assert.ok(real.find((r) => r.VariantKey === 'D').BayesianProbBeatBest > 0.9);
+        assert.ok(Math.abs(real.reduce((n, r) => n + r.BayesianProbBeatBest, 0) - 1) < 1e-4);
+        for (const r of real) {
+            assert.equal(r.ConversionRate, ours[r.VariantKey].Rate, `${r.VariantKey} rate`);
+            assert.ok(r.CredibleIntervalLow < r.ConversionRate && r.ConversionRate < r.CredibleIntervalHigh, `${r.VariantKey} engine interval brackets the rate`);
+        }
+    });
+
+    it('a flagged machine conversion on teamPasses/D is excluded until its flag is lost (InjectMachineConversionProbe)', async () => {
+        const probe = InjectMachineConversionProbe(WORLD_TRAFFIC, 'teamPasses', 'D');
+        const conversions = (counts) => counts['Team Pass Checkout'].find((a) => a.Key === 'D').Conversions;
+        const baseline = conversions(CountSplitTestOutcomes(WORLD_TRAFFIC, 'teamPasses'));
+        assert.equal(conversions(CountSplitTestOutcomes(probe.Traffic, 'teamPasses')), baseline);
+        assert.equal(conversions(CountSplitTestOutcomes(UnflagProbe(probe), 'teamPasses')), baseline + 1);
+        const engine = async (traffic) => (await ComputeWebStudioEngineGoalMetrics(traffic, 'teamPasses')).Metrics['Team Pass Checkout'].find((a) => a.VariantKey === 'D').ConversionsCount;
+        assert.deepEqual([await engine(probe.Traffic), await engine(UnflagProbe(probe))], [baseline, baseline + 1]);
+    });
+
+    it('ramps the bandit from uniform 1/6 exploration toward D (leader) and C (runner-up) over the 28 days', () => {
+        const t = teamPasses();
+        const explore = t.Test.Configuration.Custom.UniformExplorationDays;
+        for (const day of [0, explore / 2, explore]) assert.ok(Object.values(TeamPassesBanditShares(day)).every((s) => Math.abs(s - 1 / 6) < 1e-12), `day ${day}: exactly uniform`);
+        for (const day of [0, 10, 15, 20, 28]) assert.ok(Math.abs(Object.values(TeamPassesBanditShares(day)).reduce((n, s) => n + s, 0) - 1) < 1e-12, `day ${day}: shares sum to 1`);
+        const end = TeamPassesBanditShares(t.Test.StartedDaysAgo);
+        for (const v of t.Variants) assert.ok(Math.abs(end[v.VariantKey] - v.TrafficWeight / 100) < 1e-12, `${v.VariantKey} ends at its TrafficWeight`);
+        const trajectory = BuildDailyCumulativeTrajectories(TRAFFIC, 'teamPasses', { Now: NOW, IDs: IDS });
+        const early = pooledTeamShares(trajectory.Days.slice(0, 7));
+        const late = pooledTeamShares(trajectory.Days.slice(-7));
+        for (const k of TEAM_ARMS) assert.ok(Math.abs(early[k] - 1 / 6) < 0.06, `first week ${k} ${early[k].toFixed(3)} ≈ 1/6`);
+        assert.deepEqual(Object.entries(late).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k]) => k), ['D', 'C'], 'final week: D then C get the most traffic');
+        assert.ok(late.D > 0.35 && late.F < 0.1, `final week D ${late.D.toFixed(3)}, F ${late.F.toFixed(3)}`);
+        const rampStart = trajectory.Days[explore - 1];
+        for (const k of TEAM_ARMS) assert.ok(rampStart.Arms[k].Exposed >= t.Test.MinSampleSizePerVariant, `${k} exited burn-in (${rampStart.Arms[k].Exposed}) before traffic moved`);
+    });
+
+    it('builds daily cumulative conversion trajectories for all six arms: monotone, D ahead after exploration, ending at the live counts', () => {
+        assert.throws(() => BuildDailyCumulativeTrajectories(TRAFFIC, 'teamPasses'), /requires options\.Now/);
+        const trajectory = BuildDailyCumulativeTrajectories(TRAFFIC, 'teamPasses', { Now: NOW, IDs: IDS });
+        assert.equal(trajectory.GoalName, 'Team Pass Checkout');
+        assert.equal(trajectory.Days.length, 28);
+        assert.equal(trajectory.StartedAt.getTime(), NOW - 28 * DAY_MS);
+        assert.equal(trajectory.Days.at(-1).EndsAt.getTime(), NOW);
+        assert.equal(trajectory.Days.reduce((n, d) => n + TEAM_ARMS.reduce((m, k) => m + d.Arms[k].AssignedToday, 0), 0), WEB_STUDIO_WORLD.teamPassesVisitorCount, 'every assignment lands on exactly one day');
+        for (const k of TEAM_ARMS) {
+            trajectory.Days.forEach((d, i) => {
+                const arm = d.Arms[k];
+                assert.ok(arm.Conversions <= arm.Exposed && arm.Exposed <= arm.Assigned, `${k} day ${d.Day} conversions ≤ exposed ≤ assigned`);
+                if (i > 0) {
+                    const prev = trajectory.Days[i - 1].Arms[k];
+                    assert.ok(arm.Assigned >= prev.Assigned && arm.Exposed >= prev.Exposed && arm.Conversions >= prev.Conversions, `${k} day ${d.Day} is cumulative`);
+                }
+            });
+            assert.ok(trajectory.Days.at(-1).Arms[k].Conversions > trajectory.Days[6].Arms[k].Conversions, `${k} keeps converting after the first week`);
+        }
+        const explore = teamPasses().Test.Configuration.Custom.UniformExplorationDays;
+        for (const d of trajectory.Days.slice(explore - 1)) {
+            const leader = TEAM_ARMS.reduce((best, k) => (d.Arms[k].Rate > d.Arms[best].Rate ? k : best), 'A');
+            assert.equal(leader, 'D', `day ${d.Day}: D has the highest cumulative conversion rate`);
+        }
+        const live = CountSplitTestOutcomes(TRAFFIC, 'teamPasses', IDS)['Team Pass Checkout'];
+        assert.deepEqual(TEAM_ARMS.map((k) => { const a = trajectory.Days.at(-1).Arms[k]; return [k, a.Assigned, a.Exposed, a.Conversions]; }), OutcomeTuples(live));
+    });
+
+    it('seeds 18 team-pass snapshots (6 arms × 3 goals) computed with ComputeArmStatistics, idempotently', async () => {
+        const db = recordingDb();
+        await SeedWebStudioWorld(db, NOW);
+        const snapshots = mergedRows(db, 'SplitTestSnapshot').filter((r) => r.SplitTestID === WEB_STUDIO_WORLD.teamPassesSplitTest.ID);
+        assert.equal(snapshots.length, 18);
+        const t = teamPasses();
+        const testIndex = ListWebStudioSplitTests().findIndex((x) => x.Key === 'teamPasses');
+        const outcomes = CountSplitTestOutcomes(WORLD_TRAFFIC, 'teamPasses');
+        t.Goals.forEach((goal, gi) => {
+            const stats = ComputeArmStatistics(outcomes[goal.Name], goal.Direction, WEB_STUDIO_WORLD.rngSeed + testIndex * 1000 + gi);
+            for (const arm of outcomes[goal.Name]) {
+                const row = snapshots.find((r) => r.ID === DeterministicUUID(`snapshot:teamPasses:${goal.Name}:${arm.Key}`));
+                assert.ok(row, `${goal.Name} ${arm.Key} snapshot`);
+                assert.deepEqual([row.SplitTestVariantID, row.SplitTestGoalID, row.ExposedCount, row.ConversionsCount], [arm.VariantID, goal.ID, arm.Exposed, arm.Conversions]);
+                assert.deepEqual([row.ConversionRate, row.BayesianProbBeatBest, row.CredibleIntervalLow, row.CredibleIntervalHigh], [stats[arm.Key].Rate, stats[arm.Key].PBest, stats[arm.Key].Low, stats[arm.Key].High]);
+            }
+        });
+        const d = snapshots.find((r) => r.ID === DeterministicUUID('snapshot:teamPasses:Team Pass Checkout:D'));
+        assert.ok(d.BayesianProbBeatBest > 0.9, 'the persisted primary snapshot shows D leading');
+        const page = mergedRows(db, 'Page').find((r) => r.ID === DeterministicUUID('page:teams'));
+        assert.equal(page.SplitTestID, WEB_STUDIO_WORLD.teamPassesSplitTest.ID, 'the team-pass page row points at the 6-arm test');
+        assert.ok(db.calls.some((c) => c.sql.includes('SET OwnerEntityID = @e, OwnerRecordID = @r') && c.params.t === WEB_STUDIO_WORLD.teamPassesSplitTest.ID && c.params.r === DeterministicUUID('page:teams')), 'the test is owned by the team-pass page');
+        for (const call of db.calls) assert.ok(Object.keys(call.params ?? {}).length <= 2100, 'under the SQL Server parameter limit');
     });
 });
 
@@ -821,16 +1011,19 @@ describe('Web Studio world: seed ownership, reseeding and visitor → principal 
         const lookalike = { ID: 'AAAAAAAA-0000-4000-8000-000000000002', VisitorID: current.VisitorID, PageURL: current.PageURL, Properties: JSON.stringify({ WebStudioSeed: 'another-seed' }) };
         const unparseable = { ID: 'AAAAAAAA-0000-4000-8000-000000000003', VisitorID: current.VisitorID, PageURL: current.PageURL, Properties: '{"WebStudioSeed":"mj-web-studio-world"' };
         const stale = { ID: 'AAAAAAAA-0000-4000-8000-000000000004', VisitorID: current.VisitorID, PageURL: current.PageURL, Properties: JSON.stringify({ EventName: 'old-step', WebStudioSeed: WEB_STUDIO_SEED_EVENT_MARKER }) };
+        const legacyUnmarked = { ID: DeterministicUUID('event:traffic-0:checkout-error'), VisitorID: current.VisitorID, PageURL: current.PageURL, Properties: null };
         const stillGenerated = { ID: current.ID.toLowerCase(), VisitorID: current.VisitorID, PageURL: current.PageURL, Properties: current.Properties };
-        const candidates = [unrelated, lookalike, unparseable, stale, stillGenerated];
-        assert.deepEqual(SelectStaleSeedEvents(candidates, WORLD_TRAFFIC).map((e) => e.ID), [stale.ID]);
-        // Even if the SQL pre-filter returned every row, the seed deletes only the stale seed-owned one.
+        const candidates = [unrelated, lookalike, unparseable, stale, legacyUnmarked, stillGenerated];
+        assert.equal(IsLegacyOriginNextSeedEvent(legacyUnmarked), true);
+        assert.equal(IsLegacyOriginNextSeedEvent(unrelated), false);
+        assert.deepEqual(SelectStaleSeedEvents(candidates, WORLD_TRAFFIC).map((e) => e.ID), [stale.ID, legacyUnmarked.ID]);
+        // Even if the SQL pre-filter returned every row, the seed deletes only the stale seed-owned / legacy origin/next ones.
         const db = recordingDb([{ Match: isStaleEventLookup, Rows: candidates }]);
         await SeedWebStudioWorld(db, NOW);
         const deletes = db.calls.filter((c) => c.sql.startsWith('DELETE'));
         assert.equal(deletes.length, 1);
         assert.match(deletes[0].sql, /^DELETE FROM \[__mj\]\.\[EngagementEvent\] WHERE ID IN/, 'delete by explicit ID only');
-        assert.deepEqual(JSON.parse(deletes[0].params.ids), [stale.ID], 'the unrelated event sharing VisitorID + PageURL survives');
+        assert.deepEqual(JSON.parse(deletes[0].params.ids), [stale.ID, legacyUnmarked.ID], 'the unrelated event sharing VisitorID + PageURL survives');
     });
 
     it('writes canonical SplitTestEngine SubjectKeys (v:<lower-case visitor id>)', () => {
@@ -883,14 +1076,42 @@ describe('Web Studio world: seed ownership, reseeding and visitor → principal 
         assert.equal(rows.filter((r) => r.ID === legacy.ID).length, 1, 'never a second row');
     });
 
-    it('refuses a reseed when a foreign assignment owns a planned (SplitTestID, SubjectKey) or a seed ID carries a foreign subject', async () => {
+    it('refuses a reseed when a foreign assignment owns a planned (SplitTestID, SubjectKey) or a seed ID carries a foreign subject or another test', async () => {
         const assignment = elena();
         const foreign = { ID: 'BBBBBBBB-0000-4000-8000-000000000001', SplitTestID: assignment.SplitTestID.toLowerCase(), SubjectKind: 'Visitor', SubjectKey: assignment.SubjectKey, VisitorID: assignment.VisitorID, EntityID: null, RecordID: null, PromotedFromVisitorID: null };
         await assert.rejects(SeedWebStudioWorld(recordingDb([{ Match: isAssignmentLookup, Rows: [foreign] }]), NOW), /Refusing to overwrite non-seed SplitTestAssignment row 'BBBBBBBB/);
+        const foreignOtherTestSameID = { ...foreign, ID: assignment.ID, SplitTestID: 'DDDDDDDD-0000-4000-8000-000000000001' };
+        const dbForeignOtherTest = recordingDb([{ Match: isAssignmentLookup, Rows: [foreignOtherTestSameID] }]);
+        await assert.rejects(SeedWebStudioWorld(dbForeignOtherTest, NOW), /belongs to split test/);
+        const lookup = dbForeignOtherTest.calls.find((c) => isAssignmentLookup(c.sql));
+        assert.match(lookup.sql, /OR ID IN/, 'assignment lookup checks deterministic IDs across all tests');
         const hijacked = { ...foreign, ID: assignment.ID, SubjectKey: 'v:cccccccc-0000-4000-8000-000000000001', VisitorID: 'CCCCCCCC-0000-4000-8000-000000000001' };
         assert.throws(() => ReconcileSeedAssignments(WORLD_TRAFFIC.Assignments, [hijacked]), /is not the seed's visitor/);
         const otherTest = { ...foreign, ID: assignment.ID, SplitTestID: WORLD_IDS.tests.renewal };
         assert.throws(() => ReconcileSeedAssignments(WORLD_TRAFFIC.Assignments, [otherTest]), /belongs to split test/);
         assert.deepEqual(ReconcileSeedAssignments(WORLD_TRAFFIC.Assignments, []), WORLD_TRAFFIC.Assignments, 'an empty database takes the plan as is');
+    });
+
+    it('does not resurrect a visitor assignment after SplitTestEngine merges it into an existing principal assignment (MergedCount = 1)', async () => {
+        const { Provider: provider, User: user } = CreatePagesWorldProvider({ UserInfo });
+        const assignment = elena();
+        const existingPrincipal = {
+            ID: 'EEEEEEEE-0000-4000-8000-000000000001', SplitTestID: WORLD_IDS.tests.hero, SplitTestVariantID: assignment.SplitTestVariantID,
+            SubjectKind: 'Principal', SubjectKey: FormatCanonicalSubjectKey({ SubjectKind: 'Principal', EntityID: WORLD_IDS.usersEntity, RecordID: WORLD_IDS.owner }),
+            EntityID: WORLD_IDS.usersEntity, RecordID: WORLD_IDS.owner, VisitorID: null, PromotedFromVisitorID: null, AssignmentSource: 'Hash', AssignedAt: new Date(NOW), ExposureCount: 1,
+        };
+        provider.Insert('MJ: Split Test Assignments', { ...existingPrincipal });
+        provider.Insert('MJ: Split Test Assignments', { ...assignment });
+        const merged = await SplitTestEngine.Instance.PromoteVisitorAssignments({ VisitorID: assignment.VisitorID, PrincipalEntityID: WORLD_IDS.usersEntity, PrincipalRecordID: WORLD_IDS.owner, SplitTestID: WORLD_IDS.tests.hero }, { ContextUser: user, Provider: provider });
+        assert.equal(merged.MergedCount, 1, 'real engine merges into the existing principal and deletes the visitor row');
+        const surviving = provider.Rows('MJ: Split Test Assignments');
+        assert.equal(surviving.length, 1);
+        assert.ok(UUIDsEqual(surviving[0].PromotedFromVisitorID, assignment.VisitorID));
+
+        const db = recordingDb([{ Match: isAssignmentLookup, Rows: surviving }]);
+        await SeedWebStudioWorld(db, NOW);
+        const rows = mergedRows(db, 'SplitTestAssignment');
+        assert.equal(rows.some((r) => UUIDsEqual(r.ID, assignment.ID)), false, 'deleted visitor assignment is not resurrected');
+        assert.equal(rows.length, WORLD_TRAFFIC.Assignments.length - 1);
     });
 });

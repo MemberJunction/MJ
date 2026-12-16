@@ -10,7 +10,7 @@
  *
  * The same team also runs a second brand, `Harborline Events`, on its own verified domain; the
  * cross-pillar summary at the end of this file (`secondaryBrand`, `secondaryBrandKit`,
- * `secondaryDomain`, `multiLifecycleSplitTests`, `personas`, `gdprTombstone`) is derived from the
+ * `secondaryDomain`, `multiLifecycleSplitTests`, `adaptiveMultiArmSplitTest`, `personas`, `gdprTombstone`) is derived from the
  * Web Studio world so both fixtures describe one world. None of it is seeded by the slice-8 check,
  * so `marketingCoreWorldSeedTables()` and its counts are unchanged.
  *
@@ -263,11 +263,13 @@ export function countSeededMarketingCoreWorldRecords() {
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Summary of one Web Studio split test for cross-pillar readers: lifecycle, arms (with the holdout
- * flag), winner and guardrails. Derived from the Web Studio world so both fixtures agree.
+ * Summary of one Web Studio split test for cross-pillar readers: lifecycle, sample-size rules, primary
+ * goal, arms (with the holdout flag, current bandit weight and designed conversion rate), winner and
+ * guardrails. Derived from the Web Studio world so both fixtures agree.
  */
 function summarizeSplitTest(entry) {
   const t = entry.Test;
+  const primary = entry.Goals.find((g) => g.GoalRole === 'Primary');
   return {
     Key: entry.Key,
     ID: t.ID,
@@ -276,9 +278,13 @@ function summarizeSplitTest(entry) {
     Status: t.Status,
     PartitionStrategy: t.PartitionStrategy,
     HoldoutPct: t.HoldoutPct ?? 0,
+    StartedDaysAgo: t.StartedDaysAgo,
+    MinSampleSizePerVariant: t.MinSampleSizePerVariant,
+    AttributionWindowHours: t.AttributionWindowHours,
     PageKey: entry.PageKey,
     WinnerVariantKey: t.WinnerVariantKey ?? null,
-    Arms: entry.Variants.map((v) => ({ VariantKey: v.VariantKey, Name: v.Name, IsControl: v.IsControl, IsHoldout: v.IsHoldout === true, TrafficWeight: v.TrafficWeight })),
+    PrimaryGoal: { Name: primary.Name, EventType: primary.Configuration.EventType, Channel: primary.Configuration.Channel, Direction: primary.Direction },
+    Arms: entry.Variants.map((v) => ({ VariantKey: v.VariantKey, Name: v.Name, IsControl: v.IsControl, IsHoldout: v.IsHoldout === true, TrafficWeight: v.TrafficWeight, DesignedConversionRate: v.ConversionRate })),
     Guardrails: entry.Goals.filter((g) => g.GoalRole === 'Guardrail').map((g) => ({
       Name: g.Name,
       KillThreshold: g.GuardrailKillThreshold,
@@ -343,8 +349,23 @@ MARKETING_CORE_WORLD.secondaryDomain = {
   RedirectCount: WEB_STUDIO_WORLD.secondaryDomain.Configuration.Redirects.length,
 };
 
-/** The three Web Studio split tests in three lifecycles (Running 3-arm with holdout · Completed · Paused). */
+/**
+ * The four Web Studio split tests in three lifecycles: Running 3-arm with holdout · Completed ·
+ * Paused · Running 6-arm (A–F) Thompson Sampling team-pass offer & layout test.
+ */
 MARKETING_CORE_WORLD.multiLifecycleSplitTests = ListWebStudioSplitTests().map(summarizeSplitTest);
+
+/**
+ * The 6-arm adaptive bandit (`teamPasses`) on its own, with the arm the designed rates make the
+ * leader (`ExpectedLeaderVariantKey`, D) and the bandit's runner-up (C) — what the cross-pillar check
+ * expects the real StatisticsEngine to confirm.
+ */
+MARKETING_CORE_WORLD.adaptiveMultiArmSplitTest = (() => {
+  const summary = MARKETING_CORE_WORLD.multiLifecycleSplitTests.find((t) => t.Key === 'teamPasses');
+  const byRate = [...summary.Arms].sort((a, b) => b.DesignedConversionRate - a.DesignedConversionRate);
+  const custom = WEB_STUDIO_WORLD.teamPassesSplitTest.Configuration.Custom;
+  return { ...summary, ExpectedLeaderVariantKey: byRate[0].VariantKey, ExpectedRunnerUpVariantKey: byRate[1].VariantKey, UniformExplorationDays: custom.UniformExplorationDays, VisitorCount: WEB_STUDIO_WORLD.teamPassesVisitorCount };
+})();
 
 /** Every named persona across both brands (Web Studio journeys), all on the reserved demo domain. */
 MARKETING_CORE_WORLD.personas = WEB_STUDIO_WORLD.namedVisitors.map((n) => ({

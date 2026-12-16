@@ -22,6 +22,7 @@ import {
   runMarketingCoreSlice8Check,
   runMarketingCoreWebStudioCrossPillarCheck,
   InjectMachineConversionProbe,
+  RunTeamPassesBanditCheck,
   UnflagProbe,
   MARKETING_CORE_CROSS_PILLAR_ASSERTIONS,
 } from './marketing-core-slice8.check.mjs';
@@ -622,7 +623,18 @@ describe('Marketing Core cross-pillar world: Harborline + Northstar Web Studio m
       'Summit 2027 Hero CTA:Running:3',
       'Annual Renewal Value Headline:Completed:2',
       'Webinar Registration Form Length:Paused:2',
+      'Enterprise Team Passes Offer & Layout:Running:6',
     ]);
+    const bandit = MARKETING_CORE_WORLD.adaptiveMultiArmSplitTest;
+    assert.equal(bandit.Key, 'teamPasses');
+    assert.equal(bandit.Slug, 'enterprise-team-passes-6way');
+    assert.equal(bandit.PartitionStrategy, 'Thompson Sampling');
+    assert.deepEqual(bandit.Arms.map((a) => a.VariantKey), ['A', 'B', 'C', 'D', 'E', 'F']);
+    assert.deepEqual(bandit.Arms.filter((a) => a.IsControl).map((a) => a.VariantKey), ['A']);
+    assert.deepEqual([bandit.ExpectedLeaderVariantKey, bandit.ExpectedRunnerUpVariantKey], ['D', 'C']);
+    assert.deepEqual([bandit.StartedDaysAgo, bandit.MinSampleSizePerVariant, bandit.AttributionWindowHours], [28, 120, 168]);
+    assert.deepEqual(bandit.PrimaryGoal, { Name: 'Team Pass Checkout', EventType: 'Checkout Complete', Channel: 'Product', Direction: 'Maximize' });
+    assert.deepEqual(bandit.Guardrails, [{ Name: 'Team Pass Bounce Rate', KillThreshold: 0.65, WarningThreshold: null }, { Name: 'Team Pass Checkout Errors', KillThreshold: 0.03, WarningThreshold: null }]);
     assert.ok(MARKETING_CORE_WORLD.personas.some((p) => p.Name === 'Devon Cole'));
     assert.equal(MARKETING_CORE_WORLD.gdprTombstone.ExpectedVisitor.IsErased, true);
     assert.ok(!JSON.stringify(MARKETING_CORE_WORLD.gdprTombstone).includes('@'), 'the tombstone summary carries no address');
@@ -636,7 +648,16 @@ describe('Marketing Core cross-pillar Web Studio check', () => {
     assert.deepEqual(report.assertions, [...MARKETING_CORE_CROSS_PILLAR_ASSERTIONS]);
     assert.ok(report.accessibility.every((a) => a.PassesAA), 'every brand palette passes AA');
     assert.ok(report.accessibility.some((a) => a.Label.startsWith('harborline:')) && report.accessibility.some((a) => a.Label.startsWith('northstar:')), 'both brands audited');
-    assert.deepEqual(Object.keys(report.engineParity), ['hero', 'renewal', 'webinar'], 'every test was recounted by the real SplitTestEngine');
+    assert.deepEqual(Object.keys(report.engineParity), ['hero', 'renewal', 'webinar', 'teamPasses'], 'every test was recounted by the real SplitTestEngine');
+    assert.equal(report.engineParity.teamPasses.InBurnIn, false, 'the real engine: the 6-arm test is out of burn-in');
+    assert.equal(report.bandit.Leader, 'D');
+    assert.ok(report.bandit.LeaderPBest > 0.9, `P(D best) ${report.bandit.LeaderPBest}`);
+    assert.ok(Math.abs(report.bandit.PBestSum - 1) < 1e-4, 'Σ P(best) over six arms is 1');
+    assert.deepEqual(report.bandit.RateOrder, ['D', 'C', 'B', 'E', 'A', 'F'], 'clear conversion-rate separation across all six arms');
+    assert.equal(report.bandit.InBurnIn, false);
+    assert.equal(report.bandit.Guardrails.length, 12, 'two guardrails × six arms, all healthy');
+    assert.ok(report.bandit.Ramp.LateShares.D > report.bandit.Ramp.EarlyShares.D, 'the bandit shifted traffic toward D');
+    assert.equal(report.bandit.Ramp.Days, 28);
     assert.equal(report.lifecycles.RenewalWinner, 'B');
     assert.equal(report.lifecycles.HeroInBurnIn, false);
     assert.ok(report.holdout.HoldoutAssigned > 0);
@@ -645,6 +666,7 @@ describe('Marketing Core cross-pillar Web Studio check', () => {
       assert.equal(probe.Flagged, probe.Baseline, `${probe.Test}/${probe.Arm} flagged conversion excluded`);
       assert.equal(probe.Unflagged, probe.Baseline + 1, `${probe.Test}/${probe.Arm} unflagged conversion counted`);
     }
+    assert.deepEqual(report.machine.Probes.filter((p) => p.Test === 'teamPasses').map((p) => p.Arm), ['D', 'F'], 'the 6-arm test is probed on its leader and its weakest arm');
     assert.equal(report.tombstone.ErasedVisitors, 1);
   });
 
@@ -702,5 +724,43 @@ describe('Marketing Core cross-pillar Web Studio check', () => {
     const referenced = crossPillarTraffic();
     referenced.Events[0].VisitorID = tombstoneID();
     await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: referenced }), /no engagement event references the tombstone/);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 6-arm adaptive Thompson Sampling test (teamPasses): the bandit check fails closed
+// ---------------------------------------------------------------------------------------------
+
+const teamPassArmID = (key) => WEB_STUDIO_WORLD.teamPassesSplitTest.Variants.find((v) => v.VariantKey === key).ID;
+const teamPassAssignments = (traffic, key) => traffic.Assignments.filter((a) => UUIDsEqual(a.SplitTestVariantID, teamPassArmID(key)));
+
+describe('Marketing Core cross-pillar check: 6-arm team-pass bandit', () => {
+  it('passes standalone over the campaign-clock traffic (real SplitTestEngine + StatisticsEngine)', async () => {
+    const result = await RunTeamPassesBanditCheck(crossPillarTraffic(), Date.parse(MARKETING_CORE_WORLD.campaignNow));
+    assert.equal(result.Leader, 'D');
+    assert.ok(result.LeaderPBest > 0.9);
+    assert.ok(Object.values(result.Ramp.EarlyShares).every((share) => Math.abs(share - 1 / 6) < 0.06), 'near-uniform first week');
+  });
+
+  it('fails when the leading arm D loses most of its checkouts', async () => {
+    const traffic = crossPillarTraffic();
+    const dCheckouts = traffic.Events.filter((e) => e.EventType === 'Checkout Complete' && UUIDsEqual(e.SplitTestVariantID, teamPassArmID('D')));
+    const dropped = new Set(dCheckouts.slice(0, Math.ceil(dCheckouts.length * 0.6)));
+    traffic.Events = traffic.Events.filter((e) => !dropped.has(e));
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: traffic }), /designed leader leads|observed conversion rates keep the designed separation/);
+  });
+
+  it('fails when an arm breaches the checkout-error guardrail', async () => {
+    const traffic = crossPillarTraffic();
+    const template = traffic.Events.find((e) => e.EventType === 'Custom' && e.Channel === 'Product' && UUIDsEqual(e.SplitTestVariantID, teamPassArmID('F')));
+    const exposed = teamPassAssignments(traffic, 'F').filter((a) => a.ExposureCount > 0).slice(0, 20);
+    for (const a of exposed) traffic.Events.push({ ...template, ID: DeterministicUUID(`tamper:error:${a.ID}`), VisitorID: a.VisitorID, OccurredAt: new Date(a.FirstExposedAt.getTime() + 60_000) });
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: traffic }), /Team Pass Checkout Errors F: .* armed and below the 0\.03 kill threshold/);
+  });
+
+  it('fails when the weakest arm falls back into burn-in', async () => {
+    const traffic = crossPillarTraffic();
+    for (const a of teamPassAssignments(traffic, 'F').slice(0, 200)) Object.assign(a, { ExposureCount: 0, FirstExposedAt: null, LastExposedAt: null });
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: traffic }), /F: \d+ exposed ≥ MinSampleSizePerVariant 120/);
   });
 });

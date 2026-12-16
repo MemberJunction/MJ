@@ -18,8 +18,11 @@ import {
 
 const require = createRequire(import.meta.url);
 
-// Keep the whole check on one connection. Rollback is a second line of defense
-// if a constraint, a failed assertion or an interrupted cleanup aborts the run.
+const SYSTEM_USER_FALLBACK_ID = 'ecafccec-6a37-ef11-86d4-000d3a4e707e';
+const SYSTEM_ROLE_ID = 'd372ee5d-e56d-472c-b2e7-3d26b81548c1';
+
+// Keep the whole check on one connection with MJ RLS session context stamped.
+// Rollback is a second line of defense if a constraint, a failed assertion, or an interrupted cleanup aborts the run.
 async function openDatabase() {
   const env = process.env;
   const platform = (env.DB_PLATFORM ?? 'sqlserver').trim().toLowerCase();
@@ -40,7 +43,12 @@ async function openDatabase() {
     await client.connect();
     try {
       await client.query('BEGIN');
+      await client.query(
+        `SELECT set_config('mj.user_id', $1, true), set_config('mj.role_ids', $2, true)`,
+        [SYSTEM_USER_FALLBACK_ID, SYSTEM_ROLE_ID],
+      );
     } catch (error) {
+      try { await client.query('ROLLBACK'); } catch {}
       await client.end();
       throw error;
     }
@@ -59,7 +67,15 @@ async function openDatabase() {
   const transaction = pool.transaction();
   try {
     await transaction.begin();
+    const setReq = new mssql.Request(transaction);
+    setReq.input('uid', mssql.NVarChar(100), SYSTEM_USER_FALLBACK_ID);
+    setReq.input('rids', mssql.NVarChar(200), SYSTEM_ROLE_ID);
+    await setReq.query(`
+      EXEC sys.sp_set_session_context @key = N'mj.user_id', @value = @uid;
+      EXEC sys.sp_set_session_context @key = N'mj.role_ids', @value = @rids;
+    `);
   } catch (error) {
+    try { await transaction.rollback(); } catch {}
     await pool.close();
     throw error;
   }
@@ -71,7 +87,17 @@ async function openDatabase() {
       return (await request.query(sql)).recordset ?? [];
     },
     async close() {
-      try { await transaction.rollback(); } finally { await pool.close(); }
+      try {
+        try {
+          await new mssql.Request(transaction).query(`
+            EXEC sys.sp_set_session_context @key = N'mj.user_id', @value = NULL;
+            EXEC sys.sp_set_session_context @key = N'mj.role_ids', @value = NULL;
+          `);
+        } catch {}
+        await transaction.rollback();
+      } finally {
+        await pool.close();
+      }
     },
   };
 }

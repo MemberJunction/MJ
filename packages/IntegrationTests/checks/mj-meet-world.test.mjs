@@ -394,5 +394,22 @@ for (const platform of ['sqlserver', 'postgresql']) {
       await assert.rejects(runMjMeetWorldCheck(db), /Interrupted board save/);
       assert.equal(countMjMeetWorldRecords(await readMjMeetWorld(db)), 0);
     });
+
+    it('cleans up a committed row when INSERT succeeds on DB but throws on response', async t => {
+      const db = database(t);
+      const query = db.query;
+      let threw = false;
+      db.query = async (sql, params) => {
+        const rows = await query(sql, params);
+        if (!threw && sql.startsWith('INSERT INTO') && sql.includes('ArtifactVersion')) {
+          threw = true;
+          throw new Error('Post-insert transport drop');
+        }
+        return rows;
+      };
+      await assert.rejects(runMjMeetWorldCheck(db), /Post-insert transport drop/);
+      assert.equal(threw, true);
+      assert.equal(countMjMeetWorldRecords(await readMjMeetWorld(db)), 0);
+    });
   });
 }

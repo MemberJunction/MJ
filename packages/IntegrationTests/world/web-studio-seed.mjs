@@ -14,9 +14,11 @@
  *     (the latter with redirects + custom response headers).
  *   - Ten pages across both domains (and the domain-less member site), every PageSpec valid, with
  *     the 10-block Summit 2027 landing page carrying Variant B and Variant C overrides.
- *   - Three split tests in three lifecycles: a Running 3-arm Thompson Sampling hero test with a
+ *   - Four split tests in three lifecycles: a Running 3-arm Thompson Sampling hero test with a
  *     holdout arm, a Completed renewal headline test with a promoted winner and returning visitors,
- *     and a Paused webinar form-length test whose Form Abandonment guardrail sits in its warning band.
+ *     a Paused webinar form-length test whose Form Abandonment guardrail sits in its warning band, and
+ *     a Running 6-arm (A–F) Thompson Sampling team-pass offer & layout test whose bandit has ramped
+ *     from uniform exploration toward the leading arm D.
  *   - Multi-touch visitor journeys (ad → page view → expose → form → checkout), identity confidence
  *     progression, jurisdiction-aware consent (US / DE / EU / GB), a GDPR `/forget` tombstone, and
  *     BotEventClassifier-aligned machine traffic that every conversion statistic excludes.
@@ -389,6 +391,35 @@ export const WEB_STUDIO_WORLD = Object.freeze({
         ],
     },
     /**
+     * Six-path Thompson Sampling test on Enterprise Team Passes: control A plus five distinct offer /
+     * layout challengers. The bandit explores uniformly (1/6 each) for `UniformExplorationDays`, then
+     * shifts traffic toward the leader D and runner-up C. `TrafficWeight` is the bandit's CURRENT
+     * allocation (sums to 100); every arm — even the lowest-weight F — clears MinSampleSizePerVariant.
+     * `ConversionRate`, `BounceRate` and `CheckoutErrorRate` are the designed per-exposure rates.
+     */
+    teamPassesSplitTest: {
+        ID: id('split-test:teamPasses'), Key: 'teamPasses', Name: 'Enterprise Team Passes Offer & Layout', Slug: 'enterprise-team-passes-6way', TargetKind: 'Page', PartitionStrategy: 'Thompson Sampling', Status: 'Running',
+        Description: 'Six offer and layout paths for enterprise team passes. Running; the bandit has shifted traffic toward the interactive seat bundler (D).',
+        MinSampleSizePerVariant: 120, ConfidenceThreshold: 0.95, AttributionWindowHours: 168, StartedDaysAgo: 28, HoldoutPct: 0, PageKey: 'teams', CampaignCode: 'team-passes-2027',
+        Configuration: {
+            BanditMinWeightFloor: 0.05, SnapshotIntervalMinutes: 60, AutoPromoteWinner: false, AutoKillOnGuardrailBreach: true,
+            Custom: { UniformExplorationDays: 14, RampExponent: 0.5, ExposeRate: 0.96 },
+        },
+        Variants: [
+            { ID: id('variant:teamPasses:A'), VariantKey: 'A', Name: 'Standard Team Seat Grid', IsControl: true, IsHoldout: false, TrafficWeight: 7, ConversionRate: 0.065, BounceRate: 0.44, CheckoutErrorRate: 0.01 },
+            { ID: id('variant:teamPasses:B'), VariantKey: 'B', Name: 'Volume Tier Calculator', IsControl: false, IsHoldout: false, TrafficWeight: 10, ConversionRate: 0.095, BounceRate: 0.39, CheckoutErrorRate: 0.012 },
+            { ID: id('variant:teamPasses:C'), VariantKey: 'C', Name: 'Executive ROI Brief + 5-Pack', IsControl: false, IsHoldout: false, TrafficWeight: 24, ConversionRate: 0.132, BounceRate: 0.35, CheckoutErrorRate: 0.009 },
+            { ID: id('variant:teamPasses:D'), VariantKey: 'D', Name: 'Interactive Seat Bundler + Priority Workshop', IsControl: false, IsHoldout: false, TrafficWeight: 47, ConversionRate: 0.185, BounceRate: 0.28, CheckoutErrorRate: 0.008 },
+            { ID: id('variant:teamPasses:E'), VariantKey: 'E', Name: 'All-Inclusive VIP Team Pass', IsControl: false, IsHoldout: false, TrafficWeight: 7, ConversionRate: 0.082, BounceRate: 0.41, CheckoutErrorRate: 0.014 },
+            { ID: id('variant:teamPasses:F'), VariantKey: 'F', Name: 'Early-Bird Invoice Request Path', IsControl: false, IsHoldout: false, TrafficWeight: 5, ConversionRate: 0.052, BounceRate: 0.47, CheckoutErrorRate: 0.018 },
+        ],
+        Goals: [
+            { ID: id('goal:teamPasses:checkout'), Name: 'Team Pass Checkout', GoalRole: 'Primary', Direction: 'Maximize', GuardrailKillThreshold: null, Configuration: { EventType: 'Checkout Complete', Channel: 'Product' } },
+            { ID: id('goal:teamPasses:bounce'), Name: 'Team Pass Bounce Rate', GoalRole: 'Guardrail', Direction: 'Minimize', GuardrailKillThreshold: 0.65, Configuration: { EventType: 'Custom', Channel: 'Web', Custom: { EventName: 'bounce' } } },
+            { ID: id('goal:teamPasses:checkout-errors'), Name: 'Team Pass Checkout Errors', GoalRole: 'Guardrail', Direction: 'Minimize', GuardrailKillThreshold: 0.03, Configuration: { EventType: 'Custom', Channel: 'Product', Custom: { EventName: 'checkout-error' } } },
+        ],
+    },
+    /**
      * Ten pages. `Domain`: `northstar` (summit.*), `harborline` (events.*) or null (member site).
      * `OnDomain` / `SplitTest` stay for older readers; `SplitTestKey` names the test it carries.
      */
@@ -396,7 +427,7 @@ export const WEB_STUDIO_WORLD = Object.freeze({
         { Key: 'landing', Name: 'Summit 2027 Landing', Slug: 'summit-2027', Domain: 'northstar', OnDomain: true, Brand: 'northstar', Parent: null, Status: 'Published', PageKind: 'Landing', PageGoal: 'Form Submit', PinKit: true, SplitTest: true, SplitTestKey: 'hero' },
         { Key: 'agenda', Name: 'Summit Agenda & Tracks', Slug: 'agenda-2027', Domain: 'northstar', OnDomain: true, Brand: 'northstar', Parent: null, Status: 'Published', PageKind: 'Event', PageGoal: 'CTA Click', PinKit: true, SplitTest: false, SplitTestKey: null },
         { Key: 'speak', Name: 'Call for Speakers', Slug: 'speak', Domain: 'northstar', OnDomain: true, Brand: 'northstar', Parent: 'landing', Status: 'Draft', PageKind: 'Conversion', PageGoal: 'Form Submit', PinKit: true, SplitTest: false, SplitTestKey: null },
-        { Key: 'teams', Name: 'Enterprise Team Passes', Slug: 'team-passes', Domain: 'northstar', OnDomain: true, Brand: 'northstar', Parent: 'landing', Status: 'Published', PageKind: 'Conversion', PageGoal: 'Checkout Complete', PinKit: true, SplitTest: false, SplitTestKey: null },
+        { Key: 'teams', Name: 'Enterprise Team Passes', Slug: 'team-passes', Domain: 'northstar', OnDomain: true, Brand: 'northstar', Parent: 'landing', Status: 'Published', PageKind: 'Conversion', PageGoal: 'Checkout Complete', PinKit: true, SplitTest: true, SplitTestKey: 'teamPasses' },
         { Key: 'renew', Name: 'Annual Member Renewal 2027', Slug: 'renew', Domain: null, OnDomain: false, Brand: 'northstar', Parent: null, Status: 'Published', PageKind: 'Conversion', PageGoal: 'Checkout Complete', PinKit: true, SplitTest: true, SplitTestKey: 'renewal' },
         { Key: 'partners', Name: 'Partner Ecosystem Directory', Slug: 'partners', Domain: null, OnDomain: false, Brand: 'northstar', Parent: null, Status: 'Draft', PageKind: 'Content', PageGoal: 'CTA Click', PinKit: false, SplitTest: false, SplitTestKey: null },
         { Key: 'webinars', Name: 'Spring Builders Webinar Series', Slug: 'webinars-spring', Domain: null, OnDomain: false, Brand: 'northstar', Parent: null, Status: 'Paused', PageKind: 'Event', PageGoal: 'Form Submit', PinKit: true, SplitTest: true, SplitTestKey: 'webinar' },
@@ -426,6 +457,8 @@ export const WEB_STUDIO_WORLD = Object.freeze({
     renewalVisitorCount: 600,
     /** Webinar-test visitors (assigned before the pause) — enough for both arms to clear MinSampleSizePerVariant. */
     webinarVisitorCount: 480,
+    /** Team-pass visitors over the 28-day 6-arm bandit (~71 a day: every arm clears MinSampleSizePerVariant during uniform exploration). */
+    teamPassesVisitorCount: 2000,
     /** Harborline visitors (no split test; dual-domain traffic). */
     harborlineVisitorCount: 160,
     /**
@@ -479,13 +512,14 @@ export function ListWebStudioDomains() {
     ];
 }
 
-/** The three split tests (hero, renewal, webinar) in one shape: { Key, Test, Variants, Goals, PageKey }. */
+/** The four split tests (hero, renewal, webinar, teamPasses) in one shape: { Key, Test, Variants, Goals, PageKey }. */
 export function ListWebStudioSplitTests() {
     const w = WEB_STUDIO_WORLD;
     return [
         { Key: 'hero', Test: { ...w.splitTest, Key: 'hero', CampaignCode: 'summit-2027', PageKey: 'landing' }, Variants: w.variants, Goals: w.goals, PageKey: 'landing' },
         { Key: 'renewal', Test: w.renewalSplitTest, Variants: w.renewalSplitTest.Variants, Goals: w.renewalSplitTest.Goals, PageKey: 'renew' },
         { Key: 'webinar', Test: w.webinarSplitTest, Variants: w.webinarSplitTest.Variants, Goals: w.webinarSplitTest.Goals, PageKey: 'webinars' },
+        { Key: 'teamPasses', Test: w.teamPassesSplitTest, Variants: w.teamPassesSplitTest.Variants, Goals: w.teamPassesSplitTest.Goals, PageKey: 'teams' },
     ];
 }
 
@@ -564,7 +598,7 @@ export function CountWebStudioWorldPlan() {
         SplitTests: tests.length,
         SplitTestVariants: tests.reduce((n, t) => n + t.Variants.length, 0),
         SplitTestGoals: tests.reduce((n, t) => n + t.Goals.length, 0),
-        Visitors: w.namedVisitors.length + w.anonymousShowcaseCount + w.trafficVisitorCount + w.renewalVisitorCount + w.webinarVisitorCount
+        Visitors: w.namedVisitors.length + w.anonymousShowcaseCount + w.trafficVisitorCount + w.renewalVisitorCount + w.webinarVisitorCount + w.teamPassesVisitorCount
             + w.harborlineVisitorCount + w.consentPersonas.length + w.machineVisitors.length + 1 + unconsented,
     };
 }
@@ -666,6 +700,50 @@ const NORTHSTAR_NAV = navBlock('Northstar Labs', NORTHSTAR_HOME, [{ Label: 'Summ
 const MEMBER_NAV = navBlock('Northstar Labs', memberHref('renew'), [{ Label: 'Membership', Href: memberHref('renew') }, { Label: 'Summit 2027', Href: northstarHref('summit-2027') }]);
 const HARBORLINE_NAV = navBlock('Harborline Events', HARBORLINE_HOME, [{ Label: 'Workshops', Href: harborlineHref('workshops') }, { Label: 'Leadership Forum', Href: harborlineHref('leadership-forum') }], { Label: 'Register', Href: '#mjp-block-register' });
 
+/**
+ * The five challenger paths of the 6-arm team-pass test (control A is the base layout). Each arm
+ * changes the hero copy and CTA; some also retitle the page, re-headline the checkout island or hide
+ * a block — so every arm renders visibly distinct copy on the first byte.
+ */
+const TEAM_PASSES_VARIANT_OVERRIDES = Object.freeze({
+    B: {
+        Title: 'Enterprise Team Passes · Volume tiers',
+        BlockPropOverrides: {
+            hero: { Headline: 'See your volume tier before you check out', Subheadline: 'Enter a seat count and the calculator shows the tier your delegation qualifies for.', CtaLabel: 'Calculate my team tier' },
+            stats: { Headline: 'How the volume calculator works', Items: [{ Value: '1', Label: 'Seat count to enter' }, { Value: '1', Label: 'Tier shown instantly' }, { Value: '4', Label: 'Tracks to split across' }] },
+        },
+    },
+    C: {
+        Title: 'Enterprise Team Passes · Executive brief',
+        BlockPropOverrides: {
+            hero: { Eyebrow: 'For executive sponsors', Headline: 'Make the case with the executive ROI brief', Subheadline: 'A one-page brief for your sponsor plus a five-seat pack in a single checkout.', CtaLabel: 'Get the brief and 5-pack' },
+            'team-checkout': { Headline: 'Five-seat pack checkout' },
+        },
+    },
+    D: {
+        Title: 'Enterprise Team Passes · Build your bundle',
+        BlockPropOverrides: {
+            hero: { Headline: 'Bundle your seats and reserve a priority workshop', Subheadline: 'Assign seats across the four tracks, then hold a priority workshop slot for your team.', CtaLabel: 'Build my seat bundle' },
+            'team-checkout': { Headline: 'Seat bundle checkout', Config: { Mode: 'bundler', IncludesPriorityWorkshop: true } },
+        },
+        HiddenBlockIDs: ['stats'],
+    },
+    E: {
+        Title: 'Enterprise Team Passes · VIP team pass',
+        BlockPropOverrides: {
+            hero: { Headline: 'One all-inclusive VIP pass for the whole team', Subheadline: 'Sessions, field visits and roundtables bundled into a single team pass.', CtaLabel: 'Choose the VIP team pass' },
+        },
+    },
+    F: {
+        Title: 'Enterprise Team Passes · Request an invoice',
+        BlockPropOverrides: {
+            hero: { Eyebrow: 'Pay by invoice', Headline: 'Request an invoice for your team', Subheadline: 'Send the seat count to finance first; pay by invoice once it is approved.', CtaLabel: 'Request a team invoice' },
+            'team-checkout': { Headline: 'Invoice request' },
+        },
+        HiddenBlockIDs: ['faq'],
+    },
+});
+
 /** Spec builders for every page other than the Summit landing page (pure data). */
 const PAGE_SPEC_BUILDERS = {
     agenda: () => ({ SchemaVersion: 1, Layout: 'landing', Blocks: [
@@ -690,7 +768,7 @@ const PAGE_SPEC_BUILDERS = {
         block('team-checkout', 'checkout-embed', { Headline: 'Team checkout', CheckoutKey: 'pk_northstar_summit_2027_team_pass', FallbackText: 'Loading secure checkout…' }),
         faqBlock('Team pass questions', [['Can I name attendees later?', 'Yes, until the published name-change deadline.'], ['Do team members pick their own tracks?', 'Yes, each attendee chooses a primary track.']]),
         NORTHSTAR_FOOTER,
-    ] }),
+    ], VariantOverrides: structuredClone(TEAM_PASSES_VARIANT_OVERRIDES) }),
     renew: () => ({ SchemaVersion: 1, Layout: 'landing', Blocks: [
         MEMBER_NAV,
         block('hero', 'hero', { Eyebrow: 'Membership 2027', Headline: 'Renew your Northstar membership', Subheadline: 'Keep your member access to the summit, webinars and the peer directory.', CtaLabel: 'Renew now', CtaHref: '#mjp-block-renew-checkout' }),
@@ -751,7 +829,8 @@ const PAGE_VERSION_PLAN = {
     landing: [[1, 'Superseded', 45], [2, 'Superseded', 34], [3, 'Published', 29], [4, 'Draft', 1]],
     agenda: [[1, 'Superseded', 38], [2, 'Published', 30]],
     speak: [[1, 'Draft', 3]],
-    teams: [[1, 'Published', 21]],
+    // Published the day before the 6-arm team-pass test started (28 days ago).
+    teams: [[1, 'Published', 29]],
     renew: [[1, 'Superseded', 90], [2, 'Published', 40]],
     partners: [[1, 'Draft', 12]],
     webinars: [[1, 'Published', 75]],
@@ -910,7 +989,8 @@ const pickJurisdiction = (r) => pickWeighted(r, JURISDICTION_MIX, ([, w]) => w)[
 /**
  * Resolves the database IDs traffic references, falling back to the world's deterministic IDs.
  * Accepts the legacy flat keys (`test`, `variantA`, `variantB`, `landingPage`, `agendaPage`, …),
- * optional `variantH` / `renewalTest` / `renewalVariantA` / `webinarTest` / … and `pages: { [key]: id }`.
+ * optional `variantH` / `renewalTest` / `renewalVariantA` / `webinarTest` / `teamPassesTest` /
+ * `teamPassesVariantA`…`teamPassesVariantF` and `pages: { [key]: id }`.
  */
 export function ResolveTrafficIDs(ids = {}) {
     const w = WEB_STUDIO_WORLD;
@@ -919,18 +999,19 @@ export function ResolveTrafficIDs(ids = {}) {
         pagesEntity: ids.pagesEntity ?? id('entity:MJ: Pages'),
         usersEntity: ids.usersEntity ?? id('entity:MJ: Users'),
         owner: ids.owner ?? w.owner.ID,
-        tests: { hero: ids.test ?? w.splitTest.ID, renewal: ids.renewalTest ?? w.renewalSplitTest.ID, webinar: ids.webinarTest ?? w.webinarSplitTest.ID },
+        tests: { hero: ids.test ?? w.splitTest.ID, renewal: ids.renewalTest ?? w.renewalSplitTest.ID, webinar: ids.webinarTest ?? w.webinarSplitTest.ID, teamPasses: ids.teamPassesTest ?? w.teamPassesSplitTest.ID },
         arms: {
             hero: { A: arm('hero', 'A', 'variantA'), B: arm('hero', 'B', 'variantB'), H: arm('hero', 'H', 'variantH') },
             renewal: { A: arm('renewal', 'A', 'renewalVariantA'), B: arm('renewal', 'B', 'renewalVariantB') },
             webinar: { A: arm('webinar', 'A', 'webinarVariantA'), B: arm('webinar', 'B', 'webinarVariantB') },
+            teamPasses: Object.fromEntries(w.teamPassesSplitTest.Variants.map((v) => [v.VariantKey, arm('teamPasses', v.VariantKey, `teamPassesVariant${v.VariantKey}`)])),
         },
         pages: Object.fromEntries(w.pages.map((p) => [p.Key, ids.pages?.[p.Key] ?? ids[`${p.Key}Page`] ?? id(`page:${p.Key}`)])),
     };
 }
 
 /**
- * Generates visitors, assignments and engagement events for all three split tests, the Harborline
+ * Generates visitors, assignments and engagement events for all four split tests, the Harborline
  * pages, the consent personas, machine traffic and the GDPR tombstone, relative to `now`. `ids`
  * supplies resolved database IDs (see {@link ResolveTrafficIDs}). Returns plain rows keyed by table.
  */
@@ -939,6 +1020,7 @@ export function BuildTraffic(now, ids) {
     addHeroTraffic(ctx);
     addRenewalTraffic(ctx);
     addWebinarTraffic(ctx);
+    addTeamPassesTraffic(ctx);
     addHarborlineTraffic(ctx);
     addConsentPersonas(ctx);
     addMachineVisitors(ctx);
@@ -1336,6 +1418,91 @@ function addWebinarVisitor(ctx, r) {
     }
 }
 
+// ── Team-pass test (Running · 6-arm Thompson Sampling · adaptive ramp toward D) ──────────────
+
+/** Delay between a team-pass visitor's page view and the variant's `Split Test Expose`. */
+const TEAM_PASSES_EXPOSE_DELAY_MS = 3 * SECOND_MS; // the variant block renders on the first paint
+/** Share of team-pass visitors who return to the variant within the same visit (a second exposure). */
+const TEAM_PASSES_REPEAT_EXPOSURE_SHARE = 0.3; // ~1 in 3 scroll back up to the bundler / calculator
+
+/**
+ * The bandit's allocation across the six team-pass arms `daysSinceStart` days into the test:
+ * exactly uniform (1/6 each) during `UniformExplorationDays`, then a concave ramp (`RampExponent`)
+ * toward each arm's current `TrafficWeight` — so traffic shifts quickly toward the leader D and the
+ * runner-up C once the posteriors separate. Shares always sum to 1.
+ */
+export function TeamPassesBanditShares(daysSinceStart) {
+    const t = WEB_STUDIO_WORLD.teamPassesSplitTest;
+    const { UniformExplorationDays: explore, RampExponent: exponent } = t.Configuration.Custom;
+    const ramp = Math.pow(clamp01((daysSinceStart - explore) / (t.StartedDaysAgo - explore)), exponent);
+    return Object.fromEntries(t.Variants.map((v) => [v.VariantKey, (1 - ramp) / t.Variants.length + (ramp * v.TrafficWeight) / 100]));
+}
+
+function addTeamPassesTraffic(ctx) {
+    const w = WEB_STUDIO_WORLD;
+    const t = w.teamPassesSplitTest;
+    const rand = seededRandom(w.rngSeed + 404);
+    const start = ctx.now - t.StartedDaysAgo * DAY_MS;
+    // Assignment stops 4h before "now" so every visit (and its attribution) has fully played out.
+    const span = ctx.now - start - 4 * HOUR_MS;
+    const exposedCounts = Object.fromEntries(t.Variants.map((v) => [v.VariantKey, 0]));
+    for (let i = 0; i < w.teamPassesVisitorCount; i++) {
+        // Stratified in time (steady daily volume), chronological by index.
+        const assignedAt = start + ((i + rand()) / w.teamPassesVisitorCount) * span;
+        const shares = TeamPassesBanditShares((assignedAt - start) / DAY_MS);
+        const variant = pickWeighted(rand(), t.Variants, (v) => shares[v.VariantKey]);
+        const exposed = rand() < t.Configuration.Custom.ExposeRate;
+        addTeamPassesVisitor(ctx, { i, variant, assignedAt, exposed, j: exposed ? exposedCounts[variant.VariantKey]++ : -1, rand });
+    }
+}
+
+function addTeamPassesVisitor(ctx, r) {
+    const t = WEB_STUDIO_WORLD.teamPassesSplitTest;
+    const key = `teams-${r.i}`;
+    const visitorID = id(`visitor:${key}`);
+    const utm = pickUtm(r.rand());
+    const url = WebStudioPageURL('teams');
+    const firstExposedAt = r.assignedAt + TEAM_PASSES_EXPOSE_DELAY_MS;
+    const exposureTimes = r.exposed ? (r.rand() < TEAM_PASSES_REPEAT_EXPOSURE_SHARE ? [firstExposedAt, firstExposedAt + REPEAT_EXPOSURE_GAP_MS] : [firstExposedAt]) : [];
+    const first = touch(r.assignedAt, `${url}?utm_source=${utm.UTMSource}&utm_medium=${utm.UTMMedium}&utm_campaign=${t.CampaignCode}`, utm, t.CampaignCode);
+    ctx.visitors.push(visitorRow({
+        ID: visitorID, VisitorKeyHash: visitorKeyHash(key), FirstTouchAttribution: JSON.stringify(first), LastTouchAttribution: JSON.stringify({ ...first, PageURL: url }),
+        Configuration: JSON.stringify(consentedConfiguration(pickJurisdiction(r.rand()))), FirstSeenAt: new Date(r.assignedAt), LastSeenAt: new Date(r.assignedAt + 20 * MINUTE_MS),
+    }));
+    ctx.assignments.push(assignmentRow(ctx, 'teamPasses', r.variant.VariantKey, key, visitorID, {
+        AssignedAt: new Date(r.assignedAt), FirstExposedAt: r.exposed ? new Date(exposureTimes[0]) : null, LastExposedAt: r.exposed ? new Date(exposureTimes.at(-1)) : null, ExposureCount: exposureTimes.length,
+    }));
+    const base = {
+        VisitorID: visitorID, SourceEntityID: ctx.ids.pagesEntity, SourceRecordID: ctx.ids.pages.teams, PageURL: url, SplitTestID: ctx.ids.tests.teamPasses, SplitTestVariantID: ctx.ids.arms.teamPasses[r.variant.VariantKey],
+        CampaignCode: t.CampaignCode, UTMSource: utm.UTMSource, UTMMedium: utm.UTMMedium, UTMCampaign: t.CampaignCode, ReferrerHost: utm.ReferrerHost, SessionID: `ws-teams-${r.i}`,
+    };
+    ctx.events.push(eventRow(ctx, `${key}:view`, { ...base, EventType: 'Page View', OccurredAt: new Date(r.assignedAt) }));
+    exposureTimes.forEach((at, k) => ctx.events.push(eventRow(ctx, k === 0 ? `${key}:expose` : `${key}:expose:${k}`, { ...base, EventType: 'Split Test Expose', Properties: { ExposureNumber: k + 1, Path: r.variant.Name }, OccurredAt: new Date(at) })));
+    if (r.exposed) addTeamPassesOutcome(ctx, r, key, base, firstExposedAt);
+}
+
+/**
+ * An exposed visitor's outcome from an exact per-arm quota (designed rates, no clumping): checkout
+ * (`ConversionRate`), a failed checkout (`CheckoutErrorRate`), otherwise a bounce at the arm's
+ * `BounceRate` (or a plain browse).
+ */
+function addTeamPassesOutcome(ctx, r, key, base, exposedAt) {
+    const v = r.variant;
+    const outcome = quota(r.j);
+    const checkout = { ...base, Channel: 'Product' };
+    if (outcome < v.ConversionRate + v.CheckoutErrorRate) {
+        ctx.events.push(eventRow(ctx, `${key}:checkout-start`, { ...checkout, EventType: 'Checkout Start', Properties: { Path: v.Name }, OccurredAt: new Date(exposedAt + 4 * MINUTE_MS) }));
+    }
+    if (outcome < v.ConversionRate) {
+        const seats = 3 + Math.floor(r.rand() * 10);
+        ctx.events.push(eventRow(ctx, `${key}:checkout-complete`, { ...checkout, EventType: 'Checkout Complete', Properties: { Item: 'Enterprise team pass', Seats: seats, Path: v.Name }, OccurredAt: new Date(exposedAt + 9 * MINUTE_MS) }));
+    } else if (outcome < v.ConversionRate + v.CheckoutErrorRate) {
+        ctx.events.push(eventRow(ctx, `${key}:checkout-error`, { ...checkout, EventType: 'Custom', Properties: { EventName: 'checkout-error', Code: v.VariantKey === 'F' ? 'invoice_validation_failed' : 'card_declined' }, OccurredAt: new Date(exposedAt + 6 * MINUTE_MS) }));
+    } else if (r.rand() < v.BounceRate / (1 - v.ConversionRate - v.CheckoutErrorRate)) {
+        ctx.events.push(eventRow(ctx, `${key}:bounce`, { ...base, EventType: 'Custom', Properties: { EventName: 'bounce', DwellSeconds: Math.round(3 + r.rand() * 9) }, OccurredAt: new Date(exposedAt + 9 * SECOND_MS) }));
+    }
+}
+
 // ── Harborline Events (second brand, second domain, no split test) ───────────────────────────
 
 function addHarborlineTraffic(ctx) {
@@ -1540,7 +1707,7 @@ function countArmConversions(arm, eligible, events, goal, windowMs) {
 }
 
 /**
- * Live counts per goal × arm for one split test (`hero` | `renewal` | `webinar`), with the
+ * Live counts per goal × arm for one split test (`hero` | `renewal` | `webinar` | `teamPasses`), with the
  * SplitTestEngine's matching rules: UUIDs compare case-insensitively; machine events never count; a
  * competing arm counts conversions only from EXPOSED assignees (`ExposureCount > 0`) inside the
  * attribution window anchored at `FirstExposedAt`, a holdout arm from its assigned visitors anchored at
@@ -1572,6 +1739,58 @@ export function CountSplitTestOutcomes(traffic, testKey, ids) {
 /** Live counts per goal × arm for the Summit 2027 hero test (see {@link CountSplitTestOutcomes}). */
 export function CountGoalOutcomes(traffic, ids) {
     return CountSplitTestOutcomes(traffic, 'hero', ids);
+}
+
+/** Truncates one test's rows to what existed at `cutoff`: later assignments, exposures and events vanish. */
+function trafficAsOf(assignments, events, cutoff) {
+    const before = (date) => date != null && new Date(date).getTime() <= cutoff;
+    return {
+        Assignments: assignments.filter((a) => before(a.AssignedAt)).map((a) => (before(a.FirstExposedAt) ? a : { ...a, FirstExposedAt: null, LastExposedAt: null, ExposureCount: 0 })),
+        Events: events.filter((e) => before(e.OccurredAt)),
+    };
+}
+
+/**
+ * Daily cumulative trajectories of one split test's PRIMARY goal over its whole run so far — what a
+ * trend chart plots. Day `d` covers `[start + (d-1)·24h, start + d·24h)` with `start = Now -
+ * StartedDaysAgo·24h`; each day carries, per arm, the cumulative `Assigned` / `Exposed` /
+ * `Conversions` / `Rate` as of the day's end (counted with {@link CountSplitTestOutcomes}, so the
+ * same matching rules as the engine) plus that day's NEW assignments and their arm `Share` (the
+ * bandit's allocation that day). `options.Now` (ms) is required; `options.IDs` as {@link ResolveTrafficIDs}.
+ * Returns `{ TestKey, GoalName, StartedAt, Days: [{ Day, EndsAt, Arms: { [key]: {...} } }] }`.
+ */
+export function BuildDailyCumulativeTrajectories(traffic, testKey, options = {}) {
+    if (!Number.isFinite(options.Now)) throw new Error('BuildDailyCumulativeTrajectories requires options.Now (epoch ms)');
+    const entry = splitTestEntry(testKey);
+    const testID = ResolveTrafficIDs(options.IDs).tests[testKey];
+    const assignments = traffic.Assignments.filter((a) => UUIDsEqual(a.SplitTestID, testID));
+    const events = traffic.Events.filter((e) => UUIDsEqual(e.SplitTestID, testID));
+    const goal = entry.Goals.find((g) => g.GoalRole === 'Primary');
+    const start = options.Now - entry.Test.StartedDaysAgo * DAY_MS;
+    const days = [];
+    for (let day = 1; day <= entry.Test.StartedDaysAgo; day++) {
+        const cutoff = start + day * DAY_MS;
+        const counts = CountSplitTestOutcomes(trafficAsOf(assignments, events, cutoff), testKey, options.IDs)[goal.Name];
+        days.push({ Day: day, EndsAt: new Date(cutoff), Arms: trajectoryArms(counts, assignments, cutoff - DAY_MS, cutoff) });
+    }
+    return { TestKey: testKey, GoalName: goal.Name, StartedAt: new Date(start), Days: days };
+}
+
+/** Per-arm cumulative counts + that day's new assignments and their share of the day's traffic. */
+function trajectoryArms(counts, assignments, dayStart, dayEnd) {
+    const today = assignments.filter((a) => {
+        const at = new Date(a.AssignedAt).getTime();
+        return at >= dayStart && at < dayEnd;
+    });
+    const todayByArm = GroupByUUID(today, (a) => a.SplitTestVariantID);
+    return Object.fromEntries(counts.map((arm) => {
+        const assignedToday = todayByArm.Get(arm.VariantID)?.length ?? 0;
+        const denominator = arm.IsHoldout ? arm.Assigned : arm.Exposed;
+        return [arm.Key, {
+            Assigned: arm.Assigned, Exposed: arm.Exposed, Conversions: arm.Conversions, Rate: denominator > 0 ? round6(arm.Conversions / denominator) : 0,
+            AssignedToday: assignedToday, Share: today.length > 0 ? round6(assignedToday / today.length) : 0,
+        }];
+    }));
 }
 
 /** True while any competing arm has fewer exposed subjects than `minSample` (SplitTestEngine burn-in). */
@@ -1859,6 +2078,7 @@ function trafficIDs(refs) {
         test: t.hero.testID, variantA: t.hero.arms.A, variantB: t.hero.arms.B, variantH: t.hero.arms.H,
         renewalTest: t.renewal.testID, renewalVariantA: t.renewal.arms.A, renewalVariantB: t.renewal.arms.B,
         webinarTest: t.webinar.testID, webinarVariantA: t.webinar.arms.A, webinarVariantB: t.webinar.arms.B,
+        teamPassesTest: t.teamPasses.testID, ...Object.fromEntries(Object.entries(t.teamPasses.arms).map(([key, armID]) => [`teamPassesVariant${key}`, armID])),
         pages: refs.pageIDs, landingPage: refs.pageIDs.landing, agendaPage: refs.pageIDs.agenda, pagesEntity: refs.pagesEntity, usersEntity: refs.usersEntity, owner: refs.ownerID,
     };
 }
@@ -1867,7 +2087,7 @@ async function seedTraffic(db, refs, now) {
     const ids = trafficIDs(refs);
     const traffic = BuildTraffic(now, ids);
     await upsert(db, 'Visitor', traffic.Visitors);
-    const existingAssignments = await loadExistingAssignments(db, Object.values(refs.tests).map((t) => t.testID));
+    const existingAssignments = await loadExistingAssignments(db, Object.values(refs.tests).map((t) => t.testID), traffic.Assignments.map((a) => a.ID));
     await upsert(db, 'SplitTestAssignment', ReconcileSeedAssignments(traffic.Assignments, existingAssignments));
     await upsert(db, 'EngagementEvent', traffic.Events);
     await pruneStaleEvents(db, traffic);
@@ -1876,12 +2096,13 @@ async function seedTraffic(db, refs, now) {
     return { traffic, outcomes };
 }
 
-/** Every existing assignment of the seed's split tests (identity columns only). */
-async function loadExistingAssignments(db, testIDs) {
+/** Every existing assignment of the seed's split tests OR carrying one of the seed's deterministic IDs. */
+async function loadExistingAssignments(db, testIDs, plannedIDs) {
     const rows = await db.exec(
         `SELECT ID, SplitTestID, SubjectKind, SubjectKey, VisitorID, EntityID, RecordID, PromotedFromVisitorID FROM ${db.table('SplitTestAssignment')}
-         WHERE SplitTestID IN (SELECT CAST([value] AS UNIQUEIDENTIFIER) FROM OPENJSON(@tests))`,
-        { tests: JSON.stringify(testIDs) },
+         WHERE SplitTestID IN (SELECT CAST([value] AS UNIQUEIDENTIFIER) FROM OPENJSON(@tests))
+            OR ID IN (SELECT CAST([value] AS UNIQUEIDENTIFIER) FROM OPENJSON(@ids))`,
+        { tests: JSON.stringify(testIDs), ids: JSON.stringify(plannedIDs) },
     );
     return Array.isArray(rows) ? rows : [];
 }
@@ -1889,7 +2110,7 @@ async function loadExistingAssignments(db, testIDs) {
 const sameSubjectKey = (a, b) => a != null && b != null && String(a).toLowerCase() === String(b).toLowerCase();
 
 /** True when `existing` is the planned row after SplitTestEngine promoted its visitor to a principal / user. */
-const isPromotionOf = (existing, planned) => existing.SubjectKind !== 'Visitor' && existing.PromotedFromVisitorID != null && UUIDsEqual(existing.PromotedFromVisitorID, planned.VisitorID);
+const isPromotionOf = (existing, planned) => existing.SubjectKind !== 'Visitor' && UUIDsEqual(existing.SplitTestID, planned.SplitTestID) && existing.PromotedFromVisitorID != null && UUIDsEqual(existing.PromotedFromVisitorID, planned.VisitorID);
 
 /** Reconciles one planned assignment against the row (if any) that already carries its deterministic ID. */
 function reconcileByID(planned, owned) {
@@ -1916,39 +2137,77 @@ function reconcileByID(planned, owned) {
 export function ReconcileSeedAssignments(planned, existing) {
     const byID = new Map(existing.map((row) => [String(row.ID).toLowerCase(), row]));
     const byNaturalKey = new Map(existing.map((row) => [`${String(row.SplitTestID).toLowerCase()}|${String(row.SubjectKey).toLowerCase()}`, row]));
-    return planned.map((row) => {
-        const owner = byNaturalKey.get(`${String(row.SplitTestID).toLowerCase()}|${String(row.SubjectKey).toLowerCase()}`);
-        if (owner && !UUIDsEqual(owner.ID, row.ID)) {
-            throw new Error(`Refusing to overwrite non-seed SplitTestAssignment row '${owner.ID}' that owns (${row.SplitTestID}, ${row.SubjectKey}). Run the Web Studio seed against an isolated database.`);
-        }
-        const owned = byID.get(String(row.ID).toLowerCase());
-        return owned ? reconcileByID(row, owned) : row;
-    });
+    const mergedPrincipalByTestAndVisitor = new Map(
+        existing
+            .filter((row) => row.SubjectKind !== 'Visitor' && row.PromotedFromVisitorID != null)
+            .map((row) => [`${String(row.SplitTestID).toLowerCase()}|${String(row.PromotedFromVisitorID).toLowerCase()}`, row]),
+    );
+    return planned
+        .map((row) => {
+            const owner = byNaturalKey.get(`${String(row.SplitTestID).toLowerCase()}|${String(row.SubjectKey).toLowerCase()}`);
+            if (owner && !UUIDsEqual(owner.ID, row.ID)) {
+                throw new Error(`Refusing to overwrite non-seed SplitTestAssignment row '${owner.ID}' that owns (${row.SplitTestID}, ${row.SubjectKey}). Run the Web Studio seed against an isolated database.`);
+            }
+            const owned = byID.get(String(row.ID).toLowerCase());
+            if (owned) return reconcileByID(row, owned);
+            // If SplitTestEngine merged this visitor into an already-existing principal assignment and deleted
+            // the original visitor row, do not resurrect the deleted visitor assignment on reseed.
+            const merged = mergedPrincipalByTestAndVisitor.get(`${String(row.SplitTestID).toLowerCase()}|${String(row.VisitorID).toLowerCase()}`);
+            return merged ? null : row;
+        })
+        .filter(Boolean);
+}
+
+const LEGACY_ORIGIN_NEXT_EVENT_SUFFIXES = ['view', 'expose', 'form-start', 'form-submit', 'checkout-start', 'checkout-error', 'checkout-complete', 'bounce', 'agenda'];
+let cachedLegacyOriginNextEventIDs = null;
+
+function legacyOriginNextEventIDs() {
+    if (cachedLegacyOriginNextEventIDs) return cachedLegacyOriginNextEventIDs;
+    const keys = [];
+    for (let i = 0; i < 1100; i++) keys.push(`traffic-${i}`);
+    for (let i = 1; i <= 6; i++) keys.push(`anon-${i}`);
+    keys.push('elena', 'marcus', 'priya', 'theo', 'ana');
+    const set = new Set([id('event:crawler:view').toLowerCase(), id('event:crawler:expose').toLowerCase()]);
+    for (const k of keys) {
+        for (const s of LEGACY_ORIGIN_NEXT_EVENT_SUFFIXES) set.add(id(`event:${k}:${s}`).toLowerCase());
+    }
+    cachedLegacyOriginNextEventIDs = set;
+    return set;
+}
+
+/** True when `id` is one of the deterministic `origin/next` Web Studio seed event IDs (before the marker existed). */
+export function IsLegacyOriginNextSeedEvent(event) {
+    return event?.ID != null && legacyOriginNextEventIDs().has(String(event.ID).toLowerCase());
 }
 
 /**
  * Of the `candidates` (existing events of the seed's visitors), the ones a re-seed may delete: they
- * carry the seed's positive ownership marker ({@link WEB_STUDIO_SEED_EVENT_MARKER}) AND the current
- * world no longer generates their ID. Anything without the marker — even with the same VisitorID and
- * PageURL — is somebody else's row and survives.
+ * carry the seed's positive ownership marker ({@link WEB_STUDIO_SEED_EVENT_MARKER}) OR match a known
+ * deterministic `origin/next` legacy seed event ID, AND the current world no longer generates their ID.
+ * Anything else — even with the same VisitorID and PageURL — is somebody else's row and survives.
  */
 export function SelectStaleSeedEvents(candidates, traffic) {
     const current = new Set(traffic.Events.map((e) => String(e.ID).toLowerCase()));
-    return candidates.filter((e) => IsWebStudioSeedOwnedEvent(e) && !current.has(String(e.ID).toLowerCase()));
+    return candidates.filter((e) => !current.has(String(e.ID).toLowerCase()) && (IsWebStudioSeedOwnedEvent(e) || IsLegacyOriginNextSeedEvent(e)));
 }
 
 /**
  * Deletes stale seed-owned events: rows for the seed's own visitors whose `Properties` carry the seed
- * ownership marker and whose ID the current world no longer generates. The SQL narrows candidates;
- * {@link SelectStaleSeedEvents} re-verifies the marker on every row before anything is deleted, and the
- * DELETE is by explicit ID. Never touches real traffic, unmarked rows, or other visitors.
+ * ownership marker (or `origin/next` legacy seed rows on the summit domain) and whose ID the current
+ * world no longer generates. The SQL narrows candidates; {@link SelectStaleSeedEvents} re-verifies
+ * ownership on every row before anything is deleted, and the DELETE is by explicit ID. Never touches
+ * real traffic, unmarked non-seed rows, or other visitors.
  */
 async function pruneStaleEvents(db, traffic) {
     const candidates = await db.exec(
         `SELECT e.ID, e.VisitorID, e.PageURL, e.Properties FROM ${db.table('EngagementEvent')} e
          WHERE e.VisitorID IN (SELECT CAST([value] AS UNIQUEIDENTIFIER) FROM OPENJSON(@visitors))
-           AND e.Properties LIKE @marker`,
-        { visitors: JSON.stringify(traffic.Visitors.map((v) => v.ID)), marker: `%"${WEB_STUDIO_SEED_EVENT_MARKER_PROPERTY}":"${WEB_STUDIO_SEED_EVENT_MARKER}"%` },
+           AND (e.Properties LIKE @marker OR e.PageURL LIKE @legacyUrl)`,
+        {
+            visitors: JSON.stringify(traffic.Visitors.map((v) => v.ID)),
+            marker: `%"${WEB_STUDIO_SEED_EVENT_MARKER_PROPERTY}":"${WEB_STUDIO_SEED_EVENT_MARKER}"%`,
+            legacyUrl: `https://summit.${WEB_STUDIO_DEMO_DOMAIN}/%`,
+        },
     );
     const stale = SelectStaleSeedEvents(Array.isArray(candidates) ? candidates : [], traffic);
     if (stale.length === 0) return;

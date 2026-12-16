@@ -30,6 +30,7 @@ import { CompileBrandKitCssVariables } from '../../PublicPagesCore/dist/index.js
 import { BotEventClassifier } from '../../MJServer/dist/visitors/BotEventClassifier.js';
 import {
   BuildBrandKitVersionConfiguration,
+  BuildDailyCumulativeTrajectories,
   BuildTraffic,
   ComputeArmStatistics,
   CountSplitTestOutcomes,
@@ -39,6 +40,7 @@ import {
   ListWebStudioBrands,
   ListWebStudioSplitTests,
   ResolveTrafficIDs,
+  TeamPassesBanditShares,
   WebStudioGdprTombstoneFixture,
   WEB_STUDIO_HUMAN_USER_AGENT,
   WEB_STUDIO_WORLD,
@@ -1605,7 +1607,7 @@ async function verifyBrandKitCache(run, engine, cache, cleanup) {
 const CROSS_PILLAR_NOW = Date.parse(MARKETING_CORE_WORLD.campaignNow);
 
 /** Assertion groups `runMarketingCoreWebStudioCrossPillarCheck` passes on success. */
-export const MARKETING_CORE_CROSS_PILLAR_ASSERTIONS = Object.freeze(['multi-brand-aa', 'engine-parity', 'lifecycles', 'holdout-isolation', 'machine-exclusion', 'gdpr-tombstone', 'personas']);
+export const MARKETING_CORE_CROSS_PILLAR_ASSERTIONS = Object.freeze(['multi-brand-aa', 'engine-parity', 'lifecycles', 'multi-arm-bandit', 'holdout-isolation', 'machine-exclusion', 'gdpr-tombstone', 'personas']);
 
 function parseConfig(value) {
   return typeof value === 'string' && value.length > 0 ? JSON.parse(value) : value ?? null;
@@ -1736,7 +1738,7 @@ async function assertEngineParity(traffic) {
 /** Running / Completed / Paused: the summary agrees with the statistics the traffic produces (fixture AND real engine). */
 async function assertSplitTestLifecycles(traffic) {
   const byKey = Object.fromEntries(MARKETING_CORE_WORLD.multiLifecycleSplitTests.map((t) => [t.Key, t]));
-  assert.deepEqual(Object.values(byKey).map((t) => t.Status).sort(), ['Completed', 'Paused', 'Running']);
+  assert.deepEqual(Object.values(byKey).map((t) => t.Status).sort(), ['Completed', 'Paused', 'Running', 'Running']);
   const entries = Object.fromEntries(ListWebStudioSplitTests().map((t) => [t.Key, t]));
   const renewal = await ComputeWebStudioEngineGoalMetrics(traffic, 'renewal');
   const primary = entries.renewal.Goals.find((g) => g.GoalRole === 'Primary');
@@ -1755,6 +1757,124 @@ async function assertSplitTestLifecycles(traffic) {
   const atWarning = EvaluateEngineGuardrails(engineWebinar, webinarEntry.Goals.find((g) => g.GoalRole === 'Guardrail').Configuration.Custom.GuardrailWarningThreshold);
   assert.deepEqual(atWarning.map((b) => b.VariantKey), ['A'], 'only if the kill threshold were lowered to the warning threshold would the engine kill control A');
   return { RenewalWinner: leader.VariantKey, RenewalPBest: leader.BayesianProbBeatBest, HeroInBurnIn: hero.InBurnIn, WebinarGuardrails: webinar };
+}
+
+// ── 6-arm adaptive Thompson Sampling test (teamPasses) ───────────────────────────────────────
+
+/** Arm keys the 6-path team-pass test must carry, control first. */
+export const TEAM_PASSES_ARM_KEYS = Object.freeze(['A', 'B', 'C', 'D', 'E', 'F']);
+/** P(best) the leading arm must reach (real StatisticsEngine) before the world counts as decisive. */
+export const TEAM_PASSES_MIN_LEADER_PBEST = 0.9; // requirement: D leads with P(best) > 0.90
+/** Tolerance on Σ P(best) = 1 (Monte Carlo win fractions are rounded to 6 places per arm). */
+const PBEST_SUM_TOLERANCE = 1e-4; // 6 arms × 0.5e-6 rounding, with headroom
+/** Days at either end of the run whose pooled daily shares characterise the bandit ramp. */
+const RAMP_WINDOW_DAYS = 7; // one week of exploration vs. the final week of exploitation
+
+/** The 6-arm design: A–F, A the only control, no holdout, bandit weights favouring D then C. */
+function assertTeamPassesDesign(entry, summary) {
+  assert.deepEqual(entry.Variants.map((v) => v.VariantKey), [...TEAM_PASSES_ARM_KEYS], 'the team-pass test carries exactly the six arms A–F');
+  assert.deepEqual(entry.Variants.filter((v) => v.IsControl).map((v) => v.VariantKey), ['A'], 'A is the only control');
+  assert.ok(entry.Variants.every((v) => v.IsHoldout !== true), 'no holdout arm on the team-pass test');
+  assert.equal(entry.Test.PartitionStrategy, 'Thompson Sampling');
+  assert.equal(entry.Test.Status, 'Running');
+  assert.equal(entry.Variants.reduce((n, v) => n + v.TrafficWeight, 0), 100, 'current bandit weights sum to 100');
+  const byWeight = [...entry.Variants].sort((a, b) => b.TrafficWeight - a.TrafficWeight).map((v) => v.VariantKey);
+  assert.deepEqual(byWeight.slice(0, 2), [summary.ExpectedLeaderVariantKey, summary.ExpectedRunnerUpVariantKey], 'the bandit now weights the leader and runner-up highest');
+}
+
+/** Real StatisticsEngine over real engine counts: D leads decisively, Σ P(best) = 1, valid 95% intervals, clear rate separation. */
+function assertTeamPassesStatistics(engine, entry, summary) {
+  const primary = entry.Goals.find((g) => g.GoalRole === 'Primary');
+  const stats = ComputeGoalStatistics(engine.Metrics[primary.Name], { Direction: primary.Direction, Seed: WEB_STUDIO_WORLD.rngSeed });
+  assert.deepEqual(stats.map((s) => s.VariantKey), [...TEAM_PASSES_ARM_KEYS], 'statistics cover all six arms');
+  const pBestSum = stats.reduce((n, s) => n + s.BayesianProbBeatBest, 0);
+  assert.ok(Math.abs(pBestSum - 1) < PBEST_SUM_TOLERANCE, `Σ P(best) over the six arms is 1 (got ${pBestSum})`);
+  for (const s of stats) {
+    assert.ok(s.CredibleIntervalLow < s.ConversionRate && s.ConversionRate < s.CredibleIntervalHigh, `${s.VariantKey}: 95% credible interval [${s.CredibleIntervalLow}, ${s.CredibleIntervalHigh}] brackets ${s.ConversionRate}`);
+  }
+  const leader = [...stats].sort((a, b) => b.BayesianProbBeatBest - a.BayesianProbBeatBest)[0];
+  assert.equal(leader.VariantKey, summary.ExpectedLeaderVariantKey, 'the designed leader leads under the real StatisticsEngine');
+  assert.ok(leader.BayesianProbBeatBest > TEAM_PASSES_MIN_LEADER_PBEST, `P(${leader.VariantKey} best) ${leader.BayesianProbBeatBest} > ${TEAM_PASSES_MIN_LEADER_PBEST}`);
+  const designedOrder = [...summary.Arms].sort((a, b) => b.DesignedConversionRate - a.DesignedConversionRate).map((a) => a.VariantKey);
+  const observedOrder = [...stats].sort((a, b) => b.ConversionRate - a.ConversionRate).map((s) => s.VariantKey);
+  assert.deepEqual(observedOrder, designedOrder, 'observed conversion rates keep the designed separation across all six arms');
+  assert.equal(new Set(stats.map((s) => s.ConversionRate)).size, stats.length, 'no two arms tie on conversion rate');
+  return { Leader: leader.VariantKey, LeaderPBest: leader.BayesianProbBeatBest, PBestSum: pBestSum, RateOrder: observedOrder };
+}
+
+/** Every arm has exited burn-in (fixture AND engine), and both guardrails are armed and healthy on every arm. */
+function assertTeamPassesGuardrails(traffic, engine, entry) {
+  const outcomes = CountSplitTestOutcomes(traffic, 'teamPasses');
+  const minSample = entry.Test.MinSampleSizePerVariant;
+  for (const arm of outcomes[entry.Goals[0].Name]) assert.ok(arm.Exposed >= minSample, `${arm.Key}: ${arm.Exposed} exposed ≥ MinSampleSizePerVariant ${minSample}`);
+  assert.equal(IsInBurnIn(outcomes[entry.Goals[0].Name], minSample), false, 'fixture: no team-pass arm is in burn-in');
+  assert.equal(engine.InBurnIn, false, 'real SplitTestEngine: InBurnIn === false on the 6-arm test');
+  const guardrails = EvaluateGuardrails(outcomes, entry.Goals, minSample);
+  assert.equal(guardrails.length, 2 * TEAM_PASSES_ARM_KEYS.length, 'two guardrails × six arms');
+  for (const g of guardrails) assert.ok(g.Armed && !g.Breach && !g.Warning, `${g.Goal} ${g.Key}: ${g.Rate} armed and below the ${g.KillThreshold} kill threshold`);
+  assert.deepEqual(EvaluateEngineGuardrails(engine), [], 'the real engine finds no guardrail breach on any of the six arms');
+  return guardrails;
+}
+
+/** Pooled new-assignment share per arm across `days`. */
+function pooledShares(days) {
+  const assigned = Object.fromEntries(TEAM_PASSES_ARM_KEYS.map((k) => [k, days.reduce((n, d) => n + d.Arms[k].AssignedToday, 0)]));
+  const total = Object.values(assigned).reduce((n, v) => n + v, 0);
+  return Object.fromEntries(TEAM_PASSES_ARM_KEYS.map((k) => [k, assigned[k] / total]));
+}
+
+/**
+ * The adaptive ramp + daily cumulative trajectories: near-uniform first week, burn-in exited before the
+ * ramp starts, final week led by D then C, cumulative counts monotone every day for all six arms, and
+ * the last day equal to the live counts.
+ */
+function assertTeamPassesTrajectories(traffic, now, entry, summary) {
+  const trajectory = BuildDailyCumulativeTrajectories(traffic, 'teamPasses', { Now: now });
+  assert.equal(trajectory.Days.length, entry.Test.StartedDaysAgo, 'one trajectory point per day of the run');
+  const uniform = 1 / TEAM_PASSES_ARM_KEYS.length;
+  assert.ok(Object.values(TeamPassesBanditShares(0)).every((s) => Math.abs(s - uniform) < 1e-12), 'the bandit starts exactly uniform (1/6)');
+  const early = pooledShares(trajectory.Days.slice(0, RAMP_WINDOW_DAYS));
+  for (const [key, share] of Object.entries(early)) assert.ok(Math.abs(share - uniform) < 0.06, `first week: ${key} share ${share.toFixed(3)} is near-uniform`);
+  const rampStart = trajectory.Days[summary.UniformExplorationDays - 1];
+  for (const key of TEAM_PASSES_ARM_KEYS) assert.ok(rampStart.Arms[key].Exposed >= entry.Test.MinSampleSizePerVariant, `${key} exited burn-in (${rampStart.Arms[key].Exposed} exposed) before the bandit moved traffic`);
+  const late = pooledShares(trajectory.Days.slice(-RAMP_WINDOW_DAYS));
+  const lateOrder = Object.entries(late).sort((a, b) => b[1] - a[1]).map(([key]) => key);
+  assert.deepEqual(lateOrder.slice(0, 2), [summary.ExpectedLeaderVariantKey, summary.ExpectedRunnerUpVariantKey], `final week is led by D then C (${lateOrder.join(' > ')})`);
+  assert.ok(late.D > early.D + 0.2, `D's share grows from ${early.D.toFixed(3)} to ${late.D.toFixed(3)}`);
+  for (const key of TEAM_PASSES_ARM_KEYS) assertMonotoneTrajectory(trajectory, key);
+  const final = CountSplitTestOutcomes(traffic, 'teamPasses')[trajectory.GoalName];
+  for (const arm of final) {
+    const last = trajectory.Days.at(-1).Arms[arm.Key];
+    assert.deepEqual([last.Assigned, last.Exposed, last.Conversions], [arm.Assigned, arm.Exposed, arm.Conversions], `${arm.Key}: the last trajectory point equals the live counts`);
+  }
+  return { EarlyShares: early, LateShares: late, Days: trajectory.Days.length };
+}
+
+/** Cumulative Assigned / Exposed / Conversions never decrease and conversions never exceed exposures. */
+function assertMonotoneTrajectory(trajectory, key) {
+  trajectory.Days.forEach((day, i) => {
+    const arm = day.Arms[key];
+    assert.ok(arm.Conversions <= arm.Exposed && arm.Exposed <= arm.Assigned, `${key} day ${day.Day}: conversions ≤ exposed ≤ assigned`);
+    if (i === 0) return;
+    const prev = trajectory.Days[i - 1].Arms[key];
+    assert.ok(arm.Assigned >= prev.Assigned && arm.Exposed >= prev.Exposed && arm.Conversions >= prev.Conversions, `${key} day ${day.Day}: cumulative counts never decrease`);
+  });
+}
+
+/**
+ * The 6-arm adaptive Thompson Sampling test (`teamPasses`) end to end: design, real StatisticsEngine
+ * leader / P(best) / credible intervals / rate separation, burn-in + guardrails (fixture AND real
+ * engine), and the adaptive ramp with daily cumulative trajectories over the 28-day run.
+ */
+export async function RunTeamPassesBanditCheck(traffic, now) {
+  const entry = ListWebStudioSplitTests().find((t) => t.Key === 'teamPasses');
+  const summary = MARKETING_CORE_WORLD.adaptiveMultiArmSplitTest;
+  assertTeamPassesDesign(entry, summary);
+  const engine = await ComputeWebStudioEngineGoalMetrics(traffic, 'teamPasses');
+  const statistics = assertTeamPassesStatistics(engine, entry, summary);
+  const guardrails = assertTeamPassesGuardrails(traffic, engine, entry);
+  const ramp = assertTeamPassesTrajectories(traffic, now, entry, summary);
+  return { ...statistics, InBurnIn: engine.InBurnIn, Guardrails: guardrails, Ramp: ramp };
 }
 
 /**
@@ -1815,7 +1935,7 @@ async function assertMachineExclusion(traffic, classifier) {
     assert.deepEqual(CountSplitTestOutcomes(traffic, t.Key), CountSplitTestOutcomes(humanOnly, t.Key), `${t.Key} statistics are unaffected by machine traffic`);
   }
   const probes = [];
-  for (const [testKey, armKey] of [['hero', 'B'], ['renewal', 'A'], ['webinar', 'A']]) probes.push(await assertMachineProbe(traffic, testKey, armKey));
+  for (const [testKey, armKey] of [['hero', 'B'], ['renewal', 'A'], ['webinar', 'A'], ['teamPasses', 'D'], ['teamPasses', 'F']]) probes.push(await assertMachineProbe(traffic, testKey, armKey));
   return { MachineEvents: machine.length, Categories: [...categories].sort(), Probes: probes };
 }
 
@@ -1884,9 +2004,10 @@ export async function runMarketingCoreWebStudioCrossPillarCheck(options = {}) {
   const accessibility = auditMultiBrandAccessibility();
   const engineParity = await assertEngineParity(traffic);
   const lifecycles = await assertSplitTestLifecycles(traffic);
+  const bandit = await RunTeamPassesBanditCheck(traffic, now);
   const holdout = assertHoldoutIsolation(traffic);
   const machine = await assertMachineExclusion(traffic, classifier);
   const tombstone = assertGdprTombstone(traffic, now);
   const personas = assertCrossPillarPersonas();
-  return { check: 'marketing-core-web-studio-cross-pillar', passed: true, assertions: [...MARKETING_CORE_CROSS_PILLAR_ASSERTIONS], accessibility, engineParity, lifecycles, holdout, machine, tombstone, personas };
+  return { check: 'marketing-core-web-studio-cross-pillar', passed: true, assertions: [...MARKETING_CORE_CROSS_PILLAR_ASSERTIONS], accessibility, engineParity, lifecycles, bandit, holdout, machine, tombstone, personas };
 }

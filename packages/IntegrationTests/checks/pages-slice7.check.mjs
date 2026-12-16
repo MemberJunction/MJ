@@ -53,7 +53,7 @@ import { UserCache } from '../../GenericDatabaseProvider/dist/index.js';
 import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '../../PostgreSQLDataProvider/dist/index.js';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '../../SQLServerDataProvider/dist/index.js';
 import { BrandKitEngine } from '../../MJCoreEntities/dist/index.js';
-import { ValidatePageSpec, BlockRegistry, CORE_BLOCK_TYPES, CompileBrandKitCssVariables } from '../../PublicPagesCore/dist/index.js';
+import { ValidatePageSpec, BlockRegistry, CORE_BLOCK_TYPES, CompileBrandKitCssVariables, RenderPageDocument } from '../../PublicPagesCore/dist/index.js';
 import { PagesEdgeRouter, PAGES_MOUNT_PATH, PublishPageAction, DefaultPagesBrandResolver, DefaultPagesVisitorResolver, EvaluatePageConsent, MatchDomainRedirect, SanitizeDomainResponseHeaders } from '../../MJServer/dist/pages/index.js';
 import { PAGES_WORLD, BuildSummitSpec, PagesWorldBrandResolver, CreateTreatmentAssigner, SeedPagesWorld } from '../world/pages-world.mjs';
 import {
@@ -691,7 +691,7 @@ async function cleanupDbRun(provider, contextUser, created) {
 // ---------------------------------------------------------------------------------------------
 
 /** Number of assertion groups `runPagesSlice7MultiBrandCheck` passes on success. */
-export const PAGES_SLICE7_MULTI_BRAND_ASSERTIONS = 14;
+export const PAGES_SLICE7_MULTI_BRAND_ASSERTIONS = 16;
 
 /** Compiled `--mj-page-primary` (lower-case) of a brand-kit version snapshot. */
 export function WebStudioKitPrimary(brandKey, versionNumber) {
@@ -820,6 +820,72 @@ function assertWebStudioSpecsValid() {
   const summit = BuildSummitLandingSpec(3);
   assert.equal(summit.Blocks.length, 10, 'the published Summit landing spec has 10 blocks');
   assert.deepEqual(Object.keys(summit.VariantOverrides).sort(), ['B', 'C'], 'Variant B and Variant C overrides ship on the published spec');
+}
+
+/**
+ * Distinguishing copy of the 6-path team-pass page, per arm: the hero CTA + subheadline each arm's
+ * visitor must see on the first byte — and every OTHER arm's visitor must never see.
+ */
+export function TeamPassesArmCopy() {
+  const spec = BuildPageSpec('teams');
+  const control = spec.Blocks.find((b) => b.ID === 'hero').Props;
+  const copy = { A: [control.CtaLabel, control.Subheadline] };
+  for (const [key, override] of Object.entries(spec.VariantOverrides)) copy[key] = [override.BlockPropOverrides.hero.CtaLabel, override.BlockPropOverrides.hero.Subheadline];
+  return copy;
+}
+
+/** Asserts `html` carries arm `key`'s copy and no other arm's copy (zero control flash, zero arm leakage). */
+function assertOnlyArmCopy(html, key, label) {
+  for (const [other, phrases] of Object.entries(TeamPassesArmCopy())) {
+    for (const phrase of phrases) {
+      assert.equal(html.includes(phrase), other === key, `${label}: ${other === key ? 'must render' : 'must never render'} arm ${other} copy '${phrase}'`);
+    }
+  }
+}
+
+/**
+ * The 6-path team-pass spec (control A + challengers B–F, one per `teamPasses` arm) validates with no
+ * warnings, and the pure renderer gives control A, leader D and invoice path F each their own copy
+ * with no flash of any other arm (D hides the stats strip, F hides the FAQ).
+ */
+function assertTeamPassesSpec() {
+  const spec = BuildPageSpec('teams');
+  const result = ValidatePageSpec(spec);
+  assert.equal(result.Valid, true, `teams spec must validate: ${JSON.stringify(result.Errors)}`);
+  assert.deepEqual(result.Warnings, [], 'teams spec has no warnings');
+  const arms = ListWebStudioSplitTests().find((t) => t.Key === 'teamPasses').Variants;
+  assert.deepEqual(Object.keys(spec.VariantOverrides).sort(), arms.filter((v) => !v.IsControl).map((v) => v.VariantKey), 'one override per challenger arm B–F');
+  const render = (key) => RenderPageDocument({ Spec: spec, Title: 'Enterprise Team Passes', VariantKey: key });
+  const a = render('A');
+  assert.equal(a.AppliedVariantKey, null, 'A is the control layout');
+  assertOnlyArmCopy(a.Html, 'A', 'control A');
+  const d = render('D');
+  assert.equal(d.AppliedVariantKey, 'D');
+  assertOnlyArmCopy(d.Html, 'D', 'leader D');
+  assert.ok(!d.Html.includes('How team passes work') && d.Html.includes('Seat bundle checkout'), 'D hides the stats strip and re-headlines the checkout');
+  assert.equal(d.Title, 'Enterprise Team Passes · Build your bundle');
+  const f = render('F');
+  assertOnlyArmCopy(f.Html, 'F', 'invoice path F');
+  assert.ok(!f.Html.includes('Team pass questions') && f.Html.includes('Invoice request'), 'F hides the FAQ and re-headlines the checkout');
+  assert.equal(new Set(['A', 'B', 'C', 'D', 'E', 'F'].map((key) => render(key).Html)).size, 6, 'all six arms render distinct documents');
+}
+
+/** Control A, leader D and invoice path F on the live team-pass page, chosen by the sticky cookie — never a flash of another arm. */
+async function assertTeamPassesVariants(server) {
+  const host = WEB_STUDIO_WORLD.domain.Hostname;
+  const testID = WEB_STUDIO_WORLD.teamPassesSplitTest.ID;
+  const page = (cookie) => fetchWebStudio(server, `/pages/domain/${host}/team-passes`, { cookie });
+  const control = await page(null);
+  assert.equal(control.res.status, 200);
+  assertOnlyArmCopy(control.html, 'A', 'served control A');
+  const d = await page(`mj_stv=${testID}:D`);
+  assertOnlyArmCopy(d.html, 'D', 'served leader D');
+  assert.ok(d.html.includes('data-variant-key="D"'), 'Variant D stamped on the page');
+  assert.ok(d.html.includes('<title>Enterprise Team Passes · Build your bundle</title>'), 'Variant D title override');
+  assert.equal(d.res.headers.get('cache-control'), 'private, no-store', 'a split render is never shared-cached');
+  const f = await page(`mj_stv=${testID.toLowerCase()}:F`);
+  assertOnlyArmCopy(f.html, 'F', 'served invoice path F');
+  assert.ok(f.html.includes('data-variant-key="F"') && !f.html.includes('Team pass questions'), 'Variant F stamped, FAQ hidden (cookie test ID compared case-insensitively)');
 }
 
 /** Every pinned kit version (and both dark-mode palettes) passes WCAG 2.1 AA; pins never cross brands or pin a draft. */
@@ -1089,6 +1155,8 @@ export async function runPagesSlice7MultiBrandCheck(world, options = {}) {
   const pass = () => assertionsPassed++;
   assertWebStudioSpecsValid();
   pass();
+  assertTeamPassesSpec();
+  pass();
   assertPinnedKitsAccessible();
   pass();
   assertDomainEdgeConfig();
@@ -1110,6 +1178,8 @@ export async function runPagesSlice7MultiBrandCheck(world, options = {}) {
     const links = await assertDomainLinksNavigable(server);
     pass();
     await assertSummitVariants(server);
+    pass();
+    await assertTeamPassesVariants(server);
     pass();
     await assertMachineGetsControl(server, provider);
     pass();

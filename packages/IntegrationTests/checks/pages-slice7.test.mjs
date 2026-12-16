@@ -11,6 +11,7 @@ import {
   StartPagesServer,
   WebStudioKitPrimary,
   PAGES_SLICE7_MULTI_BRAND_ASSERTIONS,
+  TeamPassesArmCopy,
   PAGES_SLICE7_PINNED_PRIMARY,
   PAGES_SLICE7_LIVE_EDIT_PRIMARY,
 } from './pages-slice7.check.mjs';
@@ -420,10 +421,13 @@ describe('MJ Pages (Slice 7) multi-brand / dual-domain SSR over the Web Studio w
       assert.equal(current?.Status, 'Published', `${kit.Name} CurrentPublishedVersionID points at its Published version`);
     }
     assert.equal(seeded.PublishedVersionIDs.speak, null, 'a draft page has no published version');
+    const teamPasses = WEB_STUDIO_WORLD.teamPassesSplitTest;
+    assert.ok(UUIDsEqual(provider.Rows('MJ: Pages').find((p) => UUIDsEqual(p.ID, seeded.PageIDs.teams)).SplitTestID, teamPasses.ID), 'the team-pass page carries the 6-arm test');
+    assert.deepEqual(provider.Rows('MJ: Split Test Variants').filter((v) => UUIDsEqual(v.SplitTestID, teamPasses.ID)).map((v) => `${v.VariantKey}:${v.IsControl}`), ['A:true', 'B:false', 'C:false', 'D:false', 'E:false', 'F:false']);
     assert.ok(seeded.PublishedVersionIDs.workshops, 'Harborline workshops is published');
   });
 
-  it('serves both domains through the real BrandKitEngine + DefaultPagesBrandResolver: isolated pinned tokens, navigable links, B/C overrides, machine control, redirects, and pins that survive a real kit publish and live edits', async () => {
+  it('serves both domains through the real BrandKitEngine + DefaultPagesBrandResolver: isolated pinned tokens, navigable links, Summit B/C and 6-path team-pass A/D/F overrides, machine control, redirects, and pins that survive a real kit publish and live edits', async () => {
     const report = await runPagesSlice7MultiBrandCheck(webStudioWorld());
     assert.equal(report.passed, true);
     assert.equal(report.assertionsPassed, PAGES_SLICE7_MULTI_BRAND_ASSERTIONS);
@@ -463,5 +467,17 @@ describe('MJ Pages (Slice 7) multi-brand / dual-domain SSR over the Web Studio w
       },
     };
     await assert.rejects(runPagesSlice7MultiBrandCheck(webStudioWorld(), { BrandResolver: wrongVersion }), /must render its pinned BrandKit primary/);
+  });
+});
+
+describe('MJ Pages (Slice 7) 6-path team-pass page (teamPasses A–F)', () => {
+  it('ships a distinct hero CTA and subheadline for every arm, so each arm is identifiable on the first byte', () => {
+    const copy = TeamPassesArmCopy();
+    assert.deepEqual(Object.keys(copy).sort(), ['A', 'B', 'C', 'D', 'E', 'F']);
+    const phrases = Object.values(copy).flat();
+    assert.equal(new Set(phrases).size, phrases.length, 'no two arms share a CTA or subheadline');
+    assert.equal(copy.A[0], 'Start a team checkout', 'control A keeps the original CTA');
+    assert.equal(copy.D[0], 'Build my seat bundle');
+    assert.equal(copy.F[0], 'Request a team invoice');
   });
 });

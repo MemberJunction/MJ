@@ -306,11 +306,11 @@ export async function SeedMjMeetWorld(db, now = MJ_MEET_NOW, run = null) {
       if (previous && run) continue;
       const fields = Object.keys(row).filter(f => f !== 'ActiveTranscriptionRunID');
       if (!previous) {
+        if (run) (run.inserted[key] ??= []).push(row);
         await db.query(
           `INSERT INTO ${table(name)} (${fields.map(quote).join(', ')}) VALUES (${list(fields)})`,
           fields.map(f => row[f]),
         );
-        if (run) (run.inserted[key] ??= []).push(row);
       } else {
         const changed = fields.filter(f => f !== 'ID' && previous[f] !== row[f]);
         if (!changed.length) continue;
