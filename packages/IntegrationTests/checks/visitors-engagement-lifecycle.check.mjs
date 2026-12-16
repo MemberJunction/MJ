@@ -553,14 +553,14 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
 async function createRealPlatformProvider() {
     const platform = (process.env.DB_PLATFORM ?? 'sqlserver').trim().toLowerCase();
     const isPg = platform === 'postgresql';
-    const host = (isPg ? process.env.PG_HOST ?? process.env.DB_HOST : process.env.DB_HOST ?? process.env.PG_HOST) ?? 'localhost';
+    const host = (isPg ? process.env.PG_HOST ?? process.env.PGHOST ?? process.env.DB_HOST : process.env.DB_HOST ?? process.env.PG_HOST) ?? 'localhost';
     const port = Number(
-        (isPg ? process.env.PG_PORT ?? process.env.DB_PORT : process.env.DB_PORT ?? process.env.PG_PORT) ??
+        (isPg ? process.env.PG_PORT ?? process.env.PGPORT ?? process.env.DB_PORT : process.env.DB_PORT ?? process.env.PG_PORT) ??
             (isPg ? 5432 : 1433),
     );
-    const database = (isPg ? process.env.PG_DATABASE ?? process.env.DB_DATABASE : process.env.DB_DATABASE ?? process.env.PG_DATABASE) ?? '';
-    const user = (isPg ? process.env.PG_USERNAME ?? process.env.DB_USERNAME : process.env.DB_USERNAME ?? process.env.PG_USERNAME) ?? (isPg ? 'mj_admin' : 'sa');
-    const password = (isPg ? process.env.PG_PASSWORD ?? process.env.DB_PASSWORD : process.env.DB_PASSWORD ?? process.env.PG_PASSWORD) ?? '';
+    const database = (isPg ? process.env.PG_DATABASE ?? process.env.PGDATABASE ?? process.env.DB_DATABASE : process.env.DB_DATABASE ?? process.env.PG_DATABASE) ?? '';
+    const user = (isPg ? process.env.PG_USERNAME ?? process.env.PG_USER ?? process.env.PGUSER ?? process.env.DB_USERNAME : process.env.DB_USERNAME ?? process.env.PG_USERNAME) ?? (isPg ? 'mj_admin' : 'sa');
+    const password = (isPg ? process.env.PG_PASSWORD ?? process.env.PGPASSWORD ?? process.env.DB_PASSWORD : process.env.DB_PASSWORD ?? process.env.PG_PASSWORD) ?? '';
     const coreSchema = process.env.MJ_CORE_SCHEMA ?? '__mj';
 
     if (platform === 'postgresql') {
