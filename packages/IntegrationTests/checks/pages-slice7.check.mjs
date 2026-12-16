@@ -16,6 +16,18 @@
  * report matching `Pages: Get Page Metrics` counts, and KEEP serving the pinned color after the live
  * kit's primary color is edited and re-published.
  *
+ * `runPagesSlice7MultiBrandCheck` serves the two-brand Web Studio world (Northstar Labs on
+ * `summit.northstar-demo.example`, Harborline Events on `events.harborline-demo.example`) through the
+ * real `PagesEdgeRouter` over HTTP — branded by the real `BrandKitEngine` through the production
+ * `DefaultPagesBrandResolver` over seeded `MJ: Brands` / `MJ: Brand Kits` / `MJ: Brand Kit Assets` /
+ * `MJ: Brand Kit Versions` rows — and proves dual-domain SSR with BrandKit pin isolation: each domain
+ * renders exactly its own pinned kit tokens (no cross-brand bleed), every rendered nav / footer / CTA
+ * link followed from both domain roots serves 200, the 10-block Summit spec renders its Variant B / C
+ * overrides with no control flash, machine traffic gets the control, domain redirects + response
+ * headers apply (protected headers are refused), slugs never cross domains, and publishing
+ * Harborline's v2 draft through `BrandKitEngine.PublishBrandKitVersion` — then editing the live kit and
+ * its logos — moves the live kit but never changes an already-published page or its pinned snapshot.
+ *
  * Called with no provider (as `test-harnesses/integration.mjs --check pages-slice7` does), it
  * connects to the database named by `DB_PLATFORM` / `DB_HOST` / `DB_PORT` / `DB_DATABASE` /
  * `DB_USERNAME` / `DB_PASSWORD` / `MJ_CORE_SCHEMA` and runs as the first active Owner user.
@@ -41,9 +53,21 @@ import { UserCache } from '../../GenericDatabaseProvider/dist/index.js';
 import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '../../PostgreSQLDataProvider/dist/index.js';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '../../SQLServerDataProvider/dist/index.js';
 import { BrandKitEngine } from '../../MJCoreEntities/dist/index.js';
-import { ValidatePageSpec, BlockRegistry, CORE_BLOCK_TYPES } from '../../PublicPagesCore/dist/index.js';
-import { PagesEdgeRouter, PAGES_MOUNT_PATH, PublishPageAction, DefaultPagesVisitorResolver } from '../../MJServer/dist/pages/index.js';
+import { ValidatePageSpec, BlockRegistry, CORE_BLOCK_TYPES, CompileBrandKitCssVariables, RenderPageDocument } from '../../PublicPagesCore/dist/index.js';
+import { PagesEdgeRouter, PAGES_MOUNT_PATH, PublishPageAction, DefaultPagesBrandResolver, DefaultPagesVisitorResolver, EvaluatePageConsent, MatchDomainRedirect, SanitizeDomainResponseHeaders } from '../../MJServer/dist/pages/index.js';
 import { PAGES_WORLD, BuildSummitSpec, PagesWorldBrandResolver, CreateTreatmentAssigner, SeedPagesWorld } from '../world/pages-world.mjs';
+import {
+  BuildBrandKitVersionAssetSnapshot,
+  BuildBrandKitVersionConfiguration,
+  BuildPageSpec,
+  BuildPageVersionPlan,
+  BuildSummitLandingSpec,
+  DeterministicUUID,
+  ListWebStudioBrands,
+  ListWebStudioDomains,
+  ListWebStudioSplitTests,
+  WEB_STUDIO_WORLD,
+} from '../world/web-studio-seed.mjs';
 
 const requireFromServer = createRequire(new URL('../../MJServer/package.json', import.meta.url));
 const express = requireFromServer('express');
@@ -659,4 +683,514 @@ async function cleanupDbRun(provider, contextUser, created) {
   }
   if (created.BrandID) await deleteByID('MJ: Brands', created.BrandID);
   return failures;
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Multi-brand / dual-domain SSR over the Web Studio world (Northstar Labs + Harborline Events)
+// ---------------------------------------------------------------------------------------------
+
+/** Number of assertion groups `runPagesSlice7MultiBrandCheck` passes on success. */
+export const PAGES_SLICE7_MULTI_BRAND_ASSERTIONS = 16;
+
+/** Compiled `--mj-page-primary` (lower-case) of a brand-kit version snapshot. */
+export function WebStudioKitPrimary(brandKey, versionNumber) {
+  const config = BuildBrandKitVersionConfiguration(brandKey, versionNumber);
+  return CompileBrandKitCssVariables({ Style: config.Style, WebTokens: config.WebTokens }).Variables['--mj-page-primary'];
+}
+
+const webStudioPageID = (pageKey) => DeterministicUUID(`page:${pageKey}`);
+const webStudioBrand = (brandKey) => ListWebStudioBrands().find((b) => b.Key === brandKey);
+
+/**
+ * Seeds the Web Studio brands as real BrandKitEngine data: `MJ: Brands`, `MJ: Brand Kits` (live style,
+ * editorial configuration and `CurrentPublishedVersionID`), `MJ: Brand Kit Assets` (both logos) and
+ * every `MJ: Brand Kit Versions` snapshot (`Configuration` + `AssetSnapshot`).
+ */
+function seedWebStudioBrandKits(provider) {
+  const publishedAt = new Date();
+  for (const brand of ListWebStudioBrands()) {
+    const published = brand.Versions.find((v) => v.Status === 'Published');
+    provider.Insert('MJ: Brands', { ID: brand.Brand.ID, Name: brand.Brand.Name, Slug: brand.Brand.Slug, Status: brand.Brand.Status, WebsiteURL: brand.Brand.WebsiteURL, ParentBrandID: null, CompanyID: null });
+    provider.Insert('MJ: Brand Kits', {
+      ID: brand.Kit.ID, Name: brand.Kit.Name, Description: brand.Kit.Description, BrandID: brand.Brand.ID, CompanyID: null, IsDefault: brand.Key === 'northstar', Status: brand.Kit.Status,
+      Style: JSON.stringify(brand.Kit.Style), GenerationPolicy: JSON.stringify(brand.Kit.GenerationPolicy), NeverInvent: JSON.stringify(brand.Kit.NeverInvent), Configuration: JSON.stringify(brand.Kit.Configuration),
+      Voice: null, CurrentPublishedVersionID: published.ID,
+    });
+    for (const a of brand.Assets) {
+      provider.Insert('MJ: Brand Kit Assets', { ID: a.ID, BrandKitID: brand.Kit.ID, Name: a.Name, AssetType: a.AssetType, FileID: DeterministicUUID(a.FileKey), Usage: a.Usage, IsPrimary: a.IsPrimary, Sequence: a.Sequence, IsGenerationReference: a.IsGenerationReference, Configuration: JSON.stringify(a.Configuration) });
+    }
+    for (const v of brand.Versions) {
+      provider.Insert('MJ: Brand Kit Versions', {
+        ID: v.ID, BrandKitID: brand.Kit.ID, VersionNumber: v.VersionNumber, Status: v.Status, ChangeSummary: v.ChangeSummary,
+        Configuration: JSON.stringify(BuildBrandKitVersionConfiguration(brand.Key, v.VersionNumber)), AssetSnapshot: JSON.stringify(BuildBrandKitVersionAssetSnapshot(brand.Key, v.VersionNumber)),
+        PublishedAt: v.Status === 'Draft' ? null : publishedAt, PublishedByUserID: null,
+      });
+    }
+  }
+}
+
+/**
+ * Seeds the Web Studio world into an in-memory Pages world provider: real brand / kit / asset /
+ * kit-version rows (see {@link seedWebStudioBrandKits}), both verified domains, the split tests' arms,
+ * and all ten pages with every planned version (SpecJSON + PinnedBrandKitVersionID). Returns
+ * `{ PageIDs, PublishedVersionIDs }`.
+ */
+export function SeedWebStudioPagesWorld(provider) {
+  seedWebStudioBrandKits(provider);
+  for (const d of ListWebStudioDomains()) {
+    provider.Insert('MJ: Page Domains', { ID: d.ID, Hostname: d.Hostname, Status: d.Status, SSLMode: d.SSLMode, VerificationToken: d.VerificationToken, BrandID: webStudioBrand(d.BrandKey).Brand.ID, DefaultPageID: webStudioPageID(d.DefaultPageKey), Configuration: d.Configuration ? JSON.stringify(d.Configuration) : null });
+  }
+  for (const t of ListWebStudioSplitTests()) {
+    provider.Insert('MJ: Split Tests', { ID: t.Test.ID, Name: t.Test.Name, Slug: t.Test.Slug, Status: t.Test.Status, TargetKind: t.Test.TargetKind });
+    for (const v of t.Variants) provider.Insert('MJ: Split Test Variants', { ID: v.ID, SplitTestID: t.Test.ID, VariantKey: v.VariantKey, Name: v.Name, IsControl: v.IsControl, IsHoldout: v.IsHoldout === true });
+  }
+  const published = {};
+  for (const page of WEB_STUDIO_WORLD.pages) published[page.Key] = insertWebStudioPage(provider, page);
+  return { PageIDs: Object.fromEntries(WEB_STUDIO_WORLD.pages.map((p) => [p.Key, webStudioPageID(p.Key)])), PublishedVersionIDs: published };
+}
+
+function insertWebStudioPage(provider, page) {
+  const brand = webStudioBrand(page.Brand);
+  const domain = ListWebStudioDomains().find((d) => d.Key === page.Domain) ?? null;
+  const splitTest = page.SplitTestKey ? ListWebStudioSplitTests().find((t) => t.Key === page.SplitTestKey).Test.ID : null;
+  let publishedID = null;
+  for (const v of BuildPageVersionPlan().filter((x) => x.PageKey === page.Key)) {
+    provider.Insert('MJ: Page Versions', {
+      ID: v.ID, PageID: webStudioPageID(page.Key), VersionNumber: v.VersionNumber, Status: v.Status, Title: `${page.Name} · ${brand.Brand.Name}`, MetaDescription: `${page.Name} — synthetic Web Studio demo page.`,
+      SpecJSON: JSON.stringify(BuildPageSpec(page.Key, v.VersionNumber)), Configuration: null, PinnedBrandKitVersionID: v.PinnedKitVersion?.ID ?? null, PublishedAt: v.Status === 'Draft' ? null : new Date(),
+    });
+    if (v.Status === 'Published') publishedID = v.ID;
+  }
+  provider.Insert('MJ: Pages', {
+    ID: webStudioPageID(page.Key), Name: page.Name, Slug: page.Slug, Status: page.Status, PageKind: page.PageKind, PageGoal: page.PageGoal, RobotsPolicy: page.Status === 'Published' ? 'Index, Follow' : 'Noindex, Nofollow',
+    PageDomainID: domain?.ID ?? null, ParentPageID: page.Parent ? webStudioPageID(page.Parent) : null, BrandID: brand.Brand.ID, BrandKitID: page.PinKit ? brand.Kit.ID : null, SplitTestID: splitTest,
+    CurrentPublishedVersionID: publishedID, Configuration: JSON.stringify({ EnableBeacon: true, ConsentMode: 'jurisdiction_auto' }),
+  });
+  return publishedID;
+}
+
+/**
+ * Loads the seeded brand data into the real `BrandKitEngine` bound to `provider` (the process
+ * singleton's provider binding is first-wins; callers hand it a fresh binding — see
+ * pages-slice7.test.mjs) and proves every non-draft kit version resolves through `ResolveBrandKit`
+ * as a pinned snapshot with its own asset snapshot, while drafts never resolve as a pin.
+ */
+async function bindBrandKitEngine(provider, user) {
+  const engine = BrandKitEngine.Instance;
+  await engine.Config(true, user, provider);
+  assert.equal(engine.ProviderToUse, provider, 'BrandKitEngine must be bound to the Web Studio world provider');
+  for (const brand of ListWebStudioBrands()) {
+    for (const v of brand.Versions) {
+      const resolved = await engine.ResolveBrandKit({ brandKitVersionId: v.ID });
+      if (v.Status === 'Draft') {
+        assert.equal(resolved, null, `${brand.Key} v${v.VersionNumber}: a draft never resolves as a pin`);
+        continue;
+      }
+      assert.ok(resolved?.IsPinnedVersion, `${brand.Key} v${v.VersionNumber} resolves as a pinned BrandKitEngine snapshot`);
+      assert.deepEqual(resolved.AssetSnapshot, BuildBrandKitVersionAssetSnapshot(brand.Key, v.VersionNumber), `${brand.Key} v${v.VersionNumber} AssetSnapshot (primary + dark-mode logos)`);
+    }
+  }
+  return engine;
+}
+
+/** Rendered `--mj-<role>` value (lower-cased) from the nonce-protected style, or null. */
+function renderedToken(html, name) {
+  return new RegExp(`<style nonce="[^"]+">[^<]*--mj-page-${name}:\\s*(#[0-9a-fA-F]{3,8})`).exec(html)?.[1]?.toLowerCase() ?? null;
+}
+
+/** Every palette hex a brand's kit versions (and dark mode) can emit, lower-cased. */
+function brandHexes(brandKey) {
+  const brand = ListWebStudioBrands().find((b) => b.Key === brandKey);
+  const values = brand.Versions.flatMap((v) => BuildBrandKitVersionConfiguration(brandKey, v.VersionNumber).Style.Palette.map((c) => c.Value));
+  return new Set([...values, ...brand.Kit.DarkModePalette.map((c) => c.Value)].map((v) => v.toLowerCase()));
+}
+
+/** Hexes unique to one brand (shared neutrals such as white never count as bleed). */
+function uniqueBrandHexes(brandKey, otherKey) {
+  const other = brandHexes(otherKey);
+  return [...brandHexes(brandKey)].filter((hex) => !other.has(hex) && hex !== '#ffffff');
+}
+
+function assertWebStudioSpecsValid() {
+  for (const v of BuildPageVersionPlan()) {
+    const result = ValidatePageSpec(BuildPageSpec(v.PageKey, v.VersionNumber));
+    assert.equal(result.Valid, true, `${v.PageKey} v${v.VersionNumber} spec must validate: ${JSON.stringify(result.Errors)}`);
+  }
+  const summit = BuildSummitLandingSpec(3);
+  assert.equal(summit.Blocks.length, 10, 'the published Summit landing spec has 10 blocks');
+  assert.deepEqual(Object.keys(summit.VariantOverrides).sort(), ['B', 'C'], 'Variant B and Variant C overrides ship on the published spec');
+}
+
+/**
+ * Distinguishing copy of the 6-path team-pass page, per arm: the hero CTA + subheadline each arm's
+ * visitor must see on the first byte — and every OTHER arm's visitor must never see.
+ */
+export function TeamPassesArmCopy() {
+  const spec = BuildPageSpec('teams');
+  const control = spec.Blocks.find((b) => b.ID === 'hero').Props;
+  const copy = { A: [control.CtaLabel, control.Subheadline] };
+  for (const [key, override] of Object.entries(spec.VariantOverrides)) copy[key] = [override.BlockPropOverrides.hero.CtaLabel, override.BlockPropOverrides.hero.Subheadline];
+  return copy;
+}
+
+/** Asserts `html` carries arm `key`'s copy and no other arm's copy (zero control flash, zero arm leakage). */
+function assertOnlyArmCopy(html, key, label) {
+  for (const [other, phrases] of Object.entries(TeamPassesArmCopy())) {
+    for (const phrase of phrases) {
+      assert.equal(html.includes(phrase), other === key, `${label}: ${other === key ? 'must render' : 'must never render'} arm ${other} copy '${phrase}'`);
+    }
+  }
+}
+
+/**
+ * The 6-path team-pass spec (control A + challengers B–F, one per `teamPasses` arm) validates with no
+ * warnings, and the pure renderer gives control A, leader D and invoice path F each their own copy
+ * with no flash of any other arm (D hides the stats strip, F hides the FAQ).
+ */
+function assertTeamPassesSpec() {
+  const spec = BuildPageSpec('teams');
+  const result = ValidatePageSpec(spec);
+  assert.equal(result.Valid, true, `teams spec must validate: ${JSON.stringify(result.Errors)}`);
+  assert.deepEqual(result.Warnings, [], 'teams spec has no warnings');
+  const arms = ListWebStudioSplitTests().find((t) => t.Key === 'teamPasses').Variants;
+  assert.deepEqual(Object.keys(spec.VariantOverrides).sort(), arms.filter((v) => !v.IsControl).map((v) => v.VariantKey), 'one override per challenger arm B–F');
+  const render = (key) => RenderPageDocument({ Spec: spec, Title: 'Enterprise Team Passes', VariantKey: key });
+  const a = render('A');
+  assert.equal(a.AppliedVariantKey, null, 'A is the control layout');
+  assertOnlyArmCopy(a.Html, 'A', 'control A');
+  const d = render('D');
+  assert.equal(d.AppliedVariantKey, 'D');
+  assertOnlyArmCopy(d.Html, 'D', 'leader D');
+  assert.ok(!d.Html.includes('How team passes work') && d.Html.includes('Seat bundle checkout'), 'D hides the stats strip and re-headlines the checkout');
+  assert.equal(d.Title, 'Enterprise Team Passes · Build your bundle');
+  const f = render('F');
+  assertOnlyArmCopy(f.Html, 'F', 'invoice path F');
+  assert.ok(!f.Html.includes('Team pass questions') && f.Html.includes('Invoice request'), 'F hides the FAQ and re-headlines the checkout');
+  assert.equal(new Set(['A', 'B', 'C', 'D', 'E', 'F'].map((key) => render(key).Html)).size, 6, 'all six arms render distinct documents');
+}
+
+/** Control A, leader D and invoice path F on the live team-pass page, chosen by the sticky cookie — never a flash of another arm. */
+async function assertTeamPassesVariants(server) {
+  const host = WEB_STUDIO_WORLD.domain.Hostname;
+  const testID = WEB_STUDIO_WORLD.teamPassesSplitTest.ID;
+  const page = (cookie) => fetchWebStudio(server, `/pages/domain/${host}/team-passes`, { cookie });
+  const control = await page(null);
+  assert.equal(control.res.status, 200);
+  assertOnlyArmCopy(control.html, 'A', 'served control A');
+  const d = await page(`mj_stv=${testID}:D`);
+  assertOnlyArmCopy(d.html, 'D', 'served leader D');
+  assert.ok(d.html.includes('data-variant-key="D"'), 'Variant D stamped on the page');
+  assert.ok(d.html.includes('<title>Enterprise Team Passes · Build your bundle</title>'), 'Variant D title override');
+  assert.equal(d.res.headers.get('cache-control'), 'private, no-store', 'a split render is never shared-cached');
+  const f = await page(`mj_stv=${testID.toLowerCase()}:F`);
+  assertOnlyArmCopy(f.html, 'F', 'served invoice path F');
+  assert.ok(f.html.includes('data-variant-key="F"') && !f.html.includes('Team pass questions'), 'Variant F stamped, FAQ hidden (cookie test ID compared case-insensitively)');
+}
+
+/** Every pinned kit version (and both dark-mode palettes) passes WCAG 2.1 AA; pins never cross brands or pin a draft. */
+function assertPinnedKitsAccessible() {
+  for (const v of BuildPageVersionPlan().filter((x) => x.PinnedKitVersion)) {
+    const brand = ListWebStudioBrands().find((b) => b.Key === v.BrandKey);
+    assert.ok(brand.Versions.some((kv) => kv.ID === v.PinnedKitVersion.ID), `${v.PageKey} v${v.VersionNumber} pins its OWN brand's kit`);
+    assert.notEqual(v.PinnedKitVersion.Status, 'Draft', `${v.PageKey} v${v.VersionNumber} never pins a draft kit version`);
+    const config = BuildBrandKitVersionConfiguration(v.BrandKey, v.PinnedKitVersion.VersionNumber);
+    const compiled = CompileBrandKitCssVariables({ Style: config.Style, WebTokens: config.WebTokens });
+    assert.equal(compiled.Contrast.PassesAA, true, `${v.PageKey} pinned kit passes WCAG 2.1 AA: ${compiled.Contrast.Warnings.join('; ')}`);
+  }
+  for (const brand of ListWebStudioBrands()) {
+    assert.equal(CompileBrandKitCssVariables({ Style: { Palette: brand.Kit.DarkModePalette } }).Contrast.PassesAA, true, `${brand.Key} dark-mode palette passes AA`);
+  }
+}
+
+/** Harborline's redirects resolve and its unsafe header override is refused by the edge sanitizer. */
+function assertDomainEdgeConfig() {
+  const config = WEB_STUDIO_WORLD.secondaryDomain.Configuration;
+  assert.deepEqual(MatchDomainRedirect(config.Redirects, '/Workshops-2026/'), { Location: '/pages/domain/events.harborline-demo.example/workshops', StatusCode: 301 });
+  assert.equal(MatchDomainRedirect(config.Redirects, '/forum')?.StatusCode, 302);
+  assert.equal(MatchDomainRedirect(config.Redirects, '/workshops'), null, 'only configured paths redirect');
+  const headers = SanitizeDomainResponseHeaders(config.ResponseHeaders);
+  assert.equal(headers['X-Harborline-Edge'], 'demo-edge-1');
+  assert.ok(headers['Permissions-Policy'], 'a safe custom header is kept');
+  assert.equal(headers['X-Frame-Options'], undefined, 'a protected security header is refused');
+}
+
+/** The jurisdiction-aware consent personas agree with the edge consent evaluator. */
+function assertConsentPersonas() {
+  for (const persona of WEB_STUDIO_WORLD.consentPersonas) {
+    const decision = EvaluatePageConsent({
+      Configuration: { ConsentMode: 'jurisdiction_auto' }, Cookies: persona.ConsentCookie ? { mj_consent: persona.ConsentCookie } : {}, PrivacySignal: persona.PrivacySignal, CountryCode: persona.CountryCode,
+    });
+    assert.equal(decision.AnalyticsAllowed, persona.State === 'Granted', `${persona.Key} (${persona.JurisdictionCode}) analytics allowed ⇔ consent Granted (${decision.Reason})`);
+  }
+}
+
+async function fetchWebStudio(server, path, { cookie, userAgent = BROWSER_UA, redirect = 'follow' } = {}) {
+  const res = await fetch(`${server.baseURL}${path}`, { redirect, headers: { 'user-agent': userAgent, ...(cookie ? { cookie } : {}) } });
+  return { res, html: await res.text() };
+}
+
+/** A domain root serves its brand's page with EXACTLY its pinned primary and none of the other brand's colors. */
+async function assertBrandedDomainRoot(server, domainKey, expected) {
+  const domain = ListWebStudioDomains().find((d) => d.Key === domainKey);
+  const other = domain.BrandKey === 'northstar' ? 'harborline' : 'northstar';
+  const { res, html } = await fetchWebStudio(server, `/pages/domain/${domain.Hostname}`);
+  assert.equal(res.status, 200, `${domain.Hostname} root must serve 200, got ${res.status}`);
+  const primary = renderedToken(html, 'primary');
+  assert.equal(primary, expected.Primary, `${domain.Hostname} must render its pinned BrandKit primary (rendered ${primary})`);
+  const lower = html.toLowerCase();
+  for (const hex of uniqueBrandHexes(other, domain.BrandKey)) assert.ok(!lower.includes(hex), `${domain.Hostname} must not bleed ${other} color ${hex}`);
+  assert.ok(!html.includes(ListWebStudioBrands().find((b) => b.Key === other).Brand.Name), `${domain.Hostname} carries no ${other} copy`);
+  assert.ok(html.includes(expected.Copy), `${domain.Hostname} renders its own copy`);
+  return { res, html, primary };
+}
+
+/** Every navigable href a page renders (nav, footer, CTAs, markdown links); in-page `#` anchors excluded. */
+function renderedLinks(html) {
+  const hrefs = [...html.matchAll(/<a\b[^>]*?\shref="([^"]+)"/g)].map((m) => m[1].replace(/&amp;/g, '&'));
+  return [...new Set(hrefs.filter((href) => !href.startsWith('#')))];
+}
+
+/**
+ * Follows every rendered link exactly as a browser would — resolved against the URL the page was
+ * actually served from (`new URL(href, res.url)`) — and requires HTTP 200 for each.
+ */
+async function assertRenderedLinksResolve(label, res, html, expectedHost) {
+  const links = renderedLinks(html);
+  assert.ok(links.length > 0, `${label} renders navigation links`);
+  const followed = [];
+  for (const href of links) {
+    const target = new URL(href, res.url);
+    assert.equal(target.origin, new URL(res.url).origin, `${label} link ${href} stays on the edge`);
+    const home = `${PAGES_MOUNT_PATH}/domain/${expectedHost}`;
+    assert.ok(target.pathname === home || target.pathname.startsWith(`${home}/`), `${label} link ${href} stays on ${expectedHost}`);
+    const next = await fetch(target, { headers: { 'user-agent': BROWSER_UA } });
+    await next.text();
+    assert.equal(next.status, 200, `${label} link ${href} → ${target.pathname} must serve 200, got ${next.status}`);
+    followed.push(target.pathname);
+  }
+  return followed;
+}
+
+/**
+ * From BOTH domain roots (served at `/pages/domain/<host>`, no trailing slash) and their sub-pages,
+ * every rendered nav / footer / CTA link resolves and serves 200. Also proves why the links are
+ * domain-safe paths: a bare relative slug resolved from a domain root would have 404'd.
+ */
+async function assertDomainLinksNavigable(server) {
+  const followed = {};
+  for (const domain of ListWebStudioDomains()) {
+    const pages = [`/pages/domain/${domain.Hostname}`, ...WEB_STUDIO_WORLD.pages.filter((p) => p.Domain === domain.Key && p.Status === 'Published').map((p) => `/pages/domain/${domain.Hostname}/${p.Slug}`)];
+    for (const path of pages) {
+      const { res, html } = await fetchWebStudio(server, path);
+      assert.equal(res.status, 200, `${path} must serve 200`);
+      followed[path] = await assertRenderedLinksResolve(path, res, html, domain.Hostname);
+    }
+    const root = await fetchWebStudio(server, `/pages/domain/${domain.Hostname}`);
+    const sibling = WEB_STUDIO_WORLD.pages.find((p) => p.Domain === domain.Key && p.Key !== domain.DefaultPageKey && p.Status === 'Published');
+    const naive = new URL(sibling.Slug, root.res.url);
+    const broken = await fetch(naive, { headers: { 'user-agent': BROWSER_UA } });
+    await broken.text();
+    assert.equal(broken.status, 404, `a bare relative '${sibling.Slug}' from the ${domain.Hostname} root resolves to ${naive.pathname} and 404s — the regression the domain-safe links prevent`);
+  }
+  return followed;
+}
+
+/** Control, B and C on the 10-block Summit page, chosen by the sticky cookie — never a flash of another arm. */
+async function assertSummitVariants(server) {
+  const host = WEB_STUDIO_WORLD.domain.Hostname;
+  const heroTestID = WEB_STUDIO_WORLD.splitTest.ID;
+  const page = (cookie) => fetchWebStudio(server, `/pages/domain/${host}/summit-2027`, { cookie });
+  const control = await page(null);
+  assert.equal(control.res.status, 200);
+  assert.equal((control.html.match(/data-block-type="/g) ?? []).length, 10, 'all 10 Summit blocks render for the control');
+  assert.ok(control.html.includes('Reserve your seat') && !control.html.includes('Save my early-bird seat') && !control.html.includes('Price a team pass'), 'control renders only control copy');
+  const b = await page(`mj_stv=${heroTestID}:B`);
+  assert.ok(b.html.includes('Save my early-bird seat') && b.html.includes('Lock in early-bird pricing'), 'Variant B copy on first byte');
+  assert.ok(!b.html.includes('Reserve your seat'), 'no control flash under Variant B');
+  assert.ok(b.html.includes('data-variant-key="B"'), 'Variant B stamped on the page');
+  assert.equal(b.res.headers.get('cache-control'), 'private, no-store', 'a split render is never shared-cached');
+  const c = await page(`mj_stv=${heroTestID.toLowerCase()}:C`);
+  assert.ok(c.html.includes('Price a team pass') && c.html.includes('Bring your whole team to Summit 2027'), 'Variant C copy on first byte (cookie test ID compared case-insensitively)');
+  assert.ok(!c.html.includes('Reserve your seat') && !c.html.includes('Build what is next, together'), 'no control flash under Variant C');
+  assert.ok(!c.html.includes('x-countdown') && (c.html.match(/data-block-type="/g) ?? []).length === 9, 'Variant C hides the countdown island');
+  assert.ok(c.html.includes('<title>Northstar Summit 2027 · Team passes</title>'), 'Variant C title override');
+}
+
+/** A BotEventClassifier-flagged request with a B cookie still gets the control, and its view is recorded as machine traffic. */
+async function assertMachineGetsControl(server, provider) {
+  const host = WEB_STUDIO_WORLD.domain.Hostname;
+  const before = provider.Rows('MJ: Engagement Events').length;
+  const crawl = await fetchWebStudio(server, `/pages/domain/${host}/summit-2027`, { cookie: `mj_stv=${WEB_STUDIO_WORLD.splitTest.ID}:B`, userAgent: WEB_STUDIO_WORLD.crawler.UserAgent });
+  assert.equal(crawl.res.status, 200);
+  assert.ok(crawl.html.includes('Reserve your seat') && !crawl.html.includes('Save my early-bird seat'), 'machine traffic is never put in a treatment arm');
+  await server.router.WhenIdle();
+  const recorded = provider.Rows('MJ: Engagement Events').slice(before);
+  assert.ok(recorded.length > 0 && recorded.every((e) => e.IsMachineEvent === true), 'the crawler page view is persisted with IsMachineEvent = true');
+  assert.ok(recorded.every((e) => !e.SplitTestVariantID), 'machine page views are never attributed to an arm');
+}
+
+/** Redirects + headers apply on Harborline only; slugs and drafts never cross domains. */
+async function assertDomainRoutingIsolation(server) {
+  const ns = WEB_STUDIO_WORLD.domain.Hostname;
+  const hb = WEB_STUDIO_WORLD.secondaryDomain.Hostname;
+  const moved = await fetchWebStudio(server, `/pages/domain/${hb}/workshops-2026`, { redirect: 'manual' });
+  assert.equal(moved.res.status, 301);
+  assert.equal(moved.res.headers.get('location'), '/pages/domain/events.harborline-demo.example/workshops');
+  const forum = await fetchWebStudio(server, `/pages/domain/${hb}/forum`, { redirect: 'manual' });
+  assert.equal(forum.res.status, 302);
+  const workshops = await fetchWebStudio(server, `/pages/domain/${hb}/workshops`);
+  assert.equal(workshops.res.headers.get('x-harborline-edge'), 'demo-edge-1', 'domain custom header applied');
+  assert.notEqual(workshops.res.headers.get('x-frame-options'), 'ALLOWALL', 'a domain can never weaken the frame policy');
+  const teams = await fetchWebStudio(server, `/pages/domain/${ns}/team-passes`);
+  assert.equal(teams.res.status, 200, 'a published child page serves on its own domain');
+  assert.equal(teams.res.headers.get('x-harborline-edge'), null, 'Harborline headers never leak onto Northstar');
+  assert.equal(renderedToken(teams.html, 'primary'), WebStudioKitPrimary('northstar', 3));
+  for (const [host, slug] of [[ns, 'workshops'], [ns, 'leadership-forum'], [hb, 'team-passes'], [hb, 'summit-2027'], [ns, 'speak']]) {
+    assert.equal((await fetchWebStudio(server, `/pages/domain/${host}/${slug}`)).res.status, 404, `${host}/${slug} must 404 (foreign-domain slug or draft)`);
+  }
+}
+
+/**
+ * Renders both published Harborline pages, requires each to render EXACTLY the pinned v1 primary
+ * (`${when}` names the event the pin must survive) and none of the `forbidden` values, and returns
+ * `{ [slug]: renderedPrimary }`.
+ */
+async function assertHarborlinePagesKeepPin(server, when, forbidden) {
+  const pinned = WebStudioKitPrimary('harborline', 1);
+  const rendered = {};
+  for (const slug of ['workshops', 'leadership-forum']) {
+    const { res, html } = await fetchWebStudio(server, `/pages/domain/${WEB_STUDIO_WORLD.secondaryDomain.Hostname}/${slug}`);
+    assert.equal(res.status, 200);
+    rendered[slug] = renderedToken(html, 'primary');
+    assert.equal(rendered[slug], pinned, `published page must keep the pinned BrandKit snapshot color ${when} (${slug} rendered ${rendered[slug]})`);
+    for (const value of forbidden) assert.ok(!html.toLowerCase().includes(value.toLowerCase()), `${slug} never renders ${value} ${when}`);
+  }
+  return rendered;
+}
+
+/**
+ * Publishes Harborline's v2 DRAFT through the real `BrandKitEngine.PublishBrandKitVersion` (the engine
+ * snapshots the draft into a new Published version, supersedes v1 and moves the kit's
+ * `CurrentPublishedVersionID`) and proves BOTH sides: the live kit now resolves to the v2 palette,
+ * while every already-published Harborline page still renders its pinned v1 snapshot.
+ */
+async function assertPinnedSnapshotSurvivesKitPublish(server, provider, user, engine) {
+  const kit = WEB_STUDIO_WORLD.secondaryBrandKit;
+  const [v1, v2] = WEB_STUDIO_WORLD.secondaryBrandKitVersions;
+  const pinned = WebStudioKitPrimary('harborline', 1);
+  const latest = WebStudioKitPrimary('harborline', 2);
+  assert.notEqual(pinned, latest, 'the draft really changes the primary');
+  const published = await engine.PublishBrandKitVersion({ brandKitId: kit.ID, sourceDraftVersionId: v2.ID, publishedByUser: user, provider, changeSummary: 'Publish the Harborline autumn draft (v2)' });
+  assert.equal(published.Success, true, `BrandKitEngine.PublishBrandKitVersion failed: ${published.ErrorMessage}`);
+  assert.equal(published.SupersededVersionIDs.length, 1);
+  assert.ok(UUIDsEqual(published.SupersededVersionIDs[0], v1.ID), 'publishing supersedes the previously published v1');
+  const kitRow = provider.Rows('MJ: Brand Kits').find((r) => UUIDsEqual(r.ID, kit.ID));
+  assert.ok(UUIDsEqual(kitRow.CurrentPublishedVersionID, published.Version.ID), 'the kit now points at the new published version');
+  assert.equal(provider.Rows('MJ: Brand Kit Versions').find((r) => UUIDsEqual(r.ID, v1.ID)).Status, 'Superseded');
+  const live = await engine.ResolveBrandKit({ brandKitId: kit.ID });
+  assert.ok(UUIDsEqual(live?.BrandKitVersion?.ID, published.Version.ID), 'the live kit resolves to the newly published version');
+  assert.equal(primaryOf(live.Style)?.toLowerCase(), latest, `the live kit renders the published v2 primary ${latest}`);
+  assert.deepEqual(live.AssetSnapshot, BuildBrandKitVersionAssetSnapshot('harborline', 2), 'the new version carries the draft\'s asset snapshot');
+  const rendered = await assertHarborlinePagesKeepPin(server, 'after the kit publish', [latest]);
+  return { Pinned: pinned, Latest: latest, Rendered: rendered, PublishedVersionID: published.Version.ID, LivePrimary: primaryOf(live.Style).toLowerCase() };
+}
+
+/** A hex no Web Studio palette uses — the live kit is edited to it after publication. */
+const LIVE_EDIT_PRIMARY = '#7C2D12';
+
+/**
+ * After publication, edits the LIVE Harborline kit deeply (nested palette entry, typography, web
+ * tokens) and both logo asset rows (public URL + alt text), reloads `BrandKitEngine`, and proves the
+ * pinned v1 snapshot, the newly published version and every pinned page are untouched.
+ */
+async function assertPinnedSnapshotSurvivesLiveEdits(server, provider, user, engine, publishedVersionID) {
+  const kit = WEB_STUDIO_WORLD.secondaryBrandKit;
+  const [v1] = WEB_STUDIO_WORLD.secondaryBrandKitVersions;
+  const kitRow = provider.Rows('MJ: Brand Kits').find((r) => UUIDsEqual(r.ID, kit.ID));
+  const style = JSON.parse(kitRow.Style);
+  style.Palette.find((c) => c.Name === 'Primary').Value = LIVE_EDIT_PRIMARY;
+  style.Typography[0].FontFamily = 'Impact';
+  kitRow.Style = JSON.stringify(style);
+  const configuration = JSON.parse(kitRow.Configuration);
+  configuration.WebTokens.ButtonStyle = 'pill';
+  kitRow.Configuration = JSON.stringify(configuration);
+  for (const asset of provider.Rows('MJ: Brand Kit Assets').filter((r) => UUIDsEqual(r.BrandKitID, kit.ID))) {
+    asset.Configuration = JSON.stringify({ ...JSON.parse(asset.Configuration), PublicURL: 'data:image/svg+xml;base64,ZWRpdGVk', AltText: 'edited after publish' });
+  }
+  await engine.Config(true, user, provider);
+  const pinned = await engine.ResolveBrandKit({ brandKitVersionId: v1.ID });
+  assert.equal(primaryOf(pinned.Style)?.toLowerCase(), WebStudioKitPrimary('harborline', 1), 'the pinned v1 palette is untouched by live edits');
+  assert.equal(pinned.Style.Typography[0].FontFamily, 'Georgia', 'the pinned v1 typography is untouched by live edits');
+  assert.deepEqual(pinned.AssetSnapshot, BuildBrandKitVersionAssetSnapshot('harborline', 1), 'the pinned v1 logos are untouched by asset edits');
+  const newest = await engine.ResolveBrandKit({ brandKitVersionId: publishedVersionID });
+  assert.deepEqual(newest.AssetSnapshot, BuildBrandKitVersionAssetSnapshot('harborline', 2), 'the freshly published snapshot is untouched by asset edits too');
+  assert.equal(primaryOf(newest.Style)?.toLowerCase(), WebStudioKitPrimary('harborline', 2));
+  return assertHarborlinePagesKeepPin(server, 'after live kit + logo edits', [LIVE_EDIT_PRIMARY, 'ZWRpdGVk']);
+}
+
+function startWebStudioServer(provider, user, options) {
+  return StartPagesServer({
+    CreateRequestContext: async () => ({ Provider: provider, ContextUser: user }),
+    // The production resolver: a pinned version renders ONLY from its BrandKitEngine snapshot.
+    BrandResolver: options.BrandResolver ?? new DefaultPagesBrandResolver(),
+    // No visitor rows: the sticky assignment cookie selects the arm deterministically.
+    VisitorResolver: { ResolveVisitor: async () => ({ VisitorID: null, VisitorKeyToSet: null }) },
+    SplitTestAssigner: { Assign: async () => { throw new Error('assignment is not expected without a visitor'); } },
+    BeaconURL: '/pages/_beacon',
+  });
+}
+
+/**
+ * Offline multi-brand / dual-domain check over the Web Studio world, through the real
+ * `BrandKitEngine` and `DefaultPagesBrandResolver`. `world` is a fresh SQL-dialect Pages world
+ * (`CreateSqlDialectPagesProvider`) whose provider the caller has made the engine's binding;
+ * `options.BrandResolver` overrides the production resolver (tests use it to prove the check rejects
+ * a resolver that bleeds brands, pins the wrong version, or follows the live kit).
+ */
+export async function runPagesSlice7MultiBrandCheck(world, options = {}) {
+  const { Provider: provider, User: user } = world;
+  SeedWebStudioPagesWorld(provider);
+  let assertionsPassed = 0;
+  const pass = () => assertionsPassed++;
+  assertWebStudioSpecsValid();
+  pass();
+  assertTeamPassesSpec();
+  pass();
+  assertPinnedKitsAccessible();
+  pass();
+  assertDomainEdgeConfig();
+  pass();
+  assertConsentPersonas();
+  pass();
+  const engine = await bindBrandKitEngine(provider, user);
+  pass();
+  const server = await startWebStudioServer(provider, user, options);
+  try {
+    const northstar = await assertBrandedDomainRoot(server, 'northstar', { Primary: WebStudioKitPrimary('northstar', 3), Copy: 'Build what is next, together' });
+    pass();
+    const harborline = await assertBrandedDomainRoot(server, 'harborline', { Primary: WebStudioKitPrimary('harborline', 1), Copy: 'Hands-on workshops by the water' });
+    assert.notEqual(renderedToken(harborline.html, 'primary'), WebStudioKitPrimary('harborline', 2), 'Harborline renders its pinned v1, never the live draft v2');
+    assert.equal(harborline.res.headers.get('x-harborline-edge'), 'demo-edge-1');
+    pass();
+    assert.notEqual(northstar.primary, harborline.primary, 'two brands, two pinned primaries');
+    pass();
+    const links = await assertDomainLinksNavigable(server);
+    pass();
+    await assertSummitVariants(server);
+    pass();
+    await assertTeamPassesVariants(server);
+    pass();
+    await assertMachineGetsControl(server, provider);
+    pass();
+    await assertDomainRoutingIsolation(server);
+    pass();
+    const afterPublish = await assertPinnedSnapshotSurvivesKitPublish(server, provider, user, engine);
+    pass();
+    const afterLiveEdits = await assertPinnedSnapshotSurvivesLiveEdits(server, provider, user, engine, afterPublish.PublishedVersionID);
+    pass();
+    return { passed: true, assertionsPassed, NorthstarPrimary: northstar.primary, HarborlinePrimary: harborline.primary, LinksFollowed: links, HarborlineAfterKitPublish: afterPublish, HarborlineAfterLiveEdits: afterLiveEdits };
+  } finally {
+    await server.close();
+  }
 }

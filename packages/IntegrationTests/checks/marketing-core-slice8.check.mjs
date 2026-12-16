@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 
 import { EntityInfo, UserInfo } from '../../MJCore/dist/index.js';
-import { EscapeSQLString, UUIDMap, UUIDSet, UUIDsEqual } from '../../MJGlobal/dist/index.js';
+import { EscapeSQLString, GroupByUUID, UUIDMap, UUIDSet, UUIDsEqual } from '../../MJGlobal/dist/index.js';
 import {
   BrandKitEngine,
   MJBrandEntity,
@@ -23,8 +23,28 @@ import {
   MJVisitorEntity,
 } from '../../MJCoreEntities/dist/index.js';
 import { CommsSurfaceAdapter, ExtractCarryoverTokenFromURL } from '../../SplitTestsClient/dist/index.js';
-import { SplitTestEngine, VerifyCarryoverToken } from '../../SplitTests/dist/index.js';
+import { ComputeBanditWeights, ComputeGoalStatistics, EvaluateGuardrailBreaches, HashStringToSeed, SplitTestEngine, VerifyCarryoverToken } from '../../SplitTests/dist/index.js';
 import { MARKETING_CORE_DEMO_DOMAIN, MARKETING_CORE_WORLD } from '../world/marketing-core-world.mjs';
+import { CompileBrandKitCssVariables } from '../../PublicPagesCore/dist/index.js';
+// The classifier's own leaf module: `visitors/index.js` also loads the server config (needs a database).
+import { BotEventClassifier } from '../../MJServer/dist/visitors/BotEventClassifier.js';
+import {
+  BuildBrandKitVersionConfiguration,
+  BuildDailyCumulativeTrajectories,
+  BuildTraffic,
+  ComputeArmStatistics,
+  CountSplitTestOutcomes,
+  DeterministicUUID,
+  EvaluateGuardrails,
+  IsInBurnIn,
+  ListWebStudioBrands,
+  ListWebStudioSplitTests,
+  ResolveTrafficIDs,
+  TeamPassesBanditShares,
+  WebStudioGdprTombstoneFixture,
+  WEB_STUDIO_HUMAN_USER_AGENT,
+  WEB_STUDIO_WORLD,
+} from '../world/web-studio-seed.mjs';
 
 /**
  * Ordered cross-pillar stages. Each stage builds on the invariants proven by the previous one:
@@ -1575,4 +1595,482 @@ async function verifyBrandKitCache(run, engine, cache, cleanup) {
   if (cachedSet.Size !== providerIds.length || missing.length > 0) {
     cleanup.failures.push(`${label}: cache (${cachedSet.Size}) does not match the provider (${providerIds.length})`);
   }
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Cross-pillar Web Studio checks: multi-brand AA, holdout isolation, machine-event exclusion via
+// BotEventClassifier, and GDPR tombstone boundaries (pure — no provider, no writes)
+// ---------------------------------------------------------------------------------------------
+
+/** Fixed clock for the cross-pillar check (matches the world's `campaignNow`). */
+const CROSS_PILLAR_NOW = Date.parse(MARKETING_CORE_WORLD.campaignNow);
+
+/** Assertion groups `runMarketingCoreWebStudioCrossPillarCheck` passes on success. */
+export const MARKETING_CORE_CROSS_PILLAR_ASSERTIONS = Object.freeze(['multi-brand-aa', 'engine-parity', 'lifecycles', 'multi-arm-bandit', 'holdout-isolation', 'machine-exclusion', 'gdpr-tombstone', 'personas']);
+
+function parseConfig(value) {
+  return typeof value === 'string' && value.length > 0 ? JSON.parse(value) : value ?? null;
+}
+
+const compilePalette = (style, webTokens = null) => CompileBrandKitCssVariables({ Style: style, WebTokens: webTokens });
+
+/**
+ * WCAG 2.1 AA for every brand palette in the world: the Marketing Core Northstar kit, every
+ * Web Studio kit version of BOTH brands, and both dark-mode palettes. The two brands' primaries differ.
+ */
+function auditMultiBrandAccessibility() {
+  const audits = [{ Label: 'marketing-core:northstar', Compiled: compilePalette(parseConfig(MARKETING_CORE_WORLD.brandKit.Style)) }];
+  for (const brand of ListWebStudioBrands()) {
+    for (const v of brand.Versions) {
+      const config = BuildBrandKitVersionConfiguration(brand.Key, v.VersionNumber);
+      audits.push({ Label: `${brand.Key}:v${v.VersionNumber}:${v.Status}`, Compiled: compilePalette(config.Style, config.WebTokens) });
+    }
+    audits.push({ Label: `${brand.Key}:dark-mode`, Compiled: compilePalette({ Palette: brand.Kit.DarkModePalette }) });
+  }
+  for (const audit of audits) {
+    assert.equal(audit.Compiled.Contrast.PassesAA, true, `${audit.Label} must pass WCAG 2.1 AA: ${audit.Compiled.Contrast.Warnings.join('; ')}`);
+  }
+  const northstar = MARKETING_CORE_WORLD.primaryWebBrandKit.Versions.find((v) => v.Status === 'Published').Primary;
+  const harborline = MARKETING_CORE_WORLD.secondaryBrandKit.Versions.find((v) => v.Status === 'Published').Primary;
+  assert.notEqual(northstar.toLowerCase(), harborline.toLowerCase(), 'the two brands publish distinct primaries');
+  assert.ok(!UUIDsEqual(MARKETING_CORE_WORLD.secondaryBrand.ID, MARKETING_CORE_WORLD.brand.ID), 'Harborline is a separate brand');
+  assert.ok(UUIDsEqual(MARKETING_CORE_WORLD.secondaryBrandKit.BrandID, MARKETING_CORE_WORLD.secondaryBrand.ID), 'the Harborline kit belongs to Harborline');
+  return audits.map((a) => ({ Label: a.Label, PassesAA: a.Compiled.Contrast.PassesAA, Primary: a.Compiled.Variables['--mj-page-primary'] }));
+}
+
+// ── Real SplitTestEngine / StatisticsEngine computation over the Web Studio traffic ──────────
+
+/** A Web Studio split test as the engine's projections (`splitTest`, variants, goals) for `ids`. */
+function engineProjections(testKey, ids) {
+  const entry = ListWebStudioSplitTests().find((t) => t.Key === testKey);
+  const r = ResolveTrafficIDs(ids);
+  const splitTest = { ID: r.tests[testKey], Status: entry.Test.Status, AttributionWindowHours: entry.Test.AttributionWindowHours, MinSampleSizePerVariant: entry.Test.MinSampleSizePerVariant };
+  const variants = entry.Variants.map((v) => ({ ID: r.arms[testKey][v.VariantKey], VariantKey: v.VariantKey, IsControl: v.IsControl, IsHoldout: v.IsHoldout === true, AlphaPrior: null, BetaPrior: null }));
+  const goals = entry.Goals.map((g) => ({ ID: g.ID, Name: g.Name, GoalRole: g.GoalRole, GoalKind: 'Engagement Event', Direction: g.Direction, GuardrailKillThreshold: g.GuardrailKillThreshold, Configuration: JSON.stringify(g.Configuration) }));
+  return { Entry: entry, SplitTest: splitTest, Variants: variants, Goals: goals };
+}
+
+/**
+ * Runs the REAL `SplitTestEngine` snapshot counting (`buildGoalMetricInputs` — the per-goal pass
+ * `ComputeSnapshots` runs after loading rows) and its burn-in rule (`countExposedByVariant` vs.
+ * `MinSampleSizePerVariant`) over in-memory Web Studio traffic. Engagement-Event goals never touch
+ * the provider, so no database is needed. The engine is handed EVERY event of the test — machine
+ * rows included — so its own `IsMachineEvent` guard is exercised too.
+ * Returns `{ Metrics: { [goalName]: VariantGoalMetricInput[] }, InBurnIn, Projections }`.
+ */
+export async function ComputeWebStudioEngineGoalMetrics(traffic, testKey, ids = {}) {
+  const projections = engineProjections(testKey, ids);
+  const engine = SplitTestEngine.Instance;
+  const assignments = traffic.Assignments.filter((a) => UUIDsEqual(a.SplitTestID, projections.SplitTest.ID));
+  const assignmentsByVariant = GroupByUUID(assignments, (a) => a.SplitTestVariantID);
+  const events = traffic.Events.filter((e) => UUIDsEqual(e.SplitTestID, projections.SplitTest.ID));
+  const metrics = {};
+  for (const goal of projections.Goals) {
+    // TS-private engine step, called directly: it is the exact production counting code.
+    metrics[goal.Name] = await engine.buildGoalMetricInputs(null, null, projections.SplitTest, projections.Variants, goal, assignmentsByVariant, events, [], new UUIDMap(), {});
+  }
+  const exposed = engine.countExposedByVariant(assignmentsByVariant);
+  const inBurnIn = projections.Variants.filter((v) => !v.IsHoldout).some((v) => (exposed.Get(v.ID) ?? 0) < projections.SplitTest.MinSampleSizePerVariant);
+  return { Metrics: metrics, InBurnIn: inBurnIn, Projections: projections };
+}
+
+/** `[VariantKey, Assigned, Exposed, Conversions]` rows, comparable between the fixture and the engine. */
+export const OutcomeTuples = (arms) => arms.map((a) => [a.Key ?? a.VariantKey, a.Assigned ?? a.AssignedCount, a.Exposed ?? a.ExposedCount, a.Conversions ?? a.ConversionsCount]);
+
+/** The engine's guardrail evaluation for one test: real `ComputeGoalStatistics` + `EvaluateGuardrailBreaches`. */
+export function EvaluateEngineGuardrails(engineResult, killThresholdOverride = null) {
+  const { Projections: projections, Metrics: metrics } = engineResult;
+  const inputs = projections.Goals.filter((g) => g.GoalRole === 'Guardrail').map((g) => ({
+    GoalID: g.ID, GoalName: g.Name, Direction: g.Direction, GuardrailKillThreshold: killThresholdOverride ?? g.GuardrailKillThreshold ?? 0,
+    MinSampleSize: projections.SplitTest.MinSampleSizePerVariant,
+    Variants: ComputeGoalStatistics(metrics[g.Name], { Direction: g.Direction, Seed: WEB_STUDIO_WORLD.rngSeed }).map((stat) => ({
+      VariantID: stat.VariantID, VariantKey: stat.VariantKey, IsHoldout: projections.Variants.find((v) => v.VariantKey === stat.VariantKey).IsHoldout,
+      ExposedCount: stat.ExposedCount, ConversionRate: stat.ConversionRate, CredibleIntervalLow: stat.CredibleIntervalLow, CredibleIntervalHigh: stat.CredibleIntervalHigh,
+    })),
+  }));
+  return EvaluateGuardrailBreaches(inputs);
+}
+
+/**
+ * Sensitivity probe for machine-event exclusion: picks an ALREADY EXPOSED assignee of `armKey` who
+ * never converted on the test's primary goal and injects ONE in-window conversion for them, flagged
+ * `IsMachineEvent = true`. A statistic that honours the flag is unchanged; flipping the flag to
+ * `false` must add exactly one conversion on that arm — so a missing `IsMachineEvent` filter is
+ * always visible. Returns `{ Traffic, Event, Assignment, GoalName }` (the input traffic is not mutated).
+ */
+export function InjectMachineConversionProbe(traffic, testKey, armKey, ids = {}) {
+  const r = ResolveTrafficIDs(ids);
+  const entry = ListWebStudioSplitTests().find((t) => t.Key === testKey);
+  const goal = entry.Goals.find((g) => g.GoalRole === 'Primary');
+  const armID = r.arms[testKey][armKey];
+  const converters = new UUIDSet(traffic.Events.filter((e) => !e.IsMachineEvent && e.EventType === goal.Configuration.EventType && UUIDsEqual(e.SplitTestID, r.tests[testKey])).map((e) => e.VisitorID));
+  const assignment = traffic.Assignments.find((a) => UUIDsEqual(a.SplitTestVariantID, armID) && (a.ExposureCount ?? 0) > 0 && a.FirstExposedAt && !converters.Has(a.VisitorID));
+  assert.ok(assignment, `${testKey}/${armKey} has an exposed non-converter to probe with`);
+  const occurredAt = new Date(new Date(assignment.FirstExposedAt).getTime() + 60_000); // one minute after exposure: well inside every window
+  const event = {
+    ...traffic.Events[0], ID: randomUUID().toUpperCase(), VisitorID: assignment.VisitorID, PrincipalEntityID: null, PrincipalRecordID: null, EventType: goal.Configuration.EventType, Channel: goal.Configuration.Channel,
+    SplitTestID: r.tests[testKey], SplitTestVariantID: armID, IsMachineEvent: true, Properties: JSON.stringify({ ClassifierCategory: 'HeadlessBrowser', ClassifierRule: 'headless_automation_ua', UserAgent: 'HeadlessChrome/131.0' }), OccurredAt: occurredAt,
+  };
+  return { Traffic: { ...traffic, Events: [...traffic.Events, event] }, Event: event, Assignment: assignment, GoalName: goal.Name };
+}
+
+/** Flags the probe event human (`IsMachineEvent = false`) — the "filter was lost" counterfactual. */
+export function UnflagProbe(probe) {
+  return { ...probe.Traffic, Events: probe.Traffic.Events.map((e) => (e === probe.Event ? { ...e, IsMachineEvent: false } : e)) };
+}
+
+/** The fixture's counts equal the real engine's for every goal and arm of every Web Studio test. */
+async function assertEngineParity(traffic) {
+  const parity = {};
+  for (const t of ListWebStudioSplitTests()) {
+    const fixture = CountSplitTestOutcomes(traffic, t.Key);
+    const engine = await ComputeWebStudioEngineGoalMetrics(traffic, t.Key);
+    for (const goal of t.Goals) {
+      assert.deepEqual(OutcomeTuples(engine.Metrics[goal.Name]), OutcomeTuples(fixture[goal.Name]), `${t.Key} ${goal.Name}: the fixture counts must equal the real SplitTestEngine counts`);
+    }
+    assert.equal(engine.InBurnIn, IsInBurnIn(fixture[t.Goals[0].Name], t.Test.MinSampleSizePerVariant), `${t.Key}: fixture and engine agree on burn-in`);
+    parity[t.Key] = { InBurnIn: engine.InBurnIn };
+  }
+  return parity;
+}
+
+/** Running / Completed / Paused: the summary agrees with the statistics the traffic produces (fixture AND real engine). */
+async function assertSplitTestLifecycles(traffic) {
+  const byKey = Object.fromEntries(MARKETING_CORE_WORLD.multiLifecycleSplitTests.map((t) => [t.Key, t]));
+  assert.deepEqual(Object.values(byKey).map((t) => t.Status).sort(), ['Completed', 'Paused', 'Running', 'Running']);
+  const entries = Object.fromEntries(ListWebStudioSplitTests().map((t) => [t.Key, t]));
+  const renewal = await ComputeWebStudioEngineGoalMetrics(traffic, 'renewal');
+  const primary = entries.renewal.Goals.find((g) => g.GoalRole === 'Primary');
+  const stats = ComputeGoalStatistics(renewal.Metrics[primary.Name], { Direction: primary.Direction, Seed: WEB_STUDIO_WORLD.rngSeed });
+  const leader = [...stats].sort((a, b) => (b.BayesianProbBeatBest ?? 0) - (a.BayesianProbBeatBest ?? 0))[0];
+  assert.equal(leader.VariantKey, byKey.renewal.WinnerVariantKey, 'the promoted winner leads the completed test (real StatisticsEngine)');
+  assert.ok(leader.BayesianProbBeatBest > 0.95, `the completed winner is decisive (P(best) ${leader.BayesianProbBeatBest})`);
+  const hero = await ComputeWebStudioEngineGoalMetrics(traffic, 'hero');
+  assert.equal(hero.InBurnIn, false, 'both competing hero arms have exited burn-in, so the bandit may shift traffic');
+  const webinarEntry = entries.webinar;
+  const webinar = EvaluateGuardrails(CountSplitTestOutcomes(traffic, 'webinar'), webinarEntry.Goals, webinarEntry.Test.MinSampleSizePerVariant);
+  assert.ok(webinar.every((g) => g.Armed), 'every webinar arm has enough exposed visitors for the guardrail kill switch to be armed');
+  assert.ok(webinar.some((g) => g.Warning && !g.Breach), 'the paused test sits in its (display-only) warning band, short of the kill threshold');
+  const engineWebinar = await ComputeWebStudioEngineGoalMetrics(traffic, 'webinar');
+  assert.deepEqual(EvaluateEngineGuardrails(engineWebinar), [], 'the real engine finds no guardrail breach on the paused test');
+  const atWarning = EvaluateEngineGuardrails(engineWebinar, webinarEntry.Goals.find((g) => g.GoalRole === 'Guardrail').Configuration.Custom.GuardrailWarningThreshold);
+  assert.deepEqual(atWarning.map((b) => b.VariantKey), ['A'], 'only if the kill threshold were lowered to the warning threshold would the engine kill control A');
+  return { RenewalWinner: leader.VariantKey, RenewalPBest: leader.BayesianProbBeatBest, HeroInBurnIn: hero.InBurnIn, WebinarGuardrails: webinar };
+}
+
+// ── 6-arm adaptive Thompson Sampling test (teamPasses) ───────────────────────────────────────
+
+/** Arm keys the 6-path team-pass test must carry, control first. */
+export const TEAM_PASSES_ARM_KEYS = Object.freeze(['A', 'B', 'C', 'D', 'E', 'F']);
+/** P(best) the leading arm must reach (real StatisticsEngine) before the world counts as decisive. */
+export const TEAM_PASSES_MIN_LEADER_PBEST = 0.9; // requirement: D leads with P(best) > 0.90
+/** Tolerance on Σ P(best) = 1 (Monte Carlo win fractions are rounded to 6 places per arm). */
+const PBEST_SUM_TOLERANCE = 1e-4; // 6 arms × 0.5e-6 rounding, with headroom
+/** Days at either end of the run whose pooled daily shares characterise the bandit ramp. */
+const RAMP_WINDOW_DAYS = 7; // one week of exploration vs. the final week of exploitation
+
+/** The 6-arm design: A–F, A the only control, no holdout, bandit weights favouring D then C. */
+function assertTeamPassesDesign(entry, summary) {
+  assert.deepEqual(entry.Variants.map((v) => v.VariantKey), [...TEAM_PASSES_ARM_KEYS], 'the team-pass test carries exactly the six arms A–F');
+  assert.deepEqual(entry.Variants.filter((v) => v.IsControl).map((v) => v.VariantKey), ['A'], 'A is the only control');
+  assert.ok(entry.Variants.every((v) => v.IsHoldout !== true), 'no holdout arm on the team-pass test');
+  assert.equal(entry.Test.PartitionStrategy, 'Thompson Sampling');
+  assert.equal(entry.Test.Status, 'Running');
+  assert.equal(entry.Variants.reduce((n, v) => n + v.TrafficWeight, 0), 100, 'current bandit weights sum to 100');
+  const byWeight = [...entry.Variants].sort((a, b) => b.TrafficWeight - a.TrafficWeight).map((v) => v.VariantKey);
+  assert.deepEqual(byWeight.slice(0, 2), [summary.ExpectedLeaderVariantKey, summary.ExpectedRunnerUpVariantKey], 'the bandit now weights the leader and runner-up highest');
+}
+
+/** Real StatisticsEngine over real engine counts: D leads decisively, Σ P(best) = 1, valid 95% intervals, clear rate separation. */
+function assertTeamPassesStatistics(engine, entry, summary) {
+  const primary = entry.Goals.find((g) => g.GoalRole === 'Primary');
+  const stats = ComputeGoalStatistics(engine.Metrics[primary.Name], { Direction: primary.Direction, Seed: WEB_STUDIO_WORLD.rngSeed });
+  assert.deepEqual(stats.map((s) => s.VariantKey), [...TEAM_PASSES_ARM_KEYS], 'statistics cover all six arms');
+  const pBestSum = stats.reduce((n, s) => n + s.BayesianProbBeatBest, 0);
+  assert.ok(Math.abs(pBestSum - 1) < PBEST_SUM_TOLERANCE, `Σ P(best) over the six arms is 1 (got ${pBestSum})`);
+  for (const s of stats) {
+    assert.ok(s.CredibleIntervalLow < s.ConversionRate && s.ConversionRate < s.CredibleIntervalHigh, `${s.VariantKey}: 95% credible interval [${s.CredibleIntervalLow}, ${s.CredibleIntervalHigh}] brackets ${s.ConversionRate}`);
+  }
+  const leader = [...stats].sort((a, b) => b.BayesianProbBeatBest - a.BayesianProbBeatBest)[0];
+  assert.equal(leader.VariantKey, summary.ExpectedLeaderVariantKey, 'the designed leader leads under the real StatisticsEngine');
+  assert.ok(leader.BayesianProbBeatBest > TEAM_PASSES_MIN_LEADER_PBEST, `P(${leader.VariantKey} best) ${leader.BayesianProbBeatBest} > ${TEAM_PASSES_MIN_LEADER_PBEST}`);
+  const designedOrder = [...summary.Arms].sort((a, b) => b.DesignedConversionRate - a.DesignedConversionRate).map((a) => a.VariantKey);
+  const observedOrder = [...stats].sort((a, b) => b.ConversionRate - a.ConversionRate).map((s) => s.VariantKey);
+  assert.deepEqual(observedOrder, designedOrder, 'observed conversion rates keep the designed separation across all six arms');
+  assert.equal(new Set(stats.map((s) => s.ConversionRate)).size, stats.length, 'no two arms tie on conversion rate');
+  const prodStats = ComputeGoalStatistics(engine.Metrics[primary.Name], { Direction: primary.Direction, Seed: HashStringToSeed(`${entry.Test.ID}:${primary.ID}`) });
+  const bandit = ComputeBanditWeights(
+    entry.Variants.map((v, i) => ({
+      VariantID: v.ID, VariantKey: v.VariantKey, IsHoldout: v.IsHoldout === true, TrafficWeight: v.TrafficWeight,
+      ExposedCount: engine.Metrics[primary.Name][i].ExposedCount, ConversionsCount: engine.Metrics[primary.Name][i].ConversionsCount,
+      BayesianProbBeatBest: prodStats[i].BayesianProbBeatBest,
+    })),
+    {
+      Strategy: entry.Test.PartitionStrategy, Direction: primary.Direction, MinSampleSizePerVariant: entry.Test.MinSampleSizePerVariant,
+      MinWeightFloor: entry.Test.Configuration.BanditMinWeightFloor, Seed: HashStringToSeed(`${entry.Test.ID}:bandit`),
+    },
+  );
+  assert.equal(bandit.InBurnIn, false);
+  assert.equal(bandit.WeightsShifted, false, 'teamPasses TrafficWeight matches real ComputeBanditWeights under production default seeds');
+  return { Leader: leader.VariantKey, LeaderPBest: leader.BayesianProbBeatBest, PBestSum: pBestSum, RateOrder: observedOrder, WeightsShifted: bandit.WeightsShifted };
+}
+
+/** Every arm has exited burn-in (fixture AND engine), and both guardrails have positive sub-threshold telemetry on every arm. */
+function assertTeamPassesGuardrails(traffic, engine, entry) {
+  const outcomes = CountSplitTestOutcomes(traffic, 'teamPasses');
+  const minSample = entry.Test.MinSampleSizePerVariant;
+  for (const arm of outcomes[entry.Goals[0].Name]) assert.ok(arm.Exposed >= minSample, `${arm.Key}: ${arm.Exposed} exposed ≥ MinSampleSizePerVariant ${minSample}`);
+  assert.equal(IsInBurnIn(outcomes[entry.Goals[0].Name], minSample), false, 'fixture: no team-pass arm is in burn-in');
+  assert.equal(engine.InBurnIn, false, 'real SplitTestEngine: InBurnIn === false on the 6-arm test');
+  const guardrails = EvaluateGuardrails(outcomes, entry.Goals, minSample);
+  assert.equal(guardrails.length, 2 * TEAM_PASSES_ARM_KEYS.length, 'two guardrails × six arms');
+  for (const g of guardrails) assert.ok(g.Armed && !g.Breach && !g.Warning && g.Rate > 0, `${g.Goal} ${g.Key}: ${g.Rate} armed, positive, and below the ${g.KillThreshold} kill threshold`);
+  assert.deepEqual(EvaluateEngineGuardrails(engine), [], 'the real engine finds no guardrail breach on any of the six arms');
+  for (const goal of entry.Goals.filter((g) => g.Configuration?.Custom?.EventName)) {
+    const collisions = traffic.Events.filter((e) => !e.IsMachineEvent && UUIDsEqual(e.SplitTestID, entry.Test.ID) && e.EventType === goal.Configuration.EventType && e.Channel === goal.Configuration.Channel && parseConfig(e.Properties)?.EventName !== goal.Configuration.Custom.EventName);
+    assert.equal(collisions.length, 0, `${goal.Name}: zero unrelated human Custom events on (${goal.Configuration.EventType}, ${goal.Configuration.Channel})`);
+  }
+  return guardrails;
+}
+
+/** Positive funnel & exposure telemetry presence and per-visitor/variant/time ordering for teamPasses. */
+function assertTeamPassesTelemetry(traffic, entry) {
+  const testEvents = traffic.Events.filter((e) => !e.IsMachineEvent && UUIDsEqual(e.SplitTestID, entry.Test.ID));
+  const exposes = testEvents.filter((e) => e.EventType === 'Split Test Expose');
+  const exposedByKey = new Map();
+  for (const e of exposes) {
+    const k = `${String(e.VisitorID).toLowerCase()}|${String(e.SplitTestVariantID).toLowerCase()}`;
+    const list = exposedByKey.get(k) ?? [];
+    list.push(e);
+    exposedByKey.set(k, list);
+  }
+  const testAssignments = traffic.Assignments.filter((a) => UUIDsEqual(a.SplitTestID, entry.Test.ID));
+  assert.ok(exposes.length > 0 && exposes.length === testAssignments.reduce((n, a) => n + (a.ExposureCount ?? 0), 0), 'teamPasses Split Test Expose count matches assignment exposures');
+  for (const a of testAssignments) {
+    const mine = (exposedByKey.get(`${String(a.VisitorID).toLowerCase()}|${String(a.SplitTestVariantID).toLowerCase()}`) ?? []).sort((x, y) => new Date(x.OccurredAt) - new Date(y.OccurredAt));
+    assert.equal(mine.length, a.ExposureCount ?? 0, `assignment ${a.ID} expose event count matches ExposureCount on same (VisitorID, SplitTestVariantID)`);
+    assert.equal(mine[0] ? new Date(mine[0].OccurredAt).getTime() : null, a.FirstExposedAt ? new Date(a.FirstExposedAt).getTime() : null, `assignment ${a.ID} FirstExposedAt matches`);
+    assert.equal(mine.at(-1) ? new Date(mine.at(-1).OccurredAt).getTime() : null, a.LastExposedAt ? new Date(a.LastExposedAt).getTime() : null, `assignment ${a.ID} LastExposedAt matches`);
+  }
+  const assignmentByVisitor = new Map(testAssignments.map((a) => [String(a.VisitorID).toLowerCase(), a]));
+  const starts = testEvents.filter((e) => e.EventType === 'Checkout Start' && e.Channel === 'Product');
+  const completes = testEvents.filter((e) => e.EventType === 'Checkout Complete' && e.Channel === 'Product');
+  const errors = testEvents.filter((e) => e.EventType === 'Custom' && e.Channel === 'Product' && parseConfig(e.Properties)?.EventName === 'checkout-error');
+  const bounces = testEvents.filter((e) => e.EventType === 'Custom' && e.Channel === 'Web' && parseConfig(e.Properties)?.EventName === 'bounce');
+  assert.ok(starts.length > 0 && starts.length >= completes.length + errors.length, `teamPasses Checkout Start funnel (${starts.length}) covers completes + errors (${completes.length + errors.length})`);
+  assert.ok(errors.length > 0 && bounces.length > 0, 'teamPasses carries positive bounce and checkout-error telemetry');
+  for (const s of starts) {
+    const a = assignmentByVisitor.get(String(s.VisitorID).toLowerCase());
+    assert.ok(a && (a.ExposureCount ?? 0) > 0 && a.FirstExposedAt, `Checkout Start ${s.ID} belongs to an exposed teamPasses assignee`);
+    assert.ok(UUIDsEqual(s.SplitTestVariantID, a.SplitTestVariantID), `Checkout Start ${s.ID} matches the visitor's assigned variant`);
+    assert.ok(new Date(s.OccurredAt).getTime() >= new Date(a.FirstExposedAt).getTime(), `Checkout Start ${s.ID} occurred at or after exposure`);
+  }
+  const startsByVisitor = GroupByUUID(starts, (e) => e.VisitorID);
+  for (const e of [...completes, ...errors]) {
+    const a = assignmentByVisitor.get(String(e.VisitorID).toLowerCase());
+    assert.ok(a && (a.ExposureCount ?? 0) > 0 && UUIDsEqual(e.SplitTestVariantID, a.SplitTestVariantID), `${e.ID} matches an exposed assignee on its variant`);
+    const match = (startsByVisitor.Get(e.VisitorID) ?? []).some(
+      (s) => UUIDsEqual(s.SplitTestVariantID, e.SplitTestVariantID) && s.SessionID === e.SessionID && new Date(s.OccurredAt).getTime() < new Date(e.OccurredAt).getTime(),
+    );
+    assert.ok(match, `${e.ID} is preceded by a Checkout Start on the same visitor, variant and session`);
+  }
+  return { ExposeEvents: exposes.length, CheckoutStarts: starts.length, Bounces: bounces.length, CheckoutErrors: errors.length };
+}
+
+/** Pooled new-assignment share per arm across `days`. */
+function pooledShares(days) {
+  const assigned = Object.fromEntries(TEAM_PASSES_ARM_KEYS.map((k) => [k, days.reduce((n, d) => n + d.Arms[k].AssignedToday, 0)]));
+  const total = Object.values(assigned).reduce((n, v) => n + v, 0);
+  return Object.fromEntries(TEAM_PASSES_ARM_KEYS.map((k) => [k, assigned[k] / total]));
+}
+
+/**
+ * The adaptive ramp + daily cumulative trajectories: near-uniform first week, burn-in exited before the
+ * ramp starts, final week led by D then C, cumulative counts monotone every day for all six arms, and
+ * the last day equal to the live counts.
+ */
+function assertTeamPassesTrajectories(traffic, now, entry, summary) {
+  const trajectory = BuildDailyCumulativeTrajectories(traffic, 'teamPasses', { Now: now });
+  assert.equal(trajectory.Days.length, entry.Test.StartedDaysAgo, 'one trajectory point per day of the run');
+  const uniform = 1 / TEAM_PASSES_ARM_KEYS.length;
+  assert.ok(Object.values(TeamPassesBanditShares(0)).every((s) => Math.abs(s - uniform) < 1e-12), 'the bandit starts exactly uniform (1/6)');
+  const early = pooledShares(trajectory.Days.slice(0, RAMP_WINDOW_DAYS));
+  for (const [key, share] of Object.entries(early)) assert.ok(Math.abs(share - uniform) < 0.06, `first week: ${key} share ${share.toFixed(3)} is near-uniform`);
+  const rampStart = trajectory.Days[summary.UniformExplorationDays - 1];
+  for (const key of TEAM_PASSES_ARM_KEYS) assert.ok(rampStart.Arms[key].Exposed >= entry.Test.MinSampleSizePerVariant, `${key} exited burn-in (${rampStart.Arms[key].Exposed} exposed) before the bandit moved traffic`);
+  const late = pooledShares(trajectory.Days.slice(-RAMP_WINDOW_DAYS));
+  const lateOrder = Object.entries(late).sort((a, b) => b[1] - a[1]).map(([key]) => key);
+  assert.deepEqual(lateOrder.slice(0, 2), [summary.ExpectedLeaderVariantKey, summary.ExpectedRunnerUpVariantKey], `final week is led by D then C (${lateOrder.join(' > ')})`);
+  assert.ok(late.D > early.D + 0.2, `D's share grows from ${early.D.toFixed(3)} to ${late.D.toFixed(3)}`);
+  for (const key of TEAM_PASSES_ARM_KEYS) assertMonotoneTrajectory(trajectory, key);
+  const final = CountSplitTestOutcomes(traffic, 'teamPasses')[trajectory.GoalName];
+  for (const arm of final) {
+    const last = trajectory.Days.at(-1).Arms[arm.Key];
+    assert.deepEqual([last.Assigned, last.Exposed, last.Conversions], [arm.Assigned, arm.Exposed, arm.Conversions], `${arm.Key}: the last trajectory point equals the live counts`);
+  }
+  return { EarlyShares: early, LateShares: late, Days: trajectory.Days.length };
+}
+
+/** Cumulative Assigned / Exposed / Conversions never decrease and conversions never exceed exposures. */
+function assertMonotoneTrajectory(trajectory, key) {
+  trajectory.Days.forEach((day, i) => {
+    const arm = day.Arms[key];
+    assert.ok(arm.Conversions <= arm.Exposed && arm.Exposed <= arm.Assigned, `${key} day ${day.Day}: conversions ≤ exposed ≤ assigned`);
+    if (i === 0) return;
+    const prev = trajectory.Days[i - 1].Arms[key];
+    assert.ok(arm.Assigned >= prev.Assigned && arm.Exposed >= prev.Exposed && arm.Conversions >= prev.Conversions, `${key} day ${day.Day}: cumulative counts never decrease`);
+  });
+}
+
+/**
+ * The 6-arm adaptive Thompson Sampling test (`teamPasses`) end to end: design, real StatisticsEngine
+ * leader / P(best) / credible intervals / rate separation, burn-in + guardrails (fixture AND real
+ * engine), and the adaptive ramp with daily cumulative trajectories over the 28-day run.
+ */
+export async function RunTeamPassesBanditCheck(traffic, now) {
+  const entry = ListWebStudioSplitTests().find((t) => t.Key === 'teamPasses');
+  const summary = MARKETING_CORE_WORLD.adaptiveMultiArmSplitTest;
+  assertTeamPassesDesign(entry, summary);
+  const engine = await ComputeWebStudioEngineGoalMetrics(traffic, 'teamPasses');
+  const guardrails = assertTeamPassesGuardrails(traffic, engine, entry);
+  const telemetry = assertTeamPassesTelemetry(traffic, entry);
+  const statistics = assertTeamPassesStatistics(engine, entry, summary);
+  const ramp = assertTeamPassesTrajectories(traffic, now, entry, summary);
+  return { ...statistics, InBurnIn: engine.InBurnIn, Guardrails: guardrails, Telemetry: telemetry, Ramp: ramp };
+}
+
+/**
+ * Holdout isolation on the Running hero test: holdout assignees are never exposed, never receive an
+ * expose event or a competing arm's events, and never compete for P(best) — yet are still measured.
+ */
+function assertHoldoutIsolation(traffic) {
+  const hero = MARKETING_CORE_WORLD.multiLifecycleSplitTests.find((t) => t.Key === 'hero');
+  const holdoutArms = hero.Arms.filter((a) => a.IsHoldout);
+  assert.equal(holdoutArms.length, 1, 'exactly one holdout arm');
+  assert.equal(hero.HoldoutPct, holdoutArms[0].TrafficWeight, 'HoldoutPct matches the holdout arm weight');
+  const holdoutID = WEB_STUDIO_WORLD.variants.find((v) => v.IsHoldout).ID;
+  const holdoutAssignments = traffic.Assignments.filter((a) => UUIDsEqual(a.SplitTestVariantID, holdoutID));
+  assert.ok(holdoutAssignments.length > 0, 'the holdout arm has assigned visitors');
+  for (const a of holdoutAssignments) {
+    assert.equal(a.FirstExposedAt, null, `holdout assignment ${a.ID} must never be exposed`);
+    assert.equal(a.ExposureCount, 0, `holdout assignment ${a.ID} has zero exposures`);
+  }
+  const holdoutVisitors = new UUIDSet(holdoutAssignments.map((a) => a.VisitorID));
+  const leaks = traffic.Events.filter((e) => !e.IsMachineEvent && holdoutVisitors.Has(e.VisitorID) && (e.EventType === 'Split Test Expose' || (e.SplitTestVariantID && !UUIDsEqual(e.SplitTestVariantID, holdoutID))));
+  assert.equal(leaks.length, 0, `holdout visitors must never see a treatment or an exposure (${leaks.map((e) => e.ID).join(', ')})`);
+  const outcomes = CountSplitTestOutcomes(traffic, 'hero');
+  const holdout = outcomes['Form Submit'].find((a) => a.IsHoldout);
+  const stats = ComputeArmStatistics(outcomes['Form Submit'], 'Maximize', WEB_STUDIO_WORLD.rngSeed);
+  assert.equal(stats[holdout.Key].PBest, null, 'the holdout never competes for P(best)');
+  assert.equal(holdout.Exposed, 0);
+  return { HoldoutAssigned: holdout.Assigned, HoldoutConversions: holdout.Conversions };
+}
+
+function machineSignals(event) {
+  const props = parseConfig(event.Properties) ?? {};
+  return { UserAgent: props.UserAgent, PurposeHeader: props.PurposeHeader ?? null, Category: props.ClassifierCategory, Rule: props.ClassifierRule };
+}
+
+/**
+ * Machine traffic: every `IsMachineEvent` row's recorded signals classify as machine traffic with the
+ * recorded category under the real `BotEventClassifier`, human traffic classifies Human, every
+ * split-test statistic is identical with the machine rows removed, and — the sensitivity probe — a
+ * flagged in-window conversion for an exposed non-converter changes nothing until its flag is lost,
+ * at which point the fixture AND the real engine each count exactly one more conversion.
+ */
+async function assertMachineExclusion(traffic, classifier) {
+  assert.equal(classifier.Classify({ UserAgent: WEB_STUDIO_HUMAN_USER_AGENT }).IsMachineEvent, false, 'the human browser UA classifies Human');
+  const machine = traffic.Events.filter((e) => e.IsMachineEvent);
+  assert.ok(machine.length > 0, 'the world carries machine traffic');
+  const categories = new Set();
+  for (const event of machine) {
+    const signals = machineSignals(event);
+    const verdict = classifier.Classify({ UserAgent: signals.UserAgent, PurposeHeader: signals.PurposeHeader });
+    assert.equal(verdict.IsMachineEvent, true, `${event.ID} (${signals.UserAgent || 'no UA'}) must classify as machine traffic`);
+    assert.equal(verdict.Category, signals.Category, `${event.ID} classifier category`);
+    categories.add(verdict.Category);
+  }
+  const unflagged = traffic.Events.filter((e) => !e.IsMachineEvent && machineSignals(e).Category);
+  assert.equal(unflagged.length, 0, `classified machine rows must carry IsMachineEvent (${unflagged.map((e) => e.ID).join(', ')})`);
+  const humanOnly = { ...traffic, Events: traffic.Events.filter((e) => !e.IsMachineEvent) };
+  for (const t of ListWebStudioSplitTests()) {
+    assert.deepEqual(CountSplitTestOutcomes(traffic, t.Key), CountSplitTestOutcomes(humanOnly, t.Key), `${t.Key} statistics are unaffected by machine traffic`);
+  }
+  const probes = [];
+  for (const [testKey, armKey] of [['hero', 'B'], ['renewal', 'A'], ['webinar', 'A'], ['teamPasses', 'D'], ['teamPasses', 'F']]) probes.push(await assertMachineProbe(traffic, testKey, armKey));
+  return { MachineEvents: machine.length, Categories: [...categories].sort(), Probes: probes };
+}
+
+/** One sensitivity probe (see {@link InjectMachineConversionProbe}) against the fixture and the real engine. */
+async function assertMachineProbe(traffic, testKey, armKey) {
+  const probe = InjectMachineConversionProbe(traffic, testKey, armKey);
+  const conversionsOf = (arms) => arms.find((a) => (a.Key ?? a.VariantKey) === armKey);
+  const baseline = conversionsOf(CountSplitTestOutcomes(traffic, testKey)[probe.GoalName]).Conversions;
+  const flagged = conversionsOf(CountSplitTestOutcomes(probe.Traffic, testKey)[probe.GoalName]).Conversions;
+  const lost = conversionsOf(CountSplitTestOutcomes(UnflagProbe(probe), testKey)[probe.GoalName]).Conversions;
+  assert.equal(flagged, baseline, `${testKey}/${armKey}: a flagged machine conversion must not count`);
+  assert.equal(lost, baseline + 1, `${testKey}/${armKey}: the same conversion counts once IsMachineEvent is false (the probe is sensitive)`);
+  const engineFlagged = conversionsOf((await ComputeWebStudioEngineGoalMetrics(probe.Traffic, testKey)).Metrics[probe.GoalName]).ConversionsCount;
+  const engineLost = conversionsOf((await ComputeWebStudioEngineGoalMetrics(UnflagProbe(probe), testKey)).Metrics[probe.GoalName]).ConversionsCount;
+  assert.deepEqual([engineFlagged, engineLost], [baseline, baseline + 1], `${testKey}/${armKey}: the real SplitTestEngine excludes the flagged conversion and counts the unflagged one`);
+  return { Test: testKey, Arm: armKey, Baseline: baseline, Flagged: flagged, Unflagged: lost };
+}
+
+/**
+ * The `/forget` tombstone matches what `CoreVisitorService.ForgetVisitor` leaves: no identity, no
+ * attribution, `Configuration = NULL`, consent Denied, the ORIGINAL (unrotated) key hash, and nothing
+ * references it.
+ */
+function assertGdprTombstone(traffic, now) {
+  const expected = MARKETING_CORE_WORLD.gdprTombstone;
+  const tombstoneID = DeterministicUUID(`visitor:${expected.VisitorKey}`);
+  const row = traffic.Visitors.find((v) => UUIDsEqual(v.ID, tombstoneID));
+  assert.ok(row, 'the tombstone visitor row exists');
+  for (const [field, value] of Object.entries(expected.ExpectedVisitor)) assert.equal(row[field], value, `tombstone ${field}`);
+  assert.equal(row.VisitorKeyHash, WebStudioGdprTombstoneFixture(now).VisitorKeyHash, 'the tombstone keeps its original key hash so a replayed event for that key resolves to the erased row');
+  assert.equal(row.PrincipalEntityID, null);
+  assert.equal(row.ResolvedAt, null);
+  const serialized = JSON.stringify(row);
+  assert.ok(!serialized.includes('@'), 'no email survives erasure');
+  for (const persona of MARKETING_CORE_WORLD.personas) assert.ok(!serialized.includes(persona.Name), `no persona name survives erasure (${persona.Name})`);
+  assert.equal(traffic.Events.filter((e) => UUIDsEqual(e.VisitorID, tombstoneID)).length, 0, 'no engagement event references the tombstone');
+  assert.equal(traffic.Assignments.filter((a) => UUIDsEqual(a.VisitorID, tombstoneID)).length, 0, 'no split-test assignment references the tombstone');
+  const erased = traffic.Visitors.filter((v) => v.IsErased);
+  assert.equal(erased.length, 1, 'only the tombstone is erased');
+  return { TombstoneID: row.ID, ErasedVisitors: erased.length };
+}
+
+/** Personas span both brands, include Devon Cole's Anonymous → Self Asserted → Verified progression, and use the demo domain. */
+function assertCrossPillarPersonas() {
+  const devon = MARKETING_CORE_WORLD.personas.find((p) => p.Name === 'Devon Cole');
+  assert.ok(devon, 'Devon Cole is a persona');
+  assert.deepEqual(devon.IdentityProgression, ['Anonymous', 'Self Asserted', 'Verified']);
+  assert.equal(devon.IdentityConfidence, 'Verified');
+  for (const persona of MARKETING_CORE_WORLD.personas) {
+    assert.ok(persona.Email.endsWith(`@${MARKETING_CORE_DEMO_DOMAIN}`), `${persona.Email} uses the reserved demo domain`);
+    assert.equal(persona.IdentityProgression[persona.IdentityProgression.length - 1], persona.IdentityConfidence, `${persona.Name} ends at the stored confidence`);
+  }
+  return { Personas: MARKETING_CORE_WORLD.personas.length };
+}
+
+/**
+ * Cross-pillar Web Studio check (pure — no provider, no writes; async because it drives the real
+ * SplitTestEngine counting). Options: `Traffic` (pre-built traffic — tests tamper with it
+ * to prove each guard fails closed), `Classifier` (a `BotEventClassifier`-shaped object; default the
+ * real one), `Now` (clock for generated traffic).
+ */
+export async function runMarketingCoreWebStudioCrossPillarCheck(options = {}) {
+  const now = options.Now ?? CROSS_PILLAR_NOW;
+  const traffic = options.Traffic ?? BuildTraffic(now, {});
+  const classifier = options.Classifier ?? BotEventClassifier;
+  const accessibility = auditMultiBrandAccessibility();
+  const engineParity = await assertEngineParity(traffic);
+  const lifecycles = await assertSplitTestLifecycles(traffic);
+  const bandit = await RunTeamPassesBanditCheck(traffic, now);
+  const holdout = assertHoldoutIsolation(traffic);
+  const machine = await assertMachineExclusion(traffic, classifier);
+  const tombstone = assertGdprTombstone(traffic, now);
+  const personas = assertCrossPillarPersonas();
+  return { check: 'marketing-core-web-studio-cross-pillar', passed: true, assertions: [...MARKETING_CORE_CROSS_PILLAR_ASSERTIONS], accessibility, engineParity, lifecycles, bandit, holdout, machine, tombstone, personas };
 }
