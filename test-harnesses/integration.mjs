@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Dual-DBMS integration test harness for Phase 0 MJ Docs Unification checks.
+ * Dual-DBMS integration test harness for Phase 0 MJ Docs Unification checks (and later slices,
+ * e.g. `workflow-enrollment-slice6`).
  *
  * Usage:
  *   node test-harnesses/integration.mjs --check record-artifact-permissions
@@ -17,6 +18,7 @@ import { runBrandCoreSlice1DbCheck } from '../packages/IntegrationTests/checks/b
 import { runPublicEdgeSecurityDbCheck } from '../packages/IntegrationTests/checks/public-edge-security.check.mjs';
 import { runCommsV2ConsentBridgeDbCheck } from '../packages/IntegrationTests/checks/comms-v2-consent-bridge.check.mjs';
 import { runVisitorEngagementLifecycleDbCheck } from '../packages/IntegrationTests/checks/visitors-engagement-lifecycle.check.mjs';
+import { runWorkflowEnrollmentSlice6DbCheck } from '../packages/IntegrationTests/checks/workflow-enrollment-slice6.check.mjs';
 
 const CHECKS = {
     'record-artifact-permissions': runRecordArtifactPermissionsCheck,
@@ -28,6 +30,7 @@ const CHECKS = {
     'public-edge-security': runPublicEdgeSecurityDbCheck,
     'comms-v2-consent-bridge': runCommsV2ConsentBridgeDbCheck,
     'visitors-engagement-lifecycle': runVisitorEngagementLifecycleDbCheck,
+    'workflow-enrollment-slice6': () => runWorkflowEnrollmentSlice6DbCheck(),
 };
 
 function parseArgs(argv) {
