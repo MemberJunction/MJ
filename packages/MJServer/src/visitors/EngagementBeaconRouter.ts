@@ -30,6 +30,7 @@ import express, {
 import {
     DatabaseProviderBase,
     LogError,
+    Metadata,
     RunView,
     type IMetadataProvider,
     type IRunViewProvider,
@@ -171,6 +172,13 @@ export interface EngagementBeaconGuardOptions {
      * `CreateIndependentInstance()` again. Default `false` (a shared provider is assumed and cloned once).
      */
     ProviderAlreadyIsolated?: boolean;
+    /**
+     * Optional shared parent provider associated with per-request isolated providers returned when
+     * {@link ProviderAlreadyIsolated} is `true`. Forwarded to {@link RegisterOwnedIsolatedProvider}
+     * so direct-SQL mutations invalidate the parent provider's `RunView` dedup cache. Defaults to the
+     * active process-global `Metadata.Provider` when omitted.
+     */
+    ParentProvider?: IMetadataProvider | null;
     /** Context user factory used by the default `MJ: Public Endpoints` resolver. */
     ResolveContextUser?: () => Promise<UserInfo | null | undefined> | UserInfo | null | undefined;
     /** Optional custom rate limiter (`IPublicRateLimiter` or {@link PublicEdgeRateLimiter}; defaults to {@link InMemoryPublicRateLimiter}). */
@@ -417,14 +425,19 @@ class BeaconRequestProviderManager {
     private readonly stateByRequest = new WeakMap<Request, RequestProviderState>();
     private readonly resolveProviderFn: EngagementBeaconGuardOptions['ResolveProvider'];
     private readonly providerAlreadyIsolated: boolean;
+    private readonly parentProvider: IMetadataProvider | null | undefined;
 
     public constructor(options: EngagementBeaconGuardOptions) {
         this.resolveProviderFn = options.ResolveProvider;
         this.providerAlreadyIsolated = options.ProviderAlreadyIsolated ?? false;
+        this.parentProvider = options.ParentProvider;
     }
 
     public ResolveRequestProvider(req: Request): Promise<IMetadataProvider | null> {
         const state = this.getOrCreateState(req);
+        if (state.Released) {
+            return Promise.resolve(null);
+        }
         if (!state.RequestProviderPromise) {
             state.RequestProviderPromise = this.materializeRequestProvider(state);
         }
@@ -433,6 +446,9 @@ class BeaconRequestProviderManager {
 
     public ResolveTransactionalProvider(req: Request): Promise<IMetadataProvider | null> {
         const state = this.getOrCreateState(req);
+        if (state.Released) {
+            return Promise.resolve(null);
+        }
         if (!state.TransactionalProviderPromise) {
             state.TransactionalProviderPromise = this.materializeTransactionalProvider(req, state);
         }
@@ -481,6 +497,8 @@ class BeaconRequestProviderManager {
         }
         state.Released = true;
         state.ReleasePending = false;
+        state.RequestProviderPromise = undefined;
+        state.TransactionalProviderPromise = undefined;
         if (state.OwnedIsolatedProviders.size === 0) {
             return undefined;
         }
@@ -511,7 +529,11 @@ class BeaconRequestProviderManager {
                 await ReleaseOwnedIsolatedProvider(provider);
                 return null;
             }
-            RegisterOwnedIsolatedProvider(provider);
+            const parentProvider =
+                this.parentProvider !== undefined
+                    ? this.parentProvider
+                    : Metadata.Provider; // global-provider-ok: link per-request isolated provider to shared global parent for direct-SQL RunView dedup invalidation
+            RegisterOwnedIsolatedProvider(provider, parentProvider);
             state.OwnedIsolatedProviders.add(provider);
         }
         return provider;

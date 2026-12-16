@@ -17,14 +17,17 @@
 
 import crypto from 'node:crypto';
 import {
+    BaseEntity,
     CompositeKey,
     DatabaseProviderBase,
     LocalCacheManager,
     LogError,
     LogStatus,
+    Metadata,
     ProviderBase,
     RunInEntityTransaction,
     RunView,
+    type BaseEntityEvent,
     type EntityTransactionScope,
     type IMetadataProvider,
     type IRunViewProvider,
@@ -47,6 +50,8 @@ import {
     EscapeSQLString,
     GetGlobalObjectStore,
     IsValidUUID,
+    MJEventType,
+    MJGlobal,
     UUIDMap,
     UUIDSet,
     UUIDsEqual,
@@ -688,43 +693,70 @@ function invalidateProviderRunViewDedupCache(
     }
 }
 
+function mergeGlobalProviderForInvalidation(targets: readonly IMetadataProvider[]): IMetadataProvider[] {
+    const globalProvider = Metadata.Provider; // global-provider-ok: invalidate shared global provider RunView dedup cache after direct-SQL mutation on isolated child
+    if (globalProvider && !targets.includes(globalProvider)) {
+        return [...targets, globalProvider];
+    }
+    return [...targets];
+}
+
+async function runDirectSqlEntityCacheInvalidation(
+    entityName: string,
+    provider: IMetadataProvider,
+    providersToInvalidate: readonly IMetadataProvider[],
+    rootProvider: IMetadataProvider,
+): Promise<void> {
+    for (const target of providersToInvalidate) {
+        invalidateProviderRunViewDedupCache(target, [entityName]);
+    }
+    MJGlobal.Instance.RaiseEvent({
+        event: MJEventType.ComponentEvent,
+        eventCode: BaseEntity.BaseEventCode,
+        component: null,
+        args: {
+            type: 'remote-invalidate',
+            baseEntity: null,
+            entityName,
+            provider,
+            payload: { action: 'removed', primaryKeyValues: null },
+        } satisfies BaseEntityEvent,
+    });
+    if (LocalCacheManager.Instance.IsInitialized) {
+        await LocalCacheManager.Instance.InvalidateEntityCaches(entityName, rootProvider);
+    }
+}
+
 /**
  * Invalidates server-side `RunView` dedup-linger caches and `LocalCacheManager` entity slots after a
  * successful direct `ExecuteSQL(..., { isMutation: true })` write that bypasses `BaseEntity.Save()`.
  *
- * Walks any registered `isolatedParentProviders` ancestor chain so shared parent providers also drop
- * stale `RunView` dedup-linger entries. When invoked inside an open transaction
- * (`CapturePostCommitToken()?.Epoch != null`), also registers a post-commit `RunAfterCommit`
- * invalidation so any slot re-warmed from the pool before the outer `COMMIT` lands is invalidated
- * again once the mutation commits.
+ * Walks any registered `isolatedParentProviders` ancestor chain plus the active `Metadata.Provider`
+ * (when distinct), raises a `remote-invalidate` `BaseEntityEvent` on `MJGlobal` so `ProviderBase`'s
+ * static write-invalidation bus fans out `invalidateInflightViewsForEntity(entityName)` across every
+ * live `ProviderBase` instance, and awaits `LocalCacheManager.Instance.InvalidateEntityCaches` when
+ * initialized. When invoked inside an open transaction (`CapturePostCommitToken()?.Epoch != null`),
+ * also registers a post-commit `RunAfterCommit` invalidation so any slot re-warmed from the pool
+ * before the outer `COMMIT` lands is invalidated again once the mutation commits.
  */
 export async function InvalidateDirectSqlEntityCaches(
     entityName: string,
     provider: IMetadataProvider,
 ): Promise<void> {
     const postCommitToken = captureActivePostCommitToken(provider);
-    const providersToInvalidate = collectProviderAndAncestors(provider);
-    const rootProvider = providersToInvalidate[providersToInvalidate.length - 1] ?? provider;
+    const ancestorChain = collectProviderAndAncestors(provider);
+    const rootProvider = ancestorChain[ancestorChain.length - 1] ?? provider;
+    const providersToInvalidate = mergeGlobalProviderForInvalidation(ancestorChain);
 
-    for (const target of providersToInvalidate) {
-        invalidateProviderRunViewDedupCache(target, [entityName]);
-    }
-
-    if (LocalCacheManager.Instance.IsInitialized) {
-        await LocalCacheManager.Instance.InvalidateEntityCaches(entityName, provider);
-    }
+    await runDirectSqlEntityCacheInvalidation(entityName, provider, providersToInvalidate, rootProvider);
 
     if (postCommitToken !== undefined) {
         const txProvider = provider as IMetadataProvider & AmbientTransactionCapableProvider;
         if (typeof txProvider.RunAfterCommit === 'function') {
             txProvider.RunAfterCommit(
                 async () => {
-                    for (const target of providersToInvalidate) {
-                        invalidateProviderRunViewDedupCache(target, [entityName]);
-                    }
-                    if (LocalCacheManager.Instance.IsInitialized) {
-                        await LocalCacheManager.Instance.InvalidateEntityCaches(entityName, rootProvider);
-                    }
+                    const postCommitProviders = mergeGlobalProviderForInvalidation(providersToInvalidate);
+                    await runDirectSqlEntityCacheInvalidation(entityName, provider, postCommitProviders, rootProvider);
                 },
                 `Invalidate direct-SQL caches for ${entityName}`,
                 postCommitToken,

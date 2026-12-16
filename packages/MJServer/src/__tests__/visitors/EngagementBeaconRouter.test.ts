@@ -15,15 +15,20 @@ vi.mock('../../config.js', () => mockConfig);
 
 import {
     DatabaseProviderBase,
+    Metadata,
     UserInfo,
     type EntityTransactionScope,
     type IMetadataProvider,
     type IRunViewProvider,
+    type PostCommitTask,
+    type PostCommitToken,
     type RunViewParams,
     type RunViewResult,
 } from '@memberjunction/core';
+import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
 import { IsValidUUID } from '@memberjunction/global';
 import type { MJVisitorEntity } from '@memberjunction/core-entities';
+import { CreateIsolatedProvider } from '../../isolatedProvider.js';
 import {
     CoreVisitorService,
     EvaluateVisitorConsent,
@@ -33,6 +38,7 @@ import {
     UnregisterOwnedIsolatedProvider,
     VISITOR_COOKIE_NAME,
 } from '../../visitors/CoreVisitorService.js';
+import * as VisitorsBarrel from '../../visitors/index.js';
 import {
     EngagementEventService,
     type EngagementIngestWorkPayload,
@@ -3101,5 +3107,282 @@ describe('EngagementBeaconRouter — isolated provider lifecycle, dedup invalida
         expect(leafCalls.some((n) => n?.includes('MJ: Engagement Events'))).toBe(true);
         expect(parentCalls.some((n) => n?.includes('MJ: Engagement Events'))).toBe(true);
         expect(grandparentCalls.some((n) => n?.includes('MJ: Engagement Events'))).toBe(true);
+    });
+});
+
+describe('TestRatchet — direct-SQL RunView dedup invalidation under ProviderAlreadyIsolated: true and sibling ProviderBase instances', () => {
+    it('invalidates Metadata.Provider and sibling ProviderBase RunView dedup caches on /forget and /consent direct-SQL mutations', async () => {
+        const previousGlobalProvider = Metadata.Provider;
+        const siblingProvider = new SQLServerDataProvider();
+        try {
+            const sysUser = new UserInfo(null, {
+                ID: '00000000-0000-4000-8000-000000000001',
+                Name: 'System',
+                Email: 'system@example.com',
+                IsActive: true,
+            });
+            const visitorRow = {
+                ID: '44444444-4444-4444-8444-444444444444',
+                VisitorKeyHash: HashVisitorKey('prod-isolated-dedup-key'),
+                MergedIntoVisitorID: null,
+                IsErased: false,
+                TrackingConsentState: 'Granted',
+                JurisdictionID: null,
+                Configuration: null,
+                ConfigurationObject: null,
+                LatestResult: { CompleteMessage: '' },
+                Save: vi.fn(async () => true),
+            };
+            const endpointRow = {
+                ID: 'ep-prod-dedup',
+                PublicKey: 'pk_live_prod_dedup',
+                Slug: null,
+                ResourceType: 'Page',
+                ResourceTypeDetails: null,
+                ResourceEntityID: '',
+                ResourceRecordID: '',
+                Status: 'Active',
+                AllowAnyOrigin: false,
+                AllowedOrigins: JSON.stringify(['https://marketing.example.com']),
+                AllowedFrameDomains: null,
+                RequireTurnstile: false,
+                Configuration: null,
+            };
+
+            interface ClonableSqlProvider extends Partial<IMetadataProvider & IRunViewProvider> {
+                PlatformKey: string;
+                ConfigData: { MJCoreSchemaName: string };
+                SupportsEntityTransactions: boolean;
+                BeginEntityTransaction: () => Promise<EntityTransactionScope>;
+                CreateIndependentInstance: () => Promise<IMetadataProvider>;
+                ReleaseIndependentInstance: () => Promise<void>;
+                DetachInvalidationListeners: () => void;
+                InvalidateRunViewDedupCache: (names?: readonly string[]) => void;
+                QuoteSchemaAndView: (s: string, t: string) => string;
+                QuoteIdentifier: (c: string) => string;
+                BuildParameterPlaceholder: (i: number) => string;
+                ExecuteSQL: <T = Record<string, unknown>>() => Promise<T[]>;
+            }
+
+            const makeProvider = (onInvalidateDedup?: (names?: readonly string[]) => void): IMetadataProvider => {
+                const txScope: EntityTransactionScope = {
+                    IsNested: false,
+                    Commit: async () => undefined,
+                    Rollback: async () => undefined,
+                };
+                const stub: ClonableSqlProvider = {
+                    PlatformKey: 'sqlserver',
+                    ConfigData: { MJCoreSchemaName: '__mj' },
+                    SupportsEntityTransactions: true,
+                    BeginEntityTransaction: vi.fn(async () => txScope),
+                    CreateIndependentInstance: vi.fn(async () => makeProvider()),
+                    ReleaseIndependentInstance: vi.fn(async () => undefined),
+                    DetachInvalidationListeners: vi.fn(() => undefined),
+                    InvalidateRunViewDedupCache: vi.fn(onInvalidateDedup ?? (() => undefined)),
+                    QuoteSchemaAndView: (s: string, t: string) => `[${s}].[${t}]`,
+                    QuoteIdentifier: (c: string) => `[${c}]`,
+                    BuildParameterPlaceholder: (i: number) => `@p${i}`,
+                    ExecuteSQL: vi.fn(async <T = Record<string, unknown>>(): Promise<T[]> => [{ UpdatedCount: 1 } as T]),
+                    EntityByName: () => undefined,
+                    RunView: vi.fn(async <T>(p: RunViewParams): Promise<RunViewResult<T>> => {
+                        const rows =
+                            p.EntityName === 'MJ: Public Endpoints'
+                                ? [endpointRow as T]
+                                : p.EntityName === 'MJ: Visitors'
+                                  ? [visitorRow as T]
+                                  : [];
+                        return {
+                            Success: true,
+                            Results: rows,
+                            RowCount: rows.length,
+                            TotalRowCount: rows.length,
+                            ExecutionTime: 0,
+                            ErrorMessage: '',
+                            UserViewObject: null,
+                        };
+                    }),
+                    RunViews: vi.fn(async <T>(): Promise<RunViewResult<T>[]> => []),
+                };
+                return stub as IMetadataProvider;
+            };
+
+            const sharedDedupInvalidations: Array<readonly string[] | undefined> = [];
+            const globalSharedProvider = makeProvider((names) => sharedDedupInvalidations.push(names));
+            Metadata.Provider = globalSharedProvider;
+
+            expect(siblingProvider.GetEntityMutationVersion('MJ: Visitors')).toBe(0);
+            expect(siblingProvider.GetEntityMutationVersion('MJ: Engagement Events')).toBe(0);
+
+            const app = express();
+            MountEngagementBeaconRoute(app, {
+                ResolveProvider: () => CreateIsolatedProvider(),
+                ProviderAlreadyIsolated: true,
+                ResolveContextUser: () => sysUser,
+                RateLimiter: new InMemoryPublicRateLimiter(),
+            });
+
+            await withServer(app, async (baseUrl) => {
+                const headers = {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    cookie: `${VISITOR_COOKIE_NAME}=prod-isolated-dedup-key`,
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: 'pk_live_prod_dedup',
+                };
+
+                const consentRes = await fetch(`${baseUrl}/engagement/consent`, {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({ TrackingConsentState: 'Denied' }),
+                });
+                expect(consentRes.status).toBe(200);
+
+                const forgetRes = await fetch(`${baseUrl}/engagement/forget`, {
+                    method: 'POST',
+                    headers,
+                    body: '{}',
+                });
+                expect(forgetRes.status).toBe(200);
+            });
+
+            expect(sharedDedupInvalidations.some((n) => n?.includes('MJ: Visitors'))).toBe(true);
+            expect(sharedDedupInvalidations.some((n) => n?.includes('MJ: Engagement Events'))).toBe(true);
+            expect(siblingProvider.GetEntityMutationVersion('MJ: Visitors')).toBeGreaterThan(0);
+            expect(siblingProvider.GetEntityMutationVersion('MJ: Engagement Events')).toBeGreaterThan(0);
+        } finally {
+            siblingProvider.DetachInvalidationListeners();
+            Metadata.Provider = previousGlobalProvider;
+        }
+    });
+
+    it('re-invalidates Metadata.Provider and sibling ProviderBase instances inside RunAfterCommit callback when called during an open transaction', async () => {
+        const previousGlobalProvider = Metadata.Provider;
+        const siblingProvider = new SQLServerDataProvider();
+        try {
+            const globalDedupCalls: Array<readonly string[] | undefined> = [];
+            const childDedupCalls: Array<readonly string[] | undefined> = [];
+            const postCommitTasks: PostCommitTask[] = [];
+            const activeToken: PostCommitToken = { Epoch: 7 };
+
+            interface TxInvalidatableProvider extends Partial<IMetadataProvider> {
+                InvalidateRunViewDedupCache: (names?: readonly string[]) => void;
+                CapturePostCommitToken?: () => PostCommitToken | undefined;
+                RunAfterCommit?: (task: PostCommitTask, description?: string, token?: PostCommitToken) => void;
+            }
+
+            const globalStub: TxInvalidatableProvider = {
+                EntityByName: () => undefined,
+                InvalidateRunViewDedupCache: vi.fn((names) => globalDedupCalls.push(names)),
+            };
+            const childStub: TxInvalidatableProvider = {
+                EntityByName: () => undefined,
+                InvalidateRunViewDedupCache: vi.fn((names) => childDedupCalls.push(names)),
+                CapturePostCommitToken: () => activeToken,
+                RunAfterCommit: (task) => {
+                    postCommitTasks.push(task);
+                },
+            };
+
+            Metadata.Provider = globalStub as IMetadataProvider;
+            const versionBefore = siblingProvider.GetEntityMutationVersion('MJ: Engagement Events');
+
+            await InvalidateDirectSqlEntityCaches('MJ: Engagement Events', childStub as IMetadataProvider);
+
+            expect(childDedupCalls).toHaveLength(1);
+            expect(globalDedupCalls).toHaveLength(1);
+            const versionAfterImmediate = siblingProvider.GetEntityMutationVersion('MJ: Engagement Events');
+            expect(versionAfterImmediate).toBeGreaterThan(versionBefore);
+            expect(postCommitTasks).toHaveLength(1);
+
+            await postCommitTasks[0]();
+
+            expect(childDedupCalls).toHaveLength(2);
+            expect(globalDedupCalls).toHaveLength(2);
+            expect(siblingProvider.GetEntityMutationVersion('MJ: Engagement Events')).toBeGreaterThan(versionAfterImmediate);
+        } finally {
+            siblingProvider.DetachInvalidationListeners();
+            Metadata.Provider = previousGlobalProvider;
+        }
+    });
+
+    it('re-exports isolated-provider and direct-SQL cache helpers from visitors barrel', () => {
+        expect(typeof VisitorsBarrel.RegisterOwnedIsolatedProvider).toBe('function');
+        expect(typeof VisitorsBarrel.UnregisterOwnedIsolatedProvider).toBe('function');
+        expect(typeof VisitorsBarrel.ReleaseOwnedIsolatedProvider).toBe('function');
+        expect(typeof VisitorsBarrel.InvalidateDirectSqlEntityCaches).toBe('function');
+        expect(typeof VisitorsBarrel.CreateBeaconRequestProviderResolver).toBe('function');
+    });
+
+    it('returns null from ResolveRequestProvider after response teardown and forwards explicit ParentProvider under ProviderAlreadyIsolated: true', async () => {
+        const explicitParentDedupCalls: Array<readonly string[] | undefined> = [];
+        const releaseSpy = vi.fn(async () => undefined);
+        const detachSpy = vi.fn(() => undefined);
+
+        interface ParentCapableProvider extends Partial<IMetadataProvider> {
+            InvalidateRunViewDedupCache: (names?: readonly string[]) => void;
+            ReleaseIndependentInstance?: () => Promise<void>;
+            DetachInvalidationListeners?: () => void;
+        }
+
+        const explicitParent: ParentCapableProvider = {
+            EntityByName: () => undefined,
+            InvalidateRunViewDedupCache: vi.fn((names) => explicitParentDedupCalls.push(names)),
+        };
+        const isolatedChild: ParentCapableProvider = {
+            EntityByName: () => undefined,
+            InvalidateRunViewDedupCache: vi.fn(() => undefined),
+            ReleaseIndependentInstance: releaseSpy,
+            DetachInvalidationListeners: detachSpy,
+        };
+
+        const resolveProviderSpy = vi.fn(() => isolatedChild as IMetadataProvider);
+        const guardOptions: EngagementBeaconRouterOptions = {
+            ResolveProvider: resolveProviderSpy,
+            ProviderAlreadyIsolated: true,
+            ParentProvider: explicitParent as IMetadataProvider,
+            ResolveEndpoint: async () => makeEndpoint(),
+            RateLimiter: new InMemoryPublicRateLimiter(),
+        };
+        const resolveRequestProvider = VisitorsBarrel.CreateBeaconRequestProviderResolver(guardOptions);
+        const middleware = VisitorsBarrel.CreatePublicEdgeGuardMiddleware(guardOptions, resolveRequestProvider);
+
+        let capturedReq: express.Request | undefined;
+        let resolvedDuringRequest: IMetadataProvider | null = null;
+
+        const app = express();
+        app.post('/probe', middleware, async (req, res) => {
+            capturedReq = req;
+            resolvedDuringRequest = await resolveRequestProvider(req);
+            if (resolvedDuringRequest) {
+                await InvalidateDirectSqlEntityCaches('MJ: Visitors', resolvedDuringRequest);
+            }
+            res.status(200).json({ ok: true });
+        });
+
+        await withServer(app, async (baseUrl) => {
+            const res = await fetch(`${baseUrl}/probe`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: 'pk_live_marketing_pages',
+                },
+                body: '{}',
+            });
+            expect(res.status).toBe(200);
+        });
+
+        // Wait one tick for res.once('close') teardown to settle
+        await new Promise((resolve) => setTimeout(resolve, 25));
+
+        expect(resolvedDuringRequest).toBe(isolatedChild);
+        expect(explicitParentDedupCalls.some((names) => names?.includes('MJ: Visitors'))).toBe(true);
+        expect(releaseSpy).toHaveBeenCalledTimes(1);
+        expect(detachSpy).toHaveBeenCalledTimes(1);
+
+        // After response close teardown, ResolveRequestProvider must return null (never the released provider)
+        expect(capturedReq).toBeDefined();
+        const postCloseProvider = await resolveRequestProvider(capturedReq!);
+        expect(postCloseProvider).toBeNull();
+        expect(resolveProviderSpy).toHaveBeenCalledTimes(1);
     });
 });
