@@ -2642,3 +2642,201 @@ describe('CoreVisitorService.RecordEnrichment — concurrent ForgetVisitor race 
         expect(nonBypassed).toEqual([]);
     });
 });
+
+describe('CoreVisitorService — cross-principal Verified collision guard (TestRatchet)', () => {
+    it('refuses to overwrite or merge an already-Verified visitor onto a different principal', async () => {
+        const rows: Array<Record<string, unknown>> = [];
+        let seq = 0;
+        const user = new UserInfo(null, { ID: 'u-1', Name: 'Sys', Email: 'sys@example.com', IsActive: true, Type: 'Owner' });
+        const usersEntityId = '30000000-0000-0000-0000-000000000001';
+        const makeProxy = (initial: Record<string, unknown>): Record<string, unknown> => {
+            const state: Record<string, unknown> = { ...initial };
+            return new Proxy(
+                {
+                    LatestResult: { CompleteMessage: '' },
+                    NewRecord: () => {
+                        seq++;
+                        state.ID = state.ID ?? `00000000-0000-4000-8000-00000000000${seq}`;
+                    },
+                    Save: async () => {
+                        const idx = rows.findIndex((r) => UUIDsEqual(String(r.ID), String(state.ID)));
+                        if (idx >= 0) rows[idx] = { ...state };
+                        else rows.push({ ...state });
+                        return true;
+                    },
+                },
+                {
+                    get: (t, p: string) => (p in t ? (t as Record<string, unknown>)[p] : (state[p] ?? null)),
+                    set: (t, p: string, v: unknown) => {
+                        if (p in t) (t as Record<string, unknown>)[p] = v;
+                        else state[p] = v;
+                        return true;
+                    },
+                },
+            );
+        };
+        const provider = {
+            Entities: [
+                new EntityInfo({
+                    ID: usersEntityId,
+                    Name: 'MJ: Users',
+                    EntityFields: [{ ID: 'pk', EntityID: usersEntityId, Name: 'ID', IsPrimaryKey: true }],
+                }),
+            ],
+            EntityByName: () => undefined,
+            GetEntityObject: async () => makeProxy({}),
+            RunView: async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
+                const f = params.ExtraFilter ?? '';
+                const matched = rows
+                    .filter((r) => {
+                        if (f.includes('VisitorKeyHash =')) return f.includes(String(r.VisitorKeyHash));
+                        if (f.includes('ID =') && !f.includes('PrincipalEntityID')) return f.includes(String(r.ID));
+                        if (f.includes('PrincipalEntityID =')) {
+                            return (
+                                f.includes(`PrincipalRecordID = '${String(r.PrincipalRecordID)}'`) &&
+                                r.MergedIntoVisitorID == null &&
+                                !r.IsErased
+                            );
+                        }
+                        if (f.includes('MergedIntoVisitorID =')) return f.includes(`'${String(r.MergedIntoVisitorID)}'`);
+                        return false;
+                    })
+                    .map((r) => makeProxy(r) as unknown as T);
+                return {
+                    Success: true,
+                    Results: matched,
+                    UserViewRunID: '',
+                    RowCount: matched.length,
+                    TotalRowCount: matched.length,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                };
+            },
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider & IRunViewProvider;
+
+        const alicePrincipal = { EntityID: usersEntityId, RecordID: 'principal-Alice' };
+        const bobPrincipal = { EntityID: usersEntityId, RecordID: 'principal-Bob' };
+
+        const aliceVis = await CoreVisitorService.Instance.GetOrCreateVisitor({ RawVisitorKey: 'shared-kiosk-cookie' }, user, provider);
+        const bobVis = await CoreVisitorService.Instance.GetOrCreateVisitor({ RawVisitorKey: 'bob-personal-cookie' }, user, provider);
+
+        const alicePromoted = await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+            { VisitorID: aliceVis.Visitor.ID, Principal: alicePrincipal, ResolutionSource: 'Login' },
+            user,
+            provider,
+        );
+        expect(alicePromoted.Success).toBe(true);
+
+        const bobPromoted = await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+            { VisitorID: bobVis.Visitor.ID, Principal: bobPrincipal, ResolutionSource: 'Login' },
+            user,
+            provider,
+        );
+        expect(bobPromoted.Success).toBe(true);
+
+        // Second user Bob authenticating on shared device must NOT hijack or merge Alice's Verified visitor
+        const collision = await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+            { VisitorID: aliceVis.Visitor.ID, Principal: bobPrincipal, ResolutionSource: 'Login' },
+            user,
+            provider,
+        );
+        expect(collision.Success).toBe(false);
+        expect(collision.Reason).toBe('conflicting_verified_principal');
+
+        const storedAlice = rows.find((r) => UUIDsEqual(String(r.ID), aliceVis.Visitor.ID));
+        expect(storedAlice?.PrincipalRecordID).toBe('principal-Alice');
+        expect(storedAlice?.MergedIntoVisitorID).toBeNull();
+    });
+
+    it('refuses MergeVisitorIdentity on conflicting principals (including case-sensitive RecordIDs) and protects widget conversations bound to another principal', async () => {
+        const harness = createVisitorTestHarness();
+        const usersEntityId = '30000000-0000-0000-0000-000000000001';
+        const aliceVis = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'alice-merge-guard-cookie', JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+            harness.User,
+            harness.Provider,
+        );
+        const bobVis = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'bob-merge-guard-cookie', JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+            harness.User,
+            harness.Provider,
+        );
+
+        await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+            { VisitorID: aliceVis.Visitor.ID, Principal: { EntityID: usersEntityId, RecordID: 'Key-Abc' }, ResolutionSource: 'Login' },
+            harness.User,
+            harness.Provider,
+        );
+        await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+            { VisitorID: bobVis.Visitor.ID, Principal: { EntityID: usersEntityId, RecordID: 'Key-abc' }, ResolutionSource: 'Login' },
+            harness.User,
+            harness.Provider,
+        );
+
+        // Distinct case-sensitive non-UUID RecordIDs must NOT merge
+        const mergeConflict = await CoreVisitorService.Instance.MergeVisitorIdentity(
+            { SourceVisitorID: aliceVis.Visitor.ID, TargetVisitorID: bobVis.Visitor.ID },
+            harness.User,
+            harness.Provider,
+        );
+        expect(mergeConflict.Success).toBe(false);
+        expect(mergeConflict.Reason).toBe('conflicting_verified_principal');
+        expect(mergeConflict.CanonicalVisitor).toBeNull();
+
+        // Passing a conflicting input.Principal against a Verified target must also fail closed
+        const anonVis = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'anon-vs-verified-cookie', JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+            harness.User,
+            harness.Provider,
+        );
+        const inputPrincipalConflict = await CoreVisitorService.Instance.MergeVisitorIdentity(
+            {
+                SourceVisitorID: anonVis.Visitor.ID,
+                TargetVisitorID: aliceVis.Visitor.ID,
+                Principal: { EntityID: usersEntityId, RecordID: 'Key-Other' },
+            },
+            harness.User,
+            harness.Provider,
+        );
+        expect(inputPrincipalConflict.Success).toBe(false);
+        expect(inputPrincipalConflict.Reason).toBe('conflicting_verified_principal');
+
+        // Widget conversation already bound to Alice must NOT be overwritten when Bob merges on the same shared cookie
+        const sharedKey = 'shared-widget-kiosk-cookie';
+        const appId = '50000000-0000-0000-0000-000000000099';
+        const aliceConvoId = '60000000-0000-4000-8000-000000000001';
+        const anonConvoId = '60000000-0000-4000-8000-000000000002';
+        harness.Tables.get('MJ: Conversations')?.push(
+            {
+                ID: aliceConvoId,
+                ApplicationID: appId,
+                VisitorKey: HashVisitorKey(sharedKey),
+                LinkedEntityID: usersEntityId,
+                LinkedRecordID: 'Key-Abc',
+            },
+            {
+                ID: anonConvoId,
+                ApplicationID: appId,
+                VisitorKey: HashVisitorKey(sharedKey),
+                LinkedEntityID: null,
+                LinkedRecordID: null,
+            },
+        );
+
+        const widgetResult = await CoreVisitorService.Instance.MergeWidgetVisitorIdentity(
+            {
+                RawVisitorKey: sharedKey,
+                ApplicationID: appId,
+                Principal: { EntityID: usersEntityId, RecordID: 'Key-Bob' },
+            },
+            harness.User,
+            harness.Provider,
+        );
+        expect(widgetResult.StampedConversations).toBe(1);
+        const convos = harness.Tables.get('MJ: Conversations') ?? [];
+        const storedAliceConvo = convos.find((c) => UUIDsEqual(c.ID, aliceConvoId));
+        const storedAnonConvo = convos.find((c) => UUIDsEqual(c.ID, anonConvoId));
+        expect(storedAliceConvo?.LinkedRecordID).toBe('Key-Abc');
+        expect(storedAnonConvo?.LinkedRecordID).toBe('Key-Bob');
+    });
+});

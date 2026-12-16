@@ -657,6 +657,52 @@ function higherIdentityConfidence(
     return IDENTITY_CONFIDENCE_RANK[right] > IDENTITY_CONFIDENCE_RANK[left] ? right : left;
 }
 
+function normalizePrincipalInput(
+    principal: ResolvedVisitorPrincipal | null | undefined,
+): ResolvedVisitorPrincipal | null {
+    const entityID = principal?.EntityID?.trim();
+    const recordID = principal?.RecordID?.trim();
+    if (!entityID || !recordID) {
+        return null;
+    }
+    return { EntityID: entityID, RecordID: recordID };
+}
+
+function extractVisitorPrincipal(
+    visitor: Pick<MJVisitorEntity, 'PrincipalEntityID' | 'PrincipalRecordID'>,
+): ResolvedVisitorPrincipal | null {
+    const entityID = visitor.PrincipalEntityID?.trim();
+    const recordID = visitor.PrincipalRecordID?.trim();
+    if (!entityID || !recordID) {
+        return null;
+    }
+    return { EntityID: entityID, RecordID: recordID };
+}
+
+/** Compares two principals: `EntityID` via case-insensitive `UUIDsEqual`, `RecordID` via exact string equality to preserve case-sensitive non-UUID PKs. */
+function principalsEqual(a: ResolvedVisitorPrincipal, b: ResolvedVisitorPrincipal): boolean {
+    return UUIDsEqual(a.EntityID, b.EntityID) && a.RecordID === b.RecordID;
+}
+
+function hasConflictingMergePrincipals(
+    source: MJVisitorEntity,
+    target: MJVisitorEntity,
+    inputPrincipal: ResolvedVisitorPrincipal | null,
+): boolean {
+    const sourcePrincipal = extractVisitorPrincipal(source);
+    const targetPrincipal = extractVisitorPrincipal(target);
+    if (sourcePrincipal && targetPrincipal && !principalsEqual(sourcePrincipal, targetPrincipal)) {
+        return true;
+    }
+    if (inputPrincipal && source.IdentityConfidence === 'Verified' && sourcePrincipal && !principalsEqual(sourcePrincipal, inputPrincipal)) {
+        return true;
+    }
+    if (inputPrincipal && target.IdentityConfidence === 'Verified' && targetPrincipal && !principalsEqual(targetPrincipal, inputPrincipal)) {
+        return true;
+    }
+    return false;
+}
+
 function toTimestampMs(value: Date | string | null | undefined): number | null {
     if (!value) {
         return null;
@@ -1706,7 +1752,8 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<PromoteVerifiedIdentityResult> {
-        if (!input.Principal?.EntityID?.trim() || !input.Principal?.RecordID?.trim()) {
+        const normalizedPrincipal = normalizePrincipalInput(input.Principal);
+        if (!normalizedPrincipal) {
             return { Success: false, CanonicalVisitor: null, Reason: 'invalid_principal_pair' };
         }
         const visitor = await this.resolveVisitorLocator(input, contextUser, provider, true);
@@ -1716,9 +1763,17 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         if (visitor.IsErased) {
             return { Success: false, CanonicalVisitor: null, Reason: 'visitor_erased' };
         }
+        const existingVisitorPrincipal = extractVisitorPrincipal(visitor);
+        if (
+            visitor.IdentityConfidence === 'Verified' &&
+            existingVisitorPrincipal &&
+            !principalsEqual(existingVisitorPrincipal, normalizedPrincipal)
+        ) {
+            return { Success: false, CanonicalVisitor: null, Reason: 'conflicting_verified_principal' };
+        }
 
         const existingPrincipalVisitor = await this.findCanonicalVisitorForPrincipal(
-            input.Principal,
+            normalizedPrincipal,
             contextUser,
             provider,
         );
@@ -1727,7 +1782,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 {
                     SourceVisitorID: visitor.ID,
                     TargetVisitorID: existingPrincipalVisitor.ID,
-                    Principal: input.Principal,
+                    Principal: normalizedPrincipal,
                     IdentityConfidence: 'Verified',
                     ResolutionSource: input.ResolutionSource,
                 },
@@ -1742,8 +1797,8 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             };
         }
 
-        visitor.PrincipalEntityID = input.Principal.EntityID;
-        visitor.PrincipalRecordID = input.Principal.RecordID;
+        visitor.PrincipalEntityID = normalizedPrincipal.EntityID;
+        visitor.PrincipalRecordID = normalizedPrincipal.RecordID;
         visitor.IdentityConfidence = 'Verified';
         visitor.ResolutionSource = input.ResolutionSource;
         visitor.ResolvedAt = visitor.ResolvedAt ?? input.ResolvedAt ?? new Date();
@@ -1806,6 +1861,15 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 SourceVisitorID: source.ID,
                 TargetVisitorID: canonicalTarget.ID,
                 Reason: 'merge_cycle_detected',
+            };
+        }
+        if (hasConflictingMergePrincipals(source, canonicalTarget, normalizePrincipalInput(input.Principal))) {
+            return {
+                Success: false,
+                CanonicalVisitor: null,
+                SourceVisitorID: source.ID,
+                TargetVisitorID: canonicalTarget.ID,
+                Reason: 'conflicting_verified_principal',
             };
         }
 
@@ -2519,6 +2583,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         const visitor = await provider.GetEntityObject<MJVisitorEntity>(VISITORS_ENTITY, contextUser);
         visitor.NewRecord();
         visitor.VisitorKeyHash = hash;
+        visitor.MergedIntoVisitorID = null;
         visitor.IdentityConfidence = 'Anonymous';
         visitor.TrackingConsentState = input.TrackingConsentState ?? 'Unknown';
         visitor.JurisdictionID = jurisdiction?.ID ?? null;
@@ -2687,8 +2752,6 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 EntityName: VISITORS_ENTITY,
                 ExtraFilter: `PrincipalEntityID = '${EscapeSQLString(principal.EntityID)}' AND PrincipalRecordID = '${EscapeSQLString(principal.RecordID)}' AND MergedIntoVisitorID IS NULL AND IsErased = 0`,
                 OrderBy: 'FirstSeenAt ASC',
-                MaxRows: 1,
-                SkipTotalRowCount: true,
                 ResultType: 'entity_object',
                 BypassCache: true,
             },
@@ -2697,7 +2760,13 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         if (!result.Success || !result.Results || result.Results.length === 0) {
             return null;
         }
-        return result.Results[0];
+        // Filter with exact RecordID equality so case-insensitive DB collations never conflate distinct non-UUID keys.
+        return (
+            result.Results.find((row) => {
+                const rowPrincipal = extractVisitorPrincipal(row);
+                return rowPrincipal !== null && principalsEqual(rowPrincipal, principal);
+            }) ?? null
+        );
     }
 
     private async loadMergedChildrenOfVisitor(
@@ -3356,14 +3425,22 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         const conversationsEntityID = provider.EntityByName(CONVERSATIONS_ENTITY)?.ID;
 
         let stamped = 0;
+        const eligibleConversationIDs: string[] = [];
         for (const convo of conversations) {
-            if (UUIDsEqual(convo.LinkedEntityID, principal.EntityID) && convo.LinkedRecordID === principal.RecordID) {
+            const linkedEntityID = convo.LinkedEntityID?.trim();
+            const linkedRecordID = convo.LinkedRecordID?.trim();
+            if (linkedEntityID && linkedRecordID) {
+                if (UUIDsEqual(linkedEntityID, principal.EntityID) && linkedRecordID === principal.RecordID) {
+                    eligibleConversationIDs.push(convo.ID);
+                }
+                // Never overwrite a conversation already bound to a different principal.
                 continue;
             }
             convo.LinkedEntityID = principal.EntityID;
             convo.LinkedRecordID = principal.RecordID;
             if (await convo.Save()) {
                 stamped++;
+                eligibleConversationIDs.push(convo.ID);
             } else {
                 LogError(
                     `[CoreVisitorService] failed to stamp resolved identity on conversation ${convo.ID}: ${
@@ -3373,9 +3450,9 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             }
         }
 
-        if (conversationsEntityID) {
+        if (conversationsEntityID && eligibleConversationIDs.length > 0) {
             await this.rekeyAnonymousWidgetNotes(
-                conversations.map((c) => c.ID),
+                eligibleConversationIDs,
                 conversationsEntityID,
                 principal,
                 contextUser,
