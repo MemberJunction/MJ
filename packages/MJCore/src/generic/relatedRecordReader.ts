@@ -210,8 +210,7 @@ function bucketByParent(query: CollectionQuery, children: BaseEntity[]): Map<str
     const foreignKey = query.Template.RelatedEntityJoinField;
     const parentsIgnoringCase = new Map<string, string[]>();
     for (const parentKey of query.SeenKeys) {
-        const folded = parentKey.toLowerCase();
-        parentsIgnoringCase.set(folded, [...(parentsIgnoringCase.get(folded) ?? []), parentKey]);
+        appendTo(parentsIgnoringCase, parentKey.toLowerCase(), parentKey);
     }
 
     const byParent = new Map<string, BaseEntity[]>();
@@ -220,9 +219,19 @@ function bucketByParent(query: CollectionQuery, children: BaseEntity[]): Map<str
         const owner = query.SeenKeys.has(childKey)
             ? childKey
             : onlyParentIgnoringCase(query, childKey, parentsIgnoringCase.get(childKey.toLowerCase()) ?? []);
-        byParent.set(owner, [...(byParent.get(owner) ?? []), child]);
+        appendTo(byParent, owner, child);
     }
     return byParent;
+}
+
+/** Appends in place. A collection is no longer capped, so copying the bucket per row would be quadratic. */
+function appendTo<V>(map: Map<string, V[]>, key: string, value: V): void {
+    const bucket = map.get(key);
+    if (bucket) {
+        bucket.push(value);
+    } else {
+        map.set(key, [value]);
+    }
 }
 
 /** The single parent a child's key matches when case is ignored; throws when there is not exactly one. */
