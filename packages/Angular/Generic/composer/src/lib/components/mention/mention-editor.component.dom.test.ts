@@ -544,4 +544,100 @@ describe('HasMyAgentsInScope evaluation and reset (MJ-P1-3)', () => {
         expect(f.componentInstance.MentionPopulationFilter).toBe('all');
         expect(f.componentInstance.MentionSuggestions).toEqual([agentSuggestion]);
     });
+
+    it('mixed @ providers: one capability provider returning false does not hide another provider’s personal agents', async () => {
+        const personalSuggestion: MentionSuggestion = {
+            type: 'agent',
+            id: 'fallback-mine-1',
+            name: 'Fallback Personal',
+            displayName: 'Fallback Personal',
+            isMyAgent: true,
+        };
+        class FalseCapabilityProvider extends ComposerTriggerProvider {
+            public override readonly TriggerChar = '@';
+            public override readonly Key = 'false-cap';
+            public HasMyAgentsInScope(): boolean {
+                return false;
+            }
+            public override async GetSuggestions(): Promise<MentionSuggestion[]> {
+                return [agentSuggestion];
+            }
+        }
+        class FallbackPersonalProvider extends ComposerTriggerProvider {
+            public override readonly TriggerChar = '@';
+            public override readonly Key = 'fallback-personal';
+            public override async GetSuggestions(): Promise<MentionSuggestion[]> {
+                return [personalSuggestion];
+            }
+        }
+
+        const f = mount([new FalseCapabilityProvider(), new FallbackPersonalProvider()]);
+        await typeText(f, '@');
+        expect(f.componentInstance.HasMyAgentsInScope).toBe(true);
+    });
+
+    it('RefreshTriggerScope invalidates in-flight suggestions and refreshes open menu when scope narrows in place', async () => {
+        let allowedPersonal = true;
+        let resolveFirstFetch: ((items: MentionSuggestion[]) => void) | null = null;
+        const alpha: MentionSuggestion = {
+            type: 'agent',
+            id: 'alpha-id',
+            name: 'Alpha',
+            displayName: 'Alpha',
+            isMyAgent: true,
+        };
+        const alpine: MentionSuggestion = {
+            type: 'agent',
+            id: 'alpine-id',
+            name: 'Alpine',
+            displayName: 'Alpine',
+            isMyAgent: false,
+        };
+        class ScopedAtProvider extends ComposerTriggerProvider {
+            public override readonly TriggerChar = '@';
+            public override readonly Key = 'scoped-at';
+            private firstCall = true;
+            public HasMyAgentsInScope(): boolean {
+                return allowedPersonal;
+            }
+            public override GetSuggestions(req: ComposerSuggestionRequest): Promise<MentionSuggestion[]> {
+                if (this.firstCall) {
+                    this.firstCall = false;
+                    return new Promise<MentionSuggestion[]>((resolve) => {
+                        resolveFirstFetch = resolve;
+                    });
+                }
+                if (req.PopulationFilter === 'my-agents') {
+                    return Promise.resolve(allowedPersonal ? [alpha] : []);
+                }
+                return Promise.resolve(allowedPersonal ? [alpha, alpine] : [alpine]);
+            }
+        }
+
+        const f = mount([new ScopedAtProvider()]);
+        // Start a request that is still pending when scope narrows in place
+        const editor = f.componentInstance.editorRef.nativeElement;
+        editor.textContent = '@Al';
+        const textNode = editor.firstChild as Text;
+        const range = document.createRange();
+        range.setStart(textNode, 3);
+        range.collapse(true);
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+        editor.dispatchEvent(new InputEvent('input', { bubbles: true }));
+
+        f.componentInstance.MentionPopulationFilter = 'my-agents';
+        allowedPersonal = false;
+        f.componentInstance.RefreshTriggerScope('@');
+
+        // Late resolution of the superseded request must be ignored
+        resolveFirstFetch?.([alpha]);
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        await f.whenStable();
+
+        expect(f.componentInstance.HasMyAgentsInScope).toBe(false);
+        expect(f.componentInstance.MentionPopulationFilter).toBe('all');
+        expect(f.componentInstance.MentionSuggestions).toEqual([alpine]);
+    });
 });

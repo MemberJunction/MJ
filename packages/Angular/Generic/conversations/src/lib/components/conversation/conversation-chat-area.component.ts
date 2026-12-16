@@ -10575,7 +10575,11 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   }
 
   ScrollToBottomNow(retryCount: number = 0): void {
-    if (this.destroy$?.closed || Date.now() < (this.bottomFollowSuppressedUntil ?? 0)) {
+    this.scrollToBottomInternal(retryCount, false);
+  }
+
+  private scrollToBottomInternal(retryCount: number, respectSuppression: boolean): void {
+    if (this.destroy$?.closed || (respectSuppression && Date.now() < (this.bottomFollowSuppressedUntil ?? 0))) {
       return;
     }
     if (this.scrollToBottomRetryHandle != null) {
@@ -10587,7 +10591,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         if (retryCount < 10) {
           this.scrollToBottomRetryHandle = setTimeout(() => {
             this.scrollToBottomRetryHandle = null;
-            this.ScrollToBottomNow(retryCount + 1);
+            this.scrollToBottomInternal(retryCount + 1, respectSuppression);
           }, 50);
         }
         return;
@@ -10597,7 +10601,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       if (element.scrollHeight === 0 && retryCount < 10) {
         this.scrollToBottomRetryHandle = setTimeout(() => {
           this.scrollToBottomRetryHandle = null;
-          this.ScrollToBottomNow(retryCount + 1);
+          this.scrollToBottomInternal(retryCount + 1, respectSuppression);
         }, 50);
       } else if (element.scrollHeight > 0) {
         element.scrollTop = element.scrollHeight;
@@ -10688,7 +10692,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
           return;
         }
         this.scrollToBottomInitialPassDone = true;
-        this.ScrollToBottomNow();
+        this.scrollToBottomInternal(0, true);
         this.CheckScroll();
       });
     }
@@ -10705,7 +10709,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       if (initialPassDone && !this.readerAtBottom) {
         return;
       }
-      this.ScrollToBottomNow();
+      this.scrollToBottomInternal(0, true);
       this.CheckScroll();
     }, 100);
   }
@@ -10793,7 +10797,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     const turnId = this.ReadReplyFromTop ? this.currentTurnStartMessageId : null;
     if (!turnId) {
       if (this.readerAtBottom) {
-        this.ScrollToBottomNow();
+        this.scrollToBottomInternal(0, true);
       }
       return;
     }
