@@ -1,3 +1,5 @@
+import type { BridgeConfiguration } from '@memberjunction/ai-bridge-base';
+
 /**
  * The injectable **LiveKit room SDK seam** — the minimal set of operations
  * {@link import('./livekit-bridge').LiveKitBridge} needs from LiveKit, declared as an interface so the
@@ -159,6 +161,49 @@ export interface LiveKitConnectResult {
     RoomName: string;
 }
 
+/** Inbound data-channel message surfaced across the SDK seam. */
+export interface LiveKitSdkDataMessage {
+    /** Decoded UTF-8 text payload. */
+    Text: string;
+    /** Optional raw payload bytes. */
+    Bytes?: Uint8Array;
+    /** Topic under which the message was published (e.g. `'mj.chat'`, `'mj.handRaised'`, `'lk-chat'`). */
+    Topic?: string;
+    /** Identity of the participant that published the message, if known. */
+    SenderIdentity?: string;
+}
+
+/** Inbound completed text stream surfaced across the SDK seam. */
+export interface LiveKitSdkTextStreamMessage {
+    /** LiveKit stream identifier. */
+    StreamId: string;
+    /** Stream topic (e.g. `'mj.chat'`, `'lk.transcription'`). */
+    Topic: string;
+    /** Full UTF-8 stream text. */
+    Text: string;
+    /** Identity of the participant that opened the stream, if known. */
+    SenderIdentity?: string;
+    /** Custom attributes attached to the stream, if any. */
+    Attributes?: Readonly<Record<string, string>>;
+}
+
+/** Inbound LiveKit RPC invocation request surfaced to a registered handler. */
+export interface LiveKitSdkRpcRequest {
+    /** Unique RPC request identifier. */
+    RequestId: string;
+    /** Identity of the participant that invoked the method. */
+    CallerIdentity: string;
+    /** Registered RPC method name. */
+    Method: string;
+    /** UTF-8 string payload sent by the caller. */
+    Payload: string;
+    /** Caller response timeout budget in milliseconds. */
+    ResponseTimeoutMs: number;
+}
+
+/** Callback invoked when a remote participant calls a registered RPC method. */
+export type LiveKitSdkRpcHandler = (request: LiveKitSdkRpcRequest) => Promise<string>;
+
 /**
  * The minimal LiveKit room SDK surface the {@link import('./livekit-bridge').LiveKitBridge} depends on.
  * Production binds this to `livekit-server-sdk` + a room client; tests inject a `FakeLiveKitRoomSdk`.
@@ -255,11 +300,75 @@ export interface ILiveKitRoomSdk {
 
     /**
      * Sends a text message on the LiveKit data channel (reliable publish to all participants) — the
-     * room-native "chat".
+     * room-native "chat" or control topic.
      *
      * @param text The chat/data message text.
+     * @param topic Optional topic (for example `'mj.chat'`).
      */
-    sendDataMessage(text: string): Promise<void>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    sendDataMessage(text: string, topic?: string): Promise<void>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+
+    /**
+     * Publishes a text message over LiveKit's TextStream API (`sendText`). Optional for mocks/adapters.
+     *
+     * @param text The text body to send.
+     * @param topic Optional topic identifier (for example `'mj.chat'`).
+     * @param attributes Optional stream metadata attributes.
+     */
+    sendText?(text: string, topic?: string, attributes?: Record<string, string>): Promise<void>;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+
+    /**
+     * Updates the bot participant's own attributes (`lk.agent.state`, etc.). Optional for mocks/adapters.
+     *
+     * @param attributes Attribute key/value map to merge onto the local participant.
+     */
+    setAttributes?(attributes: Record<string, string>): Promise<void>;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+
+    /**
+     * Subscribes inbound data-channel messages (`mj.chat`, `mj.handRaised`, legacy `lk-*`). Optional.
+     *
+     * @param cb Invoked with each inbound data message.
+     */
+    onDataReceived?(cb: (message: LiveKitSdkDataMessage) => void): void;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+
+    /**
+     * Subscribes inbound completed text streams. Optional.
+     *
+     * @param cb Invoked with each received text stream.
+     */
+    onTextStream?(cb: (stream: LiveKitSdkTextStreamMessage) => void): void;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+
+    /**
+     * Registers an incoming RPC method handler on the bot's participant. Optional.
+     *
+     * @param method RPC method name.
+     * @param handler Handler returning the string response payload.
+     */
+    registerRpcMethod?(method: string, handler: LiveKitSdkRpcHandler): void;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+
+    /**
+     * Unregisters a previously registered RPC method handler. Optional.
+     *
+     * @param method RPC method name.
+     */
+    unregisterRpcMethod?(method: string): void;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+
+    /**
+     * Invokes an RPC method on another participant in the room. Optional.
+     *
+     * @param destinationIdentity Target participant identity.
+     * @param method Registered RPC method name.
+     * @param payload UTF-8 string payload.
+     * @param responseTimeoutMs Optional response timeout in milliseconds.
+     */
+    performRpc?(destinationIdentity: string, method: string, payload: string, responseTimeoutMs?: number): Promise<string>;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
+
+    /**
+     * Actuates a server-backed audio mute for a participant (via `RoomServiceClient.mutePublishedTrack`).
+     * Optional for minimal test fakes.
+     *
+     * @param participantId Identity of the participant whose published audio track should be muted.
+     */
+    muteParticipant?(participantId: string): Promise<void>;  // case-violation-ok-legacy-back-compat: a new member of this lower-case seam; the seam's other members are lower-case, and an interface has no runtime carrier for a stub
 
     /**
      * Registers a callback fired when the room disconnects the bot (SFU closed / bot removed). "Latest
@@ -280,4 +389,4 @@ export interface ILiveKitRoomSdk {
  *   resolved upstream into a signed token).
  * @returns The LiveKit room SDK instance to drive the room with.
  */
-export type LiveKitRoomSdkFactory = (config?: Record<string, unknown>) => ILiveKitRoomSdk;
+export type LiveKitRoomSdkFactory = (config?: BridgeConfiguration) => ILiveKitRoomSdk;
