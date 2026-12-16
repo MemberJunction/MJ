@@ -4168,3 +4168,264 @@ describe('Direct ExecuteSQL cache invalidation for MJ: Visitors and MJ: Engageme
         expect(await LocalCacheManager.Instance.GetRunViewResult(fp)).toBeNull();
     });
 });
+
+describe('TestRatchet: ADV-2 anonymous merge before PromoteVerifiedIdentity propagates principal to merged children', () => {
+    it('stamps PrincipalEntityID and PrincipalRecordID onto transitive merged child Visitor rows when the canonical visitor is subsequently promoted or merged', async () => {
+        const usersEntityId = '30000000-0000-4000-8000-000000000001';
+        const visitors: Array<Record<string, unknown>> = [];
+        const wrap = (initial: Record<string, unknown>): Record<string, unknown> => {
+            const state = { ...initial };
+            return new Proxy(
+                {
+                    LatestResult: { CompleteMessage: '' },
+                    NewRecord: () => {
+                        state.ID = crypto.randomUUID();
+                    },
+                    Save: async () => {
+                        const idx = visitors.findIndex((r) => UUIDsEqual(String(r.ID), String(state.ID)));
+                        if (idx >= 0) visitors[idx] = { ...state };
+                        else visitors.push({ ...state });
+                        return true;
+                    },
+                },
+                {
+                    get: (t, p: string) => (p in t ? (t as Record<string, unknown>)[p] : (state[p] ?? null)),
+                    set: (t, p: string, v: unknown) => {
+                        if (p in t) (t as Record<string, unknown>)[p] = v;
+                        else state[p] = v;
+                        return true;
+                    },
+                },
+            );
+        };
+        const provider = {
+            Entities: [new EntityInfo({ ID: usersEntityId, Name: 'MJ: Users', Status: 'Active', EntityFields: [] })],
+            EntityByName: () => undefined,
+            GetEntityObject: async <T>() => wrap({}) as T,
+            RunView: async <T>(params: { ExtraFilter?: string }) => {
+                const f = params.ExtraFilter ?? '';
+                const matched = visitors.filter((r) => {
+                    if (f.startsWith('VisitorKeyHash =')) return f.includes(String(r.VisitorKeyHash));
+                    if (f.startsWith('ID =')) return f.includes(String(r.ID));
+                    if (f.startsWith('MergedIntoVisitorID')) return Boolean(r.MergedIntoVisitorID) && f.includes(String(r.MergedIntoVisitorID));
+                    if (f.startsWith('PrincipalEntityID =')) return f.includes(`'${String(r.PrincipalRecordID)}'`) && !r.MergedIntoVisitorID && !r.IsErased;
+                    return false;
+                });
+                return {
+                    Success: true,
+                    Results: matched.map((r) => wrap(r)) as T[],
+                    RowCount: matched.length,
+                    TotalRowCount: matched.length,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                };
+            },
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider;
+        const user = new UserInfo(null, { ID: crypto.randomUUID(), Name: 'Sys', Email: 'sys@example.com', IsActive: true });
+
+        // 1. Exact repro: merge anonymous mobile -> desktop, then PromoteVerifiedIdentity(desktop)
+        const mobile = await CoreVisitorService.Instance.GetOrCreateVisitor({ RawVisitorKey: 'anon-mobile-first' }, user, provider);
+        const desktop = await CoreVisitorService.Instance.GetOrCreateVisitor({ RawVisitorKey: 'anon-desktop-second' }, user, provider);
+        const merged = await CoreVisitorService.Instance.MergeVisitorIdentity(
+            { SourceVisitorID: mobile.Visitor.ID, TargetVisitorID: desktop.Visitor.ID },
+            user,
+            provider,
+        );
+        expect(merged.Success).toBe(true);
+
+        // Simulate a deeper 2-hop descendant (kiosk -> mobile -> desktop) that was not flattened earlier
+        const kiosk = await CoreVisitorService.Instance.GetOrCreateVisitor({ RawVisitorKey: 'anon-kiosk-deep' }, user, provider);
+        const storedKioskRow = visitors.find((r) => UUIDsEqual(String(r.ID), kiosk.Visitor.ID));
+        if (storedKioskRow) {
+            storedKioskRow.MergedIntoVisitorID = mobile.Visitor.ID;
+        }
+
+        const principal = { EntityID: usersEntityId, RecordID: 'principal-after-anon-merge' };
+        const promoted = await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+            { VisitorID: desktop.Visitor.ID, Principal: principal, ResolutionSource: 'Form Submit' },
+            user,
+            provider,
+        );
+        expect(promoted.Success).toBe(true);
+
+        const storedMobile = visitors.find((r) => UUIDsEqual(String(r.ID), mobile.Visitor.ID));
+        const storedKiosk = visitors.find((r) => UUIDsEqual(String(r.ID), kiosk.Visitor.ID));
+        expect(storedMobile?.PrincipalEntityID).toBe(usersEntityId);
+        expect(storedMobile?.PrincipalRecordID).toBe('principal-after-anon-merge');
+        expect(storedMobile?.IdentityConfidence).toBe('Verified');
+        expect(storedMobile?.ResolutionSource).toBe('Form Submit');
+        expect(storedMobile?.ResolvedAt).toBeTruthy();
+        expect(storedKiosk?.MergedIntoVisitorID).toBe(desktop.Visitor.ID);
+        expect(storedKiosk?.PrincipalEntityID).toBe(usersEntityId);
+        expect(storedKiosk?.PrincipalRecordID).toBe('principal-after-anon-merge');
+
+        // 2. Pre-existing anonymous child of canonicalTarget + multi-hop descendant of source both get stamped on MergeVisitorIdentity
+        const tgtChild = await CoreVisitorService.Instance.GetOrCreateVisitor({ RawVisitorKey: 'tgt-child-anon' }, user, provider);
+        const tgtRoot = await CoreVisitorService.Instance.GetOrCreateVisitor({ RawVisitorKey: 'tgt-root-anon' }, user, provider);
+        await CoreVisitorService.Instance.MergeVisitorIdentity(
+            { SourceVisitorID: tgtChild.Visitor.ID, TargetVisitorID: tgtRoot.Visitor.ID },
+            user,
+            provider,
+        );
+        const srcGrandchild = await CoreVisitorService.Instance.GetOrCreateVisitor({ RawVisitorKey: 'src-grandchild-anon' }, user, provider);
+        const srcChild = await CoreVisitorService.Instance.GetOrCreateVisitor({ RawVisitorKey: 'src-child-anon' }, user, provider);
+        const srcRoot = await CoreVisitorService.Instance.GetOrCreateVisitor({ RawVisitorKey: 'src-root-anon' }, user, provider);
+        // Set up 2-hop chain srcGrandchild -> srcChild -> srcRoot
+        const sgRow = visitors.find((r) => UUIDsEqual(String(r.ID), srcGrandchild.Visitor.ID));
+        const scRow = visitors.find((r) => UUIDsEqual(String(r.ID), srcChild.Visitor.ID));
+        if (sgRow) sgRow.MergedIntoVisitorID = srcChild.Visitor.ID;
+        if (scRow) scRow.MergedIntoVisitorID = srcRoot.Visitor.ID;
+
+        const mergeWithPrincipal = await CoreVisitorService.Instance.MergeVisitorIdentity(
+            {
+                SourceVisitorID: srcRoot.Visitor.ID,
+                TargetVisitorID: tgtRoot.Visitor.ID,
+                Principal: { EntityID: usersEntityId, RecordID: 'principal-on-merge' },
+                IdentityConfidence: 'Verified',
+                ResolutionSource: 'Login',
+            },
+            user,
+            provider,
+        );
+        expect(mergeWithPrincipal.Success).toBe(true);
+        for (const vid of [tgtChild.Visitor.ID, srcGrandchild.Visitor.ID, srcChild.Visitor.ID, srcRoot.Visitor.ID]) {
+            const row = visitors.find((r) => UUIDsEqual(String(r.ID), vid));
+            expect(row?.MergedIntoVisitorID).toBe(tgtRoot.Visitor.ID);
+            expect(row?.PrincipalEntityID).toBe(usersEntityId);
+            expect(row?.PrincipalRecordID).toBe('principal-on-merge');
+            expect(row?.IdentityConfidence).toBe('Verified');
+        }
+
+        // 3. RecordSelfAssertedIdentity binding a Principal also stamps merged anonymous descendants
+        const saChild = await CoreVisitorService.Instance.GetOrCreateVisitor({ RawVisitorKey: 'sa-child-anon' }, user, provider);
+        const saRoot = await CoreVisitorService.Instance.GetOrCreateVisitor({ RawVisitorKey: 'sa-root-anon' }, user, provider);
+        await CoreVisitorService.Instance.MergeVisitorIdentity(
+            { SourceVisitorID: saChild.Visitor.ID, TargetVisitorID: saRoot.Visitor.ID },
+            user,
+            provider,
+        );
+        const saRes = await CoreVisitorService.Instance.RecordSelfAssertedIdentity(
+            {
+                VisitorID: saRoot.Visitor.ID,
+                Principal: { EntityID: usersEntityId, RecordID: 'principal-self-asserted' },
+                ResolutionSource: 'Form Submit',
+            },
+            user,
+            provider,
+        );
+        expect(saRes).not.toBeNull();
+        const storedSaChild = visitors.find((r) => UUIDsEqual(String(r.ID), saChild.Visitor.ID));
+        expect(storedSaChild?.PrincipalEntityID).toBe(usersEntityId);
+        expect(storedSaChild?.PrincipalRecordID).toBe('principal-self-asserted');
+        expect(storedSaChild?.IdentityConfidence).toBe('Self Asserted');
+    });
+
+    it('guards PromoteVerifiedIdentity descendant propagation with WHERE IsErased = FALSE/0 and rolls back on concurrent descendant erasure', async () => {
+        const usersEntityId = '30000000-0000-4000-8000-000000000001';
+        const rootId = crypto.randomUUID();
+        const childId = crypto.randomUUID();
+        const visEntity = new EntityInfo({
+            ID: crypto.randomUUID(),
+            Name: 'MJ: Visitors',
+            SchemaName: '__mj',
+            BaseTable: 'Visitor',
+            Status: 'Active',
+            EntityFields: [{ ID: 'v-pk', Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' }],
+        });
+        const rows = new Map<string, Record<string, unknown>>([
+            [
+                rootId,
+                {
+                    ID: rootId,
+                    VisitorKeyHash: HashVisitorKey('adv2-sql-root'),
+                    IdentityConfidence: 'Anonymous',
+                    TrackingConsentState: 'Granted',
+                    IsErased: false,
+                    MergedIntoVisitorID: null,
+                },
+            ],
+            [
+                childId,
+                {
+                    ID: childId,
+                    VisitorKeyHash: HashVisitorKey('adv2-sql-child'),
+                    IdentityConfidence: 'Anonymous',
+                    TrackingConsentState: 'Granted',
+                    IsErased: false,
+                    MergedIntoVisitorID: rootId,
+                },
+            ],
+        ]);
+        let rolledBack = false;
+        const executedSqls: string[] = [];
+        const wrap = (state: Record<string, unknown>): Record<string, unknown> =>
+            new Proxy(
+                { LatestResult: { CompleteMessage: '' }, Save: async () => true },
+                {
+                    get: (t, p: string) => (p in t ? (t as Record<string, unknown>)[p] : (state[p] ?? null)),
+                    set: (_t, p: string, v: unknown) => {
+                        state[p] = v;
+                        return true;
+                    },
+                },
+            );
+        const pgProvider = {
+            PlatformKey: 'postgresql',
+            ConfigData: { MJCoreSchemaName: '__mj' },
+            SupportsEntityTransactions: true,
+            Entities: [visEntity],
+            EntityByName: () => visEntity,
+            QuoteIdentifier: (c: string) => `"${c}"`,
+            QuoteSchemaAndView: (s: string, t: string) => `"${s}"."${t}"`,
+            BuildParameterPlaceholder: (i: number) => `$${i + 1}`,
+            BeginEntityTransaction: async (): Promise<EntityTransactionScope> => ({
+                Commit: async () => undefined,
+                Rollback: async () => {
+                    rolledBack = true;
+                },
+            }),
+            ExecuteSQL: async (sql: string, params?: unknown[]) => {
+                executedSqls.push(sql);
+                const targetId = params?.[params.length - 1];
+                // Simulate concurrent erasure of the child row right before its UPDATE runs
+                if (typeof targetId === 'string' && UUIDsEqual(targetId, childId)) {
+                    return [{ UpdatedCount: 0 }];
+                }
+                return [{ UpdatedCount: 1 }];
+            },
+            RunView: async <T>(params: { ExtraFilter?: string }) => {
+                const f = params.ExtraFilter ?? '';
+                const matched = Array.from(rows.values()).filter((r) => {
+                    if (f.startsWith('ID =')) return f.includes(String(r.ID));
+                    if (f.startsWith('MergedIntoVisitorID')) return Boolean(r.MergedIntoVisitorID) && f.includes(String(r.MergedIntoVisitorID));
+                    return false;
+                });
+                return {
+                    Success: true,
+                    Results: matched.map((r) => wrap({ ...r })) as T[],
+                    RowCount: matched.length,
+                    TotalRowCount: matched.length,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                };
+            },
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider;
+        const user = new UserInfo(null, { ID: crypto.randomUUID(), Name: 'Sys', Email: 'sys@example.com', IsActive: true });
+
+        const promoted = await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+            {
+                VisitorID: rootId,
+                Principal: { EntityID: usersEntityId, RecordID: 'u-concurrent-erase' },
+                ResolutionSource: 'Login',
+            },
+            user,
+            pgProvider,
+        );
+        expect(promoted.Success).toBe(false);
+        expect(promoted.Reason).toBe('visitor_erased');
+        expect(rolledBack).toBe(true);
+        expect(executedSqls.length).toBe(2);
+        expect(executedSqls[1]).toContain('"IsErased" = FALSE');
+        expect(executedSqls[1]).toContain('"MergedIntoVisitorID"');
+    });
+});
