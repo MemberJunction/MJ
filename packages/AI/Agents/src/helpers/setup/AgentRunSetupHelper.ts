@@ -935,6 +935,8 @@ export class AgentRunSetupHelper extends BaseAgentRunSetupHelper {
             Seeds: opts?.seeds?.map((s) => ({ EntityName: s.entityName, RecordID: s.recordId, EntityID: s.entityId })),
             MaxDepth: opts?.maxDepth, MaxNodes: opts?.maxNodes,
             IncludeProposed: opts?.includeProposed, AsOfDate: opts?.asOfDate,
+            AutoParseAsOfDate: opts?.autoParseAsOfDate, AsOfDateParseOptions: opts?.asOfDateParseOptions,
+            ClarifiedTerms: opts?.clarifiedTerms, StickyClarifiedTerms: opts?.stickyClarifiedTerms,
             IncludeSynonymsInPrompt: opts?.includeSynonymsInPrompt,
             RecordRetrievedTelemetry: opts?.recordRetrievedTelemetry,
             EmitGapAlerts: opts?.emitGapAlerts,
