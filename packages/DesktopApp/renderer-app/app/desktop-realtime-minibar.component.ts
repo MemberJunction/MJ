@@ -98,17 +98,19 @@ const ELAPSED_TICK_INTERVAL_MS = 1000; // 1s elapsed call duration timer refresh
               <i class="fa-solid fa-display" aria-hidden="true"></i>
             </button>
 
-            <button
-              type="button"
-              class="mj-mb-btn"
-              [class.is-control]="state.DesktopControlActive"
-              [title]="state.DesktopControlActive ? 'Pause Desktop Control' : 'Request / Toggle Desktop Control'"
-              [attr.aria-label]="state.DesktopControlActive ? 'Pause Desktop Control' : 'Toggle Desktop Control'"
-              data-testid="minibar-btn-desktop-control"
-              (click)="OnAction('toggle-desktop-control')"
-            >
-              <i class="fa-solid fa-computer-mouse" aria-hidden="true"></i>
-            </button>
+            @if (state.DesktopControlAvailable) {
+              <button
+                type="button"
+                class="mj-mb-btn"
+                [class.is-control]="state.DesktopControlActive"
+                [title]="state.DesktopControlActive ? 'Pause Desktop Control' : 'Request / Toggle Desktop Control'"
+                [attr.aria-label]="state.DesktopControlActive ? 'Pause Desktop Control' : 'Toggle Desktop Control'"
+                data-testid="minibar-btn-desktop-control"
+                (click)="OnAction('toggle-desktop-control')"
+              >
+                <i class="fa-solid fa-computer-mouse" aria-hidden="true"></i>
+              </button>
+            }
 
             <span class="mj-mb-divider" aria-hidden="true"></span>
 

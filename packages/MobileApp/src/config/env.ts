@@ -39,6 +39,10 @@ export interface MobileEnvConfig {
     readonly graphqlUrl: string; // case-violation-ok-legacy-back-compat: existing Env property contract across app & auth modules
     /** MJAPI GraphQL WebSocket endpoint (e.g. `ws://localhost:4000/graphql`). */
     readonly graphqlWsUrl: string; // case-violation-ok-legacy-back-compat: existing Env property contract across app & auth modules
+    /** Explicit `EXPO_PUBLIC_MJ_GRAPHQL_URL` override when set (empty when falling back to local dev defaults). */
+    readonly ExplicitGraphqlUrl: string;
+    /** Explicit `EXPO_PUBLIC_MJ_GRAPHQL_WS_URL` override when set (empty when derived from HTTP URL). */
+    readonly ExplicitGraphqlWsUrl: string;
     /** Auth0 tenant domain (empty when Auth0 is not configured). */
     readonly auth0Domain: string; // case-violation-ok-legacy-back-compat: existing Env property contract across app & auth modules
     /** Auth0 native application client ID (empty when Auth0 is not configured). */
@@ -75,6 +79,11 @@ function parseScopes(raw: string, fallback: readonly string[]): readonly string[
         .map((s) => s.trim())
         .filter((s) => s.length > 0);
     return parsed.length > 0 ? parsed : fallback;
+}
+
+/** Derives the matching `ws://` / `wss://` GraphQL subscription URL from an `http://` / `https://` endpoint. */
+export function DeriveMobileWsUrl(httpUrl: string): string {
+    return deriveWsUrl(httpUrl);
 }
 
 function deriveWsUrl(httpUrl: string): string {
@@ -132,6 +141,8 @@ export function ResolveMobileEnv(
     return {
         graphqlUrl,
         graphqlWsUrl,
+        ExplicitGraphqlUrl: explicitGraphqlUrl,
+        ExplicitGraphqlWsUrl: explicitWsUrl,
         auth0Domain,
         auth0ClientId,
         auth0Scopes,

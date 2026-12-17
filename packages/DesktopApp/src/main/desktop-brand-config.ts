@@ -9,6 +9,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { IsSafeDesktopLogoUrl } from './desktop-runtime-policy.js';
 
 /** Default brand-neutral desktop runtime identity constants. */
 export const DEFAULT_DESKTOP_BRAND_SLUG = 'memberjunction';
@@ -131,7 +132,6 @@ export interface ResolvedDesktopBrandBundle {
 }
 
 const VALID_HEX_REGEX = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
-const SAFE_LOGO_URL_REGEX = /^(?:https?:\/\/|\/|data:image\/(?:png|jpeg|webp|svg\+xml);)/i;
 const BRAND_SLUG_REGEX = /^(?:[a-z0-9][a-z0-9-]{1,62}[a-z0-9]|[a-z0-9]{2})$/;
 const URL_SCHEME_REGEX = /^[a-z][a-z0-9+.-]{1,63}$/;
 const SAFE_CSS_FONT_STACK_REGEX = /^[A-Za-z0-9 ,'"._-]{1,200}$/;
@@ -200,7 +200,7 @@ function sanitizeLogos(raw: unknown): DesktopSafeRuntimeBrandConfig['logos'] {
     const out: Record<string, string> = {};
     for (const key of ['lightMarkURL', 'darkMarkURL', 'wordmarkURL', 'monochromeURL']) {
         const candidate = readNonEmptyString(raw[key]);
-        if (candidate && SAFE_LOGO_URL_REGEX.test(candidate)) {
+        if (candidate && IsSafeDesktopLogoUrl(candidate)) {
             out[key] = candidate;
         }
     }

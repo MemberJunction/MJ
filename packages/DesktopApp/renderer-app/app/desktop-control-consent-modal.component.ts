@@ -482,12 +482,17 @@ const SELECTABLE_TIERS: readonly PermissionTierOption[] = [
 
     .mj-dc-btn-allow {
       border: none;
-      background: var(--mj-status-error);
-      color: var(--mj-status-on-error);
+      background: var(--mj-status-error-text);
+      color: var(--mj-text-inverse, #ffffff);
+    }
+
+    :host-context([data-theme='dark']) .mj-dc-btn-allow {
+      background: var(--mj-status-error-border);
+      color: var(--mj-text-primary);
     }
 
     .mj-dc-btn-allow:hover {
-      background: var(--mj-status-error-hover);
+      filter: brightness(1.08);
     }
   `],
 })

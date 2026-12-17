@@ -12,6 +12,7 @@ import { PushNotificationsBoot } from '@/hooks/usePushRegistration';
 import { LoadHostedMobileResources } from '@/host/registry';
 import { LoadMobileArtifactRenderers } from '@/artifacts/renderers';
 import { RootErrorBoundary } from '@/components/RootErrorBoundary';
+import { ReadExpoStampedMobileBrandConfig } from '@/brand/expo-brand-config';
 import { ThemeProvider, UseTheme } from '@/theme/ThemeContext';
 import { UpdateBanner } from '@/updates';
 
@@ -74,9 +75,10 @@ function RootShell() {
  * global {@link OfflineQueueBoot}, {@link AppLockGate}, and {@link BootGate}.
  */
 export default function RootLayout() {
+    const initialBrand = ReadExpoStampedMobileBrandConfig();
     return (
         <RootErrorBoundary BoundaryName="RootLayout">
-            <ThemeProvider>
+            <ThemeProvider InitialBrand={initialBrand}>
                 <RootShell />
             </ThemeProvider>
         </RootErrorBoundary>

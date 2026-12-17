@@ -9,6 +9,7 @@ import type {
   DesktopSystemPreferencesPane,
 } from '../../src/contracts/electron-host';
 import type {
+  CompanionBrandLogos,
   CompanionRecentItem,
   DesktopCompanionSummaryState,
   RealtimeMiniBarActionType,
@@ -512,6 +513,8 @@ function parseCompanionSummary(raw: JsonObject): DesktopCompanionSummaryState {
   const themeRaw = Reflect.get(raw, 'Theme');
   const theme: 'light' | 'dark' | undefined = themeRaw === 'light' || themeRaw === 'dark' ? themeRaw : undefined;
   const serverUrl = Reflect.get(raw, 'ServerUrl');
+  const brandDisplayName = Reflect.get(raw, 'BrandDisplayName');
+  const brandLogos = parseCompanionLogos(Reflect.get(raw, 'BrandLogos'));
   const userName = Reflect.get(raw, 'UserName');
   const selectedAgentId = Reflect.get(raw, 'SelectedAgentId');
   const selectedAgentName = Reflect.get(raw, 'SelectedAgentName');
@@ -520,6 +523,8 @@ function parseCompanionSummary(raw: JsonObject): DesktopCompanionSummaryState {
     ConnectionStatus: connectionStatus,
     ...(theme ? { Theme: theme } : {}),
     ...(typeof serverUrl === 'string' ? { ServerUrl: serverUrl } : {}),
+    ...(typeof brandDisplayName === 'string' ? { BrandDisplayName: brandDisplayName } : {}),
+    ...(brandLogos ? { BrandLogos: brandLogos } : {}),
     ...(typeof userName === 'string' ? { UserName: userName } : {}),
     ...(typeof selectedAgentId === 'string' ? { SelectedAgentId: selectedAgentId } : {}),
     ...(typeof selectedAgentName === 'string' ? { SelectedAgentName: selectedAgentName } : {}),
@@ -527,6 +532,24 @@ function parseCompanionSummary(raw: JsonObject): DesktopCompanionSummaryState {
     RecentThreads: parseRecentItems(Reflect.get(raw, 'RecentThreads')),
     RecentNotifications: parseRecentItems(Reflect.get(raw, 'RecentNotifications')),
     UnreadNotificationCount: typeof unread === 'number' && Number.isFinite(unread) ? unread : 0,
+  };
+}
+
+function parseCompanionLogos(
+  raw: object | string | number | boolean | null | undefined
+): CompanionBrandLogos | undefined {
+  if (!isPlainRecord(raw)) {
+    return undefined;
+  }
+  const light = Reflect.get(raw, 'lightMarkURL');
+  const dark = Reflect.get(raw, 'darkMarkURL');
+  const wordmark = Reflect.get(raw, 'wordmarkURL');
+  const mono = Reflect.get(raw, 'monochromeURL');
+  return {
+    ...(typeof light === 'string' ? { lightMarkURL: light } : {}),
+    ...(typeof dark === 'string' ? { darkMarkURL: dark } : {}),
+    ...(typeof wordmark === 'string' ? { wordmarkURL: wordmark } : {}),
+    ...(typeof mono === 'string' ? { monochromeURL: mono } : {}),
   };
 }
 

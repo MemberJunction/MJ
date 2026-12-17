@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as SecureStore from 'expo-secure-store';
 import { LocalCacheManager, type ILocalStorageProvider } from '@memberjunction/core';
 import { ConversationsRuntime, MentionAutocomplete } from '@memberjunction/conversations-runtime';
@@ -9,6 +9,15 @@ import {
     setupGraphQLClient,
 } from '@memberjunction/graphql-dataprovider';
 import { Env } from '@/config/env';
+import { ResolveAppVersion } from '@/config/app-version';
+import type { ThemeLogos } from '@memberjunction/theme-engine';
+import { ReadExpoStampedMobileBrandConfig } from '@/brand/expo-brand-config';
+import {
+    MobileRuntimeBrandCoordinator,
+    type MobileClientVersionPolicy,
+    type MobileScopedLoginScreen,
+} from '@/brand/runtime-brand-hydration';
+import { UseTheme } from '@/theme/ThemeContext';
 import {
     ClearAuth0Tokens,
     GetValidAuth0IdToken,
@@ -128,6 +137,20 @@ type MJState = {
     status: MJStatus;
     error: Error | null;
     authMethod: AuthMethod;
+    /** Active brand display name (hydrated from `/auth/login-screen` or stamped fallback). */
+    brandDisplayName: string;
+    /** Active brand/app slug used for scoped pre-auth and post-auth hydration. */
+    brandSlug: string;
+    /** Active brand logo URLs (hydrated from `/auth/login-screen` or stamped fallback). */
+    brandLogos: ThemeLogos;
+    /** Last fetched public login screen payload, or `null` when offline/unavailable. */
+    loginScreen: MobileScopedLoginScreen | null;
+    /** Last fetched client version policy payload, or `null` when offline/unavailable. */
+    versionPolicy: MobileClientVersionPolicy | null;
+    /** `true` when server policy requires a mandatory native binary update. */
+    forceUpdateRequired: boolean;
+    /** Re-fetches `/auth/login-screen` + `/client-version-policy` (supports Tier 1 tenant switching). */
+    refreshRuntimeBrandAndPolicy: (overrideServerUrl?: string, overrideAppSlug?: string) => Promise<void>;
     /** Boot the GraphQL client with a freshly-obtained Auth0 token bundle. */
     bootWithAuth0Tokens: (tokens: Auth0Tokens) => Promise<void>;
     /** Boot the GraphQL client with a freshly-obtained MSAL token bundle. */
@@ -176,9 +199,71 @@ export function useMJ(): MJState {
  * @returns The context provider wrapping `children`.
  */
 export function MJProviderRoot({ children }: { children: ReactNode }) {
+    const { SetBrandIdentity } = UseTheme();
+    const stampedBrand = useMemo(() => ReadExpoStampedMobileBrandConfig(), []);
+    const brandCoordinatorRef = useRef<MobileRuntimeBrandCoordinator | null>(null);
+    if (!brandCoordinatorRef.current) {
+        brandCoordinatorRef.current = new MobileRuntimeBrandCoordinator({
+            StampedBrand: stampedBrand,
+            ExplicitGraphqlEnvUrl: Env.ExplicitGraphqlUrl,
+            ExplicitGraphqlWsUrl: Env.ExplicitGraphqlWsUrl,
+            FallbackEnvGraphqlUrl: Env.graphqlUrl,
+        });
+    }
+    const mountedRef = useRef<boolean>(true);
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            brandCoordinatorRef.current?.InvalidatePending();
+        };
+    }, []);
     const [status, setStatus] = useState<MJStatus>('loading');
     const [error, setError] = useState<Error | null>(null);
     const [authMethod, setAuthMethod] = useState<AuthMethod>(null);
+    const [brandDisplayName, setBrandDisplayName] = useState<string>(stampedBrand.DisplayName);
+    const [brandSlug, setBrandSlug] = useState<string>(stampedBrand.Slug);
+    const [brandLogos, setBrandLogos] = useState<ThemeLogos>(stampedBrand.Logos);
+    const [loginScreen, setLoginScreen] = useState<MobileScopedLoginScreen | null>(null);
+    const [versionPolicy, setVersionPolicy] = useState<MobileClientVersionPolicy | null>(null);
+    const [forceUpdateRequired, setForceUpdateRequired] = useState<boolean>(false);
+
+    /**
+     * Hydrates runtime brand seeds/logos (`GET /auth/login-screen?appSlug=...`) and client
+     * version policy (`GET /client-version-policy?...`), updating ThemeEngine reactively for
+     * both pre-auth and post-auth screens with clean offline fallback to `brand-stamped.json`.
+     * Preserves active Tier 1 switched tenant URL/slug across no-arg refreshes and discards
+     * stale out-of-order responses.
+     */
+    const refreshRuntimeBrandAndPolicy = useCallback(
+        async (overrideServerUrl?: string, overrideAppSlug?: string) => {
+            const coordinator = brandCoordinatorRef.current;
+            if (!coordinator) {
+                return;
+            }
+            const next = await coordinator.Refresh({
+                OverrideServerUrl: overrideServerUrl,
+                OverrideAppSlug: overrideAppSlug,
+                CurrentVersion: ResolveAppVersion(),
+            });
+            if (!next || !mountedRef.current) {
+                return;
+            }
+            setBrandDisplayName(next.Brand.DisplayName);
+            setBrandSlug(next.Brand.Slug);
+            setBrandLogos(next.Brand.Logos);
+            setLoginScreen(next.LoginScreen);
+            setVersionPolicy(next.VersionPolicy);
+            setForceUpdateRequired(next.ForceUpdateRequired);
+            SetBrandIdentity({
+                DisplayName: next.Brand.DisplayName,
+                Slug: next.Brand.Slug,
+                Logos: next.Brand.Logos,
+                Seeds: next.Brand.Seeds,
+            });
+        },
+        [SetBrandIdentity],
+    );
 
     /**
      * Core boot routine: configure and start the MJ GraphQL client with a
@@ -198,10 +283,14 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         setStatus('loading');
         setError(null);
         try {
+            const activeEndpoints = brandCoordinatorRef.current?.GetActiveGraphqlEndpoints() ?? {
+                GraphqlUrl: Env.graphqlUrl,
+                GraphqlWsUrl: Env.graphqlWsUrl,
+            };
             const config = new GraphQLProviderConfigData(
                 token,
-                Env.graphqlUrl,
-                Env.graphqlWsUrl,
+                activeEndpoints.GraphqlUrl,
+                activeEndpoints.GraphqlWsUrl,
                 async () => {
                     if (method === 'auth0') {
                         try { return await GetValidAuth0IdToken(); }
@@ -228,7 +317,10 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             await Promise.race([
                 setupGraphQLClient(config, mobileProvider).then((p) => { console.log('[MJProvider] setupGraphQLClient ok'); return p; }),
                 new Promise<never>((_, reject) =>
-                    setTimeout(() => reject(new Error(`Connection to ${Env.graphqlUrl} timed out after ${SETUP_TIMEOUT_MS}ms`)), SETUP_TIMEOUT_MS),
+                    setTimeout(
+                        () => reject(new Error(`Connection to ${activeEndpoints.GraphqlUrl} timed out after ${SETUP_TIMEOUT_MS}ms`)),
+                        SETUP_TIMEOUT_MS,
+                    ),
                 ),
             ]);
             // Detect silent account switches (e.g., refresh token expired and a different user
@@ -253,6 +345,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                 }
             };
             void HydratePreferencesFromUserSettings(currentUser, resolveAgentName);
+            void refreshRuntimeBrandAndPolicy();
             setAuthMethod(method);
             setStatus('ready');
         } catch (e) {
@@ -260,7 +353,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             setError(e instanceof Error ? e : new Error(String(e)));
             setStatus('error');
         }
-    }, []);
+    }, [refreshRuntimeBrandAndPolicy]);
 
     /**
      * Boot the GraphQL client from a freshly-obtained Auth0 token bundle
@@ -292,6 +385,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         (async () => {
             try {
                 console.log('[MJProvider] boot start');
+                void refreshRuntimeBrandAndPolicy();
 
                 // 0. Dev-mode seeding (no-op in committed code): if env supplies an
                 //    Auth0 bundle (id + refresh + access + exp) and secure-store has
@@ -380,7 +474,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             }
         })();
         return () => { cancelled = true; };
-    }, [bootWith]);
+    }, [bootWith, refreshRuntimeBrandAndPolicy]);
 
     /**
      * Persist a manually-supplied dev JWT to secure-store (best-effort on unsigned
@@ -420,9 +514,36 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
     }, []);
 
     const value = useMemo<MJState>(() => ({
-        status, error, authMethod,
-        bootWithAuth0Tokens, bootWithMsalTokens, setDevToken, signOut,
-    }), [status, error, authMethod, bootWithAuth0Tokens, bootWithMsalTokens, setDevToken, signOut]);
+        status,
+        error,
+        authMethod,
+        brandDisplayName,
+        brandSlug,
+        brandLogos,
+        loginScreen,
+        versionPolicy,
+        forceUpdateRequired,
+        refreshRuntimeBrandAndPolicy,
+        bootWithAuth0Tokens,
+        bootWithMsalTokens,
+        setDevToken,
+        signOut,
+    }), [
+        status,
+        error,
+        authMethod,
+        brandDisplayName,
+        brandSlug,
+        brandLogos,
+        loginScreen,
+        versionPolicy,
+        forceUpdateRequired,
+        refreshRuntimeBrandAndPolicy,
+        bootWithAuth0Tokens,
+        bootWithMsalTokens,
+        setDevToken,
+        signOut,
+    ]);
 
     return <MJContext.Provider value={value}>{children}</MJContext.Provider>;
 }

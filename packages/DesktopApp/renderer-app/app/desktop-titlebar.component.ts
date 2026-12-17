@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output } from '@angular/core';
+import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
 import type { DesktopShellViewState } from './desktop-shell-state.service';
 
 /**
@@ -10,6 +11,7 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
 @Component({
   selector: 'mj-desktop-titlebar',
   standalone: true,
+  imports: [DesktopBrandLogoComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <header
@@ -19,9 +21,12 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
       data-testid="desktop-titlebar"
     >
       <div class="mj-desk-titlebar-left mj-desk-no-drag">
-        <span class="mj-desk-brand-mark" aria-hidden="true">
-          <i class="fa-solid fa-diagram-project"></i>
-        </span>
+        <mj-desktop-brand-logo
+          [Logos]="State.EffectiveLogos"
+          [Theme]="State.Theme"
+          [DisplayName]="BrandTitle"
+          Size="sm"
+        ></mj-desktop-brand-logo>
         <span class="mj-desk-titlebar-name" data-testid="desktop-app-title">
           @if (State.IsTearOffWindow) {
             {{ BrandTitle }} · Dashboard
@@ -352,6 +357,7 @@ export class DesktopTitlebarComponent {
 
   public get BrandTitle(): string {
     return (
+      this.State.EffectiveDisplayName?.trim() ||
       this.State.BrandConfig?.productName?.trim() ||
       this.State.BrandConfig?.displayName?.trim() ||
       'MemberJunction Desktop'

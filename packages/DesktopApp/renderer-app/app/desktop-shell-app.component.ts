@@ -10,6 +10,7 @@ import { DesktopControlBorderOverlayComponent } from './desktop-control-border-o
 import { DesktopControlBridgeService } from './desktop-control-bridge.service';
 import { DesktopControlConsentModalComponent } from './desktop-control-consent-modal.component';
 import { DesktopControlHudComponent } from './desktop-control-hud.component';
+import { DesktopHardUpdateModalComponent } from './desktop-hard-update-modal.component';
 import { DesktopPinnedWidgetComponent } from './desktop-pinned-widget.component';
 import { DesktopQuickSummonComponent } from './desktop-quick-summon.component';
 import { DesktopRealtimeMiniBarComponent } from './desktop-realtime-minibar.component';
@@ -59,6 +60,7 @@ export type DesktopWindowSurfaceMode =
     DesktopControlConsentModalComponent,
     DesktopControlBorderOverlayComponent,
     DesktopControlHudComponent,
+    DesktopHardUpdateModalComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -76,10 +78,14 @@ export type DesktopWindowSurfaceMode =
         <mj-desktop-pinned-widget [PlacementId]="WidgetPlacementId"></mj-desktop-pinned-widget>
       }
       @case ('control-border') {
-        <mj-desktop-control-border-overlay></mj-desktop-control-border-overlay>
+        @if (ControlBridge.CurrentState.MdmDesktopControlPermitted) {
+          <mj-desktop-control-border-overlay></mj-desktop-control-border-overlay>
+        }
       }
       @case ('control-hud') {
-        <mj-desktop-control-hud></mj-desktop-control-hud>
+        @if (ControlBridge.CurrentState.MdmDesktopControlPermitted) {
+          <mj-desktop-control-hud></mj-desktop-control-hud>
+        }
       }
       @default {
         @if (State$ | async; as state) {
@@ -169,7 +175,12 @@ export type DesktopWindowSurfaceMode =
             }
 
             @if (state.IsTearOffWindow && state.TearOffDashboardId) {
-              <main class="mj-desk-tearoff-main" data-testid="desktop-tearoff-view">
+              <main
+                class="mj-desk-tearoff-main"
+                data-testid="desktop-tearoff-view"
+                [attr.inert]="IsHardUpdateGateActive(state) ? '' : null"
+                [attr.aria-hidden]="IsHardUpdateGateActive(state) ? 'true' : null"
+              >
                 @if (state.ConnectionStatus === 'connected') {
                   <mj-dashboard-viewer
                     [Provider]="StateService.Provider"
@@ -191,6 +202,8 @@ export type DesktopWindowSurfaceMode =
               <mj-desktop-workspace
                 [State]="state"
                 [Provider]="StateService.Provider"
+                [attr.inert]="IsHardUpdateGateActive(state) ? '' : null"
+                [attr.aria-hidden]="IsHardUpdateGateActive(state) ? 'true' : null"
                 (SectionSelected)="OnSectionSelected($event)"
                 (ConversationSelected)="OnConversationSelected($event)"
                 (DashboardSelected)="OnDashboardSelected($event)"
@@ -204,6 +217,8 @@ export type DesktopWindowSurfaceMode =
             } @else {
               <mj-desktop-connect-screen
                 [State]="state"
+                [attr.inert]="IsHardUpdateGateActive(state) ? '' : null"
+                [attr.aria-hidden]="IsHardUpdateGateActive(state) ? 'true' : null"
                 (DiscoverRequested)="OnDiscoverServer($event)"
                 (ProviderLoginRequested)="OnProviderLogin($event)"
                 (LocalDevSignInRequested)="OnLocalDevSignIn($event)"
@@ -220,16 +235,27 @@ export type DesktopWindowSurfaceMode =
                   (Cancelled)="OnScreenPickerCancelled($event)"
                 ></mj-desktop-screen-picker-modal>
               }
-              @if (PendingControlConsent$ | async; as consentLease) {
-                <mj-desktop-control-consent-modal
-                  [Lease]="consentLease"
-                  [MdmPermissionCeiling]="ControlBridge.CurrentState.MdmPermissionCeiling"
-                  [MdmMaxLeaseDurationMs]="ControlBridge.CurrentState.MdmMaxLeaseDurationMs"
-                  [Platform]="state.Platform"
-                  (Approved)="OnControlConsentApproved($event)"
-                  (Denied)="OnControlConsentDenied($event)"
-                ></mj-desktop-control-consent-modal>
+              @if (state.DesktopControlEnabled) {
+                @if (PendingControlConsent$ | async; as consentLease) {
+                  <mj-desktop-control-consent-modal
+                    [Lease]="consentLease"
+                    [MdmPermissionCeiling]="ControlBridge.CurrentState.MdmPermissionCeiling"
+                    [MdmMaxLeaseDurationMs]="ControlBridge.CurrentState.MdmMaxLeaseDurationMs"
+                    [Platform]="state.Platform"
+                    (Approved)="OnControlConsentApproved($event)"
+                    (Denied)="OnControlConsentDenied($event)"
+                  ></mj-desktop-control-consent-modal>
+                }
               }
+            }
+
+            @if (IsHardUpdateGateActive(state)) {
+              <mj-desktop-hard-update-modal
+                [State]="state"
+                (ApplyUpdateClicked)="OnApplyUpdate()"
+                (CheckAndDownloadClicked)="OnCheckAndDownloadUpdate()"
+                (OpenExternalClicked)="OnOpenUpdateReleaseNotes($event)"
+              ></mj-desktop-hard-update-modal>
             }
           </div>
         }
@@ -367,7 +393,7 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
       void this.StateService.Initialize();
       this.subscriptions.add(
         this.State$.subscribe((state) => {
-          this.syncCompanionSummary(state);
+          void this.syncCompanionSummary(state);
           if (state.UpdateSnapshot?.status === 'ready-to-apply') {
             const targetVersion = state.UpdateSnapshot.targetVersion ?? '__ready__';
             if (targetVersion !== this.lastReadyUpdateVersion) {
@@ -413,8 +439,21 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
     void this.StateService.SignOut();
   }
 
+  public IsHardUpdateGateActive(state: DesktopShellViewState): boolean {
+    return Boolean(state.ForceUpdateRequired || state.UpdateSnapshot?.status === 'store-upgrade-required');
+  }
+
   public OnApplyUpdate(): void {
     void this.StateService.ApplyDesktopUpdate();
+  }
+
+  public OnCheckAndDownloadUpdate(): void {
+    void this.runCheckAndDownloadUpdate();
+  }
+
+  private async runCheckAndDownloadUpdate(): Promise<void> {
+    await this.syncCompanionSummary(this.StateService.Snapshot);
+    await this.StateService.CheckForDesktopUpdates();
   }
 
   public OnDismissUpdateBanner(): void {
@@ -546,14 +585,29 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
     this.StateService.ClearVoiceSessionRequest();
   }
 
-  private syncCompanionSummary(state: DesktopShellViewState): void {
+  private async syncCompanionSummary(state: DesktopShellViewState): Promise<void> {
     if (!this.CompanionBridge.IsAvailable || state.IsTearOffWindow) {
       return;
     }
-    void this.CompanionBridge.UpdateCompanionSummary({
+    const brandLogos: Record<string, string> = {};
+    if (state.EffectiveLogos.lightMarkURL) {
+      brandLogos['lightMarkURL'] = state.EffectiveLogos.lightMarkURL;
+    }
+    if (state.EffectiveLogos.darkMarkURL) {
+      brandLogos['darkMarkURL'] = state.EffectiveLogos.darkMarkURL;
+    }
+    if (state.EffectiveLogos.wordmarkURL) {
+      brandLogos['wordmarkURL'] = state.EffectiveLogos.wordmarkURL;
+    }
+    if (state.EffectiveLogos.monochromeURL) {
+      brandLogos['monochromeURL'] = state.EffectiveLogos.monochromeURL;
+    }
+    await this.CompanionBridge.UpdateCompanionSummary({
       ConnectionStatus: state.ConnectionStatus,
       Theme: state.Theme,
       ServerUrl: state.ServerUrl,
+      ...(state.EffectiveDisplayName ? { BrandDisplayName: state.EffectiveDisplayName } : {}),
+      ...(Object.keys(brandLogos).length > 0 ? { BrandLogos: brandLogos } : {}),
       ...(state.CurrentUser?.Name ? { UserName: state.CurrentUser.Name } : {}),
       ...(state.SelectedAgentId ? { SelectedAgentId: state.SelectedAgentId } : {}),
       ...(state.SelectedAgentName ? { SelectedAgentName: state.SelectedAgentName } : {}),

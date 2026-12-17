@@ -71,6 +71,7 @@ import type { DesktopAppShell, DesktopNavigationState, QuickSummonSubmitPayload,
 import {
     SerializeCompanionSummaryState,
     SerializeRealtimeMiniBarState,
+    type CompanionBrandLogos,
     type CompanionRecentItem,
     type DesktopCompanionSummaryState,
     type DesktopRealtimeMiniBarController,
@@ -78,6 +79,7 @@ import {
     type RealtimeMiniBarConnectionStatus,
     type RealtimeMiniBarState,
 } from './desktop-companion-windows.js';
+import { IsSafeDesktopLogoUrl } from './desktop-runtime-policy.js';
 import type {
     DesktopDisplayPickerDismissedPayload,
     DesktopDisplayPickerRequestPayload,
@@ -1603,12 +1605,17 @@ function parseCompanionSummaryPatch(payload: RuntimeValue): Partial<DesktopCompa
     const agentsRaw = Reflect.get(payload, 'AvailableAgents');
     const threadsRaw = Reflect.get(payload, 'RecentThreads');
     const notificationsRaw = Reflect.get(payload, 'RecentNotifications');
+    const brandLogosRaw = Reflect.get(payload, 'BrandLogos');
     return {
         ...(connectionStatus ? { ConnectionStatus: connectionStatus } : {}),
         ...(theme ? { Theme: theme } : {}),
         ...(expectOptionalString(payload, 'ServerUrl', 'ServerUrl') !== undefined
             ? { ServerUrl: expectOptionalString(payload, 'ServerUrl', 'ServerUrl') }
             : {}),
+        ...(expectOptionalString(payload, 'BrandDisplayName', 'BrandDisplayName') !== undefined
+            ? { BrandDisplayName: expectOptionalString(payload, 'BrandDisplayName', 'BrandDisplayName') }
+            : {}),
+        ...(brandLogosRaw !== undefined ? { BrandLogos: parseCompanionBrandLogos(brandLogosRaw) } : {}),
         ...(expectOptionalString(payload, 'UserName', 'UserName') !== undefined
             ? { UserName: expectOptionalString(payload, 'UserName', 'UserName') }
             : {}),
@@ -1624,6 +1631,22 @@ function parseCompanionSummaryPatch(payload: RuntimeValue): Partial<DesktopCompa
             ? { RecentNotifications: parseCompanionRecentItems(notificationsRaw, 'RecentNotifications') }
             : {}),
         ...(unread !== undefined ? { UnreadNotificationCount: unread } : {}),
+    };
+}
+
+function parseCompanionBrandLogos(raw: RuntimeValue): CompanionBrandLogos {
+    if (!IsPlainObject(raw)) {
+        throw new DesktopSecurityError('Invalid IPC payload: "BrandLogos" must be an object.');
+    }
+    const light = Reflect.get(raw, 'lightMarkURL');
+    const dark = Reflect.get(raw, 'darkMarkURL');
+    const wordmark = Reflect.get(raw, 'wordmarkURL');
+    const mono = Reflect.get(raw, 'monochromeURL');
+    return {
+        ...(IsSafeDesktopLogoUrl(light) ? { lightMarkURL: light.trim() } : {}),
+        ...(IsSafeDesktopLogoUrl(dark) ? { darkMarkURL: dark.trim() } : {}),
+        ...(IsSafeDesktopLogoUrl(wordmark) ? { wordmarkURL: wordmark.trim() } : {}),
+        ...(IsSafeDesktopLogoUrl(mono) ? { monochromeURL: mono.trim() } : {}),
     };
 }
 
