@@ -115,6 +115,7 @@ export interface ElectronWebPreferences {
     readonly WebSecurity: true;
     readonly AllowRunningInsecureContent: false;
     readonly Preload?: string;
+    readonly AdditionalArguments?: readonly string[];
 }
 
 /** Native window visual style mode for custom Electron titlebars and HUDs. */

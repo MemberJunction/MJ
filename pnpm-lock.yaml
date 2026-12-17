@@ -12582,6 +12582,9 @@ importers:
       '@types/node':
         specifier: 24.10.11
         version: 24.10.11
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
       typescript:
         specifier: ~5.9.0
         version: 5.9.3

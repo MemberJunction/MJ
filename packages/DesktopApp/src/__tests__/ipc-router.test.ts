@@ -1,6 +1,7 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { JsonValue, WidgetOpenRecordRequest } from '@memberjunction/interactive-component-types';
 import { ElectronUpdateHostAdapter } from '../adapters/electron-update-host-adapter.js';
@@ -12,7 +13,9 @@ import {
     CreateElectronAutoUpdaterHost,
     CreateElectronIpcMainHost,
     DEFAULT_PREVIEW_SHELL_URL,
+    IsExecutedAsElectronMainEntry,
     ParseDesktopLaunchArgs,
+    ResolveDefaultPreloadScriptPath,
     StartDesktopElectronApp,
     type RawElectronAutoUpdater,
     type RawElectronIpcMain,
@@ -24,7 +27,10 @@ import {
     DESKTOP_INVOKE_IPC_CHANNELS,
     RegisterDesktopIpcHandlers,
 } from '../main/ipc-router.js';
-import { LocalAssetProtocolHandler } from '../main/local-asset-protocol.js';
+import {
+    DEFAULT_SHELL_CONTENT_SECURITY_POLICY,
+    LocalAssetProtocolHandler,
+} from '../main/local-asset-protocol.js';
 import {
     DesktopDeepLinkRouter,
     DesktopNotificationManager,
@@ -35,11 +41,13 @@ import {
     DESKTOP_BRIDGE_GLOBAL_KEY,
     DESKTOP_IPC_CHANNELS,
     DesktopSecurityError,
+    PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX,
     RegisterDesktopPreloadBridge,
     type DesktopPreloadBridgeApi,
 } from '../preload/desktop-preload-bridge.js';
 import {
     BootstrapElectronPreload,
+    BootstrapElectronPreloadSync,
     ResolvePreloadFrameContext,
     type RawElectronPreloadModule,
 } from '../preload/electron-preload.js';
@@ -500,6 +508,35 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         expect(exposed.get(DESKTOP_BRIDGE_GLOBAL_KEY)).toBe(api);
         expect(Object.isFrozen(api)).toBe(true);
         expect(await api.Auth.HasSession()).toBe(true);
+
+        // Allowlisted dev --url origin propagated via additionalArguments exposes frozen bridge synchronously
+        const devExposed = new Map<string, object>();
+        const devPreloadMod: RawElectronPreloadModule = {
+            ContextBridge: {
+                exposeInMainWorld: (apiKey, exposedApi) => {
+                    devExposed.set(apiKey, exposedApi);
+                },
+            },
+            IpcRenderer: preloadMod.IpcRenderer,
+        };
+        const devApi = BootstrapElectronPreloadSync({
+            ElectronModule: devPreloadMod,
+            Platform: 'darwin',
+            Argv: ['electron', '--type=renderer', `${PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX}http://127.0.0.1:4201`],
+            FrameContext: { Origin: 'http://127.0.0.1:4201', IsTopFrame: true, Href: 'http://127.0.0.1:4201/' },
+        });
+        expect(devExposed.get(DESKTOP_BRIDGE_GLOBAL_KEY)).toBe(devApi);
+        expect(Object.isFrozen(devApi)).toBe(true);
+
+        // Nested opaque iframe under allowlisted dev origin is still denied bridge access
+        expect(() =>
+            BootstrapElectronPreloadSync({
+                ElectronModule: devPreloadMod,
+                Platform: 'darwin',
+                Argv: ['electron', `${PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX}http://127.0.0.1:4201`],
+                FrameContext: { Origin: 'null', IsTopFrame: false, Href: 'about:srcdoc' },
+            })
+        ).toThrow(DesktopSecurityError);
     });
 
     it('parses CLI flags, binds Electron*Host adapters, enforces ipcMain sender origin, and captures PNG smoke screenshot', async () => {
@@ -668,7 +705,7 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         expect(quitCount).toBe(1);
         expect(bootResult.IpcRouter.IsDisposed()).toBe(true);
 
-        // Verify BrowserWindow enforced hardened webPreferences
+        // Verify BrowserWindow enforced hardened webPreferences and .cjs preload path
         const firstWinOpts = capturedWindowOptions[0];
         const webPrefs = Reflect.get(firstWinOpts, 'webPreferences');
         expect(Reflect.get(webPrefs, 'contextIsolation')).toBe(true);
@@ -676,8 +713,10 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         expect(Reflect.get(webPrefs, 'sandbox')).toBe(true);
         expect(Reflect.get(webPrefs, 'webSecurity')).toBe(true);
         expect(Reflect.get(webPrefs, 'allowRunningInsecureContent')).toBe(false);
+        expect(String(Reflect.get(webPrefs, 'preload'))).toMatch(/electron-preload\.cjs$/);
+        expect(ResolveDefaultPreloadScriptPath()).toMatch(/electron-preload\.cjs$/);
 
-        // Verify app:// protocol serves tokens.css and desktop-preview.html offline with SRI header
+        // Verify app:// protocol serves tokens.css, desktop-preview.html (with strict CSP), and desktop-preview.js offline
         const appHandler = protocolHandlers.get('app');
         expect(appHandler).toBeDefined();
         const cssResp = await appHandler!(new Request('app://mj-libs/ui/tokens.css'));
@@ -687,6 +726,89 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         const htmlResp = await appHandler!(new Request('app://mj-shell/desktop-preview.html'));
         expect(htmlResp.status).toBe(200);
         expect(htmlResp.headers.get('Content-Type')).toContain('text/html');
+        expect(htmlResp.headers.get('Content-Security-Policy')).toBe(DEFAULT_SHELL_CONTENT_SECURITY_POLICY);
+
+        const jsResp = await appHandler!(new Request('app://mj-shell/desktop-preview.js'));
+        expect(jsResp.status).toBe(200);
+        expect(jsResp.headers.get('Content-Type')).toContain('javascript');
+        expect(jsResp.headers.get('X-MJ-SRI-Verified')).toMatch(/^sha384-/);
+
+        // Verify --url dev origin propagates unified allowlist into webPreferences.additionalArguments and ipcMain
+        capturedWindowOptions.length = 0;
+        const devBootResult = await StartDesktopElectronApp({
+            Argv: ['--url=http://127.0.0.1:4291/'],
+            ElectronModule: mockElectron,
+            UserDataDir: tmpDir,
+        });
+        const devWebPrefs = Reflect.get(capturedWindowOptions[0], 'webPreferences');
+        expect(Reflect.get(devWebPrefs, 'additionalArguments')).toEqual([
+            `${PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX}http://127.0.0.1:4291`,
+        ]);
+        const devIpcHandler = ipcHandlers.get(DESKTOP_IPC_CHANNELS.AuthHasSession);
+        expect(devIpcHandler).toBeDefined();
+        const devFrame = { origin: 'http://127.0.0.1:4291' };
+        expect(await devIpcHandler!({ senderFrame: devFrame, sender: { mainFrame: devFrame } })).toBe(false);
+        await expect(
+            devIpcHandler!({ senderFrame: { origin: 'https://evil.example.com' } })
+        ).rejects.toThrow(DesktopSecurityError);
+        devBootResult.Dispose();
+    });
+
+    it('detects Electron main entrypoint resiliently when Playwright prepends inspector flags', () => {
+        const fakePkgRoot = resolve('/tmp/mj-desktop-entry-test');
+        const fakeEntryPath = resolve(fakePkgRoot, 'dist', 'main', 'electron-main.js');
+        const fakeModuleUrl = pathToFileURL(fakeEntryPath).href;
+        const electronVersions = { electron: '35.0.0', node: '22.14.0' };
+
+        // Standard direct Electron launch
+        expect(
+            IsExecutedAsElectronMainEntry(['/usr/bin/electron', fakeEntryPath, '--preview'], fakeModuleUrl, electronVersions)
+        ).toBe(true);
+
+        // Playwright _electron.launch() prepends --inspect=0 and --remote-debugging-port=0
+        expect(
+            IsExecutedAsElectronMainEntry(
+                ['/usr/bin/electron', '--inspect=0', '--remote-debugging-port=0', fakeEntryPath, '--preview'],
+                fakeModuleUrl,
+                electronVersions
+            )
+        ).toBe(true);
+
+        // Package directory launch (electron packages/DesktopApp)
+        expect(
+            IsExecutedAsElectronMainEntry(
+                ['/usr/bin/electron', '--inspect=0', fakePkgRoot, '--preview'],
+                fakeModuleUrl,
+                electronVersions
+            )
+        ).toBe(true);
+
+        // Plain Node / Vitest without process.versions.electron returns false
+        expect(
+            IsExecutedAsElectronMainEntry(['/usr/bin/node', fakeEntryPath], fakeModuleUrl, { node: '24.14.1' })
+        ).toBe(false);
+
+        // Different entry script importing electron-main.js returns false
+        expect(
+            IsExecutedAsElectronMainEntry(
+                ['/usr/bin/electron', '--inspect=0', resolve('/tmp/other-app/index.js')],
+                fakeModuleUrl,
+                electronVersions
+            )
+        ).toBe(false);
+    });
+
+    it('emits a self-contained CommonJS preload bundle with zero ESM imports and zero Node built-in requires', () => {
+        const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+        const cjsBundlePath = resolve(pkgRoot, 'dist', 'preload', 'electron-preload.cjs');
+        if (!existsSync(cjsBundlePath)) {
+            return;
+        }
+        const bundle = readFileSync(cjsBundlePath, 'utf8');
+        expect(bundle).not.toMatch(/^\s*(?:import|export)\s+/m);
+        expect(bundle).toContain('require("electron")');
+        expect(bundle).not.toMatch(/require\(["']node:/);
+        expect(bundle).not.toMatch(/require\(["'](?:fs|os|tty|crypto|child_process)["']\)/);
     });
 
     it('forwards --url, --preview, and --capture-screenshot cleanly in scripts/launch-electron.mjs', async () => {

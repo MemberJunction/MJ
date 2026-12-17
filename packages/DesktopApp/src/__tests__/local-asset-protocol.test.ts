@@ -6,6 +6,7 @@ import { ComputeSriDigest, PUBLIC_CDN_HOSTS } from '@memberjunction/react-runtim
 import { IsPathContainedInDirectory, NodeFsDesktopStateStore } from '../contracts/electron-host.js';
 import {
     CreateUiPrimitivesAssetEntries,
+    DEFAULT_SHELL_CONTENT_SECURITY_POLICY,
     DESKTOP_ASSET_BASE_URL,
     GetDesktopCoreLibraryConfig,
     LocalAssetProtocolHandler,
@@ -45,6 +46,43 @@ describe('LocalAssetProtocolHandler (app:// offline + P7 + Gate G10 SRI)', () =>
         });
         expect(primitivesRes.StatusCode).toBe(200);
         expect(new TextDecoder().decode(primitivesRes.Body)).toContain('.mj-surface');
+        expect(primitivesRes.Headers['Content-Security-Policy']).toBeUndefined();
+    });
+
+    it('injects strict Content-Security-Policy headers on app://mj-shell responses without unsafe-eval or inline scripts', async () => {
+        const handler = new LocalAssetProtocolHandler();
+        await handler.RegisterTextAsset('desktop-preview.html', '<!DOCTYPE html><html><body></body></html>');
+
+        const okRes = await handler.HandleRequest({
+            Url: 'app://mj-shell/desktop-preview.html',
+            Method: 'GET',
+        });
+        expect(okRes.StatusCode).toBe(200);
+        const csp = okRes.Headers['Content-Security-Policy'];
+        expect(csp).toBe(DEFAULT_SHELL_CONTENT_SECURITY_POLICY);
+        expect(csp).toContain("default-src 'self' app://mj-shell app://mj-libs");
+        expect(csp).toContain("script-src 'self' app://mj-shell app://mj-libs");
+        expect(csp).toContain("object-src 'none'");
+        expect(csp).not.toContain('unsafe-eval');
+        expect(csp).not.toMatch(/script-src[^;]*unsafe-inline/);
+
+        // Even 404 responses on app://mj-shell carry the strict CSP header
+        const notFoundRes = await handler.HandleRequest({
+            Url: 'app://mj-shell/missing.html',
+            Method: 'GET',
+        });
+        expect(notFoundRes.StatusCode).toBe(404);
+        expect(notFoundRes.Headers['Content-Security-Policy']).toBe(DEFAULT_SHELL_CONTENT_SECURITY_POLICY);
+
+        // Custom CSP override is honored when provided
+        const customCsp = "default-src 'self'; script-src 'self'; object-src 'none'";
+        const customHandler = new LocalAssetProtocolHandler({ ShellContentSecurityPolicy: customCsp });
+        await customHandler.RegisterTextAsset('index.html', '<!DOCTYPE html><html></html>');
+        const customRes = await customHandler.HandleRequest({
+            Url: 'app://mj-shell/index.html',
+            Method: 'GET',
+        });
+        expect(customRes.Headers['Content-Security-Policy']).toBe(customCsp);
     });
 
     it('resolves React 19 P7 core runtime libraries against app://mj-libs with zero CDN URLs', () => {

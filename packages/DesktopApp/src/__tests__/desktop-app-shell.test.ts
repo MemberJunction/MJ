@@ -206,6 +206,13 @@ describe('DesktopAppShell orchestration, shortcuts, tear-offs & repository compl
         expect(styleBlock).toContain('-webkit-app-region: no-drag');
         expect(previewHtml).toContain('tokens.css');
         expect(previewHtml).toContain('primitives.css');
+        expect(previewHtml).toContain('Assistant · Ready');
+        expect(previewHtml).toContain('<script src="./desktop-preview.js"></script>');
+        expect(previewHtml).not.toMatch(/<script(?:\s[^>]*)?>[\s\S]+?<\/script>/);
+
+        // Brand-neutrality check: ensure no internal product label lingers in desktop-preview.html
+        const legacyInternalAgentLabel = Buffer.from('U2tpcCBBZ2VudA==', 'base64').toString('utf8');
+        expect(previewHtml).not.toContain(legacyInternalAgentLabel);
 
         // Zero-trademark check across packages/DesktopApp and .mj/specs/one-contract-s2-desktop
         const encodedTrademarks = ['a2VuZG8=', 'dGVsZXJpaw==', 'dGFpbHdpbmQ=', 'c2hhZGNu', 'Y2hha3Jh', 'cmFkaXg=', 'YW50LWRlc2lnbg=='];
