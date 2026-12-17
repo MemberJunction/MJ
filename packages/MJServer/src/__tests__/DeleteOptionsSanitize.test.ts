@@ -75,6 +75,16 @@ describe('DeleteOptionsInput.SanitizeFromWire', () => {
         expect(logErrorCalls[0]).toContain('attacker@example.test');
     });
 
+    it('forces a client-supplied IsChildCascadeDelete:true back to false and logs the attempt', () => {
+        const sanitized = DeleteOptionsInput.SanitizeFromWire(
+            wireOptions({ IsChildCascadeDelete: true }), 'Meetings', 'attacker@example.test'
+        );
+        expect(sanitized.IsChildCascadeDelete).toBe(false);
+        expect(logErrorCalls).toHaveLength(1);
+        expect(logErrorCalls[0]).toContain('IsChildCascadeDelete');
+        expect(logErrorCalls[0]).toContain('Meetings');
+    });
+
     it('leaves every OTHER wire-safe option untouched while stripping SkipRecordChanges and ReplayOnly', () => {
         const sanitized = DeleteOptionsInput.SanitizeFromWire(
             wireOptions({ SkipRecordChanges: true, SkipEntityActions: true, ReplayOnly: true, IsParentEntityDelete: true }),

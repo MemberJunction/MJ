@@ -1,0 +1,298 @@
+import 'reflect-metadata';
+import { describe, it, expect, vi } from 'vitest';
+import {
+    DatabaseProviderBase,
+    EntityInfo,
+    EntityPermissionType,
+    RowLevelSecurityFilterInfo,
+    UserInfo,
+} from '@memberjunction/core';
+import type {
+    DeleteSQLResult,
+    QueryExecutionSpec,
+    RunQueryResult,
+    RunViewParams,
+    RunViewResult,
+    SaveSQLResult,
+} from '@memberjunction/core';
+import { ISAEntityResolver } from '../resolvers/ISAEntityResolver.js';
+import type { AppContext, UserPayload } from '../types.js';
+
+const PARENT_ID = 'E0000000-0000-0000-0000-000000000101';
+const CHILD_READABLE_ID = 'E0000000-0000-0000-0000-000000000102';
+const CHILD_RESTRICTED_ID = 'E0000000-0000-0000-0000-000000000103';
+const USER_ROLE_ID = 'B0000000-0000-0000-0000-000000000101';
+const ADMIN_ROLE_ID = 'B0000000-0000-0000-0000-000000000102';
+const USER_ID = 'C0000000-0000-0000-0000-000000000101';
+const RECORD_ID = '11111111-1111-1111-1111-111111111111';
+
+interface MockEntitySpec {
+    id: string;
+    name: string;
+    parentId?: string | null;
+    isParentType?: boolean;
+    canReadRoles?: string[];
+    readRowFilter?: string;
+}
+
+function makeEntity(spec: MockEntitySpec): EntityInfo {
+    const entity = new EntityInfo({
+        ID: spec.id,
+        Name: spec.name,
+        SchemaName: 'dbo',
+        BaseTable: spec.name.replace(/\s+/g, ''),
+        BaseView: `vw${spec.name.replace(/\s+/g, '')}`,
+        ParentID: spec.parentId ?? null,
+        Permissions: (spec.canReadRoles ?? []).map((roleId, idx) => ({
+            ID: `perm-${spec.id}-${idx}`,
+            EntityID: spec.id,
+            RoleID: roleId,
+            CanRead: true,
+            CanCreate: false,
+            CanUpdate: false,
+            CanDelete: false,
+            Type: 'Allow',
+        })),
+        Fields: [
+            {
+                ID: `pk-${spec.id}`,
+                EntityID: spec.id,
+                Sequence: 1,
+                Name: 'ID',
+                Type: 'uniqueidentifier',
+                IsPrimaryKey: true,
+                NeedsQuotes: true,
+            },
+        ],
+    });
+    if (spec.isParentType !== undefined) {
+        Object.defineProperty(entity, 'IsParentType', {
+            value: spec.isParentType,
+            configurable: true,
+        });
+    }
+    if (spec.readRowFilter !== undefined) {
+        vi.spyOn(entity, 'GetEffectiveRowFilterWhereClause').mockImplementation(
+            (_user: UserInfo, type: EntityPermissionType) =>
+                type === EntityPermissionType.Read ? spec.readRowFilter! : ''
+        );
+    }
+    return entity;
+}
+
+class MockISAProvider extends DatabaseProviderBase {
+    public readonly FindSingleSpy = vi.fn();
+    public readonly FindManySpy = vi.fn();
+    public readonly RunViewSpy = vi.fn();
+    private readonly _entities: EntityInfo[];
+
+    constructor(entities: EntityInfo[]) {
+        super();
+        this._entities = entities;
+    }
+
+    public override get Entities(): EntityInfo[] {
+        return this._entities;
+    }
+
+    public override get RowLevelSecurityFilters(): RowLevelSecurityFilterInfo[] {
+        return [];
+    }
+
+    public override async FindISAChildEntity(
+        entityInfo: EntityInfo,
+        recordPKValue: string,
+        contextUser?: UserInfo
+    ): Promise<{ ChildEntityName: string } | null> {
+        return this.FindSingleSpy(entityInfo, recordPKValue, contextUser);
+    }
+
+    public override async FindISAChildEntities(
+        entityInfo: EntityInfo,
+        recordPKValue: string,
+        contextUser?: UserInfo
+    ): Promise<{ ChildEntityName: string }[]> {
+        return this.FindManySpy(entityInfo, recordPKValue, contextUser);
+    }
+
+    public override async RunView<T = Record<string, unknown>>(
+        params: RunViewParams,
+        contextUser?: UserInfo
+    ): Promise<RunViewResult<T>> {
+        return this.RunViewSpy(params, contextUser);
+    }
+
+    async ExecuteSQL<T>(): Promise<Array<T>> { return []; }
+    protected get UUIDFunctionPattern(): RegExp { return /^newid\(\)$/i; }
+    protected get DBDefaultFunctionPattern(): RegExp { return /^getdate\(\)$/i; }
+    public QuoteIdentifier(name: string): string { return `[${name}]`; }
+    public QuoteSchemaAndView(schema: string, obj: string): string { return `[${schema}].[${obj}]`; }
+    protected BuildChildDiscoverySQL(): string { return ''; }
+    protected BuildHardLinkDependencySQL(): string { return ''; }
+    protected BuildSoftLinkDependencySQL(): string { return ''; }
+    protected async GenerateSaveSQL(): Promise<SaveSQLResult> { return { fullSQL: '' }; }
+    protected GenerateDeleteSQL(): DeleteSQLResult { return { fullSQL: '' }; }
+    protected BuildRecordChangeSQL(): { sql: string; parameters?: unknown[] } | null { return null; }
+    protected BuildSiblingRecordChangeSQL(): string { return ''; }
+    async BeginTransaction(): Promise<void> {}
+    async CommitTransaction(): Promise<void> {}
+    async RollbackTransaction(): Promise<void> {}
+    protected async InternalExecuteQueryFromSpec(_spec: QueryExecutionSpec): Promise<RunQueryResult> {
+        throw new Error('Not supported.');
+    }
+}
+
+function makeUser(roleIds: string[]): UserInfo {
+    return new UserInfo(null, {
+        ID: USER_ID,
+        Name: 'Test User',
+        Email: 'user@example.com',
+        IsActive: true,
+        UserRoles: roleIds.map((roleId) => ({
+            UserID: USER_ID,
+            RoleID: roleId,
+            Role: roleId === ADMIN_ROLE_ID ? 'Admin' : 'Standard',
+        })),
+    });
+}
+
+function makeContext(provider: MockISAProvider, user?: UserInfo): AppContext {
+    const userPayload: UserPayload | undefined = user
+        ? { email: user.Email, userRecord: user, sessionId: 'sess-1' }
+        : undefined;
+    return {
+        dataSource: undefined,
+        dataSources: [],
+        providers: [{ provider, type: 'Read-Only' }],
+        userPayload,
+    } as unknown as AppContext;
+}
+
+describe('ISAEntityResolver', () => {
+    const resolver = new ISAEntityResolver();
+
+    it('refuses unauthenticated callers on both single and plural queries without invoking provider discovery', async () => {
+        const parent = makeEntity({ id: PARENT_ID, name: 'Products', isParentType: true, canReadRoles: [USER_ROLE_ID] });
+        const provider = new MockISAProvider([parent]);
+        const anonCtx = makeContext(provider, undefined);
+
+        const single = await resolver.FindISAChildEntity('NonExistentOrReal', RECORD_ID, anonCtx);
+        const plural = await resolver.FindISAChildEntities('Products', RECORD_ID, anonCtx);
+
+        expect(single).toEqual({ Success: false, ErrorMessage: 'Authentication required' });
+        expect(plural).toEqual({ Success: false, ErrorMessage: 'Authentication required' });
+        expect(provider.FindSingleSpy).not.toHaveBeenCalled();
+        expect(provider.FindManySpy).not.toHaveBeenCalled();
+    });
+
+    it('refuses callers lacking CanRead on the parent entity', async () => {
+        const parent = makeEntity({ id: PARENT_ID, name: 'Products', isParentType: true, canReadRoles: [ADMIN_ROLE_ID] });
+        const provider = new MockISAProvider([parent]);
+        const standardUser = makeUser([USER_ROLE_ID]);
+
+        const single = await resolver.FindISAChildEntity('Products', RECORD_ID, makeContext(provider, standardUser));
+        const plural = await resolver.FindISAChildEntities('Products', RECORD_ID, makeContext(provider, standardUser));
+
+        expect(single.Success).toBe(false);
+        expect(single.ErrorMessage).toContain('does not have read permission');
+        expect(plural.Success).toBe(false);
+        expect(plural.ErrorMessage).toContain('does not have read permission');
+        expect(provider.FindSingleSpy).not.toHaveBeenCalled();
+        expect(provider.FindManySpy).not.toHaveBeenCalled();
+    });
+
+    it('returns readable child and withholds unreadable child on FindISAChildEntity', async () => {
+        const parent = makeEntity({ id: PARENT_ID, name: 'Products', isParentType: true, canReadRoles: [USER_ROLE_ID] });
+        const readableChild = makeEntity({ id: CHILD_READABLE_ID, name: 'Meetings', parentId: PARENT_ID, canReadRoles: [USER_ROLE_ID] });
+        const restrictedChild = makeEntity({ id: CHILD_RESTRICTED_ID, name: 'InternalContracts', parentId: PARENT_ID, canReadRoles: [ADMIN_ROLE_ID] });
+        const provider = new MockISAProvider([parent, readableChild, restrictedChild]);
+        const user = makeUser([USER_ROLE_ID]);
+
+        provider.FindSingleSpy.mockResolvedValueOnce({ ChildEntityName: 'Meetings' });
+        const okRes = await resolver.FindISAChildEntity('Products', RECORD_ID, makeContext(provider, user));
+        expect(okRes).toEqual({ Success: true, ChildEntityName: 'Meetings' });
+        expect(provider.RunViewSpy).not.toHaveBeenCalled();
+
+        provider.FindSingleSpy.mockResolvedValueOnce({ ChildEntityName: 'InternalContracts' });
+        const hiddenRes = await resolver.FindISAChildEntity('Products', RECORD_ID, makeContext(provider, user));
+        expect(hiddenRes).toEqual({ Success: true });
+        expect(hiddenRes.ChildEntityName).toBeUndefined();
+    });
+
+    it('filters unreadable children out of FindISAChildEntities results', async () => {
+        const parent = makeEntity({ id: PARENT_ID, name: 'Persons', isParentType: true, canReadRoles: [USER_ROLE_ID] });
+        const readableChild = makeEntity({ id: CHILD_READABLE_ID, name: 'Members', parentId: PARENT_ID, canReadRoles: [USER_ROLE_ID] });
+        const restrictedChild = makeEntity({ id: CHILD_RESTRICTED_ID, name: 'PayrollProfiles', parentId: PARENT_ID, canReadRoles: [ADMIN_ROLE_ID] });
+        const provider = new MockISAProvider([parent, readableChild, restrictedChild]);
+        const user = makeUser([USER_ROLE_ID]);
+
+        provider.FindManySpy.mockResolvedValueOnce([
+            { ChildEntityName: 'Members' },
+            { ChildEntityName: 'PayrollProfiles' },
+        ]);
+
+        const res = await resolver.FindISAChildEntities('Persons', RECORD_ID, makeContext(provider, user));
+        expect(res).toEqual({ Success: true, ChildEntityNames: ['Members'] });
+    });
+
+    it('enforces row-level read visibility on parent and child when a read row filter applies', async () => {
+        const parent = makeEntity({
+            id: PARENT_ID,
+            name: 'Accounts',
+            isParentType: true,
+            canReadRoles: [USER_ROLE_ID],
+            readRowFilter: `OwnerID = '${USER_ID}'`,
+        });
+        const child = makeEntity({
+            id: CHILD_READABLE_ID,
+            name: 'VIPAccounts',
+            parentId: PARENT_ID,
+            canReadRoles: [USER_ROLE_ID],
+            readRowFilter: `OwnerID = '${USER_ID}'`,
+        });
+        const provider = new MockISAProvider([parent, child]);
+        const user = makeUser([USER_ROLE_ID]);
+
+        // Parent row hidden by RLS -> short-circuits with empty success, does not probe children
+        provider.RunViewSpy.mockResolvedValueOnce({ Success: true, Results: [] });
+        const hiddenParent = await resolver.FindISAChildEntity('Accounts', RECORD_ID, makeContext(provider, user));
+        expect(hiddenParent).toEqual({ Success: true });
+        expect(provider.FindSingleSpy).not.toHaveBeenCalled();
+
+        // Parent row visible, child row hidden by child's RLS -> omits child
+        provider.RunViewSpy
+            .mockResolvedValueOnce({ Success: true, Results: [{ ID: RECORD_ID }] })
+            .mockResolvedValueOnce({ Success: true, Results: [] });
+        provider.FindSingleSpy.mockResolvedValueOnce({ ChildEntityName: 'VIPAccounts' });
+        const hiddenChild = await resolver.FindISAChildEntity('Accounts', RECORD_ID, makeContext(provider, user));
+        expect(hiddenChild).toEqual({ Success: true });
+
+        // Both parent and child visible -> returns child name
+        provider.RunViewSpy
+            .mockResolvedValueOnce({ Success: true, Results: [{ ID: RECORD_ID }] })
+            .mockResolvedValueOnce({ Success: true, Results: [{ ID: RECORD_ID }] });
+        provider.FindSingleSpy.mockResolvedValueOnce({ ChildEntityName: 'VIPAccounts' });
+        const visible = await resolver.FindISAChildEntity('Accounts', RECORD_ID, makeContext(provider, user));
+        expect(visible).toEqual({ Success: true, ChildEntityName: 'VIPAccounts' });
+    });
+
+    it('sanitizes unexpected provider errors instead of exposing internal SQL messages', async () => {
+        const parent = makeEntity({ id: PARENT_ID, name: 'Products', isParentType: true, canReadRoles: [USER_ROLE_ID] });
+        const provider = new MockISAProvider([parent]);
+        const user = makeUser([USER_ROLE_ID]);
+
+        provider.FindSingleSpy.mockRejectedValueOnce(new Error('Invalid object name dbo.vwSecretInternalTable'));
+        provider.FindManySpy.mockRejectedValueOnce(new Error('permission denied for relation internal_secret'));
+
+        const single = await resolver.FindISAChildEntity('Products', RECORD_ID, makeContext(provider, user));
+        const plural = await resolver.FindISAChildEntities('Products', RECORD_ID, makeContext(provider, user));
+
+        expect(single.Success).toBe(false);
+        expect(single.ErrorMessage).toBe("Failed to resolve IS-A child entity for 'Products'");
+        expect(single.ErrorMessage).not.toContain('vwSecretInternalTable');
+
+        expect(plural.Success).toBe(false);
+        expect(plural.ErrorMessage).toBe("Failed to resolve IS-A child entities for 'Products'");
+        expect(plural.ErrorMessage).not.toContain('internal_secret');
+    });
+});

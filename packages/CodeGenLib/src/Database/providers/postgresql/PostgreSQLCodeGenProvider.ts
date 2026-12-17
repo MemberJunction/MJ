@@ -616,27 +616,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   DROP TABLE _vw_regen_deps;
   DROP TABLE _vw_regen_dep_oids;
   DROP TABLE _vw_regen_fn_deps;
-END $vw_regen$;
-${this.generateISAChildIncludeDeletedViewSQL(entity)}`;
-    }
-
-    /**
-     * For IS-A child entities in a soft-delete hierarchy, emits a PK-only view
-     * (`<BaseView>_IncludeDeleted`) so view-only runtime accounts can probe soft-deleted
-     * subtype rows without requiring table-level SELECT grants. Drops the view when the
-     * entity is no longer in a soft-delete hierarchy.
-     */
-    private generateISAChildIncludeDeletedViewSQL(entity: EntityInfo): string {
-        if (!entity.IsChildType || entity.PrimaryKeys.length === 0) {
-            return '';
-        }
-        const allViewName = entity.ISAChildIncludeDeletedViewName;
-        const quotedAllView = pgDialect.QuoteSchema(entity.SchemaName, allViewName);
-        if (!entity.HasSoftDeleteInHierarchy) {
-            return `DROP VIEW IF EXISTS ${quotedAllView};\n`;
-        }
-        const pkCols = entity.PrimaryKeys.map((pk: EntityFieldInfo) => pgDialect.QuoteIdentifier(pk.Name)).join(', ');
-        return `\nCREATE OR REPLACE VIEW ${quotedAllView}\nAS\nSELECT\n    ${pkCols}\nFROM\n    ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)};\n`;
+END $vw_regen$;`;
     }
 
     // ─── MATERIALIZATION ─────────────────────────────────────────────────
@@ -2087,14 +2067,7 @@ $$ LANGUAGE sql STABLE;
     /** @inheritdoc */
     generateViewPermissions(entity: EntityInfo): string {
         const viewName = this.getBaseViewName(entity);
-        let out = this.GenerateViewPermissionsForTarget(entity, entity.SchemaName, viewName);
-        if (entity.IsChildType && entity.HasSoftDeleteInHierarchy && entity.PrimaryKeys.length > 0) {
-            const extra = this.GenerateViewPermissionsForTarget(entity, entity.SchemaName, entity.ISAChildIncludeDeletedViewName);
-            if (extra) {
-                out = out ? `${out}\n${extra}` : extra;
-            }
-        }
-        return out;
+        return this.GenerateViewPermissionsForTarget(entity, entity.SchemaName, viewName);
     }
 
     /**
@@ -3505,7 +3478,11 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
 
         let deleteBody: string;
         if (entity.DeleteType === 'Hard') {
-            deleteBody = `    DELETE FROM ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}\n    WHERE ${whereClause};`;
+            const softISADescendants = this.getSoftISADescendantsBottomUp(entity);
+            const softDescendantPurgeSQL = softISADescendants.map(desc => {
+                return `    -- Mixed IS-A family (Hard parent -> Soft child): purge soft-deleted child row so Hard parent delete wins (#6805)\n    DELETE FROM ${pgDialect.QuoteSchema(desc.SchemaName, desc.BaseTable)}\n    WHERE ${whereClause}\n        AND ${pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName)} IS NOT NULL;\n`;
+            }).join('');
+            deleteBody = `${softDescendantPurgeSQL}    DELETE FROM ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}\n    WHERE ${whereClause};`;
         } else {
             deleteBody = `    UPDATE ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}
     SET ${pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName)} = NOW()

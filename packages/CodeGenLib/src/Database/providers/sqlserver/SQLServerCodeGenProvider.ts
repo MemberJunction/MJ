@@ -223,8 +223,6 @@ WHERE (${tableFilter})
             ExcludedBaseViewFieldNames(entity.Name, configInfo?.baseViewExcludedFields ?? [])
         );
 
-        const includeDeletedViewSQL = this.generateISAChildIncludeDeletedViewSQL(entity);
-
         return `
 ------------------------------------------------------------
 ----- BASE VIEW FOR ENTITY:      ${entity.Name}
@@ -242,25 +240,7 @@ SELECT
     ${baseTableSelect}${context.parentFieldsSelect}${context.relatedFieldsSelect.length > 0 ? ',' : ''}${context.relatedFieldsSelect}${context.rootFieldsSelect}
 FROM
     [${entity.SchemaName}].[${entity.BaseTable}] AS ${alias}${context.parentJoins ? '\n' + context.parentJoins : ''}${context.relatedFieldsJoins ? '\n' + context.relatedFieldsJoins : ''}${context.rootJoins}
-${whereClause}GO${includeDeletedViewSQL}`;
-    }
-
-    /**
-     * For IS-A child entities in a soft-delete hierarchy, emits a PK-only view
-     * (`<BaseView>_IncludeDeleted`) so view-only runtime accounts can probe soft-deleted
-     * subtype rows without requiring table-level SELECT grants. Drops the view when the
-     * entity is no longer in a soft-delete hierarchy (e.g. parent switched Soft -> Hard).
-     */
-    private generateISAChildIncludeDeletedViewSQL(entity: EntityInfo): string {
-        if (!entity.IsChildType || entity.PrimaryKeys.length === 0) {
-            return '';
-        }
-        const allViewName = entity.ISAChildIncludeDeletedViewName;
-        if (!entity.HasSoftDeleteInHierarchy) {
-            return `\nIF OBJECT_ID('[${entity.SchemaName}].[${allViewName}]', 'V') IS NOT NULL\n    DROP VIEW [${entity.SchemaName}].[${allViewName}];\nGO`;
-        }
-        const pkCols = entity.PrimaryKeys.map(pk => `[${pk.Name}]`).join(', ');
-        return `\n\nIF OBJECT_ID('[${entity.SchemaName}].[${allViewName}]', 'V') IS NOT NULL\n    DROP VIEW [${entity.SchemaName}].[${allViewName}];\nGO\n\nCREATE VIEW [${entity.SchemaName}].[${allViewName}]\nAS\nSELECT\n    ${pkCols}\nFROM\n    [${entity.SchemaName}].[${entity.BaseTable}]\nGO`;
+${whereClause}GO`;
     }
 
     // ─── MATERIALIZATION ─────────────────────────────────────────────────
@@ -637,7 +617,12 @@ ${updatedAtTrigger}
         ${entity.PrimaryKeys.map(k => `[${k.Name}] = @${k.CodeName}`).join(' AND ')}
 `;
         if (entity.DeleteType === 'Hard') {
-            deleteCode = `    DELETE FROM
+            const softISADescendants = this.getSoftISADescendantsBottomUp(entity);
+            const softDescendantPurgeSQL = softISADescendants.map(desc => {
+                const descWhere = entity.PrimaryKeys.map(k => `[${k.Name}] = @${k.CodeName}`).join(' AND ');
+                return `    -- Mixed IS-A family (Hard parent -> Soft child): purge soft-deleted child row so Hard parent delete wins (#6805)\n    DELETE FROM\n        [${desc.SchemaName}].[${desc.BaseTable}]\n    WHERE\n        ${descWhere}\n        AND [${EntityInfo.DeletedAtFieldName}] IS NOT NULL;\n\n`;
+            }).join('');
+            deleteCode = `${softDescendantPurgeSQL}    DELETE FROM
         [${entity.SchemaName}].[${entity.BaseTable}]
 ${deleteCode}`;
         } else {
@@ -1513,14 +1498,7 @@ GO
 
     /** @inheritdoc */
     generateViewPermissions(entity: EntityInfo): string {
-        let out = this.GenerateViewPermissionsForTarget(entity, entity.SchemaName, entity.BaseView);
-        if (entity.IsChildType && entity.HasSoftDeleteInHierarchy && entity.PrimaryKeys.length > 0) {
-            const extra = this.GenerateViewPermissionsForTarget(entity, entity.SchemaName, entity.ISAChildIncludeDeletedViewName);
-            if (extra) {
-                out = out ? `${out}\n${extra}` : extra;
-            }
-        }
-        return out;
+        return this.GenerateViewPermissionsForTarget(entity, entity.SchemaName, entity.BaseView);
     }
 
     /**

@@ -20,7 +20,7 @@ import {
 import { Subject, Subscription } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
 import { BaseEntity, EntityInfo, LogError, ValidationResult } from '@memberjunction/core';
-import { MJGlobal } from '@memberjunction/global';
+import { MJGlobal, ValidationErrorInfo, ValidationErrorType } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import type { BaseFormComponent } from '../base-form-component';
 import type { FormContext } from '../types/form-types';
@@ -159,17 +159,57 @@ export class MjFoldedSubtypeSectionComponent extends BaseAngularComponent implem
     /** Non-null when a saved record's subtype change conflicts with `OnSubtypeChange: 'Refuse'`. */
     public RefusalWarningMessage: string | null = null;
 
-    /** True when either a `UIDriver`, generated child fields, or a refusal warning should render. */
+    /** True when a `UIDriver`, generated child fields, refusal warning, or missing-required-subtype notice should render. */
     public get ShouldRenderSection(): boolean {
         if (!this.IsFoldEnabled) return false;
         if (this.ActiveUIDriverKey !== null) return true;
         if (this.RefusalWarningMessage !== null) return true;
+        if (this.MissingRequiredSubtype) return true;
         return this.ActiveChildRecord !== null && this.GeneratedFieldSpecs.length > 0;
     }
 
     /** Whether `FoldIntoForm` is enabled on the bound parent entity. */
     public get IsFoldEnabled(): boolean {
         return this._record?.EntityInfo?.SubtypeSelectorConfig?.FoldIntoForm === true;
+    }
+
+    /** Whether `RequireResolvedSubtype` is enabled on the bound parent entity. */
+    public get IsSubtypeRequired(): boolean {
+        return this._record?.EntityInfo?.SubtypeSelectorConfig?.RequireResolvedSubtype === true;
+    }
+
+    /**
+     * True when `RequireResolvedSubtype` is enabled and no subtype extension (neither a resolved
+     * child record nor a registered custom UI driver) is currently active.
+     */
+    public get MissingRequiredSubtype(): boolean {
+        return (
+            this.IsFoldEnabled &&
+            this.IsSubtypeRequired &&
+            this.ActiveChildRecord === null &&
+            this.ActiveUIDriverKey === null
+        );
+    }
+
+    /** Section indicators pushed to `<mj-collapsible-panel>` when a required subtype is missing in edit mode. */
+    public get SectionIndicators(): { ErrorCount: number } | null {
+        if (this.MissingRequiredSubtype && this.EditMode) {
+            return { ErrorCount: 1 };
+        }
+        return null;
+    }
+
+    /** Inline message shown when `RequireResolvedSubtype` is enabled and no subtype is resolved. */
+    public get RequiredSubtypeMessage(): string {
+        const entityName =
+            this._record?.EntityInfo?.DisplayNameOrName ||
+            this._record?.EntityInfo?.Name ||
+            'This record';
+        const selectorField = this._record ? this.firstHopSelectorFieldName(this._record) : null;
+        if (selectorField) {
+            return `${entityName} requires a subtype. Select a ${selectorField} value that resolves to a subtype before saving.`;
+        }
+        return `${entityName} requires a subtype before saving.`;
     }
 
     /** Metadata for the active child entity, if any. */
@@ -266,8 +306,21 @@ export class MjFoldedSubtypeSectionComponent extends BaseAngularComponent implem
         this.destroyMountedUIDriver();
     }
 
-    /** Validates any mounted custom `UIDriver` component (async-capable). */
+    private buildMissingRequiredSubtypeValidation(): ValidationResult {
+        const res = new ValidationResult();
+        res.Success = false;
+        const source = (this._record ? this.firstHopSelectorFieldName(this._record) : null) || 'SubtypeSelector';
+        res.Errors.push(
+            new ValidationErrorInfo(source, this.RequiredSubtypeMessage, null, ValidationErrorType.Failure),
+        );
+        return res;
+    }
+
+    /** Validates `RequireResolvedSubtype` and any mounted custom `UIDriver` component (async-capable). */
     public Validate(): ValidationResult | Promise<ValidationResult> {
+        if (this.MissingRequiredSubtype) {
+            return this.buildMissingRequiredSubtypeValidation();
+        }
         if (this.mountedUIDriverRef) {
             return this.mountedUIDriverRef.instance.Validate();
         }
@@ -276,8 +329,11 @@ export class MjFoldedSubtypeSectionComponent extends BaseAngularComponent implem
         return ok;
     }
 
-    /** Synchronous validation snapshot from any mounted custom `UIDriver` component. */
+    /** Synchronous validation snapshot for `RequireResolvedSubtype` or any mounted custom `UIDriver`. */
     public LastKnownValidation(): ValidationResult {
+        if (this.MissingRequiredSubtype) {
+            return this.buildMissingRequiredSubtypeValidation();
+        }
         if (this.mountedUIDriverRef) {
             return this.mountedUIDriverRef.instance.LastKnownValidation();
         }

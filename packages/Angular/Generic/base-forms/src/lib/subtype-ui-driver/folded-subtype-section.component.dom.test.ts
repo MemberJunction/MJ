@@ -40,6 +40,7 @@ class CollapsiblePanelStub {
     @Input() Icon = '';
     @Input() Form: unknown;
     @Input() FormContext?: FormContext;
+    @Input() Indicators?: { ErrorCount?: number } | null;
     @Input() Order: number | null = null;
     @Input() DefaultExpanded?: boolean;
     @Output() Navigate = new EventEmitter<FormNavigationEvent>();
@@ -537,6 +538,63 @@ describe('MjFoldedSubtypeSectionComponent (DOM)', () => {
         f.componentInstance.ngDoCheck();
         await settleFixture(f);
         expect((parent.ReconcileISAChild as ReturnType<typeof vi.fn>).mock.calls.length).toBe(callsAfterMount);
+    });
+
+    it('renders required notice, sets panel error indicator, and fails validation when RequireResolvedSubtype is true with no resolved subtype', async () => {
+        const issueInfo = makeChildEntityInfo('GitHub Issue Tasks', 'GitHubIssueTasks', ['Number']);
+        const parent = makeMockParentRecord({
+            selectorConfig: {
+                Path: 'TypeID.ExtensionEntity',
+                FoldIntoForm: true,
+                RequireResolvedSubtype: true,
+            },
+            initialTypeId: null,
+            isSaved: false,
+            resolveEntityByType: (t) => (t === 'type-issue' ? makeMockChildRecord(issueInfo) : null),
+            resolveEntityNameByType: (t) => (t === 'type-issue' ? 'GitHub Issue Tasks' : null),
+        });
+
+        const registeredValidators: Array<{
+            Validate(): ValidationResult | Promise<ValidationResult>;
+            LastKnownValidation(): ValidationResult;
+        }> = [];
+        const stubForm = {
+            EditMode: true,
+            EditModeChanged: new EventEmitter<boolean>(),
+            Navigate: new EventEmitter<FormNavigationEvent>(),
+            RegisterSubtypeValidator: vi.fn((v) => registeredValidators.push(v)),
+            UnregisterSubtypeValidator: vi.fn(),
+        } as unknown as BaseFormComponent;
+
+        const f = renderComponentFixture(MjFoldedSubtypeSectionComponent, {
+            imports: [CollapsiblePanelStub, FormFieldStub, MJAlertComponent],
+            declarations: [MjFoldedSubtypeSectionComponent],
+            inputs: { Record: parent, FormComponent: stubForm, EditMode: true },
+        });
+        await settleFixture(f);
+
+        // Panel stays visible even with no subtype resolved so the required prompt is surfaced
+        expect(query(f, '.stub-panel')).not.toBeNull();
+        expect(query(f, '.mj-folded-subtype-required')?.textContent).toContain('requires a subtype');
+        expect(f.componentInstance.SectionIndicators).toEqual({ ErrorCount: 1 });
+
+        const syncVal = registeredValidators[0].LastKnownValidation();
+        expect(syncVal.Success).toBe(false);
+        expect(syncVal.Errors[0].Source).toBe('TypeID');
+        expect(syncVal.Errors[0].Message).toContain('requires a subtype');
+
+        const asyncVal = await registeredValidators[0].Validate();
+        expect(asyncVal.Success).toBe(false);
+
+        // Selecting a subtype clears the required notice and passes validation
+        parent.SetTypeID('type-issue');
+        await settleFixture(f);
+
+        expect(query(f, '.mj-folded-subtype-required')).toBeNull();
+        expect(f.componentInstance.SectionIndicators).toBeNull();
+        expect(registeredValidators[0].LastKnownValidation().Success).toBe(true);
+        expect((await registeredValidators[0].Validate()).Success).toBe(true);
+        expect(query(f, '.stub-panel')?.getAttribute('data-section-title')).toBe('GitHub Issue Tasks');
     });
 });
 

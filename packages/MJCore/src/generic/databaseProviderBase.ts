@@ -2,7 +2,7 @@ import { ProviderBase } from "./providerBase";
 import { UserInfo } from "./securityInfo";
 import { EntityDependency, EntityFieldInfo, EntityFieldTSType, EntityInfo, EntityPermissionType, RecordChange, RecordDependency, RecordMergeRequest, RecordMergeResult, RecordMergeDetailResult } from "./entityInfo";
 import { BaseEntity, BaseEntityResult, CloneContext, RecordChangePayload, RecordChangeSource, RestoreContext, SerializeCloneChangeContext, SerializeSyncChangeContext, SyncContext } from "./baseEntity";
-import { EntitySaveOptions, EntityDeleteOptions, EntityMergeOptions, FindISAChildOptions, PotentialDuplicateRequest, PotentialDuplicateResponse, RemoteOpInvokeOptions, RemoteOpResult, RunViewResult } from "./interfaces";
+import { EntitySaveOptions, EntityDeleteOptions, EntityMergeOptions, PotentialDuplicateRequest, PotentialDuplicateResponse, RemoteOpInvokeOptions, RemoteOpResult, RunViewResult } from "./interfaces";
 import { EntitySaveReturnMode, IsDatestampsOnlyReturnMode } from "./entityConfiguration";
 import { DispatchRemoteOperationInProcess } from "./remoteOperationDispatch";
 import { TransactionItem } from "./transactionGroup";
@@ -639,15 +639,14 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     public abstract QuoteSchemaAndView(schemaName: string, objectName: string): string;
 
     /**
-     * Builds a UNION ALL query that checks each child entity's base table for a record
+     * Builds a UNION ALL query that checks each child entity's base view for a record
      * with the given primary key. Used by FindISAChildEntity/FindISAChildEntities.
      * @param childEntities The child entities to search
      * @param recordPKValue The primary key value to find
      */
     protected abstract BuildChildDiscoverySQL(
         childEntities: EntityInfo[],
-        recordPKValue: string,
-        includeDeleted?: boolean
+        recordPKValue: string
     ): string;
 
     /**
@@ -657,10 +656,9 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      */
     protected BuildChildDiscoveryParameterizedSQL(
         childEntities: EntityInfo[],
-        recordPKValue: string,
-        includeDeleted?: boolean
+        recordPKValue: string
     ): { sql: string; parameters?: unknown[] } {
-        return { sql: this.BuildChildDiscoverySQL(childEntities, recordPKValue, includeDeleted) };
+        return { sql: this.BuildChildDiscoverySQL(childEntities, recordPKValue) };
     }
 
     /**
@@ -1032,23 +1030,22 @@ export abstract class DatabaseProviderBase extends ProviderBase {
 
     /**
      * Discovers which IS-A child entity, if any, has a record with the given primary key.
-     * Executes a single UNION ALL query across all child entity tables for maximum efficiency.
+     * Executes a single UNION ALL query across all child entity base views for maximum efficiency.
      *
      * @param entityInfo The parent entity whose children to search
-     * @param recordPKValue The primary key value to find in child tables
+     * @param recordPKValue The primary key value to find in child base views
      * @param contextUser Optional context user for audit/permission purposes
      * @returns The child entity name if found, or null if no child record exists
      */
     public async FindISAChildEntity(
         entityInfo: EntityInfo,
         recordPKValue: string,
-        contextUser?: UserInfo,
-        options?: FindISAChildOptions
+        contextUser?: UserInfo
     ): Promise<{ ChildEntityName: string } | null> {
         const childEntities = entityInfo.ChildEntities;
         if (childEntities.length === 0) return null;
 
-        const { sql: unionSQL, parameters } = this.BuildChildDiscoveryParameterizedSQL(childEntities, recordPKValue, options?.includeDeleted === true);
+        const { sql: unionSQL, parameters } = this.BuildChildDiscoveryParameterizedSQL(childEntities, recordPKValue);
         if (!unionSQL) return null;
 
         const results = await this.ExecuteSQL<Record<string, string>>(unionSQL, parameters, undefined, contextUser);
@@ -1066,19 +1063,17 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      * @param entityInfo The parent entity whose children to search
      * @param recordPKValue The primary key value to find in child views
      * @param contextUser Optional context user for audit/permission purposes
-     * @param options Optional lookup options (`includeDeleted: true` probes `<BaseView>_IncludeDeleted` for soft-delete hierarchies)
      * @returns Array of child entity names found (empty if none)
      */
     public async FindISAChildEntities(
         entityInfo: EntityInfo,
         recordPKValue: string,
-        contextUser?: UserInfo,
-        options?: FindISAChildOptions
+        contextUser?: UserInfo
     ): Promise<{ ChildEntityName: string }[]> {
         const childEntities = entityInfo.ChildEntities;
         if (childEntities.length === 0) return [];
 
-        const { sql: unionSQL, parameters } = this.BuildChildDiscoveryParameterizedSQL(childEntities, recordPKValue, options?.includeDeleted === true);
+        const { sql: unionSQL, parameters } = this.BuildChildDiscoveryParameterizedSQL(childEntities, recordPKValue);
         if (!unionSQL) return [];
 
         const results = await this.ExecuteSQL<Record<string, string>>(unionSQL, parameters, undefined, contextUser);
@@ -3927,8 +3922,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                             throw new Error(newRecStatus.Message);
                         }
                     }
-                    // Guard against overlapping-subtype cascades that preserve the parent row when
-                    // soft-deleted sibling rows are still counted (e.g. includeDeleted sibling checks):
+                    // Role-model leaves do not delete their parent when deleted directly, so
                     // if the loser's root row is still live, delete it explicitly.
                     const loserRootCheck: BaseEntity = await this.GetEntityObject(rootEntity.Name, contextUser);
                     if (await loserRootCheck.InnerLoad(pksToDelete)) {
@@ -3996,8 +3990,8 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             const parent = queue.shift()!;
             if (parent.ChildEntities.length === 0) continue;
 
-            // Include soft-deleted subtype rows so hidden subtypes are still visible during IS-A merge validation (#6805 PR 1).
-            const found = await this.FindISAChildEntities(parent, recordPKValue, contextUser, { includeDeleted: true });
+            // Discover live subtypes only; soft-deleted subtypes stay with the deleted loser (#6805).
+            const found = await this.FindISAChildEntities(parent, recordPKValue, contextUser);
             for (const entry of found) {
                 const childInfo = this.EntityByName(entry.ChildEntityName);
                 if (childInfo && !visited.has(childInfo.ID)) {

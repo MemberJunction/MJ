@@ -4410,18 +4410,13 @@ export class SQLServerDataProvider
    * subtypes guarantee at most one result) unless used with overlapping
    * subtypes.
    *
-   * Always probes views (never BaseTable) so the runtime SQL identity — which
-   * has SELECT only on views — can execute it:
-   * - `includeDeleted = false` (or hard-delete hierarchies): probes `BaseView`.
-   * - `includeDeleted = true` on a soft-delete hierarchy (`child.HasSoftDeleteInHierarchy`):
-   *   probes the CodeGen-generated PK-only view `child.ISAChildIncludeDeletedViewName`
-   *   (`<BaseView>_IncludeDeleted`), which includes soft-deleted rows without requiring
-   *   table-level SELECT grants.
+   * Always probes child entity `BaseView`s (never `BaseTable`) so the runtime SQL
+   * identity — which has SELECT only on views — can execute it and soft-deleted rows
+   * stay hidden automatically.
    */
   protected override BuildChildDiscoverySQL(
     childEntities: EntityInfo[],
-    recordPKValue: string,
-    includeDeleted: boolean = false
+    recordPKValue: string
   ): string {
     const dialect = this.getDialect();
     const pkValueLit = dialect.QuoteStringLiteral(recordPKValue);
@@ -4431,10 +4426,7 @@ export class SQLServerDataProvider
       .filter(child => child.PrimaryKeys.length > 0)
       .map(child => {
         const schema = child.SchemaName || this.MJCoreSchemaName || '__mj';
-        const objectName = includeDeleted && child.HasSoftDeleteInHierarchy
-          ? child.ISAChildIncludeDeletedViewName
-          : child.BaseView;
-        const sourceRef = dialect.QuoteSchema(schema, objectName);
+        const sourceRef = dialect.QuoteSchema(schema, child.BaseView);
         const pkRef = dialect.QuoteIdentifier(child.FirstPrimaryKey.Name); // first-pk-ok: IS-A child shares its parent's single-column key by design
         const nameLit = dialect.QuoteStringLiteral(child.Name);
         return `SELECT ${nameLit} AS ${aliasName} FROM ${sourceRef} WHERE ${pkRef} = ${pkValueLit}`;
@@ -4446,8 +4438,7 @@ export class SQLServerDataProvider
 
   protected override BuildChildDiscoveryParameterizedSQL(
     childEntities: EntityInfo[],
-    recordPKValue: string,
-    includeDeleted: boolean = false
+    recordPKValue: string
   ): { sql: string; parameters?: unknown[] } {
     const keyedChildren = childEntities.filter(child => child.PrimaryKeys.length > 0);
     if (keyedChildren.length === 0) {
@@ -4469,10 +4460,7 @@ export class SQLServerDataProvider
 
     const unionParts = keyedChildren.map(child => {
       const schema = child.SchemaName || this.MJCoreSchemaName || '__mj';
-      const targetView = includeDeleted && child.HasSoftDeleteInHierarchy
-        ? child.ISAChildIncludeDeletedViewName
-        : child.BaseView;
-      const sourceRef = dialect.QuoteSchema(schema, targetView);
+      const sourceRef = dialect.QuoteSchema(schema, child.BaseView);
       const pkRef = dialect.QuoteIdentifier(child.FirstPrimaryKey.Name); // first-pk-ok: IS-A child shares its parent's single-column key by design
       const nameLit = dialect.QuoteStringLiteral(child.Name);
       return `SELECT ${nameLit} AS ${aliasName} FROM ${sourceRef} WHERE ${pkRef} = ${bound.placeholder}`;

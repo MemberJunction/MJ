@@ -3500,16 +3500,6 @@ export class EntityInfo extends BaseInfo {
     }
 
     /**
-     * Name of the CodeGen-generated PK-only view (`<BaseView>_IncludeDeleted`) used by
-     * view-only runtime database accounts to probe soft-deleted IS-A subtype rows without
-     * requiring direct `SELECT` permissions on the underlying base table.
-     */
-    get ISAChildIncludeDeletedViewName(): string {
-        const base = this.BaseView ? this.BaseView : `vw${this.CodeName}`;
-        return `${base}_IncludeDeleted`;
-    }
-
-    /**
      * True when this entity has a generated inner view with an application-owned `BaseView` on top.
      *
      * In that arrangement CodeGen still generates everything — related-entity display fields, geo
@@ -3585,6 +3575,9 @@ export class EntityInfo extends BaseInfo {
                         };
                         if (parsed['AutoEnsureOnSave'] !== undefined && parsed['AutoEnsureOnSave'] !== null) {
                             config.AutoEnsureOnSave = this.parseSubtypeSelectorBooleanFlag(parsed, 'AutoEnsureOnSave');
+                        }
+                        if (parsed['RequireResolvedSubtype'] !== undefined && parsed['RequireResolvedSubtype'] !== null) {
+                            config.RequireResolvedSubtype = this.parseSubtypeSelectorBooleanFlag(parsed, 'RequireResolvedSubtype');
                         }
                         if (parsed['OnSubtypeChange'] !== undefined && parsed['OnSubtypeChange'] !== null) {
                             config.OnSubtypeChange = this.parseSubtypeSelectorChangeBehavior(parsed);

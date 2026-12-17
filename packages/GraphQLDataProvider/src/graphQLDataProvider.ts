@@ -20,7 +20,7 @@ import { BaseEntity, BaseEntityEvent, IEntityDataProvider, IMetadataProvider, IR
          SearchEntityParams, EntitySearchResult, ScoredCandidate, RemoteOpInvokeOptions, RemoteOpResult, RemoteOpProgress,
          GetLocalTimeZone, TIME_ZONE_HEADER, ViewPropertyValues, ResolveMJAPIURL,
          GetEffectiveAlternateBaseViewName, TelemetryManager, GetDiagnosticContext, IsDiagnosticCaptureSuppressed,
-         CompositeFilter, ReadConstraintViolation, FindISAChildOptions, CoalescedCaller, SettleCoalescedBatch } from "@memberjunction/core";
+         CompositeFilter, ReadConstraintViolation, CoalescedCaller, SettleCoalescedBatch } from "@memberjunction/core";
 import { MJGlobal, MJEventType, UUIDsEqual, NormalizeUUID, GetGlobalObjectStore, DeserializeValidationErrors } from "@memberjunction/global";
 import { MJQueryEntityExtended, MJUserViewEntityExtended, QueryEngine, ViewInfo } from '@memberjunction/core-entities'
 
@@ -6862,21 +6862,11 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     public async FindISAChildEntity(
         entityInfo: EntityInfo,
         recordPKValue: string,
-        contextUser?: UserInfo,
-        options?: FindISAChildOptions
+        contextUser?: UserInfo
     ): Promise<{ ChildEntityName: string } | null> {
         if (!entityInfo.IsParentType) return null;
 
-        const includeDeleted = options?.includeDeleted === true;
-        const gql = includeDeleted
-            ? `query FindISAChildEntity($EntityName: String!, $RecordID: String!, $IncludeDeleted: Boolean) {
-            FindISAChildEntity(EntityName: $EntityName, RecordID: $RecordID, IncludeDeleted: $IncludeDeleted) {
-                Success
-                ChildEntityName
-                ErrorMessage
-            }
-        }`
-            : `query FindISAChildEntity($EntityName: String!, $RecordID: String!) {
+        const gql = `query FindISAChildEntity($EntityName: String!, $RecordID: String!) {
             FindISAChildEntity(EntityName: $EntityName, RecordID: $RecordID) {
                 Success
                 ChildEntityName
@@ -6885,14 +6875,10 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         }`;
 
         try {
-            const variables: Record<string, unknown> = {
+            const result = await this.ExecuteGQL(gql, {
                 EntityName: entityInfo.Name,
                 RecordID: recordPKValue
-            };
-            if (includeDeleted) {
-                variables.IncludeDeleted = true;
-            }
-            const result = await this.ExecuteGQL(gql, variables);
+            });
 
             if (result?.FindISAChildEntity?.Success && result.FindISAChildEntity.ChildEntityName) {
                 return { ChildEntityName: result.FindISAChildEntity.ChildEntityName };
@@ -6913,27 +6899,16 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
      * @param entityInfo The parent entity to check children for
      * @param recordPKValue The primary key value to search for in child views
      * @param contextUser Optional context user (unused on client, present for interface parity)
-     * @param options Optional lookup options (`includeDeleted: true` includes soft-deleted subtype rows)
      * @returns Array of child entity names found (empty if none)
      */
     public async FindISAChildEntities(
         entityInfo: EntityInfo,
         recordPKValue: string,
-        contextUser?: UserInfo,
-        options?: FindISAChildOptions
+        contextUser?: UserInfo
     ): Promise<{ ChildEntityName: string }[]> {
         if (!entityInfo.IsParentType) return [];
 
-        const includeDeleted = options?.includeDeleted === true;
-        const gql = includeDeleted
-            ? `query FindISAChildEntities($EntityName: String!, $RecordID: String!, $IncludeDeleted: Boolean) {
-            FindISAChildEntities(EntityName: $EntityName, RecordID: $RecordID, IncludeDeleted: $IncludeDeleted) {
-                Success
-                ChildEntityNames
-                ErrorMessage
-            }
-        }`
-            : `query FindISAChildEntities($EntityName: String!, $RecordID: String!) {
+        const gql = `query FindISAChildEntities($EntityName: String!, $RecordID: String!) {
             FindISAChildEntities(EntityName: $EntityName, RecordID: $RecordID) {
                 Success
                 ChildEntityNames
@@ -6942,14 +6917,10 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         }`;
 
         try {
-            const variables: Record<string, unknown> = {
+            const result = await this.ExecuteGQL(gql, {
                 EntityName: entityInfo.Name,
                 RecordID: recordPKValue
-            };
-            if (includeDeleted) {
-                variables.IncludeDeleted = true;
-            }
-            const result = await this.ExecuteGQL(gql, variables);
+            });
 
             if (result?.FindISAChildEntities?.Success && result.FindISAChildEntities.ChildEntityNames) {
                 return result.FindISAChildEntities.ChildEntityNames.map(
