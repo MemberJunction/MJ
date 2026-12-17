@@ -3,6 +3,42 @@
    All colors use MJ design tokens (--mj-* CSS variables).
    ============================================================ */
 
+/* The live call replaces either collapsed launcher. Keep its position independent of drag preferences. */
+.chat-overlay-live-call {
+    position: fixed;
+    right: max(clamp(0.75rem, 2vw, 1.5rem), env(safe-area-inset-right));
+    z-index: 2147483647;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.625rem;
+    min-height: 2.75rem;
+    padding: 0.5rem 0.875rem;
+    border-radius: var(--mj-radius-full);
+    border: 1px solid var(--mj-status-success-border);
+    background: var(--mj-status-success);
+    color: var(--mj-status-on-success);
+    box-shadow: var(--mj-shadow-lg);
+    font: inherit;
+    font-weight: 600;
+    font-size: 0.9375rem;
+    cursor: pointer;
+}
+
+.chat-overlay-live-call:hover {
+    background: var(--mj-status-success-hover);
+}
+
+.chat-overlay-live-call:focus-visible {
+    outline: 3px solid var(--mj-text-primary);
+    outline-offset: 3px;
+}
+
+.chat-overlay-live-call-time {
+    border-left: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+    padding-left: 0.625rem;
+    font-variant-numeric: tabular-nums;
+}
+
 /* --- Floating Bubble (collapsed state) --- */
 
 .chat-overlay-bubble {

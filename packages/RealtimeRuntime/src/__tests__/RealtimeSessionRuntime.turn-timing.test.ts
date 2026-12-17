@@ -112,6 +112,22 @@ describe('RealtimeSessionRuntime per-turn timing for final-only user transcripts
         vi.restoreAllMocks();
     });
 
+    it('keeps the active call and clock across minimize and clears both on explicit hangup', async () => {
+        const clock = vi.spyOn(performance, 'now').mockReturnValue(1500);
+        const { runtime } = await startRecorded();
+        expect(runtime.ActiveConversationId).toBe('conv-1');
+        clock.mockReturnValue(3200);
+        runtime.SetMinimized(true);
+        expect(runtime.ActiveSessionElapsedMs).toBe(1700);
+        runtime.SetMinimized(false);
+        clock.mockReturnValue(5500);
+        expect(runtime.ActiveSessionElapsedMs).toBe(4000);
+        expect(runtime.ActiveConversationId).toBe('conv-1');
+        await runtime.EndRealtimeSession();
+        expect(runtime.ActiveConversationId).toBeNull();
+        expect(runtime.ActiveSessionElapsedMs).toBe(0);
+    });
+
     it('relays utteranceStartMs as null, never 0, for a user turn whose start the driver did not signal', async () => {
         const { provider, client, advanceTo } = await startRecorded();
         speakAssistantTurn(client, advanceTo);

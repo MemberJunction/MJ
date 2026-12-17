@@ -1,6 +1,17 @@
 @if (IsVisible) {
-    <!-- Floating Button (collapsed state, not hidden) -->
-    @if (State === 'collapsed' && !IsHidden) {
+    @let onCall = RealtimeSession.Active$ | async;
+    @if (State === 'collapsed' && onCall) {
+        <button type="button"
+                class="chat-overlay-live-call"
+                [style.top.px]="LiveCallTopPx"
+                aria-label="Open live call"
+                title="Open live call"
+                (click)="OpenLiveCall()">
+            <i class="fa-solid fa-phone-volume" aria-hidden="true"></i>
+            Live call
+            <span class="chat-overlay-live-call-time" aria-hidden="true">{{ CallElapsed$ | async }}</span>
+        </button>
+    } @else if (State === 'collapsed' && !IsHidden) {
         <div class="chat-overlay-bubble"
              [class.is-pressed]="IsBubblePressed"
              [class.is-dragging]="IsBubbleDragging"
@@ -22,12 +33,7 @@
                 <i class="fa-solid fa-times" aria-hidden="true"></i>
             </button>
         </div>
-    }
-
-    <!-- Collapsed sliver — flush with the right edge when the bubble is hidden.
-         Click opens the chat directly; closing returns to the bubble (not the
-         sliver). To re-enter hidden mode the user clicks the × pill again. -->
-    @if (State === 'collapsed' && IsHidden) {
+    } @else if (State === 'collapsed' && IsHidden) {
         <button type="button"
                 class="chat-overlay-sliver"
                 title="Open chat"
@@ -43,6 +49,7 @@
 
     <!-- Expanded / Maximized Chat Panel -->
     @if (State === 'expanded' || State === 'maximized') {
+        @let callId = onCall ? RealtimeSession.ActiveConversationId : null;
         <div class="chat-overlay-panel"
              [class.maximized]="State === 'maximized'"
              [style.width.px]="State === 'maximized' ? null : PanelWidth"
@@ -72,7 +79,7 @@
                         (click)="StartNewConversation()">
                         <i class="fa-solid fa-plus"></i>
                     </button>
-                    @if (ConversationId) {
+                    @if (callId || ConversationId) {
                         <button
                             class="chat-overlay-header-btn"
                             title="Open in full chat workspace"
@@ -198,9 +205,9 @@
                     [Provider]="Provider"
                     [environmentId]="EnvironmentId"
                     [currentUser]="CurrentUser"
-                    [conversationId]="ConversationId"
-                    [conversation]="Conversation"
-                    [isNewConversation]="IsNewConversation"
+                    [conversationId]="callId ?? ConversationId"
+                    [conversation]="callId ? null : Conversation"
+                    [isNewConversation]="!callId && IsNewConversation"
                     [pendingMessage]="PendingMessage"
                     [pendingAttachments]="PendingAttachments"
                     [pendingMessageConversationId]="PendingMessageConversationId"

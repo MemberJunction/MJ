@@ -1678,6 +1678,23 @@ export class RealtimeSessionRuntime {
     return this._active$.value;
   }
 
+  /** The call belongs to this conversation even while another surface is showing. */
+  public get ActiveConversationId(): string | null {
+    return this.IsActive ? this.sessionConversationId : null;
+  }
+
+  /** Elapsed wall time since the call connected, independent of recording and presentation. */
+  public get ActiveSessionElapsedMs(): number {
+    return this.IsActive ? this.sessionElapsedMs() ?? 0 : 0;
+  }
+
+  /** Monotonic session clock shared by the call indicator and unrecorded transcript timestamps. */
+  private sessionElapsedMs(): number | null {
+    return this.sessionClockStartMs === null
+      ? null
+      : Math.max(0, Math.round(performance.now() - this.sessionClockStartMs));
+  }
+
   /**
    * True when a session is open or starting for `conversationId`. Ids are compared without
    * regard to case.
@@ -5244,10 +5261,7 @@ export class RealtimeSessionRuntime {
     if (this.recorder) {
       return Math.round(this.recorder.NowOffsetMs());
     }
-    if (this.sessionClockStartMs !== null) {
-      return Math.max(0, Math.round(performance.now() - this.sessionClockStartMs));
-    }
-    return null;
+    return this.sessionElapsedMs();
   }
 
   /**
@@ -6299,6 +6313,7 @@ export class RealtimeSessionRuntime {
     this.agentSessionId = null;
     this.callWentLive = false;
     this.sessionConversationId = null;
+    this.sessionClockStartMs = null;
     this.narrationTemplate = null;
     this.clientResponseActive = false;
     this.inFlightClientTools.clear();

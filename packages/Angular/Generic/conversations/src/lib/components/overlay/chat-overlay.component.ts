@@ -24,9 +24,9 @@ import {
     ChangeDetectorRef,
     inject
 } from '@angular/core';
-import { Subject } from 'rxjs';
+import { interval, Subject } from 'rxjs';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { takeUntil } from 'rxjs/operators';
+import { map, startWith, takeUntil } from 'rxjs/operators';
 import { UserInfo, CompositeKey } from '@memberjunction/core';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -41,6 +41,7 @@ import type { ExecuteAgentResult } from '@memberjunction/ai-core-plus';
 import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { ClientToolResultEvent } from '@memberjunction/ai-agent-client';
 import type { AppContextSnapshot } from '@memberjunction/ai-core-plus';
+import { RealtimeSessionService } from '../../services/realtime-session.service';
 import { ConversationBridgeService, ConversationSwitchEvent } from '../../services/conversation-bridge.service';
 import {
     NavigationRequest,
@@ -155,6 +156,17 @@ interface OverlayPrefs {
 export class ChatAgentsOverlayComponent extends BaseAngularComponent implements OnInit, OnDestroy  {
     private cdr = inject(ChangeDetectorRef);
     private bridge = inject(ConversationBridgeService);
+    public readonly RealtimeSession = inject(RealtimeSessionService);
+    /** The async pipe subscribes only while the pill is visible. Read the call clock on each
+     * tick so route changes and background-tab throttling cannot reset or skew the timer. */
+    public readonly CallElapsed$ = interval(1000).pipe(
+        startWith(0),
+        map(() => {
+            const seconds = Math.floor(this.RealtimeSession.ActiveSessionElapsedMs / 1000);
+            const minutes = Math.floor(seconds / 60);
+            return String(minutes).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
+        })
+    );
     private agentClient = inject(AgentClientService);
     private destroy$ = new Subject<void>();
 
@@ -383,11 +395,17 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
         }
     }
 
+    /** Reveal the runtime's existing call, including when the in-chat call UI was minimized. */
+    public OpenLiveCall(): void {
+        if (!this.RealtimeSession.IsActive) return;
+        this.RealtimeSession.SetMinimized(false);
+        this.Expand();
+    }
+
     /** Expand the overlay to show the chat panel */
     public Expand(): void {
-        // Expanding implies the user wants the chat visible — clear any hidden
-        // state so collapse returns to the bubble, not back to the sliver.
-        if (this.IsHidden) {
+        // Opening a temporary call control must leave the user's dock preference intact.
+        if (this.IsHidden && !this.RealtimeSession.IsActive) {
             this.IsHidden = false;
             this.savePreferences();
         }
@@ -421,8 +439,9 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
 
     /** Handle the user requesting to open full chat workspace */
     public OnOpenFullChatWorkspace(): void {
-        this.OpenFullChatWorkspace.emit(this._conversationId);
-        this.bridge.SwitchToWorkspace(this._conversationId);
+        const id = this.RealtimeSession.ActiveConversationId ?? this._conversationId;
+        this.OpenFullChatWorkspace.emit(id);
+        this.bridge.SwitchToWorkspace(id);
         this.Collapse();
     }
 
@@ -799,6 +818,11 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
 
     // --- Render Position Getters ---
 
+    /** Keep the return control below the host header, independent of the saved bubble position. */
+    public get LiveCallTopPx(): number {
+        return this.topReservedPx;
+    }
+
     /** Effective `bottom` (px) for the floating bubble, clamped to the current viewport. */
     public get BubbleBottomPx(): number {
         const ideal = ChatAgentsOverlayComponent.BASE_BOTTOM_PX + this.BubbleOffsetY;
@@ -1096,7 +1120,9 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
         this._conversationId = event.ConversationID;
         this.IsNewConversation = event.ConversationID === null;
         this.Conversation = null; // Will be reloaded by chat area
-        this.Expand();
+        // Explorer hands off the conversation before leaving Chat. While on a call, leave
+        // the destination unobstructed and let the user bring the call back with the pill.
+        if (!this.RealtimeSession.IsActive) this.Expand();
         this.emitConversationSwitched(prevId, event.ConversationID);
     }
 
