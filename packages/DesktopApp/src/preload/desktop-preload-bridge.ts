@@ -7,13 +7,16 @@
  * opaque-origin (`sandbox="allow-scripts"`) ComponentSpec iframes.
  */
 
-import {
-    IsUpdateStateSnapshot,
-    type JsonObject,
-    type JsonValue,
-    type RuntimeValue,
-    type UpdateStateSnapshot,
-    type WidgetOpenRecordRequest,
+import type {
+    JsonObject,
+    JsonValue,
+    RuntimeValue,
+    UpdateErrorCode,
+    UpdateErrorDescriptor,
+    UpdatePlatform,
+    UpdateStateSnapshot,
+    UpdateStatus,
+    WidgetOpenRecordRequest,
 } from '@memberjunction/interactive-component-types';
 import type {
     DesktopPlatform,
@@ -78,8 +81,10 @@ export const DESKTOP_IPC_CHANNELS = Object.freeze({
 export type DesktopIpcChannel = (typeof DESKTOP_IPC_CHANNELS)[keyof typeof DESKTOP_IPC_CHANNELS];
 
 const ALLOWED_CHANNEL_SET: ReadonlySet<string> = new Set(Object.values(DESKTOP_IPC_CHANNELS));
-/** Explicit allowlist of trusted desktop shell origins permitted to receive `window.mjDesktopBridge`. */
+/** Explicit baseline allowlist of trusted desktop shell origins permitted to receive `window.mjDesktopBridge`. */
 export const ALLOWED_SHELL_ORIGINS: ReadonlySet<string> = new Set(['app://mj-shell', 'app://mj-libs']);
+/** Command-line argument prefix used by main process `additionalArguments` to pass validated origins to preload. */
+export const PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX = '--mj-allowed-origins=' as const;
 const FORBIDDEN_SANDBOX_TOKEN_SET: ReadonlySet<string> = new Set(FORBIDDEN_COMPONENT_SANDBOX_TOKENS);
 
 /** Error thrown when an untrusted frame, disallowed IPC channel, or unsafe sandbox config is detected. */
@@ -175,11 +180,110 @@ export function ValidateIpcChannel(channel: string): DesktopIpcChannel {
     return channel as DesktopIpcChannel;
 }
 
+/** Returns `true` when `parsed` is a loopback `http://` URL (`localhost`, `127.0.0.1`, or `[::1]`). */
+export function IsLoopbackHttpUrl(parsed: URL): boolean {
+    return (
+        parsed.protocol === 'http:' &&
+        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]')
+    );
+}
+
+/**
+ * Normalizes and validates a shell URL or origin against the unified desktop origin policy
+ * (`app://`, `https://`, or loopback `http://`). Fails closed with {@link DesktopSecurityError}.
+ */
+export function NormalizeShellOrigin(rawUrlOrOrigin: string): string {
+    const trimmed = typeof rawUrlOrOrigin === 'string' ? rawUrlOrOrigin.trim() : '';
+    if (!trimmed) {
+        throw new DesktopSecurityError('Empty shell origin is disallowed.');
+    }
+    let parsed: URL;
+    try {
+        parsed = new URL(trimmed);
+    } catch {
+        throw new DesktopSecurityError(`Malformed shell origin "${rawUrlOrOrigin}".`);
+    }
+    if (parsed.protocol === 'app:') {
+        const host = parsed.host.trim().toLowerCase();
+        if (!host) {
+            throw new DesktopSecurityError(`Missing host in app:// origin "${rawUrlOrOrigin}".`);
+        }
+        return `app://${host}`;
+    }
+    if (parsed.protocol === 'https:' || IsLoopbackHttpUrl(parsed)) {
+        const origin = parsed.origin.trim().toLowerCase();
+        if (!origin || origin === 'null') {
+            throw new DesktopSecurityError(`Opaque origin "${rawUrlOrOrigin}" is disallowed.`);
+        }
+        return origin;
+    }
+    throw new DesktopSecurityError(
+        `Disallowed shell origin protocol "${parsed.protocol}"; expected app://, https://, or loopback http://.`
+    );
+}
+
+/**
+ * Constructs the unified allowed shell origin set shared between `electron-main` and `electron-preload`.
+ * Always includes {@link ALLOWED_SHELL_ORIGINS} plus the validated origin of `targetUrl` when provided.
+ */
+export function BuildAllowedShellOrigins(targetUrl?: string): ReadonlySet<string> {
+    const origins = new Set<string>(ALLOWED_SHELL_ORIGINS);
+    if (targetUrl !== undefined && targetUrl.trim().length > 0) {
+        origins.add(NormalizeShellOrigin(targetUrl));
+    }
+    return origins;
+}
+
+/**
+ * Serializes any validated extra origins beyond {@link ALLOWED_SHELL_ORIGINS} into Electron
+ * `webPreferences.additionalArguments` flags for the sandboxed preload runtime.
+ */
+export function BuildPreloadAdditionalArguments(allowedOrigins: ReadonlySet<string>): readonly string[] {
+    const extraOrigins: string[] = [];
+    for (const candidate of allowedOrigins) {
+        const normalized = NormalizeShellOrigin(candidate);
+        if (!ALLOWED_SHELL_ORIGINS.has(normalized)) {
+            extraOrigins.push(normalized);
+        }
+    }
+    if (extraOrigins.length === 0) {
+        return Object.freeze([]);
+    }
+    extraOrigins.sort();
+    return Object.freeze([`${PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX}${extraOrigins.join(',')}`]);
+}
+
+/**
+ * Parses and re-validates allowed shell origins passed via Electron `additionalArguments`
+ * (`--mj-allowed-origins=...`), always including {@link ALLOWED_SHELL_ORIGINS}.
+ */
+export function ParsePreloadAllowedOrigins(argv: readonly string[]): ReadonlySet<string> {
+    const origins = new Set<string>(ALLOWED_SHELL_ORIGINS);
+    for (const arg of argv) {
+        if (typeof arg !== 'string' || !arg.startsWith(PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX)) {
+            continue;
+        }
+        const rawList = arg.slice(PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX.length);
+        const tokens = rawList.split(',').map((item) => item.trim()).filter(Boolean);
+        for (const token of tokens) {
+            origins.add(NormalizeShellOrigin(token));
+        }
+    }
+    return origins;
+}
+
 /**
  * Returns hardened Electron `webPreferences` guaranteeing `contextIsolation: true`,
  * `nodeIntegration: false`, `sandbox: true`, `webSecurity: true`, and `allowRunningInsecureContent: false`.
  */
-export function BuildPreloadWebPreferences(preloadScriptPath?: string): ElectronWebPreferences {
+export function BuildPreloadWebPreferences(
+    preloadScriptPath?: string,
+    additionalArguments?: readonly string[]
+): ElectronWebPreferences {
+    const frozenArgs =
+        additionalArguments && additionalArguments.length > 0
+            ? Object.freeze([...additionalArguments])
+            : undefined;
     return Object.freeze({
         ContextIsolation: true as const,
         NodeIntegration: false as const,
@@ -187,15 +291,20 @@ export function BuildPreloadWebPreferences(preloadScriptPath?: string): Electron
         WebSecurity: true as const,
         AllowRunningInsecureContent: false as const,
         ...(preloadScriptPath ? { Preload: preloadScriptPath } : {}),
+        ...(frozenArgs ? { AdditionalArguments: frozenArgs } : {}),
     });
 }
 
 /**
  * Asserts that a renderer frame is a trusted top-level shell frame rather than an opaque-origin
  * (`origin === 'null'`) ComponentSpec iframe or external web page.
- * Fails closed when `frame` is missing and restricts trusted origins to {@link ALLOWED_SHELL_ORIGINS}.
+ * Fails closed when `frame` is missing and restricts trusted origins to `allowedOrigins`
+ * (defaulting to {@link ALLOWED_SHELL_ORIGINS}).
  */
-export function AssertTrustedShellFrame(frame: PreloadFrameContext | null | undefined): void {
+export function AssertTrustedShellFrame(
+    frame: PreloadFrameContext | null | undefined,
+    allowedOrigins: ReadonlySet<string> = ALLOWED_SHELL_ORIGINS
+): void {
     if (!frame || typeof frame !== 'object') {
         throw new DesktopSecurityError('Missing frame security context; desktop preload bridge access denied.');
     }
@@ -206,7 +315,7 @@ export function AssertTrustedShellFrame(frame: PreloadFrameContext | null | unde
     if (!normalizedOrigin || normalizedOrigin === 'null') {
         throw new DesktopSecurityError('Opaque origin ("null") frame is strictly denied desktop preload bridge access.');
     }
-    if (!ALLOWED_SHELL_ORIGINS.has(normalizedOrigin)) {
+    if (!allowedOrigins.has(normalizedOrigin)) {
         throw new DesktopSecurityError(
             `Untrusted origin "${frame.Origin}" denied access to desktop preload bridge.`
         );
@@ -394,8 +503,10 @@ export function RegisterDesktopPreloadBridge(params: {
     readonly IpcRenderer: ElectronIpcRendererHost;
     readonly Platform: DesktopPlatform;
     readonly FrameContext: PreloadFrameContext;
+    readonly AllowedOrigins?: ReadonlySet<string>;
 }): DesktopPreloadBridgeApi {
-    AssertTrustedShellFrame(params.FrameContext);
+    const allowedOrigins = params.AllowedOrigins ?? ALLOWED_SHELL_ORIGINS;
+    AssertTrustedShellFrame(params.FrameContext, allowedOrigins);
     const bridge = CreateFrozenDesktopPreloadBridge(params.IpcRenderer, params.Platform);
     params.ContextBridge.ExposeInMainWorld(DESKTOP_BRIDGE_GLOBAL_KEY, bridge);
     return bridge;
@@ -467,12 +578,103 @@ function serializeRecordRequest(request: WidgetOpenRecordRequest): JsonObject {
     return serialized;
 }
 
+const VALID_UPDATE_STATUS_MAP: Readonly<Record<UpdateStatus, true>> = {
+    idle: true,
+    checking: true,
+    downloading: true,
+    'ready-to-apply': true,
+    'store-upgrade-required': true,
+};
+
+const VALID_UPDATE_PLATFORM_MAP: Readonly<Record<UpdatePlatform, true>> = {
+    web: true,
+    mobile: true,
+    desktop: true,
+};
+
+const VALID_UPDATE_ERROR_CODE_MAP: Readonly<Record<UpdateErrorCode, true>> = {
+    'network-offline': true,
+    'check-failed': true,
+    'download-failed': true,
+    'signature-invalid': true,
+    'apply-failed': true,
+    'unsupported-platform': true,
+    'unexpected-error': true,
+};
+
+const MIN_SNAPSHOT_DOWNLOAD_PROGRESS = 0; // Lower bound of normalized 0-100 download progress percentage
+const MAX_SNAPSHOT_DOWNLOAD_PROGRESS = 100; // Upper bound of normalized 0-100 download progress percentage
+
 function isPlainJsonObject(value: RuntimeValue): value is JsonObject {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function isNonEmptyString(value: RuntimeValue): value is string {
+    return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isValidUpdateErrorDescriptor(value: RuntimeValue): value is UpdateErrorDescriptor {
+    if (!isPlainJsonObject(value)) {
+        return false;
+    }
+    const code = Reflect.get(value, 'code');
+    const message = Reflect.get(value, 'message');
+    const recoverable = Reflect.get(value, 'recoverable');
+    const timestamp = Reflect.get(value, 'timestamp');
+    if (typeof code !== 'string' || !Object.prototype.hasOwnProperty.call(VALID_UPDATE_ERROR_CODE_MAP, code)) {
+        return false;
+    }
+    if (!isNonEmptyString(message) || typeof recoverable !== 'boolean') {
+        return false;
+    }
+    return timestamp === undefined || isNonEmptyString(timestamp);
+}
+
+function isValidUpdateStateSnapshot(value: RuntimeValue): value is UpdateStateSnapshot {
+    if (!isPlainJsonObject(value)) {
+        return false;
+    }
+    const status = Reflect.get(value, 'status');
+    if (typeof status !== 'string' || !Object.prototype.hasOwnProperty.call(VALID_UPDATE_STATUS_MAP, status)) {
+        return false;
+    }
+    if (!isNonEmptyString(Reflect.get(value, 'currentVersion'))) {
+        return false;
+    }
+    return hasValidOptionalSnapshotFields(value);
+}
+
+function hasValidOptionalSnapshotFields(value: JsonObject): boolean {
+    const optionalStringFields = ['targetVersion', 'minSupportedClientVersion', 'releaseNotesUrl', 'lastCheckedAt'];
+    for (const field of optionalStringFields) {
+        const val = Reflect.get(value, field);
+        if (val !== undefined && !isNonEmptyString(val)) {
+            return false;
+        }
+    }
+    const progress = Reflect.get(value, 'downloadProgress');
+    if (
+        progress !== undefined &&
+        (typeof progress !== 'number' ||
+            !Number.isFinite(progress) ||
+            progress < MIN_SNAPSHOT_DOWNLOAD_PROGRESS ||
+            progress > MAX_SNAPSHOT_DOWNLOAD_PROGRESS)
+    ) {
+        return false;
+    }
+    const platform = Reflect.get(value, 'platform');
+    if (
+        platform !== undefined &&
+        (typeof platform !== 'string' || !Object.prototype.hasOwnProperty.call(VALID_UPDATE_PLATFORM_MAP, platform))
+    ) {
+        return false;
+    }
+    const error = Reflect.get(value, 'error');
+    return error === undefined || isValidUpdateErrorDescriptor(error);
+}
+
 function expectSnapshot(value: RuntimeValue): UpdateStateSnapshot {
-    if (!IsUpdateStateSnapshot(value)) {
+    if (!isValidUpdateStateSnapshot(value)) {
         throw new DesktopSecurityError('Expected valid UpdateStateSnapshot payload over IPC bridge.');
     }
     return value;

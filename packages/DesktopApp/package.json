@@ -17,13 +17,15 @@
   "files": [
     "/dist",
     "src/renderer/desktop-preview.html",
+    "src/renderer/desktop-preview.js",
     "scripts/launch-electron.mjs"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && esbuild src/preload/electron-preload.ts --bundle --platform=browser --format=cjs --target=chrome134 --external:electron --outfile=dist/preload/electron-preload.cjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:e2e:electron": "node src/__tests__/playwright/verify-electron-preload.mjs",
     "launch": "node scripts/launch-electron.mjs"
   },
   "dependencies": {
@@ -34,6 +36,7 @@
   },
   "devDependencies": {
     "@types/node": "24.10.11",
+    "esbuild": "^0.28.2",
     "typescript": "~5.9.0",
     "vitest": "^4.0.18"
   },

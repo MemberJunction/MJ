@@ -2,13 +2,18 @@ import { describe, expect, it } from 'vitest';
 import {
     ALLOWED_SHELL_ORIGINS,
     AssertTrustedShellFrame,
+    BuildAllowedShellOrigins,
     BuildDesktopComponentIframeConfig,
+    BuildPreloadAdditionalArguments,
     BuildPreloadWebPreferences,
     COMPONENT_SANDBOX_ATTRIBUTE,
     DESKTOP_BRIDGE_GLOBAL_KEY,
     DESKTOP_IPC_CHANNELS,
     DesktopSecurityError,
     FORBIDDEN_COMPONENT_SANDBOX_TOKENS,
+    NormalizeShellOrigin,
+    PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX,
+    ParsePreloadAllowedOrigins,
     RegisterDesktopPreloadBridge,
     ValidateIpcChannel,
 } from '../preload/desktop-preload-bridge.js';
@@ -153,6 +158,15 @@ describe('DesktopPreloadBridge & #5257 Opaque-Origin Sandbox Isolation (Security
         expect(prefs.AllowRunningInsecureContent).toBe(false);
         expect(Object.isFrozen(prefs)).toBe(true);
 
+        const prefsWithArgs = BuildPreloadWebPreferences('/app/preload.cjs', [
+            `${PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX}http://127.0.0.1:4201`,
+        ]);
+        expect(prefsWithArgs.Preload).toBe('/app/preload.cjs');
+        expect(prefsWithArgs.AdditionalArguments).toEqual([
+            `${PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX}http://127.0.0.1:4201`,
+        ]);
+        expect(Object.isFrozen(prefsWithArgs.AdditionalArguments)).toBe(true);
+
         const iframeCfg = BuildDesktopComponentIframeConfig({
             AssetBaseUrl: 'app://mj-libs',
             ScriptNonce: 'abc123XYZ',
@@ -173,5 +187,99 @@ describe('DesktopPreloadBridge & #5257 Opaque-Origin Sandbox Isolation (Security
                 })
             ).toThrow(DesktopSecurityError);
         }
+    });
+
+    it('unifies main and preload origin allowlist serialization and re-validation for dev --url origins', () => {
+        expect(NormalizeShellOrigin('app://MJ-SHELL/desktop-preview.html')).toBe('app://mj-shell');
+        expect(NormalizeShellOrigin('http://127.0.0.1:4201/workspace')).toBe('http://127.0.0.1:4201');
+        expect(NormalizeShellOrigin('http://localhost:4201')).toBe('http://localhost:4201');
+        expect(NormalizeShellOrigin('https://Explorer.Example.com/app')).toBe('https://explorer.example.com');
+
+        expect(() => NormalizeShellOrigin('http://insecure.example.com')).toThrow(DesktopSecurityError);
+        expect(() => NormalizeShellOrigin('file:///etc/passwd')).toThrow(DesktopSecurityError);
+        expect(() => NormalizeShellOrigin('javascript:alert(1)')).toThrow(DesktopSecurityError);
+        expect(() => NormalizeShellOrigin('')).toThrow(DesktopSecurityError);
+
+        // Default app:// origin requires no additional preload arguments
+        const defaultOrigins = BuildAllowedShellOrigins('app://mj-shell/desktop-preview.html');
+        expect(BuildPreloadAdditionalArguments(defaultOrigins)).toEqual([]);
+
+        // Loopback dev origin round-trips from main additionalArguments -> preload ParsePreloadAllowedOrigins
+        const devOrigins = BuildAllowedShellOrigins('http://127.0.0.1:4201/index.html');
+        const additionalArgs = BuildPreloadAdditionalArguments(devOrigins);
+        expect(additionalArgs).toEqual([`${PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX}http://127.0.0.1:4201`]);
+
+        const parsedOrigins = ParsePreloadAllowedOrigins(['electron', '--type=renderer', ...additionalArgs]);
+        expect(parsedOrigins.has('app://mj-shell')).toBe(true);
+        expect(parsedOrigins.has('app://mj-libs')).toBe(true);
+        expect(parsedOrigins.has('http://127.0.0.1:4201')).toBe(true);
+
+        // Top-level allowlisted dev frame succeeds, while nested/opaque/other origins still fail closed
+        const contextBridge = new FakeContextBridgeHost();
+        const ipcRenderer = new FakeIpcRendererHost();
+        const api = RegisterDesktopPreloadBridge({
+            ContextBridge: contextBridge,
+            IpcRenderer: ipcRenderer,
+            Platform: 'darwin',
+            FrameContext: {
+                Origin: 'http://127.0.0.1:4201',
+                IsTopFrame: true,
+                Href: 'http://127.0.0.1:4201/',
+            },
+            AllowedOrigins: parsedOrigins,
+        });
+        expect(Object.isFrozen(api)).toBe(true);
+
+        expect(() =>
+            AssertTrustedShellFrame(
+                { Origin: 'http://127.0.0.1:4201', IsTopFrame: false, Href: 'http://127.0.0.1:4201/frame' },
+                parsedOrigins
+            )
+        ).toThrow(DesktopSecurityError);
+        expect(() =>
+            AssertTrustedShellFrame(
+                { Origin: 'null', IsTopFrame: true, Href: 'about:srcdoc' },
+                parsedOrigins
+            )
+        ).toThrow(DesktopSecurityError);
+        expect(() =>
+            AssertTrustedShellFrame(
+                { Origin: 'https://untrusted.example.com', IsTopFrame: true, Href: 'https://untrusted.example.com' },
+                parsedOrigins
+            )
+        ).toThrow(DesktopSecurityError);
+
+        // Tampered insecure http:// in preload argv fails closed
+        expect(() =>
+            ParsePreloadAllowedOrigins([`${PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX}http://evil.example.com`])
+        ).toThrow(DesktopSecurityError);
+    });
+
+    it('validates UpdateStateSnapshot payloads strictly inside the sandbox-safe preload bridge', async () => {
+        const contextBridge = new FakeContextBridgeHost();
+        const ipcRenderer = new FakeIpcRendererHost();
+        ipcRenderer.SetHandler(DESKTOP_IPC_CHANNELS.UpdateGetSnapshot, () => ({
+            status: 'downloading',
+            currentVersion: '6.3.0-edge.5',
+            targetVersion: '6.4.0',
+            downloadProgress: 50,
+            platform: 'desktop',
+        }));
+
+        const api = RegisterDesktopPreloadBridge({
+            ContextBridge: contextBridge,
+            IpcRenderer: ipcRenderer,
+            Platform: 'darwin',
+            FrameContext: { Origin: 'app://mj-shell', IsTopFrame: true, Href: 'app://mj-shell/index.html' },
+        });
+        const snap = await api.Updates.GetSnapshot();
+        expect(snap.status).toBe('downloading');
+        expect(snap.downloadProgress).toBe(50);
+
+        ipcRenderer.SetHandler(DESKTOP_IPC_CHANNELS.UpdateGetSnapshot, () => ({
+            status: 'not-a-valid-status',
+            currentVersion: '6.3.0-edge.5',
+        }));
+        await expect(api.Updates.GetSnapshot()).rejects.toThrow(DesktopSecurityError);
     });
 });

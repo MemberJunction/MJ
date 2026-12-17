@@ -9,6 +9,7 @@
  * and supports `--url`, `--preview`, and `--capture-screenshot`.
  */
 
+import { realpathSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -52,7 +53,10 @@ import {
 } from '../contracts/electron-host.js';
 import {
     ALLOWED_SHELL_ORIGINS,
+    BuildAllowedShellOrigins,
+    BuildPreloadAdditionalArguments,
     DesktopSecurityError,
+    NormalizeShellOrigin,
     ValidateIpcChannel,
 } from '../preload/desktop-preload-bridge.js';
 import { DesktopAppShell, DesktopShortcutManager } from './desktop-app-shell.js';
@@ -351,6 +355,7 @@ export interface DesktopElectronBootstrapOptions {
     readonly AutoUpdaterModule?: RawElectronAutoUpdater;
     readonly PreloadScriptPath?: string;
     readonly PreviewHtmlPath?: string;
+    readonly PreviewScriptPath?: string;
     readonly UiPrimitivesStylesDir?: string;
     readonly UserDataDir?: string;
 }
@@ -477,7 +482,7 @@ export function CreateElectronBrowserWindowFactory(
 ): ElectronBrowserWindowFactory {
     return {
         CreateWindow: (options: ElectronBrowserWindowOptions): ElectronBrowserWindow => {
-            const rawWin = new BrowserWindowCtor(mapBrowserWindowOptions(options));
+            const rawWin = new BrowserWindowCtor(mapBrowserWindowOptions(options, allowedOrigins));
             hardenWebContentsNavigation(rawWin.webContents, allowedOrigins);
             const wrapped = wrapRawBrowserWindow(rawWin);
             windowMap.set(wrapped, rawWin);
@@ -724,10 +729,11 @@ export function CreateElectronAutoUpdaterHost(rawUpdater?: RawElectronAutoUpdate
 
 /**
  * Registers `app://mj-libs` and `app://mj-shell` offline assets (`tokens.css`,
- * `primitives.css`, and bundled `desktop-preview.html`) with SHA-384 SRI digests.
+ * `primitives.css`, bundled `desktop-preview.html`, and `desktop-preview.js`) with SHA-384 SRI digests.
  */
 export async function CreateDefaultLocalAssetProtocolHandler(options: {
     readonly PreviewHtmlPath?: string;
+    readonly PreviewScriptPath?: string;
     readonly UiPrimitivesStylesDir?: string;
 } = {}): Promise<LocalAssetProtocolHandler> {
     const handler = new LocalAssetProtocolHandler({ AssetBaseUrl: DESKTOP_ASSET_BASE_URL });
@@ -744,6 +750,10 @@ export async function CreateDefaultLocalAssetProtocolHandler(options: {
     const previewHtml = await readFile(previewPath, 'utf8');
     await handler.RegisterTextAsset('desktop-preview.html', previewHtml, 'text/html; charset=utf-8');
     await handler.RegisterTextAsset('index.html', previewHtml, 'text/html; charset=utf-8');
+
+    const previewScriptPath = options.PreviewScriptPath ?? resolveDefaultPreviewScriptPath();
+    const previewScript = await readFile(previewScriptPath, 'utf8');
+    await handler.RegisterTextAsset('desktop-preview.js', previewScript, 'application/javascript; charset=utf-8');
     return handler;
 }
 
@@ -755,7 +765,7 @@ export async function CreateDefaultLocalAssetProtocolHandler(options: {
 export async function StartDesktopElectronApp(
     options: DesktopElectronBootstrapOptions = {}
 ): Promise<DesktopElectronBootstrapResult> {
-    const launchOptions = ParseDesktopLaunchArgs(options.Argv ?? process.argv.slice(2));
+    const launchOptions = ParseDesktopLaunchArgs(options.Argv ?? process.argv.slice(1));
     const electronMod = options.ElectronModule ?? (await loadElectronMainModule());
     const autoUpdaterMod = options.AutoUpdaterModule ?? (await tryLoadOptionalAutoUpdater());
 
@@ -772,19 +782,20 @@ export async function StartDesktopElectronApp(
         },
     ]);
 
-    const allowedIpcOrigins = buildAllowedIpcOrigins(launchOptions.TargetUrl);
+    const allowedIpcOrigins = BuildAllowedShellOrigins(launchOptions.TargetUrl);
     const adapters = BuildElectronHostAdapters(electronMod, {
         AllowedIpcOrigins: allowedIpcOrigins,
         AutoUpdaterModule: autoUpdaterMod,
     });
     const assetProtocol = await CreateDefaultLocalAssetProtocolHandler({
         PreviewHtmlPath: options.PreviewHtmlPath,
+        PreviewScriptPath: options.PreviewScriptPath,
         UiPrimitivesStylesDir: options.UiPrimitivesStylesDir,
     });
 
     const userDataDir = options.UserDataDir ?? adapters.AppHost.GetPath('userData');
     const stateStore = new NodeFsDesktopStateStore(userDataDir);
-    const preloadPath = options.PreloadScriptPath ?? resolveDefaultPreloadScriptPath();
+    const preloadPath = options.PreloadScriptPath ?? ResolveDefaultPreloadScriptPath();
     const shell = wireDesktopShell(adapters, assetProtocol, stateStore, preloadPath, launchOptions.TargetUrl);
 
     await shell.AppShell.Start();
@@ -941,32 +952,19 @@ function wireAppLifecycleCleanup(
 }
 
 function validateAllowedShellTargetUrl(rawUrl: string): string {
-    let parsed: URL;
-    try {
-        parsed = new URL(rawUrl.trim());
-    } catch {
-        throw new DesktopSecurityError(`Invalid --url value "${rawUrl}".`);
-    }
-    const isLoopbackHttp =
-        parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
-    if (parsed.protocol !== 'app:' && parsed.protocol !== 'https:' && !isLoopbackHttp) {
-        throw new DesktopSecurityError(`Disallowed --url protocol "${parsed.protocol}"; expected app://, https://, or loopback http://.`);
-    }
-    return parsed.toString();
+    // Validates protocol (`app://`, `https://`, or loopback `http://`) via the shared origin policy.
+    NormalizeShellOrigin(rawUrl);
+    return new URL(rawUrl.trim()).toString();
 }
 
-function buildAllowedIpcOrigins(targetUrl: string): ReadonlySet<string> {
-    const origins = new Set(ALLOWED_SHELL_ORIGINS);
-    const parsed = new URL(targetUrl);
-    if (parsed.protocol === 'app:') {
-        origins.add(`app://${parsed.host.toLowerCase()}`);
-    } else if (parsed.origin && parsed.origin !== 'null') {
-        origins.add(parsed.origin.toLowerCase());
-    }
-    return origins;
-}
-
-function mapBrowserWindowOptions(options: ElectronBrowserWindowOptions): object {
+function mapBrowserWindowOptions(
+    options: ElectronBrowserWindowOptions,
+    allowedOrigins: ReadonlySet<string>
+): object {
+    const mergedAdditionalArgs = mergePreloadAdditionalArguments(
+        options.WebPreferences.AdditionalArguments,
+        BuildPreloadAdditionalArguments(allowedOrigins)
+    );
     return {
         title: options.Title,
         width: options.Width,
@@ -989,8 +987,24 @@ function mapBrowserWindowOptions(options: ElectronBrowserWindowOptions): object 
             webSecurity: options.WebPreferences.WebSecurity,
             allowRunningInsecureContent: options.WebPreferences.AllowRunningInsecureContent,
             ...(options.WebPreferences.Preload ? { preload: options.WebPreferences.Preload } : {}),
+            ...(mergedAdditionalArgs.length > 0 ? { additionalArguments: mergedAdditionalArgs } : {}),
         },
     };
+}
+
+function mergePreloadAdditionalArguments(
+    explicitArgs: readonly string[] | undefined,
+    originArgs: readonly string[]
+): string[] {
+    const combined: string[] = [];
+    const seen = new Set<string>();
+    for (const arg of [...(explicitArgs ?? []), ...originArgs]) {
+        if (!seen.has(arg)) {
+            seen.add(arg);
+            combined.push(arg);
+        }
+    }
+    return combined;
 }
 
 function hardenWebContentsNavigation(
@@ -1000,8 +1014,7 @@ function hardenWebContentsNavigation(
     webContents.setWindowOpenHandler?.(() => ({ action: 'deny' }));
     webContents.on?.('will-navigate', (event, targetUrl) => {
         try {
-            const parsed = new URL(targetUrl);
-            const origin = parsed.protocol === 'app:' ? `app://${parsed.host.toLowerCase()}` : parsed.origin.toLowerCase();
+            const origin = NormalizeShellOrigin(targetUrl);
             if (!allowedOrigins.has(origin)) {
                 event.preventDefault();
             }
@@ -1130,12 +1143,17 @@ function resolveNodePlatform(): DesktopPlatform {
     return 'linux';
 }
 
-function resolveDefaultPreloadScriptPath(): string {
-    return resolve(dirname(fileURLToPath(import.meta.url)), '../preload/electron-preload.js');
+/** Resolves the default self-contained CommonJS preload bundle path (`dist/preload/electron-preload.cjs`). */
+export function ResolveDefaultPreloadScriptPath(): string {
+    return resolve(dirname(fileURLToPath(import.meta.url)), '../preload/electron-preload.cjs');
 }
 
 function resolveDefaultPreviewHtmlPath(): string {
     return resolve(dirname(fileURLToPath(import.meta.url)), '../../src/renderer/desktop-preview.html');
+}
+
+function resolveDefaultPreviewScriptPath(): string {
+    return resolve(dirname(fileURLToPath(import.meta.url)), '../../src/renderer/desktop-preview.js');
 }
 
 async function loadElectronMainModule(): Promise<RawElectronMainModule> {
@@ -1206,17 +1224,53 @@ function optionalConstructorProperty<T extends abstract new (...args: never[]) =
     return typeof val === 'function' ? (val as T) : undefined;
 }
 
-function isExecutedAsElectronMainEntry(): boolean {
-    if (typeof process === 'undefined' || !process.argv[1]) {
+/**
+ * Detects whether this module was launched directly as the Electron main entry point,
+ * resilient to prepended Chromium / Playwright inspector flags (`--inspect=0`,
+ * `--remote-debugging-port=0`, etc.), symlinks, and package-directory invocations.
+ */
+export function IsExecutedAsElectronMainEntry(
+    argv: readonly string[] = typeof process !== 'undefined' ? process.argv : [],
+    moduleUrl: string = import.meta.url,
+    versions: Readonly<Record<string, string | undefined>> | undefined =
+        typeof process !== 'undefined' ? process.versions : undefined
+): boolean {
+    if (!versions || typeof versions !== 'object' || !('electron' in versions) || !versions.electron) {
         return false;
     }
-    const versions = process.versions;
-    if (typeof versions !== 'object' || versions === null || !('electron' in versions)) {
+    if (argv.length < 2) {
         return false;
     }
-    return resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+    const entryFile = canonicalizePath(fileURLToPath(moduleUrl));
+    for (let i = 1; i < argv.length; i++) {
+        const candidate = argv[i];
+        if (!candidate || candidate.startsWith('-')) {
+            continue;
+        }
+        if (matchesElectronMainEntry(candidate, entryFile)) {
+            return true;
+        }
+    }
+    return false;
 }
 
-if (isExecutedAsElectronMainEntry()) {
+function matchesElectronMainEntry(candidate: string, entryFile: string): boolean {
+    if (canonicalizePath(candidate) === entryFile) {
+        return true;
+    }
+    const asPackageMain = canonicalizePath(resolve(candidate, 'dist', 'main', 'electron-main.js'));
+    return asPackageMain === entryFile;
+}
+
+function canonicalizePath(filePath: string): string {
+    const resolved = resolve(filePath);
+    try {
+        return realpathSync(resolved);
+    } catch {
+        return resolved;
+    }
+}
+
+if (IsExecutedAsElectronMainEntry()) {
     void StartDesktopElectronApp();
 }

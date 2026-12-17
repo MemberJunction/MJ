@@ -39,6 +39,26 @@ export const DESKTOP_ASSET_BASE_URL = 'app://mj-libs' as const;
 /** Allowed logical hostnames under the `app://` protocol scheme. */
 export const DEFAULT_ALLOWED_APP_HOSTS: readonly string[] = ['mj-libs', 'mj-shell'];
 
+/** Logical host under `app://` that serves desktop shell documents requiring strict CSP headers. */
+export const APP_SHELL_HOST = 'mj-shell' as const;
+
+/**
+ * Strict Content-Security-Policy header injected on `app://mj-shell` responses.
+ * Disallows `unsafe-eval`, inline scripts, external script origins, and framing.
+ */
+export const DEFAULT_SHELL_CONTENT_SECURITY_POLICY = [
+    "default-src 'self' app://mj-shell app://mj-libs",
+    "script-src 'self' app://mj-shell app://mj-libs",
+    "style-src 'self' 'unsafe-inline' app://mj-shell app://mj-libs",
+    "img-src 'self' app://mj-shell app://mj-libs data:",
+    "font-src 'self' app://mj-shell app://mj-libs data:",
+    "connect-src 'self' app://mj-shell app://mj-libs",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+].join('; ');
+
 const DEFAULT_HTTP_STATUS_OK = 200; // HTTP 200 OK for verified offline app:// asset delivery
 const DEFAULT_HTTP_STATUS_BAD_REQUEST = 400; // HTTP 400 Bad Request for malformed URLs or traversal
 const DEFAULT_HTTP_STATUS_FORBIDDEN = 403; // HTTP 403 Forbidden for SRI failures or disallowed hosts
@@ -79,6 +99,8 @@ export interface LocalAssetProtocolOptions {
     readonly TrustedRootDir?: string;
     /** Initial pre-registered local assets. */
     readonly Assets?: readonly LocalAssetEntry[];
+    /** Strict CSP header value emitted on `app://mj-shell` responses. */
+    readonly ShellContentSecurityPolicy?: string;
 }
 
 /** Error raised when an asset URL, path, or SRI digest fails desktop security checks. */
@@ -188,6 +210,7 @@ export class LocalAssetProtocolHandler {
     private readonly assetBaseUrl: string;
     private readonly allowedHosts: ReadonlySet<string>;
     private readonly trustedRootDir?: string;
+    private readonly shellContentSecurityPolicy: string;
     private readonly pathOps: Pick<PlatformPath, 'isAbsolute' | 'relative' | 'resolve' | 'sep'>;
     private readonly assetsByPath = new Map<string, LocalAssetEntry>();
 
@@ -201,6 +224,8 @@ export class LocalAssetProtocolHandler {
         const hosts = options.AllowedHosts ?? DEFAULT_ALLOWED_APP_HOSTS;
         this.allowedHosts = new Set(hosts.map((h) => h.trim().toLowerCase()).filter(Boolean));
         this.trustedRootDir = options.TrustedRootDir ? this.pathOps.resolve(options.TrustedRootDir) : undefined;
+        this.shellContentSecurityPolicy =
+            options.ShellContentSecurityPolicy ?? DEFAULT_SHELL_CONTENT_SECURITY_POLICY;
         if (options.Assets) {
             for (const entry of options.Assets) {
                 this.RegisterAsset(entry);
@@ -272,23 +297,32 @@ export class LocalAssetProtocolHandler {
      */
     public async HandleRequest(request: ElectronProtocolRequest): Promise<ElectronProtocolResponse> {
         try {
-            const relativePath = this.extractSafeRelativePath(request.Url);
-            const entry = this.assetsByPath.get(relativePath);
+            const target = this.extractSafeRequestTarget(request.Url);
+            const entry = this.assetsByPath.get(target.RelativePath);
             if (!entry) {
-                return buildErrorResponse(DEFAULT_HTTP_STATUS_NOT_FOUND, `Asset not found: ${relativePath}`);
+                return buildErrorResponse(
+                    DEFAULT_HTTP_STATUS_NOT_FOUND,
+                    `Asset not found: ${target.RelativePath}`,
+                    target.Host === APP_SHELL_HOST ? this.shellContentSecurityPolicy : undefined
+                );
             }
 
             const bytes = await this.loadAssetBytes(entry);
             await AssertLibraryAssetIntegrity(bytes, entry.Integrity, entry.RelativePath);
 
+            const headers: Record<string, string> = {
+                'Content-Type': entry.ContentType,
+                'X-Content-Type-Options': 'nosniff',
+                'Cache-Control': 'public, max-age=31536000, immutable',
+                'X-MJ-SRI-Verified': entry.Integrity,
+            };
+            if (target.Host === APP_SHELL_HOST) {
+                headers['Content-Security-Policy'] = this.shellContentSecurityPolicy;
+            }
+
             return {
                 StatusCode: DEFAULT_HTTP_STATUS_OK,
-                Headers: {
-                    'Content-Type': entry.ContentType,
-                    'X-Content-Type-Options': 'nosniff',
-                    'Cache-Control': 'public, max-age=31536000, immutable',
-                    'X-MJ-SRI-Verified': entry.Integrity,
-                },
+                Headers: headers,
                 Body: bytes,
             };
         } catch (err) {
@@ -314,7 +348,7 @@ export class LocalAssetProtocolHandler {
         return result.verified;
     }
 
-    private extractSafeRelativePath(rawUrl: string): string {
+    private extractSafeRequestTarget(rawUrl: string): { readonly Host: string; readonly RelativePath: string } {
         if (typeof rawUrl !== 'string' || rawUrl.trim().length === 0) {
             throw new LocalAssetSecurityError('Empty protocol request URL.', DEFAULT_HTTP_STATUS_BAD_REQUEST);
         }
@@ -339,7 +373,8 @@ export class LocalAssetProtocolHandler {
                 DEFAULT_HTTP_STATUS_FORBIDDEN
             );
         }
-        if (!this.allowedHosts.has(parsed.hostname.toLowerCase())) {
+        const host = parsed.hostname.toLowerCase();
+        if (!this.allowedHosts.has(host)) {
             throw new LocalAssetSecurityError(
                 `Disallowed app:// host "${parsed.hostname}".`,
                 DEFAULT_HTTP_STATUS_FORBIDDEN
@@ -354,7 +389,10 @@ export class LocalAssetProtocolHandler {
 
         const rawPath = decodeURIComponent(parsed.pathname).replace(/^\/+/, '');
         try {
-            return SanitizeRelativeAssetPath(rawPath);
+            return {
+                Host: host,
+                RelativePath: SanitizeRelativeAssetPath(rawPath),
+            };
         } catch (err) {
             const msg = err instanceof Error ? err.message : 'Invalid asset path';
             throw new LocalAssetSecurityError(msg, DEFAULT_HTTP_STATUS_FORBIDDEN);
@@ -393,13 +431,17 @@ function inferContentType(relativePath: string): string {
     return MIME_TYPES_BY_EXTENSION[ext] ?? 'application/octet-stream';
 }
 
-function buildErrorResponse(statusCode: number, message: string): ElectronProtocolResponse {
+function buildErrorResponse(statusCode: number, message: string, contentSecurityPolicy?: string): ElectronProtocolResponse {
+    const headers: Record<string, string> = {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'X-Content-Type-Options': 'nosniff',
+    };
+    if (contentSecurityPolicy) {
+        headers['Content-Security-Policy'] = contentSecurityPolicy;
+    }
     return {
         StatusCode: statusCode,
-        Headers: {
-            'Content-Type': 'text/plain; charset=utf-8',
-            'X-Content-Type-Options': 'nosniff',
-        },
+        Headers: headers,
         Body: new TextEncoder().encode(message),
     };
 }
