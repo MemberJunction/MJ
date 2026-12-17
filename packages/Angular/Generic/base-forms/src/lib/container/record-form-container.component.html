@@ -649,6 +649,7 @@
               <button type="button"
                       class="mj-forms-section-sheet-item"
                       role="listitem"
+                      [attr.data-rail-key]="group.Key"
                       [title]="SheetRowTitle(group)"
                       [class.is-active]="ChromeActiveGroupKey === group.Key"
                       [class.is-empty]="IsSheetRowEmpty(group)"

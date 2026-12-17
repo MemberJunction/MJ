@@ -133,11 +133,23 @@ export class BaseUserMenu {
                 tooltip: 'View and edit your profile'
             },
             {
+                id: 'tours-and-help',
+                label: 'Tours',
+                icon: 'fa-solid fa-route',
+                group: 'primary',
+                order: 15,
+                developerOnly: false,
+                adminOnly: false,
+                visible: true,
+                enabled: true,
+                tooltip: 'Browse guided tours, learning paths, and interactive help'
+            },
+            {
                 id: 'view-as-user',
                 label: this._context?.isImpersonating ? 'Switch Impersonated User...' : 'View As User...',
                 icon: 'fa-solid fa-masks-theater',
                 group: 'primary',
-                order: 15,
+                order: 16,
                 developerOnly: false,
                 visible: this._context?.canImpersonate === true,
                 enabled: true,
@@ -148,7 +160,7 @@ export class BaseUserMenu {
                 label: 'Exit Impersonation',
                 icon: 'fa-solid fa-arrow-right-from-bracket',
                 group: 'primary',
-                order: 16,
+                order: 17,
                 developerOnly: false,
                 visible: this._context?.canImpersonate === true && this._context?.isImpersonating === true,
                 enabled: true,
@@ -378,6 +390,18 @@ export class BaseUserMenu {
             success: true,
             closeMenu: true,
             message: 'profile'
+        };
+    }
+
+    /**
+     * Handle "Tours & Learning Paths" click — signals the shell to open the
+     * Guided Tours & Learning Paths launcher drawer.
+     */
+    protected async Handle_tours_and_help(): Promise<UserMenuActionResult> {
+        return {
+            success: true,
+            closeMenu: true,
+            message: 'tours-and-help'
         };
     }
 

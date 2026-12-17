@@ -113,3 +113,5 @@ packages:
   - 'packages/WorkQueue/*'
   - 'packages/Diagnostics/*'
   - 'packages/BrowserExtension/*'
+  - 'packages/Tours/*'
+  - 'packages/Tours/examples/*'

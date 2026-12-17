@@ -25,6 +25,7 @@
     "@memberjunction/core": "6.3.0-edge.5",
     "@memberjunction/core-entities": "6.3.0-edge.5",
     "@memberjunction/global": "6.3.0-edge.5",
+    "@memberjunction/graph": "6.3.0-edge.5",
     "@memberjunction/notifications": "6.3.0-edge.5",
     "@memberjunction/sql-dialect": "6.3.0-edge.5",
     "rxjs": "^7.8.2"

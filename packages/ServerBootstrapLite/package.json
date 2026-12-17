@@ -125,14 +125,16 @@
     "@memberjunction/task-graph": "6.3.0-edge.5",
     "@memberjunction/templates": "6.3.0-edge.5",
     "@memberjunction/testing-engine": "6.3.0-edge.5",
+    "@memberjunction/tours-runtime": "6.3.0-edge.5",
+    "@memberjunction/tours-server": "6.3.0-edge.5",
     "@memberjunction/video-studio": "6.3.0-edge.5",
     "@memberjunction/work-queue-engine": "6.3.0-edge.5",
     "@memberjunction/work-queue-samples": "6.3.0-edge.5"
   },
   "devDependencies": {
+    "@memberjunction/global": "6.3.0-edge.5",
     "@types/node": "^24.10.11",
-    "typescript": "^5.9.3",
-    "@memberjunction/global": "6.3.0-edge.5"
+    "typescript": "^5.9.3"
   },
   "files": [
     "dist/**/*"

@@ -56,11 +56,14 @@ import { RealtimeUxDensity } from './realtime-disclosure';
  *   unless the user reveals them. Best for narrow/overlay/mobile contexts.
  * - `'console'` — the structured command console: header, transcript, composer
  *   dock, and (when room allows) the surface panel. Best for full-screen.
+ * - `'bar'` — a compact horizontal voice bar (mini orb, agent name + meter,
+ *   latest caption/status, and inline controls). Best for embedded cards such as
+ *   Guided Tours where the page underneath stays visible.
  * - `'auto'` — *(default)* start as an orb; graduate to a console when the
  *   container is wide enough **and** the user has revealed text. See the module
  *   docs for the exact rule.
  */
-export type RealtimeChromeMode = 'orb' | 'console' | 'auto';
+export type RealtimeChromeMode = 'orb' | 'console' | 'bar' | 'auto';
 
 /**
  * Identifies a control the user invoked. Emitted by the widget's `ControlInvoked`
@@ -260,7 +263,7 @@ export interface RealtimeUiSignals {
  */
 export interface ResolvedRealtimeUi {
   /** The effective chrome after resolving `'auto'`. */
-  chrome: 'orb' | 'console';  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  chrome: 'orb' | 'console' | 'bar';  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   /** Whether compact spacing/typography applies. */
   compact: boolean;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 
@@ -397,39 +400,41 @@ export function ResolveRealtimeUi(
 
   const allowTextReveal = cfg.allowTextReveal;
   const chrome = resolveChrome(cfg, signals, allowTextReveal);
+  const isBar = chrome === 'bar';
   const isConsole = chrome === 'console';
-  const compact = cfg.compact || signals.ContainerWidthPx < cfg.consoleBreakpointPx;
+  const compact = isBar || cfg.compact || signals.ContainerWidthPx < cfg.consoleBreakpointPx;
 
   // Review always carries the thread unless the host explicitly disabled `showTranscript`. Live, the thread
   // shows when the user has EXPLICITLY revealed text this session (`TextRevealed`) or we're in a console
   // (consoles carry the thread) — both only if text and transcript are allowed. We deliberately do NOT consult
-  // the disclosure ratchet: a power user with a high base level still opens to the calm orb.
-  const showThread = cfg.showTranscript && (signals.IsReviewing || (allowTextReveal && (signals.TextRevealed || isConsole)));
+  // the disclosure ratchet: a power user with a high base level still opens to the calm orb. Bar mode suppresses
+  // the thread in favor of the single-line bar.
+  const showThread = !isBar && cfg.showTranscript && (signals.IsReviewing || (allowTextReveal && (signals.TextRevealed || isConsole)));
 
-  // The hero is the surface whenever there is no thread AND the host allows the orb.
-  const showHero = cfg.showOrb && !showThread;
+  // The hero is the surface whenever there is no thread AND the host allows the orb (except in bar mode).
+  const showHero = !isBar && cfg.showOrb && !showThread;
 
   const allowTyping = cfg.allowTyping && allowTextReveal;
 
   // Surface-only / cards-rail mode: the host turned off both the orb hero and the transcript thread while
   // keeping the surface panel enabled. Without a main column fighting for horizontal width, the surface panel
-  // owns 100% of the container at any width (including narrow ~360px side rails).
-  const surfaceOnly = !showHero && !showThread && cfg.showSurfacePanel;
+  // owns 100% of the container at any width (including narrow ~360px side rails). Bar mode never enters surface-only.
+  const surfaceOnly = !isBar && !showHero && !showThread && cfg.showSurfacePanel;
 
   // The surface/Details panel opens ON DEMAND when earned (or immediately in surface-only mode when channels
   // or surfaces exist). Outside surface-only mode, we keep the room gate so a side panel doesn't cram into
-  // a narrow overlay beside the orb.
+  // a narrow overlay beside the orb. Bar mode never renders the surface panel.
   const roomForSurfacePanel = surfaceOnly || isConsole || signals.ContainerWidthPx >= cfg.consoleBreakpointPx;
   const surfacePanelEarned = signals.SurfacePanelEarned || (surfaceOnly && (signals.hasChannels || signals.IsReviewing));
-  const surfacePanelWanted = cfg.showSurfacePanel && surfacePanelEarned && !signals.channelFocus;
-  const showSurfacePanel = surfacePanelWanted && roomForSurfacePanel;
+  const surfacePanelWanted = !isBar && cfg.showSurfacePanel && surfacePanelEarned && !signals.channelFocus;
+  const showSurfacePanel = !isBar && surfacePanelWanted && roomForSurfacePanel;
 
-  const showActivityTab = cfg.showActivityRail && (signals.HasActivity || signals.IsReviewing) && isConsole;
+  const showActivityTab = !isBar && cfg.showActivityRail && (signals.HasActivity || signals.IsReviewing) && isConsole;
 
-  const showChannelStrip = cfg.showChannels && signals.hasChannels && isConsole && !signals.channelFocus;
+  const showChannelStrip = !isBar && cfg.showChannels && signals.hasChannels && isConsole && !signals.channelFocus;
 
   // An empty gear menu is not worth an affordance: it needs at least one entry (density picker or dev links).
-  const showGear = (signals.DisclosureShowGear || isConsole) && (cfg.showDensityPicker || cfg.showDevLinks);
+  const showGear = !isBar && (signals.DisclosureShowGear || isConsole) && (cfg.showDensityPicker || cfg.showDevLinks);
 
   const showHeader = cfg.showHeader;
   const showComposer = cfg.showComposer && !signals.IsReviewing;
@@ -441,11 +446,11 @@ export function ResolveRealtimeUi(
     showHero,
     showThread,
     showSurfacePanel,
-    SurfacePanelWaitsForRoom: surfacePanelWanted && !roomForSurfacePanel,
+    SurfacePanelWaitsForRoom: !isBar && surfacePanelWanted && !roomForSurfacePanel,
     showActivityTab,
     showChannelStrip,
     showCaptionsControl: cfg.showCaptionsControl && allowTextReveal,
-    showDensityPicker: cfg.showDensityPicker && showGear,
+    showDensityPicker: !isBar && cfg.showDensityPicker && showGear,
     showGear,
     showDevLinks: cfg.showDevLinks && signals.DevMode,
     showMinimize: cfg.showMinimize && !signals.IsReviewing,
@@ -478,12 +483,15 @@ function resolveChrome(
   cfg: Required<RealtimeUiInputs>,
   signals: RealtimeUiSignals,
   allowTextReveal: boolean,
-): 'orb' | 'console' {
+): 'orb' | 'console' | 'bar' {
   if (cfg.chrome === 'orb') {
     return 'orb';
   }
   if (cfg.chrome === 'console') {
     return 'console';
+  }
+  if (cfg.chrome === 'bar') {
+    return signals.IsReviewing ? 'console' : 'bar';
   }
   // auto
   if (signals.IsReviewing) {
