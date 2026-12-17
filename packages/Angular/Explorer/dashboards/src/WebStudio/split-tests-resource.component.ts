@@ -1,9 +1,19 @@
 import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, OnDestroy, inject } from '@angular/core';
 import { CompositeKey, LogError, RunView } from '@memberjunction/core';
-import { MJPageEntity, MJSplitTestEntity, ResourceData } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { MJPageEntity, MJSplitTestEntity, MJSplitTestVariantEntity, ResourceData } from '@memberjunction/core-entities';
+import { EscapeSQLString, IndexByUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { FormatPercent, LoadSplitTestAnalyticsData, SplitTestAnalytics, SplitTestAnalyticsPanel, SplitTestChartLayout } from '@memberjunction/ng-pages';
+import {
+    ComputeDropVariantUpdates,
+    ComputeRestoreVariantUpdates,
+    FormatPercent,
+    LoadSplitTestAnalyticsData,
+    SplitTestAnalytics,
+    SplitTestAnalyticsPanel,
+    SplitTestChartLayout,
+    VariantMetrics,
+    VariantMutationPlan,
+} from '@memberjunction/ng-pages';
 import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
 import { AgentToolResult, ValidateStringParam } from '../shared/agent-tool-validation';
@@ -22,6 +32,9 @@ import {
 
 /** Page projection used to show a Page-target test's slug. */
 type TargetPageRow = Pick<MJPageEntity, 'ID' | 'Slug' | 'SplitTestID'>;
+
+/** Computes the variant writes for one Drop / Restore from the test's freshly loaded variants. */
+type VariantPlanner = (variants: MJSplitTestVariantEntity[]) => VariantMutationPlan[];
 
 /** Header status pill variant per split-test status. */
 const STATUS_VARIANT: Readonly<Record<MJSplitTestEntity['Status'], 'success' | 'warning' | 'info' | 'error' | 'default'>> = {
@@ -42,7 +55,7 @@ const STATUS_VARIANT: Readonly<Record<MJSplitTestEntity['Status'], 'success' | '
  * the reusable `<mj-split-test-analytics>` widget — both from `@memberjunction/ng-pages`.
  *
  * 🚨 SAFETY BOUNDARY 🚨 (full statement in split-tests-agent-context.ts) — agent tools are refresh /
- * select only. Pause, resume and promote are confirmed, human-driven UI actions.
+ * select only. Pause, resume, promote and dropping / restoring an arm are confirmed, human-driven UI actions.
  */
 @RegisterClass(BaseResourceComponent, 'SplitTestsResource')
 @Component({
@@ -146,6 +159,12 @@ export class SplitTestsResourceComponent extends BaseResourceComponent implement
 
     public get CanTogglePause(): boolean {
         return this.SelectedTest?.Status === 'Running' || this.SelectedTest?.Status === 'Paused';
+    }
+
+    /** Arms can be dropped / restored only on a Running or Paused test while nothing is loading or saving. */
+    public get CanManageVariants(): boolean {
+        const status = this.SelectedTest?.Status;
+        return !this.IsLoading && !this.IsSaving && (status === 'Running' || status === 'Paused');
     }
 
     public get CanPromote(): boolean {
@@ -365,6 +384,143 @@ export class SplitTestsResourceComponent extends BaseResourceComponent implement
         }
     }
 
+    // ── Arm management: Drop / Restore (confirmed, human-only) ──────────────────────────────
+
+    /** Drops an active arm (weight → 0, redistributed across the remaining active arms), after a confirm. */
+    public async OnDropVariant(variantID: string): Promise<void> {
+        const test = this.SelectedTest;
+        if (!test || !this.CanManageVariants) return;
+        const arm = this.armMetricsOf(variantID);
+        const label = this.armLabel(arm, variantID);
+        const ok = await this.confirm.Confirm({
+            title: `Drop ${label}?`,
+            message: 'The arm stops receiving new assignments and its weight is redistributed proportionally across the remaining active arms. Visitors already assigned to it keep seeing it.',
+            detail: arm?.ProbBeatBest != null ? `Its current P(best) is ${FormatPercent(arm.ProbBeatBest)}. You can restore it later.` : 'You can restore it later.',
+            confirmText: 'Drop arm',
+            type: 'warning',
+        });
+        if (!ok || !this.isStillManaging(test)) return;
+        await this.applyVariantPlans(test, (variants) => ComputeDropVariantUpdates(variants, variantID, new Date(), arm?.ProbBeatBest ?? null), `Dropped ${label}.`);
+    }
+
+    /** Restores an eliminated arm to its previous weight (survivors scaled down to keep the total), after a confirm. */
+    public async OnRestoreVariant(variantID: string): Promise<void> {
+        const test = this.SelectedTest;
+        if (!test || !this.CanManageVariants) return;
+        const label = this.armLabel(this.armMetricsOf(variantID), variantID);
+        const ok = await this.confirm.Confirm({
+            title: `Restore ${label}?`,
+            message: 'The arm receives traffic again at its previous weight; the other active arms are scaled down proportionally.',
+            confirmText: 'Restore arm',
+            type: 'info',
+        });
+        if (!ok || !this.isStillManaging(test)) return;
+        await this.applyVariantPlans(test, (variants) => ComputeRestoreVariantUpdates(variants, variantID), `Restored ${label}.`);
+    }
+
+    /** The currently displayed metrics of an arm, when the loaded analytics belong to the selected test. */
+    private armMetricsOf(variantID: string): VariantMetrics | null {
+        const a = this.Analytics;
+        if (!a || !this.SelectedTest || !UUIDsEqual(a.TestID, this.SelectedTest.ID)) return null;
+        return a.Variants.find((v) => UUIDsEqual(v.VariantID, variantID)) ?? null;
+    }
+
+    private armLabel(arm: VariantMetrics | null, variantID: string): string {
+        return arm ? `${arm.VariantKey} · ${arm.Name}` : `variant ${variantID}`;
+    }
+
+    /** True when the user's confirm still applies: same test selected and nothing loading / saving meanwhile. */
+    private isStillManaging(test: MJSplitTestEntity): boolean {
+        return this.SelectedTest === test && this.CanManageVariants;
+    }
+
+    /** Loads the test's variants, computes the plans, saves them, notifies, and reloads the test's analytics. */
+    private async applyVariantPlans(test: MJSplitTestEntity, planner: VariantPlanner, successMessage: string): Promise<void> {
+        this.IsSaving = true;
+        this.cdr.markForCheck();
+        let attempted = false;
+        try {
+            const variants = await this.loadVariantEntities(test.ID);
+            const plans = planner(variants);
+            attempted = true;
+            const failure = await this.saveVariantPlans(variants, plans);
+            if (failure) {
+                MJNotificationService.Instance.CreateSimpleNotification(`Updating the split test arms failed: ${failure}`, 'error', 5000);
+            } else {
+                MJNotificationService.Instance.CreateSimpleNotification(successMessage, 'success', 3000);
+            }
+        } catch (err) {
+            MJNotificationService.Instance.CreateSimpleNotification(`Updating the split test arms failed: ${err instanceof Error ? err.message : String(err)}`, 'error', 5000);
+        } finally {
+            this.IsSaving = false;
+            this.cdr.markForCheck();
+        }
+        // Reload after any write attempt so the table reflects what the database now holds.
+        if (attempted && this.SelectedTest === test) await this.selectTest(test.ID);
+    }
+
+    /** Every `MJ: Split Test Variants` row of a test as entity objects (for mutation). */
+    private async loadVariantEntities(testID: string): Promise<MJSplitTestVariantEntity[]> {
+        const p = this.ProviderToUse;
+        const result = await RunView.FromMetadataProvider(p).RunView<MJSplitTestVariantEntity>(
+            { EntityName: 'MJ: Split Test Variants', ExtraFilter: `SplitTestID='${EscapeSQLString(testID)}'`, OrderBy: 'VariantKey', ResultType: 'entity_object' },
+            p.CurrentUser,
+        );
+        if (!result.Success) {
+            throw new Error(`Loading the test's variants failed: ${result.ErrorMessage || 'no result returned'}`);
+        }
+        return result.Results ?? [];
+    }
+
+    /**
+     * Applies every plan to its entity and commits them ATOMICALLY in one transaction group, so a
+     * drop / restore never leaves a partially redistributed budget. On any failure (an enrolment
+     * refusal or a rolled-back submit) every mutated entity is reverted; returns the failure
+     * message, or null when the whole group committed.
+     */
+    private async saveVariantPlans(variants: MJSplitTestVariantEntity[], plans: VariantMutationPlan[]): Promise<string | null> {
+        const byID = IndexByUUID(variants);
+        const entities = plans.map((plan) => {
+            const entity = byID.Get(plan.VariantID);
+            if (!entity) throw new Error(`Variant ${plan.VariantID} was not found.`);
+            applyVariantPlan(entity, plan);
+            return entity;
+        });
+        const failure = await this.submitVariantsAtomically(entities);
+        if (failure) {
+            entities.forEach((e) => e.Revert());
+        }
+        return failure;
+    }
+
+    /**
+     * Enrols each entity in one transaction group and submits it. Inside a group `Save()` only
+     * enrols the row (the write is deferred to `Submit()`), so a `false` there is a client-side
+     * refusal — the group is then never submitted and nothing is written.
+     */
+    private async submitVariantsAtomically(entities: MJSplitTestVariantEntity[]): Promise<string | null> {
+        try {
+            const tg = await this.ProviderToUse.CreateTransactionGroup();
+            const refusals: string[] = [];
+            for (const entity of entities) {
+                entity.TransactionGroup = tg;
+                if (!(await entity.Save())) {
+                    refusals.push(entity.LatestResult?.CompleteMessage ?? 'unknown error');
+                }
+            }
+            if (refusals.length > 0) {
+                return refusals.join('; ');
+            }
+            if (await tg.Submit()) {
+                return null;
+            }
+            const reasons = entities.map((e) => e.LatestResult?.CompleteMessage).filter((m): m is string => !!m);
+            return reasons.length > 0 ? reasons.join('; ') : 'The change was rolled back; no arm was updated.';
+        } catch (err) {
+            return err instanceof Error ? err.message : String(err);
+        }
+    }
+
     // ── Agent context + tools (read-only — see SAFETY BOUNDARY) ─────────────────────────────
 
     private publishAgentContext(): void {
@@ -401,6 +557,14 @@ export class SplitTestsResourceComponent extends BaseResourceComponent implement
         if (!resolved.Ok) return { Success: false, ErrorMessage: resolved.Error };
         await this.OnTestSelected(resolved.Row.ID);
         return { Success: true, Data: { TestID: resolved.Row.ID, TestName: resolved.Row.Name } };
+    }
+}
+
+/** Writes one plan's weight (and configuration, when it changed) onto its entity. */
+function applyVariantPlan(entity: MJSplitTestVariantEntity, plan: VariantMutationPlan): void {
+    entity.TrafficWeight = plan.TrafficWeight;
+    if (plan.ConfigurationChanged) {
+        entity.Configuration = plan.Configuration ?? null;
     }
 }
 

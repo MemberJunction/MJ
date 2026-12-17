@@ -119,6 +119,10 @@ export const DOMAIN_PROFILES: Readonly<Record<string, DomainProfile>> = {
     Summary: 'Install MemberJunction, or seed the Claude Code pack into a repo.',
     Runtime: { class: 'slow', typicalSeconds: 300, note: 'downloads a release, installs packages, runs migrations' },
   },
+  integrations: {
+    Summary: 'Manage and upgrade integration schemas and multi-instance connector configurations.',
+    Runtime: { class: 'moderate', typicalSeconds: 15, note: 'introspects integration metadata and generates reviewable upgrade SQL' },
+  },
   migrate: {
     Summary: 'Create, run, and convert Flyway migrations.',
     Runtime: { class: 'slow', typicalSeconds: 90, note: 'scales with the number of pending migrations' },

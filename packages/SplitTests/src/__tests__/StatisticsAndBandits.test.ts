@@ -2772,7 +2772,7 @@ describe('Winner promotion and recommendation select highest BayesianProbBeatBes
     expect(snap.WinnerVariantID).toBe(created.VariantIDsByKey['z-best']);
   });
 
-  it('recommends the unique argmax arm in GetResults and returns null on an exact top tie', async () => {
+  it('recommends the unique argmax arm in GetResults and never trusts stale stored P(best) values', async () => {
     const provider = CreateInMemorySplitTestProvider();
     const contextUser = CreateTestContextUser();
     const t0 = new Date('2026-12-14T10:00:00.000Z');
@@ -2832,7 +2832,9 @@ describe('Winner promotion and recommendation select highest BayesianProbBeatBes
     );
     expect(results.RecommendedWinnerVariantID).toBe(created.VariantIDsByKey['z-best']);
 
-    // Force an exact top tie between a-mediocre and z-best (both 0.50 >= 0.35): must recommend null
+    // Inject a newer snapshot whose STORED P(best) claims an exact 0.5/0.5 tie. GetResults recomputes
+    // P(best), expected loss, and the decision together from the snapshot COUNTS, so the stored values
+    // are ignored and the recommendation is the argmax of the recomputed (reported) P(best).
     const t1 = new Date('2026-12-14T11:00:00.000Z');
     const goalId = created.GoalIDsByName['Conv'];
     provider.InsertRow('MJ: Split Test Snapshots', {
@@ -2876,7 +2878,12 @@ describe('Winner promotion and recommendation select highest BayesianProbBeatBes
       { SplitTestID: created.SplitTestID },
       { ContextUser: contextUser, Provider: provider },
     );
-    expect(tiedResults.RecommendedWinnerVariantID).toBeNull();
+    const primary = tiedResults.Goals.find((g) => g.GoalRole === 'Primary');
+    const reported = (primary?.Variants ?? []).filter((v) => v.BayesianProbBeatBest != null);
+    expect(reported.every((v) => v.BayesianProbBeatBest !== 0.5)).toBe(true);
+    const argmax = [...reported].sort((a, b) => (b.BayesianProbBeatBest ?? 0) - (a.BayesianProbBeatBest ?? 0))[0];
+    expect(tiedResults.RecommendedWinnerVariantID).toBe(argmax.VariantID);
+    expect(primary?.Decision?.BestVariantID).toBe(argmax.VariantID);
   });
 });
 
