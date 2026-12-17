@@ -1,0 +1,31 @@
+{
+  "fields": {
+    "Name": "Agent Relay",
+    "Description": "Put MJ agents in Microsoft Teams and Slack.",
+    "Icon": "fa-solid fa-tower-broadcast",
+    "DefaultForNewUser": false,
+    "Color": "#7c4dff",
+    "DefaultSequence": 1008,
+    "DefaultNavItems": [
+      {
+        "Label": "Microsoft Teams",
+        "Icon": "fa-brands fa-microsoft",
+        "ResourceType": "Custom",
+        "DriverClass": "AgentRelayTeamsResource",
+        "isDefault": true
+      },
+      {
+        "Label": "Slack",
+        "Icon": "fa-brands fa-slack",
+        "ResourceType": "Custom",
+        "DriverClass": "AgentRelaySlackResource"
+      }
+    ]
+  },
+  "relatedEntities": {
+    "MJ: Application Entities": []
+  },
+  "primaryKey": {
+    "ID": "A87834F3-8A9B-4FB2-ADA6-E11FA312DAAC"
+  }
+}

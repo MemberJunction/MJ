@@ -60,6 +60,7 @@ export * from './custom/TelemetryEntitiesServer.server';
 export * from './custom/RecordProcessOnChangeReconciler';
 export * from './custom/MJCompanyIntegrationEntityServer.server';
 export * from './custom/CompanyIntegrationMultiInstance';
+export * from './custom/MultiInstanceUpgradePlanner';
 export * from './custom/MJAIAgentEntityServer.server';
 export * from './custom/MJAIAgentTypeEntityServer.server';
 export * from './custom/MJAIAgentCategoryEntityServer.server';

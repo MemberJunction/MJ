@@ -258,7 +258,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (635 classes)
+// @memberjunction/core-entities (641 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -691,6 +691,10 @@ import {
     MJMeetingProviderEntity,
     MJMeetingRecordingSegmentEntity,
     MJMeetingWaitingRoomEntryEntity,
+    MJMessagingAppAgentEntity,
+    MJMessagingAppEntity,
+    MJMessagingAppEntityExtended,
+    MJMessagingAppUserConversationEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -711,6 +715,7 @@ import {
     MJPageDomainEntity,
     MJPageEntity,
     MJPageVersionEntity,
+    MJPageWidgetTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
@@ -775,6 +780,7 @@ import {
     MJScheduledJobTypeEntity,
     MJSchemaInfoEntity,
     MJScopedNotificationConfigEntity,
+    MJScopedNotificationTargetEntity,
     MJScopedPromptConfigEntity,
     MJScopedPromptPartEntity,
     MJSearchExecutionLogEntity,
@@ -1709,11 +1715,40 @@ import {
     WorkflowValidateServerOperation,
 } from '@memberjunction/task-graph';
 
-// @memberjunction/messaging-adapters (3 classes)
+// @memberjunction/messaging-adapters (32 classes)
 import {
+    AudioArtifactPreviewer,
+    BinaryArtifactPreviewer,
+    CodeArtifactFileExporter,
+    CodeArtifactPreviewer,
+    ComponentArtifactFileExporter,
+    CsvArtifactPreviewer,
+    DataArtifactFileExporter,
+    DataArtifactPreviewer,
+    DocxArtifactPreviewer,
     EmailUtilityMailboxExtension,
+    HtmlArtifactFileExporter,
+    HtmlArtifactPreviewer,
+    ImageArtifactPreviewer,
+    JsonArtifactFileExporter,
+    JsonArtifactPreviewer,
+    MLExperimentResultsArtifactPreviewer,
+    MarkdownArtifactFileExporter,
+    MarkdownArtifactPreviewer,
+    PdfArtifactPreviewer,
+    PlainTextArtifactPreviewer,
     SlackMessagingExtension,
+    SlideDeckArtifactFileExporter,
+    SlideDeckArtifactPreviewer,
+    SpreadsheetArtifactFileExporter,
+    SpreadsheetArtifactPreviewer,
+    StoredFileArtifactFileExporter,
+    SvgArtifactFileExporter,
+    SvgArtifactPreviewer,
     TeamsMessagingExtension,
+    VideoArtifactPreviewer,
+    VideoProductionArtifactPreviewer,
+    WhiteboardArtifactPreviewer,
 } from '@memberjunction/messaging-adapters';
 
 // @memberjunction/scheduling-engine (16 classes)
@@ -2273,7 +2308,7 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (30 classes)
+// @memberjunction/server (34 classes)
 import {
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
@@ -2298,6 +2333,10 @@ import {
     GetPageMetricsAction,
     MJEntityPermissionEntityServer,
     MJTenantFilterMiddleware,
+    MessagingAppsBuildManifestOperationServer,
+    MessagingAppsGetStatusOperationServer,
+    MessagingAppsSaveOperationServer,
+    MessagingAppsVerifyCredentialsOperationServer,
     PublishPageAction,
     RateLimitMiddleware,
     RedisStreamBroadcastProvider,
@@ -2866,6 +2905,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMeetingProviderEntity,
     MJMeetingRecordingSegmentEntity,
     MJMeetingWaitingRoomEntryEntity,
+    MJMessagingAppAgentEntity,
+    MJMessagingAppEntity,
+    MJMessagingAppEntityExtended,
+    MJMessagingAppUserConversationEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -2886,6 +2929,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJPageDomainEntity,
     MJPageEntity,
     MJPageVersionEntity,
+    MJPageWidgetTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
@@ -2947,15 +2991,16 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJSQLDialectEntity,
     MJScheduledJobEntity,
     MJScheduledJobRunEntity,
-    MJScheduledJobTypeEntity,
-    MJSchemaInfoEntity,
-    MJScopedNotificationConfigEntity,
-    MJScopedPromptConfigEntity,
-    MJScopedPromptPartEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJScheduledJobTypeEntity,
+    MJSchemaInfoEntity,
+    MJScopedNotificationConfigEntity,
+    MJScopedNotificationTargetEntity,
+    MJScopedPromptConfigEntity,
+    MJScopedPromptPartEntity,
     MJSearchExecutionLogEntity,
     MJSearchProviderEntity,
     MJSearchScopeEntity,
@@ -3150,16 +3195,16 @@ const CLASS_REGISTRATIONS_3: any[] = [
     UpdateSurveyMonkeyAction,
     UpdateTypeformAction,
     WatchNewJotFormSubmissionsAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     WatchNewSurveyMonkeyResponsesAction,
     WatchNewTypeformResponsesAction,
     AttachTagsAction,
     CreateUserAction_actions_bizapps_lms,
     DetachTagsAction,
     EnrollUserAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     GetBundlesAction,
     GetCertificatesAction,
     GetCourseAnalyticsAction,
@@ -3354,16 +3399,16 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ZoomMeetingProvider,
     ZoomTranscriptSource,
     TagEngineBase,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     AIPromptExtension,
     TemplateEmbedExtension,
     TemplateRunServerOperation,
     LLMDecision,
     ParallelExecutionCoordinator,
     DecisionReranker,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     LLMReranker,
     AdaptiveBoundarySegmenter,
     FixedWindowSegmenter,
@@ -3558,16 +3603,16 @@ const CLASS_REGISTRATIONS_5: any[] = [
     NoOpStage,
     PdfExtractor,
     PlainTextExtractor,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     PresentationExtractor,
     SegmentStage,
     SettleItemEmbeddingStage,
     SpreadsheetExtractor,
     TagStage,
     WordExtractor,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     XmlExtractor,
     DurableTaskGraphSubmitter,
     TaskGraphCancelServerOperation,
@@ -3586,9 +3631,38 @@ const CLASS_REGISTRATIONS_6: any[] = [
     WorkflowDraftServerOperation,
     WorkflowSaveServerOperation,
     WorkflowValidateServerOperation,
+    AudioArtifactPreviewer,
+    BinaryArtifactPreviewer,
+    CodeArtifactFileExporter,
+    CodeArtifactPreviewer,
+    ComponentArtifactFileExporter,
+    CsvArtifactPreviewer,
+    DataArtifactFileExporter,
+    DataArtifactPreviewer,
+    DocxArtifactPreviewer,
     EmailUtilityMailboxExtension,
+    HtmlArtifactFileExporter,
+    HtmlArtifactPreviewer,
+    ImageArtifactPreviewer,
+    JsonArtifactFileExporter,
+    JsonArtifactPreviewer,
+    MLExperimentResultsArtifactPreviewer,
+    MarkdownArtifactFileExporter,
+    MarkdownArtifactPreviewer,
+    PdfArtifactPreviewer,
+    PlainTextArtifactPreviewer,
     SlackMessagingExtension,
+    SlideDeckArtifactFileExporter,
+    SlideDeckArtifactPreviewer,
+    SpreadsheetArtifactFileExporter,
+    SpreadsheetArtifactPreviewer,
+    StoredFileArtifactFileExporter,
+    SvgArtifactFileExporter,
+    SvgArtifactPreviewer,
     TeamsMessagingExtension,
+    VideoArtifactPreviewer,
+    VideoProductionArtifactPreviewer,
+    WhiteboardArtifactPreviewer,
     ActionLogRetentionScheduledJobDriver,
     ActionScheduledJobDriver,
     AgentRunSweepScheduledJobDriver,
@@ -3733,6 +3807,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJRubricEvaluationEntityServer,
     MJRubricEvaluationScoreEntityServer,
     MJRubricScaleEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     MJRubricScaleLevelEntityServer,
     MJRubricVersionEntityServer,
     MJScheduledJobEntityServer,
@@ -3768,10 +3846,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     WorkSurfaceDisconnectConnectedAccountServerOperation,
     WorkSurfaceDisconnectPreferenceServerOperation,
     EntityDataGridRelatedEntityGenerator,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     JoinGridRelatedEntityGenerator,
     PostgreSQLCodeGenProvider,
     SQLServerCodeGenProvider,
@@ -3937,6 +4011,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetListRecordsAction,
     GetMeetingTranscriptAction,
     GetMetadataAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     GetMyAgentContextAction,
     GetMyCalendarAndAvailabilityAction,
     GetObjectAction,
@@ -3972,10 +4050,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ImportCanonTaxonomyAction,
     InspectGovernedArtifactAction,
     IntegrationActionExecutor,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     InviteToListAction,
     JSONTransformAction,
     ListAvailableRhythmsAction,
@@ -4121,6 +4195,10 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GetPageMetricsAction,
     MJEntityPermissionEntityServer,
     MJTenantFilterMiddleware,
+    MessagingAppsBuildManifestOperationServer,
+    MessagingAppsGetStatusOperationServer,
+    MessagingAppsSaveOperationServer,
+    MessagingAppsVerifyCredentialsOperationServer,
     PublishPageAction,
     RateLimitMiddleware,
     RedisStreamBroadcastProvider,
@@ -4137,6 +4215,10 @@ const CLASS_REGISTRATIONS_8: any[] = [
     DiagnosticsReactivateSenderServerOperation,
     DiagnosticsRevokeSenderServerOperation,
     DiagnosticsSendBundleServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     DiagnosticsServerMiddleware,
     DiagnosticsStartSessionServerOperation,
     DiagnosticsStopSessionServerOperation,
@@ -4157,13 +4239,14 @@ export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_6,
     ...CLASS_REGISTRATIONS_7,
     ...CLASS_REGISTRATIONS_8,
+    ...CLASS_REGISTRATIONS_9,
 ];
 
 /** Marker constant indicating the manifest has been loaded. */
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1768;
+export const CLASS_REGISTRATIONS_COUNT = 1807;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

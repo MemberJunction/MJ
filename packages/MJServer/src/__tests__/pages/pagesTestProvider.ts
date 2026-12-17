@@ -17,6 +17,7 @@ export const ENTITY_IDS: Record<string, string> = {
     'MJ: Public Endpoints': 'E0000000-0000-0000-0000-000000000005',
     'MJ: Visitors': 'E0000000-0000-0000-0000-000000000006',
     'MJ: Split Test Variants': 'E0000000-0000-0000-0000-000000000007',
+    'MJ: Page Widget Types': 'E0000000-0000-0000-0000-000000000008',
 };
 
 export interface TestProviderOptions {

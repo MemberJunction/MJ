@@ -18,6 +18,7 @@ import {
   type MJMeetingLobbyJoinPrefs,
 } from './meeting-lobby.component';
 import type { MeetAgentOption } from './meet-agent-catalog';
+import type { MediaPreviewState } from '@memberjunction/ai-realtime-client/media';
 
 const AGENTS: MeetAgentOption[] = [
   { ID: 'AGENT-SAGE', Name: 'Sage', Description: 'Meeting co-host', AllowModelOverride: true, DefaultModelId: null },
@@ -289,6 +290,112 @@ describe('MJMeetingLobbyComponent — MJ Meet 2.0 Green Room (DOM)', () => {
     lobby.JoinConfirmed.subscribe((e) => joined.push({ ...e }));
     lobby.OnJoin();
     expect(Object.keys(joined[0]).sort()).toEqual(['startWithAudio', 'startWithVideo']);
+  });
+
+  it('shows the active microphone and camera in the device dropdowns instead of a blank select', async () => {
+    const f = render({});
+    const lobby = f.componentInstance;
+    // Let the preview's own first emissions land before injecting the enumerated-device snapshot.
+    await f.whenStable();
+    const device = (DeviceID: string, Kind: 'microphone' | 'camera') => ({ DeviceID, Kind, Label: `${Kind} ${DeviceID}`, GroupID: 'g' });
+    const state: MediaPreviewState = {
+      CameraSource: null,
+      Devices: [device('mic-default', 'microphone'), device('mic-usb', 'microphone'), device('cam-front', 'camera'), device('cam-usb', 'camera')],
+      // Nothing chosen yet (system default) — the old binding left both selects blank.
+      Choices: { MicrophoneOn: true, CameraOn: true, MicrophoneDeviceID: null, CameraDeviceID: null },
+      Camera: { Status: 'on', DeviceID: 'cam-usb' },
+      Microphone: { Status: 'on' },
+    };
+    lobby.PreviewState = state;
+    // The camera shows its live track's device; the microphone falls back to the first (system default) device.
+    expect(lobby.ShownCameraId).toBe('cam-usb');
+    expect(lobby.ShownMicrophoneId).toBe('mic-default');
+    rerender(f);
+    await Promise.resolve();
+    expect((query(f, '[data-testid="greenroom-cam-select"]') as HTMLSelectElement).value).toBe('cam-usb');
+    expect((query(f, '[data-testid="greenroom-mic-select"]') as HTMLSelectElement).value).toBe('mic-default');
+    // Join preferences still send "system default" for an untouched microphone.
+    expect(lobby.CurrentJoinPrefs.microphoneDeviceId).toBeNull();
+
+    // A saved device that is no longer plugged in never blanks the dropdown either; a live choice wins.
+    lobby.SelectedMicrophoneDeviceId = 'mic-unplugged';
+    expect(lobby.ShownMicrophoneId).toBe('mic-default');
+    lobby.PreviewState = { ...state, Choices: { ...state.Choices, MicrophoneDeviceID: 'mic-usb' } };
+    expect(lobby.ShownMicrophoneId).toBe('mic-usb');
+  });
+
+  describe('device switches and stale device preferences', () => {
+    const device = (DeviceID: string, Kind: 'microphone' | 'camera') => ({ DeviceID, Kind, Label: `${Kind} ${DeviceID}`, GroupID: 'g' });
+    const devices = [device('mic-default', 'microphone'), device('mic-usb', 'microphone'), device('cam-front', 'camera'), device('cam-usb', 'camera')];
+
+    async function lobbyWith(state: MediaPreviewState) {
+      const f = render({});
+      await f.whenStable();
+      f.componentInstance.PreviewState = state;
+      return f;
+    }
+
+    it('shows (and joins with) the device the live track kept when a switch failed, not the stale requested id', async () => {
+      // The user asked for mic-usb / cam-usb, but SwitchDevice failed and the live tracks reverted to the old devices:
+      // MediaPreview leaves the requested ids in Choices while the tracks report the devices really capturing.
+      const f = await lobbyWith({
+        CameraSource: null,
+        Devices: devices,
+        Choices: { MicrophoneOn: true, CameraOn: true, MicrophoneDeviceID: 'mic-usb', CameraDeviceID: 'cam-usb' },
+        Camera: { Status: 'on', DeviceID: 'cam-front' },
+        Microphone: { Status: 'on', DeviceID: 'mic-default' },
+      });
+      const lobby = f.componentInstance;
+      expect(lobby.ShownMicrophoneId).toBe('mic-default');
+      expect(lobby.ShownCameraId).toBe('cam-front');
+      rerender(f);
+      await Promise.resolve();
+      expect((query(f, '[data-testid="greenroom-mic-select"]') as HTMLSelectElement).value).toBe('mic-default');
+      expect((query(f, '[data-testid="greenroom-cam-select"]') as HTMLSelectElement).value).toBe('cam-front');
+      // The join submits what the dropdowns show — the working device — not the id that failed to open.
+      expect(lobby.CurrentJoinPrefs.microphoneDeviceId).toBe('mic-default');
+      expect(lobby.CurrentJoinPrefs.cameraDeviceId).toBe('cam-front');
+    });
+
+    it('follows a device picked while its track is off (an off track\'s last id never wins)', async () => {
+      const f = await lobbyWith({
+        CameraSource: null,
+        Devices: devices,
+        Choices: { MicrophoneOn: false, CameraOn: false, MicrophoneDeviceID: 'mic-usb', CameraDeviceID: 'cam-usb' },
+        Camera: { Status: 'off', DeviceID: 'cam-front' },
+        Microphone: { Status: 'off', DeviceID: 'mic-default' },
+      });
+      const lobby = f.componentInstance;
+      expect(lobby.ShownMicrophoneId).toBe('mic-usb');
+      expect(lobby.ShownCameraId).toBe('cam-usb');
+      expect(lobby.CurrentJoinPrefs.microphoneDeviceId).toBe('mic-usb');
+      expect(lobby.CurrentJoinPrefs.cameraDeviceId).toBe('cam-usb');
+    });
+
+    it('never submits a saved device that is no longer plugged in (system default instead)', async () => {
+      const f = await lobbyWith({
+        CameraSource: null,
+        Devices: devices,
+        Choices: { MicrophoneOn: false, CameraOn: false, MicrophoneDeviceID: null, CameraDeviceID: null },
+        Camera: { Status: 'off' },
+        Microphone: { Status: 'off' },
+      });
+      const lobby = f.componentInstance;
+      lobby.SelectedMicrophoneDeviceId = 'mic-unplugged';
+      lobby.SelectedCameraDeviceId = 'cam-unplugged';
+      expect(lobby.CurrentJoinPrefs.microphoneDeviceId).toBeNull();
+      expect(lobby.CurrentJoinPrefs.cameraDeviceId).toBeNull();
+      // The same holds when the stale id came through the preview's own choices.
+      lobby.PreviewState = {
+        ...lobby.PreviewState!,
+        Choices: { MicrophoneOn: false, CameraOn: false, MicrophoneDeviceID: 'mic-unplugged', CameraDeviceID: 'cam-unplugged' },
+      };
+      expect(lobby.CurrentJoinPrefs.microphoneDeviceId).toBeNull();
+      expect(lobby.CurrentJoinPrefs.cameraDeviceId).toBeNull();
+      // The dropdowns still name a real device rather than rendering blank.
+      expect(lobby.ShownMicrophoneId).toBe('mic-default');
+      expect(lobby.ShownCameraId).toBe('cam-front');
+    });
   });
 
   it('hides the invite button when ShowInviteButton is false', () => {

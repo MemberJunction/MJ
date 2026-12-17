@@ -1,5 +1,8 @@
 # Brand Kits & Brands Guide
 
+> **Video walkthrough:** Watch the live 5-minute Web Studio demo — jump to **`00:18` (Brand Kits & Custom Entity Form)** in the [MJ Pages Guide](./MJ_PAGES_GUIDE.md#live-video-walkthrough-504-1080p) ([direct MP4](https://github.com/MemberJunction/MJ/releases/download/docs-media-web-studio-v1/MemberJunction-Web-Studio-Demo.mp4)).
+
+
 MemberJunction treats brand identity as governed data. A **Brand** names an identity (an organization, a product line, an event); a **Brand Kit** holds the editable design system for that identity (palette, typography, imagery rules, voice, generation guardrails, logo and font files); and a **Brand Kit Version** freezes that design system into an immutable, published snapshot that downstream surfaces can pin to. Every consumer — Explorer themes, public MJ Pages, Video Studio productions, AI copywriting and media generation — resolves branding through one cache-backed engine, `BrandKitEngine`, so they all agree on what "on brand" means. Consumers that **pin** a published version are never retroactively changed by a later edit; consumers that **follow latest** change only when a new version is published; and consumers that read the live kit directly (such as Video Studio's kit pickers) see working-copy edits immediately — see [Consumer guarantees](#consumer-guarantees).
 
 This guide covers the data model, `BrandKitEngine` resolution and publishing, the coexistence of Video Studio's text-to-speech `Voice` with copywriting `EditorialVoice`, how `WebTokens` and palettes become CSS custom properties with a WCAG audit, the reusable `@memberjunction/ng-brand-kits` Angular components, and a production checklist.
@@ -7,6 +10,10 @@ This guide covers the data model, `BrandKitEngine` resolution and publishing, th
 ![Web Studio Brand Kits view for Northstar Labs: swatch palette with WCAG 2.1 AA contrast ratios, typography scale, SVG logo assets, and NeverInvent guardrails](./assets/web-studio/web-studio-brand-kits.png)
 
 *MJ Explorer **Web Studio → Brand Kits** (`BrandKitsResource`) displaying the seeded `Northstar Labs Brand Kit` (`v3 · Published`) — live WCAG 2.1 AA contrast audit via `CompileBrandKitCssVariables`, typography scale, `MJ: Brand Kit Assets` previews, `NeverInvent` guardrails, and `GenerationPolicy`.*
+
+![Custom MJ: Brand Kits Entity Form reusing the Brand Kit Overview preview and governance grid](./assets/web-studio-forms/03-brand-kit-entity-form.png)
+
+*The custom `MJ: Brand Kits` Entity Form embedding `<mj-brand-kit-overview>` directly alongside editable kit fields, assets, and generation policy controls.*
 
 ---
 

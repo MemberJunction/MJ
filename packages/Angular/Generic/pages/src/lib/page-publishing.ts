@@ -57,7 +57,7 @@
 import { IMetadataProvider, RunInEntityTransaction, RunView, RunViewResult, UserInfo } from '@memberjunction/core';
 import { BrandKitEngine, MJPageEntity, MJPageVersionEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
-import { IsPageJsonArray, IsPageJsonObject, ParseAndSanitizePageSpec, ParsePageJson, PageJsonValue } from '@memberjunction/public-pages-core';
+import { BlockRegistry, IsPageJsonArray, IsPageJsonObject, ParseAndSanitizePageSpec, ParsePageJson, PageJsonValue } from '@memberjunction/public-pages-core';
 
 /** Key under `MJ: Page Versions.Configuration.Custom` that stages a split test until publish. */
 export const PENDING_SPLIT_TEST_CONFIG_KEY = 'PendingSplitTestID';
@@ -136,6 +136,8 @@ export interface PublishPageVersionOptions {
      * never depends on it: the persistence-boundary checks reject a concurrent loser as stale.
      */
     PublishLock?: PagePublishLock;
+    /** Block registry (with any external `MJ: Page Widget Types`) used to validate/sanitize the spec. */
+    Registry?: BlockRegistry;
 }
 
 /** The slice of a `BaseEntity` the publisher saves through. */
@@ -735,7 +737,7 @@ async function publishUnderLock(provider: IMetadataProvider, user: UserInfo, pag
     if (typeof initial === 'string') {
         return fail(initial);
     }
-    const initialSpec = ParseAndSanitizePageSpec(initial.Version.SpecJSON);
+    const initialSpec = ParseAndSanitizePageSpec(initial.Version.SpecJSON, { Registry: options.Registry });
     if (!initialSpec.Validation.Valid || !initialSpec.Spec) {
         return fail(`Fix ${initialSpec.Validation.Errors.length} validation error(s) before publishing.`);
     }
@@ -750,7 +752,7 @@ async function publishUnderLock(provider: IMetadataProvider, user: UserInfo, pag
     if ('Stale' in target) {
         return fail(target.Stale, pin.Warnings, PUBLISH_STALE_CODE);
     }
-    const parsed = ParseAndSanitizePageSpec(target.Version.SpecJSON);
+    const parsed = ParseAndSanitizePageSpec(target.Version.SpecJSON, { Registry: options.Registry });
     if (!parsed.Validation.Valid || !parsed.Spec) {
         return fail(`Fix ${parsed.Validation.Errors.length} validation error(s) before publishing.`, pin.Warnings);
     }

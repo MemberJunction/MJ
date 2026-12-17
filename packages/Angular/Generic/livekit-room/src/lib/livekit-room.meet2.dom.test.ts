@@ -371,6 +371,47 @@ describe('LiveKitRoomComponent — MJ Meet 2.0 chrome (DOM, fake controller)', (
       expect(room.ActiveDrawer).toBe('memory');
     });
 
+    it('shows ONE AI presence indicator: no agent-state orb beside the pill, which carries the live state dot', () => {
+      const { f } = render([person('Marcus Chen'), agent('Betty')], { ShowAgentState: true });
+      expect(queryAll(f, '[data-testid="lk-ai-presence-pill"]')).toHaveLength(1);
+      expect(query(f, '.lk-room__top-right mj-agent-state')).toBeNull();
+      expect(query(f, 'mj-agent-state')).toBeNull();
+      const pill = query(f, '[data-testid="lk-ai-presence-pill"]') as HTMLElement;
+      expect(pill.getAttribute('data-agent-state')).toBe('idle');
+      expect(query(f, '[data-testid="lk-ai-presence-state"]')?.classList.contains('lk-room__pill-state--idle')).toBe(true);
+      expect(text(f, '[data-testid="lk-ai-presence-pill"]')).toContain('Betty');
+    });
+
+    it('omits the pill state dot without ShowAgentState (still one pill, still no orb)', () => {
+      const { f } = render([agent('Betty')], { ShowAgentState: false });
+      expect(queryAll(f, '[data-testid="lk-ai-presence-pill"]')).toHaveLength(1);
+      expect(query(f, 'mj-agent-state')).toBeNull();
+      expect(query(f, '[data-testid="lk-ai-presence-state"]')).toBeNull();
+      expect((query(f, '[data-testid="lk-ai-presence-pill"]') as HTMLElement).hasAttribute('data-agent-state')).toBe(false);
+    });
+
+    it('puts the dock in its own band below the stage, never inside the stage box', () => {
+      const { f } = render([person('Marcus Chen'), agent('Betty')]);
+      const dock = query(f, '[data-testid="lk-dock"]') as HTMLElement | null;
+      expect(dock).not.toBeNull();
+      // The dock is outside the stage (so the inset: 0 media stage and its PiP boxes can never reach it) ...
+      expect(dock?.closest('.lk-room__stage')).toBeNull();
+      const footer = dock?.closest('.lk-room__footer') as HTMLElement | null;
+      const stage = query(f, '.lk-room__stage') as HTMLElement | null;
+      // ... and its footer band follows the stage inside the same stage column.
+      expect(footer?.parentElement?.classList.contains('lk-room__stage-col')).toBe(true);
+      expect(stage?.parentElement).toBe(footer?.parentElement);
+      expect(stage!.compareDocumentPosition(footer!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      // The picture-in-picture layer stays inside the dock-free stage.
+      expect(query(f, 'mj-media-stage.lk-room__pips')?.closest('.lk-room__stage')).toBe(stage);
+    });
+
+    it('renders no dock band when the host hides the control bar', () => {
+      const { f } = render([person('Marcus Chen')], { ShowControlBar: false });
+      expect(query(f, '.lk-room__footer')).toBeNull();
+      expect(query(f, '[data-testid="lk-dock"]')).toBeNull();
+    });
+
     it('has no Explorer pill, mode switcher or AI pill unless asked for (and an agent is present)', () => {
       const plain = render([person('Marcus Chen')]);
       expect(query(plain.f, '[data-testid="lk-explorer-back"]')).toBeNull();

@@ -1,7 +1,16 @@
 /** Tests for the pure Visitors view-model: stream resolution, filters, KPIs, breakdowns. */
 import { describe, expect, it } from 'vitest';
+import { IndexByUUID, UUIDMap } from '@memberjunction/global';
 import {
     BuildStreamRows,
+    CHANNEL_ORDER,
+    EVENT_TYPE_ORDER,
+    MissingUserIDs,
+    PageVisitorIDs,
+    ParseEnrichmentProfile,
+    SanitizeVisitorFilters,
+    ToVisitorStreamRow,
+    VisitorDisplayName,
     ComputeVisitorKpis,
     ConsentBreakdown,
     CountActiveFilters,
@@ -40,7 +49,7 @@ const PAGES: PageLookupRow[] = [
     { ID: LANDING, Name: 'Summit 2027 Landing', Slug: 'summit-2027', ParentPageID: null },
     { ID: SPEAK, Name: 'Call for Speakers', Slug: 'speak', ParentPageID: LANDING },
 ];
-const LOOKUPS: VisitorLookups = { Visitors: VISITORS, Pages: PAGES, Variants: [{ ID: VARIANT_B, VariantKey: 'B', Name: 'Save my seat' }], Users: [{ ID: USER, Name: 'Elena Vance', Email: 'elena.vance@northstar-demo.example' }] };
+const LOOKUPS: VisitorLookups = { Visitors: VISITORS, Pages: PAGES, Variants: [{ ID: VARIANT_B, VariantKey: 'B', Name: 'Save my seat' }], Users: [{ ID: USER, Name: 'Elena Vance' }] };
 
 function event(id: string, extra: Partial<StreamEventRow>): StreamEventRow {
     return { ID: id, VisitorID: null, EventType: 'Page View', Channel: 'Web', SourceEntity: null, SourceRecordID: null, SplitTestVariantID: null, IsMachineEvent: false, OccurredAt: new Date('2027-02-10T10:00:00Z'), PageURL: null, UTMSource: null, UTMCampaign: null, ...extra };
@@ -92,5 +101,67 @@ describe('KPIs and breakdowns', () => {
     it('defaults the inspector to the newest human event visitor', () => {
         expect(DefaultInspectedVisitorID(BuildStreamRows(EVENTS, LOOKUPS), VISITORS)).toBe(V1);
         expect(DefaultInspectedVisitorID([], VISITORS)).toBe(V1);
+    });
+});
+
+describe('narrow stream hydration helpers', () => {
+    it('parses an EnrichmentProfile JSON string safely', () => {
+        expect(ParseEnrichmentProfile('{"Provider":"Form","MatchedAt":"2027-02-02","FullName":"Marcus Hale"}')?.FullName).toBe('Marcus Hale');
+        expect(ParseEnrichmentProfile(null)).toBeNull();
+        expect(ParseEnrichmentProfile('  ')).toBeNull();
+        expect(ParseEnrichmentProfile('{not json')).toBeNull();
+        expect(ParseEnrichmentProfile('[1,2]')).toBeNull();
+        expect(ParseEnrichmentProfile('"text"')).toBeNull();
+    });
+
+    it('converts a narrow simple row so VisitorDisplayName matches the entity path', () => {
+        const raw = { ID: V2, VisitorKeyHash: 'abcdef0123456789', PrincipalEntity: null, PrincipalRecordID: null, IdentityConfidence: 'Self Asserted' as const, LastSeenAt: new Date(), EnrichmentProfile: '{"FullName":"Marcus Hale"}' };
+        expect(VisitorDisplayName(ToVisitorStreamRow(raw), new UUIDMap())).toBe('Marcus Hale');
+        const preParsed = ToVisitorStreamRow({ ...raw, EnrichmentProfile: '{bad', EnrichmentProfileObject: { Provider: 'X', MatchedAt: 'now', FullName: 'Pre Parsed' } });
+        expect(VisitorDisplayName(preParsed, new UUIDMap())).toBe('Pre Parsed');
+        expect(VisitorDisplayName(ToVisitorStreamRow({ ...raw, EnrichmentProfile: null }), new UUIDMap())).toBe('Visitor abcdef0123…');
+        const linked = ToVisitorStreamRow({ ...raw, PrincipalEntity: 'MJ: Users', PrincipalRecordID: USER.toLowerCase() });
+        expect(VisitorDisplayName(linked, IndexByUUID([{ ID: USER, Name: 'Elena Vance' }]))).toBe('Elena Vance');
+    });
+
+    it('dedupes page visitor IDs case-insensitively and skips anonymous events', () => {
+        const ids = PageVisitorIDs([{ VisitorID: V1 }, { VisitorID: null }, { VisitorID: V1.toLowerCase() }, { VisitorID: V2 }]);
+        expect(ids).toEqual([V1, V2]);
+    });
+
+    it('lists only linked users missing from the cache', () => {
+        const cache = IndexByUUID([{ ID: USER, Name: 'Elena Vance' }]);
+        const OTHER = 'CCCC0000-0000-4000-8000-000000000002';
+        const visitors = [
+            { PrincipalEntity: 'MJ: Users', PrincipalRecordID: USER.toLowerCase() },
+            { PrincipalEntity: 'MJ: Users', PrincipalRecordID: OTHER },
+            { PrincipalEntity: 'MJ: Users', PrincipalRecordID: OTHER.toLowerCase() },
+            { PrincipalEntity: 'MJ: Contacts', PrincipalRecordID: 'X' },
+            { PrincipalEntity: null, PrincipalRecordID: null },
+        ];
+        expect(MissingUserIDs(visitors, cache)).toEqual([OTHER]);
+    });
+
+    it('never throws on malformed enrichment JSON (wrong-typed FullName)', () => {
+        const raw = { ID: V2, VisitorKeyHash: 'abcdef0123456789', PrincipalEntity: null, PrincipalRecordID: null, IdentityConfidence: 'Self Asserted' as const, LastSeenAt: new Date() };
+        expect(ParseEnrichmentProfile('{"FullName":42,"Provider":"X"}')).toEqual({ FullName: undefined, Provider: 'X' });
+        expect(VisitorDisplayName(ToVisitorStreamRow({ ...raw, EnrichmentProfile: '{"FullName":42}' }), new UUIDMap())).toBe('Visitor abcdef0123…');
+        // A pre-parsed object straight from JSON may still carry a non-string.
+        const preParsed = { ...ToVisitorStreamRow(raw), EnrichmentProfileObject: JSON.parse('{"FullName":{"first":"x"}}') };
+        expect(VisitorDisplayName(preParsed, new UUIDMap())).toBe('Visitor abcdef0123…');
+    });
+
+    it('sanitizes restored / URL dropdown filters against the entity value lists', () => {
+        expect(SanitizeVisitorFilters({ SearchText: 'q', EventType: 'Bogus', IdentityConfidence: 'Verified', Traffic: 'Human', Channel: 'Web' }))
+            .toEqual({ SearchText: 'q', EventType: null, IdentityConfidence: 'Verified', Traffic: 'Human', Channel: 'Web' });
+        expect(SanitizeVisitorFilters({ SearchText: '', EventType: 'Page View', IdentityConfidence: "x'", Traffic: null, Channel: 'Fax' }))
+            .toEqual({ SearchText: '', EventType: 'Page View', IdentityConfidence: null, Traffic: null, Channel: null });
+    });
+
+    it('offers every event type and channel as filter options', () => {
+        expect(EVENT_TYPE_ORDER).toHaveLength(14);
+        expect(EVENT_TYPE_ORDER).toContain('Split Test Goal');
+        expect(new Set(EVENT_TYPE_ORDER).size).toBe(EVENT_TYPE_ORDER.length);
+        expect([...CHANNEL_ORDER].sort()).toEqual(['Ad', 'Agent', 'Email', 'Other', 'Product', 'SMS', 'Social', 'Video', 'Web']);
     });
 });

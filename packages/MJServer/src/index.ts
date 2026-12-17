@@ -82,6 +82,7 @@ import {
   SerializeRowsColumnar,
   COLUMNAR_OMITTED_SENTINEL,
 } from './generic/columnarWireFormat.js';
+import { MetadataDatasetMemo } from './resolvers/metadataDatasetMemo.js';
 import { requireSystemUserDirective, publicDirective } from './directives/index.js';
 import { ApplyDirectivesToOwnedSchema } from './directives/builtIn.js';
 import { ApplyImpersonationRefusalGuards, ApplyScopeLimitedPrincipalGuards } from './auth/scopeLimitedAccess.js';
@@ -119,6 +120,7 @@ import { InMemoryLocalStorageProvider, LocalCacheManager, StartupManager, Teleme
 import { getSystemUser, validateAuthProvidersRegistered } from './auth/index.js';
 import { GetAPIKeyEngine } from '@memberjunction/api-keys';
 import { ActionEngineServer } from '@memberjunction/actions';
+import { LoadEntityActionEngineAtStartup } from './entityActionEngineStartup.js';
 import { CreateAdhocSQLAuthorizer } from './resolvers/AdhocQueryResolver.js';
 import { CacheManagerConfigFromSettings, CreateSharedCacheFromEnvironment, PublishEntityInvalidationToPeers, StartEngineSweeper, StartMetadataSweep, StartUserCacheChecks, WarmupLeaseMsFromSettings, WireEntityInvalidationFanOut, WirePushStatusFanOut, WireSharedCacheEvents, WrapSharedCacheWithL1 } from './sharedCache.js';
 import { PubSubManager } from './generic/PubSubManager.js';
@@ -356,6 +358,7 @@ export * from './resolvers/CacheStatsResolver.js';
 export * from './resolvers/MetadataOverrideResolver.js';
 export * from './resolvers/EntityCommunicationsResolver.js';
 export * from './operations/CommsAdminOperations.js';
+export * from './operations/MessagingAppOperations.js';
 export * from './resolvers/FeedbackResolver.js';
 export * from './resolvers/EntityResolver.js';
 export * from './resolvers/ISAEntityResolver.js';
@@ -441,11 +444,42 @@ import { LoadArtifactComplianceAuditOperation } from './operations/ArtifactCompl
 import { LoadArtifactEvaluateAiFormulaOperation } from './operations/ArtifactEvaluateAiFormulaServerOperation.js';
 import { LoadArtifactGuestShareOperations } from './operations/ArtifactGuestShareServerOperations.js';
 import { LoadCommsAdminOperations } from './operations/CommsAdminOperations.js';
+import { LoadMessagingAppOperations } from './operations/MessagingAppOperations.js';
+import { MessagingAppServerContext } from './operations/messaging-app-server-context.js';
+import {
+  FindSlackExtension,
+  FindTeamsExtension,
+  RefreshExtensionApps,
+  SLACK_EXTENSION_DRIVER_CLASS,
+  TEAMS_EXTENSION_DRIVER_CLASS,
+} from './operations/messaging-app-operation-helpers.js';
 LoadSynthesizeArtifactFromSourcesOperation();
 LoadArtifactComplianceAuditOperation();
 LoadArtifactEvaluateAiFormulaOperation();
 LoadArtifactGuestShareOperations();
 LoadCommsAdminOperations();
+LoadMessagingAppOperations();
+MessagingAppServerContext.Instance.Configure({
+  GetTeamsExtension: () => FindTeamsExtension(configInfo.serverExtensions ?? [], { MJ_EXPLORER_BASE_URL: process.env.MJ_EXPLORER_BASE_URL }),
+  EndpointURL: (subpath) => ApiRoute(subpath, { absolute: true }),
+  GetTeamsHealth: async () => {
+    const teams = GetServerExtensionLoader()?.Extensions.find((extension) => extension.DriverClass === TEAMS_EXTENSION_DRIVER_CLASS);
+    return teams ? teams.Instance.HealthCheck() : null;
+  },
+  RefreshTeamsApps: async () => {
+    const teams = GetServerExtensionLoader()?.Extensions.find((extension) => extension.DriverClass === TEAMS_EXTENSION_DRIVER_CLASS);
+    await RefreshExtensionApps(teams?.Instance);
+  },
+  GetSlackExtension: () => FindSlackExtension(configInfo.serverExtensions ?? []),
+  GetSlackHealth: async () => {
+    const slack = GetServerExtensionLoader()?.Extensions.find((extension) => extension.DriverClass === SLACK_EXTENSION_DRIVER_CLASS);
+    return slack ? slack.Instance.HealthCheck() : null;
+  },
+  RefreshSlackApps: async () => {
+    const slack = GetServerExtensionLoader()?.Extensions.find((extension) => extension.DriverClass === SLACK_EXTENSION_DRIVER_CLASS);
+    await RefreshExtensionApps(slack?.Instance);
+  },
+});
 import type { RequestHandler, ErrorRequestHandler } from 'express';
 import type { ApolloServerPlugin } from '@apollo/server';
 import { execute, subscribe, type GraphQLSchema } from 'graphql';
@@ -943,6 +977,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     armRLSStampingCensusOnServerProvider(provider);
     auditUnscopedProtectedQueriesAtStartup(provider);
     await verifyRLSEnforcementRuntimeHealthAtStartup(provider);
+    await LoadEntityActionEngineAtStartup(UserCache.Instance.GetSystemUser(), provider);
     void ProbeRecordAccessGrantDriftAtStartup(provider, startupUser);
 
     // Both provider sources have now had their turn — config/env at module load, metadata via
@@ -1180,6 +1215,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
       armRLSStampingCensusOnServerProvider(installedSqlServerProvider);
       auditUnscopedProtectedQueriesAtStartup(installedSqlServerProvider);
       await verifyRLSEnforcementRuntimeHealthAtStartup(installedSqlServerProvider);
+      await LoadEntityActionEngineAtStartup(UserCache.Instance.GetSystemUser(), installedSqlServerProvider);
       void ProbeRecordAccessGrantDriftAtStartup(installedSqlServerProvider, ResolveServerPrincipal('SQL Server grant drift probe'));
     }
 
@@ -1519,6 +1555,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   RegisterRSUProgressBridge();
 
   ConfigureColumnarMemo(configInfo.cacheSettings?.columnarMemoMB);
+  MetadataDatasetMemo.Instance.Configure(configInfo.cacheSettings?.metadataDatasetMemoMB);
 
   // Hand the resolver its allowlist before anything can publish. It cannot read configInfo itself:
   // config.ts loads and validates at module scope, so importing it there would pull full config

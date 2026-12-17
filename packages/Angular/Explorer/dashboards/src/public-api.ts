@@ -152,6 +152,8 @@ export {
 export {
   CommunicationProvidersResourceComponent
 } from './Communication/communication-providers-resource.component';
+export * from './AgentRelay/agent-relay-teams-resource.component';
+export * from './AgentRelay/agent-relay-slack-resource.component';
 export {
   CommunicationRunsResourceComponent
 } from './Communication/communication-runs-resource.component';
@@ -266,6 +268,7 @@ export * from './testing-dashboards.module';
 export * from './scheduling-dashboards.module';
 export * from './rubrics-dashboards.module';
 export * from './communication-dashboards.module';
+export * from './agent-relay-dashboards.module';
 export * from './credentials-dashboards.module';
 export * from './data-explorer-dashboards.module';
 export * from './lists-dashboards.module';
@@ -304,14 +307,14 @@ export * from './Pages/pages-agent-context';
 
 // Web Studio app — Brand Kits, Split Tests and Visitors (its Pages tab is PagesResourceComponent above)
 export * from './web-studio-dashboards.module';
-export { BrandKitsResourceComponent, type BrandKitAssetCard, type PolicyCell } from './WebStudio/brand-kits-resource.component';
+export { BrandKitsResourceComponent } from './WebStudio/brand-kits-resource.component';
 export { SplitTestsResourceComponent } from './WebStudio/split-tests-resource.component';
 export { VisitorsResourceComponent, type InspectedVisitor } from './WebStudio/visitors-resource.component';
+// NOTE: the Brand Kit view model (BrandKitAssetCard, PolicyCell, BuildPaletteAudit, …), the split-test
+// analytics / charts / data loader, and the <mj-brand-kit-overview> / <mj-split-test-analytics> widgets
+// moved to @memberjunction/ng-pages — import them from there (no cross-package re-exports).
 export * from './WebStudio/brand-kits-agent-context';
-export * from './WebStudio/brand-kits-view-model';
 export * from './WebStudio/split-tests-agent-context';
-export * from './WebStudio/split-tests-analytics';
-export * from './WebStudio/split-tests-charts';
 export * from './WebStudio/visitors-agent-context';
 export * from './WebStudio/visitors-view-model';
 export * from './WebStudio/web-studio-agent-helpers';

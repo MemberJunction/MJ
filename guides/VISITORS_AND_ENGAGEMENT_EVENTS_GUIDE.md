@@ -1,5 +1,8 @@
 # Visitors and Engagement Events Guide
 
+> **Video walkthrough:** Watch the live 5-minute Web Studio demo — jump to **`03:03` (Visitors & Engagement Stream)** in the [MJ Pages Guide](./MJ_PAGES_GUIDE.md#live-video-walkthrough-504-1080p) ([direct MP4](https://github.com/MemberJunction/MJ/releases/download/docs-media-web-studio-v1/MemberJunction-Web-Studio-Demo.mp4)).
+
+
 How MemberJunction recognizes a browser across public pages, forms, checkouts and widgets without an account,
 records what that browser does, honors its privacy choices, and joins its anonymous history to a known person
 once they identify themselves. Read this before you embed the engagement beacon on a public site, before you
@@ -28,12 +31,20 @@ consent and erasure across the two — see [Coordinating with MJ Pages](#coordin
 | `MountEngagementBeaconRoute` | Mount helper | Mounts the router through `ApiRoute()` for hosts that build their own Express app; MJAPI mounts the beacon itself at startup |
 | `PublicTrackingContext` | Type (`@memberjunction/global`) | Framework-neutral attribution, consent and allowlisted tracking envelope shared by public surfaces |
 
-![Web Studio Visitors view: live MJ: Engagement Events stream with identity confidence, human and machine classification, and Visitor profile & consent inspector](./assets/web-studio/web-studio-visitors-engagement.png)
+![Web Studio Visitors view: server-paged MJ: Engagement Events stream showing 1–50 of 27,554 events with Previous/Next controls, count_only KPI cards, draggable inspector splitter, identity confidence, human and machine classification, and Visitor profile & consent inspector](./assets/web-studio-home-widgets/05-visitors-server-paged.png)
 
-*MJ Explorer **Web Studio → Visitors** (`VisitorsResource`) showing the live `MJ: Engagement Events`
-stream with identity confidence (`Verified`, `Self Asserted`, `Anonymous`), `IsMachineEvent` bot
-classification, and the `Visitor profile & consent` inspector. Workflow audience enrollment and
-goal exits are managed separately in the **Workflows** application (see [Workflows and Task Graphs](WORKFLOW_AND_TASK_GRAPH_GUIDE.md)).*
+*MJ Explorer **Web Studio → Visitors** (`VisitorsResource`) showing the server-paged `MJ: Engagement Events`
+stream (50 rows per page with `Previous` / `Next` controls and coalesced `count_only` KPI and breakdown cards),
+a draggable, collapsible `Visitor profile & consent` splitter persisted via `UserInfoEngine` (hydrating only the
+selected visitor), identity confidence (`Verified`, `Self Asserted`, `Enrichment Inferred`, `Anonymous`), and
+`IsMachineEvent` bot classification. Workflow audience enrollment and goal exits are managed separately in the
+**Workflows** application (see [Workflows and Task Graphs](WORKFLOW_AND_TASK_GRAPH_GUIDE.md)).*
+
+![Home Dashboard Add a part Component picker listing all four compiled Web Studio widgets](./assets/web-studio-home-widgets/04-home-dashboard-web-studio-picker.png)
+
+*All four Web Studio sections (`WebStudioPagesWidget`, `WebStudioBrandKitsWidget`, `WebStudioSplitTestsWidget`,
+and `WebStudioVisitorsWidget`) are registered as compiled `BaseDashboardPart` components in `MJ: Components` and
+available directly from the Home Dashboard **Add a part → Component** picker.*
 
 ---
 

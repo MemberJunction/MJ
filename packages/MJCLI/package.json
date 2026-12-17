@@ -106,7 +106,9 @@
     "@memberjunction/core-entities": "6.3.0-edge.5",
     "@memberjunction/core-entities-server": "6.3.0-edge.5",
     "@memberjunction/global": "6.3.0-edge.5",
-    "@memberjunction/aiengine": "6.3.0-edge.5"
+    "@memberjunction/aiengine": "6.3.0-edge.5",
+    "@memberjunction/ai-engine-base": "6.3.0-edge.5",
+    "@memberjunction/teams-app-manifest": "6.3.0-edge.5"
   },
   "devDependencies": {
     "@oclif/prettier-config": "^0.2.1",

@@ -5,16 +5,26 @@ import { TemplateEngineServer } from '@memberjunction/templates';
 import { CommunicationEngine } from '@memberjunction/communication-engine';
 import { Message } from '@memberjunction/communication-types';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { SendNotificationParams, NotificationResult, DeliveryChannels } from './types';
+import {
+  SendNotificationParams,
+  NotificationResult,
+  DeliveryChannels,
+  MessagingNotification,
+  NotificationMessagingSender,
+  type ChannelNotificationTarget,
+} from './types';
 import {
   CreateScopedNotificationConfigResolver,
+  MatchScopedNotificationTargets,
   ResolveChannel,
+  type NotificationScope,
   type ScopedChannelDecisions,
   type ScopedNotificationConfigRow,
+  type ScopedNotificationTargetRow,
 } from './scoped-notification-config-resolver';
 
 /*
- * Unified notification engine that handles in-app, email, and SMS delivery
+ * Unified notification engine that handles in-app, email, SMS and chat app direct message delivery
  * based on notification types, scoped configs and user preferences.
  *
  * This engine relies on UserInfoEngine for notification types and preferences, and loads
@@ -76,6 +86,12 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
           PropertyName: '_scopedConfigs',
           CacheLocal: true,
         },
+        {
+          Type: 'entity',
+          EntityName: 'MJ: Scoped Notification Targets',
+          PropertyName: '_scopedTargets',
+          CacheLocal: true,
+        },
       ],
       provider ?? Metadata.Provider,
       forceRefresh,
@@ -84,10 +100,51 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   }
 
   private _scopedConfigs: ScopedNotificationConfigRow[] = [];
+  private _scopedTargets: ScopedNotificationTargetRow[] = [];
+
+  /** The chat apps that send the Messaging channel, keyed by lowercase platform name. */
+  private readonly messagingSenders = new Map<string, NotificationMessagingSender>();
+
+  /**
+   * Adds a chat app that sends notifications on the Messaging channel as direct messages. A chat app
+   * registered again with the same platform name replaces the earlier sender.
+   */
+  public RegisterMessagingSender(sender: NotificationMessagingSender): void {
+    this.messagingSenders.set(sender.PlatformName.toLowerCase(), sender);
+  }
+
+  /** Removes the chat app with this platform name. Nothing happens when it is not registered. */
+  public UnregisterMessagingSender(platformName: string): void {
+    this.messagingSenders.delete(platformName.toLowerCase());
+  }
+
+  /** The registered chat apps of the Messaging channel. */
+  public get MessagingSenders(): NotificationMessagingSender[] {
+    return [...this.messagingSenders.values()];
+  }
 
   /** Every `MJ: Scoped Notification Configs` row, any status; the resolver filters. */
   public get ScopedNotificationConfigs(): ScopedNotificationConfigRow[] {
     return this._scopedConfigs ?? [];
+  }
+
+  /** Every `MJ: Scoped Notification Targets` row, any status; the matcher filters. */
+  public get ScopedNotificationTargets(): ScopedNotificationTargetRow[] {
+    return this._scopedTargets ?? [];
+  }
+
+  /** Matching channel targets for a notification type (name or ID) and scope. */
+  public MatchScopedTargets(typeNameOrId: string, scope?: NotificationScope): ScopedNotificationTargetRow[] {
+    const type = this.getNotificationType(typeNameOrId);
+    if (!type) {
+      return [];
+    }
+    return MatchScopedNotificationTargets(this.ScopedNotificationTargets, type.ID, scope);
+  }
+
+  /** True when at least one active scoped channel target matches the notification type and scope. */
+  public HasMatchingScopedTargets(typeNameOrId: string, scope?: NotificationScope): boolean {
+    return this.MatchScopedTargets(typeNameOrId, scope).length > 0;
   }
 
   /**
@@ -95,9 +152,10 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
    * see the decision a notice got, and so tests can drive it without sending.
    */
   public ResolveScopedChannels(params: SendNotificationParams, typeId: string, roleIds?: string[]): ScopedChannelDecisions {
+    const userId = params.userId ?? '';
     return CreateScopedNotificationConfigResolver().Resolve(this.ScopedNotificationConfigs, typeId, params.scope, {
-      userId: params.userId,
-      roleIds: roleIds ?? this.cachedRoleIds(params.userId) ?? [],
+      userId,
+      roleIds: roleIds ?? (userId ? this.cachedRoleIds(userId) : null) ?? [],
     });
   }
 
@@ -146,7 +204,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     return this.ScopedNotificationConfigs
       .filter((c) => UUIDsEqual(c.NotificationTypeID, typeId) && c.IsLocked && !!c.PrimaryScopeRecordID)
       .filter((c) => !!c.PrimaryScopeEntityID && UUIDsEqual(c.PrimaryScopeEntityID, rolesEntityId))
-      .filter((c) => c.InApp === 'Deny' || c.Email === 'Deny' || c.SMS === 'Deny')
+      .filter((c) => c.InApp === 'Deny' || c.Email === 'Deny' || c.SMS === 'Deny' || c.Messaging === 'Deny')
       .map((c) => c.PrimaryScopeRecordID as string);
   }
 
@@ -187,7 +245,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
 
     const result: NotificationResult = {
       success: true,
-      deliveryChannels: { inApp: false, email: false, sms: false },
+      deliveryChannels: { inApp: false, email: false, sms: false, messaging: false },
       errors: [],
     };
 
@@ -196,6 +254,21 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
       const type = this.getNotificationType(params.typeNameOrId);
       if (!type) {
         throw new Error(`Notification type not found: ${params.typeNameOrId}`);
+      }
+
+      // Match channel notification targets (independent of individual user preferences)
+      const matchedTargets = MatchScopedNotificationTargets(this.ScopedNotificationTargets, type.ID, params.scope);
+      if (matchedTargets.length > 0) {
+        const dispatchedChannels = this.startChannelNotifications(matchedTargets, params, type);
+        result.channelNotificationsSent = dispatchedChannels;
+        if (dispatchedChannels) {
+          result.messagingSent = true;
+        }
+      }
+
+      // Skip personal user delivery when no recipient userId is specified (channel-only notification)
+      if (!params.userId) {
+        return result;
       }
 
       // Resolve the identity used to inspect recipient preferences and write the recipient's in-app
@@ -214,8 +287,8 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
       const channels = this.resolveDeliveryChannels(params, prefs, type, roleIds);
       result.deliveryChannels = channels;
 
-      // Early return if user has opted out (all channels disabled)
-      if (!channels.inApp && !channels.email && !channels.sms) {
+      // Early return if user has opted out (all personal channels disabled)
+      if (!channels.inApp && !channels.email && !channels.sms && !channels.messaging) {
         LogStatus(`User has opted out or all channels disabled for notification type: ${type.Name}`);
         return result;
       }
@@ -243,6 +316,12 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
         });
       }
 
+      // 8. Send a direct message from each registered messaging sender - fire and forget (don't block)
+      if (channels.messaging) {
+        const dmStarted = this.startMessaging(params, type);
+        result.messagingSent = result.messagingSent || dmStarted;
+      }
+
       return result;
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -267,20 +346,19 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   }
 
   /**
-   * Apply a caller-supplied ceiling to already-resolved channels.
+   * Apply a caller-supplied ceiling to already-resolved channels. The result always names every
+   * channel; an omitted `messaging` is off.
    *
    * Subtractive only: an explicit `false` turns a channel off, anything else leaves it alone. That
    * asymmetry is the point — a caller composing its own channel toggles with the recipient's
    * preferences must not be able to turn a channel back ON that the recipient declined.
    */
   private applyChannelCeiling(channels: DeliveryChannels, ceiling?: Partial<DeliveryChannels>): DeliveryChannels {
-    if (!ceiling) {
-      return channels;
-    }
     return {
-      inApp: channels.inApp && ceiling.inApp !== false,
-      email: channels.email && ceiling.email !== false,
-      sms: channels.sms && ceiling.sms !== false,
+      inApp: channels.inApp && ceiling?.inApp !== false,
+      email: channels.email && ceiling?.email !== false,
+      sms: channels.sms && ceiling?.sms !== false,
+      messaging: channels.messaging === true && ceiling?.messaging !== false,
     };
   }
 
@@ -298,7 +376,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
 
     // Check if user has opted out entirely (master switch)
     if (prefs && !prefs.Enabled) {
-      return { inApp: false, email: false, sms: false };
+      return { inApp: false, email: false, sms: false, messaging: false };
     }
     // Each channel, most specific wins: the recipient's preference (if the type allows one and it is set), then the
     // scoped configs (global, application, role, recipient; Deny beats Allow at equal specificity), then the type's
@@ -310,10 +388,11 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     const inApp = ResolveChannel({ typeDefault: type.DefaultInApp ?? false, scoped: scoped.inApp, userPreference: pref(prefs?.InAppEnabled) });
     const email = ResolveChannel({ typeDefault: type.DefaultEmail ?? false, scoped: scoped.email, userPreference: pref(prefs?.EmailEnabled) });
     const sms = ResolveChannel({ typeDefault: type.DefaultSMS ?? false, scoped: scoped.sms, userPreference: pref(prefs?.SMSEnabled) });
+    const messaging = ResolveChannel({ typeDefault: type.DefaultMessaging ?? false, scoped: scoped.messaging, userPreference: pref(prefs?.MessagingEnabled) });
     if (scoped.rows.length > 0) {
-      LogStatus(`Notification '${type.Name}' resolved through ${scoped.rows.length} scoped config(s): inApp=${inApp} email=${email} sms=${sms}`);
+      LogStatus(`Notification '${type.Name}' resolved through ${scoped.rows.length} scoped config(s): inApp=${inApp} email=${email} sms=${sms} messaging=${messaging}`);
     }
-    return { inApp, email, sms };
+    return { inApp, email, sms, messaging };
   }
 
   /**
@@ -372,7 +451,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     const md = this.ProviderToUse;
     const notification = await md.GetEntityObject<MJUserNotificationEntity>('MJ: User Notifications', contextUser);
 
-    notification.UserID = params.userId;
+    notification.UserID = params.userId!;
     notification.NotificationTypeID = type.ID;
     notification.Title = params.title;
     notification.Message = params.message;
@@ -440,7 +519,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     }
 
     // Get user from cache (server-side optimization - no database query)
-    const user = UserCache.Instance.Users.find((u) => UUIDsEqual(u.ID, params.userId));
+    const user = UserCache.Instance.Users.find((u) => UUIDsEqual(u.ID, params.userId!));
     if (!user) {
       throw new Error('User not found for email delivery');
     }
@@ -517,7 +596,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     }
 
     // Get user from cache (server-side optimization - no database query)
-    const user = UserCache.Instance.Users.find((u) => UUIDsEqual(u.ID, params.userId));
+    const user = UserCache.Instance.Users.find((u) => UUIDsEqual(u.ID, params.userId!));
     if (!user) {
       throw new Error('User not found for SMS delivery');
     }
@@ -549,6 +628,107 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     }
 
     return success;
+  }
+
+  /**
+   * Starts the direct messages of the registered chat apps without waiting for them.
+   *
+   * @returns `true` when at least one chat app is registered to send the notification.
+   */
+  private startMessaging(params: SendNotificationParams, type: MJUserNotificationTypeEntity): boolean {
+    if (this.messagingSenders.size === 0) {
+      LogStatus(`[NotificationEngine] No chat app is registered to send notification type '${type.Name}' as a direct message`);
+      return false;
+    }
+    this.sendMessaging(params, type).catch((error) => {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      LogError(`Chat app delivery failed for notification type ${type.Name}: ${errorMessage}`);
+    });
+    return true;
+  }
+
+  /** Gives the notification to every registered chat app. A chat app that fails does not stop the others. */
+  private async sendMessaging(params: SendNotificationParams, type: MJUserNotificationTypeEntity): Promise<void> {
+    const user = UserCache.Instance.Users.find((u) => UUIDsEqual(u.ID, params.userId!));
+    if (!user) {
+      throw new Error('User not found for chat app delivery');
+    }
+    const notification = this.buildMessagingNotification(params, type);
+    await Promise.all(this.MessagingSenders.map((sender) => this.sendWithChatApp(sender, user, notification)));
+  }
+
+  /** Starts channel target notifications without blocking. Returns true when at least one sender matches. */
+  private startChannelNotifications(
+    targets: readonly ScopedNotificationTargetRow[],
+    params: SendNotificationParams,
+    type: MJUserNotificationTypeEntity,
+  ): boolean {
+    const pairs: Array<{ sender: NotificationMessagingSender; target: ChannelNotificationTarget }> = [];
+    for (const target of targets) {
+      const sender = this.MessagingSenders.find(
+        (s) => typeof s.SendChannelNotification === 'function' && (typeof s.CanSendForApp !== 'function' || s.CanSendForApp(target.MessagingAppID)),
+      );
+      if (sender) {
+        pairs.push({
+          sender,
+          target: {
+            ID: target.ID,
+            MessagingAppID: target.MessagingAppID,
+            ExternalTargetID: target.ExternalTargetID,
+            DisplayName: target.DisplayName ?? null,
+          },
+        });
+      }
+    }
+    if (pairs.length === 0) {
+      return false;
+    }
+    const notification = this.buildMessagingNotification(params, type);
+    Promise.all(pairs.map(({ sender, target }) => this.sendToChannelTarget(sender, target, notification))).catch((error) => {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      LogError(`Channel notification delivery failed for type ${type.Name}: ${errorMessage}`);
+    });
+    return true;
+  }
+
+  private async sendToChannelTarget(
+    sender: NotificationMessagingSender,
+    target: ChannelNotificationTarget,
+    notification: MessagingNotification,
+  ): Promise<void> {
+    try {
+      const sent = await sender.SendChannelNotification!(target, notification);
+      if (!sent) {
+        LogStatus(`[NotificationEngine] ${sender.PlatformName} did not send notification type '${notification.TypeName}' to target ${target.ExternalTargetID}`);
+      }
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      LogError(`[NotificationEngine] ${sender.PlatformName} channel post failed for target ${target.ExternalTargetID}: ${errorMessage}`);
+    }
+  }
+
+  private buildMessagingNotification(params: SendNotificationParams, type: MJUserNotificationTypeEntity): MessagingNotification {
+    return {
+      Title: params.title,
+      Message: params.message,
+      TypeName: type.Name,
+      ResourceEntityName: params.resourceEntityName,
+      ResourceRecordID: params.resourceRecordId,
+      ResourceConfiguration: params.resourceConfiguration,
+    };
+  }
+
+  /** Sends one chat app's direct message and logs the outcome. Never throws. */
+  private async sendWithChatApp(sender: NotificationMessagingSender, user: UserInfo, notification: MessagingNotification): Promise<void> {
+    try {
+      const sent = await sender.SendNotification(user, notification);
+      if (!sent) {
+        LogStatus(`[NotificationEngine] ${sender.PlatformName} did not send notification type '${notification.TypeName}' to user ${user.ID}`);
+      }
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      LogError(`[NotificationEngine] ${sender.PlatformName} direct message failed for notification type '${notification.TypeName}': ${errorMessage}`);
+    }
   }
 
   /**

@@ -18,7 +18,7 @@ import { FilterMeetAgentOptions, type MeetAgentOption } from './meet-agent-catal
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="mj-agent-picker" [class.mj-agent-picker--open]="IsOpen" [class.mj-agent-picker--inline]="Inline">
-      <div class="mj-agent-picker__trigger-row">
+      <div class="mj-agent-picker__trigger-row" [class.mj-agent-picker__trigger-row--clearable]="SelectedAgent && AllowNone">
         <button
           type="button"
           class="mj-agent-picker__trigger"
@@ -126,6 +126,7 @@ import { FilterMeetAgentOptions, type MeetAgentOption } from './meet-agent-catal
     `
       :host {
         display: block;
+        width: 100%;
         min-width: 0;
       }
       .mj-agent-picker {
@@ -137,13 +138,16 @@ import { FilterMeetAgentOptions, type MeetAgentOption } from './meet-agent-catal
         display: flex;
         align-items: center;
       }
+      /* The trigger fills the row; its chevron (and the clear button, when shown) pin flush to the right edge, and the
+         right padding reserves exactly their width so the label ellipsizes before them. */
       .mj-agent-picker__trigger {
+        position: relative;
         display: flex;
         align-items: center;
         gap: var(--mj-space-2, 8px);
         width: 100%;
         min-height: 40px;
-        padding: 6px 60px 6px 8px;
+        padding: 6px 32px 6px 8px;
         border: 1px solid var(--mj-border-default);
         border-radius: var(--mj-radius-md, 8px);
         background: var(--mj-bg-surface-card);
@@ -191,8 +195,15 @@ import { FilterMeetAgentOptions, type MeetAgentOption } from './meet-agent-catal
         white-space: nowrap;
         font-weight: var(--mj-font-medium, 500);
       }
+      .mj-agent-picker__trigger-row--clearable .mj-agent-picker__trigger {
+        padding-right: 64px;
+      }
       .mj-agent-picker__chevron {
-        flex: none;
+        position: absolute;
+        top: 50%;
+        right: 12px;
+        margin-top: -0.5em;
+        line-height: 1;
         color: var(--mj-text-muted);
         font-size: var(--mj-text-xs, 0.75rem);
         transition: transform 0.15s ease;
@@ -202,7 +213,9 @@ import { FilterMeetAgentOptions, type MeetAgentOption } from './meet-agent-catal
       }
       .mj-agent-picker__clear {
         position: absolute;
-        right: 26px;
+        top: 50%;
+        right: 28px;
+        translate: 0 -50%;
         display: inline-flex;
         align-items: center;
       }
