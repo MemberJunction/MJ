@@ -6,6 +6,7 @@
 "@memberjunction/ng-agent-client": patch
 "@memberjunction/ng-base-forms": patch
 "@memberjunction/ng-conversations": patch
+"@memberjunction/ng-dashboard-viewer": patch
 "@memberjunction/ng-dashboards": patch
 "@memberjunction/ng-entity-viewer": patch
 "@memberjunction/ng-explorer-app": patch

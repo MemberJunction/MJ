@@ -164,3 +164,88 @@ describe('AgentComponentRegistry', () => {
         }
     });
 });
+
+describe('AgentComponentRegistry request boundaries', () => {
+    it('rejects malformed offsets, empty targets and unsupported wire operations', async () => {
+        const { registry, handle } = setup();
+        for (const offset of [-1, 0.5]) {
+            expect(await registry.Dispatch({ operation: 'describe', offset })).toEqual({ Success: false, Message: 'Invalid offset.' });
+        }
+        expect((await registry.Dispatch({ operation: 'inspect', component: '' })).Success).toBe(false);
+        await registry.Dispatch({ operation: 'describe' });
+        // @ts-expect-error An external caller may send an operation outside the typed contract.
+        const invalid = await registry.Dispatch({ operation: 'rename', component: handle.ID });
+        expect(invalid).toEqual({ Success: false, Message: 'Unsupported operation.' });
+    });
+
+    it('advertises the allowed literal schema and validates optional finite numbers before a read', async () => {
+        const { action, execute } = setup();
+        const registry = new AgentComponentRegistry('read', {
+            CanInspect: type => type === 'grid',
+            CanInvoke: (_type, operation) => operation.Name !== 'restricted',
+        });
+        const parameters = {
+            direction: { Type: 'string', Required: true, Values: ['asc', 'desc'] },
+            limit: { Type: 'number', Description: 'Row count' },
+        } as const;
+        const handle = registry.Register(grid([
+            { ...action, Effect: 'read', Parameters: parameters },
+            { ...action, Name: 'hidden', Effect: 'read', Available: () => false },
+            { ...action, Name: 'restricted', Effect: 'read' },
+            { ...action, Name: 'move' },
+        ]), visible);
+        registry.Register({ ...grid(), Enabled: () => false }, visible);
+        registry.Register({ ...grid(), Type: 'restricted' }, visible);
+        expect((await registry.Dispatch({ operation: 'describe' })).Data?.Components).toHaveLength(1);
+        const capabilities = await registry.Dispatch({ operation: 'capabilities', component: handle.ID }, true);
+        expect(capabilities.Data?.Actions).toEqual([{
+            Name: action.Name, Description: action.Description, Effect: 'read',
+            Parameters: { direction: parameters.direction, limit: { ...parameters.limit, Required: false } },
+        }]);
+        const request = { operation: 'execute', component: handle.ID, action: action.Name } as const;
+        for (const limit of [NaN, Infinity]) {
+            expect((await registry.Dispatch({ ...request, parameters: { direction: 'asc', limit } }, true)).Success).toBe(false);
+        }
+        expect(execute).not.toHaveBeenCalled();
+        expect((await registry.Dispatch({ ...request, parameters: { direction: 'asc' } }, true)).Success).toBe(true);
+        expect((await registry.Dispatch({ ...request, parameters: { direction: 'desc', limit: 2 } }, true)).Success).toBe(true);
+        expect(execute).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(['approved', 'denied', 'removed', 'duplicate', 'effect changed', 'schema changed'])(
+        'executes only the freshly authorized action when the result is %s', async outcome => {
+            const { action, execute } = setup();
+            const change: AgentComponentAction = { ...action, Effect: 'destructive' };
+            let actions = [change];
+            const registry = new AgentComponentRegistry('write', {
+                AuthorizeChange: async () => {
+                    if (outcome === 'removed') registry.Invalidate();
+                    if (outcome === 'duplicate') actions = [change, change];
+                    if (outcome === 'effect changed') actions = [{ ...change, Effect: 'edit' }];
+                    if (outcome === 'schema changed') actions = [{ ...change, Parameters: {} }];
+                    return outcome !== 'denied';
+                },
+            });
+            const handle = registry.Register({ ...grid(), Actions: () => actions }, visible);
+            await registry.Dispatch({ operation: 'describe' });
+            const result = await registry.Dispatch({
+                operation: 'execute', component: handle.ID, action: change.Name, parameters: { direction: 'desc' },
+            });
+            expect(result.Success).toBe(outcome === 'approved');
+            expect(execute).toHaveBeenCalledTimes(outcome === 'approved' ? 1 : 0);
+        },
+    );
+
+    it('drops a read that completes after its widget was removed', async () => {
+        const registry = new AgentComponentRegistry('read');
+        const handle = registry.Register(grid([{
+            Name: 'rows', Description: 'Read rows', Effect: 'read',
+            Execute: async () => ({ Success: true, Data: { value: 'old context' } }),
+        }]), visible);
+        await registry.Dispatch({ operation: 'describe' });
+        const pending = registry.Dispatch({ operation: 'execute', component: handle.ID, action: 'rows' });
+        handle.Dispose();
+        expect(await pending).toMatchObject({ Success: false });
+        expect((await pending).Data).toBeUndefined();
+    });
+});
