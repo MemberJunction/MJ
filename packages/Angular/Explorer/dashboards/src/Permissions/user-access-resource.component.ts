@@ -41,6 +41,37 @@ export class PermissionsUserAccessResourceComponent extends BaseResourceComponen
     IsLoadingUsers = true;
     IsLoadingPermissions = false;
     ErrorMessage: string | null = null;
+    SearchFilter = '';
+    SelectedDomainFilter: string | null = null;
+
+    get FilteredDomainGroups(): PermissionsDomainGroup[] {
+        const q = this.SearchFilter.trim().toLowerCase();
+        return this.DomainGroups
+            .filter(g => !this.SelectedDomainFilter || g.DomainName === this.SelectedDomainFilter)
+            .map(g => {
+                if (!q) return g;
+                const rows = g.Rows.filter(r =>
+                    (r.ResourceName || '').toLowerCase().includes(q) ||
+                    (r.ResourceID || '').toLowerCase().includes(q) ||
+                    (r.ResourceType || '').toLowerCase().includes(q) ||
+                    r.Actions.some(a => a.toLowerCase().includes(q)) ||
+                    g.DomainName.toLowerCase().includes(q)
+                );
+                return { ...g, Rows: rows, Count: rows.length };
+            })
+            .filter(g => g.Rows.length > 0);
+    }
+
+    ToggleDomainFilter(domainName: string): void {
+        this.SelectedDomainFilter = this.SelectedDomainFilter === domainName ? null : domainName;
+        if (this.SelectedDomainFilter) {
+            const target = this.DomainGroups.find(g => g.DomainName === domainName);
+            if (target && !target.Expanded) {
+                target.Expanded = true;
+            }
+        }
+        this.cdr.detectChanges();
+    }
 
     constructor(private cdr: ChangeDetectorRef) {
         super();

@@ -1,0 +1,289 @@
+<div class="admin-authz">
+    @if (ErrorMessage) {
+        <mj-alert Variant="error">{{ ErrorMessage }}</mj-alert>
+    }
+    @if (!IsLoading && !CanEditAuthorizations) {
+        <mj-alert Variant="info">Only Owners can modify authorizations or role grants. Viewing in read-only mode.</mj-alert>
+    }
+
+    <div class="admin-authz__panel-bar">
+        <div class="admin-authz__panel-toggles" role="group" aria-label="Visible panels">
+            <button type="button" class="admin-authz__panel-toggle" [class.is-active]="ShowTreePanel" [attr.aria-pressed]="ShowTreePanel" (click)="ToggleTreePanel()">
+                <i class="fa-solid" [class.fa-eye]="ShowTreePanel" [class.fa-eye-slash]="!ShowTreePanel" aria-hidden="true"></i>
+                Authorization Tree
+            </button>
+            <button type="button" class="admin-authz__panel-toggle" [class.is-active]="ShowDetailPanel" [attr.aria-pressed]="ShowDetailPanel" (click)="ToggleDetailPanel()">
+                <i class="fa-solid" [class.fa-eye]="ShowDetailPanel" [class.fa-eye-slash]="!ShowDetailPanel" aria-hidden="true"></i>
+                Details &amp; Role Grants
+            </button>
+        </div>
+    </div>
+
+    <div class="admin-authz__split-host">
+        @if (ShowTreePanel && ShowDetailPanel) {
+            <mj-split-pane
+                Unit="pixel"
+                [PrimarySize]="TreePaneWidth"
+                [MinSize]="240"
+                [MaxSize]="560"
+                [DefaultSize]="340"
+                AriaLabel="Resize authorization tree and details panels"
+                (ResizeEnd)="OnTreePaneResizeEnd($event)">
+                <section paneFirst class="admin-authz__panel" aria-label="Authorization hierarchy">
+                    <ng-container *ngTemplateOutlet="treePanelTpl"></ng-container>
+                </section>
+                <section paneSecond class="admin-authz__panel" aria-label="Authorization details">
+                    <ng-container *ngTemplateOutlet="detailPanelTpl"></ng-container>
+                </section>
+            </mj-split-pane>
+        } @else if (ShowTreePanel) {
+            <section class="admin-authz__panel" aria-label="Authorization hierarchy">
+                <ng-container *ngTemplateOutlet="treePanelTpl"></ng-container>
+            </section>
+        } @else if (ShowDetailPanel) {
+            <section class="admin-authz__panel" aria-label="Authorization details">
+                <ng-container *ngTemplateOutlet="detailPanelTpl"></ng-container>
+            </section>
+        }
+    </div>
+
+    <ng-template #treePanelTpl>
+            <div class="admin-authz__panel-header">
+                <h3 class="admin-authz__panel-title">
+                    <i class="fa-solid fa-sitemap" aria-hidden="true"></i>
+                    Authorization Tree
+                </h3>
+                <div class="admin-authz__panel-meta">
+                    <span class="admin-authz__count">{{ FilteredNodes.length }}</span>
+                    <button type="button" mjButton variant="secondary" size="sm" [disabled]="IsLoading" (click)="LoadData()" title="Refresh authorizations">
+                        <i class="fa-solid fa-rotate-right" [class.fa-spin]="IsLoading" aria-hidden="true"></i>
+                    </button>
+                </div>
+            </div>
+
+            <div class="admin-authz__tree-filter">
+                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                <input
+                    type="search"
+                    class="admin-authz__search"
+                    placeholder="Filter authorizations..."
+                    [(ngModel)]="SearchTerm"
+                    aria-label="Filter authorizations" />
+            </div>
+
+            <div class="admin-authz__tree-list" role="navigation" aria-label="Authorizations list">
+                @for (node of FilteredNodes; track node.ID) {
+                    <button
+                        type="button"
+                        class="admin-authz__node"
+                        [class.is-selected]="SelectedAuthId === node.ID"
+                        [attr.aria-current]="SelectedAuthId === node.ID ? 'true' : null"
+                        [style.padding-left.px]="12 + node.Depth * 16"
+                        (click)="SelectAuthorization(node.ID)">
+                        <span class="admin-authz__node-left">
+                            @if (node.Depth === 0) {
+                                <i class="fa-solid fa-shield-halved admin-authz__node-ico" aria-hidden="true"></i>
+                            } @else {
+                                <span class="admin-authz__branch" aria-hidden="true">&#8627;</span>
+                            }
+                            <span class="admin-authz__node-name">{{ node.Name }}</span>
+                        </span>
+                        <span
+                            class="admin-authz__status-pill"
+                            [class.is-active]="node.IsActive"
+                            [class.is-inactive]="!node.IsActive">
+                            {{ node.IsActive ? 'Active' : 'Inactive' }}
+                        </span>
+                    </button>
+                } @empty {
+                    <p class="admin-authz__empty">No authorizations match the filter.</p>
+                }
+            </div>
+    </ng-template>
+
+    <ng-template #detailPanelTpl>
+            @if (SelectedAuth; as auth) {
+                <header class="admin-authz__detail-header">
+                    <div class="admin-authz__detail-title-wrap">
+                        <h2 class="admin-authz__detail-title">
+                            <i class="fa-solid fa-key" aria-hidden="true"></i>
+                            {{ auth.Name }}
+                        </h2>
+                        <p class="admin-authz__detail-parent">
+                            @if (SelectedParentName) {
+                                Inherits from <strong>{{ SelectedParentName }}</strong>
+                            } @else {
+                                Root authorization (no parent)
+                            }
+                        </p>
+                    </div>
+                    @if (AvailableRolesToAdd.length > 0 && CanCreateRoleGrant) {
+                        <button type="button" mjButton variant="primary" size="sm" (click)="ToggleAddRoleForm()">
+                            <i class="fa-solid" [class.fa-plus]="!ShowAddRoleForm" [class.fa-xmark]="ShowAddRoleForm" aria-hidden="true"></i>
+                            {{ ShowAddRoleForm ? 'Cancel' : 'Add Role Rule' }}
+                        </button>
+                    }
+                </header>
+
+                <div class="admin-authz__detail-body">
+                    <p class="admin-authz__detail-desc">{{ auth.Description || 'No description provided.' }}</p>
+
+                    <div class="admin-authz__toggles-bar">
+                        <div class="admin-authz__toggle-item">
+                            <mj-switch
+                                InputId="authz-flag-is-active"
+                                [ngModel]="auth.IsActive"
+                                (ngModelChange)="ToggleAuthFlag('IsActive')"
+                                [Disabled]="IsSaving || !CanEditAuthorizations">
+                            </mj-switch>
+                            <label for="authz-flag-is-active">Active</label>
+                        </div>
+                        <div class="admin-authz__toggle-item">
+                            <mj-switch
+                                InputId="authz-flag-use-audit-log"
+                                [ngModel]="auth.UseAuditLog"
+                                (ngModelChange)="ToggleAuthFlag('UseAuditLog')"
+                                [Disabled]="IsSaving || !CanEditAuthorizations"
+                                AriaLabel="Write to MJ: Audit Logs (UseAuditLog)">
+                            </mj-switch>
+                            <label for="authz-flag-use-audit-log">Write to MJ: Audit Logs (UseAuditLog)</label>
+                        </div>
+                    </div>
+
+                    @if (ShowAddRoleForm && AvailableRolesToAdd.length > 0 && CanCreateRoleGrant) {
+                        <div class="admin-authz__add-row">
+                            <span class="admin-authz__select-wrap admin-authz__select-wrap--grow">
+                                <select class="admin-authz__select" [(ngModel)]="NewGrantRoleId" aria-label="Role to assign">
+                                    @for (role of AvailableRolesToAdd; track role.ID) {
+                                        <option [value]="role.ID">{{ role.Name }}</option>
+                                    }
+                                </select>
+                                <i class="fa-solid fa-chevron-down admin-authz__select-caret" aria-hidden="true"></i>
+                            </span>
+                            <span class="admin-authz__select-wrap">
+                                <select class="admin-authz__select-type" [(ngModel)]="NewGrantType" aria-label="Grant type">
+                                    <option value="Allow">Allow</option>
+                                    <option value="Deny">Deny</option>
+                                </select>
+                                <i class="fa-solid fa-chevron-down admin-authz__select-caret" aria-hidden="true"></i>
+                            </span>
+                            <button
+                                type="button"
+                                mjButton
+                                variant="primary"
+                                size="sm"
+                                [disabled]="IsSaving || !NewGrantRoleId"
+                                (click)="AddRoleGrant()">
+                                <i class="fa-solid fa-check" aria-hidden="true"></i> Save Rule
+                            </button>
+                        </div>
+                    }
+
+                    <div class="admin-authz__section">
+                        <h3 class="admin-authz__section-title">Direct Role Assignments (Click Allow/Deny to Toggle)</h3>
+                        @if (SelectedDirectRoles.length > 0) {
+                            <div class="admin-authz__table-wrap">
+                                <table class="admin-authz__table">
+                                    <thead>
+                                        <tr>
+                                            <th>Role</th>
+                                            <th>Grant Type</th>
+                                            <th>Effective Rule</th>
+                                            <th class="admin-authz__col-actions"></th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @for (grant of SelectedDirectRoles; track grant.ID) {
+                                            <tr>
+                                                <td><strong>{{ ResolveRoleName(grant) }}</strong></td>
+                                                <td>
+                                                    <button
+                                                        type="button"
+                                                        class="admin-authz__grant-pill"
+                                                        [class.is-allow]="grant.Type === 'Allow'"
+                                                        [class.is-deny]="grant.Type === 'Deny'"
+                                                        [disabled]="IsSaving || !CanUpdateRoleGrant"
+                                                        (click)="ToggleGrantType(grant)"
+                                                        title="Click to switch between Allow and Deny">
+                                                        <i class="fa-solid" [class.fa-check]="grant.Type === 'Allow'" [class.fa-xmark]="grant.Type === 'Deny'" aria-hidden="true"></i>
+                                                        {{ grant.Type }}
+                                                    </button>
+                                                </td>
+                                                <td class="admin-authz__rule-desc">
+                                                    {{ grant.Type === 'Allow' ? 'Grants access to this authorization and children' : 'Denies access at this authorization (inherited parent Allow may still apply for server checks)' }}
+                                                </td>
+                                                <td class="admin-authz__col-actions">
+                                                    @if (CanDeleteRoleGrant) {
+                                                        <button
+                                                            type="button"
+                                                            class="admin-authz__remove-btn"
+                                                            [disabled]="IsSaving"
+                                                            (click)="RemoveRoleGrant(grant)"
+                                                            aria-label="Remove role assignment"
+                                                            title="Remove role assignment">
+                                                            <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
+                                                        </button>
+                                                    }
+                                                </td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        } @else {
+                            <p class="admin-authz__muted">No direct role assignments. Access inherits from ancestor authorizations when present.</p>
+                        }
+                    </div>
+
+                    @if (SelectedInheritedRoles.length > 0) {
+                        <div class="admin-authz__section">
+                            <h3 class="admin-authz__section-title">Inherited from Ancestors</h3>
+                            <div class="admin-authz__table-wrap">
+                                <table class="admin-authz__table">
+                                    <thead>
+                                        <tr>
+                                            <th>Role</th>
+                                            <th>Grant Type</th>
+                                            <th>Inherited From</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @for (inh of SelectedInheritedRoles; track inh.AuthName + inh.RoleName) {
+                                            <tr>
+                                                <td><strong>{{ inh.RoleName }}</strong></td>
+                                                <td>
+                                                    <span
+                                                        class="admin-authz__grant-pill admin-authz__grant-pill--readonly"
+                                                        [class.is-allow]="inh.Type === 'Allow'"
+                                                        [class.is-deny]="inh.Type === 'Deny'">
+                                                        <i class="fa-solid" [class.fa-check]="inh.Type === 'Allow'" [class.fa-xmark]="inh.Type === 'Deny'" aria-hidden="true"></i>
+                                                        {{ inh.Type }}
+                                                    </span>
+                                                </td>
+                                                <td class="admin-authz__rule-desc">{{ inh.AuthName }}</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    }
+
+                    @if (SelectedChildAuthorizations.length > 0) {
+                        <div class="admin-authz__section">
+                            <h3 class="admin-authz__section-title">Child Authorizations</h3>
+                            <div class="admin-authz__children">
+                                @for (child of SelectedChildAuthorizations; track child.ID) {
+                                    <button type="button" mjButton variant="secondary" size="sm" (click)="SelectAuthorization(child.ID)">
+                                        <i class="fa-solid fa-key" aria-hidden="true"></i> {{ child.Name }}
+                                    </button>
+                                }
+                            </div>
+                        </div>
+                    }
+                </div>
+            } @else {
+                <p class="admin-authz__empty">Select an authorization from the tree to inspect and edit its role grants.</p>
+            }
+    </ng-template>
+</div>
