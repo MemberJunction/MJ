@@ -357,6 +357,95 @@ export interface ElectronShellExternalHost {
     OpenExternal(url: string): Promise<boolean>;
 }
 
+/** OS-level media permission categories inspectable via Electron `systemPreferences`. */
+export type DesktopMediaPermissionKind = 'microphone' | 'camera' | 'screen';
+
+/** OS-level media permission access status returned by macOS TCC / OS permission APIs. */
+export type DesktopMediaAccessStatus = 'not-determined' | 'granted' | 'denied' | 'restricted' | 'unknown';
+
+/** System Preferences / OS Settings privacy panes opened by helper IPC calls. */
+export type DesktopSystemPreferencesPane = 'screen' | 'accessibility' | 'microphone' | 'camera';
+
+/** Screen or window capture source kind returned by Electron `desktopCapturer`. */
+export type DesktopCaptureSourceKind = 'screen' | 'window';
+
+/** Sanitized, serializable capture source descriptor sent to the in-app screen/window picker UI. */
+export interface DesktopCaptureSourceDescriptor {
+    readonly Id: string;
+    readonly Name: string;
+    readonly Kind: DesktopCaptureSourceKind;
+    readonly DisplayId?: string;
+    readonly ThumbnailDataUrl: string;
+    readonly AppIconDataUrl?: string;
+}
+
+/** Raw capture source returned by {@link ElectronDesktopCapturerHost.GetSources}. */
+export interface RawDesktopCaptureSource {
+    readonly Id: string;
+    readonly Name: string;
+    readonly DisplayId?: string;
+    readonly ThumbnailDataUrl: string;
+    readonly AppIconDataUrl?: string;
+    /** Opaque Electron `DesktopCapturerSource` handle forwarded back to `setDisplayMediaRequestHandler` callback. */
+    readonly RawSourceHandle: object;
+}
+
+/** Options supplied to {@link ElectronDesktopCapturerHost.GetSources}. */
+export interface ElectronDesktopCapturerOptions {
+    readonly Types: readonly DesktopCaptureSourceKind[];
+    readonly ThumbnailSize?: { readonly Width: number; readonly Height: number };
+    readonly FetchWindowIcons?: boolean;
+}
+
+/** Typed `Electron.desktopCapturer` host interface for screen/window source enumeration. */
+export interface ElectronDesktopCapturerHost {
+    GetSources(options: ElectronDesktopCapturerOptions): Promise<readonly RawDesktopCaptureSource[]>;
+}
+
+/** Typed `Electron.systemPreferences` host interface for macOS TCC media status & prompting. */
+export interface ElectronSystemPreferencesHost {
+    GetMediaAccessStatus(kind: DesktopMediaPermissionKind): DesktopMediaAccessStatus;
+    AskForMediaAccess(kind: 'microphone' | 'camera'): Promise<boolean>;
+}
+
+/** Incoming web permission request details forwarded from `session.setPermissionRequestHandler`. */
+export interface ElectronSessionPermissionRequest {
+    readonly Origin: string;
+    readonly Permission: string;
+    readonly MediaTypes?: readonly ('video' | 'audio')[];
+}
+
+/** Incoming display-media capture request forwarded from `session.setDisplayMediaRequestHandler`. */
+export interface ElectronDisplayMediaRequestDetails {
+    readonly Origin: string;
+    readonly VideoRequested: boolean;
+    readonly AudioRequested: boolean;
+}
+
+/** Response streams passed back to Electron's `setDisplayMediaRequestHandler` callback. */
+export interface ElectronDisplayMediaGrant {
+    readonly Video?: object;
+    readonly Audio?: 'loopback' | 'loopbackWithMute';
+}
+
+/** Typed `Electron.session` permission and display-media request handler host interface. */
+export interface ElectronSessionPermissionsHost {
+    SetPermissionRequestHandler(
+        handler: ((request: ElectronSessionPermissionRequest) => Promise<boolean> | boolean) | null
+    ): void;
+    SetPermissionCheckHandler(
+        handler: ((request: ElectronSessionPermissionRequest) => boolean) | null
+    ): void;
+    SetDisplayMediaRequestHandler(
+        handler:
+            | ((
+                  request: ElectronDisplayMediaRequestDetails,
+                  respond: (grant: ElectronDisplayMediaGrant) => void
+              ) => Promise<void> | void)
+            | null
+    ): void;
+}
+
 /** Platform-native OS loopback capture backend used by {@link ElectronAudioCaptureHost}. */
 export type ElectronAudioCapturePlatformBackend =
     | 'macos-core-audio-tap'

@@ -21,6 +21,8 @@ import {
 import { KeychainAuthAdapter } from '../adapters/keychain-auth-adapter.js';
 import {
     NodeFsDesktopStateStore,
+    type DesktopMediaAccessStatus,
+    type DesktopMediaPermissionKind,
     type DesktopPlatform,
     type DisplayBounds,
     type ElectronAppEventName,
@@ -36,7 +38,10 @@ import {
     type ElectronBrowserWindow,
     type ElectronBrowserWindowFactory,
     type ElectronBrowserWindowOptions,
+    type ElectronDesktopCapturerHost,
     type ElectronDisplay,
+    type ElectronDisplayMediaGrant,
+    type ElectronDisplayMediaRequestDetails,
     type ElectronGlobalShortcutHost,
     type ElectronIpcMainHost,
     type ElectronNotificationFactory,
@@ -48,10 +53,14 @@ import {
     type ElectronRelaunchOptions,
     type ElectronSafeStorageHost,
     type ElectronScreenHost,
+    type ElectronSessionPermissionRequest,
+    type ElectronSessionPermissionsHost,
     type ElectronShellExternalHost,
+    type ElectronSystemPreferencesHost,
     type ElectronTrayHost,
     type ElectronTrayMenuItem,
     type ElectronWindowEventName,
+    type RawDesktopCaptureSource,
 } from '../contracts/electron-host.js';
 import {
     ALLOWED_SHELL_ORIGINS,
@@ -62,6 +71,8 @@ import {
     ValidateIpcChannel,
 } from '../preload/desktop-preload-bridge.js';
 import { DesktopAppShell, DesktopShortcutManager } from './desktop-app-shell.js';
+import { DesktopRealtimeMiniBarController } from './desktop-companion-windows.js';
+import { DesktopMediaPermissionsManager } from './desktop-media-permissions.js';
 import { RegisterDesktopIpcHandlers, type DesktopIpcRouterHandle } from './ipc-router.js';
 import {
     APP_LIBS_HOST,
@@ -336,6 +347,84 @@ export interface RawElectronShell {
     openExternal(url: string): Promise<void>;
 }
 
+/** Minimal raw Electron `desktopCapturer` source entry. */
+export interface RawElectronDesktopCapturerSource {
+    // case-violation-ok-legacy-back-compat: mirrors Electron DesktopCapturerSource API
+    readonly id: string;
+    // case-violation-ok-legacy-back-compat: mirrors Electron DesktopCapturerSource API
+    readonly name: string;
+    // case-violation-ok-legacy-back-compat: mirrors Electron DesktopCapturerSource API
+    readonly display_id?: string;
+    // case-violation-ok-legacy-back-compat: mirrors Electron DesktopCapturerSource API
+    readonly thumbnail?: { toDataURL?(): string };
+    // case-violation-ok-legacy-back-compat: mirrors Electron DesktopCapturerSource API
+    readonly appIcon?: { toDataURL?(): string } | null;
+}
+
+/** Minimal raw Electron `desktopCapturer` module surface. */
+export interface RawElectronDesktopCapturer {
+    // case-violation-ok-legacy-back-compat: mirrors Electron desktopCapturer API
+    getSources(options: {
+        types: readonly ('screen' | 'window')[];
+        thumbnailSize?: { width: number; height: number };
+        fetchWindowIcons?: boolean;
+    }): Promise<readonly RawElectronDesktopCapturerSource[]>;
+}
+
+/** Minimal raw Electron `systemPreferences` module surface. */
+export interface RawElectronSystemPreferences {
+    // case-violation-ok-legacy-back-compat: mirrors Electron systemPreferences API
+    getMediaAccessStatus?(mediaType: DesktopMediaPermissionKind): string;
+    // case-violation-ok-legacy-back-compat: mirrors Electron systemPreferences API
+    askForMediaAccess?(mediaType: 'microphone' | 'camera'): Promise<boolean>;
+}
+
+/** Minimal raw Electron `Session` instance surface. */
+export interface RawElectronSessionInstance {
+    // case-violation-ok-legacy-back-compat: mirrors Electron Session API
+    setPermissionRequestHandler?(
+        handler:
+            | ((
+                  webContents: { getURL?(): string } | null,
+                  permission: string,
+                  callback: (granted: boolean) => void,
+                  details?: { securityOrigin?: string; requestingUrl?: string; mediaTypes?: readonly ('video' | 'audio')[] }
+              ) => void)
+            | null
+    ): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron Session API
+    setPermissionCheckHandler?(
+        handler:
+            | ((
+                  webContents: { getURL?(): string } | null,
+                  permission: string,
+                  requestingOrigin: string,
+                  details?: { securityOrigin?: string; requestingUrl?: string }
+              ) => boolean)
+            | null
+    ): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron Session API
+    setDisplayMediaRequestHandler?(
+        handler:
+            | ((
+                  request: {
+                      frame?: { origin?: string; url?: string } | null;
+                      securityOrigin?: string;
+                      videoRequested?: boolean;
+                      audioRequested?: boolean;
+                  },
+                  callback: (streams: { video?: object; audio?: string }) => void
+              ) => void)
+            | null
+    ): void;
+}
+
+/** Minimal raw Electron `session` module surface. */
+export interface RawElectronSessionModule {
+    // case-violation-ok-legacy-back-compat: mirrors Electron session API
+    readonly defaultSession?: RawElectronSessionInstance;
+}
+
 /** Complete typed surface of the dynamically loaded `electron` module. */
 export interface RawElectronMainModule {
     readonly App: RawElectronApp;
@@ -350,6 +439,9 @@ export interface RawElectronMainModule {
     readonly Notification: RawElectronNotificationConstructor;
     readonly IpcMain: RawElectronIpcMain;
     readonly Shell: RawElectronShell;
+    readonly DesktopCapturer?: RawElectronDesktopCapturer;
+    readonly SystemPreferences?: RawElectronSystemPreferences;
+    readonly Session?: RawElectronSessionModule;
 }
 
 /** Minimal raw `electron-updater` `autoUpdater` surface. */
@@ -380,6 +472,9 @@ export interface ElectronHostAdapterBundle {
     readonly IpcMainHost: ElectronIpcMainHost;
     readonly ShellExternalHost: ElectronShellExternalHost;
     readonly AutoUpdaterHost: ElectronAutoUpdaterHost;
+    readonly DesktopCapturerHost: ElectronDesktopCapturerHost;
+    readonly SystemPreferencesHost: ElectronSystemPreferencesHost;
+    readonly SessionPermissionsHost: ElectronSessionPermissionsHost;
     CaptureWindowScreenshot(window: ElectronBrowserWindow): Promise<Uint8Array>;
 }
 
@@ -489,6 +584,9 @@ export function BuildElectronHostAdapters(
         ),
         ShellExternalHost: CreateElectronShellExternalHost(electronMod.Shell),
         AutoUpdaterHost: CreateElectronAutoUpdaterHost(options.AutoUpdaterModule),
+        DesktopCapturerHost: CreateElectronDesktopCapturerHost(electronMod.DesktopCapturer),
+        SystemPreferencesHost: CreateElectronSystemPreferencesHost(electronMod.SystemPreferences),
+        SessionPermissionsHost: CreateElectronSessionPermissionsHost(electronMod.Session),
         CaptureWindowScreenshot: async (win: ElectronBrowserWindow): Promise<Uint8Array> => {
             const rawWin = windowMap.get(win);
             if (!rawWin) {
@@ -813,6 +911,146 @@ export function CreateElectronShellExternalHost(rawShell: RawElectronShell): Ele
     };
 }
 
+/** Wraps Electron's `desktopCapturer` behind {@link ElectronDesktopCapturerHost}. */
+export function CreateElectronDesktopCapturerHost(
+    rawCapturer?: RawElectronDesktopCapturer
+): ElectronDesktopCapturerHost {
+    return {
+        GetSources: async (options): Promise<readonly RawDesktopCaptureSource[]> => {
+            if (!rawCapturer) {
+                return [];
+            }
+            const sources = await rawCapturer.getSources({
+                types: options.Types,
+                ...(options.ThumbnailSize
+                    ? { thumbnailSize: { width: options.ThumbnailSize.Width, height: options.ThumbnailSize.Height } }
+                    : {}),
+                fetchWindowIcons: options.FetchWindowIcons ?? true,
+            });
+            return sources.map((src) => ({
+                Id: src.id,
+                Name: src.name,
+                ...(src.display_id ? { DisplayId: src.display_id } : {}),
+                ThumbnailDataUrl: src.thumbnail?.toDataURL?.() ?? '',
+                ...(src.appIcon?.toDataURL ? { AppIconDataUrl: src.appIcon.toDataURL() } : {}),
+                RawSourceHandle: src,
+            }));
+        },
+    };
+}
+
+/** Wraps Electron's `systemPreferences` media access APIs behind {@link ElectronSystemPreferencesHost}. */
+export function CreateElectronSystemPreferencesHost(
+    rawSysPrefs?: RawElectronSystemPreferences,
+    platform: DesktopPlatform = resolveNodePlatform()
+): ElectronSystemPreferencesHost {
+    return {
+        GetMediaAccessStatus: (kind: DesktopMediaPermissionKind): DesktopMediaAccessStatus => {
+            if (platform !== 'darwin') {
+                return 'granted';
+            }
+            if (!rawSysPrefs?.getMediaAccessStatus) {
+                return 'unknown';
+            }
+            const status = rawSysPrefs.getMediaAccessStatus(kind);
+            if (
+                status === 'not-determined' ||
+                status === 'granted' ||
+                status === 'denied' ||
+                status === 'restricted' ||
+                status === 'unknown'
+            ) {
+                return status;
+            }
+            return 'unknown';
+        },
+        AskForMediaAccess: async (kind: 'microphone' | 'camera'): Promise<boolean> => {
+            if (platform !== 'darwin') {
+                return true;
+            }
+            if (!rawSysPrefs?.askForMediaAccess) {
+                return false;
+            }
+            return rawSysPrefs.askForMediaAccess(kind);
+        },
+    };
+}
+
+/** Wraps Electron's `session.defaultSession` media permission & display-media handlers. */
+export function CreateElectronSessionPermissionsHost(
+    rawSessionModule?: RawElectronSessionModule
+): ElectronSessionPermissionsHost {
+    const resolveSession = (): RawElectronSessionInstance | undefined => rawSessionModule?.defaultSession;
+    return {
+        SetPermissionRequestHandler: (handler) => {
+            const sess = resolveSession();
+            if (!sess?.setPermissionRequestHandler) {
+                return;
+            }
+            if (!handler) {
+                sess.setPermissionRequestHandler(null);
+                return;
+            }
+            sess.setPermissionRequestHandler((webContents, permission, callback, details) => {
+                const origin =
+                    details?.securityOrigin || details?.requestingUrl || webContents?.getURL?.() || '';
+                const req: ElectronSessionPermissionRequest = {
+                    Origin: origin,
+                    Permission: permission,
+                    ...(details?.mediaTypes ? { MediaTypes: details.mediaTypes } : {}),
+                };
+                void Promise.resolve(handler(req))
+                    .then((granted) => callback(Boolean(granted)))
+                    .catch(() => callback(false));
+            });
+        },
+        SetPermissionCheckHandler: (handler) => {
+            const sess = resolveSession();
+            if (!sess?.setPermissionCheckHandler) {
+                return;
+            }
+            if (!handler) {
+                sess.setPermissionCheckHandler(null);
+                return;
+            }
+            sess.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+                const origin =
+                    requestingOrigin || details?.securityOrigin || details?.requestingUrl || webContents?.getURL?.() || '';
+                try {
+                    return Boolean(handler({ Origin: origin, Permission: permission }));
+                } catch {
+                    return false;
+                }
+            });
+        },
+        SetDisplayMediaRequestHandler: (handler) => {
+            const sess = resolveSession();
+            if (!sess?.setDisplayMediaRequestHandler) {
+                return;
+            }
+            if (!handler) {
+                sess.setDisplayMediaRequestHandler(null);
+                return;
+            }
+            sess.setDisplayMediaRequestHandler((rawReq, callback) => {
+                const origin = rawReq?.frame?.origin || rawReq?.frame?.url || rawReq?.securityOrigin || '';
+                const details: ElectronDisplayMediaRequestDetails = {
+                    Origin: origin,
+                    VideoRequested: rawReq?.videoRequested !== false,
+                    AudioRequested: Boolean(rawReq?.audioRequested),
+                };
+                const respond = (grant: ElectronDisplayMediaGrant): void => {
+                    callback({
+                        ...(grant.Video ? { video: grant.Video } : {}),
+                        ...(grant.Audio ? { audio: grant.Audio } : {}),
+                    });
+                };
+                void Promise.resolve(handler(details, respond)).catch(() => callback({}));
+            });
+        },
+    };
+}
+
 /** Wraps optional `electron-updater` behind {@link ElectronAutoUpdaterHost} with a safe no-op fallback. */
 export function CreateElectronAutoUpdaterHost(rawUpdater?: RawElectronAutoUpdater): ElectronAutoUpdaterHost {
     if (!rawUpdater) {
@@ -899,13 +1137,55 @@ export async function CreateDefaultLocalAssetProtocolHandler(options: {
     }
 
     const rendererDistDir = options.RendererDistDir ?? ResolveDefaultRendererDistDir();
+    let baseShellIndexHtml = previewHtml;
     if (existsSync(resolve(rendererDistDir, 'index.html'))) {
         await handler.RegisterDirectoryAssets(rendererDistDir, { Host: APP_SHELL_HOST });
+        baseShellIndexHtml = await readFile(resolve(rendererDistDir, 'index.html'), 'utf8');
     } else {
         // Fallback only when compiled Angular renderer dist/renderer/ has not been built yet (e.g., unit-only CI).
         await handler.RegisterTextAsset('index.html', previewHtml, 'text/html; charset=utf-8', 'sha384', APP_SHELL_HOST);
     }
+
+    await registerCompanionSurfaceHtmlDocuments(handler, baseShellIndexHtml);
     return handler;
+}
+
+const COMPANION_SURFACE_DOCUMENTS: ReadonlyArray<{
+    readonly FileName: string;
+    readonly SurfaceName: 'quick-summon' | 'tray' | 'mini-bar' | 'widget';
+    readonly Title: string;
+}> = [
+    { FileName: 'quick-summon.html', SurfaceName: 'quick-summon', Title: 'MemberJunction Quick Summon' },
+    { FileName: 'tray.html', SurfaceName: 'tray', Title: 'MemberJunction Companion' },
+    { FileName: 'mini-bar.html', SurfaceName: 'mini-bar', Title: 'MemberJunction Realtime Mini-Bar' },
+    { FileName: 'widget.html', SurfaceName: 'widget', Title: 'MemberJunction Desktop Widget' },
+];
+
+async function registerCompanionSurfaceHtmlDocuments(
+    handler: LocalAssetProtocolHandler,
+    baseIndexHtml: string
+): Promise<void> {
+    for (const surface of COMPANION_SURFACE_DOCUMENTS) {
+        const surfaceHtml = injectDesktopSurfaceMeta(baseIndexHtml, surface.SurfaceName, surface.Title);
+        await handler.RegisterTextAsset(
+            surface.FileName,
+            surfaceHtml,
+            'text/html; charset=utf-8',
+            'sha384',
+            APP_SHELL_HOST
+        );
+    }
+}
+
+function injectDesktopSurfaceMeta(baseHtml: string, surfaceName: string, title: string): string {
+    const metaTag = `<meta name="mj-desktop-surface" content="${surfaceName}" />`;
+    const withTitle = /<title>[\s\S]*?<\/title>/i.test(baseHtml)
+        ? baseHtml.replace(/<title>[\s\S]*?<\/title>/i, `<title>${title}</title>`)
+        : baseHtml;
+    if (/<\/head>/i.test(withTitle)) {
+        return withTitle.replace(/<\/head>/i, `  ${metaTag}\n</head>`);
+    }
+    return `${metaTag}\n${withTitle}`;
 }
 
 /**
@@ -950,9 +1230,17 @@ export async function StartDesktopElectronApp(
     const userDataDir = options.UserDataDir ?? adapters.AppHost.GetPath('userData');
     const stateStore = new NodeFsDesktopStateStore(userDataDir);
     const preloadPath = options.PreloadScriptPath ?? ResolveDefaultPreloadScriptPath();
-    const shell = wireDesktopShell(adapters, assetProtocol, stateStore, preloadPath, launchOptions.TargetUrl);
+    const shell = wireDesktopShell(
+        adapters,
+        assetProtocol,
+        stateStore,
+        preloadPath,
+        launchOptions.TargetUrl,
+        allowedIpcOrigins
+    );
 
-    await shell.AppShell.Start();
+    // Register IPC handlers BEFORE AppShell.Start() creates & loads BrowserWindows so renderer
+    // startup IPC calls (e.g., Companion.UpdateSummary, Updates.GetSnapshot) never race registration.
     const ipcRouter = RegisterDesktopIpcHandlers({
         IpcMain: adapters.IpcMainHost,
         AppShell: shell.AppShell,
@@ -962,8 +1250,11 @@ export async function StartDesktopElectronApp(
         DeepLinkRouter: shell.DeepLinkRouter,
         TrayController: shell.TrayController,
         PinnedWidgetsManager: shell.PinnedWidgetsManager,
+        MiniBarController: shell.MiniBarController,
+        MediaPermissionsManager: shell.MediaPermissionsManager,
     });
     shell.SetRouterHandle(ipcRouter);
+    await shell.AppShell.Start();
 
     let screenshotWrittenPath: string | undefined;
     if (launchOptions.CaptureScreenshotPath && shell.AppShell.MainWindow) {
@@ -997,7 +1288,8 @@ function wireDesktopShell(
     assetProtocol: LocalAssetProtocolHandler,
     stateStore: NodeFsDesktopStateStore,
     preloadPath: string,
-    targetUrl: string
+    targetUrl: string,
+    allowedOrigins: ReadonlySet<string>
 ): {
     AppShell: DesktopAppShell;
     AuthAdapter: KeychainAuthAdapter;
@@ -1006,11 +1298,34 @@ function wireDesktopShell(
     DeepLinkRouter: DesktopDeepLinkRouter;
     TrayController: DesktopTrayController;
     PinnedWidgetsManager: PinnedDesktopWidgetsManager;
+    MiniBarController: DesktopRealtimeMiniBarController;
+    MediaPermissionsManager: DesktopMediaPermissionsManager;
     SetRouterHandle: (handle: DesktopIpcRouterHandle) => void;
 } {
     const authAdapter = new KeychainAuthAdapter({ SafeStorage: adapters.SafeStorageHost, StateStore: stateStore });
     let shellRef: DesktopAppShell | null = null;
     let routerRef: DesktopIpcRouterHandle | null = null;
+
+    const mediaPermissionsManager = new DesktopMediaPermissionsManager({
+        Platform: adapters.AppHost.GetPlatform(),
+        AllowedOrigins: allowedOrigins,
+        SessionPermissionsHost: adapters.SessionPermissionsHost,
+        DesktopCapturerHost: adapters.DesktopCapturerHost,
+        SystemPreferencesHost: adapters.SystemPreferencesHost,
+        ShellExternalHost: adapters.ShellExternalHost,
+        OnDisplayPickerRequested: (req) => routerRef?.EmitDisplayPickerRequested(req),
+    });
+
+    const miniBarController = new DesktopRealtimeMiniBarController({
+        WindowFactory: adapters.WindowFactory,
+        ScreenHost: adapters.ScreenHost,
+        PreloadScriptPath: preloadPath,
+        OnStateChanged: (state) => routerRef?.EmitMiniBarStateChanged(state),
+        OnAction: (action) => routerRef?.EmitMiniBarAction(action),
+        OnExpandMainWindow: async () => {
+            await shellRef?.NavigateMain({ Route: 'chat', VoiceSessionActive: true });
+        },
+    });
 
     const notificationManager = new DesktopNotificationManager({
         NotificationFactory: adapters.NotificationFactory,
@@ -1046,6 +1361,9 @@ function wireDesktopShell(
         ScreenHost: adapters.ScreenHost,
         PreloadScriptPath: preloadPath,
         OnOpenMainShell: () => void shellRef?.EnsureMainWindow(),
+        OnQuickSummon: () => void shellRef?.ToggleQuickSummon(false),
+        OnStartVoiceCall: () => void shellRef?.StartVoiceCall(),
+        OnQuitApp: () => shellRef?.QuitApp(),
         OnRecordOpenRequested: (req) => shellRef?.OpenRecord(req),
     });
     const pinnedWidgetsManager = new PinnedDesktopWidgetsManager({
@@ -1078,6 +1396,8 @@ function wireDesktopShell(
         DeepLinkRouter: deepLinkRouter,
         TrayController: trayController,
         PinnedWidgetsManager: pinnedWidgetsManager,
+        MiniBarController: miniBarController,
+        MediaPermissionsManager: mediaPermissionsManager,
         MenuHost: adapters.MenuHost,
         PreloadScriptPath: preloadPath,
         MainShellUrl: targetUrl,
@@ -1093,6 +1413,8 @@ function wireDesktopShell(
         DeepLinkRouter: deepLinkRouter,
         TrayController: trayController,
         PinnedWidgetsManager: pinnedWidgetsManager,
+        MiniBarController: miniBarController,
+        MediaPermissionsManager: mediaPermissionsManager,
         SetRouterHandle: (handle) => {
             routerRef = handle;
         },
@@ -1426,6 +1748,9 @@ async function loadElectronMainModule(): Promise<RawElectronMainModule> {
         Notification: expectConstructorProperty<RawElectronNotificationConstructor>(raw, 'Notification'),
         IpcMain: expectObjectProperty<RawElectronIpcMain>(raw, 'ipcMain'),
         Shell: expectObjectProperty<RawElectronShell>(raw, 'shell'),
+        DesktopCapturer: optionalObjectProperty<RawElectronDesktopCapturer>(raw, 'desktopCapturer'),
+        SystemPreferences: optionalObjectProperty<RawElectronSystemPreferences>(raw, 'systemPreferences'),
+        Session: optionalObjectProperty<RawElectronSessionModule>(raw, 'session'),
     };
 }
 

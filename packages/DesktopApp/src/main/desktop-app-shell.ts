@@ -33,6 +33,8 @@ import type {
 } from '../contracts/electron-host.js';
 import { BuildPreloadWebPreferences } from '../preload/desktop-preload-bridge.js';
 import { InstallDesktopApplicationMenu } from './desktop-menu.js';
+import type { DesktopRealtimeMiniBarController } from './desktop-companion-windows.js';
+import type { DesktopMediaPermissionsManager } from './desktop-media-permissions.js';
 import type { LocalAssetProtocolHandler } from './local-asset-protocol.js';
 import type { DesktopDeepLinkRouter, DesktopNotificationManager, ParsedMjDeepLink } from './notifications-and-deeplinks.js';
 import type { DesktopTrayController, PinnedDesktopWidgetsManager } from './tray-and-pinned-widgets.js';
@@ -59,6 +61,21 @@ export interface DesktopNavigationState {
     ApprovalId?: string;
     AppSlug?: string;
     VoiceSessionActive?: boolean;
+    PromptText?: string;
+    AgentId?: string;
+    AgentName?: string;
+}
+
+/** Payload submitted from the Quick Summon spotlight overlay. */
+export interface QuickSummonSubmitPayload {
+    readonly PromptText?: string;
+    readonly AgentId?: string;
+    readonly AgentName?: string;
+    readonly StartVoice?: boolean;
+    readonly ConversationId?: string;
+    readonly EntityName?: string;
+    readonly RecordKey?: string;
+    readonly Route?: DesktopPrimaryRoute;
 }
 
 /** Options for tearing off a Card Grid Dashboard into an independent native window. */
@@ -134,6 +151,8 @@ export interface DesktopAppShellOptions {
     readonly DeepLinkRouter?: DesktopDeepLinkRouter;
     readonly TrayController?: DesktopTrayController;
     readonly PinnedWidgetsManager?: PinnedDesktopWidgetsManager;
+    readonly MiniBarController?: DesktopRealtimeMiniBarController;
+    readonly MediaPermissionsManager?: DesktopMediaPermissionsManager;
     readonly MenuHost?: ElectronApplicationMenuHost;
     readonly PreloadScriptPath?: string;
     readonly MainShellUrl?: string;
@@ -166,6 +185,8 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     private readonly deepLinkRouter?: DesktopDeepLinkRouter;
     private readonly trayController?: DesktopTrayController;
     private readonly pinnedWidgetsManager?: PinnedDesktopWidgetsManager;
+    private readonly miniBarController?: DesktopRealtimeMiniBarController;
+    private readonly mediaPermissionsManager?: DesktopMediaPermissionsManager;
     private readonly menuHost?: ElectronApplicationMenuHost;
 
     private mainWindow: ElectronBrowserWindow | null = null;
@@ -190,6 +211,8 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         this.deepLinkRouter = options.DeepLinkRouter;
         this.trayController = options.TrayController;
         this.pinnedWidgetsManager = options.PinnedWidgetsManager;
+        this.miniBarController = options.MiniBarController;
+        this.mediaPermissionsManager = options.MediaPermissionsManager;
         this.menuHost = options.MenuHost;
         this.preloadScriptPath = options.PreloadScriptPath;
         this.mainShellUrl = options.MainShellUrl ?? 'app://mj-shell/index.html';
@@ -224,6 +247,16 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         return this.quickSummonWindow && !this.quickSummonWindow.IsDestroyed() ? this.quickSummonWindow : null;
     }
 
+    /** Returns the tray popover window, if created and alive. */
+    public get TrayPopoverWindow(): ElectronBrowserWindow | null {
+        return this.trayController?.PopoverWindow ?? null;
+    }
+
+    /** Returns the floating realtime mini-bar window, if created and alive. */
+    public get MiniBarWindow(): ElectronBrowserWindow | null {
+        return this.miniBarController?.MiniBarWindow ?? null;
+    }
+
     /** Looks up any live desktop window owned by this shell by its Electron window ID. */
     public FindWindowById(windowId: number): ElectronBrowserWindow | null {
         if (this.mainWindow && !this.mainWindow.IsDestroyed() && this.mainWindow.Id === windowId) {
@@ -231,6 +264,14 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         }
         if (this.quickSummonWindow && !this.quickSummonWindow.IsDestroyed() && this.quickSummonWindow.Id === windowId) {
             return this.quickSummonWindow;
+        }
+        const trayWin = this.TrayPopoverWindow;
+        if (trayWin && trayWin.Id === windowId) {
+            return trayWin;
+        }
+        const miniBarWin = this.MiniBarWindow;
+        if (miniBarWin && miniBarWin.Id === windowId) {
+            return miniBarWin;
         }
         for (const win of this.tornOffDashboards.values()) {
             if (!win.IsDestroyed() && win.Id === windowId) {
@@ -256,6 +297,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         }
         await this.appHost.WhenReady();
         this.assetProtocol.AttachToProtocol(this.protocolHost);
+        this.mediaPermissionsManager?.InstallSessionHandlers();
 
         this.appUnsubscribers.push(
             this.appHost.On('activate', () => {
@@ -350,6 +392,9 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
                 Show: true,
                 WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
             });
+            win.On('blur', () => {
+                this.HideQuickSummon();
+            });
             win.On('closed', () => {
                 this.quickSummonWindow = null;
             });
@@ -360,12 +405,78 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             ...this.navigationState,
             VoiceSessionActive: voiceSessionActive,
         };
-        this.quickSummonWindow.Send('mj:shell:quick-summon', {
+        const summonPayload: JsonObject = {
             VoiceSessionActive: voiceSessionActive,
-        });
+        };
+        this.quickSummonWindow.Send('mj:shell:quick-summon', summonPayload);
+        this.quickSummonWindow.Send('mj:companion:quick-summon-event', summonPayload);
         this.quickSummonWindow.Show();
         this.quickSummonWindow.Focus();
         return this.quickSummonWindow;
+    }
+
+    /** Hides the floating Quick Summon overlay cleanly (invoked on `Escape`, blur, or submission). */
+    public HideQuickSummon(): void {
+        if (this.quickSummonWindow && !this.quickSummonWindow.IsDestroyed() && this.quickSummonWindow.IsVisible()) {
+            this.quickSummonWindow.Hide();
+        }
+    }
+
+    /**
+     * Handles a Quick Summon submission (prompt, 1-click voice talk, or recent thread/record jump),
+     * dismissing Quick Summon and routing the Main Window accordingly.
+     */
+    public async SubmitQuickSummon(payload: QuickSummonSubmitPayload): Promise<void> {
+        this.HideQuickSummon();
+        if (payload.StartVoice) {
+            await this.StartVoiceCall({
+                AgentId: payload.AgentId,
+                AgentName: payload.AgentName,
+            });
+            return;
+        }
+        if (payload.EntityName) {
+            await this.NavigateMain({
+                Route: 'explorer',
+                EntityName: payload.EntityName,
+                RecordKey: payload.RecordKey,
+            });
+            return;
+        }
+        await this.NavigateMain({
+            Route: payload.Route ?? 'chat',
+            ChatConversationId: payload.ConversationId,
+            PromptText: payload.PromptText,
+            AgentId: payload.AgentId,
+            AgentName: payload.AgentName,
+        });
+    }
+
+    /**
+     * Launches a 1-click realtime agent voice session from Quick Summon, Tray, or Main Window,
+     * navigating the main window to LiveKit and displaying the Floating Realtime Mini-Bar.
+     */
+    public async StartVoiceCall(options: { readonly AgentId?: string; readonly AgentName?: string } = {}): Promise<void> {
+        this.HideQuickSummon();
+        this.trayController?.HidePopover();
+        await this.NavigateMain({
+            Route: 'chat',
+            VoiceSessionActive: true,
+            AgentId: options.AgentId,
+            AgentName: options.AgentName,
+        });
+        await this.miniBarController?.Show({
+            Active: true,
+            Status: 'connecting',
+            AgentName: options.AgentName ?? 'MemberJunction Agent',
+            MicrophoneEnabled: true,
+            StartedAtEpochMs: Date.now(),
+        });
+    }
+
+    /** Quits the desktop application cleanly (triggered from Tray Popover or native menu). */
+    public QuitApp(): void {
+        this.appHost.Quit();
     }
 
     /** Navigates the main desktop window between `chat`, `dashboards`, and `explorer`. */
@@ -634,6 +745,8 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         this.deepLinkRouter?.Dispose();
         this.trayController?.Dispose();
         this.pinnedWidgetsManager?.Dispose();
+        this.miniBarController?.Dispose();
+        this.mediaPermissionsManager?.Dispose();
         this.updateAdapter?.Dispose();
         for (const win of this.tornOffDashboards.values()) {
             if (!win.IsDestroyed()) {
@@ -710,6 +823,15 @@ function serializeNavigationState(state: DesktopNavigationState): JsonObject {
     }
     if (state.VoiceSessionActive !== undefined) {
         obj.VoiceSessionActive = state.VoiceSessionActive;
+    }
+    if (state.PromptText !== undefined) {
+        obj.PromptText = state.PromptText;
+    }
+    if (state.AgentId !== undefined) {
+        obj.AgentId = state.AgentId;
+    }
+    if (state.AgentName !== undefined) {
+        obj.AgentName = state.AgentName;
     }
     return obj;
 }

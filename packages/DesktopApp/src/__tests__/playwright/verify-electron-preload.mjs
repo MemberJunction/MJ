@@ -225,6 +225,8 @@ async function probeBridgeInPage(page) {
         const hasSession = await bridge.Auth.HasSession();
         const updateSnapshot = await bridge.Updates.GetSnapshot();
         const winState = await bridge.Shell.GetWindowState();
+        const allPerms = await bridge.Media.GetAllPermissions();
+        const companionState = await bridge.Companion.GetState();
         return {
             origin: window.location.origin,
             href: window.location.href,
@@ -235,6 +237,8 @@ async function probeBridgeInPage(page) {
             notificationsFrozen: Object.isFrozen(bridge.Notifications),
             deepLinksFrozen: Object.isFrozen(bridge.DeepLinks),
             shellFrozen: Object.isFrozen(bridge.Shell),
+            mediaFrozen: Object.isFrozen(bridge.Media),
+            companionFrozen: Object.isFrozen(bridge.Companion),
             channelsFrozen: Object.isFrozen(bridge.AllowedChannels),
             bridgeVersion: bridge.BridgeVersion,
             platform: bridge.Platform,
@@ -245,6 +249,8 @@ async function probeBridgeInPage(page) {
             ipcAuthHasSession: hasSession,
             ipcUpdateStatus: updateSnapshot?.status ?? null,
             ipcWindowPlatform: winState?.Platform ?? null,
+            ipcMediaPermissions: allPerms,
+            ipcCompanionHasMiniBar: typeof companionState?.MiniBar === 'object' && companionState.MiniBar !== null,
         };
     });
 }
@@ -263,6 +269,8 @@ function assertBridgeProbe(probe, expectedOrigin, scenarioName) {
         ['notificationsFrozen', probe.notificationsFrozen],
         ['deepLinksFrozen', probe.deepLinksFrozen],
         ['shellFrozen', probe.shellFrozen],
+        ['mediaFrozen', probe.mediaFrozen],
+        ['companionFrozen', probe.companionFrozen],
         ['channelsFrozen', probe.channelsFrozen],
     ];
     for (const [name, passed] of frozenChecks) {
@@ -299,6 +307,10 @@ async function runVerification() {
     const bootDarkPath = resolve(screenshotsDir, '1a-desktop-dark.png');
     const tearOffPath = resolve(screenshotsDir, '1a-desktop-tearoff.png');
     const offlinePath = resolve(screenshotsDir, '1a-desktop-offline.png');
+    const quickSummonPath = resolve(screenshotsDir, '1c-quick-summon.png');
+    const trayPopoverPath = resolve(screenshotsDir, '1c-tray-popover.png');
+    const miniBarPath = resolve(screenshotsDir, '1c-realtime-minibar.png');
+    const screenPickerPath = resolve(screenshotsDir, '1c-screen-picker.png');
 
     // Scenario 1: Default real bundled Angular 21 renderer (app://mj-shell/index.html)
     const angularAppReport = await launchAndInspectElectron({
@@ -362,6 +374,185 @@ async function runVerification() {
             await tearOffPage.screenshot({ path: tearOffPath, animations: 'disabled' });
             await tearOffPage.close();
 
+            // Seed realistic synthetic workspace companion summary for Quick Summon & Tray Popover
+            await page.evaluate(() =>
+                window.mjDesktopBridge.Companion.UpdateSummary({
+                    ConnectionStatus: 'connected',
+                    ServerUrl: 'https://api.northstar-ops.example/graphql',
+                    UserName: 'Alex Rivera',
+                    SelectedAgentName: 'Northstar Ops Assistant',
+                    AvailableAgents: [
+                        { Id: 'agent-ops', Name: 'Northstar Ops Assistant' },
+                        { Id: 'agent-support', Name: 'Contoso Support Specialist' },
+                    ],
+                    RecentThreads: [
+                        {
+                            Id: 'thread-q4',
+                            Kind: 'thread',
+                            Title: 'Q4 Pipeline & Renewal Forecast',
+                            Subtitle: 'Updated 4m ago · Northstar Ops Assistant',
+                            ConversationId: 'conv-q4',
+                        },
+                        {
+                            Id: 'thread-incident',
+                            Kind: 'record',
+                            Title: 'Acme Member Hub — Account Health',
+                            Subtitle: 'MJ: Accounts · ACCT-402',
+                            EntityName: 'MJ: Accounts',
+                            RecordKey: 'ACCT-402',
+                        },
+                    ],
+                    RecentNotifications: [
+                        {
+                            Id: 'notif-appr-1',
+                            Kind: 'approval',
+                            Title: 'Approval Needed: Q4 Renewal Discount',
+                            Subtitle: 'Acme Member Hub · Requested by Alex Rivera',
+                            EntityName: 'MJ: Approvals',
+                            RecordKey: 'APPR-209',
+                        },
+                        {
+                            Id: 'notif-sync-2',
+                            Kind: 'notification',
+                            Title: 'Nightly Warehouse Sync Completed',
+                            Subtitle: '14,280 records indexed with 0 warnings',
+                        },
+                    ],
+                    UnreadNotificationCount: 2,
+                })
+            );
+
+            // Helper to attach per-window console/pageerror collectors for companion windows
+            const companionDiagnostics = [];
+            const attachWindowCollectors = (winPage, label) => {
+                winPage.on('console', (msg) => {
+                    if (msg.type() === 'error' || INSECURE_CSP_WARNING_PATTERN.test(msg.text())) {
+                        companionDiagnostics.push(`[${label}][${msg.type()}] ${msg.text()}`);
+                    }
+                });
+                winPage.on('pageerror', (err) => {
+                    companionDiagnostics.push(`[${label}][pageerror] ${String(err)}`);
+                });
+            };
+
+            // Slice 1C: Quick Summon overlay (`app://mj-shell/quick-summon.html`)
+            const qsWindowPromise = electronApp.waitForEvent('window', { timeout: LAUNCH_TIMEOUT_MS });
+            await page.evaluate(() => window.mjDesktopBridge.Companion.ToggleQuickSummon(false));
+            const qsPage = await qsWindowPromise;
+            attachWindowCollectors(qsPage, 'quick-summon');
+            await qsPage.waitForLoadState('load', { timeout: LAUNCH_TIMEOUT_MS });
+            await qsPage.waitForSelector('[data-testid="desktop-quick-summon"]', { timeout: LAUNCH_TIMEOUT_MS });
+            await qsPage.waitForTimeout(350);
+            const qsProbe = await probeBridgeInPage(qsPage);
+            assertBridgeProbe(qsProbe, 'app://mj-shell', 'quick-summon');
+            if (!qsPage.url().includes('quick-summon.html')) {
+                throw new Error(`[quick-summon] Unexpected URL "${qsPage.url()}"`);
+            }
+            await qsPage.screenshot({ path: quickSummonPath, animations: 'disabled' });
+            await page.evaluate(() => window.mjDesktopBridge.Companion.HideQuickSummon());
+
+            // Slice 1C: Tray / Menu-Bar Popover (`app://mj-shell/tray.html`)
+            const trayWindowPromise = electronApp.waitForEvent('window', { timeout: LAUNCH_TIMEOUT_MS });
+            await page.evaluate(() => window.mjDesktopBridge.Shell.EmitWidgetIntent('TrayShowPopover', {}));
+            const trayPage = await trayWindowPromise;
+            attachWindowCollectors(trayPage, 'tray-popover');
+            await trayPage.waitForLoadState('load', { timeout: LAUNCH_TIMEOUT_MS });
+            await trayPage.waitForSelector('[data-testid="desktop-tray-popover"]', { timeout: LAUNCH_TIMEOUT_MS });
+            await trayPage.waitForTimeout(350);
+            const trayProbe = await probeBridgeInPage(trayPage);
+            assertBridgeProbe(trayProbe, 'app://mj-shell', 'tray-popover');
+            if (!trayPage.url().includes('tray.html')) {
+                throw new Error(`[tray-popover] Unexpected URL "${trayPage.url()}"`);
+            }
+            await trayPage.screenshot({ path: trayPopoverPath, animations: 'disabled' });
+            await page.evaluate(() => window.mjDesktopBridge.Shell.EmitWidgetIntent('TrayHidePopover', {}));
+
+            // Slice 1C: Floating Realtime Mini-Bar (`app://mj-shell/mini-bar.html`)
+            const miniBarWindowPromise = electronApp.waitForEvent('window', { timeout: LAUNCH_TIMEOUT_MS });
+            await page.evaluate(() =>
+                window.mjDesktopBridge.Companion.ShowMiniBar({
+                    Active: true,
+                    Status: 'connected',
+                    RoomName: 'northstar-ops-live',
+                    AgentName: 'Northstar Ops Assistant',
+                    ActiveSpeakerName: 'Northstar Ops Assistant',
+                    MicrophoneEnabled: true,
+                    CameraEnabled: true,
+                    ScreenShareEnabled: false,
+                    AudioLevel: 0.78,
+                    DesktopControlActive: false,
+                    DesktopControlAvailable: true,
+                    StartedAtEpochMs: Date.now() - 83_000,
+                })
+            );
+            const miniBarPage = await miniBarWindowPromise;
+            attachWindowCollectors(miniBarPage, 'mini-bar');
+            await miniBarPage.waitForLoadState('load', { timeout: LAUNCH_TIMEOUT_MS });
+            await miniBarPage.waitForSelector('[data-testid="desktop-realtime-minibar"]', { timeout: LAUNCH_TIMEOUT_MS });
+            await miniBarPage.waitForTimeout(350);
+            const miniBarProbe = await probeBridgeInPage(miniBarPage);
+            assertBridgeProbe(miniBarProbe, 'app://mj-shell', 'mini-bar');
+            if (!miniBarPage.url().includes('mini-bar.html')) {
+                throw new Error(`[mini-bar] Unexpected URL "${miniBarPage.url()}"`);
+            }
+            await miniBarPage.screenshot({ path: miniBarPath, animations: 'disabled' });
+            // Verify interactive mic mute toggle works over IPC
+            await miniBarPage.click('[data-testid="minibar-btn-mic"]');
+            await miniBarPage.waitForTimeout(200);
+            const micMutedClass = await miniBarPage.getAttribute('[data-testid="minibar-btn-mic"]', 'class');
+            if (!micMutedClass || !micMutedClass.includes('is-muted')) {
+                throw new Error(`[mini-bar] Expected mic button to toggle muted state, got class="${micMutedClass}"`);
+            }
+            await page.evaluate(() => window.mjDesktopBridge.Companion.HideMiniBar());
+
+            // Slice 1C: Real desktopCapturer display sources & getDisplayMedia in-app screen picker
+            const captureSources = await page.evaluate(() => window.mjDesktopBridge.Media.ListDisplaySources());
+            let screenPickerVerified = false;
+            if (Array.isArray(captureSources) && captureSources.length > 0) {
+                // Trigger real navigator.mediaDevices.getDisplayMedia(...) which invokes session.setDisplayMediaRequestHandler
+                const displayMediaPromise = page.evaluate(async () => {
+                    try {
+                        await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+                        return 'granted';
+                    } catch (err) {
+                        return `cancelled:${err?.name ?? 'error'}`;
+                    }
+                });
+                await page.waitForSelector('[data-testid="desktop-screen-picker-modal"]', { timeout: 10_000 });
+                await page.waitForTimeout(350);
+                await page.screenshot({ path: screenPickerPath, animations: 'disabled' });
+                await page.click('[data-testid="screen-picker-cancel-btn"]');
+                const displayMediaOutcome = await displayMediaPromise;
+                if (!String(displayMediaOutcome).startsWith('cancelled:')) {
+                    throw new Error(`[screen-picker] Expected cancel to reject getDisplayMedia cleanly, got ${displayMediaOutcome}`);
+                }
+                screenPickerVerified = true;
+            }
+
+            // Slice 1C: Pinned Widget (`app://mj-shell/widget.html#/widget/ops-kpi`) zero 404/CSP
+            const widgetWindowPromise = electronApp.waitForEvent('window', { timeout: LAUNCH_TIMEOUT_MS });
+            await page.evaluate(() =>
+                window.mjDesktopBridge.Shell.PinDesktopWidget({
+                    PlacementId: 'ops-kpi',
+                    ComponentName: 'Metrics.Pipeline',
+                    Title: 'Pipeline KPI',
+                    SizeClass: 'sm',
+                    PinMode: 'floating-hud',
+                    Bounds: { X: 80, Y: 80, Width: 320, Height: 200 },
+                })
+            );
+            const widgetPage = await widgetWindowPromise;
+            attachWindowCollectors(widgetPage, 'pinned-widget');
+            await widgetPage.waitForLoadState('load', { timeout: LAUNCH_TIMEOUT_MS });
+            await widgetPage.waitForSelector('[data-testid="desktop-pinned-widget"]', { timeout: LAUNCH_TIMEOUT_MS });
+            const widgetProbe = await probeBridgeInPage(widgetPage);
+            assertBridgeProbe(widgetProbe, 'app://mj-shell', 'pinned-widget');
+            await page.evaluate(() => window.mjDesktopBridge.Shell.UnpinDesktopWidget('ops-kpi'));
+
+            if (companionDiagnostics.length > 0) {
+                throw new Error(`Companion window errors/CSP warnings detected:\n${companionDiagnostics.join('\n')}`);
+            }
+
             // Prove real offline fallback page loads cleanly over app://mj-shell/offline.html
             await page.click('[data-testid="desktop-offline-fallback-btn"]');
             await page.waitForSelector('[data-testid="offline-shell-card"]', { timeout: LAUNCH_TIMEOUT_MS });
@@ -372,11 +563,23 @@ async function runVerification() {
                 bridgeProbe,
                 menuLabels,
                 tearOffUrl,
+                companionSurfaces: {
+                    quickSummonUrl: qsPage.url(),
+                    trayPopoverUrl: trayPage.url(),
+                    miniBarUrl: miniBarPage.url(),
+                    widgetUrl: widgetPage.url(),
+                    captureSourceCount: Array.isArray(captureSources) ? captureSources.length : 0,
+                    screenPickerVerified,
+                },
                 screenshots: {
                     bootLightPath,
                     bootDarkPath,
                     tearOffPath,
                     offlinePath,
+                    quickSummonPath,
+                    trayPopoverPath,
+                    miniBarPath,
+                    ...(screenPickerVerified ? { screenPickerPath } : {}),
                 },
             };
         },

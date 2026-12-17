@@ -1,11 +1,25 @@
 import { AsyncPipe } from '@angular/common';
-import { ChangeDetectionStrategy, Component, OnInit, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, inject } from '@angular/core';
+import { Subscription } from 'rxjs';
 import type { PublicAuthProviderInfo } from '@memberjunction/core';
 import { DashboardViewerModule } from '@memberjunction/ng-dashboard-viewer';
+import { DesktopCompanionBridgeService } from './desktop-companion-bridge.service';
 import { DesktopConnectScreenComponent } from './desktop-connect-screen.component';
-import { DesktopShellStateService, type DesktopWorkspaceSection } from './desktop-shell-state.service';
+import { DesktopPinnedWidgetComponent } from './desktop-pinned-widget.component';
+import { DesktopQuickSummonComponent } from './desktop-quick-summon.component';
+import { DesktopRealtimeMiniBarComponent } from './desktop-realtime-minibar.component';
+import { DesktopScreenPickerModalComponent } from './desktop-screen-picker-modal.component';
+import {
+  DesktopShellStateService,
+  type DesktopShellViewState,
+  type DesktopWorkspaceSection,
+} from './desktop-shell-state.service';
 import { DesktopTitlebarComponent } from './desktop-titlebar.component';
+import { DesktopTrayPopoverComponent } from './desktop-tray-popover.component';
 import { DesktopWorkspaceComponent } from './desktop-workspace.component';
+
+/** Surface mode mounted by the bundled `app://mj-shell` Angular application. */
+export type DesktopWindowSurfaceMode = 'main' | 'quick-summon' | 'tray' | 'mini-bar' | 'widget';
 
 /**
  * Root Angular 21 component for MemberJunction Native Desktop (`app://mj-shell/index.html`).
@@ -25,47 +39,90 @@ import { DesktopWorkspaceComponent } from './desktop-workspace.component';
     DesktopTitlebarComponent,
     DesktopConnectScreenComponent,
     DesktopWorkspaceComponent,
+    DesktopQuickSummonComponent,
+    DesktopTrayPopoverComponent,
+    DesktopRealtimeMiniBarComponent,
+    DesktopPinnedWidgetComponent,
+    DesktopScreenPickerModalComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @if (State$ | async; as state) {
-      <div
-        class="mj-desk-root"
-        [attr.data-theme]="state.Theme"
-        [attr.data-platform]="state.Platform"
-        [attr.data-electron]="state.IsElectron ? 'true' : 'false'"
-        [attr.data-connection-status]="state.ConnectionStatus"
-        [attr.data-tearoff]="state.IsTearOffWindow ? 'true' : 'false'"
-        data-testid="desktop-shell-root"
-      >
-        <mj-desktop-titlebar
-          [State]="state"
-          (ThemeToggled)="OnToggleTheme()"
-          (SignOutClicked)="OnSignOut()"
-          (ApplyUpdateClicked)="OnApplyUpdate()"
-          (MinimizeClicked)="OnMinimize()"
-          (MaximizeClicked)="OnToggleMaximize()"
-          (CloseClicked)="OnClose()"
-        ></mj-desktop-titlebar>
+    @switch (SurfaceMode) {
+      @case ('quick-summon') {
+        <mj-desktop-quick-summon></mj-desktop-quick-summon>
+      }
+      @case ('tray') {
+        <mj-desktop-tray-popover></mj-desktop-tray-popover>
+      }
+      @case ('mini-bar') {
+        <mj-desktop-realtime-minibar></mj-desktop-realtime-minibar>
+      }
+      @case ('widget') {
+        <mj-desktop-pinned-widget [PlacementId]="WidgetPlacementId"></mj-desktop-pinned-widget>
+      }
+      @default {
+        @if (State$ | async; as state) {
+          <div
+            class="mj-desk-root"
+            [attr.data-theme]="state.Theme"
+            [attr.data-platform]="state.Platform"
+            [attr.data-electron]="state.IsElectron ? 'true' : 'false'"
+            [attr.data-connection-status]="state.ConnectionStatus"
+            [attr.data-tearoff]="state.IsTearOffWindow ? 'true' : 'false'"
+            data-testid="desktop-shell-root"
+          >
+            <mj-desktop-titlebar
+              [State]="state"
+              (ThemeToggled)="OnToggleTheme()"
+              (SignOutClicked)="OnSignOut()"
+              (ApplyUpdateClicked)="OnApplyUpdate()"
+              (StartVoiceClicked)="OnStartVoiceCall()"
+              (QuickSummonClicked)="OnToggleQuickSummon()"
+              (MinimizeClicked)="OnMinimize()"
+              (MaximizeClicked)="OnToggleMaximize()"
+              (CloseClicked)="OnClose()"
+            ></mj-desktop-titlebar>
 
-        @if (state.IsOffline) {
-          <div class="mj-desk-offline-banner" role="alert" data-testid="desktop-offline-banner">
-            <i class="fa-solid fa-wifi" aria-hidden="true"></i>
-            <span>Offline — MJAPI server unreachable. Reconnect or inspect offline diagnostics.</span>
-            <button type="button" class="mj-desk-banner-btn" (click)="OnOpenOfflineFallback()">
-              Offline Shell
-            </button>
-          </div>
-        }
+            @if (state.IsOffline) {
+              <div class="mj-desk-offline-banner" role="alert" data-testid="desktop-offline-banner">
+                <i class="fa-solid fa-wifi" aria-hidden="true"></i>
+                <span>Offline — MJAPI server unreachable. Reconnect or inspect offline diagnostics.</span>
+                <button type="button" class="mj-desk-banner-btn" (click)="OnOpenOfflineFallback()">
+                  Offline Shell
+                </button>
+              </div>
+            }
 
-        @if (state.IsTearOffWindow && state.TearOffDashboardId) {
-          <main class="mj-desk-tearoff-main" data-testid="desktop-tearoff-view">
-            @if (state.ConnectionStatus === 'connected') {
-              <mj-dashboard-viewer
+            @if (state.IsTearOffWindow && state.TearOffDashboardId) {
+              <main class="mj-desk-tearoff-main" data-testid="desktop-tearoff-view">
+                @if (state.ConnectionStatus === 'connected') {
+                  <mj-dashboard-viewer
+                    [Provider]="StateService.Provider"
+                    [DashboardId]="state.TearOffDashboardId"
+                    [CanEdit]="state.SelectedDashboardCanEdit"
+                  ></mj-dashboard-viewer>
+                } @else {
+                  <mj-desktop-connect-screen
+                    [State]="state"
+                    (DiscoverRequested)="OnDiscoverServer($event)"
+                    (ProviderLoginRequested)="OnProviderLogin($event)"
+                    (LocalDevSignInRequested)="OnLocalDevSignIn($event)"
+                    (BearerSignInRequested)="OnBearerSignIn($event)"
+                    (OpenOfflineRequested)="OnOpenOfflineFallback()"
+                  ></mj-desktop-connect-screen>
+                }
+              </main>
+            } @else if (state.ConnectionStatus === 'connected') {
+              <mj-desktop-workspace
+                [State]="state"
                 [Provider]="StateService.Provider"
-                [DashboardId]="state.TearOffDashboardId"
-                [CanEdit]="state.SelectedDashboardCanEdit"
-              ></mj-dashboard-viewer>
+                (SectionSelected)="OnSectionSelected($event)"
+                (ConversationSelected)="OnConversationSelected($event)"
+                (DashboardSelected)="OnDashboardSelected($event)"
+                (TearOffRequested)="OnTearOffDashboard($event)"
+                (EntitySelected)="OnEntitySelected($event)"
+                (ArtifactSelected)="OnArtifactSelected($event)"
+              ></mj-desktop-workspace>
             } @else {
               <mj-desktop-connect-screen
                 [State]="state"
@@ -76,29 +133,17 @@ import { DesktopWorkspaceComponent } from './desktop-workspace.component';
                 (OpenOfflineRequested)="OnOpenOfflineFallback()"
               ></mj-desktop-connect-screen>
             }
-          </main>
-        } @else if (state.ConnectionStatus === 'connected') {
-          <mj-desktop-workspace
-            [State]="state"
-            [Provider]="StateService.Provider"
-            (SectionSelected)="OnSectionSelected($event)"
-            (ConversationSelected)="OnConversationSelected($event)"
-            (DashboardSelected)="OnDashboardSelected($event)"
-            (TearOffRequested)="OnTearOffDashboard($event)"
-            (EntitySelected)="OnEntitySelected($event)"
-            (ArtifactSelected)="OnArtifactSelected($event)"
-          ></mj-desktop-workspace>
-        } @else {
-          <mj-desktop-connect-screen
-            [State]="state"
-            (DiscoverRequested)="OnDiscoverServer($event)"
-            (ProviderLoginRequested)="OnProviderLogin($event)"
-            (LocalDevSignInRequested)="OnLocalDevSignIn($event)"
-            (BearerSignInRequested)="OnBearerSignIn($event)"
-            (OpenOfflineRequested)="OnOpenOfflineFallback()"
-          ></mj-desktop-connect-screen>
+          </div>
         }
-      </div>
+      }
+    }
+
+    @if (DisplayPickerRequest$ | async; as pickerReq) {
+      <mj-desktop-screen-picker-modal
+        [Request]="pickerReq"
+        (SourceSelected)="OnScreenPickerSelected($event)"
+        (Cancelled)="OnScreenPickerCancelled($event)"
+      ></mj-desktop-screen-picker-modal>
     }
   `,
   styles: [`
@@ -151,12 +196,30 @@ import { DesktopWorkspaceComponent } from './desktop-workspace.component';
     }
   `],
 })
-export class DesktopShellAppComponent implements OnInit {
+export class DesktopShellAppComponent implements OnInit, OnDestroy {
   public readonly StateService = inject(DesktopShellStateService);
+  public readonly CompanionBridge = inject(DesktopCompanionBridgeService);
   public readonly State$ = this.StateService.State$;
+  public readonly DisplayPickerRequest$ = this.CompanionBridge.DisplayPickerRequest$;
+  public readonly SurfaceMode: DesktopWindowSurfaceMode = detectDesktopWindowSurfaceMode();
+  public readonly WidgetPlacementId: string | null = parseWidgetPlacementIdFromLocation();
+
+  private readonly subscriptions = new Subscription();
 
   public ngOnInit(): void {
-    void this.StateService.Initialize();
+    applySurfaceAttribute(this.SurfaceMode);
+    if (this.SurfaceMode === 'main') {
+      void this.StateService.Initialize();
+      this.subscriptions.add(
+        this.State$.subscribe((state) => {
+          this.syncCompanionSummary(state);
+        })
+      );
+    }
+  }
+
+  public ngOnDestroy(): void {
+    this.subscriptions.unsubscribe();
   }
 
   public OnToggleTheme(): void {
@@ -169,6 +232,26 @@ export class DesktopShellAppComponent implements OnInit {
 
   public OnApplyUpdate(): void {
     void this.StateService.ApplyDesktopUpdate();
+  }
+
+  public OnStartVoiceCall(): void {
+    void this.CompanionBridge.StartVoiceCall({ AgentName: 'MemberJunction Agent' });
+  }
+
+  public OnToggleQuickSummon(): void {
+    void this.CompanionBridge.ToggleQuickSummon(false);
+  }
+
+  public OnScreenPickerSelected(event: {
+    readonly RequestId: string;
+    readonly SourceId: string;
+    readonly IncludeAudio: boolean;
+  }): void {
+    void this.CompanionBridge.SelectDisplaySource(event.RequestId, event.SourceId, event.IncludeAudio);
+  }
+
+  public OnScreenPickerCancelled(requestId: string): void {
+    void this.CompanionBridge.CancelDisplaySelection(requestId);
   }
 
   public OnMinimize(): void {
@@ -225,5 +308,75 @@ export class DesktopShellAppComponent implements OnInit {
 
   public OnArtifactSelected(artifactId: string): void {
     this.StateService.SelectArtifact(artifactId);
+  }
+
+  private syncCompanionSummary(state: DesktopShellViewState): void {
+    if (!this.CompanionBridge.IsAvailable || state.IsTearOffWindow) {
+      return;
+    }
+    void this.CompanionBridge.UpdateCompanionSummary({
+      ConnectionStatus: state.ConnectionStatus,
+      ServerUrl: state.ServerUrl,
+      ...(state.CurrentUser?.Name ? { UserName: state.CurrentUser.Name } : {}),
+      RecentThreads: state.Conversations.slice(0, 8).map((c) => ({
+        Id: c.ID,
+        Kind: 'thread',
+        Title: c.Name || 'Untitled Conversation',
+        ConversationId: c.ID,
+      })),
+    });
+  }
+}
+
+function detectDesktopWindowSurfaceMode(): DesktopWindowSurfaceMode {
+  if (typeof document !== 'undefined') {
+    const meta = document.querySelector('meta[name="mj-desktop-surface"]');
+    const content = meta?.getAttribute('content')?.trim().toLowerCase();
+    if (content === 'quick-summon' || content === 'tray' || content === 'mini-bar' || content === 'widget') {
+      return content;
+    }
+  }
+  if (typeof window !== 'undefined') {
+    const path = (window.location.pathname || '').toLowerCase();
+    if (path.endsWith('/quick-summon.html')) {
+      return 'quick-summon';
+    }
+    if (path.endsWith('/tray.html')) {
+      return 'tray';
+    }
+    if (path.endsWith('/mini-bar.html')) {
+      return 'mini-bar';
+    }
+    if (path.endsWith('/widget.html')) {
+      return 'widget';
+    }
+    const hash = (window.location.hash || '').replace(/^#\/?/, '').toLowerCase();
+    if (hash.startsWith('quick-summon')) {
+      return 'quick-summon';
+    }
+    if (hash.startsWith('tray')) {
+      return 'tray';
+    }
+    if (hash.startsWith('mini-bar')) {
+      return 'mini-bar';
+    }
+    if (hash.startsWith('widget')) {
+      return 'widget';
+    }
+  }
+  return 'main';
+}
+
+function parseWidgetPlacementIdFromLocation(): string | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  const match = /^#\/?widget\/([^/?#]+)/i.exec((window.location.hash || '').trim());
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+function applySurfaceAttribute(surface: DesktopWindowSurfaceMode): void {
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.setAttribute('data-surface', surface === 'main' ? 'main' : 'overlay');
   }
 }

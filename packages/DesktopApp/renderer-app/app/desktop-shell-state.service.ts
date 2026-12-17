@@ -657,8 +657,13 @@ export class DesktopShellStateService implements OnDestroy {
           ? this.normalizeRecordId(nextEntityName, nav.RecordKey)
           : undefined;
         const nextDashboardId = nav.DashboardId ?? this.Snapshot.SelectedDashboardId;
+        const nextSection: DesktopWorkspaceSection = nav.VoiceSessionActive
+          ? 'livekit'
+          : nav.AppSlug
+            ? 'app'
+            : nav.Route;
         this.patchState({
-          ActiveSection: nav.AppSlug ? 'app' : nav.Route,
+          ActiveSection: nextSection,
           ActiveAppSlug: nav.AppSlug ?? null,
           ...(nav.ChatConversationId ? { SelectedConversationId: nav.ChatConversationId } : {}),
           ...(nav.DashboardId

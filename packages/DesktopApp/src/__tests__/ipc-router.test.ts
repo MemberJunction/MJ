@@ -8,6 +8,8 @@ import { ElectronUpdateHostAdapter } from '../adapters/electron-update-host-adap
 import { KeychainAuthAdapter } from '../adapters/keychain-auth-adapter.js';
 import { InMemoryDesktopStateStore } from '../contracts/electron-host.js';
 import { DesktopAppShell, DesktopShortcutManager } from '../main/desktop-app-shell.js';
+import { DesktopRealtimeMiniBarController } from '../main/desktop-companion-windows.js';
+import { DesktopMediaPermissionsManager } from '../main/desktop-media-permissions.js';
 import {
     BuildElectronHostAdapters,
     CreateElectronAutoUpdaterHost,
@@ -58,6 +60,7 @@ import {
     FakeAutoUpdaterHost,
     FakeBrowserWindowFactory,
     FakeContextBridgeHost,
+    FakeDesktopCapturerHost,
     FakeElectronAppHost,
     FakeGlobalShortcutHost,
     FakeIpcMainHost,
@@ -66,7 +69,9 @@ import {
     FakeProtocolHost,
     FakeSafeStorageHost,
     FakeScreenHost,
+    FakeSessionPermissionsHost,
     FakeShellExternalHost,
+    FakeSystemPreferencesHost,
     FakeTrayHost,
 } from './test-fakes.js';
 
@@ -84,6 +89,11 @@ interface TestHarness {
     TrayController: DesktopTrayController;
     TrayHost: FakeTrayHost;
     PinnedWidgets: PinnedDesktopWidgetsManager;
+    MiniBarController: DesktopRealtimeMiniBarController;
+    MediaPermissionsManager: DesktopMediaPermissionsManager;
+    DesktopCapturer: FakeDesktopCapturerHost;
+    SystemPreferences: FakeSystemPreferencesHost;
+    SessionPermissions: FakeSessionPermissionsHost;
     AppShell: DesktopAppShell;
     WindowFactory: FakeBrowserWindowFactory;
     Router: ReturnType<typeof RegisterDesktopIpcHandlers>;
@@ -106,6 +116,24 @@ async function createIpcHarness(): Promise<TestHarness> {
     const notificationFactory = new FakeNotificationFactory();
     const shellExternal = new FakeShellExternalHost();
     const shortcutHost = new FakeGlobalShortcutHost();
+    const desktopCapturer = new FakeDesktopCapturerHost();
+    const systemPreferences = new FakeSystemPreferencesHost();
+    const sessionPermissions = new FakeSessionPermissionsHost();
+    desktopCapturer.Sources = [
+        {
+            Id: 'screen:1:0',
+            Name: 'Primary Display',
+            DisplayId: '1',
+            ThumbnailDataUrl:
+                'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
+            RawSourceHandle: { id: 'screen:1:0' },
+        },
+    ];
+    systemPreferences.StatusByKind = {
+        microphone: 'granted',
+        camera: 'not-determined',
+        screen: 'granted',
+    };
 
     const ipcMain = new FakeIpcMainHost();
     const ipcRenderer = new FakeIpcRendererHost();
@@ -155,6 +183,21 @@ async function createIpcHarness(): Promise<TestHarness> {
         StateStore: stateStore,
         OnRecordOpenRequested: (req) => shellRef?.OpenRecord(req),
     });
+    const mediaPermissionsManager = new DesktopMediaPermissionsManager({
+        Platform: 'darwin',
+        SessionPermissionsHost: sessionPermissions,
+        DesktopCapturerHost: desktopCapturer,
+        SystemPreferencesHost: systemPreferences,
+        ShellExternalHost: shellExternal,
+        OnDisplayPickerRequested: (req) => routerRef?.EmitDisplayPickerRequested(req),
+    });
+    const miniBarController = new DesktopRealtimeMiniBarController({
+        WindowFactory: windowFactory,
+        ScreenHost: screenHost,
+        OnStateChanged: (state) => routerRef?.EmitMiniBarStateChanged(state),
+        OnAction: (action) => routerRef?.EmitMiniBarAction(action),
+        OnExpandMainWindow: () => shellRef?.NavigateMain({ Route: 'chat', VoiceSessionActive: true }),
+    });
     const updateAdapter = new ElectronUpdateHostAdapter({
         AutoUpdater: autoUpdater,
         AppHost: appHost,
@@ -177,6 +220,8 @@ async function createIpcHarness(): Promise<TestHarness> {
         DeepLinkRouter: deepLinkRouter,
         TrayController: trayController,
         PinnedWidgetsManager: pinnedWidgets,
+        MiniBarController: miniBarController,
+        MediaPermissionsManager: mediaPermissionsManager,
         OnRecordOpened: (req) => {
             openedRecords.push(req);
         },
@@ -193,6 +238,8 @@ async function createIpcHarness(): Promise<TestHarness> {
         DeepLinkRouter: deepLinkRouter,
         TrayController: trayController,
         PinnedWidgetsManager: pinnedWidgets,
+        MiniBarController: miniBarController,
+        MediaPermissionsManager: mediaPermissionsManager,
         OnWidgetIntent: (intentName, payload) => {
             customIntents.push({ IntentName: intentName, Payload: payload });
             return { Handled: true };
@@ -232,6 +279,11 @@ async function createIpcHarness(): Promise<TestHarness> {
         TrayController: trayController,
         TrayHost: trayHost,
         PinnedWidgets: pinnedWidgets,
+        MiniBarController: miniBarController,
+        MediaPermissionsManager: mediaPermissionsManager,
+        DesktopCapturer: desktopCapturer,
+        SystemPreferences: systemPreferences,
+        SessionPermissions: sessionPermissions,
         AppShell: appShell,
         WindowFactory: windowFactory,
         Router: router,
@@ -404,6 +456,35 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
 
         await h.Bridge.Shell.UnpinDesktopWidget('pin-mrr');
         expect(h.PinnedWidgets.GetPinnedWidget('pin-mrr')).toBeUndefined();
+
+        // 7. Media permissions, desktopCapturer listing, & Companion overlays (Quick Summon + Floating Mini-Bar)
+        expect(await h.Bridge.Media.GetPermissionStatus('microphone')).toBe('granted');
+        const allPerms = await h.Bridge.Media.GetAllPermissions();
+        expect(allPerms.Screen).toBe('granted');
+        expect(await h.Bridge.Media.AskForMediaAccess('camera')).toBe(true);
+        expect(await h.Bridge.Media.OpenSystemPreferences('screen')).toBe(true);
+        const sources = await h.Bridge.Media.ListDisplaySources();
+        expect(sources).toHaveLength(1);
+        expect(sources[0]?.Id).toBe('screen:1:0');
+
+        const miniBarStates: JsonValue[] = [];
+        const miniBarActions: string[] = [];
+        const unsubMiniState = h.Bridge.Companion.OnMiniBarStateChanged((s) => miniBarStates.push(s));
+        const unsubMiniAct = h.Bridge.Companion.OnMiniBarAction((a) => miniBarActions.push(a));
+
+        expect(await h.Bridge.Companion.ToggleQuickSummon(false)).toBe(true);
+        await h.Bridge.Companion.HideQuickSummon();
+        expect(h.AppShell.QuickSummonWindow?.IsVisible()).toBe(false);
+
+        await h.Bridge.Companion.ShowMiniBar({ Active: true, Status: 'connected', AgentName: 'Northstar Ops' });
+        expect(h.MiniBarController.IsVisible).toBe(true);
+        await h.Bridge.Companion.SendMiniBarAction('toggle-mic');
+        expect(miniBarActions).toEqual(['toggle-mic']);
+        expect(miniBarStates.length).toBeGreaterThanOrEqual(2);
+        await h.Bridge.Companion.HideMiniBar();
+        expect(h.MiniBarController.IsVisible).toBe(false);
+        unsubMiniState();
+        unsubMiniAct();
     });
 
     it('enforces strict payload validation, fail-closed unknown channel rejection, and Dispose() cleanup', async () => {
@@ -469,6 +550,18 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         ).rejects.toThrow(DesktopSecurityError);
         await expect(
             h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.WidgetEmitIntent, { IntentName: '   ', Payload: {} })
+        ).rejects.toThrow(DesktopSecurityError);
+        await expect(
+            h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.MediaGetPermissionStatus, 'clipboard')
+        ).rejects.toThrow(DesktopSecurityError);
+        await expect(
+            h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.MediaAskPermission, 'screen')
+        ).rejects.toThrow(DesktopSecurityError);
+        await expect(
+            h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.MediaOpenSystemPreferences, 'root-shell')
+        ).rejects.toThrow(DesktopSecurityError);
+        await expect(
+            h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.CompanionMiniBarAction, 'delete-all')
         ).rejects.toThrow(DesktopSecurityError);
 
         // Router without custom OnWidgetIntent rejects unrecognized widget intents fail-closed
