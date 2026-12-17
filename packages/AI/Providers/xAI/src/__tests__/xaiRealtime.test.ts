@@ -39,11 +39,13 @@ vi.mock('@memberjunction/ai', async () => {
     const { NormalizeTurnDetectionSettings } = await import('../../../../Core/src/generic/turnDetectionSettings');
     const { RealtimeDroppedInputReporter } = await import('../../../../Core/src/generic/realtimeDroppedInputReporter');
     const realtimeConnectionSetup = await import('../../../../Core/src/generic/realtimeConnectionSetup');
+    const realtimeEventProcessor = await import('../../../../Core/src/generic/baseRealtimeEventProcessor');
     return {
         BaseModel,
         ...baseRealtime,
         ...realtimeMemory,
         ...realtimeConnectionSetup,
+        ...realtimeEventProcessor,
         BaseLLM,
         BaseEmbeddings,
         BaseAudioGenerator,

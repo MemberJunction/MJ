@@ -18,6 +18,7 @@ vi.mock('@memberjunction/ai', async () => {
     const baseRealtime = await import('../../../../Core/src/generic/baseRealtime');
     const realtimeMemory = await import('../../../../Core/src/generic/realtimeConversationMemory');
     const realtimeConnectionSetup = await import('../../../../Core/src/generic/realtimeConnectionSetup');
+    const realtimeEventProcessor = await import('../../../../Core/src/generic/baseRealtimeEventProcessor');
     class BaseLLM extends BaseModel {}
     class BaseEmbeddings extends BaseModel {}
     class BaseAudioGenerator extends BaseModel {}
@@ -42,6 +43,7 @@ vi.mock('@memberjunction/ai', async () => {
         ...baseRealtime,
         ...realtimeMemory,
         ...realtimeConnectionSetup,
+        ...realtimeEventProcessor,
         BaseLLM,
         BaseEmbeddings,
         BaseAudioGenerator,
