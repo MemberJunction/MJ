@@ -8,5 +8,9 @@
   },
   "primaryKey": {
     "ID": "CC01A322-8A79-43A8-AF81-77BEEB2FC550"
+  },
+  "sync": {
+    "lastModified": "2026-12-10T03:05:01.589Z",
+    "checksum": "0586a258cb0207b2dd8212fde769cc30e8610f1c275a8d981cc090440a5ac1c8"
   }
 }

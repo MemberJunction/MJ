@@ -50,5 +50,23 @@
       "lastModified": "2026-09-09T03:44:03.130Z",
       "checksum": "d78eed4d95b6346ba00eb39be6bf54349208d152da048e5ab387bdb37846c259"
     }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Roles",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration Test: RLS Scoped Reader",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false,
+      "ReadRLSFilterID": "@lookup:MJ: Row Level Security Filters.Name=Integration Test: Own Rows by UserID"
+    },
+    "primaryKey": {
+      "ID": "458F488C-F95B-4C27-BD3F-B5C731A6C093"
+    },
+    "sync": {
+      "lastModified": "2026-12-07T19:59:11.558Z",
+      "checksum": "d670ab6351d5a5e23a3f47dbf774669137f7b759d37dcaa43b97543776d1a855"
+    }
   }
 ]

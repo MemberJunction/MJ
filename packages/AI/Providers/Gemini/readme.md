@@ -2,7 +2,7 @@
 
 # @memberjunction/ai-gemini
 
-MemberJunction AI provider for Google Gemini models. Provides LLM, image generation, embedding, decision (Gemini Decisions API) and realtime (Gemini Live) capabilities, supporting Gemini 2.5, Gemini 3, and Flash model families with native multimodal support, thinking/reasoning, and streaming.
+MemberJunction AI provider for Google Gemini models. Provides LLM, image generation, speech-to-text, embedding, decision (Gemini Decisions API) and realtime (Gemini Live) capabilities, supporting Gemini 2.5, Gemini 3, and Flash model families with native multimodal support, thinking/reasoning, and streaming.
 
 ## Architecture
 
@@ -44,8 +44,14 @@ graph TD
 - **Text-to-Image**: Generate images using Gemini image models
 - **Image Editing**: Edit existing images using multimodal context
 - **Image Variations**: Create variations of existing images
-- **Resolution Control**: Support for sizes up to 4K (3840x2160)
+- **Resolution Control**: Support for sizes up to 8K (7680x4320)
 - **Style and Quality**: Configurable style and quality parameters
+
+### Speech-to-Text (GeminiSpeechToText)
+- **Multimodal Transcription**: Structured JSON transcription with verbatim text, millisecond-bounded `SpeechTranscriptSegment` output, and `DurationSeconds`
+- **Cloud Speaker Diarization**: Optional speaker attribution (`Diarize: true`, `SpeakerCountHint`) reporting `DiarizationMethod: 'CloudDiarization'`
+- **Inline & Large Recordings**: Sends payloads up to 18 MiB inline and uploads larger recordings through the Gemini Files API with automatic cleanup
+- **Environment Variable / Credentials**: Uses MJ Platform Credentials bound to the Google vendor/model (`{"apiKey":"..."}`) or `AI_VENDOR_API_KEY__GeminiSpeechToText`
 
 ### Embeddings (GeminiEmbedding)
 - **Multimodal Embeddings**: Map text, images, video, audio, and PDF into one shared 3072-dimensional vector space
@@ -119,9 +125,30 @@ const generator = new GeminiImageGenerator("your-google-api-key");
 
 const result = await generator.GenerateImage({
     prompt: "A futuristic city at night",
-    model: "gemini-3-pro-image-preview",
+    model: "gemini-nano-banana-3",
     size: "2048x2048",
 });
+```
+
+### Speech-to-Text
+
+```typescript
+import { GeminiSpeechToText } from "@memberjunction/ai-gemini";
+import { SpeechToTextParams } from "@memberjunction/ai";
+
+// Accepts a raw Google API key or an MJ Platform Credentials JSON object (`{"apiKey":"..."}`).
+// Through AISpeechToTextRunner, set a Google vendor/model credential or `AI_VENDOR_API_KEY__GeminiSpeechToText`.
+const stt = new GeminiSpeechToText("your-google-api-key");
+
+const params = new SpeechToTextParams();
+params.model = "gemini-3.8-flash";
+params.audioData = audioBuffer;
+params.fileName = "meeting.wav";
+params.Diarize = true;
+params.SpeakerCountHint = 2;
+
+const result = await stt.SpeechToText(params);
+console.log(result.content, result.Segments, result.DiarizationMethod);
 ```
 
 ### Embeddings
@@ -225,12 +252,23 @@ The provider maps MJ effort levels to Gemini's thinking system:
 
 `GeminiRealtime` (`@RegisterClass(BaseRealtimeModel, 'GeminiRealtime')`, key `AI_VENDOR_API_KEY__GeminiRealtime`) runs Gemini Live on the Gemini Developer API. `GeminiEnterpriseRealtime` in `@memberjunction/ai-vertex` extends it for Gemini Enterprise (Vertex AI) and overrides only the endpoint, the credentials and how the browser connects. The realtime architecture is in [the Real-Time Co-Agents Guide](../../../../guides/REALTIME_CO_AGENTS_GUIDE.md); its §12 covers video-capable providers, with Gemini as the reference.
 
-### Sessions
+### Choosing a model in Explorer
+
+In Conversations, open **Voice call options** beside the phone button, select an agent, choose **Voice model**, and start the call. The model picker requires the **Realtime: Advanced Session Controls** permission. Both models use the existing `AI_VENDOR_API_KEY__GeminiRealtime` credential and the Google inference vendor. With a usable Google credential, **Auto** prefers Gemini Live 1 for ordinary voice calls. Explicit model choices, agent preferences and avatar routing retain precedence. Choose Gemini Live Duplex 1 explicitly to try full-duplex speech.
+
+- [Gemini Live 1](https://aistudio.google.com/docs/models/gemini-live-1) uses the existing Bidi WebSocket driver. It supports spoken and typed turns. When a connection has to be rebuilt from history, MJ sends one context note with speaker labels because this model rejects model-role history on Bidi.
+- [Gemini Live Duplex 1](https://aistudio.google.com/docs/live-api/duplex) uses [Live Interactions](https://aistudio.google.com/docs/live-api/live-interactions). Try speaking while the agent is still talking. The model handles overlapping speech, and tools can run while it speaks. Use voice for questions. The API permits initial context at creation and rejects typed turns, context notes and manual turn controls during a call.
+
+For Duplex, MJAPI creates an interaction with `store: false` and binds the prompt, voice and tools before issuing an interaction-scoped credential. Browsers use WebRTC and server bridges stream 16 kHz PCM over WebSocket, including silence during pauses. Both support JPEG input at one frame per second. A provider drain reconnects to the same interaction. The credential covers at most 20 hours, subject to a shorter host limit.
+
+Google [bills Duplex](https://aistudio.google.com/docs/pricing#gemini-live-duplex-1) for connected time including silence, with additional charges for video and background reasoning. End the call when done. MJ reports cumulative duration and incremental reasoning tokens, but its run cost can omit time or video charges. Use Google's usage report to reconcile billing.
+
+### BidiGenerateContent sessions
 
 - **Server-side** (`StartSession`): the node SDK's `live.connect`, used by bridged meetings and phone calls.
 - **Browser** (`CreateClientSession`): an ephemeral token from the `v1alpha` `auth_tokens` API (open within 10 minutes, usable for 30), locking the mask-safe part of the config (`responseModalities`, `speechConfig`, generation parameters, `sessionResumption`) with `liveConnectConstraints`. The system prompt and tools can't be locked in the token; they ride the private `SessionConfig` pact, which the `'gemini'` browser driver applies verbatim. The pact also carries the model's facts on its endpoint (idle signal, tooling, inbound video limits) and, for a granted avatar, an `avatar` block.
 
-Every session's config comes from `BuildConnectConfig`: AUDIO output, input and output transcription, the system prompt, sliding-window context compression (`DefaultContextWindowCompression`), session resumption (left off a zero-data-retention session), the tools, the neutral `voice` mapped to `speechConfig`, then the open config bag. The model's legality rules, zero data retention and the avatar rule run last, so the bag can't reintroduce what they remove.
+Each Bidi session receives its config from `BuildConnectConfig`: AUDIO output, input and output transcription, the system prompt, sliding-window context compression (`DefaultContextWindowCompression`), session resumption (left off a zero-data-retention session), the tools, the neutral `voice` mapped to `speechConfig`, then the open config bag. The model's legality rules, zero data retention and the avatar rule run last, so the bag can't reintroduce what they remove.
 
 **Session length.** Without compression, Google ends a session when its context fills: about 15 minutes for audio and about 2 for audio plus video. With compression on (the default) the server drops the oldest turns. Resumption handles a different limit: one connection lasts about 10 minutes (on Vertex AI, `goAway` came about 9 minutes after a connection opened, with 30 s left), so when Google announces the end (`goAway`) or the socket drops, the session moves to a new connection with Google's resumption handle, server-side and in the browser.
 
@@ -240,13 +278,15 @@ Every session's config comes from `BuildConnectConfig`: AUDIO output, input and 
 
 | Model row | Thinking level | Tool scheduling | Idle signal | Video in | Provider default turn coverage |
 |---|---|---|---|---|---|
+| `gemini-live-duplex-1` | `low`, `medium` (default), `high` | asynchronous only | interaction status | 1 stream, 1 fps | continuous |
+| `gemini-live-1` | `minimal` (default) to `high` | blocking and scheduling only at `minimal` | `turnComplete` at `minimal`, `interactionStatus` above | 1 stream, 1 fps | all video |
 | `gemini-4-live` | `minimal` (default) to `high` | at `minimal`: yes, blocking allowed. At `low`/`medium`/`high`: no; blocking is an error | `turnComplete` at `minimal`, `interactionStatus` above | 1 stream, 1 fps | all video |
 | `gemini-3.8-live-extended-thinking` | `low` / `medium` / `high` (default `medium`) | no; blocking is an error | `interactionStatus` | 1 stream, 1 fps | all video |
 | `gemini-3.8-live` | not accepted (thinkingConfig omitted) | yes; blocking allowed | `turnComplete` | 1 stream, 1 fps | all video |
 | `gemini-3.1-flash-live` | `minimal` to `high` | no | `turnComplete` | none | audio activity |
 | any other model | not sent | no; blocking allowed | `turnComplete` | none | audio activity |
 
-**Thinking level.** On `gemini-4-live`, tool legality and the idle signal depend on the thinking level the session sends (the row's `DeepThinking` facts). `ResolveGeminiLiveProfile(model, endpoint, thinkingLevel)` applies them at `low`, `medium` and `high`; the driver passes the level the built config sends, so the mint pact, the server session and tool behavior agree with the wire. A server-bridged session on an `interactionStatus` profile holds the turn at `turnComplete` + `IN_PROGRESS` and ends it at `IDLE`, or after `GEMINI_INTERACTION_IDLE_BACKSTOP_MS` (15 s) with no frame, like the browser client.
+**Thinking level.** On `gemini-live-1` and `gemini-4-live`, tool legality and the idle signal depend on the thinking level the session sends (the row's `DeepThinking` facts). `ResolveGeminiLiveProfile(model, endpoint, thinkingLevel)` applies them at `low`, `medium` and `high`; the driver passes the level the built config sends, so the mint pact, the server session and tool behavior agree with the wire. A server-bridged session on an `interactionStatus` profile holds the turn at `turnComplete` + `IN_PROGRESS` and ends it at `IDLE`, or after `GEMINI_INTERACTION_IDLE_BACKSTOP_MS` (15 s) with no frame, like the browser client.
 
 **Unknown models** get the fallback row, which sends nothing a known model refuses: no thinking level, no `enableAffectiveDialog`. `proactiveAudio: false` is never sent on any model (`gemini-4-live` closes the setup on it).
 
@@ -287,6 +327,7 @@ A browser session on Gemini Enterprise runs through MJAPI's realtime relay (see 
 - `GeminiEmbedding` -- Registered via `@RegisterClass(BaseEmbeddings, 'GeminiEmbedding')`
 - `GeminiRealtime` -- Registered via `@RegisterClass(BaseRealtimeModel, 'GeminiRealtime')`
 - `GeminiDecision` -- Registered via `@RegisterClass(BaseDecision, 'GeminiDecision')`
+- `GeminiSpeechToText` -- Registered via `@RegisterClass(BaseSpeechToText, 'GeminiSpeechToText')`
 
 ## Dependencies
 

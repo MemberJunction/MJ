@@ -16,6 +16,8 @@ import {
     HostListener
 } from '@angular/core';
 import { RunView } from '@memberjunction/core';
+import { RegisterAgentComponent } from '@memberjunction/ui-primitives-core/angular';
+import { TreeAgent } from './tree-agent';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
 import {
@@ -332,6 +334,20 @@ export class TreeComponent extends BaseAngularComponent implements OnInit, OnDes
 
     /** Current search text (for highlighting) */
     public CurrentSearchText: string = '';
+
+    private readonly agentRegistration = RegisterAgentComponent(TreeAgent({
+        Name: () => this._branchConfig?.EntityName || 'Tree',
+        Ready: () => !this.IsLoading && !this.ErrorMessage && this.Nodes.length > 0,
+        Visible: () => this.getVisibleNodesInOrder(this.Nodes),
+        Filter: text => this.FilterNodes(text),
+        CanSelect: () => this._selectionMode !== 'none',
+        Select: node => {
+            if (!this.isNodeSelectable(node)) return false;
+            if (!node.Selected) this.handleNodeSelection(node, { ctrlKey: false, metaKey: false });
+            return node.Selected;
+        },
+        Expand: (node, expanded) => expanded ? this.expandNode(node) : this.collapseNode(node),
+    }));
 
     // ========================================
     // Private State
@@ -743,7 +759,7 @@ export class TreeComponent extends BaseAngularComponent implements OnInit, OnDes
             case 'Enter':
             case ' ':
                 if (this.FocusedNode && this._selectionMode !== 'none' && this.isNodeSelectable(this.FocusedNode)) {
-                    this.handleNodeSelection(this.FocusedNode, event as unknown as MouseEvent);
+                    this.handleNodeSelection(this.FocusedNode, event);
                 }
                 handled = true;
                 break;
@@ -1513,7 +1529,7 @@ export class TreeComponent extends BaseAngularComponent implements OnInit, OnDes
     /**
      * Handle node selection logic
      */
-    private handleNodeSelection(node: TreeNode, event: MouseEvent | KeyboardEvent): void {
+    private handleNodeSelection(node: TreeNode, event: Pick<MouseEvent, 'ctrlKey' | 'metaKey'>): void {
         const isCtrlClick = event.ctrlKey || event.metaKey;
         const isSelected = node.Selected;
         const previousSelection = [...this.SelectedNodes];

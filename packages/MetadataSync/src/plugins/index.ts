@@ -467,6 +467,10 @@ export class SyncPullPlugin extends BaseCLIPlugin {
     'target-dir': Flags.string({ description: 'Specific target directory (overrides auto-discovery)' }),
     incremental: Flags.boolean({ description: 'Only pull records updated since last successful pull', default: false }),
     since: Flags.string({ description: 'Only pull records updated after this ISO 8601 timestamp' }),
+    'include-overrides': Flags.boolean({
+      description: 'Export effective overridden database values instead of root StoredCoreValue for fields managed by Metadata Overrides',
+      default: false,
+    }),
   };
 
   static Usage: PluginUsage = {
@@ -480,6 +484,7 @@ export class SyncPullPlugin extends BaseCLIPlugin {
       { name: '--filter', type: 'string', description: 'Extra SQL filter for which records to pull' },
       { name: '--merge-strategy', type: 'merge|overwrite|skip', description: 'How to reconcile existing files' },
       { name: '--dry-run', type: 'boolean', description: 'Report what would be pulled without writing' },
+      { name: '--include-overrides', type: 'boolean', description: 'Export effective DB values instead of root StoredCoreValue for fields managed by Metadata Overrides' },
       { name: '--format', type: 'text|json|md', description: 'Output format (json for machine-readable result)' },
     ],
     examples: ['mj sync pull --entity="MJ: AI Prompts"', 'mj sync pull --entity="Actions" --format=json'],
@@ -578,6 +583,7 @@ export class SyncPullPlugin extends BaseCLIPlugin {
       if (flags['create-new'] !== undefined) pullOptions.createNewFileIfNotFound = flags['create-new'];
       if (flags.incremental) pullOptions.incremental = flags.incremental;
       if (flags.since !== undefined) pullOptions.since = flags.since;
+      if (flags['include-overrides']) pullOptions.includeOverrides = true;
       if (isMergeStrategy(flags['merge-strategy'])) pullOptions.MergeStrategy = flags['merge-strategy'];
       const preserveFields = splitListFlag(flags['preserve-fields']);
       if (preserveFields) pullOptions.PreserveFields = preserveFields;

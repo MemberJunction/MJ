@@ -9,7 +9,7 @@ export * from './Scheduling/scheduling-dashboard.component';
 export * from './Testing/testing-dashboard.component';
 export * from './DataExplorer';
 export * from './Communication/communication-dashboard.component';
-export * from './Communications/communications-admin-dashboard.component';
+export * from './Communication/compliance/communications-admin-dashboard.component';
 export * from './Credentials';
 export * from './SystemDiagnostics';
 export * from './ThemeStudio/theme-studio-dashboard.component';
@@ -80,6 +80,18 @@ export {
   SemanticGraphExplorerComponent,
   LoadSemanticGraphExplorerComponent
 } from './KnowledgeHub/components/visualize/semantic-graph/semantic-graph-explorer.component';
+export {
+  CanonReviewQueueComponent,
+  LoadCanonReviewQueueComponent
+} from './KnowledgeHub/components/visualize/semantic-graph/canon-review-queue.component';
+export {
+  CanonFleetViewComponent,
+  LoadCanonFleetViewComponent
+} from './KnowledgeHub/components/visualize/semantic-graph/canon-fleet-view.component';
+export {
+  CanonDeleteWarningComponent,
+  LoadCanonDeleteWarningComponent
+} from './KnowledgeHub/components/visualize/semantic-graph/canon-delete-warning.component';
 export { RecordDrilldownComponent } from './KnowledgeHub/components/visualize/record-drilldown/record-drilldown.component';
 export {
   AnalyticsResourceComponent,
@@ -105,7 +117,6 @@ export {
   ActionsOverviewComponent,
   CodeManagementComponent,
   EntityIntegrationComponent,
-  SecurityPermissionsComponent,
   // Action Explorer components
   ActionExplorerComponent,
   ActionTreePanelComponent,
@@ -134,13 +145,15 @@ export {
 } from './Communication/communication-monitor-resource.component';
 export {
   CommunicationComplianceAdminResourceComponent
-} from './Communications/communication-compliance-admin-resource.component';
+} from './Communication/compliance/communication-compliance-admin-resource.component';
 export {
   CommunicationLogsResourceComponent
 } from './Communication/communication-logs-resource.component';
 export {
   CommunicationProvidersResourceComponent
 } from './Communication/communication-providers-resource.component';
+export * from './AgentRelay/agent-relay-teams-resource.component';
+export * from './AgentRelay/agent-relay-slack-resource.component';
 export {
   CommunicationRunsResourceComponent
 } from './Communication/communication-runs-resource.component';
@@ -255,6 +268,7 @@ export * from './testing-dashboards.module';
 export * from './scheduling-dashboards.module';
 export * from './rubrics-dashboards.module';
 export * from './communication-dashboards.module';
+export * from './agent-relay-dashboards.module';
 export * from './credentials-dashboards.module';
 export * from './data-explorer-dashboards.module';
 export * from './lists-dashboards.module';
@@ -286,18 +300,66 @@ export { UserRoutinesResourceComponent, LoadUserRoutinesResource } from './UserR
 export * from './video-studio-dashboards.module';
 export * from './VideoStudio';
 
+// Pages app — compose, preview, version and publish public pages (MJ Pages)
+export * from './pages-dashboards.module';
+export { PagesResourceComponent, LoadPagesResource, PAGES_PUBLISH_ACTION_NAME } from './Pages/pages-resource.component';
+export * from './Pages/pages-agent-context';
+
+// Web Studio app — Brand Kits, Split Tests and Visitors (its Pages tab is PagesResourceComponent above)
+export * from './web-studio-dashboards.module';
+export { BrandKitsResourceComponent } from './WebStudio/brand-kits-resource.component';
+export { SplitTestsResourceComponent } from './WebStudio/split-tests-resource.component';
+export { VisitorsResourceComponent, type InspectedVisitor } from './WebStudio/visitors-resource.component';
+// NOTE: the Brand Kit view model (BrandKitAssetCard, PolicyCell, BuildPaletteAudit, …), the split-test
+// analytics / charts / data loader, and the <mj-brand-kit-overview> / <mj-split-test-analytics> widgets
+// moved to @memberjunction/ng-pages — import them from there (no cross-package re-exports).
+export * from './WebStudio/brand-kits-agent-context';
+export * from './WebStudio/split-tests-agent-context';
+export * from './WebStudio/visitors-agent-context';
+export * from './WebStudio/visitors-view-model';
+export * from './WebStudio/web-studio-agent-helpers';
+
 // Chief of Staff app: one resource component per nav item
 export { BaseChiefOfStaffPage, type ChiefOfStaffClientTool } from './ChiefOfStaff/chief-of-staff-page-base';
 export { ChiefOfStaffOverviewComponent, LoadChiefOfStaffOverview } from './ChiefOfStaff/chief-of-staff-overview.component';
 export { ChiefOfStaffApprovalsComponent, LoadChiefOfStaffApprovals } from './ChiefOfStaff/chief-of-staff-approvals.component';
 export { ChiefOfStaffAgentChannelsComponent, LoadChiefOfStaffAgentChannels } from './ChiefOfStaff/chief-of-staff-agent-channels.component';
 export { ChiefOfStaffGovernanceComponent, LoadChiefOfStaffGovernance } from './ChiefOfStaff/chief-of-staff-governance.component';
+export { ChiefOfStaffFollowedSurfacesComponent, LoadChiefOfStaffFollowedSurfaces } from './ChiefOfStaff/chief-of-staff-followed-surfaces.component';
 export * from './ChiefOfStaff/chief-of-staff-agent-context';
 export * from './ChiefOfStaff/chief-of-staff-live-refresh';
+
+// My Connected Accounts app & agent-scoped connected accounts panel
+export {
+  ConnectedAccountsResourceComponent,
+  LoadConnectedAccountsResource,
+} from './ConnectedAccounts/connected-accounts-resource.component';
+export {
+  ConnectAccountWizardComponent,
+  type ConnectWizardOAuthSubmitEvent,
+  type ConnectWizardSecretSubmitEvent,
+  type ConnectWizardStep,
+} from './ConnectedAccounts/connect-account-wizard.component';
+export {
+  ConnectedAccountBindingsDrawerComponent,
+  type BindingsDrawerTargetSection,
+} from './ConnectedAccounts/connected-account-bindings-drawer.component';
+export {
+  AgentConnectedAccountsPanelComponent,
+  type AgentConnectedAccountRow,
+} from './ConnectedAccounts/agent-connected-accounts-panel.component';
+export * from './ConnectedAccounts/connected-accounts-helpers';
+export * from './ConnectedAccounts/connected-accounts-work-surfaces.helpers';
+export * from './ConnectedAccounts/connected-accounts-view-models';
+export * from './ConnectedAccounts/connected-accounts-api';
 
 // Health & Telemetry Observatory
 export * from './HealthObservatory';
 
 // Admin Limits Governance Resource
 export * from './AdminLimits';
+export * from './AdminOverrides';
+
+// Notetaker Studio Explorer Resource (L3 wrapper over <mj-notetaker-studio>)
+export * from './Notetaker';
 

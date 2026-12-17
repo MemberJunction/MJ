@@ -465,6 +465,9 @@ describe('Gate G3 Cross-Surface Parity (Angular, Web React, ComponentSpec primit
       [reactView.getByTestId('spec-icon'), expectedIcon],
     ] as const) {
       expect(Array.from(el.classList).sort()).toEqual([...exp.Classes].sort());
+      for (const [cssVar, cssVal] of Object.entries(exp.CssVars)) {
+        expect(el.style.getPropertyValue(cssVar)).toBe(cssVal);
+      }
     }
 
     expect(ngIcon.getAttribute('role')).toBe('img');

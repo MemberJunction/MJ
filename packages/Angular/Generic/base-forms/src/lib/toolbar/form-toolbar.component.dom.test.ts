@@ -662,6 +662,52 @@ describe('MjFormToolbarComponent (DOM)', () => {
       });
       expect(btn(f, 'button[title="Sections and layout"]')).toBeNull();
     });
+
+    it('renders Hide empty sections in View -> Sections with active check, count badge, and emits HideEmptySectionsChange', () => {
+      const f = render({
+        ChromeLayout: 'left-nav',
+        HideEmptySections: true,
+        HideableEmptyCount: 78,
+      });
+      const emitted: boolean[] = [];
+      f.componentInstance.HideEmptySectionsChange.subscribe((val) => emitted.push(val));
+
+      openView(f);
+      const toggleBtn = btn(f, 'button[data-view-action="hide-empty-sections"]');
+      expect(toggleBtn).not.toBeNull();
+      expect(toggleBtn!.getAttribute('aria-pressed')).toBe('true');
+      expect(toggleBtn!.classList.contains('is-active')).toBe(true);
+      expect(toggleBtn!.querySelector('i.fa-check')).not.toBeNull();
+      expect(toggleBtn!.querySelector('.mj-forms-menu-badge')?.textContent?.trim()).toBe('78');
+
+      toggleBtn!.click();
+      expect(emitted).toEqual([false]);
+    });
+
+    it('omits Hide empty sections in View -> Sections when HideableEmptyCount is 0', () => {
+      const f = render({
+        ChromeLayout: 'left-nav',
+        HideEmptySections: true,
+        HideableEmptyCount: 0,
+      });
+      openView(f);
+      expect(btn(f, 'button[data-view-action="hide-empty-sections"]')).toBeNull();
+    });
+
+    it('renders Reset view to defaults inside View -> Layout below a divider and emits ResetViewRequested', () => {
+      const f = render({ ChromeLayout: 'left-nav' });
+      const resets: number[] = [];
+      f.componentInstance.ResetViewRequested.subscribe(() => resets.push(1));
+
+      openView(f);
+      const resetBtn = btn(f, 'button[data-view-action="reset-view"]');
+      expect(resetBtn).not.toBeNull();
+      expect(resetBtn!.textContent).toContain('Reset view to defaults');
+      expect(resetBtn!.previousElementSibling?.classList.contains('mj-forms-menu-sep')).toBe(true);
+
+      resetBtn!.click();
+      expect(resets.length).toBe(1);
+    });
   });
 
   describe('record cloning', () => {

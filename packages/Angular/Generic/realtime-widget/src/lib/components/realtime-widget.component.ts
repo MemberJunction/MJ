@@ -19,19 +19,28 @@ import {
   ChangeDetectionStrategy,
   Component,
   ElementRef,
+  EventEmitter,
   HostListener,
   InjectionToken,
   Input,
   OnDestroy,
   AfterViewInit,
+  Output,
   ViewEncapsulation,
   computed,
   inject,
   signal
 } from '@angular/core';
 import { Subscription } from 'rxjs';
-import type { JSONObject } from '@memberjunction/ai';
-import type { IRealtimeSessionLauncher, RealtimeSessionRuntime } from '@memberjunction/realtime-runtime';
+import type { JSONObject, RealtimeOutputMode } from '@memberjunction/ai';
+import type {
+  RealtimeOpenAppEvent,
+  RealtimeOpenEntityRecordEvent,
+  RealtimeOpenUrlEvent,
+  RealtimeRunProposedActionEvent,
+  RealtimeToolPolicy
+} from '@memberjunction/ai-core-plus';
+import type { INotetakerAudioTap, IRealtimeSessionLauncher, RealtimeSessionRuntime } from '@memberjunction/realtime-runtime';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 // ⚠️ DEEP IMPORTS, DELIBERATELY. The package barrel re-exports `ConversationsModule`, whose NgModule metadata
 // references Explorer's whole component library; the overlay and the runtime service are standalone, so they
@@ -45,11 +54,14 @@ import {
   ReadChannelInputs,
   ReadChannelList,
   ReadChrome,
+  ReadOptionalBoolean,
+  ReadOutputMode,
   ReadPerception,
   ReadPreload,
   ReadString,
   ReadThemeMode,
-  ReadThemeTokens
+  ReadThemeTokens,
+  ReadToolPolicy
 } from '../config';
 import { FormatWidgetString, ResolveWidgetStrings, type WidgetStrings } from '../strings';
 import { BuildThemeTokenMap, ResolveDataTheme } from '../theme/widget-theme';
@@ -132,6 +144,7 @@ export class RealtimeWidgetComponent implements AfterViewInit, OnDestroy {
   protected readonly strings = computed<WidgetStrings>(() => ResolveWidgetStrings(this.configSignal().locale));
   protected readonly lang = computed(() => this.configSignal().locale ?? null);
   protected readonly displayName = computed(() => this.configSignal().agentName);
+  protected readonly widgetConfig = computed(() => this.configSignal());
   protected readonly startLabel = computed(() => FormatWidgetString(this.strings().start, this.configSignal().agentName));
   protected readonly tokenStyle = computed(() => BuildThemeTokenMap(this.configSignal().themeTokens));
   protected readonly dataTheme = computed(() => {
@@ -262,6 +275,96 @@ export class RealtimeWidgetComponent implements AfterViewInit, OnDestroy {
   @Input() set sessionUrl(value: unknown) { this.patch({ sessionUrl: ReadString(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
   get sessionUrl(): string | null { return this.config.sessionUrl; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
 
+  // ── Granular UI chrome inputs (forwarded to <mj-realtime-session-overlay>) ──
+
+  @Input() set compact(value: unknown) { this.patch({ compact: ReadOptionalBoolean(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get compact(): boolean | undefined { return this.config.compact; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  @Input() set allowTextReveal(value: unknown) { this.patch({ allowTextReveal: ReadOptionalBoolean(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get allowTextReveal(): boolean | undefined { return this.config.allowTextReveal; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  @Input() set allowTyping(value: unknown) { this.patch({ allowTyping: ReadOptionalBoolean(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get allowTyping(): boolean | undefined { return this.config.allowTyping; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  @Input() set showHeader(value: unknown) { this.patch({ showHeader: ReadOptionalBoolean(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get showHeader(): boolean | undefined { return this.config.showHeader; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  @Input() set showOrb(value: unknown) { this.patch({ showOrb: ReadOptionalBoolean(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get showOrb(): boolean | undefined { return this.config.showOrb; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  @Input() set showTranscript(value: unknown) { this.patch({ showTranscript: ReadOptionalBoolean(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get showTranscript(): boolean | undefined { return this.config.showTranscript; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  @Input() set showComposer(value: unknown) { this.patch({ showComposer: ReadOptionalBoolean(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get showComposer(): boolean | undefined { return this.config.showComposer; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  @Input() set showChannelTabs(value: unknown) { this.patch({ showChannelTabs: ReadOptionalBoolean(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get showChannelTabs(): boolean | undefined { return this.config.showChannelTabs; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  @Input() set showCaptionsControl(value: unknown) { this.patch({ showCaptionsControl: ReadOptionalBoolean(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get showCaptionsControl(): boolean | undefined { return this.config.showCaptionsControl; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  @Input() set showDensityPicker(value: unknown) { this.patch({ showDensityPicker: ReadOptionalBoolean(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get showDensityPicker(): boolean | undefined { return this.config.showDensityPicker; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  @Input() set showMinimize(value: unknown) { this.patch({ showMinimize: ReadOptionalBoolean(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get showMinimize(): boolean | undefined { return this.config.showMinimize; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  @Input() set showEnd(value: unknown) { this.patch({ showEnd: ReadOptionalBoolean(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get showEnd(): boolean | undefined { return this.config.showEnd; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  @Input() set showSurfacePanel(value: unknown) { this.patch({ showSurfacePanel: ReadOptionalBoolean(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get showSurfacePanel(): boolean | undefined { return this.config.showSurfacePanel; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  @Input() set showChannels(value: unknown) { this.patch({ showChannels: ReadOptionalBoolean(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get showChannels(): boolean | undefined { return this.config.showChannels; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  @Input() set showActivityRail(value: unknown) { this.patch({ showActivityRail: ReadOptionalBoolean(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get showActivityRail(): boolean | undefined { return this.config.showActivityRail; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  @Input() set showDevLinks(value: unknown) { this.patch({ showDevLinks: ReadOptionalBoolean(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get showDevLinks(): boolean | undefined { return this.config.showDevLinks; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  @Input() set allowResize(value: unknown) { this.patch({ allowResize: ReadOptionalBoolean(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get allowResize(): boolean | undefined { return this.config.allowResize; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  // ── Session narrowing & host context inputs ──
+
+  @Input() set outputMode(value: unknown) { this.patch({ outputMode: ReadOutputMode(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get outputMode(): RealtimeOutputMode | null { return this.config.outputMode; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  @Input() set toolPolicy(value: unknown) { this.patch({ toolPolicy: ReadToolPolicy(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get toolPolicy(): RealtimeToolPolicy | null { return this.config.toolPolicy; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  @Input() set allowedChannels(value: unknown) { this.patch({ allowedChannels: ReadChannelList(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get allowedChannels(): string[] | null { return this.config.allowedChannels; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  @Input() set excludedChannels(value: unknown) { this.patch({ excludedChannels: ReadChannelList(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get excludedChannels(): string[] | null { return this.config.excludedChannels; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  @Input() set externalAudioTap(value: INotetakerAudioTap | null | undefined) { this.patch({ externalAudioTap: value ?? null }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get externalAudioTap(): INotetakerAudioTap | null { return this.config.externalAudioTap; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  @Input() set preferredModelId(value: unknown) { this.patch({ preferredModelId: ReadString(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get preferredModelId(): string | null { return this.config.preferredModelId; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  @Input() set agentIds(value: unknown) { this.patch({ agentIds: ReadChannelList(value) }); } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+  get agentIds(): string[] | null { return this.config.agentIds; } // case-violation-ok-legacy-back-compat: camelCase is the DOM attribute/property contract (api-url <-> apiUrl)
+
+  // ── Router-free semantic outputs (also dispatched as bubbling mj-* DOM events) ──
+
+  /** Emitted when a channel (e.g. Cards) or dev link asks to open an entity record. */
+  @Output() OpenEntityRecord = new EventEmitter<RealtimeOpenEntityRecordEvent>();
+
+  /** Emitted when a channel asks to navigate to an MJ application / nav item. */
+  @Output() OpenApp = new EventEmitter<RealtimeOpenAppEvent>();
+
+  /** Emitted when a channel asks to open a validated http(s) URL. */
+  @Output() OpenUrl = new EventEmitter<RealtimeOpenUrlEvent>();
+
+  /** Emitted when a human clicks a validated proposed action on a card. */
+  @Output() RunProposedAction = new EventEmitter<RealtimeRunProposedActionEvent>();
+
   // ── Methods ────────────────────────────────────────────────────────────────
 
   /** Starts the call (consent gate first, when required). */
@@ -310,6 +413,26 @@ export class RealtimeWidgetComponent implements AfterViewInit, OnDestroy {
 
   protected onOverlayEnded(): void {
     this.Controller.NotifyOverlayEnded();
+  }
+
+  protected onOverlayOpenEntityRecord(event: RealtimeOpenEntityRecordEvent): void {
+    this.OpenEntityRecord.emit(event);
+    this.Controller.EmitOverlayEvent({ name: 'mj-open-entity-record', detail: event });
+  }
+
+  protected onOverlayOpenApp(event: RealtimeOpenAppEvent): void {
+    this.OpenApp.emit(event);
+    this.Controller.EmitOverlayEvent({ name: 'mj-open-app', detail: event });
+  }
+
+  protected onOverlayOpenUrl(event: RealtimeOpenUrlEvent): void {
+    this.OpenUrl.emit(event);
+    this.Controller.EmitOverlayEvent({ name: 'mj-open-url', detail: event });
+  }
+
+  protected onOverlayRunProposedAction(event: RealtimeRunProposedActionEvent): void {
+    this.RunProposedAction.emit(event);
+    this.Controller.EmitOverlayEvent({ name: 'mj-run-proposed-action', detail: event });
   }
 
   @HostListener('window:pagehide', ['$event'])

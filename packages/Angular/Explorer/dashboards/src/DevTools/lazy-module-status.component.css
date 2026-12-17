@@ -226,8 +226,8 @@
     flex-shrink: 0;
 }
 .lz-load-btn:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--mj-brand-primary) 88%, black);
-    border-color: color-mix(in srgb, var(--mj-brand-primary) 88%, black);
+    background: var(--mj-brand-primary-hover);
+    border-color: var(--mj-brand-primary-hover);
 }
 .lz-load-btn:active:not(:disabled) { transform: scale(0.97); }
 .lz-load-btn:disabled {

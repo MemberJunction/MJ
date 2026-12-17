@@ -15,7 +15,7 @@ import type {
 export const MJ_DEEP_LINK_SCHEME = 'mj' as const;
 
 /** Supported `mj://` deep-link route targets. */
-export type MjDeepLinkKind = 'chat' | 'dashboard' | 'record' | 'approval';
+export type MjDeepLinkKind = 'chat' | 'dashboard' | 'record' | 'approval' | 'notetaker';
 
 /** Parsed `mj://chat/:id` route. */
 export interface MjChatDeepLink {
@@ -47,12 +47,20 @@ export interface MjApprovalDeepLink {
     readonly ApprovalId: string;
 }
 
+/** Parsed `mj://notetaker/:sessionId` route. */
+export interface MjNotetakerDeepLink {
+    readonly Kind: 'notetaker';
+    readonly RawUrl: string;
+    readonly SessionId: string;
+}
+
 /** Discriminated union of all valid `mj://` deep-link routes. */
 export type ParsedMjDeepLink =
     | MjChatDeepLink
     | MjDashboardDeepLink
     | MjRecordDeepLink
-    | MjApprovalDeepLink;
+    | MjApprovalDeepLink
+    | MjNotetakerDeepLink;
 
 /** Action button declaration attached to a desktop OS notification. */
 export interface DesktopNotificationActionItem {
@@ -270,6 +278,15 @@ export function ParseMjDeepLink(rawUrl: string): ParsedMjDeepLink | null {
                 Kind: 'approval',
                 RawUrl: trimmed,
                 ApprovalId: rawSegments[0],
+            };
+        case 'notetaker':
+            if (rawSegments.length !== 1) {
+                return null;
+            }
+            return {
+                Kind: 'notetaker',
+                RawUrl: trimmed,
+                SessionId: rawSegments[0],
             };
         default:
             return null;

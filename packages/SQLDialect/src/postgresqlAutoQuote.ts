@@ -145,7 +145,7 @@ export const PostgreSQLQuotingKeywords: ReadonlySet<string> = new Set([
     // `unnest(...) WITH ORDINALITY` because this tokenizer quotes it — a workaround for this bug
     // that predates the fix. Adding it here is what lets that workaround eventually go away.
     'WITHIN', 'ORDINALITY', 'GROUPING', 'SETS', 'ROLLUP', 'CUBE', 'GROUPS', 'EXCLUDE', 'TIES',
-    'ESCAPE', 'UNKNOWN', 'NOWAIT', 'LOCKED', 'CASCADED', 'RESTART', 'STORED', 'OWNED',
+    'ESCAPE', 'UNKNOWN', 'NOWAIT', 'LOCKED', 'SHARE', 'CASCADED', 'RESTART', 'STORED', 'OWNED',
     'INCLUDING', 'EXCLUDING', 'INHERITS',
     // Type names spelled in `CAST(x AS T)` / `::T` position. Like the type names already above,
     // these are never followed by `(`, so only the keyword tier can save them. `CHARACTER VARYING`
@@ -158,7 +158,7 @@ export const PostgreSQLQuotingKeywords: ReadonlySet<string> = new Set([
     'REFRESH', 'TRUNCATE', 'EXPLAIN', 'VACUUM', 'REINDEX', 'UNLOGGED', 'PREPARE', 'DEALLOCATE',
     'INCREMENT', 'MINVALUE', 'MAXVALUE', 'CYCLE',
     // DELIBERATELY ABSENT, for the same reason `USER` is (see the baseline test's reverse guard):
-    // `LEVEL`, `MODE`, `OPTION`, `SHARE`, `START`, `CACHE`, `ROLE`, `PASSWORD`, `LOGIN`, `DOMAIN`,
+    // `LEVEL`, `MODE`, `OPTION`, `START`, `CACHE`, `ROLE`, `PASSWORD`, `LOGIN`, `DOMAIN`,
     // `CLUSTER`, `POLICY`, `SEQUENCE`, `LOCAL`, `SKIP`, `EXCLUSIVE`, `SOURCE`. Every one is a
     // NON-reserved PostgreSQL word — legal as a bare column name — and a believable ALL-CAPS
     // column in a customer schema this repo's baseline cannot see. MJ emits none of them through

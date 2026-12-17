@@ -160,8 +160,10 @@ const SHARE_SURFACES: readonly ShareSurfaceOption[] = [
               class="share__more"
               AriaLabel="Choose what to share"
               title="Choose what to share"
+              #shareTrigger
               [mjMenuTriggerFor]="shareMenu"
-              (MenuOpened)="CloseDeviceMenu()"
+              (MenuOpened)="OnShareMenuOpened()"
+              (MenuClosed)="ShareMenuClosed.emit()"
             >
               <i class="fa-solid fa-chevron-up" aria-hidden="true"></i>
             </button>
@@ -222,6 +224,7 @@ export class MediaControlsComponent implements OnChanges {
   private devices: readonly MediaDevice[] = [];
 
   @ViewChild('deviceChevron') private deviceChevron?: ElementRef<HTMLButtonElement>;
+  @ViewChild('shareTrigger', { read: MJMenuTriggerDirective }) private shareTrigger?: MJMenuTriggerDirective;
 
   /** The kinds of display surface the Share menu asks for. */
   public readonly ShareSurfaces = SHARE_SURFACES;
@@ -298,6 +301,10 @@ export class MediaControlsComponent implements OnChanges {
   @Output() public ShareRequested = new EventEmitter<MediaShareRequest>();
   /** The user asked to stop sharing. */
   @Output() public StopShareRequested = new EventEmitter<void>();
+  /** The Share chevron menu opened (a host coordinating overlays closes its other popovers). */
+  @Output() public ShareMenuOpened = new EventEmitter<void>();
+  /** The Share chevron menu closed. */
+  @Output() public ShareMenuClosed = new EventEmitter<void>();
   /** The user turned the agent's view of their camera and shared screen on (`true`) or off (`false`). */
   @Output() public AgentVisionToggled = new EventEmitter<boolean>();
   /** The user picked a microphone or a camera in the device menu. The host switches to it. */
@@ -336,6 +343,17 @@ export class MediaControlsComponent implements OnChanges {
    * @param refocus Put focus back on the chevron, as after the menu's close button or Escape, so it is not lost with the
    *   menu.
    */
+  /** The Share menu opened: close the device menu and tell the host. */
+  public OnShareMenuOpened(): void {
+    this.CloseDeviceMenu();
+    this.ShareMenuOpened.emit();
+  }
+
+  /** Closes the Share chevron menu (no-op when closed) — a host opening another overlay calls it. */
+  public CloseShareMenu(): void {
+    this.shareTrigger?.Close();
+  }
+
   public CloseDeviceMenu(refocus = false): void {
     if (!this.DeviceMenuOpen) {
       return;

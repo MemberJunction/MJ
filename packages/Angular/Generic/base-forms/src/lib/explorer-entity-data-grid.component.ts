@@ -11,8 +11,8 @@ import {
     GridToolbarConfig,
     GridSelectionMode,
     GridColumnConfig,
-    buildCompositeKey
 } from '@memberjunction/ng-entity-viewer';
+import { buildCompositeKey } from '@memberjunction/viewing-core';
 import { ViewGridState } from '@memberjunction/core-entities';
 import { type CompositeFilterDescriptor } from '@memberjunction/core';
 import { EntityInfo } from '@memberjunction/core';

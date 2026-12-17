@@ -541,7 +541,7 @@ export class AutotagEntity extends AutotagBase {
         const rv = RunView.FromMetadataProvider(request.Provider);
         // AfterKey needs a single-column key; a composite key falls back to StartRow with a deterministic OrderBy.
         const keyset = entityInfo.PrimaryKeys.length === 1;
-        const orderBy = !keyset ? entityInfo.PrimaryKeys.map((pk) => `[${pk.Name}] ASC`).join(', ') : undefined;
+        const orderBy = entityInfo.PrimaryKeys.map((pk) => `[${pk.Name}] ASC`).join(', ');
         const hasUpdatedAt = entityInfo.Fields.some((f) => f.Name === '__mj_UpdatedAt');
         const extraFilter = request.Since && hasUpdatedAt ? `__mj_UpdatedAt > '${request.Since.toISOString()}'` : undefined;
         const confidence = request.Confidence ?? ConfidenceScale;
@@ -551,7 +551,10 @@ export class AutotagEntity extends AutotagBase {
                 EntityName: entityInfo.Name,
                 ResultType: 'simple',
                 ...(extraFilter ? { ExtraFilter: extraFilter } : {}),
-                ...(keyset ? { AfterKey: afterKey } : { StartRow: read, OrderBy: orderBy }),
+                ...(keyset ? { AfterKey: afterKey } : { StartRow: read }),
+                OrderBy: orderBy,
+                BypassCache: true,
+                SkipTotalRowCount: true,
                 MaxRows: AutotagEntity.DISCOVER_PAGE_SIZE,
             }, request.ContextUser);
             if (!result.Success) {

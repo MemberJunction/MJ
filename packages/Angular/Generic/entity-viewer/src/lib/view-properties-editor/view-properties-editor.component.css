@@ -9,6 +9,44 @@
   margin: 0;
   font-size: var(--mj-text-sm);
   color: var(--mj-text-muted);
+  line-height: 1.5;
+}
+
+.vpe-empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  padding: 28px 20px;
+  border: 1px dashed var(--mj-border-default);
+  border-radius: var(--mj-radius-md);
+  background: var(--mj-bg-surface-sunken);
+}
+
+.vpe-empty-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--mj-bg-surface);
+  border: 1px solid var(--mj-border-subtle);
+  color: var(--mj-text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  margin-bottom: 2px;
+}
+
+.vpe-empty-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--mj-text-primary);
+}
+
+.vpe-footer-actions {
+  display: flex;
+  align-items: center;
 }
 
 .vpe-card {

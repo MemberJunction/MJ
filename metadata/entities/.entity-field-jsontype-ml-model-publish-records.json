@@ -26,8 +26,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: ML Model Publish Records&Name=Initiator"
           },
           "sync": {
-            "lastModified": "2026-11-24T20:26:31.981Z",
-            "checksum": "172f8bc5e37d39796ab323472100dadb6adf444ab668e0849097a14064d71f93"
+            "lastModified": "2026-12-10T03:02:59.109Z",
+            "checksum": "bb495814bacb9afc6674b8e60457171536a2f5f41bb3817f6550315d182fc143"
           }
         },
         {
@@ -43,8 +43,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: ML Model Publish Records&Name=GateDecision"
           },
           "sync": {
-            "lastModified": "2026-11-24T20:26:32.009Z",
-            "checksum": "5fbc12003c179c0617f465f45c9e19ffca4e0a3764bc6de8bf918fe8aaa9ba5f"
+            "lastModified": "2026-12-10T03:02:59.122Z",
+            "checksum": "602678bfe63d80d6c92afd586179e2031b4b58e03802cbb00b7bedc3044bd46a"
           }
         },
         {
@@ -60,8 +60,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: ML Model Publish Records&Name=Evidence"
           },
           "sync": {
-            "lastModified": "2026-11-24T20:26:32.027Z",
-            "checksum": "838b692d074fb4d242e57eada5f4d7e789ca29bdde005e5b804d835d4d98bb4b"
+            "lastModified": "2026-12-10T03:02:59.136Z",
+            "checksum": "f34fddb039f13aa651bb5a6f06c54eeaff964740458abf4ac3dc80729813e8b5"
           }
         },
         {
@@ -77,8 +77,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: ML Model Publish Records&Name=Refusal"
           },
           "sync": {
-            "lastModified": "2026-11-24T20:26:32.044Z",
-            "checksum": "39ca5ecbb20a0605e4a062643377498a2062989bbb9b4c8b07b8b0f01d7cc64f"
+            "lastModified": "2026-12-10T03:02:59.148Z",
+            "checksum": "50c15bc935abc73ce919e531c77210494171403c13db7072e1ef309948d86756"
           }
         }
       ]

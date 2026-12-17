@@ -118,13 +118,14 @@ export class FormResolverService {
     ): Promise<FormResolution> {
         const variants = await this.listApplicableVariants(entity, user, provider);
         const active = this.pickActive(entity, variants);
+
+        const reg = await this.classRegistrationForEntity(entity);
         const standard = this.ResolveStandardForm(entity);
 
         if (active) {
             return { kind: 'interactive', override: active, variants, standard };
         }
 
-        const reg = this.classRegistrationForEntity(entity);
         return reg
             ? { kind: 'class', subClass: reg, variants, standard }
             : { kind: 'none', variants, standard };
@@ -137,13 +138,25 @@ export class FormResolverService {
      * to it. The child's own fields are not shown on that form. Only class registrations are
      * inherited; a parent's `EntityFormOverride` rows are scoped to the parent and are not.
      */
-    private classRegistrationForEntity(entity: EntityInfo): Type<BaseFormComponent> | null {
-        const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseFormComponent, entity.Name);
-        if (reg) return reg.SubClass as Type<BaseFormComponent>;
+    private async classRegistrationForEntity(entity: EntityInfo): Promise<Type<BaseFormComponent> | null> {
+        const reg = await this.classRegistrationByName(entity.Name);
+        if (reg) return reg;
         const parent = this.nearestParentWithForm(entity);
         if (!parent) return null;
-        const parentReg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseFormComponent, parent.Name);
-        return parentReg ? parentReg.SubClass as Type<BaseFormComponent> : null;
+        return this.classRegistrationByName(parent.Name);
+    }
+
+    /**
+     * The highest-priority class form registered under `entityName`, loading a lazily registered
+     * form when the class factory supports it. Runs before {@link ResolveStandardForm}, so a lazy
+     * registration is in place when the standard form is resolved.
+     */
+    private async classRegistrationByName(entityName: string): Promise<Type<BaseFormComponent> | null> {
+        let reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseFormComponent, entityName);
+        if (!reg && typeof MJGlobal.Instance.ClassFactory.GetRegistrationAsync === 'function') {
+            reg = await MJGlobal.Instance.ClassFactory.GetRegistrationAsync(BaseFormComponent, entityName);
+        }
+        return reg ? reg.SubClass as Type<BaseFormComponent> : null;
     }
 
     /**

@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
+import { TestBed } from '@angular/core/testing';
+import { AgentComponentDirectory } from '@memberjunction/ui-primitives-core/angular';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ComponentRef } from '@angular/core';
@@ -34,6 +36,31 @@ function leaf(partial: Partial<TreeNode>): TreeNode {
 }
 
 describe('TreeComponent (DOM)', () => {
+  it('exposes rendered labels only, rejects hidden descendants, and honors selection cancellation', async () => {
+    const child = leaf({ Label: 'Orders', ID: 'internal-id', Data: { private: 'never-send' } });
+    const parent = branch({ Label: 'Reports', Children: [child] });
+    const fixture = renderTree({ setup: tree => { tree.Nodes = [parent]; } });
+    const directory = TestBed.inject(AgentComponentDirectory);
+    const targets = (await directory.Dispatch({ operation: 'describe' })).Data?.Components;
+    if (!Array.isArray(targets)) throw new Error('Tree unavailable');
+    const component = String(targets[0].ID);
+    const inspect = async () => {
+      const data = (await directory.Dispatch({ operation: 'inspect', component })).Data;
+      expect(JSON.stringify(data)).not.toMatch(/never-send|internal-id/);
+      return data?.State;
+    };
+    const act = (action: string, ref: string) => directory.Dispatch({ operation: 'execute', component, action, parameters: { ref } });
+    expect(await inspect()).toMatchObject({ count: 1, items: [{ label: 'Reports', ref: 'n1' }] });
+    expect((await act('expand', 'n1')).Success).toBe(true);
+    expect(await inspect()).toMatchObject({ count: 2 });
+    const subscription = fixture.componentInstance.BeforeNodeSelect.subscribe(event => { event.Cancel = true; });
+    expect((await act('select', 'n2')).Success).toBe(false);
+    subscription.unsubscribe();
+    expect((await act('select', 'n2')).Success).toBe(true);
+    expect(child.Selected).toBe(true);
+    await act('collapse', 'n1');
+    expect((await act('select', 'n2')).Success).toBe(false);
+  });
   describe('loading state', () => {
     it('shows the loading block when IsLoading and ShowLoading', () => {
       const fixture = renderTree({
@@ -359,4 +386,3 @@ describe('TreeComponent (DOM)', () => {
     });
   });
 });
-

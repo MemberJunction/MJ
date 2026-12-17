@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT227 - Canon Wave 7: Scorecards, Retrospectives, Scale and Demo Metadata (Slices 7.1-7.4)",
+    "Description": "Real-database deterministic verification for Canon Factory Run Wave 7 Slices 7.1, 7.2, 7.3, and 7.4 (W7_1-W7_3) across SQL Server and PostgreSQL: U6 Canon scorecard persistence and D50 measures, A55 system-only guards, A62 EvaluationRun GraphID guard, A68 extraction eval DB persistence and run comparison, D67 near-duplicate clustering (0 merged), Slice 7.1 prompt-run visibility gate on per-item rows, A56 read-time fleet summary, workflow health check (W7_1); D36 retrospective proposals shipping OFF and D47 synonyms prompt token comparison (W7_2); D38 lazy per-graph loading leaving unrequested graphs unloaded and D75 optional golden demo metadata provenance with 0 default metadata leaks (W7_3).",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "W7_1, W7_2, and W7_3 pass against SQL Server and PostgreSQL with zero visibility leaks and clean idempotent teardown."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave7-health-and-scale"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "7D7A2270-71BE-47B8-9E96-C2C86400F477"
+  }
+}

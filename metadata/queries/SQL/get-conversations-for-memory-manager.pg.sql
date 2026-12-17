@@ -25,6 +25,8 @@ SELECT
             'id', cd."ID",
             'role', cd."Role",
             'message', cd."Message",
+            'externalId', cd."ExternalID",
+            'sourceTypeId', cd."SourceTypeID",
             'createdAt', cd."__mj_CreatedAt",
             'rating', cdr."Rating",
             'ratingComment', cdr."Comments"
@@ -34,6 +36,7 @@ SELECT
             ON cdr."ConversationDetailID" = cd."ID"
         WHERE cd."ConversationID" = c."ID"
           AND cd."Status" = 'Complete'
+          AND (cd."ExternalID" IS NULL OR LOWER(BTRIM(cd."ExternalID")) NOT LIKE 'untrusted_external:%')
     ) AS "MessagesJSON",
 
     -- Rating summary flags. PG returns booleans for EXISTS; cast to int to keep
@@ -62,6 +65,7 @@ FROM __mj."vwConversations" c
 WHERE EXISTS (
     SELECT 1 FROM __mj."vwConversationDetails" cd_new
     WHERE cd_new."ConversationID" = c."ID"
+      AND (cd_new."ExternalID" IS NULL OR LOWER(BTRIM(cd_new."ExternalID")) NOT LIKE 'untrusted_external:%')
     {% if since %}
     AND cd_new."__mj_CreatedAt" >= {{ since | sqlDate }}
     {% endif %}

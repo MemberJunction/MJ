@@ -10,7 +10,8 @@
  */
 
 import { LogError } from '@memberjunction/core';
-import { NormalizeUUID, RegisterClass } from '@memberjunction/global';
+import { NormalizeUUID, RegisterClass, UUIDMap } from '@memberjunction/global';
+import type { FileCapabilities } from '@memberjunction/ai';
 import { AIEmbeddingRunner, type EmbeddingContent, type EmbeddingContentBlock, type EmbeddingRunParams, type EmbeddingRunResult } from '@memberjunction/ai-prompts';
 import { RecordMetadataValue, VectorRecord } from '@memberjunction/ai-vectordb';
 import { KnowledgeHubMetadataEngine, MJContentItemEntity } from '@memberjunction/core-entities';
@@ -36,10 +37,21 @@ import {
     WorkingRecordEntity,
 } from '@memberjunction/content-pipeline-base';
 import {
+    BuildMediaBlockFromBytes,
     ContentMediaLoadError,
     ContentMediaLoader,
+    DownloadedTempMediaFile,
     ToEmbeddingContentBlocks,
 } from '../ContentMediaLoader.js';
+import {
+    EffectiveInlineMediaCapBytes,
+    ResolveEmbeddingFileCapabilities,
+    ResolveMediaClipProcessor,
+    SliceMediaClipOptions,
+    SlicedMediaClip,
+    SupportsMediaModality,
+    SupportsMimeType,
+} from '../MediaClipHelper.js';
 import { IsRouteFailure, OwningItemID, RouteVectorRecords, VectorRoute, VectorRouteFailure } from '../VectorRouting.js';
 
 /** The registered name. */
@@ -71,7 +83,14 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
         return {
             Reads: ['Text', 'Title', 'Modality', 'Decorator'],
             Writes: [],
-            ReadsExtensions: ['Pipeline.embedContent', 'Pipeline.mediaBlocks', 'Pipeline.fileID', 'Pipeline.contentItemID'],
+            ReadsExtensions: [
+                'Pipeline.embedContent',
+                'Pipeline.mediaBlocks',
+                'Pipeline.fileID',
+                'Pipeline.contentItemID',
+                'Pipeline.startMs',
+                'Pipeline.endMs',
+            ],
             WritesExtensions: [`${EMBED_STAGE}.operation`],
         };
     }
@@ -82,7 +101,7 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
             return Outcome.Retry('cancelled before embedding started');
         }
         const operation = this.operationFor(record);
-        if (operation === 'Full' && this.textFor(record).trim().length === 0 && !this.HasMediaInput(record)) {
+        if (operation === 'Full' && this.FormatEmbedText(record).trim().length === 0 && !this.HasMediaInput(record)) {
             // Without text or media blocks, an image/video would get the vector of '', equally
             // "similar" to every query.
             return Outcome.Skipped(
@@ -98,6 +117,8 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
     /** Route, embed and store the whole page. A record that cannot be routed fails alone. */
     public override async Finalize(records: readonly WorkingRecord[], context: StageContext): Promise<FinalizeResult[]> {
         this._mediaLoader = new ContentMediaLoader();
+        this._tempFileCache = new UUIDMap<Promise<DownloadedTempMediaFile>>();
+        this._modelCapsCache = new Map<string, Promise<FileCapabilities | null>>();
         try {
             const outcomes: FinalizeResult[] = [];
             const routes = await this.RouteRecords(records, context);
@@ -144,7 +165,16 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
             }
             return outcomes;
         } finally {
+            const tempFiles = this._tempFileCache ? [...this._tempFileCache.Values()] : [];
+            this._tempFileCache = undefined;
+            this._modelCapsCache = undefined;
             this._mediaLoader = undefined;
+            await Promise.allSettled(
+                tempFiles.map(async (pending) => {
+                    const downloaded = await pending.catch(() => null);
+                    await downloaded?.Cleanup();
+                }),
+            );
         }
     }
 
@@ -210,14 +240,92 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
      * - Resulting vectors are written to the record's routed vector index — intended for shared
      *   multimodal vector spaces such as `gemini-embedding-2` where text and media share one index.
      */
+    /** Protected model capability lookup seam for subclasses/tests. */
+    protected ResolveModelCapabilities(
+        embeddingModelID: string,
+        context: StageContext,
+    ): Promise<FileCapabilities | null> {
+        return ResolveEmbeddingFileCapabilities(embeddingModelID, context.Provider, context.ContextUser);
+    }
+
+    /** Protected clip-slicing seam operating on an on-disk file path (defaults to {@link ResolveMediaClipProcessor}). */
+    protected SliceMediaFile(
+        filePath: string,
+        startMs: number,
+        endMs: number,
+        mimeType: string,
+        maxBytes: number,
+        options?: SliceMediaClipOptions,
+    ): Promise<SlicedMediaClip> {
+        return ResolveMediaClipProcessor().SliceFileClip(filePath, startMs, endMs, mimeType, maxBytes, options);
+    }
+
+    /**
+     * Protected media temp-file downloader seam for subclasses/tests. Per-`Finalize` caching and
+     * guaranteed `finally` cleanup are enforced by {@link getCachedTempMediaFile}.
+     */
+    protected DownloadMediaTempFile(fileID: string, context: StageContext): Promise<DownloadedTempMediaFile> {
+        const loader = this._mediaLoader ?? new ContentMediaLoader();
+        return loader.DownloadFileToTempFile(fileID, context.Provider, context.ContextUser);
+    }
+
+    private getCachedTempMediaFile(fileID: string, context: StageContext): Promise<DownloadedTempMediaFile> {
+        const cache = this._tempFileCache;
+        const cached = cache?.Get(fileID);
+        if (cached) {
+            return cached;
+        }
+        const pending = this.DownloadMediaTempFile(fileID, context).catch((error: unknown) => {
+            cache?.Delete(fileID);
+            throw error;
+        });
+        cache?.Set(fileID, pending);
+        return pending;
+    }
+
+    private getCachedModelCapabilities(
+        embeddingModelID: string,
+        context: StageContext,
+    ): Promise<FileCapabilities | null> {
+        const cache = this._modelCapsCache;
+        const cached = cache?.get(embeddingModelID);
+        if (cached) {
+            return cached;
+        }
+        const pending = this.ResolveModelCapabilities(embeddingModelID, context).catch((error: unknown) => {
+            cache?.delete(embeddingModelID);
+            throw error;
+        });
+        cache?.set(embeddingModelID, pending);
+        return pending;
+    }
+
     protected async ResolveEmbedContent(
         record: WorkingRecord,
         route: VectorRoute,
         context: StageContext,
     ): Promise<EmbeddingContent | null> {
-        const text = this.textFor(record).trim();
+        const text = this.FormatEmbedText(record, route.Item?.Name).trim();
+        const modality = this.nonTextMediaModality(record);
         const blocks = record.GetExtension<EmbeddingContentBlock[]>('Pipeline', 'embedContent');
+        const mediaBlocks = record.GetExtension<GraphExtractionMediaBlock[]>('Pipeline', 'mediaBlocks');
+        const hasExplicitMedia =
+            (Array.isArray(blocks) && blocks.length > 0) || (Array.isArray(mediaBlocks) && mediaBlocks.length > 0);
+
+        if (!hasExplicitMedia && !modality) {
+            return null;
+        }
+
+        // Gate ALL multimodal paths (embedContent, mediaBlocks, and FileID) on model capability so text-only models fall back cleanly.
+        const caps = await this.getCachedModelCapabilities(route.Infrastructure.embeddingModelID, context);
+        if (modality && !SupportsMediaModality(modality, caps)) {
+            return null;
+        }
+
         if (Array.isArray(blocks) && blocks.length > 0) {
+            if (!areEmbeddingBlocksSupported(blocks, caps)) {
+                return null;
+            }
             const hasTextBlock = blocks.some((b) => b.type === 'text' && b.content.trim().length > 0);
             if (text.length > 0 && !hasTextBlock) {
                 return [{ type: 'text', content: text }, ...blocks];
@@ -226,19 +334,50 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
         }
 
         const loader = this._mediaLoader ?? new ContentMediaLoader();
-        const mediaBlocks = record.GetExtension<GraphExtractionMediaBlock[]>('Pipeline', 'mediaBlocks');
         if (Array.isArray(mediaBlocks) && mediaBlocks.length > 0) {
+            if (!areMediaBlocksSupported(mediaBlocks, caps)) {
+                return null;
+            }
             const validated = mediaBlocks.map((b) => loader.ValidateBlock(b));
             return ToEmbeddingContentBlocks(validated, text);
         }
 
-        if (this.isNonTextModality(record)) {
+        if (modality) {
             const fileID =
                 route.Item?.FileID ??
                 record.GetExtension<string>('Pipeline', 'fileID') ??
                 null;
             if (typeof fileID === 'string' && fileID.trim().length > 0) {
+                const startMs = record.GetExtension<number>('Pipeline', 'startMs');
+                const endMs = record.GetExtension<number>('Pipeline', 'endMs');
+                if (
+                    (modality === 'audio' || modality === 'video') &&
+                    typeof startMs === 'number' &&
+                    typeof endMs === 'number' &&
+                    endMs > startMs
+                ) {
+                    const maxBytes = EffectiveInlineMediaCapBytes(caps);
+                    const maxDurationSeconds =
+                        modality === 'video' ? caps?.MaxVideoDurationSeconds : caps?.MaxAudioDurationSeconds;
+                    const temp = await this.getCachedTempMediaFile(fileID, context);
+                    const sliced = await this.SliceMediaFile(temp.FilePath, startMs, endMs, temp.MimeType, maxBytes, {
+                        SupportedMimeTypes: caps?.SupportedMimeTypes,
+                        ...(typeof maxDurationSeconds === 'number' && maxDurationSeconds > 0
+                            ? { MaxDurationMs: maxDurationSeconds * 1000 }
+                            : {}),
+                    });
+                    const block = BuildMediaBlockFromBytes(sliced.Bytes, sliced.MimeType, {
+                        FileName: temp.FileName,
+                        StartMs: startMs,
+                        EndMs: endMs,
+                        MaxBytes: maxBytes,
+                    });
+                    return ToEmbeddingContentBlocks([block], text);
+                }
                 const loaded = await loader.LoadFromFileID(fileID, context.Provider, context.ContextUser);
+                if (!areMediaBlocksSupported([loaded], caps)) {
+                    return null;
+                }
                 return ToEmbeddingContentBlocks([loaded], text);
             }
         }
@@ -246,6 +385,8 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
     }
 
     private _mediaLoader?: ContentMediaLoader;
+    private _tempFileCache?: UUIDMap<Promise<DownloadedTempMediaFile>>;
+    private _modelCapsCache?: Map<string, Promise<FileCapabilities | null>>;
 
     /** Embed a group (batching plain text and routing multimodal records through EmbedContent), then store it. */
     private async embedAndStore(group: readonly RoutedRecord[], tags: ReadonlyMap<string, string[]>, context: StageContext): Promise<FinalizeResult[]> {
@@ -273,7 +414,7 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
                 multimodal.push({ Routed: routed, Content: content });
                 continue;
             }
-            const text = this.textFor(routed.Record);
+            const text = this.FormatEmbedText(routed.Record, routed.Route.Item?.Name);
             if (text.trim().length === 0) {
                 outcomes.push({
                     Key: routed.Record.Identity.Key,
@@ -499,8 +640,12 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
     }
     private _infrastructure?: ContentVectorInfrastructure;
 
-    /** The text to embed — the decorator and segment title first, so a chunk still reads in context. */
-    private textFor(record: WorkingRecord): string {
+    /**
+     * Formats the text to embed — decorator, owning item title (deduplicated on whole-phrase
+     * boundaries against decorator and segment title), and segment title first. Protected so
+     * subclasses can customize embedded-text framing for RAG tuning without duplicating {@link Finalize}.
+     */
+    protected FormatEmbedText(record: WorkingRecord, itemTitle?: string | null): string {
         const rawBody =
             (record.Get('Text') as string | null) ||
             record.GetExtension<string>('Pipeline', 'transcript') ||
@@ -509,13 +654,20 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
         if (rawBody.trim().length === 0) {
             return '';
         }
-        const segmentTitle = record.GetExtension<string>('Pipeline', 'segmentTitle');
+        const segmentTitle = nonEmptyString(record.GetExtension<string>('Pipeline', 'segmentTitle'));
         const body =
-            segmentTitle && segmentTitle.trim().length > 0 && !rawBody.startsWith(segmentTitle.trim())
-                ? `${segmentTitle.trim()}\n${rawBody}`
+            segmentTitle && !rawBody.startsWith(segmentTitle)
+                ? `${segmentTitle}\n${rawBody}`
                 : rawBody;
-        const decorator = record.Get('Decorator');
-        return typeof decorator === 'string' && decorator.length > 0 ? `${decorator}\n\n${body}` : body;
+        const decorator = nonEmptyString(record.Get('Decorator'));
+        const resolvedTitle = nonEmptyString(itemTitle) ?? nonEmptyString(record.Get('Title'));
+        const includeTitle =
+            resolvedTitle !== null &&
+            (!segmentTitle || !containsWholePhrase(segmentTitle, resolvedTitle)) &&
+            !rawBody.startsWith(resolvedTitle) &&
+            (!decorator || !containsWholePhrase(decorator, resolvedTitle));
+        const titledBody = includeTitle ? `${resolvedTitle}\n${body}` : body;
+        return decorator ? `${decorator}\n\n${titledBody}` : titledBody;
     }
 
     /**
@@ -537,6 +689,91 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
         const modality = record.Get('Modality');
         return typeof modality === 'string' && modality !== 'text' && modality.length > 0;
     }
+
+    /** Narrowed media modality for capability checks and clip slicing, or `null` for text/unknown. */
+    private nonTextMediaModality(record: WorkingRecord): 'image' | 'audio' | 'video' | null {
+        const modality = record.Get('Modality');
+        return modality === 'image' || modality === 'audio' || modality === 'video' ? modality : null;
+    }
+}
+
+function nonEmptyString(value: unknown): string | null {
+    return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
+/**
+ * Checks whether every non-text block in an `EmbeddingContentBlock[]` is supported by the model's
+ * `FileCapabilities`. When capabilities are unknown (`null`), returns `true` to keep backwards compatibility.
+ */
+function areEmbeddingBlocksSupported(
+    blocks: readonly EmbeddingContentBlock[],
+    caps: FileCapabilities | null | undefined,
+): boolean {
+    if (!caps) {
+        return true;
+    }
+    for (const block of blocks) {
+        if (block.type === 'text') {
+            continue;
+        }
+        if (block.mimeType && block.mimeType.trim().length > 0) {
+            if (!SupportsMimeType(block.mimeType, caps.SupportedMimeTypes)) {
+                return false;
+            }
+            continue;
+        }
+        const modality = blockTypeToModality(block.type);
+        if (modality) {
+            if (!SupportsMediaModality(modality, caps)) {
+                return false;
+            }
+        } else if (caps.SupportedMimeTypes.length === 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** Checks whether every block in a `GraphExtractionMediaBlock[]` is supported by the model's `FileCapabilities`. */
+function areMediaBlocksSupported(
+    blocks: readonly GraphExtractionMediaBlock[],
+    caps: FileCapabilities | null | undefined,
+): boolean {
+    if (!caps) {
+        return true;
+    }
+    for (const block of blocks) {
+        if (block.MimeType && block.MimeType.trim().length > 0) {
+            if (!SupportsMimeType(block.MimeType, caps.SupportedMimeTypes)) {
+                return false;
+            }
+            continue;
+        }
+        const modality = blockTypeToModality(block.Type);
+        if (modality) {
+            if (!SupportsMediaModality(modality, caps)) {
+                return false;
+            }
+        } else if (caps.SupportedMimeTypes.length === 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function blockTypeToModality(type: string): 'image' | 'audio' | 'video' | null {
+    switch (type) {
+        case 'image_url': return 'image';
+        case 'audio_url': return 'audio';
+        case 'video_url': return 'video';
+        default: return null;
+    }
+}
+
+/** Case-insensitive whole-phrase match bounded by non-word characters so short titles like "AI" do not match "Email". */
+function containsWholePhrase(haystack: string, needle: string): boolean {
+    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}([^\\p{L}\\p{N}]|$)`, 'iu').test(haystack);
 }
 
 /** Embed over Content Item Chunk — the usual case, where an item was segmented first. */

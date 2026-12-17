@@ -173,6 +173,17 @@ describe('RecordMapBatch', () => {
             expect(saved[0].EntityRecordID).toBe('mj-b');
         });
 
+        it('keeps the generic writer strict for opaque and composite local keys with different casing', async () => {
+            const { provider, saved } = createProvider('postgresql');
+            const batch = new RecordMapBatch(provider, 'ci-1', contextUser, vi.fn());
+            readAgrees([mapping('first', 'Case'), mapping('second', 'A|B')]);
+            batch.Queue(mapping('first', 'case'));
+            batch.Queue(mapping('second', 'a|B'));
+            await batch.Flush();
+            expect(saved.map(row => row.EntityRecordID)).toEqual(['case', 'a|B']);
+            expect(saved.map(row => row.LoadedID)).toEqual(['map-0', 'map-1']);
+        });
+
         it('groups by entity — one read per entity, since the key includes EntityID', async () => {
             const { provider } = createProvider();
             const batch = new RecordMapBatch(provider, 'ci-1', contextUser, vi.fn());

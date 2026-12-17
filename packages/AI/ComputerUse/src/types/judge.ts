@@ -36,6 +36,12 @@ export class JudgeContext {
     public CurrentScreenshotHash: string = '';
     /** Recent screenshots as base64 PNGs (bounded by ScreenshotHistoryDepth) */
     public ScreenshotHistory: string[] = [];
+    /**
+     * When true, the judge prompt gets the history frames as images, not only the
+     * current frame. A replay sets this for its end-state judge call, which is the
+     * only chance to see states that were on screen in the middle of the run.
+     */
+    public IncludeScreenshotHistory: boolean = false;
     /** History of all steps executed so far */
     public StepHistory: StepRecord[] = [];
     /** Current step number (1-indexed) */
@@ -188,6 +194,10 @@ export class StepRecord {
      * any — telemetry, and the trigger for a scoped judge call this step.
      */
     public CheckpointReached?: string;
+    /** The one tour checkpoint this step's judge call asked about; undefined when the call covered all pending criteria. */
+    public JudgedCheckpoint?: string;
+    /** Names of the tour checkpoints whose visual criteria the judge confirmed on this step. */
+    public CheckpointsConfirmed?: string[];
     /** Total duration of this step in milliseconds */
     public DurationMs: number = 0;
     /** Error that occurred during this step (if applicable) */

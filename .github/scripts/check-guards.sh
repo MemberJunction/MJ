@@ -3,11 +3,13 @@
 #
 #   UUIDCompliance + MultiProviderCompliance
 #     + FieldSecurityEgressCompliance
-#     + PlatformStringCompliance              (packages/MJGlobal; the "Source guards" job)
+#     + PlatformStringCompliance
+#     + PromptRunWriterCompliance             (packages/MJGlobal; the "Source guards" job)
 #   PrimaryKeyCompliance                      (packages/MJCore; the "Source guards" job)
 #   check:manifest-registrations              (an entity subclass missing from the committed manifests)
 #   check-migration-validator-seeds           (two migrations seeding one validator with different text)
 #   check:dynamic-imports                     (import() of a package the importer does not declare)
+#   check-isomorphic-node-imports           (Node built-in or server-only package in browser/isomorphic code)
 #   check-turbo-root-inputs                   (a test reads repo-root data its turbo.json does not declare)
 #   check-explorer-prebundle-exclude          (a joined workspace's scopes in a committed angular.json)
 #   check:regression-suite                    (regression test files ↔ suite members, replay-script references)
@@ -29,7 +31,9 @@ pnpm --filter @memberjunction/global exec vitest run \
   src/__tests__/MultiProviderCompliance.test.ts \
   src/__tests__/FieldSecurityEgressCompliance.test.ts \
   src/__tests__/PlatformStringCompliance.test.ts \
-  src/__tests__/StaticNumericLiteralCompliance.test.ts || status=1
+  src/__tests__/StaticNumericLiteralCompliance.test.ts \
+  src/__tests__/RawSqlPoolCompliance.test.ts \
+  src/__tests__/PromptRunWriterCompliance.test.ts || status=1
 
 # MJCore's own config: the shared one finds no project from inside MJCore, and MJCore's config
 # does not exclude this scanner.
@@ -46,6 +50,10 @@ node .github/scripts/check-migration-validator-seeds.mjs || status=1
 # Dynamic import() of a package the importing package does not declare (#3741). Parses source with
 # the TypeScript compiler from the root node_modules; no build.
 node .github/scripts/check-dynamic-imports.mjs || status=1
+
+# Isomorphic / browser Node built-in & server-package import guard. Walks browser + core isomorphic
+# roots transitively and parses runtime source ASTs with TypeScript; no build.
+node .github/scripts/check-isomorphic-node-imports.mjs || status=1
 
 # Repo-root data a package's tests read must be in that package's turbo test inputs, or the
 # cached pass replays after the data changes. Pure file reads.
@@ -71,10 +79,13 @@ if [ "$status" -ne 0 ]; then
   echo "  global Metadata provider        -> .claude/rules/data-access.md (Don't Reach for the Global Metadata Provider)"
   echo "  primary-key assumptions         -> .claude/rules/data-access.md (Primary keys: never assume a column named ID)"
   echo "  entity serialization at egress  -> guides/FIELD_LEVEL_SECURITY_GUIDE.md (Building on field-level security)"
+  echo "  AI Prompt Run written as a user -> build it with GetPromptRunLogEntityObject (@memberjunction/ai-core-plus), MJ#7634"
+  echo "  raw SQL Server pool.request()   -> route SQL through SQLServerDataProvider.ExecuteSQL / ExecuteSQLWithPool (never bypass executeSQLCore)"
   echo "  platform-name branch (SQL path) -> read the fact from the dialect's facets (@memberjunction/sql-dialect)"
   echo "  entity class not in a manifest  -> regenerate with the pnpm run mj:manifest:* script the failure names"
   echo "  competing validator seeds       -> use the earlier migration's wording (.github/scripts/check-migration-validator-seeds.mjs)"
   echo "  undeclared dynamic import       -> declare the package, or load a configured name with ImportFromHost (@memberjunction/dynamic-packages)"
+  echo "  node built-in / server pkg leak -> remove Node built-in or server-only @memberjunction/* import/dep from browser/isomorphic package (.github/scripts/check-isomorphic-node-imports.mjs)"
   echo "  root data not a turbo input     -> add \$TURBO_ROOT\$/<dir>/** to the package turbo.json (see the script header)"
   echo "  angular.json prebundle exclude  -> run mj dev workspace clean, or revert the file's prebundle change"
   echo "  regression suite parity         -> metadata-optional/regression-test/README.md (Adding a New Test)"

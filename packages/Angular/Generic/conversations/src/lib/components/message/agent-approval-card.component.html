@@ -1,0 +1,144 @@
+@if (FormDefinition) {
+  <section
+    class="approval-card"
+    [ngClass]="VisualStateClass"
+    role="region"
+    [attr.aria-label]="HeaderTitle">
+    <header class="approval-card__header">
+      <div class="approval-card__identity">
+        <span class="approval-card__icon-badge" aria-hidden="true">
+          <i [class]="StatusIconClass"></i>
+        </span>
+        <div class="approval-card__heading">
+          <div class="approval-card__title-row">
+            <h4 class="approval-card__title">{{ HeaderTitle }}</h4>
+            <span class="approval-card__status-pill">{{ StatusBadgeLabel }}</span>
+          </div>
+          @if (FormDefinition.approval?.actionLabel && FormDefinition.approval?.actionLabel !== HeaderTitle) {
+            <span class="approval-card__action-label">{{ ActionLabel }}</span>
+          }
+        </div>
+      </div>
+    </header>
+
+    <div class="approval-card__body">
+      @if (TargetSummary) {
+        <div class="approval-card__target">
+          <span class="approval-card__target-label">Action Details</span>
+          <span class="approval-card__target-value">{{ TargetSummary }}</span>
+        </div>
+      }
+
+      @if (Description) {
+        <p class="approval-card__description">{{ Description }}</p>
+      }
+
+      @if (EditableQuestions.length > 0) {
+        <form [formGroup]="FormGroup" class="approval-card__fields">
+          @for (question of EditableQuestions; track TrackByQuestionId($index, question)) {
+            <mj-dynamic-form-field
+              [Question]="question"
+              [Control]="GetControl(question.id)"
+              [formControlName]="question.id">
+            </mj-dynamic-form-field>
+          }
+        </form>
+      }
+
+      @if (IsPending && !HasCommentQuestion) {
+        <div class="approval-card__note-region">
+          @if (!ShowOptionalNote) {
+            <button
+              mjButton
+              type="button"
+              Variant="flat"
+              Size="sm"
+              [disabled]="IsActionDisabled"
+              (click)="ToggleOptionalNote()"
+              class="approval-card__note-toggle">
+              <i class="fa-solid fa-note-sticky" aria-hidden="true"></i>
+              Add note (optional)
+            </button>
+          } @else {
+            <label class="approval-card__note-label" for="approval-optional-note">Note (optional)</label>
+            <textarea
+              id="approval-optional-note"
+              class="approval-card__note-input"
+              rows="2"
+              [disabled]="IsActionDisabled"
+              [(ngModel)]="OptionalNote"
+              placeholder="Optional note or conditions for the agent...">
+            </textarea>
+          }
+        </div>
+      }
+
+      @if (!IsPending) {
+        <div class="approval-card__resolution" role="status">
+          <span class="approval-card__resolution-text">
+            Decision recorded: <strong>{{ StatusBadgeLabel }}</strong>
+            @if (ResolvedAt) {
+              <span> · {{ ResolvedAt | date:'short' }}</span>
+            }
+          </span>
+          @if (ResolvedResponseText && ResolvedResponseText !== StatusBadgeLabel) {
+            <p class="approval-card__resolution-note">{{ ResolvedResponseText }}</p>
+          }
+        </div>
+      }
+
+      @if (ErrorMessage) {
+        <div class="approval-card__error" role="alert">
+          <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+          <span>{{ ErrorMessage }}</span>
+        </div>
+      }
+    </div>
+
+    @if (IsPending) {
+      <footer class="approval-card__actions">
+        <button
+          mjButton
+          type="button"
+          Variant="success"
+          Size="sm"
+          [disabled]="IsActionDisabled"
+          (click)="OnApproveClick()"
+          class="approval-card__approve-btn">
+          @if (IsSubmitting && PendingDecision === 'approve') {
+            <span>
+              <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+              Approving...
+            </span>
+          } @else {
+            <span>
+              <i class="fa-solid fa-check" aria-hidden="true"></i>
+              {{ ApproveLabel }}
+            </span>
+          }
+        </button>
+
+        <button
+          mjButton
+          type="button"
+          Variant="outline"
+          Size="sm"
+          [disabled]="IsActionDisabled"
+          (click)="OnRejectClick()"
+          class="approval-card__reject-btn">
+          @if (IsSubmitting && PendingDecision === 'reject') {
+            <span>
+              <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+              Rejecting...
+            </span>
+          } @else {
+            <span>
+              <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+              {{ RejectLabel }}
+            </span>
+          }
+        </button>
+      </footer>
+    }
+  </section>
+}

@@ -1,0 +1,148 @@
+[
+  {
+    "fields": {
+      "Name": "UI: Meetings - Readable Rows",
+      "Description": "Allows reading MJ: Meetings only when the caller is HostUserID or an unbanned MeetingParticipant.",
+      "FilterText": "([HostUserID] = '{{UserID}}' OR [ID] IN (SELECT [mp].[MeetingID] FROM [__mj].[MeetingParticipant] [mp] WHERE [mp].[UserID] = '{{UserID}}' AND [mp].[BannedAt] IS NULL))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"HostUserID\\\" = '{{UserID}}' OR \\\"ID\\\" IN (SELECT mp.\\\"MeetingID\\\" FROM \\\"__mj\\\".\\\"MeetingParticipant\\\" mp WHERE mp.\\\"UserID\\\" = '{{UserID}}' AND mp.\\\"BannedAt\\\" IS NULL))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "FF5FD717-C80C-4359-AF39-C8F7DAE8115B"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:57.014Z",
+      "checksum": "8ba65354da9a9b4690d5a6b6cbbe2437a4aa8a80e32462b56a44cc631ffc6aee"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Meetings - Creatable Rows",
+      "Description": "Allows creating MJ: Meetings rows only when HostUserID matches the caller.",
+      "FilterText": "[HostUserID] = '{{UserID}}'",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"HostUserID\\\" = '{{UserID}}'\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "DD8CFCE4-2D7F-483D-9E29-9908EBCF14E7"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:57.032Z",
+      "checksum": "179a6784745968bc0356c6fc6431fa36d61762624810ae12dd7cec2f9270d730"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Meetings - Updatable Rows",
+      "Description": "Allows updating MJ: Meetings rows only for the meeting HostUserID (Co-Host moderation mutations enforce membership server-side).",
+      "FilterText": "[HostUserID] = '{{UserID}}'",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"HostUserID\\\" = '{{UserID}}'\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "D488FE0B-84DE-4B7E-A5EE-FB8778C195A0"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:57.049Z",
+      "checksum": "1830f0771a23f15e1fffeb2d044ea25f53129f955891d391dcc81ec6c283f2ca"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Meetings - Host Deletable Rows",
+      "Description": "Allows deleting MJ: Meetings rows only for the meeting HostUserID.",
+      "FilterText": "[HostUserID] = '{{UserID}}'",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"HostUserID\\\" = '{{UserID}}'\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "8807AA3E-8489-4795-8908-56C2AAF1B9AF"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:57.064Z",
+      "checksum": "b863c3a1e158ab453ad3e1b292bb11fe552e792f0d2411162beac4c270c214de"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Meeting Participants - Readable Rows",
+      "Description": "Allows reading MJ: Meeting Participants only for the caller's own unbanned row or for the parent Meeting HostUserID.",
+      "FilterText": "(([UserID] = '{{UserID}}' AND [BannedAt] IS NULL) OR [MeetingID] IN (SELECT [m].[ID] FROM [__mj].[Meeting] [m] WHERE [m].[HostUserID] = '{{UserID}}'))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"((\\\"UserID\\\" = '{{UserID}}' AND \\\"BannedAt\\\" IS NULL) OR \\\"MeetingID\\\" IN (SELECT m.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Meeting\\\" m WHERE m.\\\"HostUserID\\\" = '{{UserID}}'))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "C6B09C33-CB4E-41A7-AFFF-350319155847"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:57.082Z",
+      "checksum": "947126da3832aa4f8c93f530e9c79b80bf34cf633c831a8ae1af9c439463a26b"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Meeting Participants - Host Writable Rows",
+      "Description": "Restricts creating, updating, and deleting MJ: Meeting Participants to the parent Meeting HostUserID (Co-Host moderation mutations enforce membership server-side).",
+      "FilterText": "[MeetingID] IN (SELECT [m].[ID] FROM [__mj].[Meeting] [m] WHERE [m].[HostUserID] = '{{UserID}}')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"MeetingID\\\" IN (SELECT m.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Meeting\\\" m WHERE m.\\\"HostUserID\\\" = '{{UserID}}')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "3771C549-19BE-4DEA-A5B0-FA29137EBEFA"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:57.098Z",
+      "checksum": "329c664d2aa96ff85e8a1ee9dbac058c0b6fa1d7b5a5d6000b76490b810e0810"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Meeting Waiting Room Entries - Readable Rows",
+      "Description": "Allows reading MJ: Meeting Waiting Room Entries only for the parent Meeting Host/CoHost or the entry's linked MeetingParticipant user.",
+      "FilterText": "([MeetingID] IN (SELECT [m].[ID] FROM [__mj].[Meeting] [m] WHERE [m].[HostUserID] = '{{UserID}}') OR [MeetingID] IN (SELECT [mp].[MeetingID] FROM [__mj].[MeetingParticipant] [mp] WHERE [mp].[UserID] = '{{UserID}}' AND [mp].[Role] IN (N'Host', N'CoHost') AND [mp].[BannedAt] IS NULL) OR [MeetingParticipantID] IN (SELECT [mp2].[ID] FROM [__mj].[MeetingParticipant] [mp2] WHERE [mp2].[UserID] = '{{UserID}}' AND [mp2].[BannedAt] IS NULL))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"MeetingID\\\" IN (SELECT m.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Meeting\\\" m WHERE m.\\\"HostUserID\\\" = '{{UserID}}') OR \\\"MeetingID\\\" IN (SELECT mp.\\\"MeetingID\\\" FROM \\\"__mj\\\".\\\"MeetingParticipant\\\" mp WHERE mp.\\\"UserID\\\" = '{{UserID}}' AND mp.\\\"Role\\\" IN ('Host', 'CoHost') AND mp.\\\"BannedAt\\\" IS NULL) OR \\\"MeetingParticipantID\\\" IN (SELECT mp2.\\\"ID\\\" FROM \\\"__mj\\\".\\\"MeetingParticipant\\\" mp2 WHERE mp2.\\\"UserID\\\" = '{{UserID}}' AND mp2.\\\"BannedAt\\\" IS NULL))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "71E7A6B9-6E9E-4038-8DBA-C1978693AB8A"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:57.115Z",
+      "checksum": "269be975b3e6e84cf91dec3f7626d53e93e78107cb89e15b7923c33d8037d0f2"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Meeting Waiting Room Entries - Creatable Rows",
+      "Description": "Allows creating MJ: Meeting Waiting Room Entries only for parent Meeting Host or an unbanned CoHost (external guests enter via server-side GuestMeetingResolver).",
+      "FilterText": "([MeetingID] IN (SELECT [m].[ID] FROM [__mj].[Meeting] [m] WHERE [m].[HostUserID] = '{{UserID}}') OR [MeetingID] IN (SELECT [mp].[MeetingID] FROM [__mj].[MeetingParticipant] [mp] WHERE [mp].[UserID] = '{{UserID}}' AND [mp].[Role] IN (N'Host', N'CoHost') AND [mp].[BannedAt] IS NULL))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"MeetingID\\\" IN (SELECT m.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Meeting\\\" m WHERE m.\\\"HostUserID\\\" = '{{UserID}}') OR \\\"MeetingID\\\" IN (SELECT mp.\\\"MeetingID\\\" FROM \\\"__mj\\\".\\\"MeetingParticipant\\\" mp WHERE mp.\\\"UserID\\\" = '{{UserID}}' AND mp.\\\"Role\\\" IN ('Host', 'CoHost') AND mp.\\\"BannedAt\\\" IS NULL))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "AFB4D3D0-F50C-49B2-824A-69444B2EEED9"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:57.132Z",
+      "checksum": "9b429b84cdbc84da1523864eb5bc0ebb49a96ca3b21758dd6235ef26e442b30d"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Meeting Waiting Room Entries - Host Writable Rows",
+      "Description": "Restricts admitting, denying, or deleting MJ: Meeting Waiting Room Entries to the parent Meeting Host or an unbanned CoHost.",
+      "FilterText": "([MeetingID] IN (SELECT [m].[ID] FROM [__mj].[Meeting] [m] WHERE [m].[HostUserID] = '{{UserID}}') OR [MeetingID] IN (SELECT [mp].[MeetingID] FROM [__mj].[MeetingParticipant] [mp] WHERE [mp].[UserID] = '{{UserID}}' AND [mp].[Role] IN (N'Host', N'CoHost') AND [mp].[BannedAt] IS NULL))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"MeetingID\\\" IN (SELECT m.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Meeting\\\" m WHERE m.\\\"HostUserID\\\" = '{{UserID}}') OR \\\"MeetingID\\\" IN (SELECT mp.\\\"MeetingID\\\" FROM \\\"__mj\\\".\\\"MeetingParticipant\\\" mp WHERE mp.\\\"UserID\\\" = '{{UserID}}' AND mp.\\\"Role\\\" IN ('Host', 'CoHost') AND mp.\\\"BannedAt\\\" IS NULL))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "B2E6EB65-6C8F-40B8-8440-FBEE99D49691"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:57.148Z",
+      "checksum": "96ec82c24500eb0779d22b428fa28f06ea519ac62efa0aa27946107be7645f98"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Meeting Recording Segments - Readable Rows",
+      "Description": "Allows reading MJ: Meeting Recording Segments only when the caller is HostUserID of the parent Meeting or an unbanned MeetingParticipant of that Meeting.",
+      "FilterText": "([MeetingID] IN (SELECT [m].[ID] FROM [__mj].[Meeting] [m] WHERE [m].[HostUserID] = '{{UserID}}') OR [MeetingID] IN (SELECT [mp].[MeetingID] FROM [__mj].[MeetingParticipant] [mp] WHERE [mp].[UserID] = '{{UserID}}' AND [mp].[BannedAt] IS NULL))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"MeetingID\\\" IN (SELECT m.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Meeting\\\" m WHERE m.\\\"HostUserID\\\" = '{{UserID}}') OR \\\"MeetingID\\\" IN (SELECT mp.\\\"MeetingID\\\" FROM \\\"__mj\\\".\\\"MeetingParticipant\\\" mp WHERE mp.\\\"UserID\\\" = '{{UserID}}' AND mp.\\\"BannedAt\\\" IS NULL))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "A6311887-5E0A-4B84-878B-7BCB40F6D2CC"
+    }
+  }
+]

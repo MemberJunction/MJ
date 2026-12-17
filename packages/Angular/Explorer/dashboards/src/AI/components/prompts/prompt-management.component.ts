@@ -369,6 +369,37 @@ export class PromptManagementComponent extends BaseResourceComponent implements 
     if (this.Data?.Configuration) {
       this.applyInitialState(this.Data.Configuration);
     }
+    this.applyQueryParams(this.GetQueryParams());
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params);
+    this.ApplyFilters();
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    if (typeof params['q'] === 'string') {
+      this.SearchTerm = params['q'];
+    }
+    if (typeof params['status'] === 'string' && params['status']) {
+      this.SelectedStatus = params['status'];
+    }
+    if (typeof params['category'] === 'string' && params['category']) {
+      this.SelectedCategory = params['category'];
+    }
+    const view = params['view'];
+    if (view === 'grid' || view === 'list' || view === 'priority-matrix') {
+      this.ViewMode = view;
+    }
+  }
+
+  private syncQueryParams(): void {
+    this.UpdateQueryParams({
+      q: this.SearchTerm.trim() ? this.SearchTerm : null,
+      status: this.SelectedStatus !== 'all' ? this.SelectedStatus : null,
+      category: this.SelectedCategory !== 'all' ? this.SelectedCategory : null,
+      view: this.ViewMode !== 'grid' ? this.ViewMode : null,
+    });
   }
 
   ngOnDestroy(): void {
@@ -464,6 +495,7 @@ export class PromptManagementComponent extends BaseResourceComponent implements 
    */
   private saveUserPreferencesDebounced(): void {
     if (!this.settingsLoaded) return; // Don't save during initial load
+    this.syncQueryParams();
     this.settingsPersistSubject.next();
   }
 

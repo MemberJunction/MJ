@@ -132,7 +132,7 @@
 .ps-model-detail .ps-step.done .pip {
   background: var(--mj-status-success, #15803d);
   border-color: var(--mj-status-success, #15803d);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-success);
 }
 .ps-model-detail .ps-stepper .ln {
   flex: 1;

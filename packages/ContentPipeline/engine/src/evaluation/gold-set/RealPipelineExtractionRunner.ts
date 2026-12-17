@@ -18,7 +18,9 @@
 import { readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { RegisterClass, UUIDSet } from '@memberjunction/global';
+import type { MJGraphExtractionEvaluationRunEntity } from '@memberjunction/core-entities';
+import { AIEngine } from '@memberjunction/aiengine';
+import { NormalizeUUID, RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { STRUCTURAL_TEXT_SEGMENTER_KEY } from '@memberjunction/ai-segmentation';
 import {
     BaseContentClassifier,
@@ -53,6 +55,8 @@ import {
     GraphStageUpsertStatus,
     IGraphOverlayStore,
 } from '../../stages/GraphStage.js';
+import { MAX_GRAPH_SECTION_CONCURRENCY } from '../../stages/GraphStageSectionExecutor.js';
+import { MAX_GRAPH_DOC_CONCURRENCY, RunWithBoundedConcurrency } from '../../BoundedConcurrency.js';
 import { SegmentStage } from '../../stages/SegmentStage.js';
 import { TagStage } from '../../stages/TagStage.js';
 import type {
@@ -62,12 +66,21 @@ import type {
     ExtractedEdge,
     GoldDocumentFixture,
     GoldSetCorpus,
+    GoldSetScorerOptions,
+    PersistedExtractionEvaluationSummary,
     RawDocumentExtractionOutput,
     RawSectionExtractionOutput,
 } from './GoldSetTypes.js';
+import { ScoreGoldSetExtraction } from './GoldSetScorer.js';
+import {
+    ComputeActiveDbPromptHash,
+    PersistExtractionEvaluationRun,
+} from './ExtractionEvaluationPersistence.js';
 import {
     EPHEMERAL_CONCEPT_ID_PREFIX,
+    GRAPH_EXTRACTION_PROMPT_NAME,
     type ExtractionModelTier,
+    type ResolvedExtractionTierConfig,
     ResolveExtractionTierConfig,
 } from './ModelTierConfig.js';
 
@@ -80,6 +93,72 @@ const RULE_MATCH_TAG_SCORE = 0.85; // Deterministic score assigned when a regex 
 const FALLBACK_TAG_SCORE = 0.75; // Lower score assigned to generic fallback 'Documentation' tag
 const DEFAULT_CONCEPT_MATCH_THRESHOLD = 0.82; // Standard Canon concept match threshold for evaluation runs
 const EVAL_GRAPH_ID = 'canon-wave0-real-eval-graph';
+// ResourceGuard: Overlaps Segment/Tag/Graph execution across gold-set documents without rate-limiting stalls.
+const DEFAULT_EVAL_DOCUMENT_CONCURRENCY = 4;
+// ResourceGuard: Parallelizes GraphStage LLM calls within long documents (e.g. 95-chunk guide).
+const DEFAULT_EVAL_SECTION_CONCURRENCY = 8;
+// ResourceGuard: Caps concurrent ExtractSection LLM calls across all documents to prevent vendor throttling.
+const DEFAULT_EVAL_MAX_CONCURRENT_MODEL_CALLS = 16;
+
+// ResourceGuard: Caps concurrent model calls across evaluation documents when configured higher than defaults.
+export const MAX_EVAL_CONCURRENT_MODEL_CALLS = 64; // Bounds simultaneous vendor calls during gold-set eval
+
+export type AsyncSlotRunner = <T>(work: () => Promise<T>) => Promise<T>;
+
+/**
+ * Creates a FIFO bounded-concurrency semaphore that transfers active slot ownership directly on
+ * waiter handoff so concurrent bursts never overshoot `maxConcurrent`.
+ */
+export function CreateAsyncSemaphore(maxConcurrent: number): AsyncSlotRunner {
+    if (
+        typeof maxConcurrent !== 'number' ||
+        !Number.isFinite(maxConcurrent) ||
+        !Number.isInteger(maxConcurrent) ||
+        maxConcurrent < 1
+    ) {
+        throw new Error(`Invalid MaxConcurrentModelCalls '${String(maxConcurrent)}': must be an integer >= 1.`);
+    }
+    const limit = maxConcurrent;
+    let active = 0;
+    const waiters: Array<() => void> = [];
+    return async <T>(work: () => Promise<T>): Promise<T> => {
+        if (active < limit) {
+            active++;
+        } else {
+            await new Promise<void>((resolve) => {
+                waiters.push(resolve);
+            });
+            // Slot ownership is handed off directly by the departing caller with `active` unchanged.
+        }
+        try {
+            return await work();
+        } finally {
+            const next = waiters.shift();
+            if (next) {
+                next();
+            } else {
+                active--;
+            }
+        }
+    };
+}
+
+function resolvePositiveIntOption(name: string, raw: number | undefined, fallback: number, max?: number): number {
+    if (raw === undefined) {
+        return fallback;
+    }
+    if (
+        typeof raw !== 'number' ||
+        !Number.isFinite(raw) ||
+        !Number.isInteger(raw) ||
+        raw < 1 ||
+        (max !== undefined && raw > max)
+    ) {
+        const bound = max !== undefined ? `between 1 and ${max}` : '>= 1';
+        throw new Error(`Invalid ${name} '${String(raw)}': must be an integer ${bound}.`);
+    }
+    return raw;
+}
 
 /** Broad domain topic keywords used by {@link DeterministicMarkdownKeywordClassifier} to assign document-level tags. */
 const DOCUMENT_TOPIC_RULES: ReadonlyArray<{ readonly Tag: string; readonly Pattern: RegExp }> = [
@@ -153,6 +232,29 @@ export interface RealPipelineRunOptions {
     readonly ExtractorName?: string;
     /** Optional per-document cost cap (USD) forwarded to `GraphOverlay.MaxCostPerRunUSD` (defaults to stage default). */
     readonly MaxCostPerRunUSD?: number;
+    /** Optional bound on concurrent documents processed in parallel (defaults to 4 when no cost cap is set, else 1). */
+    readonly MaxDocumentConcurrency?: number;
+    /** Optional bound on concurrent sections extracted per document (defaults to 8 when no cost cap is set, else 1). */
+    readonly MaxSectionConcurrency?: number;
+    /** Optional global cap on simultaneous `ExtractSection` calls across all documents (defaults to 16). */
+    readonly MaxConcurrentModelCalls?: number;
+    /**
+     * Whether to persist the scored run into `MJ: Graph Extraction Evaluation Runs` and
+     * `MJ: Graph Extraction Evaluation Items` via {@link PersistExtractionEvaluationRun} (A68).
+     * Defaults to `true` for real Database-provider runs with a resolved model tier/configuration
+     * (and no custom `ModelExtractor`), and `false` for offline/mocked runs unless explicitly enabled.
+     */
+    readonly PersistEvaluationRun?: boolean;
+    /** Optional `GraphID` to associate with the persisted evaluation run (`null` for corpus-wide runs). */
+    readonly GraphID?: string | null;
+    /** Optional `ScheduledJobRunID` recorded on the persisted evaluation run. */
+    readonly ScheduledJobRunID?: string | null;
+    /** Optional `AuditRequestID` recorded on the persisted evaluation run. */
+    readonly AuditRequestID?: string | null;
+    /** Optional scorer options used when scoring before persistence (defaults to excluding provenance edges). */
+    readonly ScorerOptions?: GoldSetScorerOptions;
+    /** Optional explicit `PromptHash` used ONLY for offline/mocked runs when no DB prompt template exists. */
+    readonly PromptHash?: string;
 }
 
 /**
@@ -203,11 +305,12 @@ export class DeterministicMarkdownKeywordClassifier extends BaseContentClassifie
  */
 class RecordingGraphModelExtractor implements IGraphModelExtractor {
     private readonly inner: IGraphModelExtractor;
-    public readonly RawSections: RawSectionExtractionOutput[] = [];
-    public readonly PromptRunIDs: string[] = [];
+    private readonly runWithSlot: AsyncSlotRunner;
+    private readonly entries: Array<{ readonly Sequence: number; readonly Section: RawSectionExtractionOutput }> = [];
 
-    public constructor(inner: IGraphModelExtractor) {
+    public constructor(inner: IGraphModelExtractor, runWithSlot: AsyncSlotRunner) {
         this.inner = inner;
+        this.runWithSlot = runWithSlot;
     }
 
     public async CanResolveModel(
@@ -217,25 +320,41 @@ class RecordingGraphModelExtractor implements IGraphModelExtractor {
     }
 
     public async ExtractSection(request: ExtractSectionConceptsRequest): Promise<ExtractSectionConceptsResult> {
-        const result = await this.inner.ExtractSection(request);
+        const result = await this.runWithSlot(() => this.inner.ExtractSection(request));
         const promptRunID = result.PromptRunID ?? null;
-        if (promptRunID && !this.PromptRunIDs.includes(promptRunID)) {
-            this.PromptRunIDs.push(promptRunID);
-        }
-        this.RawSections.push({
-            SectionID: request.Section.SectionID,
-            PromptRunID: promptRunID,
-            CostUSD: result.CostUSD ?? null,
-            ModelResolved: result.ModelResolved,
-            Concepts: result.Concepts,
-            Edges: result.Edges,
-            ...(result.RejectedEntryCount !== undefined ? { RejectedEntryCount: result.RejectedEntryCount } : {}),
-            ...(result.RejectionReasons && result.RejectionReasons.length > 0
-                ? { RejectionReasons: [...result.RejectionReasons] }
-                : {}),
-            ...(result.ExtractionFailed !== undefined ? { ExtractionFailed: result.ExtractionFailed } : {}),
+        this.entries.push({
+            Sequence: request.Section.Sequence,
+            Section: {
+                SectionID: request.Section.SectionID,
+                PromptRunID: promptRunID,
+                CostUSD: result.CostUSD ?? null,
+                ModelResolved: result.ModelResolved,
+                Concepts: result.Concepts,
+                Edges: result.Edges,
+                ...(result.RejectedEntryCount !== undefined ? { RejectedEntryCount: result.RejectedEntryCount } : {}),
+                ...(result.RejectionReasons && result.RejectionReasons.length > 0
+                    ? { RejectionReasons: [...result.RejectionReasons] }
+                    : {}),
+                ...(result.ExtractionFailed !== undefined ? { ExtractionFailed: result.ExtractionFailed } : {}),
+            },
         });
         return result;
+    }
+
+    public GetOrderedSections(): RawSectionExtractionOutput[] {
+        return [...this.entries]
+            .sort((a, b) => a.Sequence - b.Sequence)
+            .map((e) => e.Section);
+    }
+
+    public GetOrderedPromptRunIDs(): string[] {
+        const ids: string[] = [];
+        for (const section of this.GetOrderedSections()) {
+            if (section.PromptRunID && !ids.includes(section.PromptRunID)) {
+                ids.push(section.PromptRunID);
+            }
+        }
+        return ids;
     }
 }
 
@@ -327,23 +446,56 @@ export async function RunRealPipelineExtraction(
     // Ensure classifier registration is retained by bundlers
     void DeterministicMarkdownKeywordClassifier;
 
+    const startedAt = new Date();
     const segmentStage = new SegmentStage();
     const tagStage = new TagStage();
     const graphStage = new GraphStage();
 
     const contextUser = options.ContextUser ?? createOfflineEvalUser();
     const provider = options.Provider ?? createOfflineEvalProvider();
-    const resolvedTierConfig =
-        !options.AIConfigurationID && options.ModelTier
-            ? await ResolveExtractionTierConfig(options.ModelTier, contextUser, provider)
-            : null;
-    const effectiveOptions: RealPipelineRunOptions = resolvedTierConfig
-        ? { ...options, AIConfigurationID: resolvedTierConfig.ConfigurationID }
-        : options;
-    const documents: CandidateDocumentExtraction[] = [];
-    const rawModelOutputs: RawDocumentExtractionOutput[] = [];
+    const isDatabaseProvider = provider.ProviderType === 'Database';
+    const shouldPersist =
+        options.PersistEvaluationRun === true ||
+        (options.PersistEvaluationRun !== false &&
+            isDatabaseProvider &&
+            !options.ModelExtractor &&
+            Boolean(options.ModelTier || options.AIConfigurationID));
 
-    for (const doc of corpus.Documents) {
+    const resolvedTierConfig: ResolvedExtractionTierConfig | null = options.ModelTier
+        ? !options.AIConfigurationID || shouldPersist
+            ? await ResolveExtractionTierConfig(options.ModelTier, contextUser, provider)
+            : null
+        : null;
+    const effectiveConfigID = options.AIConfigurationID ?? resolvedTierConfig?.ConfigurationID ?? null;
+    const effectiveOptions: RealPipelineRunOptions = effectiveConfigID
+        ? { ...options, AIConfigurationID: effectiveConfigID }
+        : options;
+    const hasCostCap = typeof effectiveOptions.MaxCostPerRunUSD === 'number';
+    const docConcurrency = resolvePositiveIntOption(
+        'MaxDocumentConcurrency',
+        effectiveOptions.MaxDocumentConcurrency,
+        hasCostCap ? 1 : DEFAULT_EVAL_DOCUMENT_CONCURRENCY,
+        MAX_GRAPH_DOC_CONCURRENCY,
+    );
+    const sectionConcurrency = resolvePositiveIntOption(
+        'MaxSectionConcurrency',
+        effectiveOptions.MaxSectionConcurrency,
+        hasCostCap ? 1 : DEFAULT_EVAL_SECTION_CONCURRENCY,
+        MAX_GRAPH_SECTION_CONCURRENCY,
+    );
+    const maxConcurrentModelCalls = resolvePositiveIntOption(
+        'MaxConcurrentModelCalls',
+        effectiveOptions.MaxConcurrentModelCalls,
+        DEFAULT_EVAL_MAX_CONCURRENT_MODEL_CALLS,
+        MAX_EVAL_CONCURRENT_MODEL_CALLS,
+    );
+    const runWithSlot = CreateAsyncSemaphore(maxConcurrentModelCalls);
+    const sharedModelExtractor: IGraphModelExtractor =
+        effectiveOptions.ModelExtractor ?? new ManagedPromptConceptSynthesizer();
+
+    const documents = new Array<CandidateDocumentExtraction>(corpus.Documents.length);
+    const rawModelOutputs = new Array<RawDocumentExtractionOutput>(corpus.Documents.length);
+    await RunWithBoundedConcurrency(corpus.Documents, docConcurrency, async (doc, docIdx) => {
         const rawMarkdown = loadDocumentMarkdown(doc, effectiveOptions.RepoRoot);
         const { Candidate, RawOutput } = await runThreeStagesForDocument(
             doc,
@@ -354,24 +506,257 @@ export async function RunRealPipelineExtraction(
             contextUser,
             provider,
             effectiveOptions,
+            sharedModelExtractor,
+            runWithSlot,
+            sectionConcurrency,
         );
-        documents.push(Candidate);
-        rawModelOutputs.push(RawOutput);
-    }
+        documents[docIdx] = Candidate;
+        rawModelOutputs[docIdx] = RawOutput;
+    });
 
-    return {
-        ExtractorName:
-            effectiveOptions.ExtractorName ??
-            (effectiveOptions.ModelExtractor
-                ? 'Wave1b-ModelExtractor'
-                : effectiveOptions.ModelTier
-                  ? `Wave1b-${effectiveOptions.ModelTier}`
-                  : effectiveOptions.AIConfigurationID
-                    ? 'Wave1b-ManagedPrompt'
-                    : 'Wave1b-UnconfiguredSkip'),
+    const completedAt = new Date();
+    const extractorName =
+        effectiveOptions.ExtractorName ??
+        (effectiveOptions.ModelExtractor
+            ? 'Wave1b-ModelExtractor'
+            : effectiveOptions.ModelTier
+              ? `Wave1b-${effectiveOptions.ModelTier}`
+              : effectiveOptions.AIConfigurationID
+                ? 'Wave1b-ManagedPrompt'
+                : 'Wave1b-UnconfiguredSkip');
+
+    const candidateSet: CandidateExtractionSet = {
+        ExtractorName: extractorName,
         Documents: documents,
         GlobalSameAsLinks: [],
         RawModelOutputs: rawModelOutputs,
+    };
+
+    if (!shouldPersist) {
+        return candidateSet;
+    }
+
+    const allSkipped = candidateSet.Documents.length > 0 && candidateSet.Documents.every((d) => d.GraphStageStatus === 'Skipped');
+    let configResolved = Boolean(resolvedTierConfig) || !effectiveConfigID;
+    if (!configResolved && isDatabaseProvider && effectiveConfigID) {
+        await AIEngine.Instance.Config(false, contextUser, provider);
+        const targetCfg = NormalizeUUID(effectiveConfigID);
+        configResolved =
+            AIEngine.Instance.Configurations.some((c) => NormalizeUUID(c.ID) === targetCfg) ||
+            AIEngine.Instance.PromptModels.some((pm) => Boolean(pm.ConfigurationID && NormalizeUUID(pm.ConfigurationID) === targetCfg));
+    }
+    if (allSkipped || !configResolved) {
+        if (options.PersistEvaluationRun === true) {
+            throw new Error(
+                `RunRealPipelineExtraction: PersistEvaluationRun=true cannot persist when ${
+                    allSkipped ? 'all documents were skipped' : `AI configuration '${effectiveConfigID}' does not resolve in AIEngine`
+                }.`,
+            );
+        }
+        return candidateSet;
+    }
+
+    const persistedSummary = await persistRealPipelineEvaluationRun({
+        Corpus: corpus,
+        CandidateSet: candidateSet,
+        Options: effectiveOptions,
+        ResolvedTierConfig: resolvedTierConfig,
+        StartedAt: startedAt,
+        CompletedAt: completedAt,
+        ContextUser: contextUser,
+        Provider: provider,
+    });
+
+    return {
+        ...candidateSet,
+        PersistedEvaluation: persistedSummary,
+    };
+}
+
+async function resolveExtractionPromptMetadata(params: {
+    readonly ResolvedTierConfig: ResolvedExtractionTierConfig | null;
+    readonly AIConfigurationID: string | null;
+    readonly ExplicitPromptHash: string | undefined;
+    readonly ContextUser: UserInfo;
+    readonly Provider: IMetadataProvider;
+}): Promise<{
+    readonly PromptID: string | null;
+    readonly AIConfigurationID: string | null;
+    readonly EffortLevel: number | null;
+    readonly PromptHash: string;
+}> {
+    const {
+        ResolvedTierConfig: tierCfg,
+        AIConfigurationID: explicitConfigId,
+        ExplicitPromptHash: explicitHash,
+        ContextUser: contextUser,
+        Provider: provider,
+    } = params;
+
+    if (tierCfg) {
+        const promptHash = await ComputeActiveDbPromptHash(tierCfg.PromptID, contextUser, provider);
+        return {
+            PromptID: tierCfg.PromptID,
+            AIConfigurationID: explicitConfigId ?? tierCfg.ConfigurationID,
+            EffortLevel: tierCfg.PrimaryBinding.EffortLevel,
+            PromptHash: promptHash,
+        };
+    }
+
+    if (provider.ProviderType === 'Database') {
+        await AIEngine.Instance.Config(false, contextUser, provider);
+        const targetPromptName = GRAPH_EXTRACTION_PROMPT_NAME.toLowerCase();
+        const prompt = AIEngine.Instance.Prompts.find(
+            (p) => p.Name.trim().toLowerCase() === targetPromptName && p.Status === 'Active',
+        );
+        if (prompt) {
+            const promptModels =
+                AIEngine.Instance.PromptModelsByPromptID.get(NormalizeUUID(prompt.ID)) ??
+                AIEngine.Instance.PromptModelsByPromptID.get(prompt.ID) ??
+                [];
+            const matching = promptModels
+                .filter(
+                    (pm) =>
+                        pm.Status === 'Active' &&
+                        (explicitConfigId
+                            ? Boolean(pm.ConfigurationID && UUIDsEqual(pm.ConfigurationID, explicitConfigId))
+                            : pm.ConfigurationID == null),
+                )
+                .sort((a, b) => (b.Priority ?? 0) - (a.Priority ?? 0));
+            const primary = matching[0];
+            const promptHash = await ComputeActiveDbPromptHash(prompt.ID, contextUser, provider);
+            return {
+                PromptID: prompt.ID,
+                AIConfigurationID: explicitConfigId ?? primary?.ConfigurationID ?? null,
+                EffortLevel: primary?.EffortLevel ?? null,
+                PromptHash: promptHash,
+            };
+        }
+    }
+
+    return {
+        PromptID: null,
+        AIConfigurationID: explicitConfigId,
+        EffortLevel: null,
+        PromptHash: explicitHash ?? '',
+    };
+}
+
+async function persistRealPipelineEvaluationRun(params: {
+    readonly Corpus: RealPipelineGoldCorpus;
+    readonly CandidateSet: CandidateExtractionSet;
+    readonly Options: RealPipelineRunOptions;
+    readonly ResolvedTierConfig: ResolvedExtractionTierConfig | null;
+    readonly StartedAt: Date;
+    readonly CompletedAt: Date;
+    readonly ContextUser: UserInfo;
+    readonly Provider: IMetadataProvider;
+}): Promise<PersistedExtractionEvaluationSummary> {
+    const {
+        Corpus: corpus,
+        CandidateSet: candidateSet,
+        Options: options,
+        ResolvedTierConfig: tierCfg,
+        StartedAt: startedAt,
+        CompletedAt: completedAt,
+        ContextUser: contextUser,
+        Provider: provider,
+    } = params;
+
+    const promptMeta = await resolveExtractionPromptMetadata({
+        ResolvedTierConfig: tierCfg,
+        AIConfigurationID: options.AIConfigurationID ?? null,
+        ExplicitPromptHash: options.PromptHash,
+        ContextUser: contextUser,
+        Provider: provider,
+    });
+
+    const allPromptRunIDs: string[] = [];
+    const seenPromptRunIDs = new Set<string>();
+    const promptRunIDsByDocument = new Map<string, string[]>();
+
+    const registerPromptRunId = (docId: string, rawId: string | null | undefined): void => {
+        const trimmed = typeof rawId === 'string' ? rawId.trim() : '';
+        if (!trimmed) {
+            return;
+        }
+        const key = trimmed.toLowerCase();
+        if (!seenPromptRunIDs.has(key)) {
+            seenPromptRunIDs.add(key);
+            allPromptRunIDs.push(trimmed);
+        }
+        let docList = promptRunIDsByDocument.get(docId);
+        if (!docList) {
+            docList = [];
+            promptRunIDsByDocument.set(docId, docList);
+        }
+        if (!docList.some((existing) => existing.toLowerCase() === key)) {
+            docList.push(trimmed);
+        }
+    };
+
+    for (const doc of candidateSet.Documents) {
+        for (const id of doc.PromptRunIDs ?? []) {
+            registerPromptRunId(doc.DocumentID, id);
+        }
+    }
+    for (const rawDoc of candidateSet.RawModelOutputs ?? []) {
+        for (const section of rawDoc.Sections) {
+            registerPromptRunId(rawDoc.DocumentID, section.PromptRunID);
+        }
+    }
+
+    const scorerOptions: GoldSetScorerOptions = options.ScorerOptions ?? {
+        ExcludeProvenanceEdgeTypes: ['SourcedFrom', 'Mentions'],
+    };
+    const scoreReport = ScoreGoldSetExtraction(corpus, candidateSet, scorerOptions);
+    const tier: MJGraphExtractionEvaluationRunEntity['Tier'] =
+        options.ModelTier === 'STRONG'
+            ? 'Strong'
+            : options.ModelTier === 'DRAFT'
+              ? 'Draft'
+              : options.ModelExtractor
+                ? 'Replay'
+                : 'Draft';
+
+    const persisted = await PersistExtractionEvaluationRun(
+        {
+            ScoreReport: scoreReport,
+            Corpus: corpus,
+            Tier: tier,
+            GraphID: options.GraphID ?? null,
+            AIConfigurationID: promptMeta.AIConfigurationID,
+            PromptID: promptMeta.PromptID,
+            PromptHash: promptMeta.PromptHash,
+            EffortLevel: promptMeta.EffortLevel,
+            ScheduledJobRunID: options.ScheduledJobRunID ?? null,
+            AuditRequestID: options.AuditRequestID ?? null,
+            StartedAt: startedAt,
+            CompletedAt: completedAt,
+            PromptRunIDs: allPromptRunIDs,
+            PromptRunIDsByDocument: promptRunIDsByDocument,
+            AdditionalDetails: {
+                extractorName: candidateSet.ExtractorName,
+                modelTier: options.ModelTier ?? null,
+                scorerOptions,
+            },
+        },
+        contextUser,
+        provider,
+    );
+
+    return {
+        EvaluationRunID: persisted.EvaluationRunID,
+        ItemCount: persisted.ItemCount,
+        Tier: tier,
+        PromptID: promptMeta.PromptID,
+        AIConfigurationID: promptMeta.AIConfigurationID,
+        EffortLevel: promptMeta.EffortLevel,
+        PromptHash: promptMeta.PromptHash,
+        ModelCallCount: persisted.Totals.ModelCallCount,
+        TotalCostUSD: persisted.Totals.TotalCostUSD,
+        CostUnknown: persisted.Totals.CostUnknown,
+        PromptRunIDs: persisted.Totals.PromptRunIDs,
     };
 }
 
@@ -394,14 +779,15 @@ async function runThreeStagesForDocument(
     contextUser: UserInfo,
     provider: IMetadataProvider,
     options: RealPipelineRunOptions,
+    sharedModelExtractor: IGraphModelExtractor,
+    runWithSlot: AsyncSlotRunner,
+    sectionConcurrency: number,
 ): Promise<{ readonly Candidate: CandidateDocumentExtraction; readonly RawOutput: RawDocumentExtractionOutput }> {
     const store = new RealPipelineEvalOverlayStore(
         doc.ExistingConcepts ?? [],
         doc.GroundingTargets ?? [],
     );
-    const underlyingExtractor: IGraphModelExtractor =
-        options.ModelExtractor ?? new ManagedPromptConceptSynthesizer();
-    const recorder = new RecordingGraphModelExtractor(underlyingExtractor);
+    const recorder = new RecordingGraphModelExtractor(sharedModelExtractor, runWithSlot);
 
     const record = new WorkingRecord(
         new WorkingRecordIdentity('Content Item', `canon-eval://${doc.DocumentID}`, doc.DocumentID),
@@ -418,6 +804,7 @@ async function runThreeStagesForDocument(
         Configuration: {
             SegmenterKey: STRUCTURAL_TEXT_SEGMENTER_KEY,
             ClassifierKey: DETERMINISTIC_MARKDOWN_KEYWORD_CLASSIFIER,
+            GraphMaxSectionConcurrency: sectionConcurrency,
             GraphOverlay: {
                 Enabled: true,
                 GraphID: EVAL_GRAPH_ID,
@@ -456,20 +843,22 @@ async function runThreeStagesForDocument(
         throw new Error(`GraphStage failed for '${doc.DocumentID}': ${graphOutcome.Message ?? 'unknown error'}`);
     }
 
+    const orderedRawSections = recorder.GetOrderedSections();
+    const orderedPromptRunIDs = recorder.GetOrderedPromptRunIDs();
     const summary = record.GetExtension<GraphStageExecutionSummary>(GRAPH_STAGE, 'summary');
     const candidate = convertGraphSummaryToCandidate(
         doc,
         summary,
         graphOutcome.Status,
         graphOutcome.Message,
-        recorder.RawSections,
-        recorder.PromptRunIDs,
+        orderedRawSections,
+        orderedPromptRunIDs,
     );
     return {
         Candidate: candidate,
         RawOutput: {
             DocumentID: doc.DocumentID,
-            Sections: recorder.RawSections,
+            Sections: orderedRawSections,
         },
     };
 }

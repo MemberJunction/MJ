@@ -39,7 +39,7 @@
           <!-- Overview View — title + Refresh + Generate New Key now live in the page chrome above. -->
           @if (CurrentView === 'overview') {
             <!-- Health Score Banner -->
-            <div class="health-banner" [ngClass]="getHealthClass()">
+            <div class="health-banner" [ngClass]="GetHealthClass()">
               <div class="health-score-container">
                 <div class="health-score-ring">
                   <svg viewBox="0 0 36 36" class="circular-chart">
@@ -48,18 +48,20 @@
                                        a 15.9155 15.9155 0 0 1 0 31.831
                                        a 15.9155 15.9155 0 0 1 0 -31.831"
                       />
-                    <path class="circle"
-                      [attr.stroke-dasharray]="getHealthScore() + ', 100'"
-                                    d="M18 2.0845
-                                       a 15.9155 15.9155 0 0 1 0 31.831
-                                       a 15.9155 15.9155 0 0 1 0 -31.831"
-                      />
+                    @if (GetHealthScore() !== null) {
+                      <path class="circle"
+                        [attr.stroke-dasharray]="GetHealthScore() + ', 100'"
+                                      d="M18 2.0845
+                                         a 15.9155 15.9155 0 0 1 0 31.831
+                                         a 15.9155 15.9155 0 0 1 0 -31.831"
+                        />
+                    }
                   </svg>
-                  <div class="health-score-value">{{getHealthScore()}}</div>
+                  <div class="health-score-value">{{ GetHealthScore() ?? '—' }}</div>
                 </div>
               </div>
               <div class="health-info">
-                <div class="health-label">{{getHealthLabel()}}</div>
+                <div class="health-label">{{ GetHealthLabel() }}</div>
                 <div class="health-details">
                   @if (ExpiredKeys > 0) {
                     <mj-badge class="health-alert" Tone="error" Variant="subtle" Size="sm" Pill [Interactive]="true" (Activated)="showListView('expired')">
@@ -76,7 +78,9 @@
                       {{NeverUsedKeys}} never used
                     </mj-badge>
                   }
-                  @if (ExpiredKeys === 0 && ExpiringSoonCount === 0 && NeverUsedKeys === 0) {
+                  @if (TotalKeys === 0) {
+                    <span class="health-empty-text">Health is scored once the first key is generated.</span>
+                  } @else if (ExpiredKeys === 0 && ExpiringSoonCount === 0 && NeverUsedKeys === 0) {
                     <mj-badge class="health-ok" Tone="success" Variant="subtle" Size="sm" Icon="check" Pill>
                       All keys healthy
                     </mj-badge>

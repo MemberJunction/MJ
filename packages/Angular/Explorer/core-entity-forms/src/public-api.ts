@@ -8,6 +8,8 @@ export * from './lib/custom/custom-forms.module';
 // Custom entity form components (must be individually exported for manifest builder)
 export { MJEntityFormComponentExtended } from './lib/custom/Entities/entity-form.component';
 export { MJFileFormComponentExtended } from './lib/custom/Files/file-form.component';
+export { MJContentItemFormComponentExtended, LoadMJContentItemFormComponentExtended } from './lib/custom/ContentItems/content-item-form.component';
+export { MJContentSourceFormComponentExtended, LoadMJContentSourceFormComponentExtended } from './lib/custom/ContentSources/content-source-form.component';
 export { MJEntityActionFormComponentExtended } from './lib/custom/EntityActions/entityaction.form.component';
 export { MJTemplateFormComponentExtended } from './lib/custom/Templates/templates-form.component';
 export { MJAIPromptFormComponentExtended } from './lib/custom/AIPrompts/ai-prompt-form.component';
@@ -32,6 +34,8 @@ export { MJRubricEvaluationFormComponentExtended, RubricEvaluationComparePanel, 
 export { MJRubricScaleFormComponentExtended, RubricScaleFormPolicy, RubricScaleLevelsPanel } from './lib/custom/Rubrics/scale-form.component';
 export { MJAIAgentRubricFormComponentExtended, MJRubricBandFormComponentExtended, MJRubricCategoryFormComponentExtended, MJRubricCriterionFormComponentExtended, MJRubricEvaluationScoreFormComponentExtended, MJRubricScaleLevelFormComponentExtended, MJRubricVersionFormComponentExtended, RubricVersionFormPolicy, RubricVersionSummaryPanel } from './lib/custom/Rubrics/record-forms.component';
 export { MLModelFormComponentExtended, LoadMLModelFormComponentExtended, MLModelFormPolicy } from './lib/custom/MLModels/ml-model-form.component';
+export { MJBrandKitFormComponentExtended, LoadMJBrandKitFormComponentExtended, MJBrandKitFormPolicy } from './lib/custom/BrandKits/brand-kit-form.component';
+export { MJSplitTestFormComponentExtended, LoadMJSplitTestFormComponentExtended, MJSplitTestFormPolicy } from './lib/custom/SplitTests/split-test-form.component';
 export { RecordProcessFormComponentExtended, LoadRecordProcessFormComponentExtended, RecordProcessFormPolicy } from './lib/custom/RecordProcesses/record-process-form.component';
 export { PSModelDetailComponent } from './lib/custom/MLModels/ps-model-detail.component';
 export type { PSOpenRecordRequest, PSInitiatorLink } from './lib/custom/MLModels/ps-model-detail-events';

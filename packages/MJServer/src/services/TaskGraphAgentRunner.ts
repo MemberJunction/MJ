@@ -254,15 +254,15 @@ export class TaskGraphAgentRunner implements TaskAgentRunner {
 
     /**
      * Who the agent runs as. The dispatcher already decided (`ContextUser`), and when the graph carries
-     * the caller's tenant context it handed over a per-task clone stamped with it: that clone is never
-     * swapped for the shared cached user, which carries no tenant.
+     * the caller's tenant context or API-key scope it handed over a per-task clone stamped with them:
+     * that clone is never swapped for the shared cached user, which carries neither.
      */
     private resolveActingUser(
         ownerUserId: string | null | undefined,
         contextUser: UserInfo,
         env: TaskSecurityEnvelope | undefined,
     ): UserInfo {
-        if (!ownerUserId || UUIDsEqual(ownerUserId, contextUser.ID) || env?.CallerTenantContext) {
+        if (!ownerUserId || UUIDsEqual(ownerUserId, contextUser.ID) || env?.CallerTenantContext || env?.CallerAPIKeyScope) {
             return contextUser;
         }
         try {
@@ -511,6 +511,7 @@ export async function TaskGraphEnvelopeRunParams(
     const removals = env.IsRunTainted ? await taintedActionRemovals(actingUser) : [];
     return {
         SecurityEnvelope: env,
+        ...(env.UntrustedExternalSender === true ? { UntrustedExternalSender: true } : {}),
         ...(env.BoundActionParams ? { boundActionParams: structuredClone(env.BoundActionParams) } : {}),
         ...(audienceParam ? { Audience: audienceParam } : {}),
         ...(scope?.PrimaryScopeEntityName ? { PrimaryScopeEntityName: scope.PrimaryScopeEntityName } : {}),

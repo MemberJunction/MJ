@@ -13,7 +13,7 @@ import { resolve } from 'path';
  */
 describe('message-item template — assistant identity contract', () => {
   const html = readFileSync(resolve(__dirname, '../lib/components/message/message-item.component.html'), 'utf8');
-  const css = readFileSync(resolve(__dirname, '../lib/components/message/message-item.component.css'), 'utf8');
+  const css = readFileSync(resolve(__dirname, '../lib/components/message/message-row.css'), 'utf8');
 
   it('the AI avatar renders the guarded image when set, else the icon', () => {
     expect(html).toContain('@if (effectiveAssistantAvatarUrl)');

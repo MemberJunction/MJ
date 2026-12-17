@@ -481,7 +481,7 @@ describe('Slice 1.2: Graph-Scoped Concept Lookups By Name', () => {
         });
 
         it('Finding 66: unscoped default scope only includes active Canon graphs the caller can read, and returns NoMatch with no names when none are readable', async () => {
-            await setupProvider();
+            await setupProvider(undefined, { 'MJ: Graphs': { ReadRoles: 'all', RowFiltered: true } });
             // Hide Sales and MJ Canon graph rows from analyst so only Finance is readable
             provider.HiddenFor[analyst.ID] = [`MJ: Graphs|${GRAPH_SALES_ID}`, `MJ: Graphs|${IDS.GraphCanon}`];
 

@@ -157,18 +157,55 @@ function closeIsFollowedBySuffix(line: string, closeAt: number, suffixes: readon
 }
 
 /**
- * The save- or delete-failure message a caller may see (direct or through a transaction group): unchanged when field-level security withholds no
- * column of this entity from them, otherwise without the executed SQL (see
- * {@link StripExecutedSQL}) and with constraint values removed (see {@link RedactConstraintValues}). The full message still belongs in the server log.
+ * The save- or delete-failure message a caller may see (direct or through a transaction group).
+ *
+ * The executed SQL never reaches the caller, whoever they are: a save's SQL names every column it
+ * writes and can carry literal values, including the full-record JSON written to the audit trail.
+ * It is removed (see {@link StripExecutedSQL}) along with the provider's "Error executing SQL"
+ * wrapper (see {@link UnwrapSQLExecutionError}), leaving the database's own message. When
+ * field-level security withholds any column of this entity from the caller, the constraint values
+ * that message echoes are removed too (see {@link RedactConstraintValues}).
+ *
+ * The full message still belongs in the server log; callers of this function log it themselves.
  */
 export function SaveErrorMessageForUser(message: string, entityInfo: EntityInfo, user: UserInfo | undefined): string {
+    const withoutSQL = UnwrapSQLExecutionError(StripExecutedSQL(message));
     if (!entityInfo?.FieldLevelSecurityApplies) {
-        return message;
+        return withoutSQL;
     }
     if (user && entityInfo.GetDeniedReadFields(user).size === 0) {
+        return withoutSQL;
+    }
+    return RedactConstraintValues(withoutSQL);
+}
+
+/** The lead-in a provider puts before the database's own message when a statement fails. */
+const SQL_EXECUTION_ERROR_LEAD_IN = 'Error executing SQL';
+/** The label the database's own message carries inside that wrapper. */
+const SQL_EXECUTION_ERROR_LABEL = 'Error: ';
+
+/**
+ * Removes the provider's `Error executing SQL` / `Error: ` wrapper around a database error, so
+ * `"Error executing SQL\n    Error: Violation of …"` reads `"Violation of …"`. Text before the
+ * wrapper (such as a transaction group's "Transaction rolled back due to operation failure: ")
+ * and after the database's message is kept. A message without the wrapper comes back unchanged.
+ */
+export function UnwrapSQLExecutionError(message: string): string {
+    if (!message) {
         return message;
     }
-    return RedactConstraintValues(StripExecutedSQL(message));
+    const leadAt = message.indexOf(SQL_EXECUTION_ERROR_LEAD_IN);
+    if (leadAt < 0) {
+        return message;
+    }
+    let at = leadAt + SQL_EXECUTION_ERROR_LEAD_IN.length;
+    while (at < message.length && /\s/.test(message[at])) {
+        at++;
+    }
+    if (!message.startsWith(SQL_EXECUTION_ERROR_LABEL, at)) {
+        return message;
+    }
+    return message.slice(0, leadAt) + message.slice(at + SQL_EXECUTION_ERROR_LABEL.length);
 }
 
 /**
@@ -193,6 +230,19 @@ export function StripExecutedSQL(message: string): string {
         }
     }
     return cut < message.length ? message.slice(0, cut).trimEnd() : message;
+}
+
+/**
+ * True when the message carries SQL a provider appended to a failed statement: the
+ * `Error executing SQL` wrapper (with its `Query:` / `Parameters:` lines) or a save error's inline
+ * SQL. Lets a general-purpose error filter strip only messages that are known to carry SQL, so
+ * unrelated text that happens to have a line starting with `Query:` is left alone.
+ */
+export function ContainsExecutedSQL(message: string): boolean {
+    if (!message) {
+        return false;
+    }
+    return message.includes(SQL_EXECUTION_ERROR_LEAD_IN) || INLINE_SQL_LEAD_INS.some((leadIn) => message.includes(leadIn));
 }
 
 /** Lead-ins after which a provider save error carries the executed SQL on the same line. */

@@ -58,10 +58,10 @@ export function MapFilterFieldType(field: EntityFieldInfo): FilterFieldType {
  */
 export function BuildFilterFields(
   entity: EntityInfo,
-  activeFieldNames: Set<string>,
+  activeFieldNames: ReadonlySet<string>,
   advancedMode: boolean = false
 ): FilterFieldInfo[] {
-  return entity.Fields
+  return (entity.Fields ?? [])
     .filter(f => !f.IsBinaryFieldType)
     .filter(f => advancedMode || !f.Name.startsWith('__mj_') || activeFieldNames.has(f.Name.toLowerCase()))
     .map(field => ({

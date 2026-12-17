@@ -22,6 +22,7 @@ import {
     WidgetDiscoveryMetadata,
 } from '@memberjunction/ng-dashboard-viewer';
 import { NavigationService } from '@memberjunction/ng-shared';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import type { PrimitiveTone } from '@memberjunction/ui-primitives-core';
 import {
     MJBadgeComponent,
@@ -72,7 +73,7 @@ function formatByteSize(bytes: number): string {
  * local cache efficiency, telemetry insights, and recent error log signals across
  * `home`, `dashboard`, and `tray` surfaces.
  */
-@RegisterClass(BaseDashboardPart, SYSTEM_HEALTH_WIDGET_CLASS)
+@RegisterClass(BaseDashboardPart, 'SystemHealthWidget')
 @Component({
     standalone: true,
     selector: 'mj-system-health-widget',
@@ -91,6 +92,7 @@ function formatByteSize(bytes: number): string {
         MJRowContentDirective,
         MJRowTrailingDirective,
         MJIconComponent,
+        MJButtonDirective,
     ],
 })
 export class SystemHealthWidgetComponent extends BaseDashboardPart {

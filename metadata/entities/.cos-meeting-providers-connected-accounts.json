@@ -1,0 +1,96 @@
+[
+  {
+    "_comments": [
+      "Server-only encrypted OAuth token vault: typed entity class remains generated for server System access (IncludeInAPI=true) with AllowCreateAPI/AllowUpdateAPI/AllowDeleteAPI enabled so System BaseEntity.Save()/Delete() can persist/purge tokens via DatabaseProviderBase, while AllowAllRowsAPI=false, AllowUserSearchAPI=false, AllowCaching=false, TrackRecordChanges=false, zero non-System EntityPermissions, strict-deny Native DB RLS, and MJUserConnectedAccountTokenEntityServer System-only guards block every non-System caller.",
+      "EncryptedTokenJSON uses Base Encryption Key with AllowDecryptInAPI=false and SendEncryptedValue=false so tokens are never decrypted or exposed through any API."
+    ],
+    "fields": {
+      "Name": "MJ: User Connected Account Tokens",
+      "IncludeInAPI": true,
+      "AllowAllRowsAPI": false,
+      "AllowCreateAPI": true,
+      "AllowUpdateAPI": true,
+      "AllowDeleteAPI": true,
+      "AllowUserSearchAPI": false,
+      "AllowCaching": false,
+      "TrustServerCacheCompletely": false,
+      "TrackRecordChanges": false
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "Encrypt": true,
+            "EncryptionKeyID": "@lookup:MJ: Encryption Keys.Name=Base Encryption Key",
+            "AllowDecryptInAPI": false,
+            "SendEncryptedValue": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: User Connected Account Tokens&Name=EncryptedTokenJSON"
+          },
+          "sync": {
+            "lastModified": "2026-12-04T21:16:36.289Z",
+            "checksum": "a45fd51f3adf368ba113766c23e0bf6ead9199d90c89152fb0e2bc0fafa1bd06"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Connected Account Tokens"
+    }
+  },
+  {
+    "_comments": [
+      "Hide the 1:1 User Connected Account Tokens relationship from User Connected Account forms and API bundles."
+    ],
+    "fields": {
+      "Name": "MJ: User Connected Accounts"
+    },
+    "relatedEntities": {
+      "MJ: Entity Relationships": [
+        {
+          "fields": {
+            "DisplayInForm": false,
+            "BundleInAPI": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Relationships.EntityID=@lookup:MJ: Entities.Name=MJ: User Connected Accounts&RelatedEntityID=@lookup:MJ: Entities.Name=MJ: User Connected Account Tokens&RelatedEntityJoinField=UserConnectedAccountID"
+          },
+          "sync": {
+            "lastModified": "2026-12-04T21:16:36.325Z",
+            "checksum": "1c7da65e84981d09a839496a681e6536417994d223c638146a16fe0ad67c3087"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Connected Accounts"
+    }
+  },
+  {
+    "_comments": [
+      "Connected Account Types registry is org-wide metadata (read-only for UI, cached for fast lookups)."
+    ],
+    "fields": {
+      "Name": "MJ: User Connected Account Types",
+      "AllowCaching": true
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Connected Account Types"
+    }
+  },
+  {
+    "_comments": [
+      "User Connected Account Bindings are owner-only sensitive RLS rows (no caching, no record-change snapshots)."
+    ],
+    "fields": {
+      "Name": "MJ: User Connected Account Bindings",
+      "AllowCaching": false,
+      "TrustServerCacheCompletely": false,
+      "TrackRecordChanges": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Connected Account Bindings"
+    }
+  }
+]

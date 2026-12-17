@@ -194,18 +194,21 @@ export class ConversationUtility {
    * @param action - The action being performed (e.g., "createRecord")
    * @param fields - Array of field name/value pairs
    * @param title - Optional form title for display
+   * @param approval - Optional structured approval metadata (including ConfirmedApprovalRequestID)
    * @returns Formatted @{...} string for the form response
    */
   public static CreateFormResponse(
     action: string,
-    fields: Array<{ name: string; value: any; label?: string }>,
-    title?: string
+    fields: Array<{ name: string; value: any; label?: string; type?: string; displayValue?: string }>,
+    title?: string,
+    approval?: FormResponseApprovalMetadata
   ): string {
     const content: FormResponseContent = {
       _mode: 'form',
       action,
       fields,
-      title
+      title,
+      ...(approval ? { approval } : {})
     };
     // Use JSON.stringify directly - keep the braces
     return `@${JSON.stringify(content)}`;
@@ -1105,6 +1108,19 @@ export class ConversationUtility {
    * Format: "Form Response: Field1=Value1, Field2=Value2"
    */
   private static formToPlainText(content: FormResponseContent): string {
+    if (content.approval) {
+      const outcomeLabel = content.approval.decision === 'approve' ? 'Approved' : 'Rejected';
+      const target = content.approval.actionLabel || content.title;
+      const header = target ? `${outcomeLabel}: ${target}` : outcomeLabel;
+      const detailFields = content.fields
+        .filter((f) => f.name !== 'decision' && f.value != null && f.value !== '')
+        .map((f) => {
+          const label = f.label || f.name;
+          return `${label}: ${f.displayValue ?? f.value}`;
+        });
+      return detailFields.length > 0 ? `${header} (${detailFields.join(', ')})` : header;
+    }
+
     if (content.fields.length === 1) {
       // Single field - simple format
       const field = content.fields[0];
@@ -1125,6 +1141,12 @@ export class ConversationUtility {
    * Format: JSON string for agent to understand
    */
   private static formToAgentContext(content: FormResponseContent): string {
+    if (content.approval) {
+      const idClause = content.approval.ConfirmedApprovalRequestID
+        ? ` (ConfirmedApprovalRequestID: ${content.approval.ConfirmedApprovalRequestID})`
+        : '';
+      return `User approval response: ${content.approval.decision}${idClause}. Details: ${JSON.stringify(content)}`;
+    }
     return `User submitted form with: ${JSON.stringify(content)}`;
   }
 }
@@ -1194,6 +1216,20 @@ export interface MentionContent {
 }
 
 /**
+ * Structured approval decision metadata attached to a {@link FormResponseContent} token.
+ */
+export interface FormResponseApprovalMetadata {
+  /** User decision recorded for this approval card */
+  decision: 'approve' | 'reject';
+  /** Server-verified MJ: AI Agent Requests ID (present when approved) */
+  ConfirmedApprovalRequestID?: string;
+  /** Optional short label describing the approved or rejected action */
+  actionLabel?: string;
+  /** Optional target entity, recipient, or parameter summary */
+  targetSummary?: string;
+}
+
+/**
  * Form response content
  */
 export interface FormResponseContent {
@@ -1203,6 +1239,8 @@ export interface FormResponseContent {
   action: string;
   /** Optional form title for display */
   title?: string;
+  /** Optional approval decision metadata for inline approval card responses */
+  approval?: FormResponseApprovalMetadata;
   /** Array of field responses */
   fields: Array<{
     /** Field name */

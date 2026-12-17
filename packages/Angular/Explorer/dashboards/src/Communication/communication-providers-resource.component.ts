@@ -5,8 +5,8 @@ import {
     MJCommunicationLogEntity,
     MJAIBridgeAgentIdentityEntity,
 } from '@memberjunction/core-entities';
-import { RegisterClass } from '@memberjunction/global';
-import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, NavigationService, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { RunView, CompositeKey } from '@memberjunction/core';
 
 type ProviderEnterpriseScopeMode = MJCommunicationProviderEntity['EnterpriseScopeMode'];
@@ -786,6 +786,9 @@ interface ProviderCardData {
   `]
 })
 export class CommunicationProvidersResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
+    private static readonly PREFS_SETTING = 'mj.communication.providers.prefs.v1';
+
+    private pendingProviderParam: string | null = null;
     public isLoading = false;
     public ProviderCards: ProviderCardData[] = [];
     public AgentUtilityMailboxes: MJAIBridgeAgentIdentityEntity[] = [];
@@ -832,12 +835,43 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
 
     async ngOnInit(): Promise<void> {
         super.ngOnInit();
+        const prefs = ReadUserJsonSetting<{ LastProviderId?: string }>(
+            CommunicationProvidersResourceComponent.PREFS_SETTING,
+            {},
+            (raw) => {
+                const id = raw['LastProviderId'];
+                return typeof id === 'string' && id.length > 0 ? { LastProviderId: id } : {};
+            },
+        );
+        const params = this.GetQueryParams();
+        this.pendingProviderParam = params['providerId'] || prefs.LastProviderId || null;
         await this.loadData();
+        if (this.pendingProviderParam) {
+            const match = this.ProviderCards.find((c) => UUIDsEqual(c.Entity.ID, this.pendingProviderParam!));
+            if (match && params['providerId']) {
+                this.OpenGovernanceModal(match.Entity);
+            }
+        }
         this.NotifyLoadComplete();
     }
 
     ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(CommunicationProvidersResourceComponent.PREFS_SETTING);
         super.ngOnDestroy();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        const providerId = params['providerId'];
+        if (!providerId) {
+            if (this.ActiveGovernanceProvider) {
+                this.CloseGovernanceModal();
+            }
+            return;
+        }
+        const match = this.ProviderCards.find((c) => UUIDsEqual(c.Entity.ID, providerId));
+        if (match && !UUIDsEqual(this.ActiveGovernanceProvider?.ID, match.Entity.ID)) {
+            this.OpenGovernanceModal(match.Entity);
+        }
     }
 
     public async loadData(): Promise<void> {
@@ -950,6 +984,8 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
 
     public OpenGovernanceModal(provider: MJCommunicationProviderEntity): void {
         this.ActiveGovernanceProvider = provider;
+        WriteUserJsonSettingDebounced(CommunicationProvidersResourceComponent.PREFS_SETTING, { LastProviderId: provider.ID });
+        this.UpdateQueryParams({ providerId: provider.ID });
         this.DraftEnterpriseScopeMode = provider.EnterpriseScopeMode || 'UtilityMailboxesOnly';
         this.DraftAllowedEmailDomains = provider.AllowedEmailDomains || '';
         this.DraftSupportsCalendar = provider.SupportsCalendar;
@@ -961,6 +997,7 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
 
     public CloseGovernanceModal(): void {
         this.ActiveGovernanceProvider = null;
+        this.UpdateQueryParams({ providerId: null });
         this.GovernanceSaveMessage = '';
         this.GovernanceSaveError = '';
         this.cdr.detectChanges();

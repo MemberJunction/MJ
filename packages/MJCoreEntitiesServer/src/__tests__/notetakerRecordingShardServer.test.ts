@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BaseEntity, EntityInfo, IMetadataProvider, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import {
+    MJNotetakerRecordingShardEntity,
     MJNotetakerSessionEntity,
     MJNotetakerTypeEntity_INotetakerConfiguration,
 } from '@memberjunction/core-entities';
@@ -320,5 +321,101 @@ describe('MJNotetakerRecordingShardEntityServer disclosure, size, and purge enfo
         expect(deletedIds).toEqual(['shard-0', 'shard-1', 'shard-2']);
         expect(session.ShardsPurgedAt).toEqual(purgeTime);
         expect(session.Save).toHaveBeenCalledTimes(1);
+    });
+
+    it('F24: refuses shard save fail-closed when ContextCurrentUser is missing (never treats null user as System)', async () => {
+        const directRefusal = ValidateNotetakerRecordingShardAgainstSession({
+            shardBytes: SAMPLE_BYTES.byteLength,
+            shardDataBase64: SAMPLE_BASE64,
+            shardRecordedAt: new Date('2026-12-04T12:00:05.000Z'),
+            parentSession: buildMockParentSession(),
+            contextUser: null,
+            isSystemUser: false,
+        });
+        expect(directRefusal).toContain('Authenticated user context');
+
+        const shard = buildMockShardServer({
+            user: ownerUser,
+            parentSession: buildMockParentSession(),
+        });
+        shard.ContextCurrentUser = undefined as unknown as UserInfo;
+        expect(await shard.Save()).toBe(false);
+        expect(shard.LatestResult?.Message).toContain('Authenticated user context');
+    });
+
+    it('F24: enforces shard guard regardless of provider ProviderType (not limited to Database)', async () => {
+        const shard = buildMockShardServer({
+            user: otherUser,
+            parentSession: buildMockParentSession(),
+        });
+        const nonDbProvider = {
+            ProviderType: 'Network',
+            Entities: [],
+            Roles: [],
+            GetEntityObject: vi.fn().mockResolvedValue({
+                ...buildMockParentSession(),
+                Load: vi.fn().mockResolvedValue(true),
+            }),
+        };
+        Object.defineProperty(shard, 'ProviderToUse', { get: () => nonDbProvider, configurable: true });
+        expect(await shard.Save()).toBe(false);
+        expect(shard.LatestResult?.Message).toContain('Only the owner');
+    });
+
+    it('validates Data byte length against decoded base64 bytes rather than base64 string length', () => {
+        const validShard = buildMockShardServer({
+            user: ownerUser,
+            parentSession: buildMockParentSession(),
+            bytes: SAMPLE_BYTES.byteLength,
+            dataBase64: SAMPLE_BASE64,
+        });
+        const validResult = validShard.Validate();
+        expect(validResult.Success).toBe(true);
+        expect(validResult.Errors).toHaveLength(0);
+
+        const mismatchedShard = buildMockShardServer({
+            user: ownerUser,
+            parentSession: buildMockParentSession(),
+            bytes: SAMPLE_BASE64.length, // base64 string length !== decoded byte length
+            dataBase64: SAMPLE_BASE64,
+        });
+        const mismatchedResult = mismatchedShard.Validate();
+        expect(mismatchedResult.Success).toBe(false);
+        expect(mismatchedResult.Errors.some((e) => e.Source === 'Bytes')).toBe(true);
+
+        // Verify the base generated MJNotetakerRecordingShardEntity (used on client + server)
+        // also checks decoded byte length cleanly via ValidateDataLengthMatchesBytes.
+        const baseEntityInfo = new EntityInfo({
+            ID: 'e0000000-0000-0000-0000-000000000099',
+            Name: 'MJ: Notetaker Recording Shards',
+            BaseTable: 'NotetakerRecordingShard',
+            BaseView: 'vwNotetakerRecordingShards',
+            SchemaName: '__mj',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', AllowUpdateAPI: false },
+                { Name: 'Bytes', Type: 'int', AllowUpdateAPI: true },
+                { Name: 'Data', Type: 'varbinary', AllowUpdateAPI: true },
+                { Name: 'ShardIndex', Type: 'int', AllowUpdateAPI: true },
+                { Name: 'StartSample', Type: 'bigint', AllowUpdateAPI: true },
+                { Name: 'SampleCount', Type: 'int', AllowUpdateAPI: true },
+            ],
+        });
+        const baseValid = new MJNotetakerRecordingShardEntity(baseEntityInfo);
+        baseValid.Bytes = SAMPLE_BYTES.byteLength;
+        baseValid.Data = SAMPLE_BASE64;
+        baseValid.ShardIndex = 0;
+        baseValid.StartSample = 0;
+        baseValid.SampleCount = 100;
+        expect(baseValid.Validate().Success).toBe(true);
+
+        const baseMismatch = new MJNotetakerRecordingShardEntity(baseEntityInfo);
+        baseMismatch.Bytes = SAMPLE_BASE64.length;
+        baseMismatch.Data = SAMPLE_BASE64;
+        baseMismatch.ShardIndex = 0;
+        baseMismatch.StartSample = 0;
+        baseMismatch.SampleCount = 100;
+        const baseMismatchResult = baseMismatch.Validate();
+        expect(baseMismatchResult.Success).toBe(false);
+        expect(baseMismatchResult.Errors.some((e) => e.Source === 'Bytes')).toBe(true);
     });
 });

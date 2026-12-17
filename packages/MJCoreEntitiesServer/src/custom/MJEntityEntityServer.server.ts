@@ -1,8 +1,12 @@
-import { BaseEntity, EntityInfo, EntitySaveOptions, IMetadataProvider, LogDebug, RunInEntityTransaction, RunView } from '@memberjunction/core';
+import { BaseEntity, EntityInfo, EntitySaveOptions, IMetadataProvider, LogDebug, RunInEntityTransaction, RunView, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
 import { MJEntityEntityExtended } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { ReconcileFieldPermissions } from './fieldPermissionReconciler';
 import { ExistingFieldPermissionRow } from './fieldPermissionDelta';
+import { CallerIsOwner, RecordOwnerOnlyRefusal } from './ownerOnlyWrites';
+
+/** The refusal for a non-Owner who sets or clears `EnableFieldLevelSecurity`. */
+const FIELD_SECURITY_OWNER_ONLY = 'Only an Owner may turn field-level security on or off. It decides whether per-field rules apply to every role.';
 
 /**
  * Server-side `MJ: Entities` entity — the runtime half of field-security lifecycle management.
@@ -20,7 +24,48 @@ import { ExistingFieldPermissionRow } from './fieldPermissionDelta';
  */
 @RegisterClass(BaseEntity, 'MJ: Entities')
 export class MJEntityEntityServer extends MJEntityEntityExtended {
+    /**
+     * The flag check reads the field's value and dirty state, and a transaction variable (`Use`) can
+     * set the flag at `Submit()`, after `Save()` validated. Opting in makes the group run `Validate()`
+     * again once variables are applied, so a non-Owner cannot set the flag that way.
+     */
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
+    /**
+     * Only an Owner may turn field-level security on or off. Turning it on writes per-field rules
+     * as the caller and turning it off stops every rule applying, so the flag is an access decision
+     * like the rules themselves, which are Owner-only (see `ownerOnlyWrites.ts`). Refusing the flag
+     * up front also keeps a non-Owner's toggle from failing halfway, after the flag had saved.
+     */
+    public override Validate(): ValidationResult {
+        const result = super.Validate();
+        if (this.isChangingFieldSecurity() && !CallerIsOwner(this.ActiveUser)) {
+            result.Errors.push(new ValidationErrorInfo(
+                'EnableFieldLevelSecurity',
+                FIELD_SECURITY_OWNER_ONLY,
+                this.EnableFieldLevelSecurity,
+                ValidationErrorType.Failure
+            ));
+        }
+        result.Success = result.Success && result.Errors.length === 0;
+        return result;
+    }
+
+    /** True when this save sets field security on a new entity or flips it on an existing one. */
+    private isChangingFieldSecurity(): boolean {
+        if (!this.IsSaved) {
+            return !!this.EnableFieldLevelSecurity;
+        }
+        return this.GetFieldByName('EnableFieldLevelSecurity')?.Dirty ?? false;
+    }
+
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        // ReplayOnly skips Validate(), so the flag rule is checked here for that path.
+        if (options?.ReplayOnly && this.isChangingFieldSecurity() && !CallerIsOwner(this.ActiveUser)) {
+            return RecordOwnerOnlyRefusal(this, this.IsSaved ? 'update' : 'create', FIELD_SECURITY_OWNER_ONLY);
+        }
         if (!this.isTurningFieldSecurityOn()) {
             return super.Save(options);
         }

@@ -15,7 +15,7 @@ graph TD
     SC --> UM["UserManagementComponent"]
     SC --> RM["RoleManagementComponent"]
     SC --> AM["ApplicationManagementComponent"]
-    SC --> EP["EntityPermissionsComponent"]
+    SC --> SEC["SecurityCenterComponent"]
     SC --> NP["NotificationPreferencesComponent"]
     SC --> SL["SQLLoggingComponent"]
     SC --> UP["UserProfileSettingsComponent"]
@@ -24,7 +24,6 @@ graph TD
     UM --> UD["UserDialogComponent"]
     RM --> RD["RoleDialogComponent"]
     AM --> AD["ApplicationDialogComponent"]
-    EP --> PD["PermissionDialogComponent"]
 
     style SC fill:#7c5295,stroke:#563a6b,color:#fff
     style GS fill:#2d6a9f,stroke:#1a4971,color:#fff
@@ -109,7 +108,7 @@ The `SettingsComponent` is registered via `@RegisterClass(BaseNavigationComponen
 | `UserManagementComponent` | Component | User CRUD management |
 | `RoleManagementComponent` | Component | Role CRUD management |
 | `ApplicationManagementComponent` | Component | Application CRUD management |
-| `EntityPermissionsSettingsComponent` | Component | Entity permission management |
+| `EntityPermissionsComponent` | Component | Retired Entity Permissions dashboard; points to the Security Center |
 | `NotificationPreferencesComponent` | Component | Notification settings |
 | `SQLLoggingComponent` | Component | SQL logging viewer |
 | `UserProfileSettingsComponent` | Component | Profile editing |
@@ -118,7 +117,6 @@ The `SettingsComponent` is registered via `@RegisterClass(BaseNavigationComponen
 | `UserDialogComponent` | Component | User edit dialog |
 | `RoleDialogComponent` | Component | Role edit dialog |
 | `ApplicationDialogComponent` | Component | Application edit dialog |
-| `PermissionDialogComponent` | Component | Permission edit dialog |
 
 ## Build
 

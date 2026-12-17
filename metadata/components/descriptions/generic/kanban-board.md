@@ -1,0 +1,1 @@
+Interactive TSX Kanban board that groups entity records into ordered status/stage columns via `utilities.views.GroupForKanban`, highlights WIP limit violations, respects FLS read denials, and supports `callbacks.OpenEntityRecord`.

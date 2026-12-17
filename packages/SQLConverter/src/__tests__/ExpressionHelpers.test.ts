@@ -20,7 +20,9 @@ import {
   HasTryConvert,
   AddRecursiveToSelfReferencingCtes,
   ConvertJsonFunctions,
+  CastBooleanInsertValues,
 } from '../rules/ExpressionHelpers.js';
+import { SeedCoreMetadataBooleanColumns } from '../rules/CoreMetadataBooleanColumns.js';
 
 // ---------------------------------------------------------------------------
 // convertIdentifiers
@@ -1110,5 +1112,61 @@ describe('ConvertJsonFunctions — JSON_MODIFY, JSON_QUERY, JSON_VALUE, ISJSON',
   it('does not rewrite JSON_MODIFY / JSON_QUERY / ISJSON inside single-quoted string literals', () => {
     const sql = "SELECT 'Use JSON_MODIFY(col, ''$.a'', ''b'') and JSON_QUERY(col)' AS \"Note\"";
     expect(ConvertJsonFunctions(sql)).toBe(sql);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// CastBooleanInsertValues — quoted vs unquoted schema qualifier (issue #7618)
+// ---------------------------------------------------------------------------
+describe('CastBooleanInsertValues — schema quoting tolerance (issue #7618)', () => {
+  const coreCols = new Map<string, Map<string, string>>();
+  SeedCoreMetadataBooleanColumns(coreCols);
+
+  it('coerces BIT 1/0 to TRUE/FALSE when the schema qualifier is double-quoted ("__mj"."Entity")', () => {
+    const sql = [
+      'INSERT INTO "__mj"."Entity" ("ID", "Name", "IncludeInAPI", "AllowCreateAPI", "AuditViewRuns", "UserViewMaxRows")',
+      "VALUES ('0dca1987-4d89-4c8f-81b3-b47a8019af97', 'Test', 1, 0, 1, 1000);",
+    ].join('\n');
+    const out = CastBooleanInsertValues(sql, coreCols);
+    expect(out).toContain("'Test', TRUE, FALSE, TRUE, 1000");
+  });
+
+  it('coerces BIT 1/0 in INSERT ... SELECT when the schema qualifier is double-quoted ("__mj"."EntityPermission")', () => {
+    const sql = [
+      'INSERT INTO "__mj"."EntityPermission" ("EntityID", "RoleID", "CanCreate", "CanRead", "CanUpdate", "CanDelete")',
+      "SELECT '0dca1987-4d89-4c8f-81b3-b47a8019af97', '11111111-1111-1111-1111-111111111111', 1, 1, 0, 0;",
+    ].join('\n');
+    const out = CastBooleanInsertValues(sql, coreCols);
+    expect(out).toContain('TRUE, TRUE, FALSE, FALSE');
+  });
+
+  it('skips apostrophes inside block comments in VALUES tuples without corrupting following statements', () => {
+    const sql = [
+      'INSERT INTO __mj."EntityField" ("ID", "AllowsNull", "IsVirtual") VALUES (\'a\' /* the field\'s note */, 1, 0);',
+      'SELECT 1;',
+    ].join('\n');
+    const out = CastBooleanInsertValues(sql, coreCols);
+    expect(out).toBe([
+      'INSERT INTO __mj."EntityField" ("ID", "AllowsNull", "IsVirtual") VALUES (\'a\' /* the field\'s note */, TRUE, FALSE);',
+      'SELECT 1;',
+    ].join('\n'));
+  });
+
+  it('skips apostrophes inside line comments in VALUES tuples and comments containing parens between tuples', () => {
+    const sql = [
+      'INSERT INTO __mj."EntityField" ("ID", "AllowsNull", "IsVirtual") VALUES',
+      "('a', -- V202608291500's fields (placeholder)",
+      '1, 0), /* second row\'s (note) */',
+      "('b', 0, 1);",
+      'UPDATE __mj."Entity" SET "AutoUpdateCategory" = TRUE;',
+    ].join('\n');
+    const out = CastBooleanInsertValues(sql, coreCols);
+    expect(out).toBe([
+      'INSERT INTO __mj."EntityField" ("ID", "AllowsNull", "IsVirtual") VALUES',
+      "('a', -- V202608291500's fields (placeholder)",
+      'TRUE, FALSE), /* second row\'s (note) */',
+      "('b', FALSE, TRUE);",
+      'UPDATE __mj."Entity" SET "AutoUpdateCategory" = TRUE;',
+    ].join('\n'));
   });
 });

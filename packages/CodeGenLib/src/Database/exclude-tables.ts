@@ -46,3 +46,40 @@ export function ParseExcludeTableEntry(entry: string | ExcludeTableEntry): Exclu
 export function parseExcludeTableEntry(entry: string | ExcludeTableEntry): ExcludeTableEntry {
   return ParseExcludeTableEntry(entry);
 }
+
+function sqlLikePatternToRegExp(pattern: string): RegExp {
+  const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*');
+  return new RegExp(`^${escaped}$`, 'i');
+}
+
+/**
+ * Returns `true` when `(schemaName, tableName)` matches any entry in `excludeTables`
+ * (supporting SQL `%` wildcards in both schema and table patterns, case-insensitively).
+ */
+export function IsTableExcludedByConfig(
+  schemaName: string,
+  tableName: string,
+  excludeTables?: ReadonlyArray<string | ExcludeTableEntry>
+): boolean {
+  if (!excludeTables || excludeTables.length === 0) {
+    return false;
+  }
+  const normalizedSchema = (schemaName ?? '').trim();
+  const normalizedTable = (tableName ?? '').trim();
+  for (const rawEntry of excludeTables) {
+    const entry = ParseExcludeTableEntry(rawEntry);
+    const schemaMatches = entry.schema.includes('%')
+      ? sqlLikePatternToRegExp(entry.schema).test(normalizedSchema)
+      : entry.schema.trim().toLowerCase() === normalizedSchema.toLowerCase();
+    if (!schemaMatches) {
+      continue;
+    }
+    const tableMatches = entry.table.includes('%')
+      ? sqlLikePatternToRegExp(entry.table).test(normalizedTable)
+      : entry.table.trim().toLowerCase() === normalizedTable.toLowerCase();
+    if (tableMatches) {
+      return true;
+    }
+  }
+  return false;
+}

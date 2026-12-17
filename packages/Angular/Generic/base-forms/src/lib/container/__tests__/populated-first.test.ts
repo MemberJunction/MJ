@@ -31,7 +31,7 @@ function harness(optIn: boolean): Harness {
   const record = { IsSaved: true, EntityInfo: { Name: 'Sample: People' }, PrimaryKey: { ToURLSegment: () => 'ID|1' } };
   const form = { record, PopulatedRelatedSectionsFirst: optIn, PeekSectionRowCount: (key: string) => counts[key] };
   const container = Object.create(MjRecordFormContainerComponent.prototype) as MjRecordFormContainerComponent;
-  Object.assign(container, { chrome: new FormChromeCoordinator(), _formComponent: form, relatedOrderLatch: null, countPhase: 'loading' });
+  Object.assign(container, { chrome: new FormChromeCoordinator(), formComponentInput: form, relatedOrderLatch: null, countPhase: 'loading' });
   const priv = container as unknown as { applyPopulatedFirst(s: FormChromeSpec): boolean; countPhase: string };
   return { Apply: (s) => priv.applyPopulatedFirst(s), SetPhase: (p) => { priv.countPhase = p; } };
 }

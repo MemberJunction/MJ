@@ -124,16 +124,18 @@ describe('ArtifactToolManager Multi-Artifact Synthesis Tools', () => {
         );
 
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string; Parameters?: Record<string, unknown> }) => {
                 const filter = params.ExtraFilter ?? '';
+                const paramText = params.Parameters ? JSON.stringify(params.Parameters) : '';
+                const searchable = `${filter} ${paramText}`;
                 if (params.EntityName === 'MJ: Collections') {
-                    if (filter.includes(COL_EDIT_ID)) {
+                    if (searchable.includes(COL_EDIT_ID)) {
                         return {
                             Success: true,
                             Results: [{ ID: COL_EDIT_ID, OwnerID: USER_ID, EnvironmentID: ENV_ID }],
                         };
                     }
-                    if (filter.includes(COL_READONLY_ID)) {
+                    if (searchable.includes(COL_READONLY_ID)) {
                         return {
                             Success: true,
                             Results: [{ ID: COL_READONLY_ID, OwnerID: 'other-user-id', EnvironmentID: ENV_ID }],
@@ -145,7 +147,7 @@ describe('ArtifactToolManager Multi-Artifact Synthesis Tools', () => {
                     return { Success: true, Results: [{ CanRead: true, CanEdit: false }] };
                 }
                 if (params.EntityName === 'MJ: Artifacts') {
-                    if (filter.includes(ART_SHEET_ID)) {
+                    if (searchable.includes(ART_SHEET_ID)) {
                         return {
                             Success: true,
                             Results: [

@@ -133,6 +133,8 @@ as-split {
   display: flex;
   gap: 18px;
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .agent-icon {
@@ -262,6 +264,7 @@ as-split {
   transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
   padding: 8px;
   border-radius: 8px;
+  flex-shrink: 0;
 }
 
 .expand-icon:hover {
@@ -627,6 +630,10 @@ as-split {
   .card-actions {
     padding: 14px 18px;
     flex-wrap: wrap;
+  }
+
+  .agents-list {
+    overflow-x: auto;
   }
 }
 

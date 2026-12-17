@@ -1,0 +1,129 @@
+<div class="ca-agent-panel">
+    <div class="ca-agent-panel__header">
+        <div>
+            <h3 class="ca-agent-panel__title">
+                <i class="fa-solid fa-plug-circle-bolt"></i>
+                Connected Accounts for {{ AgentName || 'This Agent' }}
+            </h3>
+            <p class="ca-agent-panel__subtitle">
+                Choose which of your connected accounts this agent is authorized to use, and optionally narrow its permitted scopes.
+            </p>
+        </div>
+        <button
+            mjButton
+            variant="outline"
+            size="sm"
+            type="button"
+            (click)="OnOpenConnectedAccountsClick()">
+            <i class="fa-solid fa-arrow-up-right-from-square"></i> Manage My Connected Accounts
+        </button>
+    </div>
+
+    @if (ErrorMessage) {
+        <div class="ca-alert ca-alert--error" role="alert">
+            <i class="fa-solid fa-triangle-exclamation"></i>
+            <span>{{ ErrorMessage }}</span>
+        </div>
+    }
+    @if (SuccessMessage) {
+        <div class="ca-alert ca-alert--success" role="status">
+            <i class="fa-solid fa-circle-check"></i>
+            <span>{{ SuccessMessage }}</span>
+        </div>
+    }
+
+    @if (IsLoading) {
+        <div class="ca-loading">
+            <mj-loading text="Loading your connected accounts..." size="small"></mj-loading>
+        </div>
+    } @else if (AccountRows.length === 0) {
+        <mj-empty-state
+            Icon="fa-solid fa-plug-circle-bolt"
+            Heading="No Connected Accounts Yet"
+            Message="Connect your Microsoft 365, Google, Slack, Zoom, GitHub, or other accounts in My Connected Accounts first, then grant this agent access here.">
+        </mj-empty-state>
+    } @else {
+        <div class="ca-binding-list">
+            @for (row of AccountRows; track row.Account.ID) {
+                <div class="ca-binding-row" [class.ca-binding-row--bound]="row.IsBoundAndEnabled">
+                    <div class="ca-binding-row__main">
+                        <div class="ca-binding-row__info">
+                            <span class="ca-binding-row__icon" aria-hidden="true">
+                                <i [class]="row.IconClass"></i>
+                            </span>
+                            <div>
+                                <div class="ca-binding-row__name">
+                                    {{ row.Account.Type || 'Connected Account' }}
+                                    @if (row.Account.Label) {
+                                        <span class="ca-pill ca-pill--info">{{ row.Account.Label }}</span>
+                                    }
+                                </div>
+                                <div class="ca-binding-row__sub">{{ row.IdentityBadge }}</div>
+                            </div>
+                        </div>
+
+                        <div class="ca-binding-row__controls">
+                            @if (row.IsBoundAndEnabled) {
+                                <span class="ca-pill ca-pill--success">Bound</span>
+                            } @else {
+                                <span class="ca-pill ca-pill--warn">Not bound</span>
+                            }
+
+                            <button
+                                mjButton
+                                [variant]="row.IsBoundAndEnabled ? 'outline' : 'primary'"
+                                size="sm"
+                                type="button"
+                                [disabled]="BusyAccountIds.has(row.Account.ID)"
+                                (click)="ToggleAgentBinding(row)">
+                                @if (row.IsBoundAndEnabled) {
+                                    Unbind
+                                } @else {
+                                    Bind to Agent
+                                }
+                            </button>
+                        </div>
+                    </div>
+
+                    @if (row.IsBoundAndEnabled && row.AvailableScopes.length > 0) {
+                        <div class="ca-scope-picker">
+                            <span class="ca-scope-picker__label">
+                                Allowed Scopes
+                                @if (row.BindingForAgent?.AllowedScopesJSON == null) {
+                                    (All account scopes permitted)
+                                } @else if (row.SelectedScopes.length === 0) {
+                                    (No scopes permitted)
+                                } @else {
+                                    ({{ row.SelectedScopes.length }} narrowed)
+                                }
+                                @if (row.BindingForAgent?.AllowedScopesJSON != null) {
+                                    <button
+                                        mjButton
+                                        variant="flat"
+                                        size="sm"
+                                        type="button"
+                                        [disabled]="BusyAccountIds.has(row.Account.ID)"
+                                        (click)="ResetBindingScopesToAll(row)">
+                                        Allow all scopes
+                                    </button>
+                                }
+                            </span>
+                            <div class="ca-scope-chips">
+                                @for (opt of row.AvailableScopes; track opt.scope) {
+                                    <label class="ca-scope-option" [title]="opt.description || opt.scope">
+                                        <input
+                                            type="checkbox"
+                                            [checked]="IsScopeSelected(row, opt.scope)"
+                                            [disabled]="BusyAccountIds.has(row.Account.ID)"
+                                            (change)="ToggleBindingScope(row, opt.scope)" />
+                                        <span>{{ opt.label }}</span>
+                                    </label>
+                                }
+                            </div>
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+    }
+</div>

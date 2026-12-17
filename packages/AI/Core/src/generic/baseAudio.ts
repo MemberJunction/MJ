@@ -6,6 +6,48 @@ import type { BaseSpeechToText } from "./baseSpeechToText";
 import type { BaseTextToSpeech } from "./baseTextToSpeech";
 
 /**
+ * Word-level timing emitted inside a diarized or timestamped {@link SpeechTranscriptSegment}.
+ */
+export interface SpeechTranscriptWord {
+    /** Transcribed token text. */
+    Word: string;
+    /** Start offset in milliseconds from the beginning of the audio. */
+    StartMs: number;
+    /** End offset in milliseconds from the beginning of the audio. */
+    EndMs: number;
+    /** Optional word-level recognition confidence in `[0, 1]`. */
+    Confidence?: number;
+}
+
+/**
+ * One speaker-attributed, time-bounded utterance produced by {@link BaseSpeechToText}.
+ */
+export interface SpeechTranscriptSegment {
+    /** Start offset in milliseconds from the beginning of the audio. */
+    StartMs: number;
+    /** End offset in milliseconds from the beginning of the audio (`>= StartMs`). */
+    EndMs: number;
+    /** Stable machine speaker key emitted by diarization (e.g. `SPEAKER_00`, `SPEAKER_01`). */
+    SpeakerKey?: string;
+    /** Human-readable speaker display label when known. */
+    SpeakerLabel?: string;
+    /** Utterance text. */
+    Text: string;
+    /** Optional segment confidence in `[0, 1]`. */
+    Confidence?: number;
+    /** Optional word-level timings within this segment. */
+    Words?: SpeechTranscriptWord[];
+    /** Whether this utterance is finalized (defaults to `true` for batch STT). */
+    IsFinal?: boolean;
+}
+
+/** Speaker attribution strategy reported by a speech-to-text driver. */
+export type SpeechDiarizationMethod = 'CloudDiarization' | 'LocalDiarization' | 'None';
+
+/** Execution location reported by a speech-to-text driver (`Local` for on-host/loopback inference, `Cloud` for remote APIs). */
+export type SpeechExecutionLocation = 'Local' | 'Cloud';
+
+/**
  * One piece of a transcription: the text, plus the audio duration the provider reported for it.
  *
  * `durationSeconds` is the billable quantity for per-minute/per-hour transcription pricing. It is
@@ -15,6 +57,7 @@ import type { BaseTextToSpeech } from "./baseTextToSpeech";
 export type TranscriptionPiece = {
     text: string;
     durationSeconds?: number;
+    segments?: SpeechTranscriptSegment[];
 };
 
 /**
@@ -225,6 +268,31 @@ export class SpeechResult {
      * Drivers that do not support timestamp alignment leave this `undefined`.
      */
     Alignment?: SpeechAlignment;
+
+    /**
+     * Optional speaker-attributed, timestamped transcript segments returned by
+     * `BaseSpeechToText.SpeechToText` when the driver returns structured segments or
+     * diarization (`SpeechToTextParams.Diarize`).
+     */
+    Segments?: SpeechTranscriptSegment[];
+
+    /**
+     * Speaker attribution strategy applied by the driver (`CloudDiarization`, `LocalDiarization`, or `None`).
+     */
+    DiarizationMethod?: SpeechDiarizationMethod;
+
+    /**
+     * Execution locality reported by the speech-to-text driver (`'Local'` for loopback/local inference
+     * such as `LocalWhisperSpeechToText`, or `'Cloud'` for remote cloud APIs).
+     */
+    ExecutionLocation?: SpeechExecutionLocation;
+
+    /**
+     * Optional audio duration in seconds reported by the speech-to-text driver.
+     * Populated by token-billed multimodal STT drivers (such as `GeminiSpeechToText`) whose
+     * {@link usage} carries token counts rather than `ModelUsage.ForMedia('Seconds', ...)`.
+     */
+    DurationSeconds?: number;
 }
 
 export class SpeechToTextParams extends BaseParams {
@@ -270,6 +338,17 @@ export class SpeechToTextParams extends BaseParams {
      * classified as `Cancelled` (see `BuildCancellationErrorInfo`), which is never failed over.
      */
     CancellationToken?: AbortSignal;
+
+    /**
+     * When `true`, requests speaker diarization and structured {@link SpeechResult.Segments}.
+     * Drivers that do not support diarization ignore this flag or return un-diarized segments.
+     */
+    Diarize?: boolean;
+
+    /**
+     * Optional hint for the expected number of distinct speakers when `Diarize` is `true`.
+     */
+    SpeakerCountHint?: number;
 }
 
 /**

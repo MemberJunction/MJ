@@ -1,0 +1,19 @@
+[
+  {
+    "fields": {
+      "Name": "Work Activity Attention Pass",
+      "Description": "Runs per-user background sync across opted-in work surfaces and executes the attention pass strictly under each user's identity while enforcing per-user daily USD cost caps.",
+      "DriverClass": "WorkActivityAttentionPassDriver",
+      "DomainRunEntity": "MJ: Work Activities",
+      "DomainRunEntityFKey": null,
+      "NotificationsAvailable": true
+    },
+    "primaryKey": {
+      "ID": "C4100003-8A2B-4E91-9D31-000000000001"
+    },
+    "sync": {
+      "lastModified": "2026-12-05T11:32:15.012Z",
+      "checksum": "1bda7aef4a5f591299394f129444bc6f42d6b4042c5c8faf0a816602e1624cea"
+    }
+  }
+]

@@ -578,5 +578,32 @@ describe('ClusteringService', () => {
 
             expect(mockDBSCANCluster).toHaveBeenCalledWith(0.3, 3, 'dotproduct');
         });
+
+        it('sorts vectors deterministically by Key and seeds Math.random so repeated runs receive identical ordering and PRNG sequence', async () => {
+            const vectors = [
+                { Key: 'vec-c', Vector: [0.3, 0.4, 0.5], Label: 'C' },
+                { Key: 'vec-a', Vector: [0.1, 0.2, 0.3], Label: 'A' },
+                { Key: 'vec-b', Vector: [0.2, 0.3, 0.4], Label: 'B' },
+            ];
+            const capturedRandomSeqs: number[][] = [];
+            const capturedLoadKeyOrders: string[][] = [];
+            mockLoadVectors.mockImplementation((entries: Array<{ key: string }>) => {
+                capturedLoadKeyOrders.push(entries.map((e) => e.key));
+            });
+            mockKMeansCluster.mockImplementation(() => {
+                capturedRandomSeqs.push([Math.random(), Math.random(), Math.random()]);
+                return makeClusterResult(['vec-a', 'vec-b', 'vec-c'], 2);
+            });
+            mockUmapFit.mockReturnValue([[0, 0], [5, 5], [10, 10]]);
+
+            await service.RunClustering(vectors, config);
+            await service.RunClustering([...vectors].reverse(), config);
+
+            expect(capturedLoadKeyOrders).toEqual([
+                ['vec-a', 'vec-b', 'vec-c'],
+                ['vec-a', 'vec-b', 'vec-c'],
+            ]);
+            expect(capturedRandomSeqs[0]).toEqual(capturedRandomSeqs[1]);
+        });
     });
 });

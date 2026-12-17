@@ -665,6 +665,49 @@ function ApplyKnownFilters(rows: FakeRow[], filter: string): FakeRow[] {
     if (pkEq) {
         result = result.filter((r) => String(r['ID']).toLowerCase() === pkEq[1].toLowerCase());
     }
+    // GraphPermissionProvider filters: `(UserID='...') OR (RoleID IN (...))` or `UserID='...' AND PermissionLevel='None' AND GraphID IN (...)`.
+    const userOrRole = /^\(UserID='([^']+)'\)\s+OR\s+\(RoleID IN \(([^)]*)\)\)$/i.exec(filter.trim());
+    if (userOrRole) {
+        const uid = userOrRole[1].toLowerCase();
+        const roleIds = new Set(ListValues(userOrRole[2]).map((v) => v.toLowerCase()));
+        result = result.filter(
+            (r) =>
+                (r['UserID'] != null && String(r['UserID']).toLowerCase() === uid) ||
+                (r['RoleID'] != null && roleIds.has(String(r['RoleID']).toLowerCase())),
+        );
+    }
+    const userAndDeny = /UserID='([^']+)'\s+AND\s+PermissionLevel='None'\s+AND\s+GraphID\s+IN\s*\(([^)]*)\)/i.exec(filter.trim());
+    if (userAndDeny) {
+        const uid = userAndDeny[1].toLowerCase();
+        const gids = new Set(ListValues(userAndDeny[2]).map((v) => NormalizeUUID(v)));
+        result = result.filter(
+            (r) =>
+                r['UserID'] != null &&
+                String(r['UserID']).toLowerCase() === uid &&
+                r['PermissionLevel'] === 'None' &&
+                gids.has(NormalizeUUID(String(r['GraphID']))),
+        );
+    }
+    const scopeEntityEq = /\[ScopeEntityID\] = '([^']+)'/.exec(filter);
+    if (scopeEntityEq) {
+        result = result.filter((r) => r['ScopeEntityID'] != null && UUIDsEqual(String(r['ScopeEntityID']), scopeEntityEq[1]));
+    }
+    const scopeLowerIn = /LOWER\(\[ScopeRecordID\]\) IN \(([^)]*)\)/i.exec(filter);
+    const scopeExactIn = /(?<!LOWER\()\[ScopeRecordID\] IN \(([^)]*)\)/.exec(filter);
+    if (scopeLowerIn || scopeExactIn) {
+        const lowerSet = scopeLowerIn ? new Set(ListValues(scopeLowerIn[1]).map((v) => v.toLowerCase())) : null;
+        const exactSet = scopeExactIn ? new Set(ListValues(scopeExactIn[1])) : null;
+        result = result.filter((r) => {
+            if (r['ScopeRecordID'] == null) return false;
+            const raw = String(r['ScopeRecordID']);
+            if (lowerSet && lowerSet.has(raw.toLowerCase())) return true;
+            if (exactSet && exactSet.has(raw)) return true;
+            return false;
+        });
+    }
+    if (/\[ScopeEntityID\] IS NULL AND \[ScopeRecordID\] IS NULL/i.test(filter)) {
+        result = result.filter((r) => r['ScopeEntityID'] == null && r['ScopeRecordID'] == null);
+    }
     return result;
 }
 

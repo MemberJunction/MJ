@@ -99,6 +99,10 @@ export function UserFilterChips(
     if (IsCompositeFilter(item)) {
       return { key: String(index), label: 'Group', value: `${item.filters.length} conditions (${item.logic.toUpperCase()})` };
     }
+    if (!IsSimpleFilter(item)) {
+      // A related-record or list-membership condition: the grid's builder does not author these.
+      return { key: String(index), label: 'Condition', value: 'Advanced' };
+    }
     const info = fields.find(f => f.name.toLowerCase() === item.field?.toLowerCase());
     const operator = info ? (GetOperatorInfo(item.operator, info.type)?.label ?? item.operator) : item.operator;
     const value = OperatorRequiresValue(item.operator) ? ` ${String(item.value ?? '')}` : '';

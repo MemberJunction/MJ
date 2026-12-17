@@ -636,6 +636,47 @@ describe('RowLevelSecurityFilterInfo — $ in substituted values (#3171)', () =>
             expect(recommendedFilter.MarkupFilterText(unscopedUser))
                 .toBe('NULL IS NULL OR ExternalID = NULL');
         });
+
+        it('resolves {{IsAnonymous}} to 0 for regular users, 1 for scoped magic-link/widget guests, and NULL when ID is blank or magic-link guest is unscoped', () => {
+            const filter = new RowLevelSecurityFilterInfo({
+                FilterText: "OwnerID = '{{UserID}}' AND '{{IsAnonymous}}' <> '1'",
+            });
+
+            const regular = new UserInfo(null, { ID: '11111111-1111-4111-8111-111111111111' });
+            expect(filter.MarkupFilterText(regular)).toBe("OwnerID = '11111111-1111-4111-8111-111111111111' AND '0' <> '1'");
+
+            const scopedAnonGuest = new UserInfo(null, { ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' });
+            scopedAnonGuest.IsMagicLinkAnonymous = true;
+            scopedAnonGuest.MagicLinkScope = { ResourceType: 'Conversation', ResourceID: '33333333-3333-4333-8333-333333333333' } as UserInfo['MagicLinkScope'];
+            expect(filter.MarkupFilterText(scopedAnonGuest)).toBe("OwnerID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND '1' <> '1'");
+
+            const visitorAnonGuest = new UserInfo(null, { ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' });
+            visitorAnonGuest.IsMagicLinkAnonymous = true;
+            visitorAnonGuest.AnonymousVisitorID = 'visitor-1';
+            expect(filter.MarkupFilterText(visitorAnonGuest)).toBe("OwnerID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND '1' <> '1'");
+
+            // Unscoped IsMagicLinkAnonymous without ScopeResourceID or AnonymousVisitorID fails closed
+            // identically to BuildRLSSessionStamp (EMPTY_RLS_SESSION_STAMP -> all identity tokens NULL).
+            const unscopedAnonGuest = new UserInfo(null, { ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' });
+            unscopedAnonGuest.IsMagicLinkAnonymous = true;
+            expect(filter.MarkupFilterText(unscopedAnonGuest)).toBe("OwnerID = NULL AND NULL <> '1'");
+
+            const scopeFilter = new RowLevelSecurityFilterInfo({
+                FilterText: "VisitorID = '{{ScopeResourceID}}'",
+            });
+            expect(scopeFilter.MarkupFilterText(visitorAnonGuest)).toBe("VisitorID = 'visitor-1'");
+            expect(scopeFilter.MarkupFilterText(unscopedAnonGuest)).toBe("VisitorID = NULL");
+            const regularWithStaleVisitor = new UserInfo(null, { ID: '11111111-1111-4111-8111-111111111111' });
+            regularWithStaleVisitor.AnonymousVisitorID = 'stale-visitor';
+            expect(scopeFilter.MarkupFilterText(regularWithStaleVisitor)).toBe("VisitorID = NULL");
+
+            const widgetGuest = new UserInfo(null, { ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' });
+            widgetGuest.WidgetGuestContext = { WidgetID: 'w-1' };
+            expect(filter.MarkupFilterText(widgetGuest)).toBe("OwnerID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008' AND '1' <> '1'");
+
+            const blankUser = new UserInfo(null, { ID: '' });
+            expect(filter.MarkupFilterText(blankUser)).toBe("OwnerID = NULL AND NULL <> '1'");
+        });
     });
 
     describe('UserInfo LinkedEntityID and LinkedEntityRecordID typing', () => {

@@ -1,0 +1,5 @@
+# Local reproduction artifacts (never commit scraped third-party HTML or local environments)
+corpus/pages/
+harness/.venv/
+harness/node_modules/
+harness/package-lock.json

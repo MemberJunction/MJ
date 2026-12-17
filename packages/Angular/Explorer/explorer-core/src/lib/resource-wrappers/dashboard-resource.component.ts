@@ -23,7 +23,7 @@ import type { DashboardEditorComponent, DashboardEditorLoadError, ShareDialogRes
 import { ExtractPanelsFromLayout } from '@memberjunction/ng-dashboard-viewer';
 import type { DashboardConfig as DashboardLayoutConfig, DashboardNavRequestEvent, DashboardViewerComponent } from '@memberjunction/ng-dashboard-viewer';
 import { BuildDashboardTabAgentContext, BuildDashboardTabAgentTools, SummarizeDashboardPanels } from './dashboard-tab-agent';
-import type { DashboardPanelSummary, DashboardTabAgentHost, DashboardTabDashboard } from './dashboard-tab-agent';
+import type { DashboardPanelSummary, DashboardTabAgentHost, DashboardTabAgentTool, DashboardTabDashboard } from './dashboard-tab-agent';
 import { BuildDashboardStudioTools } from './dashboard-studio-tools';
 import type { DashboardStudioHost } from './dashboard-studio-tools';
 import { BuildDashboardClassNotRegisteredMessage } from './dashboard-class-resolution';
@@ -203,22 +203,17 @@ type ArtifactVersionRow = Pick<MJArtifactVersionEntity, 'ArtifactID' | 'VersionN
                                 </div>
                                 <div class="dashboard-copilot-body">
                                     @if (ChatAgentId && ProviderToUse.CurrentUser) {
-                                        <mj-conversation-chat-area
+                                        <mj-lazy-dashboard-copilot-chat
                                             [Provider]="Provider" [EnvironmentId]="ChatEnvironmentId" [CurrentUser]="ProviderToUse.CurrentUser"
                                             [Conversation]="ChatConversation" [ConversationId]="ChatConversationId" [IsNewConversation]="ChatIsNewConversation"
                                             [PendingMessage]="ChatPendingMessage" [PendingAttachments]="ChatPendingAttachments"
-                                            [SuppressNewConversationEmptyState]="true" [AllowMentions]="false" [OverlayMode]="false"
-                                            [ShowExportButton]="false" [ShowShareButton]="false" [ShowArtifactIndicator]="false"
-                                            [ShowAgentPicker]="false" [ShowAgentModePicker]="false"
-                                            [DefaultAgentId]="ChatAgentId" [AllowedAgentIDs]="[ChatAgentId]"
-                                            ApplicationScope="Application" [ApplicationId]="ChatApplicationId" [AppContext]="ChatAppContext"
-                                            EmptyStateGreeting="What should this dashboard show?"
+                                            [AgentId]="ChatAgentId" [ApplicationId]="ChatApplicationId" [AppContext]="ChatAppContext"
                                             (ConversationCreated)="OnChatConversationCreated($event)"
                                             (RealtimeConversationReady)="OnChatRealtimeConversationReady($event)"
                                             (PendingMessageConsumed)="OnChatPendingMessageConsumed()"
-                                            (navigationRequest)="OnChatNavigationRequest($event)"
+                                            (NavigationRequest)="OnChatNavigationRequest($event)"
                                             (OpenEntityRecord)="OnChatOpenEntityRecord($event)">
-                                        </mj-conversation-chat-area>
+                                        </mj-lazy-dashboard-copilot-chat>
                                     } @else if (ChatAgentError) {
                                         <div class="dashboard-copilot-empty" role="status">{{ ChatAgentError }}</div>
                                     } @else {
@@ -445,6 +440,9 @@ export class DashboardResource extends BaseResourceComponent {
      * tab reports no context, so the first report comes with the tools.
      */
     private agentStatePublished = false;
+    private dashboardTools: DashboardTabAgentTool[] = [];
+    private sectionTools?: DashboardEditorComponent['SectionTools'];
+    private panelEditsEnabled = false;
 
     /** True once the tab follows edit-mode requests (see watchEditModeRequests). */
     private watchingEditModeRequests = false;
@@ -718,6 +716,9 @@ export class DashboardResource extends BaseResourceComponent {
     override ngOnInit(): void {
         super.ngOnInit();
         this.watchAppContext();
+        this.navigationService.ResourceReattached$?.pipe(takeUntil(this.destroy$)).subscribe(resource => {
+            if (resource === this) this.refreshDashboardTools();
+        });
     }
 
     ngOnDestroy(): void {
@@ -787,11 +788,13 @@ export class DashboardResource extends BaseResourceComponent {
 
     /** The editor's parts or layout changed: the tab reports the panels to the agent when they changed. */
     public OnEditorConfigChanged(): void {
+        this.refreshDashboardTools();
         this.onViewerConfigChanged();
     }
 
     /** The editor rebuilt the saved layout after a save elsewhere: the rebuild reports nothing to the agent. */
     public OnEditorReloaded(): void {
+        this.refreshDashboardTools();
         this.treatPanelsAsReported();
     }
 
@@ -1173,12 +1176,27 @@ export class DashboardResource extends BaseResourceComponent {
      * of one registration share an edit queue, so the tab registers them once for each dashboard load.
      */
     private publishAgentState(): void {
-        this.navigationService.SetAgentClientTools(this, [
-            ...BuildDashboardTabAgentTools(this.agentHost()),
-            ...BuildDashboardStudioTools(this.studioHost()),
-        ]);
+        this.dashboardTools = [];
         this.agentStatePublished = true;
         this.emitAgentContext();
+    }
+
+    /** Card Grid edits placements. Golden Layout edits panels. Keep one queue per active tool set. */
+    private refreshDashboardTools(): void {
+        if (!this.agentStatePublished || !this.editor) return;
+        const panelEdits = !this.editor.IsCardGridMode && this.editor.CanEdit;
+        const sections = this.editor.SectionTools;
+        const rebuild = !this.dashboardTools.length || panelEdits !== this.panelEditsEnabled;
+        if (!rebuild && this.sectionTools === sections) return;
+        if (rebuild) {
+            this.panelEditsEnabled = panelEdits;
+            this.dashboardTools = [
+                ...BuildDashboardTabAgentTools(this.agentHost()),
+                ...BuildDashboardStudioTools(this.studioHost(), panelEdits),
+            ];
+        }
+        this.sectionTools = sections;
+        this.navigationService.SetAgentClientTools(this, [...this.dashboardTools, ...(sections ?? [])]);
     }
 
     /**
@@ -1190,6 +1208,7 @@ export class DashboardResource extends BaseResourceComponent {
         const editor = this.editor;
         const dashboard = editor?.Dashboard;
         if (!this.agentStatePublished || !editor || !dashboard) return;
+        this.refreshDashboardTools();
         const panels = this.livePanels();
         this.reportedPanelsKey = JSON.stringify(panels);
         this.navigationService.SetAgentContext(this, BuildDashboardTabAgentContext({
@@ -1321,6 +1340,9 @@ export class DashboardResource extends BaseResourceComponent {
         try {
             await viewer.WaitForLayoutReady();
             if (this.editor?.IsSaving) throw new Error(SAVE_IN_PROGRESS);
+            if (this.editor?.Viewer !== viewer || this.editor.IsCardGridMode || !this.editor.CanEdit) {
+                throw new Error('Dashboard panel editing is unavailable.');
+            }
             return await edit(viewer);
         } catch (error) {
             LogError(`Dashboard tab: ${failureMessage}: ${errorMessage(error)}`);

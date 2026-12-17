@@ -1,5 +1,10 @@
 # @memberjunction/ai-betty
 
+> **Deprecated (scheduled for removal in MemberJunction 7.x):** Betty integration is moving out of
+> MemberJunction core into the standalone Open App (`https://github.com/BlueCypress/betty-open-app`,
+> installed via `mj app install https://github.com/BlueCypress/betty-open-app`). This package remains
+> available in MJ 6.x for backward compatibility.
+
 MemberJunction provider for **Betty**, the MJ-native organization-scoped assistant. Implements
 `BaseLLM` against the Betty Public API v1, so an MJ prompt or agent can call Betty like any other
 model.

@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "serviceAccountJson": {
+      "type": "string",
+      "title": "Service Account JSON",
+      "description": "Google Cloud Service Account JSON key authorized for Domain-Wide Delegation in Google Workspace Admin Console",
+      "isSecret": true,
+      "order": 0
+    },
+    "impersonatedAdminEmail": {
+      "type": "string",
+      "title": "Default Impersonated Email",
+      "description": "Optional fallback Workspace email for domain-wide delegation when no organizer email is supplied",
+      "isSecret": false,
+      "order": 1
+    },
+    "scopes": {
+      "type": "string",
+      "title": "Delegated Scopes",
+      "description": "Space-separated scopes authorized for domain-wide delegation (for example https://www.googleapis.com/auth/meetings.space.readonly)",
+      "isSecret": false,
+      "order": 2
+    }
+  },
+  "required": ["serviceAccountJson"]
+}

@@ -1,5 +1,6 @@
 import { IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
 import {
+    EscapeSQLString,
     IndexByUUID,
     NormalizeUUID,
     UUIDMap,
@@ -164,12 +165,34 @@ export async function RankSourcesForConcepts(
     const effectiveAsOf = ResolveEffectiveAsOfDate(params.AsOfDate);
 
     const requestedIds = deduplicateUUIDs(params.ConceptIDs);
-    const cachedConceptsById = engine.ConceptsByID;
     const explicitGraph = params.GraphNameOrID ? engine.GetGraph(params.GraphNameOrID) : undefined;
     if (params.GraphNameOrID && !explicitGraph) {
         LogError(`ConceptAuthorityResolver: requested graph '${params.GraphNameOrID}' was not found or is not active.`);
         return [];
     }
+    if (explicitGraph) {
+        await engine.EnsureGraphConceptsLoaded(explicitGraph.ID, user, effectiveProvider);
+    } else if (requestedIds.length > 0) {
+        // D38 lazy loading: resolve owning GraphIDs only for requested ConceptIDs that aren't cached yet
+        const missingIds = requestedIds.filter((id) => !engine.ConceptsByID.Has(id));
+        if (missingIds.length > 0) {
+            const probeRes = await RunView.FromMetadataProvider(dataProvider).RunView<{ ID: string; GraphID: string }>(
+                {
+                    EntityName: GRAPH_CONCEPTS_ENTITY,
+                    ExtraFilter: `[ID] IN (${missingIds.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+                    Fields: ['ID', 'GraphID'],
+                    ResultType: 'simple',
+                    IgnoreMaxRows: true,
+                },
+                user,
+            );
+            if (probeRes.Success && Array.isArray(probeRes.Results)) {
+                const owningGraphIds = probeRes.Results.map((r) => r.GraphID).filter(Boolean);
+                await engine.EnsureGraphsConceptsLoaded(owningGraphIds, user, effectiveProvider);
+            }
+        }
+    }
+    const cachedConceptsById = engine.ConceptsByID;
 
     const activeGraphsById = IndexByUUID(engine.Graphs.filter((g) => g.Status === 'Active'));
     const conceptsByGraph = new UUIDMap<{ Graph: MJGraphEntity; ConceptIDs: string[] }>();

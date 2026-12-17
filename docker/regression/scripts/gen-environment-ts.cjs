@@ -12,6 +12,7 @@
  * Inputs come from build args (passed in via Dockerfile.explorer):
  *   AUTH0_DOMAIN
  *   AUTH0_CLIENTID
+ *   EXPLORER_AUTH_TYPE   'auth0' (default) or 'local' (dev login on MJAPI, MJ_DEV_AUTH_ENABLED)
  *
  * Output paths:
  *   packages/MJExplorer/src/environments/environment.ts
@@ -23,6 +24,10 @@ const path = require('path');
 
 const AUTH0_DOMAIN = process.env.AUTH0_DOMAIN || '';
 const AUTH0_CLIENTID = process.env.AUTH0_CLIENTID || '';
+const AUTH_TYPE = process.env.EXPLORER_AUTH_TYPE || 'auth0';
+if (AUTH_TYPE !== 'auth0' && AUTH_TYPE !== 'local') {
+    throw new Error(`EXPLORER_AUTH_TYPE must be 'auth0' or 'local', not '${AUTH_TYPE}'`);
+}
 
 const content = [
     'export const environment = {',
@@ -33,7 +38,7 @@ const content = [
     "  CLIENT_ID: '',",
     "  TENANT_ID: '',",
     "  CLIENT_AUTHORITY: '',",
-    "  AUTH_TYPE: 'auth0' as const,",
+    `  AUTH_TYPE: '${AUTH_TYPE}' as const,`,
     "  NODE_ENV: 'production',",
     '  AUTOSAVE_DEBOUNCE_MS: 1200,',
     '  SEARCH_DEBOUNCE_MS: 800,',
@@ -53,4 +58,4 @@ fs.mkdirSync(dir, { recursive: true });
 fs.writeFileSync(path.join(dir, 'environment.ts'), content);
 fs.writeFileSync(path.join(dir, 'environment.development.ts'), content);
 
-console.log(`  Wrote ${dir}/environment.ts (AUTH0_DOMAIN=${AUTH0_DOMAIN || '(empty)'})`);
+console.log(`  Wrote ${dir}/environment.ts (AUTH_TYPE=${AUTH_TYPE}, AUTH0_DOMAIN=${AUTH0_DOMAIN || '(empty)'})`);

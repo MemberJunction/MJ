@@ -7,7 +7,10 @@ import type { FilterFieldInfo } from '@memberjunction/ng-filter-builder';
 import { type CompositeFilterDescriptor } from '@memberjunction/core';
 import { EntityDataGridComponent } from './entity-data-grid.component';
 import { ExportService } from '@memberjunction/ng-export-service';
-import type { AppliedFilter } from '@memberjunction/ng-ui-components';
+import { MJButtonDirective, type AppliedFilter } from '@memberjunction/ng-ui-components';
+import { GridContextMenuComponent } from './grid-context-menu/grid-context-menu.component';
+import { GridBulkActionBarComponent } from './grid-bulk-action-bar/grid-bulk-action-bar.component';
+import { GridBulkEditDialogComponent } from './grid-bulk-edit-dialog/grid-bulk-edit-dialog.component';
 
 vi.mock('@memberjunction/communication-types', () => ({
   CommunicationEngineBase: {
@@ -55,7 +58,8 @@ class AppliedFiltersStub {
 
 const CHILDREN = [
   AgGridStub, PaginationStub, ExportDialogStub, RecycleChipStub, ActionHostStub,
-  StubEmptyStateComponent, StubLoadingComponent, FilterPopoverStub, FilterBuilderStub, AppliedFiltersStub
+  StubEmptyStateComponent, StubLoadingComponent, FilterPopoverStub, FilterBuilderStub, AppliedFiltersStub,
+  MJButtonDirective, GridContextMenuComponent, GridBulkActionBarComponent, GridBulkEditDialogComponent
 ];
 
 const ENTITY = new EntityInfo({

@@ -283,3 +283,59 @@
     height: 30px;
   }
 }
+
+.floating-dock {
+  display: flex;
+  gap: 6px;
+  padding: 15px 14px;
+}
+
+.floating-dock button {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  background: var(--call-raised, var(--mj-bg-surface-elevated));
+  color: var(--mj-text-primary);
+  min-height: 45px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 24px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.floating-dock i { font-size: 16px; }
+.floating-dock button:hover { box-shadow: inset 0 0 0 1px currentColor; }
+.floating-dock [aria-pressed=true] {
+  background: var(--mj-text-primary);
+  color: var(--mj-bg-page);
+}
+.floating-dock .captions[aria-pressed=true] {
+  background: var(--mj-brand-primary);
+  color: var(--mj-brand-on-primary);
+}
+.floating-dock .hangup {
+  background: var(--mj-status-error);
+  color: var(--mj-status-on-error);
+}
+@container floating (max-width: 365px) {
+  .floating-dock { padding: 12px 10px; }
+  .floating-dock button {
+    min-height: 54px;
+    flex-direction: column;
+    gap: 4px;
+    padding: 0 3px;
+    border-radius: 15px;
+    font-size: 11px;
+  }
+}
+
+.dock.floating-input .dock__box {
+  flex-basis: 0;
+  order: 0;
+}

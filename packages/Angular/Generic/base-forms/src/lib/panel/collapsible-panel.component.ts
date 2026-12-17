@@ -269,6 +269,11 @@ export class MjCollapsiblePanelComponent implements OnInit, OnChanges, AfterCont
     return this.SectionKey;
   }
 
+  @HostBinding('attr.data-section-name')
+  get HostSectionName(): string {
+    return this.SectionName;
+  }
+
   @HostBinding('attr.data-variant')
   get HostVariant(): string {
     return this.Variant;

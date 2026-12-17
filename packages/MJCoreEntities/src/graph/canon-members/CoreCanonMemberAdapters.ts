@@ -36,7 +36,11 @@ import {
     type CanonMemberRecord,
     type CanonState,
 } from './BaseCanonMemberAdapter';
-import { CanonMemberAdapterRegistry, type CoreCanonMemberAdapterEntry } from './CanonMemberAdapterRegistry';
+import {
+    CanonMemberAdapterRegistry,
+    MarkCoreCanonMemberAdapter,
+    type CoreCanonMemberAdapterEntry,
+} from './CanonMemberAdapterRegistry';
 
 function readString(row: CanonMemberFieldBag, key: string): string | null {
     const val = row[key];
@@ -986,6 +990,10 @@ export const CORE_CANON_MEMBER_ADAPTERS: readonly CoreCanonMemberAdapterEntry[] 
     { EntityName: 'MJ: AI Agent Notes', AdapterClass: AIAgentNoteCanonMemberAdapter },
     { EntityName: 'MJ: AI Agent Examples', AdapterClass: AIAgentExampleCanonMemberAdapter },
 ];
+
+for (const entry of CORE_CANON_MEMBER_ADAPTERS) {
+    MarkCoreCanonMemberAdapter(entry.AdapterClass, entry.EntityName);
+}
 
 /**
  * Tree-shaking retention anchor registering and locking all 11 built-in core

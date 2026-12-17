@@ -129,4 +129,12 @@ export class ComputerUseResult {
      * clean pass.
      */
     public FailureMemo?: string;
+
+    /**
+     * Total accumulated LLM cost in USD across all prompt calls (controller,
+     * judge, and self-heal) executed during this run. Populated by Layer 2
+     * (`MJComputerUseEngine`); remains `0` on pure replay runs with zero LLM
+     * calls or when cost reporting is unavailable.
+     */
+    public TotalCost: number = 0;
 }

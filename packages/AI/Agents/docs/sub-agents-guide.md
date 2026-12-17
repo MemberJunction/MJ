@@ -12,7 +12,7 @@ Sub-agents allow a parent agent to delegate work to specialized agents. The Memb
 |---|---|---|
 | **Relationship** | Exclusive (1:N via `ParentID`) | Reusable (M:N via `AIAgentRelationship`) |
 | **Data coupling** | Tight — shared payload paths | Loose — structural mapping |
-| **Message handling** | Fresh start (no parent history) | Configurable via `MessageMode` |
+| **Message handling** | The sub-agent's own `MessageMode` (default: fresh start) | The relationship row's `MessageMode` |
 | **Primary use case** | Tightly coupled sub-tasks | Reusable, composable services |
 
 ```mermaid
@@ -56,6 +56,8 @@ Child agents are configured entirely on the `AIAgent` entity:
 | `Configuration.payload.upstreamPaths` *(legacy: `PayloadUpstreamPaths`)* | Array of payload paths the child can write back to the parent (bidirectionally synced during `v6.x`) |
 | `Configuration.payload.scope` *(legacy: `PayloadScope`)* | Optional nested path that wraps the child's view of the payload |
 | `Configuration.attachments.messageMode` *(legacy: `MessageMode`)* | Controls conversation history passing (default: `None`) |
+
+All of these are read from the **sub-agent's own record**, not the parent's: `downstreamPaths` is what this agent receives when it runs as a child, and `upstreamPaths` is what it may write back. They apply to every sub-agent dispatched child-style (children, Flow-step agents, runtime grants), and not to one reached through an `AIAgentRelationship` row, which uses the row's mappings instead.
 
 ### Payload Flow
 
@@ -124,12 +126,16 @@ Related agents are configured through the `AIAgentRelationship` entity:
 |---|---|---|
 | `AgentID` | FK | The parent agent |
 | `SubAgentID` | FK | The sub-agent |
-| `Status` | enum | `Active`, `Pending`, or `Revoked` |
+| `Status` | enum | `Active`, `Pending`, or `Revoked`. Only `Active` rows are used anywhere. |
 | `SubAgentInputMapping` | JSON | Maps parent payload paths → sub-agent payload paths |
-| `SubAgentOutputMapping` | JSON | Maps sub-agent result paths → parent payload paths |
+| `SubAgentOutputMapping` | JSON | Maps sub-agent result paths → parent payload paths, merged or replaced |
 | `SubAgentContextPaths` | JSON array | Paths to extract from parent as LLM context |
 | `MessageMode` | enum | `None`, `All`, `Latest`, or `Bookend` |
 | `MaxMessages` | int | Max messages for `Latest`/`Bookend` modes |
+| `ChatHandlingOption` | enum | What the parent does when this sub-agent returns `Chat` (see [below](#sub-agent-chathandlingoption-resolution--values)) |
+| `ConfigurationPresetID` | FK | A configuration preset of the sub-agent to run it with |
+
+When the parent has no active row of its own for a sub-agent, the active rows of the agents it inherits from (`BaseAgentID`) are used, nearest first.
 
 ### Data Mapping
 
@@ -153,7 +159,15 @@ This creates a new sub-agent payload:
 // Sub-agent receives: { query: "revenue > 1M", limit: 50, dateFilter: "Q3" }
 ```
 
-Wildcard `*` passes the entire parent payload.
+`*` as the parent path means the whole parent payload:
+
+| Mapping | Sub-agent starts with |
+|---|---|
+| `{"*": "*"}` | Every top-level key of the parent payload |
+| `{"*": "context"}` | `{ context: <whole parent payload> }` |
+| `{"*": "*", "spec.title": "title"}` | The parent payload plus `title`; later entries add or overwrite keys |
+
+A row with **no** input mapping (`null`), or one that maps nothing, starts the sub-agent without a payload. Its `StartingPayloadValidation` is then not run, because there is no payload to validate.
 
 #### Output Mapping (Sub-Agent → Parent)
 
@@ -172,6 +186,41 @@ This merges back:
 // Parent payload updated: { search: { findings: [...], meta: { count: 50 } } }
 ```
 
+The mapping is applied only when the sub-agent succeeds.
+
+##### Merge or replace
+
+Each value is a parent path string, or an object that also names how the value is merged:
+
+```json
+{
+    "dependencies": { "to": "dependencies", "merge": "replace" },
+    "technicalDesign": "technicalDesign"
+}
+```
+
+- **`update`** (a plain string, or `"merge": "update"`) merges into what the parent already holds: objects key by key, arrays **position by position**. Nothing the parent holds is ever removed. Parent `{ "dependencies": ["a", "b", "c"] }` merged with a result of `["a", "c"]` becomes `["a", "c", "c"]`, and an object key the sub-agent dropped is still there.
+- **`replace`** overwrites the value at the target path. The same merge gives `["a", "c"]`. Use it when the sub-agent edits a list or object and may remove from it. A nested target such as `"spec.dependencies"` replaces only that path; `spec`'s other keys stay.
+
+Several parents can share a sub-agent this way, each choosing per entry whether its result merges or replaces. The same rules apply when the sub-agent runs in a parallel fan-out; each sibling's mapping is applied in turn, in request order.
+
+##### The whole result: `*`
+
+| Mapping | Parent payload afterwards |
+|---|---|
+| `{"*": "research"}` | The whole result under `research` |
+| `{"*": "*"}` | The result's top-level keys merged in at the root (`update`) |
+| `{"*": {"to": "*", "merge": "replace"}}` | Exactly the result; parent keys the result doesn't have are removed |
+| `{"draft": {"to": "*", "merge": "replace"}}` | Exactly the result's `draft` object |
+
+A `*` target needs an object value; anything else is skipped and logged.
+
+##### Appending: `[]`
+
+A target ending in `[]`, such as `"codeAnalysis[]"`, appends to that list. It can't be combined with `replace`, which would contradict it.
+
+An entry that can't be read (a `merge` other than `update`/`replace`, a missing `to`, `replace` with `[]`) is skipped with a logged error; the other entries still apply.
+
 #### Context Paths
 
 `SubAgentContextPaths` extracts information from the parent to pass as conversational context (not payload) to the sub-agent's LLM:
@@ -184,7 +233,9 @@ These paths are extracted from the parent payload, formatted as a user message, 
 
 ### Message Modes
 
-The `MessageMode` field controls how much of the parent's conversation history the sub-agent receives:
+The `MessageMode` field controls how much of the parent's conversation history the sub-agent receives.
+
+While a row is `Active`, its `MessageMode` and `MaxMessages` apply to **every** dispatch of that parent and sub-agent, including one that runs the sub-agent child-style, and they override the sub-agent's own values. Without an active row (a row that is `Pending` or `Revoked` doesn't count), the sub-agent's own `MessageMode`/`MaxMessages` apply, and the default is `None`.
 
 | Mode | Behavior | Use Case |
 |---|---|---|
@@ -244,20 +295,26 @@ When the LLM determines it needs to delegate work, it returns a `Sub-Agent` step
 
 ### Resolution Order
 
-`BaseAgent.resolveSubAgentByName` resolves the requested sub-agent name by exact case-insensitive match (`name.trim().toLowerCase()`) across three sources in order:
+`BaseAgent.resolveSubAgentByName` resolves the requested sub-agent name across five sources, in order. The first source with a match wins:
 
-1. **Child agents**: Active `AIAgent` records where `ParentID` matches the current agent (`Status === 'Active'`)
-2. **Related agents**: Active `AIAgentRelationship` records (`Status === 'Active'`) for the current agent whose target sub-agent is active
-3. **Runtime-granted sub-agents**: Active agents granted for the current run via skill activation (`AISkillSubAgent`) or caller `subAgentChanges` (`getEffectiveSubAgentsForValidation(params.agent.ID)`)
+1. **Child agents**: active agents whose `ParentID` is the current agent or an agent it inherits from (`BaseAgentID`)
+2. **Related agents**: active `AIAgentRelationship` rows of the current agent (then of the agents it inherits from, nearest first) whose sub-agent is active. This is the only source that returns the row, so it is the only one that runs related-style.
+3. **Flow-step agents**: agents named by the current agent's active Sub-Agent flow steps, including loop bodies
+4. **Runtime-granted sub-agents**: active agents granted for the current run via skill activation (`AISkillSubAgent`) or caller `subAgentChanges`
+5. **Any active agent**, only for a one-node task graph the model folded into a `Sub-Agent` step
 
-There is **no** fuzzy or substring matching. Unrelated top-level peer agents are never resolved by `Sub-Agent`: to transfer a conversation to another top-level agent so it speaks to the user as itself, use `nextStep.type = "Handoff"`; to dispatch durable multi-step work across peer agents, use `nextStep.type = "Tasks"`.
+Within each source, a name is matched first exactly (trimmed, case-insensitive), then by its sanitized tool name (the form used in native `delegate_to_*` tools, so `delegate_to_Knowledge_Base_Search` finds `Knowledge Base Search`). There is no substring matching. Unrelated top-level peer agents are never resolved by `Sub-Agent` outside a folded task graph: to transfer a conversation to another top-level agent so it speaks to the user as itself, use `nextStep.type = "Handoff"`; to dispatch durable multi-step work across peer agents, use `nextStep.type = "Tasks"`.
+
+Because related agents (source 2) are checked before Flow-step agents and runtime grants, a sub-agent with an active row is always run related-style, unless an agent driver overrides `resolveSubAgentByName` and drops the row.
 
 ### Dispatch
 
 Once resolved, the framework dispatches to the appropriate handler:
 
-- **Child agents and runtime-granted sub-agents** → `executeChildSubAgentStep()`: Computes payload via downstream paths, applies scope wrapping, executes, then merges upstream
-- **Related agents** → `executeRelatedSubAgentStep()`: Applies input mapping, prepares context paths, configures message mode, executes, then applies output mapping
+- **Everything resolved without a row** (children, Flow-step agents, runtime grants, folded task graphs) → `executeChildSubAgentStep()`: computes the payload from the sub-agent's downstream paths, applies scope wrapping, executes, then merges back through its upstream paths
+- **Related agents** → `executeRelatedSubAgentStep()`: applies the row's input mapping, prepares context paths, executes, then applies the row's output mapping
+
+On both paths the message mode comes from the active row for the pair when there is one (see [Message Modes](#message-modes)), and a `Chat` result is handled with the active row's `ChatHandlingOption` when there is one (see [below](#sub-agent-chathandlingoption-resolution--values)).
 
 ### Execution Flow
 
@@ -359,7 +416,7 @@ User scopes (primary entity/record and secondary scopes) are propagated unchange
 2. **Step tracking**: Step entity linked to child's `AIAgentRun` via `TargetLogID`
 3. **Media outputs**: Collected and merged into parent's media accumulator
 4. **Conversation**: Result formatted as markdown and injected as user message
-5. **Chat handling**: If the child sub-agent returns a `Chat` step, `AIAgent.ChatHandlingOption` on the parent agent determines whether the Chat is answered by the parent (`Consult`), remapped (`Success`, `Failed`, `Retry`), or propagated to the caller (`NULL`).
+5. **Chat handling**: If the child sub-agent returns a `Chat` step, the effective `ChatHandlingOption` (see below) determines whether the Chat is answered by the parent (`Consult`), remapped (`Success`, `Failed`, `Retry`), or propagated to the caller (`NULL`).
 
 Result message format:
 ```markdown
@@ -386,7 +443,7 @@ Result message format:
 
 When a sub-agent returns a `Chat` step, the parent resolves `ChatHandlingOption` in this order:
 
-1. `AIAgentRelationship.ChatHandlingOption` (for related sub-agents when non-null)
+1. `AIAgentRelationship.ChatHandlingOption` of the active row for the pair, when non-null. This applies however the sub-agent was dispatched, related-style or child-style (for example by a driver that drops the row), so it always matches what the parent's prompt and `delegate_to_*` tool advertise. A child of the parent, or of an agent it inherits from, is always dispatched as a child, so no row applies to it.
 2. `AIAgent.ChatHandlingOption` on the parent agent (when non-null)
 3. `NULL` — propagate the `Chat` step to the parent's caller (`shouldTerminate: true`)
 
@@ -478,7 +535,7 @@ Flow agents handle sub-agents within deterministic workflows. Key differences fr
 
 1. **Step-based invocation**: Sub-agents are defined as explicit flow steps with unique IDs
 2. **Conditional paths**: The flow evaluates conditions on the sub-agent result to determine the next step
-3. **Output mapping**: Flow steps can apply output mapping after sub-agent execution
+3. **Same resolution**: A Sub-Agent step names its agent, and the name is resolved like any other request (see [Resolution Order](#resolution-order)). A sub-agent with an active relationship row runs related-style, with the row's mappings; otherwise it runs child-style. A step's `ActionOutputMapping` applies to action steps only.
 4. **No LLM decision**: The flow graph determines when sub-agents run, not the LLM
 
 ```mermaid

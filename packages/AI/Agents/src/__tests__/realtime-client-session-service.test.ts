@@ -376,6 +376,21 @@ describe('RealtimeClientSessionService.PrepareClientSession', () => {
         expect(names).toEqual([INVOKE_TARGET_AGENT_TOOL_NAME, 'Whiteboard.AddNote', 'Whiteboard.Highlight']);
     });
 
+    it('prefers direct app actions during screen sharing and limits the visible-control fallback', async () => {
+        const svc = new TestableService();
+        const result = await svc.PrepareClientSession(makePrepInput({
+            ExtraTools: [{ Name: 'ContextTool', Description: 'Run app actions', ParametersSchema: { type: 'object' } }],
+        }), contextUser, provider);
+        expect(result.Success).toBe(true);
+        const prompt = svc.Model.LastParams?.SystemPrompt;
+        expect(prompt).toContain('Even during screen sharing, prefer the matching MemberJunction client or navigation action');
+        expect(prompt).toContain('without waiting for a frame or requesting control');
+        expect(prompt).toContain('the user explicitly requests it');
+        expect(prompt).toContain('the user has granted control and the action is listed in surfaceSnapshot.SessionActions');
+        expect(prompt).toContain('Never use screen control to bypass a denial or a required confirmation');
+        expect(prompt).toContain('Never repeat a successful action');
+    });
+
     it('fails gracefully (no throw) when no Realtime model resolves', async () => {
         const svc = new TestableService();
         svc.ResolveModelResult = null;
@@ -421,6 +436,7 @@ describe('RealtimeClientSessionService.PrepareClientSession', () => {
         expect(names.filter(n => n === INVOKE_TARGET_AGENT_TOOL_NAME)).toHaveLength(1);
         expect(result.SessionParams!.SystemPrompt).toContain('PHONE CALL: audio only.');
         expect(result.SessionParams!.SystemPrompt).not.toContain('interactive-surface');
+        expect(result.SessionParams!.SystemPrompt).not.toContain('ControlSharedSurface');
     });
 
     it('returns a failure result (no throw) when the model rejects minting', async () => {

@@ -74,8 +74,12 @@ mj-tab-container:focus,
 }
 
 /* Hide shell container while loading - allows tab container to render and load
-   first resource in background while shell loading indicator is visible */
-.shell-container.hidden {
+   first resource in background while shell loading indicator is visible.
+   visibility (not display) on purpose: the tab container must keep its layout box, because the
+   records Golden Layout will not initialize in a 0-size container. The class name is namespaced
+   so a host app's global utility class (e.g. `.hidden { display: none !important; }`) can never
+   match it and collapse the shell to 0x0 while it loads (MJ issue 7515). */
+.shell-container.shell-container--loading {
   visibility: hidden;
   position: absolute;
   pointer-events: none;
@@ -88,6 +92,13 @@ mj-tab-container {
   display: flex;
   flex-direction: column;
   transition: all 0.2s ease-in-out;
+}
+
+/* Application-supplied regions (BaseApplication.GetShellLayout). They take their content's
+   height and never force the page wider than the viewport (WCAG 1.4.10). */
+.shell-region {
+  flex: 0 0 auto;
+  min-width: 0;
 }
 
 /* Hide Golden Layout tab headers when only one tab — scoped to the MAIN
@@ -110,11 +121,26 @@ mj-tab-container.hide-tab-bar ::ng-deep .main-region .lm_content {
   height: 100% !important;
 }
 
+/* When the main tab strip is hidden while Golden Layout stays mounted (AppShellLayout.TabStrip:
+   'hidden'), stretch the shell's own stack items wrapper to reclaim the hidden header's height.
+   Scoped away from nested Golden Layouts inside tab content (e.g. dashboard viewer). */
+mj-tab-container.hide-tab-bar ::ng-deep .main-region .gl-container .lm_stack:not(.lm_content .lm_stack) > .lm_items,
+mj-tab-container.hide-tab-bar ::ng-deep .main-region .gl-container .lm_stack:not(.lm_content .lm_stack) > .lm_items > div {
+  height: 100% !important;
+}
+
 /* Animate the stacks of the shell's own layouts (main and records regions) only.
    A Golden Layout inside a tab's content (the dashboard viewer) sizes its own
    stacks: with this transition they grow from zero height on every rebuild. */
 mj-tab-container ::ng-deep :is(.gl-container, .records-gl-container) .lm_stack:not(.lm_content .lm_stack) {
   transition: all 0.2s ease-in-out;
+}
+
+/* MJ Meet immersive mode: a live call on screen takes the full viewport height. The header (or an app's top region)
+   collapses; the tab strip hides through .hide-tab-bar. Minimizing to the PiP restores both. */
+.shell-container--meet-immersive > .shell-header,
+.shell-container--meet-immersive > .shell-region-top {
+  display: none;
 }
 
 .shell-header {
@@ -901,8 +927,8 @@ mj-tab-container ::ng-deep :is(.gl-container, .records-gl-container) .lm_stack:n
   }
 
   .shell-header {
-    padding: 0 var(--mj-space-3);
-    gap: var(--mj-space-2);
+    padding: 0 var(--mj-space-2);
+    gap: var(--mj-space-1);
   }
 
   /* Keep the right-edge cluster (chat/nav-bar app icons + avatar) on one row.
@@ -911,6 +937,13 @@ mj-tab-container ::ng-deep :is(.gl-container, .records-gl-container) .lm_stack:n
   .header-actions {
     flex-direction: row;
     flex-wrap: nowrap;
+    gap: var(--mj-space-1);
+  }
+  .nav-bar-apps {
+    gap: var(--mj-space-0-5);
+  }
+  .nav-bar-apps.left-of-user-menu {
+    margin-right: 0;
   }
   .header-actions .user-menu,
   .header-actions .nav-bar-apps,
@@ -924,8 +957,8 @@ mj-tab-container ::ng-deep :is(.gl-container, .records-gl-container) .lm_stack:n
      its .desktop-only composite sibling is hidden by the rule above. */
   .search-btn {
     display: flex;
-    width: 40px;
-    height: 40px;
+    width: 36px;
+    height: 36px;
     padding: 0;
     justify-content: center;
     border: none;
@@ -938,6 +971,24 @@ mj-tab-container ::ng-deep :is(.gl-container, .records-gl-container) .lm_stack:n
   .search-btn:hover {
     background: var(--mj-bg-surface-hover);
     border: none;
+  }
+
+  .hamburger-btn,
+  .nav-bar-app-btn,
+  .icon-btn {
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
+  }
+}
+
+@media (max-width: 480px) {
+  .mj-logo {
+    width: min(var(--mj-logo-width, 28px), 28px);
+  }
+
+  .activity-drawer {
+    width: min(320px, calc(100vw - var(--mj-space-4)));
   }
 }
 

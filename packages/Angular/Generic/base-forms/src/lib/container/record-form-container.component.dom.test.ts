@@ -79,6 +79,7 @@ class ToolbarStub {
   @Input() ListCount = 0; @Input() TagCount = 0; @Input() LinksOpen = false; @Input() LinkCount = 0; @Input() CommentsOpen = false; @Input() CommentCount = 0; @Input() ConflictCount = 0; @Input() AttachmentCount = 0; @Input() AttachmentsAvailable = false; @Input() IsAttachmentsPanelOpen = false; @Input() VersionCount = 0; @Input() EntityInfo: unknown; @Input() Config: unknown;
   @Input() IsSaving = false; @Input() IsRefreshing = false; @Input() VisibleSectionCount = 0; @Input() TotalSectionCount = 0; @Input() ExpandedSectionCount = 0;
   @Input() SearchFilter = ''; @Input() ShowEmptyFields = false; @Input() WidthMode = ''; @Input() HasCustomSectionOrder = false;
+  @Input() HideEmptySections = true; @Input() HideableEmptyCount = 0;
   @Input() Variants: unknown; @Input() CurrentVariantID: unknown; @Input() FormModeSwitch: unknown;
   @Input() RegisteredItems: unknown; @Input() ItemOverrides: unknown; @Input() FormComponent: unknown;
   @Input() ChromeLayout = 'accordion';
@@ -91,6 +92,8 @@ class ToolbarStub {
   @Output() CancelRequested = new EventEmitter<void>();
   @Output() DeleteRequested = new EventEmitter<void>();
   @Output() ToolbarItemClick = new EventEmitter<unknown>();
+  @Output() HideEmptySectionsChange = new EventEmitter<boolean>();
+  @Output() ResetViewRequested = new EventEmitter<void>();
 }
 @Component({ standalone: true, selector: 'mj-section-manager', template: '' })
 class SectionManagerStub {
@@ -407,6 +410,8 @@ describe('MjRecordFormContainerComponent (DOM)', () => {
           ref.injector.get(FormChromeCoordinator).MoreExpanded = true;
         },
       });
+      f.componentInstance.OnHideEmptySectionsChange(false);
+      f.detectChanges();
       expect(railItem(f, 'Payments').querySelector('.mj-forms-chrome-rail-count')).toBeNull();
       expect(railItem(f, 'Details').querySelector('.mj-forms-chrome-rail-count')).toBeNull();
       const audit = railItems(f).find((el) => el.classList.contains('is-more-child'));
@@ -1355,8 +1360,8 @@ describe('MjRecordFormContainerComponent (DOM) — mobile rail', () => {
     expect(rows.map((r) => r.querySelector('.mj-forms-section-sheet-label')?.textContent?.trim())).toEqual([
       'Details',
       'Payments',
-      'audit',
-      'logs',
+      'Audit',
+      'Logs',
     ]);
     const heading = f.nativeElement.querySelector('.mj-forms-section-sheet-heading') as HTMLElement | null;
     expect(heading?.textContent?.trim()).toBe('More');
@@ -1390,7 +1395,7 @@ describe('MjRecordFormContainerComponent (DOM) — mobile rail', () => {
     expect(f.componentInstance.ChromeActiveGroupKey).toBe('logs');
     expect(filters).toEqual(['log', '']);
     expect(f.componentInstance.SectionSheetOpen).toBe(false);
-    expect(picker(f)?.textContent).toContain('logs');
+    expect(picker(f)?.textContent).toContain('Logs');
   });
 
   it('search filters both first-class and More lists', () => {
@@ -1410,7 +1415,7 @@ describe('MjRecordFormContainerComponent (DOM) — mobile rail', () => {
     search.value = 'aud';
     search.dispatchEvent(new Event('input', { bubbles: true }));
     f.detectChanges();
-    expect(sheetRows(f).map((r) => r.querySelector('.mj-forms-section-sheet-label')?.textContent?.trim())).toEqual(['audit']);
+    expect(sheetRows(f).map((r) => r.querySelector('.mj-forms-section-sheet-label')?.textContent?.trim())).toEqual(['Audit']);
     expect(f.nativeElement.querySelector('.mj-forms-section-sheet-heading')?.textContent?.trim()).toBe('More');
   });
 

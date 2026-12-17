@@ -135,16 +135,21 @@ export async function RunForEachLoop(
     invokeBody: LoopBodyInvoker,
     options?: LoopExecutionOptions,
 ): Promise<LoopExecutionResult> {
-    const collection = resolveCollection(op.collectionPath, ctx);
+    const collection = Array.isArray(op.items)
+        ? op.items
+        : op.collectionPath
+            ? resolveCollection(op.collectionPath, ctx)
+            : undefined;
     if (!Array.isArray(collection)) {
+        const collectionLabel = op.collectionPath ?? '(none)';
         return failedLoop(
-            `The loop's collection '${op.collectionPath}' did not resolve to a list, so there is ` +
+            `The loop's collection '${collectionLabel}' did not resolve to a list, so there is ` +
             `nothing to iterate over. ` +
             // The overwhelmingly common cause, and invisible without being told: a bare name is a
             // LITERAL in the mapping dialect, not a path. `fields` is the string "fields"; the
             // payload value is `payload.fields`. Both produce this same error, and only one of them
             // is about a step that has not run yet — so say which to check first.
-            (looksLikeUnprefixedPath(op.collectionPath)
+            (op.collectionPath && looksLikeUnprefixedPath(op.collectionPath)
                 ? `'${op.collectionPath}' has no prefix, so it is read as the literal text ` +
                   `"${op.collectionPath}" rather than a payload value — did you mean ` +
                   `'payload.${op.collectionPath}'?`

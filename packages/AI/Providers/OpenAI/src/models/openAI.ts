@@ -151,6 +151,43 @@ export class OpenAILLM extends BaseLLM {
     }
 
     /**
+     * Whether this OpenAI-compatible provider supports combining `response_format` with native
+     * `tools` declarations in the same request. Standard OpenAI accepts both; multi-backend
+     * routers such as OpenRouter override this to `false` because upstream providers (Gemini,
+     * Groq, Kimi, MiniMax, etc.) reject the combination with HTTP 400.
+     */
+    protected get SupportsResponseFormatWithTools(): boolean {
+        return true;
+    }
+
+    /**
+     * Applies `response_format` to an outgoing OpenAI-compatible request, omitting it when the
+     * request declares tools and {@link SupportsResponseFormatWithTools} is `false`.
+     */
+    protected applyResponseFormat(
+        request: OpenAI.Chat.Completions.ChatCompletionCreateParams,
+        params: ChatParams
+    ): void {
+        const format = params.responseFormat;
+        if (format !== 'JSON' && format !== 'ModelSpecific') {
+            return;
+        }
+        const hasTools = (request as unknown as Record<string, unknown>).tools !== undefined
+            || (params.tools != null && params.tools.length > 0);
+        if (hasTools && !this.SupportsResponseFormatWithTools) {
+            console.warn(
+                `${this.constructor.name}: dropping response_format ('${format}') from the request to ` +
+                `'${params.model}' because it declares tools — upstream models reject combining ` +
+                `response_format with tools.`
+            );
+            return;
+        }
+        request.response_format = format === 'JSON'
+            ? { type: 'json_object' }
+            : params.modelSpecificResponseFormat;
+    }
+
+    /**
      * OpenAI supports thinking extraction using `<thinking>...</thinking>` tags (plus native
      * `reasoning_content` / `reasoning` delta fields on o1/o3/reasoning models).
      */
@@ -264,18 +301,7 @@ export class OpenAILLM extends BaseLLM {
             console.warn('OpenAI provider does not support minP parameter, ignoring');
         }
 
-        switch (params.responseFormat) {
-            case 'Any':
-            case 'Text':
-            case 'Markdown':
-                break;
-            case 'JSON':
-                openAIParams.response_format = { type: "json_object" };
-                break;
-            case 'ModelSpecific':
-                openAIParams.response_format = params.modelSpecificResponseFormat;
-                break;
-        }
+        this.applyResponseFormat(openAIParams, params);
 
         // GPT 5 doesn't support a temperature value other than 1.
         if ((openAIParams.model.toLowerCase() === 'gpt-5') && (openAIParams.temperature)) {
@@ -565,15 +591,8 @@ export class OpenAILLM extends BaseLLM {
             console.warn('OpenAI provider does not support minP parameter, ignoring');
         }
         
-        // Set response format if specified
-        switch (params.responseFormat) {
-            case 'JSON':
-                openAIParams.response_format = { type: "json_object" };
-                break;
-            case 'ModelSpecific':
-                openAIParams.response_format = params.modelSpecificResponseFormat;
-                break;
-        }
+        // Set response format if specified (omitted when tools are declared on gateways that forbid combining them)
+        this.applyResponseFormat(openAIParams, params);
         
         // Merge any provider-specific extras (e.g. OpenRouter's usage accounting opt-in), same as the
         // non-streaming path. The OpenAI SDK forwards unknown body keys unchanged.

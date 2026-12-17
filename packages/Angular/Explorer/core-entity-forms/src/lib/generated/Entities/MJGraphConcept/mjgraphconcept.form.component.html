@@ -297,6 +297,81 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Graph Metric Triggers Section -->
+    <mj-collapsible-panel
+        SectionKey="mJGraphMetricTriggers"
+        SectionName="Graph Metric Triggers"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJGraphMetricTriggers')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Graph Metric Triggers','GraphConceptID')"
+                [NewRecordValues]="NewRecordValues('MJ: Graph Metric Triggers','GraphConceptID')"
+                [AllowLoad]="IsSectionExpanded('mJGraphMetricTriggers')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJGraphMetricTriggers', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Graph Contradiction Sweep Verdicts (Concept AID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJGraphContradictionSweepVerdictsConceptAID"
+        SectionName="Graph Contradiction Sweep Verdicts (Concept AID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJGraphContradictionSweepVerdictsConceptAID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Graph Contradiction Sweep Verdicts','ConceptAID')"
+                [NewRecordValues]="NewRecordValues('MJ: Graph Contradiction Sweep Verdicts','ConceptAID')"
+                [AllowLoad]="IsSectionExpanded('mJGraphContradictionSweepVerdictsConceptAID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJGraphContradictionSweepVerdictsConceptAID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Graph Contradiction Sweep Verdicts (Concept BID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJGraphContradictionSweepVerdictsConceptBID"
+        SectionName="Graph Contradiction Sweep Verdicts (Concept BID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJGraphContradictionSweepVerdictsConceptBID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Graph Contradiction Sweep Verdicts','ConceptBID')"
+                [NewRecordValues]="NewRecordValues('MJ: Graph Contradiction Sweep Verdicts','ConceptBID')"
+                [AllowLoad]="IsSectionExpanded('mJGraphContradictionSweepVerdictsConceptBID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJGraphContradictionSweepVerdictsConceptBID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

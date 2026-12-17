@@ -16,7 +16,6 @@ import {
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
-    EscapeSQLString,
     IsValidUUID,
     NormalizeUUID,
     RegisterClass
@@ -24,6 +23,7 @@ import {
 import {
     BuildSqlCollectionReadablePredicateAsync,
     ChunkUuidList,
+    COLLECTION_PERMISSIONS_NATIVE_RLS_BYPASS_GATE,
     EmptyPostRunViewResult,
     EnsureHooksRegistered,
     ExtractSingleUuidFieldFromFilter,
@@ -77,10 +77,10 @@ async function batchHydrateCollectionIdsByPermIds(
     const internalParams = GetGlobalWeakSet(GLOBAL_KEY_INTERNAL_PARAMS);
 
     for (const chunk of ChunkUuidList(validIds, IN_CLAUSE_CHUNK)) {
-        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
         const lookupParams: RunViewParams = {
             EntityName: ENTITY_NAME,
-            ExtraFilter: `ID IN (${inList})`,
+            ExtraFilter: 'ID IN (@ids)',
+            Parameters: { ids: chunk },
             Fields: ['ID', 'CollectionID'],
             SkipTotalRowCount: true,
             ResultType: 'simple'
@@ -119,7 +119,8 @@ export const CollectionPermissionPreRunViewHook: PreRunViewHook = async (
                     prov,
                     user,
                     { precomputedCollectionCache: collectionCache }
-                )
+                ),
+            NativeRlsBypassGate: COLLECTION_PERMISSIONS_NATIVE_RLS_BYPASS_GATE
         },
         contextUser,
         provider
@@ -140,7 +141,8 @@ export const CollectionPermissionPostRunViewHook: PostRunViewHook = async (
         GetGlobalWeakSet(GLOBAL_KEY_INTERNAL_PARAMS),
         GetGlobalOriginalFieldsMap(GLOBAL_KEY_ORIGINAL_FIELDS),
         contextUser,
-        provider
+        provider,
+        COLLECTION_PERMISSIONS_NATIVE_RLS_BYPASS_GATE
     );
     if (bypass) {
         sqlScopedSet.delete(params);

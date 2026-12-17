@@ -1,0 +1,369 @@
+[
+  {
+    "fields": {
+      "Name": "Create Platform Meeting",
+      "Description": "Creates an online meeting on a registered MJ: Meeting Providers platform (for example Zoom via ZoomMeetingProvider) without requiring a calendar event or bizapps-tasks. Prefers per-user OAuth credentials and falls back to organization-wide credentials with the organizer as host.",
+      "DriverClass": "Create Platform Meeting",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Communication",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-video"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MeetingProviderID",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional explicit MJ: Meeting Providers ID on input (required if MeetingProviderCode is omitted); populated with the resolved provider ID on output.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B25E8D32-7F9C-4B42-8C23-215F9A3D0101"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T10:50:29.538Z",
+            "checksum": "f85ad5ad6eec068a3a0d350ff2c45179a642147d7b764032fe6543e3ddb55352"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MeetingProviderCode",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Meeting Providers code (for example Zoom) when MeetingProviderID is not supplied.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B25E8D32-7F9C-4B42-8C23-215F9A3D0102"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T10:50:29.556Z",
+            "checksum": "597aeb8ad52de3b56847ccee06455c3fa3812012ba36f7d4b5a175552f71c468"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Title",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Meeting title / topic.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "B25E8D32-7F9C-4B42-8C23-215F9A3D0103"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T10:50:29.574Z",
+            "checksum": "923a2ac59c65c6b815a8ffd0abc47893fb691feaa0400aa13bb2d43dc918469b"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StartsAt",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Scheduled meeting start timestamp in ISO-8601 format.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "B25E8D32-7F9C-4B42-8C23-215F9A3D0104"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T10:50:29.593Z",
+            "checksum": "ce28281cd697a26909d844317488a39ba9ab28366b84b9f80915c9d9f8e54190"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EndsAt",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Scheduled meeting end timestamp in ISO-8601 format (must be strictly after StartsAt).",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "B25E8D32-7F9C-4B42-8C23-215F9A3D0105"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T10:50:29.611Z",
+            "checksum": "f434db1ffca7d63f34344aa253fc370ec53c719a1e6b2c6248587a780d3a23d8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TimeZone",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional IANA timezone name (defaults to UTC).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B25E8D32-7F9C-4B42-8C23-215F9A3D0106"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T10:50:29.628Z",
+            "checksum": "efd808f233ebcf685c45dd7088f45eb60d20b56a11689ddb85e519eda5a8eb20"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Description",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional meeting description / agenda.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B25E8D32-7F9C-4B42-8C23-215F9A3D0107"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T10:50:29.645Z",
+            "checksum": "8b118c76f4d813cf1933ebe71749a1ab51a65d488048ee6e7b522af250469a18"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "HostEmail",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional organizer/host email under organization-wide credentials (non-Owner callers may only specify their own email); populated with the effective host email on output.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B25E8D32-7F9C-4B42-8C23-215F9A3D0108"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T10:50:29.662Z",
+            "checksum": "8c3d3cf9b7885c3fb1d79eac7544ce6ee95fa054cc36c5025d620a3809c42b25"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "JoinURL",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "The link attendees join by.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B25E8D32-7F9C-4B42-8C23-215F9A3D0109"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T10:50:29.681Z",
+            "checksum": "e200f05909c5a6a487b9c0c8cdd11cab033b07bde0887a01fcddaa8b0021770b"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProviderMeetingID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "The platform's own identifier for the meeting, retained for later updates or cancellation.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B25E8D32-7F9C-4B42-8C23-215F9A3D0110"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T10:50:29.699Z",
+            "checksum": "359dc76e868254148e32ebae49edd99040b85fdcc8f93a3a64f80a15936f632d"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DialInDetails",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Dial-in numbers and codes when provided by the meeting platform.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B25E8D32-7F9C-4B42-8C23-215F9A3D0111"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T10:50:29.716Z",
+            "checksum": "6e050478c3c73ca3d566d29837f0d6fd82ac16f11a3dc56a15bb24778e9fac20"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StartURL",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional host start URL when returned by the meeting platform.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B25E8D32-7F9C-4B42-8C23-215F9A3D0112"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T10:50:29.735Z",
+            "checksum": "825d9ac0f5116883fa4d063403678e168b2d232ef5a1751625c67198e5e19a87"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CredentialMode",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Credential mode used (UserOAuth or OrgCredential).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B25E8D32-7F9C-4B42-8C23-215F9A3D0113"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T10:50:29.754Z",
+            "checksum": "16f1a6a76a7a6b3515eb3ce38df7f68c722c0ccd9681173953f0d9e4d3f28cfd"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MeetingProviderAccountID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional explicit MJ: Meeting Provider Accounts ID supplying organization-wide credentials when scheduling under OrgCredential.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "10340736-9D84-4749-AF3E-32E7D372509A"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:45.306Z",
+            "checksum": "d9e7eb2f7c0986e924075b0242ee602a19dd9242576513dc31fe51bc4b94db9a"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Platform meeting created successfully."
+          },
+          "primaryKey": {
+            "ID": "B25E8D32-7F9C-4B42-8C23-215F9A3D0201"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T10:50:29.764Z",
+            "checksum": "97e9c7d1c0857595a34b68c1216c8dc4a2113b757794cb6d5be6a521a25d2bdf"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PARAMS",
+            "IsSuccess": false,
+            "Description": "Required meeting scheduling parameters were missing or invalid."
+          },
+          "primaryKey": {
+            "ID": "B25E8D32-7F9C-4B42-8C23-215F9A3D0202"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T10:50:29.775Z",
+            "checksum": "f5e1daf8fe0dc1ee190ebf6b9b15bf3d8ecd3f0b0f6dbf7bf9dcb0276f636c0d"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_CONFIGURED",
+            "IsSuccess": false,
+            "Description": "Neither a per-user connected account nor an organization-wide credential is configured for the provider."
+          },
+          "primaryKey": {
+            "ID": "B25E8D32-7F9C-4B42-8C23-215F9A3D0203"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T10:50:29.786Z",
+            "checksum": "056d7cc1346c2ee57a316e14b88ede9b2490abb342bd687e9e5ea7d763ee42a8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNSUPPORTED_PROVIDER",
+            "IsSuccess": false,
+            "Description": "No active MJ: Meeting Providers driver with MeetingDriverClass matched the requested provider."
+          },
+          "primaryKey": {
+            "ID": "B25E8D32-7F9C-4B42-8C23-215F9A3D0204"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T10:50:29.796Z",
+            "checksum": "5118063ed151b25ca4273084779f7579809c129d34b7cb4f8a5e31395c64666c"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_AUTHORIZED",
+            "IsSuccess": false,
+            "Description": "Caller is not authenticated, attempted to schedule as another host under organization-wide credentials, or was rejected by the platform."
+          },
+          "primaryKey": {
+            "ID": "B25E8D32-7F9C-4B42-8C23-215F9A3D0205"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T10:50:29.808Z",
+            "checksum": "80604b57f448fbe0ffb7bb4d930e669cf9150c58e01f0bccc83da4fa6fb9c388"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "OPERATION_FAILED",
+            "IsSuccess": false,
+            "Description": "Platform API failure while creating the meeting."
+          },
+          "primaryKey": {
+            "ID": "B25E8D32-7F9C-4B42-8C23-215F9A3D0206"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T10:50:29.817Z",
+            "checksum": "18f90cbf2fe8607e083ce78576d0cc32899773eec4ed9393f966b5895ed7716f"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "B25E8D32-7F9C-4B42-8C23-215F9A3D0001"
+    },
+    "sync": {
+      "lastModified": "2026-12-05T10:50:29.520Z",
+      "checksum": "a7c365ecc3a02504be2eb4b883c4441e2ccc6d6c2fb59a0ef101420acd844fcf"
+    }
+  }
+]

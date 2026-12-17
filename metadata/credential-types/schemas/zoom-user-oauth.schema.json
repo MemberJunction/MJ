@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "clientId": {
+      "type": "string",
+      "title": "Client ID",
+      "description": "Zoom User-Managed OAuth App Client ID",
+      "isSecret": false,
+      "order": 0
+    },
+    "clientSecret": {
+      "type": "string",
+      "title": "Client Secret",
+      "description": "Zoom User-Managed OAuth App Client Secret",
+      "isSecret": true,
+      "order": 1
+    },
+    "scopes": {
+      "type": "string",
+      "title": "Scopes",
+      "description": "Space-separated Zoom OAuth scopes (for example cloud_recording:read:list_recording_files meeting:read:meeting)",
+      "isSecret": false,
+      "order": 2
+    }
+  },
+  "required": ["clientId", "clientSecret"]
+}
