@@ -43,10 +43,16 @@
     </div>
 
     <!-- Variants table -->
-    <section class="st-card" data-testid="st-variants-card">
+    <section class="st-card" data-testid="st-variants-card" [class.st-card--collapsed]="IsPanelCollapsed('variants')">
       <header class="st-card-header">
         <div>
-          <h3 class="st-card-title">Variants</h3>
+          <h3 class="st-card-title">
+            <button type="button" class="st-panel-toggle" data-testid="st-toggle-variants"
+              [attr.aria-expanded]="!IsPanelCollapsed('variants')" [attr.aria-controls]="IsPanelCollapsed('variants') ? null : PanelBodyId('variants')" (click)="TogglePanel('variants')">
+              <i class="fa-solid fa-chevron-down st-panel-chevron" [class.st-panel-chevron--collapsed]="IsPanelCollapsed('variants')" aria-hidden="true"></i>
+              <span>Variants</span>
+            </button>
+          </h3>
           <p class="st-card-subtitle">MJ: Split Test Variants · {{ Test.PartitionStrategy }} · {{ BurnInLabel }}</p>
         </div>
         <div class="st-card-actions">
@@ -60,7 +66,8 @@
           }
         </div>
       </header>
-      <div class="st-table-wrap">
+      @if (!IsPanelCollapsed('variants')) {
+      <div class="st-table-wrap" data-testid="st-panel-body-variants" [id]="PanelBodyId('variants')">
         <table class="st-table">
           <thead>
             <tr>
@@ -80,10 +87,10 @@
               <tr data-testid="st-variant-row" [class.st-row--winner]="IsRecommendedWinner(v)">
                 <td>
                   <div class="st-variant">
-                    <span class="st-key" [attr.data-series]="ColorIndexOf(v, i)">{{ v.VariantKey }}</span>
+                    <span class="st-key" data-testid="st-key" [attr.data-series]="ColorIndexOf(v, i)" [attr.title]="v.VariantKey">{{ v.VariantKey }}</span>
                     <div class="st-variant-text">
                       <span class="st-variant-name">{{ v.Name }}</span>
-                      <span class="st-variant-sub">{{ v.IsControl ? 'Control' : v.IsHoldout ? 'Holdout' : 'Treatment' }} · key {{ v.VariantKey }}</span>
+                      <span class="st-variant-sub"><span class="st-variant-role" data-testid="st-variant-role">{{ v.IsControl ? 'Control' : v.IsHoldout ? 'Holdout' : 'Treatment' }}</span><span class="st-variant-subkey"> · key {{ v.VariantKey }}</span></span>
                     </div>
                   </div>
                 </td>
@@ -100,17 +107,33 @@
           </tbody>
         </table>
       </div>
+      }
     </section>
 
-    <div class="st-bottom">
+    <!-- Hidden by a container query while narrow widths force the stacked layout (the choice would do nothing). -->
+    <div class="st-charts-toolbar" data-testid="st-charts-toolbar">
+      <button mjButton Variant="flat" Size="sm" type="button" data-testid="st-layout-toggle" (click)="ToggleChartLayout()"
+        [attr.title]="ChartLayout === 'split' ? 'Show the charts one above the other, full width' : 'Show the charts side by side'">
+        <i class="fa-solid" [class.fa-table-list]="ChartLayout === 'split'" [class.fa-table-columns]="ChartLayout === 'stacked'" aria-hidden="true"></i>
+        {{ ChartLayout === 'split' ? 'Stack charts' : 'Side by side' }}
+      </button>
+    </div>
+
+    <div class="st-bottom" data-testid="st-bottom" [class.st-bottom--stacked]="ChartLayout === 'stacked'" [attr.data-layout]="ChartLayout">
       <!-- Cumulative conversion rate -->
-      <section class="st-card" data-testid="st-line-card">
+      <section class="st-card" data-testid="st-line-card" [class.st-card--collapsed]="IsPanelCollapsed('line')">
         <header class="st-card-header st-card-header--stack">
           <div>
-            <h3 class="st-card-title">Cumulative conversion rate</h3>
+            <h3 class="st-card-title">
+              <button type="button" class="st-panel-toggle" data-testid="st-toggle-line"
+                [attr.aria-expanded]="!IsPanelCollapsed('line')" [attr.aria-controls]="IsPanelCollapsed('line') ? null : PanelBodyId('line')" (click)="TogglePanel('line')">
+                <i class="fa-solid fa-chevron-down st-panel-chevron" [class.st-panel-chevron--collapsed]="IsPanelCollapsed('line')" aria-hidden="true"></i>
+                <span>Cumulative conversion rate</span>
+              </button>
+            </h3>
             <p class="st-card-subtitle">{{ EffectiveAnalytics.PrimaryGoalName }} · daily, UTC</p>
           </div>
-          @if (LineChart) {
+          @if (LineChart && !IsPanelCollapsed('line')) {
             <div class="st-legend" data-testid="st-legend">
               @for (s of LineChart.Series; track s.Key) {
                 <span class="st-legend-item" data-testid="st-legend-item"><span class="st-legend-swatch" [attr.data-series]="s.ColorIndex"></span>{{ s.Label }}</span>
@@ -118,8 +141,11 @@
             </div>
           }
         </header>
+        @if (!IsPanelCollapsed('line')) {
+        <div class="st-chart-wrap" #lineChartContainer data-testid="st-panel-body-line" [id]="PanelBodyId('line')">
         @if (LineChart) {
-          <svg class="st-chart" data-testid="st-line-chart" [attr.viewBox]="'0 0 ' + LineChart.Width + ' ' + LineChart.Height" role="img"
+          <svg class="st-chart" data-testid="st-line-chart" [attr.width]="LineChart.Width" [attr.height]="LineChart.Height" [style.height.px]="LineChart.Height"
+            [attr.viewBox]="'0 0 ' + LineChart.Width + ' ' + LineChart.Height" role="img"
             aria-label="Cumulative conversion rate by day for each variant" preserveAspectRatio="xMidYMid meet">
             @for (t of LineChart.YTicks; track $index) {
               <line class="st-grid" [attr.x1]="LineChart.PlotLeft" [attr.x2]="LineChart.PlotRight" [attr.y1]="t.Position" [attr.y2]="t.Position" />
@@ -143,27 +169,38 @@
           <mj-empty-state Size="compact" Icon="fa-solid fa-chart-line" Title="No daily data yet"
             Message="The chart fills in as assigned visitors are exposed and convert." />
         }
+        </div>
+        }
       </section>
 
       <div class="st-col">
         <!-- Posterior interval -->
-        <section class="st-card" data-testid="st-interval-card">
+        <section class="st-card" data-testid="st-interval-card" [class.st-card--collapsed]="IsPanelCollapsed('interval')">
           <header class="st-card-header">
             <div>
-              <h3 class="st-card-title">Posterior · 95% credible interval</h3>
+              <h3 class="st-card-title">
+                <button type="button" class="st-panel-toggle" data-testid="st-toggle-interval"
+                  [attr.aria-expanded]="!IsPanelCollapsed('interval')" [attr.aria-controls]="IsPanelCollapsed('interval') ? null : PanelBodyId('interval')" (click)="TogglePanel('interval')">
+                  <i class="fa-solid fa-chevron-down st-panel-chevron" [class.st-panel-chevron--collapsed]="IsPanelCollapsed('interval')" aria-hidden="true"></i>
+                  <span>Posterior · 95% credible interval</span>
+                </button>
+              </h3>
               <p class="st-card-subtitle">Beta-Binomial posterior of each arm's conversion rate</p>
             </div>
             <span class="st-pval" data-testid="st-pvalue">p = {{ EffectiveAnalytics.ChallengerPValue != null ? EffectiveAnalytics.ChallengerPValue.toFixed(3) : '—' }}</span>
           </header>
+          @if (!IsPanelCollapsed('interval')) {
+          <div class="st-chart-wrap" #intervalChartContainer data-testid="st-panel-body-interval" [id]="PanelBodyId('interval')">
           @if (IntervalChart) {
-            <svg class="st-chart" data-testid="st-interval-chart" [attr.viewBox]="'0 0 ' + IntervalChart.Width + ' ' + IntervalChart.Height" role="img"
+            <svg class="st-chart" data-testid="st-interval-chart" [attr.width]="IntervalChart.Width" [attr.height]="IntervalChart.Height" [style.height.px]="IntervalChart.Height"
+              [attr.viewBox]="'0 0 ' + IntervalChart.Width + ' ' + IntervalChart.Height" role="img"
               aria-label="95% credible interval of each variant's conversion rate" preserveAspectRatio="xMidYMid meet">
               @for (t of IntervalChart.Ticks; track $index) {
                 <line class="st-grid" [attr.x1]="t.Position" [attr.x2]="t.Position" [attr.y1]="0" [attr.y2]="IntervalChart.AxisY" />
                 <text class="st-axis-label" [attr.x]="t.Position" [attr.y]="IntervalChart.AxisY + 16" text-anchor="middle">{{ t.Label }}</text>
               }
               @for (r of IntervalChart.Rows; track r.Key) {
-                <text class="st-row-label" [attr.x]="IntervalChart.PlotLeft - 12" [attr.y]="r.Y + 4" text-anchor="end">{{ r.Label }}</text>
+                <text class="st-row-label" data-testid="st-row-label" [attr.x]="IntervalChart.LabelX" [attr.y]="r.Y + 4" text-anchor="end"><title>{{ r.LabelTitle }}</title>{{ r.LabelText }}</text>
                 <line class="st-whisker" [attr.data-series]="r.ColorIndex" [attr.x1]="r.LowX" [attr.x2]="r.HighX" [attr.y1]="r.Y" [attr.y2]="r.Y" />
                 <line class="st-whisker-cap" [attr.data-series]="r.ColorIndex" [attr.x1]="r.LowX" [attr.x2]="r.LowX" [attr.y1]="r.Y - 6" [attr.y2]="r.Y + 6" />
                 <line class="st-whisker-cap" [attr.data-series]="r.ColorIndex" [attr.x1]="r.HighX" [attr.x2]="r.HighX" [attr.y1]="r.Y - 6" [attr.y2]="r.Y + 6" />
@@ -172,21 +209,30 @@
               }
             </svg>
           }
+          </div>
+          }
         </section>
 
         <!-- Guardrails -->
-        <section class="st-card" data-testid="st-guardrails-card">
+        <section class="st-card" data-testid="st-guardrails-card" [class.st-card--collapsed]="IsPanelCollapsed('guardrails')">
           <header class="st-card-header">
             <div>
-              <h3 class="st-card-title">Guardrail goals</h3>
+              <h3 class="st-card-title">
+                <button type="button" class="st-panel-toggle" data-testid="st-toggle-guardrails"
+                  [attr.aria-expanded]="!IsPanelCollapsed('guardrails')" [attr.aria-controls]="IsPanelCollapsed('guardrails') ? null : PanelBodyId('guardrails')" (click)="TogglePanel('guardrails')">
+                  <i class="fa-solid fa-chevron-down st-panel-chevron" [class.st-panel-chevron--collapsed]="IsPanelCollapsed('guardrails')" aria-hidden="true"></i>
+                  <span>Guardrail goals</span>
+                </button>
+              </h3>
               <p class="st-card-subtitle">Kill thresholds evaluated per arm</p>
             </div>
             <span class="st-pill" [class.st-pill--success]="EffectiveAnalytics.GuardrailsHealthy" [class.st-pill--error]="!EffectiveAnalytics.GuardrailsHealthy">
               {{ EffectiveAnalytics.GuardrailsHealthy ? 'Healthy' : 'Breached' }}
             </span>
           </header>
+          @if (!IsPanelCollapsed('guardrails')) {
           @if (EffectiveAnalytics.Guardrails.length > 0) {
-            <ul class="st-guardrails">
+            <ul class="st-guardrails" data-testid="st-panel-body-guardrails" [id]="PanelBodyId('guardrails')">
               @for (g of EffectiveAnalytics.Guardrails; track g.GoalID) {
                 <li class="st-guardrail" data-testid="st-guardrail">
                   <div class="st-guardrail-head">
@@ -204,7 +250,8 @@
               }
             </ul>
           } @else {
-            <p class="st-muted">No guardrail goals on this test.</p>
+            <p class="st-muted" data-testid="st-panel-body-guardrails" [id]="PanelBodyId('guardrails')">No guardrail goals on this test.</p>
+          }
           }
         </section>
       </div>

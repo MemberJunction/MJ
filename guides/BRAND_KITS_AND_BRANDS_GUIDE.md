@@ -8,6 +8,10 @@ This guide covers the data model, `BrandKitEngine` resolution and publishing, th
 
 *MJ Explorer **Web Studio → Brand Kits** (`BrandKitsResource`) displaying the seeded `Northstar Labs Brand Kit` (`v3 · Published`) — live WCAG 2.1 AA contrast audit via `CompileBrandKitCssVariables`, typography scale, `MJ: Brand Kit Assets` previews, `NeverInvent` guardrails, and `GenerationPolicy`.*
 
+![Custom MJ: Brand Kits Entity Form reusing the Brand Kit Overview preview and governance grid](./assets/web-studio-forms/03-brand-kit-entity-form.png)
+
+*The custom `MJ: Brand Kits` Entity Form embedding `<mj-brand-kit-overview>` directly alongside editable kit fields, assets, and generation policy controls.*
+
 ---
 
 ## Contents

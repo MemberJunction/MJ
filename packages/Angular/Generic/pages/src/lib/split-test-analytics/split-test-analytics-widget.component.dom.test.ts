@@ -11,7 +11,8 @@ import {
     SplitTestRow,
 } from '../split-test-analytics';
 import type * as SplitTestDataModule from '../split-test-data';
-import { SplitTestAnalyticsWidgetComponent } from './split-test-analytics-widget.component';
+import { INTERVAL_CHART_WIDTH, LINE_CHART_WIDTH } from '../split-test-charts';
+import { SplitTestAnalyticsPanel, SplitTestAnalyticsWidgetComponent, SplitTestChartLayout } from './split-test-analytics-widget.component';
 
 /** Test hook: when set, replaces `LoadSplitTestAnalyticsData` so a spec can hold loads in flight. */
 const loadControl = vi.hoisted(() => ({
@@ -429,5 +430,246 @@ describe('SplitTestAnalyticsWidgetComponent (DOM)', () => {
             expect(loaded).toHaveLength(0);
             expect(widget.EffectiveAnalytics).toBeNull();
         });
+    });
+});
+
+/** A `DOMRectReadOnly` of the given width (only `width` matters to the widget). */
+function rectOfWidth(width: number): DOMRectReadOnly {
+    return { x: 0, y: 0, width, height: 0, top: 0, left: 0, right: width, bottom: 0, toJSON: () => ({ width }) };
+}
+
+/** Deterministic stand-in for `ResizeObserver`: records observed elements and fires entries on demand. */
+class FakeResizeObserver implements ResizeObserver {
+    public static Instances: FakeResizeObserver[] = [];
+    public readonly Observed = new Set<Element>();
+    public DisconnectCount = 0;
+
+    constructor(private readonly callback: ResizeObserverCallback) {
+        FakeResizeObserver.Instances.push(this);
+    }
+
+    public observe(target: Element): void {
+        this.Observed.add(target);
+    }
+
+    public unobserve(target: Element): void {
+        this.Observed.delete(target);
+    }
+
+    public disconnect(): void {
+        this.DisconnectCount++;
+        this.Observed.clear();
+    }
+
+    /** Delivers one entry with `width` for `target`, as the browser would after a layout. */
+    public Fire(target: Element, width: number): void {
+        const entry: ResizeObserverEntry = { target, contentRect: rectOfWidth(width), borderBoxSize: [], contentBoxSize: [], devicePixelContentBoxSize: [] };
+        this.callback([entry], this);
+    }
+}
+
+function latestObserver(): FakeResizeObserver {
+    const ro = FakeResizeObserver.Instances.at(-1);
+    if (!ro) throw new Error('no ResizeObserver was created');
+    return ro;
+}
+
+function requireEl(fixture: ComponentFixture<SplitTestAnalyticsWidgetComponent>, selector: string): Element {
+    const el = Query(fixture, selector);
+    if (!el) throw new Error(`no element matched "${selector}"`);
+    return el;
+}
+
+const LINE_WRAP = '[data-testid="st-panel-body-line"]';
+const INTERVAL_WRAP = '[data-testid="st-panel-body-interval"]';
+const LINE_SVG = '[data-testid="st-line-chart"]';
+const INTERVAL_SVG = '[data-testid="st-interval-chart"]';
+
+/** The SVG's `width`, `height`, `viewBox` attributes and inline CSS height. */
+function svgSize(fixture: ComponentFixture<SplitTestAnalyticsWidgetComponent>, selector: string): { Width: number; Height: number; ViewBox: string; CssHeight: string } {
+    const svg = requireEl(fixture, selector) as SVGSVGElement;
+    return { Width: Number(svg.getAttribute('width')), Height: Number(svg.getAttribute('height')), ViewBox: svg.getAttribute('viewBox') ?? '', CssHeight: svg.style.height };
+}
+
+describe('SplitTestAnalyticsWidgetComponent — responsive charts', () => {
+    afterEach(() => {
+        FakeResizeObserver.Instances = [];
+        vi.unstubAllGlobals();
+        TestBed.resetTestingModule();
+    });
+
+    async function renderObserved(inputs: Record<string, unknown> = {}): Promise<ComponentFixture<SplitTestAnalyticsWidgetComponent>> {
+        vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+        const fixture = render({ Test: TEST, Analytics: sixArmAnalytics(), ...inputs });
+        await settle(fixture);
+        return fixture;
+    }
+
+    it('observes both chart wrappers and lays the SVGs out 1:1 at ultrawide 2400px with bounded height', async () => {
+        const fixture = await renderObserved();
+        const ro = latestObserver();
+        const lineWrap = requireEl(fixture, LINE_WRAP);
+        const intervalWrap = requireEl(fixture, INTERVAL_WRAP);
+        expect(ro.Observed.has(lineWrap)).toBe(true);
+        expect(ro.Observed.has(intervalWrap)).toBe(true);
+
+        ro.Fire(lineWrap, 2400);
+        ro.Fire(intervalWrap, 2400);
+        fixture.detectChanges();
+        const line = svgSize(fixture, LINE_SVG);
+        expect(line.Width).toBe(2400);
+        expect(line.Height).toBeLessThanOrEqual(300);
+        expect(line.ViewBox).toBe(`0 0 2400 ${line.Height}`);
+        expect(line.CssHeight).toBe(`${line.Height}px`);
+        const interval = svgSize(fixture, INTERVAL_SVG);
+        expect(interval.Width).toBe(2400);
+        expect(interval.ViewBox).toBe(`0 0 2400 ${interval.Height}`);
+        expect(interval.Height).toBeLessThanOrEqual(300);
+    });
+
+    it('re-lays out at a narrow 320px and ignores zero widths and sub-pixel noise', async () => {
+        const fixture = await renderObserved();
+        const ro = latestObserver();
+        const lineWrap = requireEl(fixture, LINE_WRAP);
+        ro.Fire(lineWrap, 320);
+        fixture.detectChanges();
+        expect(svgSize(fixture, LINE_SVG).Width).toBe(320);
+        const built = fixture.componentInstance.LineChart;
+        ro.Fire(lineWrap, 320.6);
+        ro.Fire(lineWrap, 0);
+        fixture.detectChanges();
+        expect(fixture.componentInstance.LineChart).toBe(built); // no rebuild
+        expect(svgSize(fixture, LINE_SVG).Width).toBe(320);
+        ro.Fire(lineWrap, 900.4);
+        fixture.detectChanges();
+        expect(svgSize(fixture, LINE_SVG).Width).toBe(900);
+    });
+
+    it('disconnects the observer on destroy', async () => {
+        const fixture = await renderObserved();
+        const ro = latestObserver();
+        fixture.destroy();
+        expect(ro.DisconnectCount).toBe(1);
+    });
+
+    it('falls back to the default chart widths without ResizeObserver (SSR / jsdom)', async () => {
+        vi.stubGlobal('ResizeObserver', undefined);
+        const fixture = render({ Test: TEST, Analytics: sixArmAnalytics() });
+        await settle(fixture);
+        expect(svgSize(fixture, LINE_SVG).Width).toBe(LINE_CHART_WIDTH);
+        expect(svgSize(fixture, INTERVAL_SVG).Width).toBe(INTERVAL_CHART_WIDTH);
+        expect(FakeResizeObserver.Instances).toHaveLength(0);
+    });
+
+    it('re-observes a chart wrapper re-created by collapsing and re-expanding its panel', async () => {
+        const fixture = await renderObserved();
+        const ro = latestObserver();
+        const first = requireEl(fixture, LINE_WRAP);
+        Click(fixture, '[data-testid="st-toggle-line"]');
+        fixture.detectChanges();
+        expect(Query(fixture, LINE_WRAP)).toBeNull();
+        expect(ro.Observed.has(first)).toBe(false);
+        Click(fixture, '[data-testid="st-toggle-line"]');
+        fixture.detectChanges();
+        const second = requireEl(fixture, LINE_WRAP);
+        expect(second).not.toBe(first);
+        expect(ro.Observed.has(second)).toBe(true);
+        ro.Fire(second, 1500);
+        fixture.detectChanges();
+        expect(svgSize(fixture, LINE_SVG).Width).toBe(1500);
+    });
+
+    it('re-observes the wrappers when the chart layout changes', async () => {
+        const fixture = await renderObserved();
+        const ro = latestObserver();
+        Click(fixture, '[data-testid="st-layout-toggle"]');
+        fixture.detectChanges();
+        expect(ro.Observed.has(requireEl(fixture, LINE_WRAP))).toBe(true);
+        expect(ro.Observed.has(requireEl(fixture, INTERVAL_WRAP))).toBe(true);
+    });
+});
+
+describe('SplitTestAnalyticsWidgetComponent — layout + collapsible panels', () => {
+    afterEach(() => {
+        TestBed.resetTestingModule();
+    });
+
+    it('M7: truncates 64-char interval row labels with the full key in <title>, and titles the table key badge', async () => {
+        const base = sixArmAnalytics();
+        const longKey = (k: string): string => `${k}${'w'.repeat(63)}`;
+        const analytics: SplitTestAnalytics = { ...base, Variants: base.Variants.map((v) => ({ ...v, VariantKey: longKey(v.VariantKey) })) };
+        const fixture = render({ Test: TEST, Analytics: analytics });
+        await settle(fixture);
+        const labels = QueryAll(fixture, '[data-testid="st-row-label"]');
+        expect(labels.length).toBe(6);
+        for (const label of labels) {
+            const title = label.querySelector('title')?.textContent ?? '';
+            expect(title).toHaveLength(64);
+            expect((label.textContent ?? '').replace(title, '').endsWith('…')).toBe(true);
+        }
+        const badge = Query(fixture, '[data-testid="st-key"]');
+        expect(badge?.getAttribute('title')).toBe(longKey('A'));
+        expect(QueryAll(fixture, '[data-testid="st-variant-role"]').map((e) => e.textContent?.trim())).toContain('Control');
+    });
+
+    it('L4: the layout toolbar is a stable hook the narrow-width container query hides', async () => {
+        const fixture = render({ Test: TEST, Analytics: sixArmAnalytics() });
+        await settle(fixture);
+        expect(Query(fixture, '[data-testid="st-charts-toolbar"] [data-testid="st-layout-toggle"]')).not.toBeNull();
+    });
+
+    it('toggles the chart layout, emitting ChartLayoutChange and switching the grid class', async () => {
+        const fixture = render({ Test: TEST, Analytics: sixArmAnalytics() });
+        await settle(fixture);
+        const emitted: SplitTestChartLayout[] = Capture(fixture.componentInstance.ChartLayoutChange);
+        expect(Query(fixture, '[data-testid="st-bottom"]')?.classList.contains('st-bottom--stacked')).toBe(false);
+        Click(fixture, '[data-testid="st-layout-toggle"]');
+        fixture.detectChanges();
+        expect(emitted).toEqual(['stacked']);
+        expect(Query(fixture, '[data-testid="st-bottom"]')?.classList.contains('st-bottom--stacked')).toBe(true);
+        expect(Text(fixture, '[data-testid="st-layout-toggle"]')).toContain('Side by side');
+        Click(fixture, '[data-testid="st-layout-toggle"]');
+        fixture.detectChanges();
+        expect(emitted).toEqual(['stacked', 'split']);
+        fixture.componentInstance.SetChartLayout('split'); // unchanged → no emit
+        expect(emitted).toHaveLength(2);
+    });
+
+    it('honors a host-supplied ChartLayout', async () => {
+        const fixture = render({ Test: TEST, Analytics: sixArmAnalytics(), ChartLayout: 'stacked' });
+        await settle(fixture);
+        expect(Query(fixture, '[data-testid="st-bottom"]')?.getAttribute('data-layout')).toBe('stacked');
+    });
+
+    it('collapses and expands panels with aria-expanded, hidden content and CollapsedPanelsChange', async () => {
+        const fixture = render({ Test: TEST, Analytics: sixArmAnalytics() });
+        await settle(fixture);
+        const emitted: SplitTestAnalyticsPanel[][] = Capture(fixture.componentInstance.CollapsedPanelsChange);
+        const toggle = requireEl(fixture, '[data-testid="st-toggle-variants"]');
+        expect(toggle.getAttribute('aria-expanded')).toBe('true');
+        expect(toggle.getAttribute('aria-controls')).toBe(fixture.componentInstance.PanelBodyId('variants'));
+        Click(fixture, '[data-testid="st-toggle-variants"]');
+        Click(fixture, '[data-testid="st-toggle-interval"]');
+        fixture.detectChanges();
+        expect(emitted).toEqual([['variants'], ['variants', 'interval']]);
+        expect(toggle.getAttribute('aria-expanded')).toBe('false');
+        expect(QueryAll(fixture, '[data-testid="st-variant-row"]')).toHaveLength(0);
+        expect(Query(fixture, INTERVAL_SVG)).toBeNull();
+        expect(Query(fixture, LINE_SVG)).not.toBeNull();
+        expect(fixture.componentInstance.IsPanelCollapsed('interval')).toBe(true);
+        Click(fixture, '[data-testid="st-toggle-variants"]');
+        fixture.detectChanges();
+        expect(emitted.at(-1)).toEqual(['interval']);
+        expect(QueryAll(fixture, '[data-testid="st-variant-row"]')).toHaveLength(6);
+    });
+
+    it('renders host-supplied CollapsedPanels collapsed', async () => {
+        const fixture = render({ Test: TEST, Analytics: sixArmAnalytics(), CollapsedPanels: ['guardrails', 'line'] });
+        await settle(fixture);
+        expect(Query(fixture, '[data-testid="st-toggle-guardrails"]')?.getAttribute('aria-expanded')).toBe('false');
+        expect(QueryAll(fixture, '[data-testid="st-guardrail"]')).toHaveLength(0);
+        expect(Query(fixture, LINE_SVG)).toBeNull();
+        expect(Query(fixture, '[data-testid="st-legend"]')).toBeNull();
+        expect(Query(fixture, '[data-testid="st-toggle-variants"]')?.getAttribute('aria-expanded')).toBe('true');
     });
 });

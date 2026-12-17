@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { EntityInfo, IMetadataProvider, RunViewParams, RunViewResult } from '@memberjunction/core';
 import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
-import { LoadSplitTestAnalyticsData, SPLIT_TEST_KEYSET_PAGE_SIZE } from '../lib/split-test-data';
+import { LoadSplitTestAnalyticsData, LoadSplitTestSummaryData, SnapshotsCoverSplitTest, SPLIT_TEST_KEYSET_PAGE_SIZE } from '../lib/split-test-data';
 import type { SplitTestAssignmentRow, SplitTestRow } from '../lib/split-test-analytics';
 
 const TEST_ID = 'BBBB0000-0000-4000-8000-000000000001';
@@ -110,5 +110,69 @@ describe('LoadSplitTestAnalyticsData — keyset pagination', () => {
         const h = harness(() => ({ Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' }));
         expect(await loadAssigned(h)).toBe(rows.length);
         expect(h.Calls).toHaveLength(1);
+    });
+});
+
+describe('LoadSplitTestSummaryData — snapshot-first (Home cards)', () => {
+    const CONTROL_ID = 'BBBB0000-0000-4000-8000-0000000000C0';
+    const GOAL_ID = 'BBBB0000-0000-4000-8000-0000000000D0';
+    const LIVE_ENTITIES = [ASSIGNMENTS, 'MJ: Engagement Events'];
+
+    const variants = [
+        { ID: CONTROL_ID, SplitTestID: TEST_ID, VariantKey: 'A', Name: 'Control', IsControl: true, IsHoldout: false, TrafficWeight: 50, AlphaPrior: 1, BetaPrior: 1 },
+        { ID: VARIANT_ID, SplitTestID: TEST_ID, VariantKey: 'B', Name: 'Challenger', IsControl: false, IsHoldout: false, TrafficWeight: 50, AlphaPrior: 1, BetaPrior: 1 },
+    ];
+    const goals = [{ ID: GOAL_ID, SplitTestID: TEST_ID, Name: 'Signup', GoalRole: 'Primary', GoalKind: 'Event', Direction: 'Maximize', GuardrailKillThreshold: null, ConfigurationObject: null }];
+    const snapshotFor = (variantID: string, exposed: number, conversions: number) => ({
+        ID: `snap-${variantID}`, SplitTestID: TEST_ID, SplitTestVariantID: variantID, SplitTestGoalID: GOAL_ID, AssignedCount: exposed, ExposedCount: exposed,
+        ConversionsCount: conversions, ConversionRate: conversions / exposed, BayesianProbBeatBest: 0.5, FrequentistPValue: null, CredibleIntervalLow: 0.05, CredibleIntervalHigh: 0.2,
+        SnapshotAt: new Date(Date.UTC(2027, 1, 10)),
+    });
+
+    /** A provider serving definition rows; records every entity it was asked for. */
+    function summaryHarness(snapshots: object[]): { Provider: IMetadataProvider; Requested: string[] } {
+        const requested: string[] = [];
+        const base = CreateFakeProvider({ entityByName: (name: string) => entityInfo(name) });
+        const ok = (rows: object[]): RunViewResult => ({ Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' });
+        const serve = (params: RunViewParams): RunViewResult => {
+            requested.push(params.EntityName ?? '');
+            switch (params.EntityName) {
+                case 'MJ: Split Test Variants': return ok(variants);
+                case 'MJ: Split Test Goals': return ok(goals);
+                case 'MJ: Split Test Snapshots': return ok(snapshots);
+                default: return ok([]);
+            }
+        };
+        const provider = Object.assign(base, {
+            RunView: async (params: RunViewParams): Promise<RunViewResult> => serve(params),
+            RunViews: async (params: RunViewParams[]): Promise<RunViewResult[]> => params.map(serve),
+        });
+        return { Provider: provider, Requested: requested };
+    }
+
+    it('computes from snapshots alone and never scans assignments or events when snapshots cover every arm', async () => {
+        const h = summaryHarness([snapshotFor(CONTROL_ID, 1000, 100), snapshotFor(VARIANT_ID, 1000, 130)]);
+        const analytics = await LoadSplitTestSummaryData(h.Provider, TEST);
+        expect(analytics.Source).toBe('snapshot');
+        expect(analytics.TotalExposed).toBe(2000);
+        expect(analytics.TotalConversions).toBe(230);
+        expect(h.Requested.some((e) => LIVE_ENTITIES.includes(e))).toBe(false);
+    });
+
+    it('falls back to the live assignment / event scans when an arm has no snapshot', async () => {
+        const h = summaryHarness([snapshotFor(CONTROL_ID, 1000, 100)]);
+        const analytics = await LoadSplitTestSummaryData(h.Provider, TEST);
+        expect(analytics.Source).toBe('live');
+        expect(h.Requested).toEqual(expect.arrayContaining(LIVE_ENTITIES));
+    });
+
+    it('SnapshotsCoverSplitTest requires the primary goal and every guardrail to be covered', () => {
+        const covered = [snapshotFor(CONTROL_ID, 10, 1), snapshotFor(VARIANT_ID, 10, 2)];
+        const rows = { Variants: variants, Goals: goals, Snapshots: covered } as Parameters<typeof SnapshotsCoverSplitTest>[0];
+        expect(SnapshotsCoverSplitTest(rows)).toBe(true);
+        const withGuardrail = { ...rows, Goals: [...rows.Goals, { ...rows.Goals[0], ID: 'BBBB0000-0000-4000-8000-0000000000D1', GoalRole: 'Guardrail' as const }] };
+        expect(SnapshotsCoverSplitTest(withGuardrail)).toBe(false);
+        expect(SnapshotsCoverSplitTest({ ...rows, Goals: [] })).toBe(false);
+        expect(SnapshotsCoverSplitTest({ ...rows, Snapshots: [] })).toBe(false);
     });
 });
