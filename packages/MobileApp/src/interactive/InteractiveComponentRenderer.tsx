@@ -186,6 +186,7 @@ export function InteractiveComponentRenderer({
                     settings={settings}
                     onRecordOpenRequested={onRecordOpenRequested}
                     onActionRequested={onActionRequested}
+                    ComponentProps={componentProps}
                 />
             </View>
         );

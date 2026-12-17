@@ -141,6 +141,7 @@ export function ComponentRenderer({
             settings={settings}
             onRecordOpenRequested={onRecordOpenRequested}
             onActionRequested={onActionRequested}
+            ComponentProps={componentProps}
         />
     );
 }

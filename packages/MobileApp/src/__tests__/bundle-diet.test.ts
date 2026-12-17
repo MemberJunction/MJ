@@ -1,8 +1,10 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { HasNativeInteractiveRuntime, GetInteractiveRuntime } from '@/interactive/runtime-loader';
+import { BuildHostPage } from '@/interactive/dom-host/host-page';
+import { SerializeNativeMessage, type InitMessage } from '@/interactive/dom-host/bridge-protocol';
 
 const require = createRequire(import.meta.url);
 const bundleDiet = require('../config/metro-bundle-diet.cjs') as {
@@ -12,6 +14,11 @@ const bundleDiet = require('../config/metro-bundle-diet.cjs') as {
     DATE_FNS_STUB: string;
     LODASH_SHIM_STUB: string;
     DATABASE_PROVIDER_BASE_STUB: string;
+    VIEWING_UTILITIES_STUB: string;
+    AI_VECTORS_MEMORY_STUB: string;
+    LIMITS_DIAGNOSTICS_STUB: string;
+    RUNAWAY_GOVERNANCE_STUB: string;
+    ACORN_STUB: string;
     ResolveMobileBundleDietStub: (moduleName: string, resolvedFilePath: string | null) => string | null;
 };
 const lodashShim = require('../config/metro-stubs/lodash-shim.cjs') as {
@@ -41,6 +48,61 @@ function collectRuntimeSourceFiles(dir: string, out: string[] = []): string[] {
         }
     }
     return out;
+}
+
+function collectCompiledJsFiles(dir: string, out: string[] = []): string[] {
+    if (!existsSync(dir)) return out;
+    for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry);
+        const st = statSync(full);
+        if (st.isDirectory()) {
+            collectCompiledJsFiles(full, out);
+        } else if (entry.endsWith('.js')) {
+            out.push(full);
+        }
+    }
+    return out;
+}
+
+function resolvePackageDirFrom(fromDir: string, pkgName: string): string | null {
+    let cur = fromDir;
+    while (true) {
+        const candidate = join(cur, 'node_modules', pkgName);
+        if (existsSync(candidate)) {
+            try {
+                return realpathSync(candidate);
+            } catch {
+                return null;
+            }
+        }
+        const parent = dirname(cur);
+        if (parent === cur) break;
+        cur = parent;
+    }
+    return null;
+}
+
+function collectTransitiveMemberJunctionPackages(rootPkgDir: string): Array<{ name: string; dir: string }> {
+    const visited = new Set<string>();
+    const results: Array<{ name: string; dir: string }> = [];
+
+    const visit = (pkgDir: string): void => {
+        const pkgJsonPath = join(pkgDir, 'package.json');
+        if (!existsSync(pkgJsonPath)) return;
+        const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as { dependencies?: Record<string, string> };
+        for (const dep of Object.keys(pkg.dependencies ?? {})) {
+            if (!dep.startsWith('@memberjunction/') || visited.has(dep)) continue;
+            visited.add(dep);
+            if (bundleDiet.ResolveMobileBundleDietStub(dep, null)) continue;
+            const resolvedDir = resolvePackageDirFrom(pkgDir, dep);
+            if (!resolvedDir) continue;
+            results.push({ name: dep, dir: resolvedDir });
+            visit(resolvedDir);
+        }
+    };
+
+    visit(rootPkgDir);
+    return results;
 }
 
 describe('ADR-3 Hermes Bundle Diet', () => {
@@ -168,13 +230,18 @@ describe('ADR-3 Hermes Bundle Diet', () => {
         expect(code).not.toContain("this.Get('Foo')");
     });
 
-    it('keeps every MJ*Entity class referenced by MobileApp source files in KEPT_MOBILE_ENTITY_CLASSES', () => {
+    it('keeps every MJ*Entity class referenced by MobileApp and non-stubbed MJCoreEntities custom/engines in KEPT_MOBILE_ENTITY_CLASSES', () => {
         const runtimeFiles = [
             ...collectRuntimeSourceFiles(resolve(__dirname, '..')),
             ...collectRuntimeSourceFiles(resolve(__dirname, '../../app')),
         ];
+        const coreEntitiesCustomAndEngines = [
+            ...collectCompiledJsFiles(resolve(__dirname, '../../../MJCoreEntities/dist/custom')),
+            ...collectCompiledJsFiles(resolve(__dirname, '../../../MJCoreEntities/dist/engines')),
+        ].filter((filePath) => bundleDiet.ResolveMobileBundleDietStub(`./${basename(filePath)}`, filePath) === null);
+
         const missing: string[] = [];
-        for (const filePath of runtimeFiles) {
+        for (const filePath of [...runtimeFiles, ...coreEntitiesCustomAndEngines]) {
             const content = readFileSync(filePath, 'utf8');
             for (const match of content.matchAll(/\b(MJ[A-Za-z0-9_]+Entity)\b/g)) {
                 const entityClass = match[1];
@@ -184,5 +251,250 @@ describe('ADR-3 Hermes Bundle Diet', () => {
             }
         }
         expect(missing).toEqual([]);
+    });
+
+    it('never stubs away symbols imported by kept @memberjunction/* runtime modules (P0-1, P0-2, P1-1)', () => {
+        const criticalImports = [
+            {
+                caller: 'packages/MJCore/dist/generic/localCacheManager.js',
+                specifier: './filters/compositeFilterSQL.js',
+                resolved: resolve(__dirname, '../../../MJCore/dist/generic/filters/compositeFilterSQL.js'),
+                symbols: ['CanonicalCompositeFilterKey', 'CompositeFilterSQLCompiler'],
+                mustNotBeStubbed: true,
+            },
+            {
+                caller: 'packages/MJCore/dist/generic/providerBase.js',
+                specifier: './fieldSecuritySQLGate.js',
+                resolved: resolve(__dirname, '../../../MJCore/dist/generic/fieldSecuritySQLGate.js'),
+                symbols: ['FieldSecuritySQLGate'],
+                mustNotBeStubbed: true,
+            },
+            {
+                caller: 'packages/React/runtime/dist/utilities/runtime-utilities.js',
+                specifier: './viewing-utilities.js',
+                resolved: resolve(__dirname, '../../../React/runtime/dist/utilities/viewing-utilities.js'),
+                symbols: ['CreateInRealmViewingTransport', 'CreateViewingUtilities'],
+                mustNotBeStubbed: false,
+            },
+            {
+                caller: 'packages/React/runtime/dist/utilities/runtime-utilities.js',
+                specifier: '@memberjunction/ai-vectors-memory',
+                resolved: null,
+                symbols: ['SimpleVectorService'],
+                mustNotBeStubbed: false,
+            },
+            {
+                caller: 'packages/MJCoreEntities/dist/custom/MJDashboardEntityExtended.js',
+                specifier: '../engines/dashboards.js',
+                resolved: resolve(__dirname, '../../../MJCoreEntities/dist/engines/dashboards.js'),
+                symbols: ['DashboardEngine'],
+                mustNotBeStubbed: true,
+            },
+            {
+                caller: 'packages/AI/Core/dist/generic/baseModel.js',
+                specifier: './aiTransportManager.js',
+                resolved: resolve(__dirname, '../../../AI/Core/dist/generic/aiTransportManager.js'),
+                symbols: ['AITransportManager'],
+                mustNotBeStubbed: true,
+            },
+            {
+                caller: 'packages/AI/CorePlus/dist/MJAIAgentRunEntityExtended.js',
+                specifier: './limits-diagnostics.js',
+                resolved: resolve(__dirname, '../../../AI/CorePlus/dist/limits-diagnostics.js'),
+                symbols: ['ExtractLimitsDiagnosticsFromRunData', 'AttachLimitsDiagnosticsToRunData'],
+                mustNotBeStubbed: false,
+            },
+            {
+                caller: 'packages/AI/CorePlus/dist/MJAIAgentRunEntityExtended.js',
+                specifier: './runaway-governance.js',
+                resolved: resolve(__dirname, '../../../AI/CorePlus/dist/runaway-governance.js'),
+                symbols: ['ExtractRunawayCheckpointFromRunData', 'AttachRunawayCheckpointToRunData'],
+                mustNotBeStubbed: false,
+            },
+            {
+                caller: 'packages/MJGlobal/dist/SafeExpressionEvaluator.js',
+                specifier: 'acorn',
+                resolved: null,
+                symbols: ['parse'],
+                mustNotBeStubbed: false,
+            },
+        ];
+
+        for (const item of criticalImports) {
+            const stubPath = bundleDiet.ResolveMobileBundleDietStub(item.specifier, item.resolved);
+            if (item.mustNotBeStubbed) {
+                expect(stubPath, `${item.specifier} must stay unstubbed for ${item.caller}`).toBeNull();
+                expect(item.resolved !== null && existsSync(item.resolved)).toBe(true);
+            } else if (stubPath !== null) {
+                const stubExports = require(stubPath) as Record<string, unknown>;
+                for (const sym of item.symbols) {
+                    expect(
+                        Object.prototype.hasOwnProperty.call(stubExports, sym) ? stubExports[sym] : undefined,
+                        `${item.caller} imports "${sym}" from "${item.specifier}", but stub ${basename(stubPath)} exports undefined`,
+                    ).toBeDefined();
+                }
+            } else {
+                expect(item.resolved !== null && existsSync(item.resolved)).toBe(true);
+            }
+        }
+    });
+
+    it('verifies dedicated Metro stubs expose safe callable runtime behavior', () => {
+        const viewingStub = require(bundleDiet.VIEWING_UTILITIES_STUB) as {
+            CreateInRealmViewingTransport: () => Record<string, unknown>;
+            CreateViewingUtilities: () => Record<string, unknown>;
+        };
+        expect(viewingStub.CreateInRealmViewingTransport()).toEqual({});
+        expect(viewingStub.CreateViewingUtilities()).toEqual({});
+
+        const vectorStub = require(bundleDiet.AI_VECTORS_MEMORY_STUB) as {
+            SimpleVectorService: new () => object;
+        };
+        expect(new vectorStub.SimpleVectorService()).toBeInstanceOf(vectorStub.SimpleVectorService);
+
+        const limitsStub = require(bundleDiet.LIMITS_DIAGNOSTICS_STUB) as {
+            ExtractLimitsDiagnosticsFromRunData: (raw: string | null) => unknown;
+            AttachLimitsDiagnosticsToRunData: (raw: string | null, snapshot: unknown) => string;
+        };
+        expect(limitsStub.ExtractLimitsDiagnosticsFromRunData('{"foo":1}')).toBeNull();
+        expect(limitsStub.AttachLimitsDiagnosticsToRunData('{"foo":1}', {})).toBe('{"foo":1}');
+        expect(limitsStub.AttachLimitsDiagnosticsToRunData(null, {})).toBe('{}');
+
+        const runawayStub = require(bundleDiet.RUNAWAY_GOVERNANCE_STUB) as {
+            ExtractRunawayCheckpointFromRunData: (raw: string | null) => unknown;
+            AttachRunawayCheckpointToRunData: (raw: string | null, checkpoint: unknown) => string;
+        };
+        expect(runawayStub.ExtractRunawayCheckpointFromRunData('{"bar":2}')).toBeNull();
+        expect(runawayStub.AttachRunawayCheckpointToRunData('{"bar":2}', {})).toBe('{"bar":2}');
+        expect(runawayStub.AttachRunawayCheckpointToRunData(null, {})).toBe('{}');
+
+        const acornStub = require(bundleDiet.ACORN_STUB) as { parse: () => never };
+        expect(() => acornStub.parse()).toThrow(/acorn\.parse is not available/i);
+
+        // Verify newly stubbed desktop/server-only modules resolve to stubs
+        expect(
+            bundleDiet.ResolveMobileBundleDietStub(
+                './SlideDeckPptxEngine.js',
+                '/repo/packages/MJCoreEntities/dist/custom/SlideDeckPptxEngine.js',
+            ),
+        ).toBe(bundleDiet.CORE_ENTITIES_NOOP_STUB);
+        expect(
+            bundleDiet.ResolveMobileBundleDietStub(
+                './approvals.js',
+                '/repo/packages/MJCoreEntities/dist/custom/approvals.js',
+            ),
+        ).toBe(bundleDiet.CORE_ENTITIES_NOOP_STUB);
+        expect(
+            bundleDiet.ResolveMobileBundleDietStub(
+                './AgentUserPolicyChannelResolver.js',
+                '/repo/packages/AI/CorePlus/dist/AgentUserPolicyChannelResolver.js',
+            ),
+        ).toBe(bundleDiet.EMPTY_MODULE_STUB);
+        expect(
+            bundleDiet.ResolveMobileBundleDietStub(
+                './TypedActionPolicyGuard.js',
+                '/repo/packages/AI/CorePlus/dist/TypedActionPolicyGuard.js',
+            ),
+        ).toBe(bundleDiet.EMPTY_MODULE_STUB);
+        expect(
+            bundleDiet.ResolveMobileBundleDietStub(
+                './human-task-provider.js',
+                '/repo/packages/AI/CorePlus/dist/human-task-provider.js',
+            ),
+        ).toBe(bundleDiet.EMPTY_MODULE_STUB);
+    });
+
+    it('ensures every named import from a Metro-stubbed module across all kept transitive @memberjunction/* packages exists on the stub (P1-1)', () => {
+        const mobilePkgDir = resolve(__dirname, '../..');
+        const repoRoot = resolve(mobilePkgDir, '../..');
+        const packages = collectTransitiveMemberJunctionPackages(mobilePkgDir);
+        expect(packages.length).toBeGreaterThan(10);
+
+        const importRegex =
+            /import\s+(?:type\s+)?(?:\*\s+as\s+\w+|\w+\s*(?:,\s*\{([\s\S]*?)\})?|\{([\s\S]*?)\})\s+from\s+['"]([^'"]+)['"]/g;
+        const dangling: string[] = [];
+
+        for (const pkg of packages) {
+            const distDir = join(pkg.dir, 'dist');
+            for (const file of collectCompiledJsFiles(distDir)) {
+                if (bundleDiet.ResolveMobileBundleDietStub(`./${basename(file)}`, file) !== null) {
+                    continue;
+                }
+                const src = readFileSync(file, 'utf8');
+                let match: RegExpExecArray | null;
+                while ((match = importRegex.exec(src)) !== null) {
+                    const namedRaw = match[1] ?? match[2] ?? '';
+                    const specifier = match[3];
+                    if (!namedRaw.trim()) continue;
+
+                    let resolved: string | null = null;
+                    if (specifier.startsWith('.')) {
+                        resolved = resolve(dirname(file), specifier);
+                        if (!existsSync(resolved) && existsSync(`${resolved}.js`)) {
+                            resolved = `${resolved}.js`;
+                        } else if (!existsSync(resolved) && existsSync(join(resolved, 'index.js'))) {
+                            resolved = join(resolved, 'index.js');
+                        }
+                    } else if (!bundleDiet.ResolveMobileBundleDietStub(specifier, null)) {
+                        const pkgMatch = specifier.match(/^(@[^/]+\/[^/]+|[^/]+)(\/.*)?$/);
+                        if (pkgMatch) {
+                            const targetDir = resolvePackageDirFrom(dirname(file), pkgMatch[1]);
+                            if (targetDir) {
+                                if (pkgMatch[2]) {
+                                    resolved = join(targetDir, pkgMatch[2]);
+                                } else {
+                                    const subPkg = JSON.parse(
+                                        readFileSync(join(targetDir, 'package.json'), 'utf8'),
+                                    ) as { main?: string };
+                                    resolved = join(targetDir, subPkg.main ?? 'dist/index.js');
+                                }
+                            }
+                        }
+                    }
+
+                    const stubPath = bundleDiet.ResolveMobileBundleDietStub(specifier, resolved);
+                    if (!stubPath) continue;
+
+                    const stubExports = require(stubPath) as Record<string, unknown>;
+                    const symbols = namedRaw
+                        .split(',')
+                        .map((entry) => entry.trim())
+                        .filter(Boolean)
+                        .map((entry) => entry.split(/\s+as\s+/)[0].trim())
+                        .filter(Boolean);
+
+                    for (const sym of symbols) {
+                        if (!Object.prototype.hasOwnProperty.call(stubExports, sym)) {
+                            dangling.push(
+                                `${relative(repoRoot, file)} -> "${specifier}" (${basename(stubPath)}) missing "${sym}"`,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        expect(dangling).toEqual([]);
+    });
+
+    it('forwards init.ComponentProps into buildComponentProps and Object.assign in BuildHostPage (P1-2)', () => {
+        const html = BuildHostPage([], { AssetBaseUrl: 'app://mj-libs' });
+        expect(html).toContain('init.ComponentProps');
+        expect(html).toContain('RT.buildComponentProps(init.ComponentProps || {}');
+        expect(html).toContain('Object.assign(props, init.ComponentProps || {})');
+
+        const initMsg: InitMessage = {
+            Type: 'init',
+            Spec: { name: 'DashboardWidget', code: 'export default function W() { return null; }' },
+            Libraries: [],
+            Styles: {},
+            SavedUserSettings: { density: 'compact' },
+            ComponentProps: { region: 'West', metricKey: 'ARR' },
+            WidgetHost: null,
+        };
+        const serialized = SerializeNativeMessage(initMsg);
+        const arg = serialized.slice('window.__mjReceive('.length, serialized.lastIndexOf(')'));
+        const decoded = JSON.parse(JSON.parse(arg) as string) as InitMessage;
+        expect(decoded.ComponentProps).toEqual({ region: 'West', metricKey: 'ARR' });
     });
 });
