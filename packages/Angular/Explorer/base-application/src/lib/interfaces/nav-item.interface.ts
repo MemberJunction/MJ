@@ -55,6 +55,13 @@ export interface NavItem {
   Status?: 'Active' | 'Pending' | 'Disabled';
 
   /**
+   * Optional name of an `MJ: Authorizations` record required to display this nav item.
+   * Evaluated via `UserHasNavItemAuthorization` in `BaseApplication.GetNavItems()` (supports
+   * parent authorization inheritance and explicit Deny). Omit for ungated nav items.
+   */
+  AuthorizationName?: string;
+
+  /**
    * Client tools that become available when this nav item is active.
    * References MJ: AI Client Tool Definitions by ID. When the user navigates
    * to this nav item, these tools are activated for the agent session.

@@ -1,5 +1,6 @@
 import { Component, ViewChild, AfterViewInit, OnDestroy } from '@angular/core';
 import { BaseDashboard } from '@memberjunction/ng-shared';
+import { UserHasNavItemAuthorization } from '@memberjunction/ng-base-application';
 import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
 import { EntityInfo, CompositeKey, Metadata } from '@memberjunction/core';
 import { Subject } from 'rxjs';
@@ -39,6 +40,12 @@ export class EntityAdminDashboardComponent extends BaseDashboard implements Afte
   /** @deprecated Use {@link ErdComposite}. */
   set erdComposite(value: ERDCompositeComponent) {
     this.ErdComposite = value;
+  }
+
+  public readonly RequiredAuthorizationName = 'Data Explorer: ERD';
+
+  public get IsAuthorized(): boolean {
+    return UserHasNavItemAuthorization(this.RequiredAuthorizationName, this.ProviderToUse);
   }
 
   public isLoading = false;
@@ -110,6 +117,12 @@ export class EntityAdminDashboardComponent extends BaseDashboard implements Afte
   private userSettingEntity: MJUserSettingEntity | null = null;
 
   ngAfterViewInit(): void {
+    if (!this.IsAuthorized) {
+      this.error = 'You do not have permission to view the Entity Relationship Diagram.';
+      this.NotifyLoadComplete();
+      return;
+    }
+
     // Setup debounced state persistence to MJ: User Settings
     this.userStateChangeSubject.pipe(
       debounceTime(1000)
@@ -134,7 +147,10 @@ export class EntityAdminDashboardComponent extends BaseDashboard implements Afte
   }
 
   protected initDashboard(): void {
-    // Initialize dashboard - called by BaseDashboard
+    if (!this.IsAuthorized) {
+      this.error = 'You do not have permission to view the Entity Relationship Diagram.';
+      this.NotifyLoadComplete();
+    }
   }
 
   protected loadData(): void {

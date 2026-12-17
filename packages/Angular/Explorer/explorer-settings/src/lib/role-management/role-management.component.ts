@@ -2,7 +2,7 @@ import { Component, OnDestroy, ChangeDetectorRef, NgZone } from '@angular/core';
 import { Subject, BehaviorSubject } from 'rxjs';
 import { takeUntil, debounceTime, distinctUntilChanged } from 'rxjs/operators';
 import { RunView, Metadata, CompositeKey } from '@memberjunction/core';
-import { ResourceData, MJRoleEntity, MJEntityPermissionEntity, MJUserRoleEntity } from '@memberjunction/core-entities';
+import { ResourceData, MJRoleEntity, MJEntityPermissionEntity, MJUserRoleEntity, UserInfoEngine } from '@memberjunction/core-entities';
 import { BaseDashboard } from '@memberjunction/ng-shared';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
@@ -33,7 +33,7 @@ interface FilterOptions {
   standalone: false,
   selector: 'mj-role-management',
   templateUrl: './role-management.component.html',
-  styleUrls: ['../shared/styles/_admin-patterns.css', './role-management.component.css']
+  styleUrls: ['../shared/styles/_admin-patterns.css', '../shared/styles/_modern-directory.css', './role-management.component.css']
 })
 @RegisterClass(BaseDashboard, 'RoleManagement')
 export class RoleManagementComponent extends BaseDashboard implements OnDestroy {
@@ -185,9 +185,52 @@ export class RoleManagementComponent extends BaseDashboard implements OnDestroy 
     return "Role Management"
   }
 
+  private static readonly ROLE_PREFS_KEY = 'mj.admin.roles.prefs.v1';
+
   protected initDashboard(): void {
+    this.loadRolePreferences();
+    this.applyRoleQueryParams(this.GetQueryParams());
     this.setupFilterSubscription();
     this.registerAgentClientTools();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyRoleQueryParams(params);
+    this.applyFilters();
+    this.cdr.markForCheck();
+  }
+
+  private applyRoleQueryParams(params: Record<string, string>): void {
+    if (params['type'] === 'all' || params['type'] === 'system' || params['type'] === 'custom') {
+      this.Filters$.next({ ...this.Filters$.value, type: params['type'] });
+    }
+    if (params['roleId']) {
+      this.ExpandedRoleId = params['roleId'];
+    }
+  }
+
+  private loadRolePreferences(): void {
+    try {
+      const raw = UserInfoEngine?.Instance?.GetSetting(RoleManagementComponent.ROLE_PREFS_KEY);
+      if (!raw) return;
+      const p = JSON.parse(raw) as { type?: FilterOptions['type'] } | null;
+      if (p?.type === 'all' || p?.type === 'system' || p?.type === 'custom') {
+        this.Filters$.next({ ...this.Filters$.value, type: p.type });
+      }
+    } catch {
+      // Fall back cleanly to defaults
+    }
+  }
+
+  private persistRolePreferences(): void {
+    try {
+      UserInfoEngine?.Instance?.SetSettingDebounced(
+        RoleManagementComponent.ROLE_PREFS_KEY,
+        JSON.stringify({ type: this.Filters$.value.type })
+      );
+    } catch {
+      // Graceful no-op in tests
+    }
   }
 
   protected loadData(): void {
@@ -544,6 +587,11 @@ export class RoleManagementComponent extends BaseDashboard implements OnDestroy 
     // through the 300ms debounce in setupFilterSubscription.
     if (!('search' in partial)) {
       this.applyFilters();
+      this.persistRolePreferences();
+      if (this.ParentTabId) {
+        const t = this.Filters$.value.type;
+        this.UpdateQueryParams({ type: t === 'all' ? null : t });
+      }
       this.cdr.markForCheck();
     }
   }
@@ -622,6 +670,10 @@ export class RoleManagementComponent extends BaseDashboard implements OnDestroy 
   public ResetAllFiltersAndSearch(): void {
     this.Filters$.next({ type: 'all', search: '' });
     this.applyFilters();
+    this.persistRolePreferences();
+    if (this.ParentTabId) {
+      this.UpdateQueryParams({ type: null });
+    }
     this.cdr.markForCheck();
   }
 
@@ -632,6 +684,9 @@ export class RoleManagementComponent extends BaseDashboard implements OnDestroy 
   
   public ToggleRoleExpansion(roleId: string): void {
     this.ExpandedRoleId = this.ExpandedRoleId === roleId ? null : roleId;
+    if (this.ParentTabId) {
+      this.UpdateQueryParams({ roleId: this.ExpandedRoleId });
+    }
     if (this.ExpandedRoleId) {
       // Lazy-load the read-only permission summary so the agent context reflects
       // the user's current selection; fire-and-forget (re-publishes on completion).
