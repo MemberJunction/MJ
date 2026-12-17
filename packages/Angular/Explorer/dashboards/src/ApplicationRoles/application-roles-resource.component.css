@@ -177,3 +177,32 @@
   padding: 6px 10px;
   font-size: 14px;
 }
+
+@media (max-width: 768px) {
+  .scrollable-content {
+    padding: var(--mj-space-4) var(--mj-space-3) calc(var(--mj-space-8) + env(safe-area-inset-bottom, 0px));
+  }
+
+  .app-group-content {
+    padding: var(--mj-space-3);
+    overflow-x: auto;
+  }
+
+  .roles-table th,
+  .roles-table td {
+    padding: var(--mj-space-2);
+    font-size: var(--mj-text-xs);
+  }
+
+  .add-role-row {
+    flex-wrap: wrap;
+    align-items: stretch;
+  }
+
+  .add-role-select {
+    min-width: 0;
+    max-width: 100%;
+    width: 100%;
+    box-sizing: border-box;
+  }
+}

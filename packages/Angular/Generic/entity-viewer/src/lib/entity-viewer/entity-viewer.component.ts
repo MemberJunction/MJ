@@ -9,6 +9,7 @@ import { MJUserViewEntityExtended, UserInfoEngine } from '@memberjunction/core-e
 import { BuildCompositeKey, BuildPkString, NormalizeViewTypeConfigs, ViewerQueryPlanner, type ExtendedCompositeFilterDescriptor, type ViewingRecord } from '@memberjunction/viewing-core';
 import { PageChangeEvent } from '@memberjunction/ng-pagination';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
+import { IsPhoneViewport } from '@memberjunction/ng-ui-components';
 import {
   EntityViewerConfig,
   ResolveViewerConfig,
@@ -172,6 +173,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   private _viewEntity: MJUserViewEntityExtended | null = null;
   private _alternateBaseView: string | null = null;
   private _initialized = false;
+  private hasExplicitViewSelection = false;
 
   /**
    * When true, the next {@link LoadData} loads the full record set (up to
@@ -212,6 +214,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     //    entity's saved view / per-user default-view setting.
     //  - Sort state references old-entity fields and would produce an invalid ORDER BY.
     if (entityChanged) {
+      this.hasExplicitViewSelection = false;
       if (this._viewEntity && value && !UUIDsEqual(this._viewEntity.EntityID, value.ID)) {
         this._viewEntity = null;
       }
@@ -2148,11 +2151,27 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     if (options.length > 0 && (forceReselect || !options.some(o => o.key === this.ActiveViewTypeKey))) {
       const desiredId = this.resolveInitialViewTypeId();
       const desired = desiredId ? options.find(o => UUIDsEqual(o.viewTypeId, desiredId)) : undefined;
-      const fallback = desired ?? options[0];
+      const fallback = desired ?? this.resolveDefaultFallbackViewType(options);
       this.applyViewTypeSelection(fallback, false);
     }
 
     this.cdr.detectChanges();
+  }
+
+  /**
+   * Resolves the fallback view type when neither an explicit `ViewTypeID`, a saved `UserView`
+   * view type, nor a persisted per-user default is present. On phone viewports (`<= 768px`),
+   * prefers `CardsViewType` so phone browsing starts in Card view while still allowing users
+   * to switch back to Grid at any time.
+   */
+  private resolveDefaultFallbackViewType(options: ViewModeOption[]): ViewModeOption {
+    if (!this.hasExplicitViewSelection && IsPhoneViewport()) {
+      const cardsOption = options.find(o => o.key === 'CardsViewType');
+      if (cardsOption) {
+        return cardsOption;
+      }
+    }
+    return options[0];
   }
 
   /**
@@ -2171,6 +2190,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    */
   SelectViewType(option: ViewModeOption): void {
     this.ViewTypeDropdownOpen = false;
+    this.hasExplicitViewSelection = true;
     this.applyViewTypeSelection(option, true);
   }
 
@@ -2189,6 +2209,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     }
     const option = this.AvailableViewTypes.find(o => UUIDsEqual(o.viewTypeId, viewTypeId));
     if (option && option.key !== this.ActiveViewTypeKey) {
+      this.hasExplicitViewSelection = true;
       this.applyViewTypeSelection(option, true);
     }
   }
@@ -2233,6 +2254,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     }
     const shouldPersist = options?.persist !== false;
     if (option.key !== this.ActiveViewTypeKey) {
+      this.hasExplicitViewSelection = true;
       this.applyViewTypeSelection(option, true, shouldPersist);
     } else if (configPatch && Object.keys(configPatch).length > 0) {
       this.pushDynamicRendererInputs();
