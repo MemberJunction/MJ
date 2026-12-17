@@ -976,23 +976,25 @@ Manage and upgrade integration schemas and multi-instance connector setups.
 
 #### mj integrations upgrade-shared
 
-Generate an idempotent SQL migration (and optional `additionalSchemaInfo.json` update) that upgrades legacy `Shared`-mode integration mirror tables from single-column natural primary keys to composite `(natural_pk, __mj_integration_InstanceCode)` keys in place without requiring a full re-sync.
+Generate an idempotent, environment-specific SQL upgrade script (and optional `additionalSchemaInfo.json` update) that upgrades legacy `Shared`-mode integration mirror tables from single-column natural primary keys to composite `(natural_pk, __mj_integration_InstanceCode)` keys in place without requiring a full re-sync.
+
+> **Note:** The generated SQL embeds `EntityID` and `CompanyIntegrationID` UUIDs from the database it is run against. Regenerate it per environment rather than shipping one file as a shared migration.
 
 ```bash
 # Preview the upgrade plan and SQL for all legacy Bill.com Shared connections
 mj integrations upgrade-shared --integration "Bill.com" --dry-run
 
-# Write the SQL migration file and update additionalSchemaInfo.json
+# Write the environment-specific SQL script and update additionalSchemaInfo.json
 mj integrations upgrade-shared \
   --integration "Bill.com" \
   --map "Bill.com - Alpha=alpha" \
   --map "Bill.com - Beta=beta" \
-  --output ./migrations/v6/V202612161600__v6.3.x__Upgrade_BillCom_MultiInstance.sql \
+  --output ./upgrade-billcom-prod.sql \
   --additional-schema-info ./config/additionalSchemaInfo.json \
   --write-schema-info
 ```
 
-Key flags: `-i, --integration <name-or-id>`, `-m, --map <id-or-name=code>` (repeatable), `-o, --output <path>`, `--additional-schema-info <path>`, `--write-schema-info`, `--default-unmapped-code <code>`, `-p, --platform <sqlserver|postgresql>`, `--dry-run`.
+Key flags: `-i, --integration <name-or-id>`, `-m, --map <id-or-name=code>` (repeatable), `-o, --output <path>`, `--additional-schema-info <path>`, `--write-schema-info`, `--default-unmapped-code <code>`, `--allow-key-collisions`, `-p, --platform <sqlserver|postgresql>`, `--dry-run`.
 
 ---
 

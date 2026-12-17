@@ -62,7 +62,7 @@ import type { IntegrationRunSnapshot, IntegrationRunKind } from "@memberjunction
 import { ResolverBase } from "../generic/ResolverBase.js";
 import { IntegrationCustomColumnPromoter } from "../integration/CustomColumnPromoter.js";
 import { CatalogIdentityKey, ClearRekeyedObjectData, ComputeCascadeRemovalSet, ComputeRemovedDependencyWarnings, DecideFieldMapReconcile, DecideRekeyed, DisableUnselectedEntityMaps, IdentityKeyFields, ReenableFieldMapsForEntityMap, ResetPullWatermarks, SetEntityMapEnabled } from "../integration/EntityMapLifecycle.js";
-import { ApplyMultiInstancePrimaryKeys, BuildSchemaInfoPrefixForConnection, CheckLegacySharedTableOverwriteConflict, CheckNullInstanceCodeCompositePKConflict, DeriveConnectionSchemaName, IsTypeFamilyConflict, ShouldSkipReconciledFieldMap } from "../integration/MultiInstanceResolverHelpers.js";
+import { ApplyMultiInstancePrimaryKeys, BuildSchemaInfoPrefixForConnection, CheckLegacySharedTableOverwriteConflict, CheckNullInstanceCodeCompositePKConflict, ClassifyLegacySiblingMaps, DeriveConnectionSchemaName, IsTypeFamilyConflict, ShouldSkipReconciledFieldMap } from "../integration/MultiInstanceResolverHelpers.js";
 import { CollectInactiveRowWarnings } from "../integration/InactiveRowWarnings.js";
 import { DecidePauseWrite, DecideSchedulesToPause, DecideSchedulesToResume, DescribeCancelOutcome, DescribeCancelScope, DescribePauseOutcome, ReadPausedSchedules, WritePausedSchedules } from "../integration/ConnectionPause.js";
 import type { CancelScope, ScheduleJobState } from "../integration/ConnectionPause.js";
@@ -4565,62 +4565,52 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
 
         const idList = Array.from(new Set(candidateEntityIDs)).map(id => `'${sqlUuid(id, 'entityID')}'`).join(',');
         const rv = new RunView();
-        const otherMaps = await rv.RunView<{ CompanyIntegrationID: string; EntityID: string }>({
+        const otherMaps = await rv.RunView<{ CompanyIntegrationID: string; EntityID: string; SyncEnabled?: boolean | null }>({
             EntityName: 'MJ: Company Integration Entity Maps',
-            ExtraFilter: `CompanyIntegrationID <> '${sqlUuid(companyIntegration.ID, 'companyIntegrationID')}' AND EntityID IN (${idList}) AND Status='Active' AND SyncEnabled=1`,
-            Fields: ['CompanyIntegrationID', 'EntityID'],
+            ExtraFilter: `CompanyIntegrationID <> '${sqlUuid(companyIntegration.ID, 'companyIntegrationID')}' AND EntityID IN (${idList}) AND Status='Active'`,
+            Fields: ['CompanyIntegrationID', 'EntityID', 'SyncEnabled'],
             ResultType: 'simple',
             BypassCache: true,
             IgnoreMaxRows: true,
         }, user);
-        const siblingMaps = otherMaps.Success ? otherMaps.Results : [];
+        if (!otherMaps.Success) {
+            throw new Error(
+                `LEGACY_SHARED_TABLE_CONFLICT: Failed to verify sibling entity maps for connection '${companyIntegration.ID}': ` +
+                `${otherMaps.ErrorMessage || 'unknown error'}.`
+            );
+        }
+        const siblingMaps = otherMaps.Results;
         if (siblingMaps.length === 0) return;
 
-        // Only count sibling connections that are themselves active (IsActive = 1).
+        // Fetch sibling IsActive and InstanceCode so NULL IsActive rows are treated as active
+        // (matching IntegrationEngine) across SQL Server and PostgreSQL.
         const siblingCIIds = Array.from(new Set(siblingMaps.map(r => String(r.CompanyIntegrationID)).filter(Boolean)));
         const siblingIdList = siblingCIIds.map(id => `'${sqlUuid(id, 'companyIntegrationID')}'`).join(',');
-        const activeSiblingsRes = await rv.RunView<{ ID: string; InstanceCode: string | null }>({
+        const siblingsRes = await rv.RunView<{ ID: string; InstanceCode: string | null; IsActive?: boolean | null }>({
             EntityName: 'MJ: Company Integrations',
-            ExtraFilter: `ID IN (${siblingIdList}) AND IsActive=1`,
-            Fields: ['ID', 'InstanceCode'],
+            ExtraFilter: `ID IN (${siblingIdList})`,
+            Fields: ['ID', 'InstanceCode', 'IsActive'],
             ResultType: 'simple',
             BypassCache: true,
             IgnoreMaxRows: true,
         }, user);
 
-        const activeSiblingHasCode = new Map<string, boolean>();
-        if (activeSiblingsRes.Success) {
-            for (const ci of activeSiblingsRes.Results) {
-                if (!ci.ID) continue;
-                activeSiblingHasCode.set(String(ci.ID).toLowerCase(), (ci.InstanceCode ?? '').trim().length > 0);
-            }
-        } else {
-            for (const id of siblingCIIds) {
-                activeSiblingHasCode.set(id.toLowerCase(), true);
-            }
-        }
-
-        const otherActiveEntityIDs = new Set<string>();
-        const otherActiveCodedEntityIDs = new Set<string>();
-        for (const r of siblingMaps) {
-            const ciKey = String(r.CompanyIntegrationID).toLowerCase();
-            if (!activeSiblingHasCode.has(ciKey)) continue;
-            const entKey = String(r.EntityID).toLowerCase();
-            otherActiveEntityIDs.add(entKey);
-            if (activeSiblingHasCode.get(ciKey)) {
-                otherActiveCodedEntityIDs.add(entKey);
-            }
-        }
+        const classified = ClassifyLegacySiblingMaps(
+            siblingMaps,
+            siblingsRes.Success ? siblingsRes.Results : [],
+            siblingsRes.Success
+        );
 
         const conflictMsg = CheckLegacySharedTableOverwriteConflict(
             companyIntegration.ID,
             companyIntegration.StorageMode,
             targetConfigs,
             existingByKey,
-            otherActiveEntityIDs,
+            classified.OtherActiveEntityIDs,
             derivedSchemaName,
             companyIntegration.InstanceCode,
-            otherActiveCodedEntityIDs
+            classified.OtherActiveCodedEntityIDs,
+            classified.OtherMappedEntityIDs
         );
         if (conflictMsg) {
             throw new Error(conflictMsg);

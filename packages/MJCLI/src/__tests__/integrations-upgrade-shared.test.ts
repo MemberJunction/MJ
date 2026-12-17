@@ -189,7 +189,154 @@ describe('mj integrations upgrade-shared CLI command', () => {
 
         expect(fs.existsSync(outSql)).toBe(false);
         expect(fs.readFileSync(schemaInfoFile, 'utf8')).toBe(originalSchema);
-        expect(logs.join('\n')).toContain('Generated SQL Migration');
+        expect(logs.join('\n')).toContain('Generated SQL Script');
         expect(mockClosePool).toHaveBeenCalledTimes(1);
+    });
+
+    it('reserves Per Instance codes, skips external-schema tables & unmapped connections, and warns when additionalSchemaInfo is absent', async () => {
+        const entities = [
+            ...makeBillComEntities(),
+            new EntityInfo({
+                ID: '22222222-2222-2222-2222-222222222222',
+                Name: 'Sidecar Custom Customers',
+                SchemaName: 'bill_com_sidecar',
+                BaseTable: 'customers',
+                BaseView: 'vwCustomers',
+                EntityFields: [
+                    { ID: 'f-10', Name: 'id', Type: 'nvarchar', Sequence: 1, IsPrimaryKey: true, IsVirtual: false },
+                ],
+            }),
+        ];
+        const provider = {
+            Dialect: { PlatformKey: 'sqlserver' },
+            EntityByID: (id: string) => entities.find(e => e.ID === id),
+            Entities: entities,
+            ExecuteSQL: vi.fn(async () => []),
+        } as unknown as DatabaseProviderBase;
+        mockEnsureProvider.mockResolvedValue(provider);
+
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+            if (params.EntityName === 'MJ: Integrations') {
+                return { Success: true, Results: [{ ID: 'int-billcom', Name: 'Bill.com' }] } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            if (params.EntityName === 'MJ: Company Integrations') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ID: 'ci-per', Name: 'Beta', InstanceCode: 'beta', StorageMode: 'Per Instance', IsActive: true },
+                        { ID: 'ci-shared', Name: 'Beta', InstanceCode: null, StorageMode: 'Shared', IsActive: true },
+                        { ID: 'ci-custom-schema', Name: 'Sidecar Legacy', InstanceCode: null, StorageMode: 'Shared', IsActive: true },
+                    ],
+                } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            if (params.EntityName === 'MJ: Company Integration Entity Maps') {
+                return {
+                    Success: true,
+                    Results: [
+                        { CompanyIntegrationID: 'ci-shared', EntityID: entities[0].ID },
+                        { CompanyIntegrationID: 'ci-custom-schema', EntityID: entities[1].ID },
+                    ],
+                } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            return { Success: true, Results: [] } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+        });
+
+        const logs: string[] = [];
+        const cmd = new IntegrationsUpgradeShared(
+            ['--integration', 'Bill.com', '--dry-run'],
+            {
+                bin: 'mj',
+                runHook: vi.fn(async () => ({ successes: [], failures: [] })),
+            } as unknown as ConstructorParameters<typeof IntegrationsUpgradeShared>[1]
+        );
+        vi.spyOn(cmd, 'log').mockImplementation((msg?: string) => {
+            if (msg !== undefined) logs.push(msg);
+        });
+
+        await cmd.run();
+        const out = logs.join('\n');
+        // Reserved Per Instance 'beta' -> Shared 'Beta' gets 'beta_2'
+        expect(out).toContain('NULL -> beta_2');
+        // External-schema table & unmapped connection are skipped and NOT stamped
+        expect(out).toContain('bill_com_sidecar.customers');
+        expect(out).not.toContain("WHERE [ID] = 'ci-custom-schema'");
+        expect(out).not.toContain("WHERE [ID] = 'ci-per'");
+        // Missing additionalSchemaInfo triggers explicit warning about LEGACY_SHARED_TABLE_CONFLICT
+        expect(out).toMatch(/additionalSchemaInfo.*LEGACY_SHARED_TABLE_CONFLICT|without updating additionalSchemaInfo/i);
+    });
+
+    it('refuses colliding EntityRecordIDs across legacy connections unless --allow-key-collisions is set, and rejects keys containing pipe characters', async () => {
+        const entities = makeBillComEntities();
+        const executeSQL = vi.fn(async (sql: string) => {
+            if (sql.includes('HAVING COUNT(DISTINCT')) {
+                return [{ EntityID: entities[0].ID, EntityRecordID: 'shared-123', ConnectionCount: 2 }];
+            }
+            return [];
+        });
+        const provider = {
+            Dialect: { PlatformKey: 'sqlserver' },
+            EntityByID: (id: string) => entities.find(e => e.ID === id),
+            Entities: entities,
+            ExecuteSQL: executeSQL,
+        } as unknown as DatabaseProviderBase;
+        mockEnsureProvider.mockResolvedValue(provider);
+
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+            if (params.EntityName === 'MJ: Integrations') {
+                return { Success: true, Results: [{ ID: 'int-billcom', Name: 'Bill.com' }] } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            if (params.EntityName === 'MJ: Company Integrations') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ID: 'ci-1', Name: 'Alpha', InstanceCode: null, StorageMode: 'Shared', IsActive: true },
+                        { ID: 'ci-2', Name: 'Beta', InstanceCode: null, StorageMode: 'Shared', IsActive: true },
+                    ],
+                } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            if (params.EntityName === 'MJ: Company Integration Entity Maps') {
+                return {
+                    Success: true,
+                    Results: [
+                        { CompanyIntegrationID: 'ci-1', EntityID: entities[0].ID },
+                        { CompanyIntegrationID: 'ci-2', EntityID: entities[0].ID },
+                    ],
+                } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            return { Success: true, Results: [] } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+        });
+
+        const cmdBlocked = new IntegrationsUpgradeShared(
+            ['--integration', 'Bill.com', '--dry-run'],
+            { bin: 'mj', runHook: vi.fn(async () => ({ successes: [], failures: [] })) } as unknown as ConstructorParameters<typeof IntegrationsUpgradeShared>[1]
+        );
+        vi.spyOn(cmdBlocked, 'log').mockImplementation(() => {});
+        await expect(cmdBlocked.run()).rejects.toThrow(/colliding|shared-123/i);
+
+        // With --allow-key-collisions, proceeds with warning
+        const logs: string[] = [];
+        const cmdAllowed = new IntegrationsUpgradeShared(
+            ['--integration', 'Bill.com', '--dry-run', '--allow-key-collisions'],
+            { bin: 'mj', runHook: vi.fn(async () => ({ successes: [], failures: [] })) } as unknown as ConstructorParameters<typeof IntegrationsUpgradeShared>[1]
+        );
+        vi.spyOn(cmdAllowed, 'log').mockImplementation((msg?: string) => {
+            if (msg !== undefined) logs.push(msg);
+        });
+        await cmdAllowed.run();
+        expect(logs.join('\n')).toMatch(/full sync/i);
+
+        // Keys containing pipe characters are always rejected
+        executeSQL.mockImplementation(async (sql: string) => {
+            if (sql.includes("REPLACE(")) {
+                return [{ EntityID: entities[0].ID, EntityRecordID: 'bad|key' }];
+            }
+            return [];
+        });
+        const cmdPipe = new IntegrationsUpgradeShared(
+            ['--integration', 'Bill.com', '--dry-run'],
+            { bin: 'mj', runHook: vi.fn(async () => ({ successes: [], failures: [] })) } as unknown as ConstructorParameters<typeof IntegrationsUpgradeShared>[1]
+        );
+        vi.spyOn(cmdPipe, 'log').mockImplementation(() => {});
+        await expect(cmdPipe.run()).rejects.toThrow(/pipe|bad\|key/i);
     });
 });

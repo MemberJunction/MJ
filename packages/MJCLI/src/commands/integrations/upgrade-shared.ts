@@ -5,11 +5,14 @@ import chalk from 'chalk';
 import { RunView, type DatabaseProviderBase, type UserInfo } from '@memberjunction/core';
 import { DeriveIntegrationSchemaName } from '@memberjunction/core-entities';
 import {
+    BuildPipeKeyCheckSQL,
+    BuildRecordMapCollisionCheckSQL,
     BuildSharedMultiInstanceUpgradePlan,
     ParseExplicitCodeMapEntries,
     UpdateAdditionalSchemaInfoForSharedUpgrade,
     type LegacySharedConnectionInput,
     type LegacySharedTableInput,
+    type PrimaryKeyColumnMetadata,
     type UpgradeDatabasePlatform,
 } from '@memberjunction/core-entities-server';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
@@ -26,7 +29,7 @@ interface CompanyIntegrationRow {
     Name: string | null;
     InstanceCode: string | null;
     StorageMode: string | null;
-    IsActive: boolean;
+    IsActive: boolean | null;
 }
 
 interface EntityMapRow {
@@ -34,21 +37,36 @@ interface EntityMapRow {
     EntityID: string;
 }
 
+interface CollisionCheckRow {
+    EntityID: string;
+    EntityRecordID: string;
+    ConnectionCount: number;
+}
+
+interface PipeKeyCheckRow {
+    EntityID: string;
+    EntityRecordID: string;
+}
+
+// Cap diagnostic samples printed in preflight error messages so CLI output stays readable.
+const MAX_DIAGNOSTIC_SAMPLES = 10;
+
 /**
  * CLI command: `mj integrations upgrade-shared`.
  *
- * Generates an idempotent SQL migration (and updates `additionalSchemaInfo.json`) to upgrade a
- * legacy multi-connection Shared integration from single-column natural keys to composite
- * `(natural_pk, __mj_integration_InstanceCode)` isolation in place without requiring a full re-sync.
+ * Generates an idempotent, database-specific SQL upgrade script (and updates
+ * `additionalSchemaInfo.json`) to upgrade legacy multi-connection Shared integration tables
+ * from single-column natural keys to composite `(natural_pk, __mj_integration_InstanceCode)`
+ * isolation in place without requiring a full re-sync.
  */
 export default class IntegrationsUpgradeShared extends Command {
     static description =
-        'Generate an in-place SQL migration and additionalSchemaInfo update to upgrade legacy Shared integration tables to composite multi-instance keys';
+        'Generate an in-place SQL script and additionalSchemaInfo update to upgrade legacy Shared integration tables to composite multi-instance keys';
 
     static examples = [
         '<%= config.bin %> integrations upgrade-shared --integration "Bill.com" --dry-run',
-        '<%= config.bin %> integrations upgrade-shared --integration "Bill.com" --output ./migrations/v6/V202612161600__v6.3.x__Upgrade_BillCom_MultiInstance.sql',
-        '<%= config.bin %> integrations upgrade-shared --integration "Bill.com" --map "Bill.com - Alpha=alpha" --map "Bill.com - Beta=beta" --additional-schema-info ./config/additionalSchemaInfo.json --write-schema-info --output ./upgrade-billcom.sql',
+        '<%= config.bin %> integrations upgrade-shared --integration "Bill.com" --output ./upgrade-billcom-prod.sql --additional-schema-info ./config/additionalSchemaInfo.json --write-schema-info',
+        '<%= config.bin %> integrations upgrade-shared --integration "Bill.com" --map "Bill.com - Alpha=alpha" --map "Bill.com - Beta=beta" --additional-schema-info ./config/additionalSchemaInfo.json --write-schema-info --output ./upgrade-billcom-prod.sql',
     ];
 
     static flags = {
@@ -65,17 +83,21 @@ export default class IntegrationsUpgradeShared extends Command {
         }),
         output: Flags.string({
             char: 'o',
-            description: 'File path to write the generated SQL migration (prints SQL to stdout when omitted)',
+            description: 'File path to write the generated SQL script (prints SQL to stdout when omitted)',
         }),
         'additional-schema-info': Flags.string({
-            description: 'Path to additionalSchemaInfo.json to update with composite PrimaryKey definitions',
+            description: 'Path to additionalSchemaInfo.json to update with composite PrimaryKey definitions (defaults to mj.config.cjs additionalSchemaInfo when set)',
         }),
         'write-schema-info': Flags.boolean({
             description: 'Write the updated additionalSchemaInfo.json file to disk (ignored when --dry-run is set)',
             default: false,
         }),
         'default-unmapped-code': Flags.string({
-            description: 'Optional fallback InstanceCode for mirror-table rows that have no CompanyIntegrationRecordMap entry',
+            description: 'Optional fallback InstanceCode for mirror-table rows that have no CompanyIntegrationRecordMap entry (must match an upgraded connection code)',
+        }),
+        'allow-key-collisions': Flags.boolean({
+            description: 'Allow generating SQL even when multiple legacy connections map the same EntityRecordID (colliding connections will need a full sync afterward)',
+            default: false,
         }),
         platform: Flags.string({
             char: 'p',
@@ -106,14 +128,19 @@ export default class IntegrationsUpgradeShared extends Command {
                 this.error(`Integration '${flags.integration}' was not found in MJ: Integrations.`);
             }
 
-            const connections = await this.loadSharedConnections(integration.ID, contextUser);
-            if (connections.length === 0) {
+            // Load ALL connections (including Per Instance) so their InstanceCodes are reserved
+            // against the integration-wide unique index before assigning slugs to Shared connections.
+            const allConnections = await this.loadAllConnections(integration.ID, contextUser);
+            const sharedConnections = allConnections.filter(
+                c => (c.StorageMode ?? 'Shared').trim() === 'Shared'
+            );
+            if (sharedConnections.length === 0) {
                 this.error(`No Shared-mode CompanyIntegration rows found for integration '${integration.Name}'.`);
             }
 
             const derivedSchema = DeriveIntegrationSchemaName(integration.Name, null, 'Shared');
-            const tables = await this.loadMappedTablesInSchema(
-                connections.map(c => c.ID),
+            const { tables, skippedExternalTables } = await this.loadMappedTablesInSchema(
+                sharedConnections.map(c => c.ID),
                 derivedSchema,
                 provider,
                 contextUser
@@ -128,19 +155,35 @@ export default class IntegrationsUpgradeShared extends Command {
                 IntegrationName: integration.Name,
                 Platform: platform,
                 CoreSchema: coreSchema,
-                Connections: connections,
+                Connections: allConnections,
                 Tables: tables,
                 ExplicitCodeMap: parsedMaps.Map,
                 DefaultUnmappedInstanceCode: flags['default-unmapped-code'] ?? null,
             });
 
             if (!plan.Valid) {
-                this.error(`Upgrade plan validation failed:\n  - ${plan.Errors.join('\n  - ')}`);
+                const extraNote = skippedExternalTables.length > 0
+                    ? `\n  (Skipped tables outside derived schema '${derivedSchema}': ${skippedExternalTables.join(', ')})`
+                    : '';
+                this.error(`Upgrade plan validation failed:\n  - ${plan.Errors.join('\n  - ')}${extraNote}`);
             }
+
+            // Preflight data integrity checks on CompanyIntegrationRecordMap before writing SQL.
+            await this.runPreflightRecordMapChecks(
+                provider,
+                platform,
+                coreSchema,
+                plan.TablesToUpgrade,
+                plan.Connections,
+                flags['allow-key-collisions'],
+                contextUser
+            );
 
             this.log(chalk.bold(`\nMulti-Instance Shared Upgrade Plan — ${integration.Name} (${platform})`));
             this.log(`Derived shared schema: ${plan.SchemaName}`);
-            this.log(`\nConnections (${plan.Connections.length}):`);
+            this.log(chalk.dim('Note: The generated SQL is specific to this database (embeds its EntityID and CompanyIntegrationID values).'));
+
+            this.log(`\nConnections to upgrade (${plan.Connections.length}):`);
             for (const c of plan.Connections) {
                 const status = c.NeedsUpdate
                     ? chalk.green(`NULL -> ${c.AssignedInstanceCode}`)
@@ -155,29 +198,45 @@ export default class IntegrationsUpgradeShared extends Command {
             if (plan.SkippedAlreadyCompositeTables.length > 0) {
                 this.log(chalk.dim(`\nAlready composite (skipped): ${plan.SkippedAlreadyCompositeTables.join(', ')}`));
             }
+            if (skippedExternalTables.length > 0) {
+                this.log(chalk.dim(`\nOutside derived schema '${derivedSchema}' (skipped): ${skippedExternalTables.join(', ')}`));
+            }
             for (const w of plan.Warnings) {
                 this.log(chalk.yellow(`\nWarning: ${w}`));
             }
 
-            const schemaInfoPath = flags['additional-schema-info']
-                ? path.resolve(flags['additional-schema-info'])
-                : null;
+            const configuredSchemaInfo = (config as { additionalSchemaInfo?: unknown }).additionalSchemaInfo;
+            const rawSchemaInfoPath =
+                flags['additional-schema-info'] ??
+                (typeof configuredSchemaInfo === 'string' && configuredSchemaInfo.trim().length > 0
+                    ? configuredSchemaInfo.trim()
+                    : null);
+            const schemaInfoPath = rawSchemaInfoPath ? path.resolve(rawSchemaInfoPath) : null;
+
             let schemaInfoUpdate: { UpdatedJSON: string; ModifiedTables: string[] } | null = null;
-            if (schemaInfoPath && plan.TablesToUpgrade.length > 0) {
+            if (schemaInfoPath) {
                 const existingJson = fs.existsSync(schemaInfoPath)
                     ? fs.readFileSync(schemaInfoPath, 'utf8')
                     : null;
                 schemaInfoUpdate = UpdateAdditionalSchemaInfoForSharedUpgrade(existingJson, plan.TablesToUpgrade);
+            } else {
+                this.log(
+                    chalk.yellow(
+                        `\nWarning: No --additional-schema-info path provided (and none configured in mj.config.cjs). ` +
+                        `Applying this SQL without updating additionalSchemaInfo.json and running 'mj codegen' leaves entity primary keys ` +
+                        `as single-column keys while stamping InstanceCodes, which will cause syncs to fail with LEGACY_SHARED_TABLE_CONFLICT.`
+                    )
+                );
             }
 
             if (flags['dry-run'] || !flags.output) {
-                this.log(chalk.bold('\n--- Generated SQL Migration ---\n'));
+                this.log(chalk.bold('\n--- Generated SQL Script ---\n'));
                 this.log(plan.SQL);
             } else {
                 const outPath = path.resolve(flags.output);
                 fs.mkdirSync(path.dirname(outPath), { recursive: true });
                 fs.writeFileSync(outPath, plan.SQL, 'utf8');
-                this.log(chalk.green(`\nWrote SQL migration to ${outPath}`));
+                this.log(chalk.green(`\nWrote SQL script to ${outPath}`));
             }
 
             if (schemaInfoPath && schemaInfoUpdate) {
@@ -199,12 +258,76 @@ export default class IntegrationsUpgradeShared extends Command {
             }
 
             this.log(chalk.bold('\nNext steps:'));
-            this.log('  1. Review and apply the SQL migration to your database (e.g. via `mj migrate`).');
-            this.log('  2. Commit the updated additionalSchemaInfo.json and run `mj codegen` to update entity primary keys and views.');
-            this.log('  3. Verify no unintended NULL values remain in __mj_integration_InstanceCode on the upgraded tables.');
+            this.log('  1. Review and apply the SQL script directly to this database (do not ship it to other environments).');
+            this.log('  2. Check the Phase 6 RemainingNullRows output at the end of the script to verify no rows stayed NULL.');
+            this.log('  3. Commit the updated additionalSchemaInfo.json and run `mj codegen` to register composite primary keys and regenerate views.');
         } finally {
             if (provider) {
                 await CloseConnectionPool();
+            }
+        }
+    }
+
+    private async runPreflightRecordMapChecks(
+        provider: DatabaseProviderBase,
+        platform: UpgradeDatabasePlatform,
+        coreSchema: string,
+        tables: readonly LegacySharedTableInput[],
+        connections: ReturnType<typeof BuildSharedMultiInstanceUpgradePlan>['Connections'],
+        allowKeyCollisions: boolean,
+        contextUser: UserInfo
+    ): Promise<void> {
+        if (typeof provider.ExecuteSQL !== 'function' || tables.length === 0 || connections.length === 0) {
+            return;
+        }
+        const entityLabelById = new Map(tables.map(t => [t.EntityID.toLowerCase(), `${t.SchemaName}.${t.TableName}`]));
+
+        // 1. Check for keys containing literal '|' characters that would break composite-key splitting.
+        for (const table of tables) {
+            const pipeSql = BuildPipeKeyCheckSQL(platform, coreSchema, table, connections);
+            const pipeRows = await provider.ExecuteSQL<PipeKeyCheckRow>(
+                pipeSql,
+                undefined,
+                { description: `Preflight pipe-character key check for ${table.SchemaName}.${table.TableName}`, ignoreLogging: true },
+                contextUser
+            );
+            if (Array.isArray(pipeRows) && pipeRows.length > 0) {
+                const samples = pipeRows.slice(0, MAX_DIAGNOSTIC_SAMPLES).map(r => `'${r.EntityRecordID}'`).join(', ');
+                this.error(
+                    `Cannot upgrade ${table.SchemaName}.${table.TableName}: found ${pipeRows.length}+ CompanyIntegrationRecordMap row(s) ` +
+                    `whose EntityRecordID contains a literal pipe ('|') character (samples: ${samples}). ` +
+                    `Composite primary keys use '|' as a delimiter, so these records would fail to load after upgrade.`
+                );
+            }
+        }
+
+        // 2. Check for colliding EntityRecordIDs mapped by > 1 upgraded Shared connection on the same table.
+        if (connections.length > 1) {
+            const collisionSql = BuildRecordMapCollisionCheckSQL(
+                platform,
+                coreSchema,
+                tables.map(t => t.EntityID),
+                connections.map(c => c.CompanyIntegrationID)
+            );
+            const collisionRows = await provider.ExecuteSQL<CollisionCheckRow>(
+                collisionSql,
+                undefined,
+                { description: 'Preflight colliding EntityRecordID check for shared upgrade', ignoreLogging: true },
+                contextUser
+            );
+            if (Array.isArray(collisionRows) && collisionRows.length > 0) {
+                const samples = collisionRows
+                    .slice(0, MAX_DIAGNOSTIC_SAMPLES)
+                    .map(r => `${entityLabelById.get(String(r.EntityID).toLowerCase()) ?? r.EntityID}: '${r.EntityRecordID}' (${r.ConnectionCount} connections)`)
+                    .join('; ');
+                const msg =
+                    `Found ${collisionRows.length}+ colliding EntityRecordID(s) mapped by multiple Shared connections (${samples}). ` +
+                    `In a single-PK table only one row exists per colliding key, so Phase 2 can stamp it for only one connection ` +
+                    `and the other colliding connection(s) must run a full sync afterward to re-create their own isolated rows.`;
+                if (!allowKeyCollisions) {
+                    this.error(`${msg} Re-run with --allow-key-collisions to proceed anyway.`);
+                }
+                this.log(chalk.yellow(`\nWarning: ${msg}`));
             }
         }
     }
@@ -236,7 +359,7 @@ export default class IntegrationsUpgradeShared extends Command {
         ) ?? null;
     }
 
-    private async loadSharedConnections(
+    private async loadAllConnections(
         integrationID: string,
         contextUser: UserInfo
     ): Promise<LegacySharedConnectionInput[]> {
@@ -253,25 +376,25 @@ export default class IntegrationsUpgradeShared extends Command {
         if (!res.Success) {
             throw new Error(`Failed to query MJ: Company Integrations: ${res.ErrorMessage || 'unknown error'}`);
         }
-        return res.Results
-            .filter(r => (r.StorageMode ?? 'Shared').trim() === 'Shared')
-            .map(r => ({
-                ID: r.ID,
-                Name: r.Name || r.ID,
-                InstanceCode: r.InstanceCode ?? null,
-                StorageMode: r.StorageMode ?? 'Shared',
-                IsActive: r.IsActive,
-            }));
+        return res.Results.map(r => ({
+            ID: r.ID,
+            Name: r.Name || r.ID,
+            InstanceCode: r.InstanceCode ?? null,
+            StorageMode: r.StorageMode ?? 'Shared',
+            IsActive: r.IsActive,
+        }));
     }
 
     private async loadMappedTablesInSchema(
-        companyIntegrationIDs: string[],
+        sharedCompanyIntegrationIDs: string[],
         derivedSchema: string,
         provider: DatabaseProviderBase,
         contextUser: UserInfo
-    ): Promise<LegacySharedTableInput[]> {
-        if (companyIntegrationIDs.length === 0) return [];
-        const idList = companyIntegrationIDs.map(id => `'${EscapeSQLString(id)}'`).join(',');
+    ): Promise<{ tables: LegacySharedTableInput[]; skippedExternalTables: string[] }> {
+        if (sharedCompanyIntegrationIDs.length === 0) {
+            return { tables: [], skippedExternalTables: [] };
+        }
+        const idList = sharedCompanyIntegrationIDs.map(id => `'${EscapeSQLString(id)}'`).join(',');
         const rv = new RunView();
         const mapsRes = await rv.RunView<EntityMapRow>({
             EntityName: 'MJ: Company Integration Entity Maps',
@@ -285,17 +408,36 @@ export default class IntegrationsUpgradeShared extends Command {
             throw new Error(`Failed to query MJ: Company Integration Entity Maps: ${mapsRes.ErrorMessage || 'unknown error'}`);
         }
 
-        const seenEntityIDs = new Set<string>();
-        const tables: LegacySharedTableInput[] = [];
+        const mappedCIsByEntity = new Map<string, Set<string>>();
         for (const row of mapsRes.Results) {
-            if (!row.EntityID) continue;
+            if (!row.EntityID || !row.CompanyIntegrationID) continue;
             const lowerID = row.EntityID.toLowerCase();
-            if (seenEntityIDs.has(lowerID)) continue;
-            seenEntityIDs.add(lowerID);
+            let set = mappedCIsByEntity.get(lowerID);
+            if (!set) {
+                set = new Set<string>();
+                mappedCIsByEntity.set(lowerID, set);
+            }
+            set.add(row.CompanyIntegrationID);
+        }
 
-            const entity = provider.EntityByID(row.EntityID);
+        const tables: LegacySharedTableInput[] = [];
+        const skippedExternalTables: string[] = [];
+        for (const [lowerEntityID, ciSet] of mappedCIsByEntity.entries()) {
+            const firstRow = mapsRes.Results.find(r => r.EntityID?.toLowerCase() === lowerEntityID);
+            const entity = firstRow ? provider.EntityByID(firstRow.EntityID) : undefined;
             if (!entity) continue;
-            if (entity.SchemaName.toLowerCase() !== derivedSchema.toLowerCase()) continue;
+            if (entity.SchemaName.toLowerCase() !== derivedSchema.toLowerCase()) {
+                skippedExternalTables.push(`${entity.SchemaName}.${entity.BaseTable}`);
+                continue;
+            }
+
+            const pkMeta: Record<string, PrimaryKeyColumnMetadata> = {};
+            for (const pk of entity.PrimaryKeys) {
+                pkMeta[pk.Name] = {
+                    SqlType: pk.Type,
+                    MaxLength: pk.Length,
+                };
+            }
 
             tables.push({
                 EntityID: entity.ID,
@@ -303,11 +445,17 @@ export default class IntegrationsUpgradeShared extends Command {
                 SchemaName: entity.SchemaName,
                 TableName: entity.BaseTable,
                 PrimaryKeyFields: entity.PrimaryKeys.map(pk => pk.Name),
+                PrimaryKeyColumnMeta: pkMeta,
                 HasInstanceCodeColumn: entity.Fields.some(
                     f => !f.IsVirtual && f.Name.toLowerCase() === '__mj_integration_instancecode'
                 ),
+                MappedCompanyIntegrationIDs: Array.from(ciSet),
             });
         }
-        return tables.sort((a, b) => a.TableName.localeCompare(b.TableName));
+
+        return {
+            tables: tables.sort((a, b) => a.TableName.localeCompare(b.TableName)),
+            skippedExternalTables: skippedExternalTables.sort(),
+        };
     }
 }
