@@ -156,7 +156,32 @@ describe('MJMeetingScheduleFormComponent — unified Create & Edit (MJ Meet 2.0)
     expect(f.componentInstance.TimeZone).toBe(GetLocalTimeZone() ?? 'UTC');
     expect(f.nativeElement.querySelector('[data-testid="schedule-local-preview"]')).not.toBeNull();
     const source = fs.readFileSync(path.join(__dirname, 'meeting-schedule-form.component.ts'), 'utf-8');
-    expect(source).toContain('max-width: 640px');
+    expect(source).toContain('max-width: 680px');
+  });
+
+  it('labels the viewer zone "(local)" and gives the time zone a wide, ellipsizing column so it never clips mid-word', async () => {
+    const { override } = fakeClient();
+    const f = renderComponentFixture(MJMeetingScheduleFormComponent, { inputs: { MeetingClientOverride: override, AgentOptions: AGENT_OPTIONS } });
+    await settle(f);
+    const form = f.componentInstance;
+    const local = form.LocalTimeZone ?? 'UTC';
+    expect(form.TimeZoneOptionLabel(local)).toBe(form.LocalTimeZone ? `${local} (local)` : local);
+    expect(form.TimeZoneOptionLabel('Pacific/Auckland')).toBe(local === 'Pacific/Auckland' ? 'Pacific/Auckland (local)' : 'Pacific/Auckland');
+    const options = Array.from(f.nativeElement.querySelectorAll('[data-testid="schedule-timezone-select"] option') as NodeListOf<HTMLOptionElement>);
+    expect(options.some((o) => o.textContent?.includes('(your zone)'))).toBe(false);
+    if (form.LocalTimeZone) {
+      expect(options.some((o) => o.textContent?.trim() === `${form.LocalTimeZone} (local)`)).toBe(true);
+    }
+    const source = fs.readFileSync(path.join(__dirname, 'meeting-schedule-form.component.ts'), 'utf-8');
+    expect(source).toContain('grid-template-columns: minmax(0, 1.35fr) minmax(116px, 0.85fr) minmax(0, 1.55fr)');
+    const selectRule = source.slice(source.indexOf('select.mj-mtg-form__input {'));
+    expect(selectRule.slice(0, selectRule.indexOf('}'))).toMatch(/text-overflow:\s*ellipsis/);
+  });
+
+  it('renders the Agenda textarea in the UI font, never the browser monospace default', () => {
+    const source = fs.readFileSync(path.join(__dirname, 'meeting-schedule-form.component.ts'), 'utf-8');
+    const textareaRule = source.slice(source.indexOf('.mj-mtg-form__textarea {'));
+    expect(textareaRule.slice(0, textareaRule.indexOf('}'))).toContain('font-family: inherit');
   });
 
   it('create mode: converts the wall-clock start in the chosen zone, adds the AI co-host, and keeps the record link', async () => {

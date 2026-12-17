@@ -103,6 +103,7 @@ export type {
 } from './graphQLLiveKitClient';
 export { GraphQLHandoffClient } from './graphQLHandoffClient';
 export type {
+    HandoffContext,
     HandoffOfferInfo,
     HandoffOfferStatus,
     HandoffOfferChange,

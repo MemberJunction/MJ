@@ -5058,6 +5058,9 @@ importers:
       '@memberjunction/ng-notifications':
         specifier: 6.3.0-edge.5
         version: link:../../Generic/notifications
+      '@memberjunction/ng-pages':
+        specifier: 6.3.0-edge.5
+        version: link:../../Generic/pages
       '@memberjunction/ng-query-viewer':
         specifier: 6.3.0-edge.5
         version: link:../../Generic/query-viewer
@@ -5347,6 +5350,9 @@ importers:
       '@memberjunction/ng-notifications':
         specifier: 6.3.0-edge.5
         version: link:../../Generic/notifications
+      '@memberjunction/ng-pages':
+        specifier: 6.3.0-edge.5
+        version: link:../../Generic/pages
       '@memberjunction/ng-query-viewer':
         specifier: 6.3.0-edge.5
         version: link:../../Generic/query-viewer
@@ -5401,6 +5407,9 @@ importers:
       '@memberjunction/predictive-studio-core':
         specifier: 6.3.0-edge.5
         version: link:../../../AI/PredictiveStudio/Core
+      '@memberjunction/public-pages-core':
+        specifier: 6.3.0-edge.5
+        version: link:../../../PublicPagesCore
       '@memberjunction/record-set-processor-base':
         specifier: 6.3.0-edge.5
         version: link:../../../RecordSetProcessor/base
@@ -6121,6 +6130,9 @@ importers:
       '@angular/platform-browser':
         specifier: ^21.2.22
         version: 21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))
+      '@memberjunction/public-pages-core':
+        specifier: 6.3.0-edge.5
+        version: link:../../../PublicPagesCore
       '@memberjunction/theme-engine':
         specifier: 6.3.0-edge.5
         version: link:../../../ThemeEngine
@@ -9534,6 +9546,61 @@ importers:
       '@angular/compiler-cli':
         specifier: 21.2.22
         version: 21.2.22(@angular/compiler@21.2.22)(typescript@5.9.3)
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
+
+  packages/Angular/Generic/pages:
+    dependencies:
+      '@angular/common':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2)
+      '@angular/core':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)
+      '@angular/forms':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(@angular/platform-browser@21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(rxjs@7.8.2)
+      '@angular/platform-browser':
+        specifier: ^21.2.22
+        version: 21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.5
+        version: link:../../../MJCore
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.5
+        version: link:../../../MJCoreEntities
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.5
+        version: link:../../../MJGlobal
+      '@memberjunction/ng-base-types':
+        specifier: 6.3.0-edge.5
+        version: link:../base-types
+      '@memberjunction/ng-brand-kits':
+        specifier: 6.3.0-edge.5
+        version: link:../brand-kits
+      '@memberjunction/ng-shared-generic':
+        specifier: 6.3.0-edge.5
+        version: link:../shared
+      '@memberjunction/ng-ui-components':
+        specifier: 6.3.0-edge.5
+        version: link:../ui-components
+      '@memberjunction/public-pages-core':
+        specifier: 6.3.0-edge.5
+        version: link:../../../PublicPagesCore
+      tslib:
+        specifier: ^2.8.1
+        version: 2.8.1
+    devDependencies:
+      '@angular/compiler':
+        specifier: 21.2.22
+        version: 21.2.22
+      '@angular/compiler-cli':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/compiler@21.2.22)(typescript@5.9.3)
+      '@memberjunction/ng-test-utils':
+        specifier: 6.3.0-edge.5
+        version: link:../test-utils
       vitest:
         specifier: ^4.0.18
         version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
@@ -14852,6 +14919,9 @@ importers:
       '@memberjunction/postgresql-dataprovider':
         specifier: 6.3.0-edge.5
         version: link:../PostgreSQLDataProvider
+      '@memberjunction/public-pages-core':
+        specifier: 6.3.0-edge.5
+        version: link:../PublicPagesCore
       '@memberjunction/queue':
         specifier: 6.3.0-edge.5
         version: link:../MJQueue
@@ -14897,6 +14967,9 @@ importers:
       '@memberjunction/server-extensions-core':
         specifier: 6.3.0-edge.5
         version: link:../ServerExtensionsCore
+      '@memberjunction/split-tests':
+        specifier: 6.3.0-edge.5
+        version: link:../SplitTests
       '@memberjunction/sql-dialect':
         specifier: 6.3.0-edge.5
         version: link:../SQLDialect
@@ -15823,6 +15896,15 @@ importers:
       '@azure/identity':
         specifier: ^4.13.0
         version: 4.13.1
+
+  packages/PublicPagesCore:
+    devDependencies:
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
 
   packages/QueryGen:
     dependencies:
@@ -17172,6 +17254,9 @@ importers:
       '@memberjunction/server-extensions-core':
         specifier: 6.3.0-edge.5
         version: link:../ServerExtensionsCore
+      '@memberjunction/split-tests':
+        specifier: 6.3.0-edge.5
+        version: link:../SplitTests
       '@memberjunction/storage':
         specifier: 6.3.0-edge.5
         version: link:../MJStorage
@@ -17541,6 +17626,49 @@ importers:
       vitest:
         specifier: ^3.1.1
         version: 3.2.6(@types/debug@4.1.12)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
+
+  packages/SplitTests:
+    dependencies:
+      '@memberjunction/actions':
+        specifier: 6.3.0-edge.5
+        version: link:../Actions/Engine
+      '@memberjunction/actions-base':
+        specifier: 6.3.0-edge.5
+        version: link:../Actions/Base
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.5
+        version: link:../MJCore
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.5
+        version: link:../MJCoreEntities
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.5
+        version: link:../MJGlobal
+      '@memberjunction/lists':
+        specifier: 6.3.0-edge.5
+        version: link:../Lists/server
+      '@memberjunction/lists-base':
+        specifier: 6.3.0-edge.5
+        version: link:../Lists/base
+      '@memberjunction/split-tests-client':
+        specifier: 6.3.0-edge.5
+        version: link:../SplitTestsClient
+    devDependencies:
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
+
+  packages/SplitTestsClient:
+    devDependencies:
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
 
   packages/Standards:
     devDependencies:

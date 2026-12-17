@@ -1,0 +1,208 @@
+<mj-page-layout>
+  <mj-page-header Title="Visitors" Icon="fa-solid fa-users"
+    Subtitle="Live engagement stream with identity confidence, consent and machine-traffic classification">
+    <div meta>
+      <mj-stat-badge data-testid="vs-live" [Icon]="IsPaused ? 'fa-solid fa-pause' : 'fa-solid fa-circle'"
+        [Label]="IsPaused ? 'Paused' : 'Live · newest first'" [Variant]="IsPaused ? 'warning' : 'success'" />
+      <mj-stat-badge data-testid="vs-count" [Count]="FilteredRows.length" [Total]="AllRows.length" Label="events" />
+    </div>
+    <div actions>
+      <button mjButton Variant="secondary" Size="sm" data-testid="vs-pause" (click)="ToggleStreamPause()">
+        @if (IsPaused) {
+          <i class="fa-solid fa-play" aria-hidden="true"></i> Resume stream
+        } @else {
+          <i class="fa-solid fa-pause" aria-hidden="true"></i> Pause stream
+        }
+      </button>
+      <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData()"></mj-refresh-button>
+    </div>
+    <div toolbar>
+      <mj-page-search Placeholder="Search visitors, events, pages, variants..." [Value]="Filters.SearchText" (ValueChange)="OnSearch($event)" />
+      <mj-filter-popover Label="Filters" Icon="fa-solid fa-filter" [ActiveCount]="ActiveFilterCount" [ShowClearAll]="ActiveFilterCount > 0"
+        (ClearAllRequested)="ResetFilters()">
+        <mj-filter-panel [Fields]="FilterFields" [Values]="FilterValues" (ValuesChange)="OnFilterValuesChange($event)" (Reset)="ResetFilters()" />
+      </mj-filter-popover>
+    </div>
+  </mj-page-header>
+
+  <mj-page-body>
+    @if (IsLoading && AllRows.length === 0 && Visitors.length === 0) {
+      <mj-loading text="Loading visitors..."></mj-loading>
+    } @else if (ErrorMessage) {
+      <mj-empty-state Variant="error" Icon="fa-solid fa-triangle-exclamation" Title="Visitors could not be loaded" [Message]="ErrorMessage"
+        ActionText="Retry" ActionIcon="fa-solid fa-rotate" (Action)="LoadData()" />
+    } @else {
+      <div class="vs-body">
+        <div class="vs-kpis" data-testid="vs-kpis">
+          <div class="vs-kpi">
+            <span class="vs-kpi-label">Visitors</span>
+            <span class="vs-kpi-value" data-testid="vs-kpi-visitors">{{ Kpis.VisitorCount | number }}</span>
+            <span class="vs-kpi-sub">MJ: Visitors</span>
+          </div>
+          <div class="vs-kpi">
+            <span class="vs-kpi-label">Identified</span>
+            <span class="vs-kpi-value" data-testid="vs-kpi-identified">{{ Kpis.IdentifiedCount | number }}</span>
+            <span class="vs-kpi-sub">{{ Kpis.VerifiedCount }} verified · {{ Kpis.SelfAssertedCount }} self asserted · {{ Kpis.EnrichmentInferredCount }} inferred</span>
+          </div>
+          <div class="vs-kpi">
+            <span class="vs-kpi-label">Events</span>
+            <span class="vs-kpi-value" data-testid="vs-kpi-events">{{ Kpis.EventCount | number }}</span>
+            <span class="vs-kpi-sub">MJ: Engagement Events</span>
+          </div>
+          <div class="vs-kpi">
+            <span class="vs-kpi-label">Machine events</span>
+            <span class="vs-kpi-value vs-kpi-value--warning" data-testid="vs-kpi-machine">{{ (Kpis.MachineEventShare * 100).toFixed(1) }}%</span>
+            <span class="vs-kpi-sub">{{ Kpis.MachineEventCount | number }} · IsMachineEvent · excluded</span>
+          </div>
+        </div>
+
+        <div class="vs-main" #vsMain data-testid="vs-main" [class.vs-main--inspector-collapsed]="InspectorCollapsed"
+          [class.vs-main--resizing]="IsResizingInspector" [style.--vs-inspector-width]="InspectorWidthPx + 'px'">
+          <section class="vs-card vs-stream-card" data-testid="vs-stream-card">
+            <header class="vs-card-header vs-stream-header">
+              <div class="vs-card-heading">
+                <h3 class="vs-card-title">Engagement stream</h3>
+                <p class="vs-card-subtitle">MJ: Engagement Events · click a row to inspect the visitor</p>
+              </div>
+              <div class="vs-card-header-actions">
+                @if (LastRefreshedAt) {
+                  <span class="vs-refreshed">Updated {{ LastRefreshedAt | date: 'shortTime' }}</span>
+                }
+                <button mjButton Variant="secondary" Size="sm" data-testid="vs-inspector-toggle"
+                  [attr.aria-controls]="InspectorCollapsed ? null : InspectorElementId"
+                  [attr.aria-expanded]="!InspectorCollapsed" (click)="ToggleInspector()">
+                  @if (InspectorCollapsed) {
+                    <i class="fa-solid fa-table-columns" aria-hidden="true"></i> Show profile
+                  } @else {
+                    <i class="fa-solid fa-up-right-and-down-left-from-center" aria-hidden="true"></i> Hide profile
+                  }
+                </button>
+              </div>
+            </header>
+            @if (FilteredRows.length > 0) {
+              <div class="vs-table-wrap">
+                <table class="vs-table" data-testid="vs-stream">
+                  <thead>
+                    <tr>
+                      <th scope="col">Occurred</th>
+                      <th scope="col">Visitor</th>
+                      <th scope="col">Identity</th>
+                      <th scope="col">Event type</th>
+                      <th scope="col">Channel</th>
+                      <th scope="col">Page</th>
+                      <th scope="col">Variant</th>
+                      <th scope="col">Classifier</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (r of FilteredRows; track r.EventID) {
+                      <tr data-testid="vs-row" tabindex="0" [class.vs-row--machine]="r.Traffic === 'Machine'" [class.vs-row--selected]="IsSelected(r)"
+                        [attr.aria-selected]="IsSelected(r)" (click)="SelectRow(r)" (keydown.enter)="SelectRow(r)">
+                        <td class="vs-nowrap vs-muted">{{ r.OccurredAt | date: 'MMM d, h:mm a' }}</td>
+                        <td class="vs-strong">{{ r.VisitorName }}</td>
+                        <td><span class="vs-identity" [attr.data-identity]="IdentityClass(r.Identity)">{{ r.Identity }}</span></td>
+                        <td>{{ r.EventType }}</td>
+                        <td class="vs-muted">{{ r.Channel }}</td>
+                        <td><code class="vs-path">{{ r.PagePath ?? '—' }}</code></td>
+                        <td>
+                          @if (r.VariantKey) { <span class="vs-variant">{{ r.VariantKey }}</span> } @else { <span class="vs-muted">—</span> }
+                        </td>
+                        <td>
+                          <span class="vs-classifier" [class.vs-classifier--machine]="r.Traffic === 'Machine'">
+                            <i class="fa-solid" [class.fa-user]="r.Traffic === 'Human'" [class.fa-robot]="r.Traffic === 'Machine'" aria-hidden="true"></i> {{ r.Traffic }}
+                          </span>
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            } @else {
+              <mj-empty-state Size="compact" [Variant]="AllRows.length > 0 ? 'no-results' : 'empty'" Icon="fa-solid fa-wave-square"
+                [Title]="AllRows.length > 0 ? 'No events match' : 'No engagement yet'"
+                [Message]="AllRows.length > 0 ? 'Clear the search or filters to see the full stream.' : 'Events appear here as visitors view pages, submit forms and convert.'" />
+            }
+          </section>
+
+          @if (!InspectorCollapsed) {
+          <div class="vs-splitter" data-testid="vs-splitter" role="separator" aria-orientation="vertical" tabindex="0"
+            aria-label="Resize visitor profile panel" [attr.aria-controls]="InspectorElementId"
+            [attr.aria-valuenow]="InspectorWidthPx" [attr.aria-valuemin]="MinInspectorWidthPx" [attr.aria-valuemax]="MaxInspectorWidthPx"
+            (pointerdown)="OnSplitterPointerDown($event)" (keydown)="OnSplitterKeydown($event)" (dblclick)="ResetInspectorWidth()"></div>
+
+          <section class="vs-card vs-inspector" [id]="InspectorElementId" data-testid="vs-inspector">
+            <header class="vs-card-header">
+              <div>
+                <h3 class="vs-card-title">Visitor profile &amp; consent</h3>
+                <p class="vs-card-subtitle">MJ: Visitors · identity and tracking consent</p>
+              </div>
+            </header>
+
+            <div class="vs-breakdown">
+              <span class="vs-section-label">Identity confidence</span>
+              @for (b of IdentityItems; track b.Label) {
+                <div class="vs-bar-row">
+                  <span class="vs-bar-label">{{ b.Label }}</span>
+                  <span class="vs-bar"><span class="vs-bar-fill" [attr.data-identity]="IdentityClass(b.Label)" [style.width.%]="BreakdownWidth(b.Count, Kpis.VisitorCount)"></span></span>
+                  <span class="vs-bar-count">{{ b.Count }}</span>
+                </div>
+              }
+            </div>
+            <div class="vs-breakdown">
+              <span class="vs-section-label">Tracking consent</span>
+              @for (b of ConsentItems; track b.Label) {
+                <div class="vs-bar-row">
+                  <span class="vs-bar-label">{{ b.Label }}</span>
+                  <span class="vs-bar"><span class="vs-bar-fill vs-bar-fill--consent" [attr.data-consent]="b.Label" [style.width.%]="BreakdownWidth(b.Count, Kpis.VisitorCount)"></span></span>
+                  <span class="vs-bar-count">{{ b.Count }}</span>
+                </div>
+              }
+            </div>
+
+            @if (Inspected) {
+              <div class="vs-profile" data-testid="vs-profile">
+                <div class="vs-profile-head">
+                  <span class="vs-avatar" aria-hidden="true"><i class="fa-solid fa-user"></i></span>
+                  <div>
+                    <div class="vs-profile-name" data-testid="vs-profile-name">{{ Inspected.DisplayName }}</div>
+                    <code class="vs-hash">{{ Inspected.Visitor.VisitorKeyHash }}</code>
+                  </div>
+                </div>
+                <dl class="vs-facts">
+                  <dt>IdentityConfidence</dt>
+                  <dd><span class="vs-identity" [attr.data-identity]="IdentityClass(Inspected.Visitor.IdentityConfidence)">{{ Inspected.Visitor.IdentityConfidence }}</span></dd>
+                  <dt>ResolutionSource</dt>
+                  <dd>{{ Inspected.Visitor.ResolutionSource ?? '—' }}</dd>
+                  <dt>TrackingConsentState</dt>
+                  <dd>{{ Inspected.Visitor.TrackingConsentState }}</dd>
+                  <dt>First seen</dt>
+                  <dd>{{ Inspected.Visitor.FirstSeenAt | date: 'MMM d, y, h:mm a' }}</dd>
+                  <dt>Last seen</dt>
+                  <dd>{{ Inspected.Visitor.LastSeenAt | date: 'MMM d, y, h:mm a' }}</dd>
+                  <dt>Events</dt>
+                  <dd>{{ Inspected.EventCount }}</dd>
+                </dl>
+                <div class="vs-touches">
+                  @for (touch of Inspected.Touches; track touch.Label) {
+                    <div class="vs-touch">
+                      <span class="vs-section-label">{{ touch.Label }}</span>
+                      @if (touch.Data) {
+                        <span class="vs-touch-line">{{ touch.Data.UTMSource ?? 'direct' }} / {{ touch.Data.UTMMedium ?? 'none' }}@if (touch.Data.UTMCampaign) { · {{ touch.Data.UTMCampaign }} }</span>
+                        @if (touch.Data.PageURL) { <code class="vs-path vs-touch-url">{{ touch.Data.PageURL }}</code> }
+                      } @else {
+                        <span class="vs-muted">Not captured</span>
+                      }
+                    </div>
+                  }
+                </div>
+              </div>
+            } @else {
+              <mj-empty-state Size="compact" Icon="fa-solid fa-user" Title="No visitor selected" Message="Click a stream row to inspect that visitor." />
+            }
+          </section>
+          }
+        </div>
+      </div>
+    }
+  </mj-page-body>
+</mj-page-layout>

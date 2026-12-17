@@ -24,6 +24,7 @@ import {
     RealtimeRemoteReasoning,
     ClientRealtimeSessionConfig,
     JSONObject,
+    type RealtimeConfigRecord,
     RealtimeVoiceOption,
     RealtimeProxyRegistry,
     REALTIME_SDP_EXCHANGE_PATH,
@@ -1411,7 +1412,7 @@ export class OpenAILiveRealtime extends BaseRealtimeModel {
             type: 'function' as const,
             name: t.Name,
             description: t.Description,
-            parameters: t.ParametersSchema as Record<string, unknown> | undefined,
+            parameters: t.ParametersSchema,
         }));
 
         const hasTools = !!(mappedTools && mappedTools.length > 0);
@@ -1449,7 +1450,7 @@ export class OpenAILiveRealtime extends BaseRealtimeModel {
         const compiledInstructions = sections.join('\n\n');
 
         // WebRTC session config: omit audio.format entirely (negotiated via SDP)
-        const sessionPayload: Record<string, unknown> = {
+        const sessionPayload: JSONObject = {
             model: params.Model || 'gpt-live-1',
             instructions: compiledInstructions,
             audio: {
@@ -1518,7 +1519,7 @@ export class OpenAILiveRealtime extends BaseRealtimeModel {
             Model: params.Model || 'gpt-live-1',
             EphemeralToken: brokerUrl,
             ExpiresAt: ticket.ExpiresAt,
-            SessionConfig: { ...sessionPayload } as JSONObject,
+            SessionConfig: { ...sessionPayload },
             MaxSessionSeconds: maxSessionSeconds,
             ...(timing.ConnectionMaxSeconds !== undefined ? { ConnectionMaxSeconds: timing.ConnectionMaxSeconds } : {}),
             ReconnectBufferSeconds: timing.ReconnectBufferSeconds,
@@ -1530,7 +1531,7 @@ export class OpenAILiveRealtime extends BaseRealtimeModel {
      * Resolves the configured voice name from `params.Config`, accepting either lowercase `voice`
      * (the driver-neutral standard) or uppercase `Voice`, defaulting to `'alloy'`.
      */
-    private static resolveVoice(config: Record<string, unknown> | undefined): string {
+    private static resolveVoice(config: RealtimeConfigRecord | undefined): string {
         const raw = config?.['voice'] ?? config?.['Voice'];
         return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : 'alloy';
     }
