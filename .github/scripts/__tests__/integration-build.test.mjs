@@ -14,8 +14,25 @@ const workflow = readFileSync(new URL('../../workflows/integration.yml', import.
 
 describe('integration build sharing', () => {
     it('exercises the handoff on producer changes while respecting the integration gate', () => {
-        expect(workflow).toContain("grep -Fxq '.github/scripts/integration-build.mjs'");
+        for (const path of [
+            '.github/scripts/integration-build.mjs',
+            '.github/scripts/pr-build-cache.mjs',
+            '.github/actions/restore-pr-build-cache/action.yml',
+        ]) {
+            expect(workflow).toContain(`- '${path}'`);
+            expect(workflow).toContain(`-e '${path}'`);
+        }
         expect(workflow).toContain("steps.tier.outputs.integration == 'true' && (steps.filter.outputs.exercise_shared == 'true' || steps.plan.outputs.share == 'true')");
+    });
+
+    it('only augments the shared build for same-repo PRs, after restoring the base seed', () => {
+        const action = '- uses: ./.github/actions/restore-pr-build-cache';
+        const producer = workflow.split('\n  integration-build:\n')[1].split('\n  integration-sqlserver:\n')[0];
+        expect(workflow.split(action)).toHaveLength(2);
+        const [before, after] = producer.split(action);
+        expect(before).toContain('Restore the turbo build seed from next');
+        expect(after.trimStart()).toMatch(/^if: github\.event_name == 'pull_request' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository\n +continue-on-error: true/);
+        expect(after).toContain('npx turbo build "${FILTERS[@]}" --summarize');
     });
 
     it('keeps warm and small rebuilds parallel, sharing substantial and fully cold builds', () => {
