@@ -42,6 +42,7 @@ import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { ClientToolResultEvent } from '@memberjunction/ai-agent-client';
 import type { AppContextSnapshot } from '@memberjunction/ai-core-plus';
 import { RealtimeSessionService } from '../../services/realtime-session.service';
+import { RealtimeTabControlService } from '../../services/realtime-tab-control.service';
 import { ConversationBridgeService, ConversationSwitchEvent } from '../../services/conversation-bridge.service';
 import {
     NavigationRequest,
@@ -157,6 +158,7 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
     private cdr = inject(ChangeDetectorRef);
     private bridge = inject(ConversationBridgeService);
     public readonly RealtimeSession = inject(RealtimeSessionService);
+    public readonly TabControl = inject(RealtimeTabControlService);
     /** The async pipe subscribes only while the pill is visible. Read the call clock on each
      * tick so route changes and background-tab throttling cannot reset or skew the timer. */
     public readonly CallElapsed$ = interval(1000).pipe(
@@ -198,6 +200,7 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
     set IsVisible(value: boolean) {
         const prev = this._isVisible;
         this._isVisible = value;
+        if (!value) this.callDrag = null;
         if (!value && prev && this.State !== 'collapsed') {
             this.Collapse();
         }
@@ -361,12 +364,22 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
     /** Element that captured the pointer; needed to release capture on end/cancel. */
     private bubbleCaptureTarget: HTMLElement | null = null;
 
+    /** Temporary viewport coordinates belong to this call, independent of the saved launcher. */
+    public CallPosition: { Left: number; Top: number } | null = null;
+    private callDrag: { PointerId: number; OffsetX: number; OffsetY: number } | null = null;
+
     // --- Lifecycle ---
 
     ngOnInit(): void {
         this.initialized = true;
         this.resolveDefaults();
         this.loadPreferences();
+        this.RealtimeSession.Active$.pipe(takeUntil(this.destroy$)).subscribe(active => {
+            if (!active) {
+                this.CallPosition = null;
+                this.callDrag = null;
+            }
+        });
         this.subscribeToBridgeEvents();
         this.subscribeToToolEvents();
         this.unregisterArtifactAiHandler = RegisterArtifactAiAssistantHandler((request) =>
@@ -410,6 +423,7 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
             this.savePreferences();
         }
         void this.syncActiveRecordBinding();
+        this.callDrag = null;
         this.State = 'expanded';
         this.UnreadCount = 0;
         this.bridge.NotifyOverlayActive(true);
@@ -818,9 +832,49 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
 
     // --- Render Position Getters ---
 
-    /** Keep the return control below the host header, independent of the saved bubble position. */
+    /** Keep the toolbar clear on first display. Dragging can use the full space below the header. */
     public get LiveCallTopPx(): number {
-        return this.topReservedPx;
+        return this.topReservedPx + 60;
+    }
+
+    public StartCallDrag(event: PointerEvent, pill: HTMLElement, grip: HTMLButtonElement): void {
+        if (event.button !== 0 || this.callDrag) return;
+        const bounds = pill.getBoundingClientRect();
+        grip.setPointerCapture(event.pointerId);
+        this.callDrag = {
+            PointerId: event.pointerId,
+            OffsetX: event.clientX - bounds.left,
+            OffsetY: event.clientY - bounds.top
+        };
+    }
+
+    public MoveCallDrag(event: PointerEvent, pill: HTMLElement): void {
+        if (this.callDrag?.PointerId !== event.pointerId) return;
+        this.positionCall(pill, event.clientX - this.callDrag.OffsetX, event.clientY - this.callDrag.OffsetY);
+    }
+
+    /** Pointer up and cancellation implicitly release native pointer capture. */
+    public EndCallDrag(event: PointerEvent): void {
+        if (this.callDrag?.PointerId === event.pointerId) this.callDrag = null;
+    }
+
+    public MoveCallByKey(event: KeyboardEvent, pill: HTMLElement): void {
+        const step = event.shiftKey ? 40 : 10;
+        const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0;
+        const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
+        if (!dx && !dy) return;
+        event.preventDefault();
+        const bounds = pill.getBoundingClientRect();
+        this.positionCall(pill, bounds.left + dx, bounds.top + dy);
+    }
+
+    private positionCall(pill: HTMLElement, left: number, top: number): void {
+        const bounds = pill.getBoundingClientRect();
+        const gap = 8; // Allow room for the keyboard focus outline on every edge.
+        this.CallPosition = {
+            Left: Math.max(gap, Math.min(left, window.innerWidth - bounds.width - gap)),
+            Top: Math.max(Math.max(0, this.TopBoundaryPx) + gap, Math.min(top, window.innerHeight - bounds.height - gap))
+        };
     }
 
     /** Effective `bottom` (px) for the floating bubble, clamped to the current viewport. */
