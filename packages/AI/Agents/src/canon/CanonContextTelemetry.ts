@@ -568,25 +568,29 @@ export async function RecordCitedCanonConcepts(
     const citedStructuralNodes: CanonStructuralNodeItem[] = [];
     const seenCitedStructural = new Set<string>();
 
+    const recordConceptCitation = (recordId: string, displayName: string): void => {
+        const injected = injectedById.Get(recordId);
+        if (injected) {
+            if (!seenCited.Has(injected.ConceptID)) {
+                seenCited.Add(injected.ConceptID);
+                citedIds.push(injected.ConceptID);
+            }
+            return;
+        }
+        const unknownKey = NormalizeUUID(recordId);
+        if (!seenUnknown.has(unknownKey)) {
+            seenUnknown.add(unknownKey);
+            unapprovedOrUnknown.push({ RecordID: recordId, DisplayName: displayName });
+        }
+    };
+
     for (const link of links) {
         const entityLower = link.EntityName.trim().toLowerCase();
         const recordId = link.RecordID.trim();
         if (!recordId) continue;
 
         if (entityLower === GRAPH_CONCEPTS_ENTITY_LOWER) {
-            const injected = injectedById.Get(recordId);
-            if (injected) {
-                if (!seenCited.Has(injected.ConceptID)) {
-                    seenCited.Add(injected.ConceptID);
-                    citedIds.push(injected.ConceptID);
-                }
-            } else {
-                const unknownKey = NormalizeUUID(recordId);
-                if (!seenUnknown.has(unknownKey)) {
-                    seenUnknown.add(unknownKey);
-                    unapprovedOrUnknown.push({ RecordID: recordId, DisplayName: link.DisplayName });
-                }
-            }
+            recordConceptCitation(recordId, link.DisplayName);
             continue;
         }
 
@@ -600,22 +604,10 @@ export async function RecordCitedCanonConcepts(
         }
     }
 
-    const explicitIds = Array.isArray(params.ExplicitCitedConceptIDs) ? params.ExplicitCitedConceptIDs : [];
-    for (const rawExplicitId of explicitIds) {
-        const recordId = typeof rawExplicitId === 'string' ? rawExplicitId.trim() : '';
-        if (!recordId) continue;
-        const injected = injectedById.Get(recordId);
-        if (injected) {
-            if (!seenCited.Has(injected.ConceptID)) {
-                seenCited.Add(injected.ConceptID);
-                citedIds.push(injected.ConceptID);
-            }
-        } else {
-            const unknownKey = NormalizeUUID(recordId);
-            if (!seenUnknown.has(unknownKey)) {
-                seenUnknown.add(unknownKey);
-                unapprovedOrUnknown.push({ RecordID: recordId, DisplayName: recordId });
-            }
+    if (Array.isArray(params.ExplicitCitedConceptIDs)) {
+        for (const rawExplicitId of params.ExplicitCitedConceptIDs) {
+            const recordId = typeof rawExplicitId === 'string' ? rawExplicitId.trim() : '';
+            if (recordId) recordConceptCitation(recordId, recordId);
         }
     }
 
