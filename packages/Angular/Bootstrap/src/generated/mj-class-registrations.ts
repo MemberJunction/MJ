@@ -935,7 +935,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (165 classes)
+// @memberjunction/ng-dashboards (164 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -955,11 +955,11 @@ import {
     AdminIdentityAccessComponent,
     AdminLimitsResourceComponent,
     AdminMemberAdoptionWidgetComponent,
-    AdminRuntimeTelemetryWidgetComponent,
     AdminMetadataOverridesResourceComponent,
     AdminMonitoringComponent,
     AdminOverviewResourceComponent,
     AdminRuntimeInspectorComponent,
+    AdminRuntimeTelemetryWidgetComponent,
     AdminSecurityWatchlistWidgetComponent,
     AdminSystemDevComponent,
     AdminTopMembersWidgetComponent,
@@ -1994,11 +1994,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AdminIdentityAccessComponent,
     AdminLimitsResourceComponent,
     AdminMemberAdoptionWidgetComponent,
-    AdminRuntimeTelemetryWidgetComponent,
     AdminMetadataOverridesResourceComponent,
     AdminMonitoringComponent,
     AdminOverviewResourceComponent,
     AdminRuntimeInspectorComponent,
+    AdminRuntimeTelemetryWidgetComponent,
     AdminSecurityWatchlistWidgetComponent,
     AdminSystemDevComponent,
     AdminTopMembersWidgetComponent,
@@ -2144,6 +2144,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     DashboardResource,
     EntityRecordResource,
     FileBrowserResource,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     ListDetailResource,
     OmnibarAgentProvider,
     OmnibarCommandProvider,
@@ -2161,6 +2165,7 @@ export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_2,
     ...CLASS_REGISTRATIONS_3,
     ...CLASS_REGISTRATIONS_4,
+    ...CLASS_REGISTRATIONS_5,
 ];
 
 /** Marker constant indicating the manifest has been loaded. */
