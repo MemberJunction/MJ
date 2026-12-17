@@ -81,6 +81,8 @@ export interface UserCacheFreshnessOptions {
  */
 export class UserCacheFreshness {
     public static readonly DEFAULT_MAX_AGE_MS = 60_000; // 1m fallback when mcpServerSettings.userCacheMaxAgeSeconds is unset
+    /** Six hours, as MJAPI's `userCacheReconcileIntervalSeconds`; used when `mcpServerSettings.userCacheReconcileIntervalSeconds` is unset. */
+    public static readonly DEFAULT_RECONCILE_INTERVAL_SECONDS = 21_600;
 
     private readonly maxAgeMs: number;
     private readonly refresh: () => Promise<boolean>;

@@ -73,6 +73,9 @@ vi.mock('@memberjunction/core', () => {
             get ContextUser() {
                 return mockCurrentUser;
             }
+            protected GetConfigData<E>(name: string): E[] {
+                return ((this as unknown as Record<string, unknown>)[name] as E[]) ?? [];
+            }
             emitPropertyChange(_name: string): void {
                 // no-op in tests
             }
