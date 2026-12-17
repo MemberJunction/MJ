@@ -635,7 +635,11 @@ export class TrainingEngine {
     };
     run.ResultingModelID = model === null ? null : model.ID;
     run.FeaturesUsed = JSON.stringify(x.Snapshot.Content.Header.featureSchema.map((f) => f.Name));
-    run.Hyperparameters = JSON.stringify(gate.decision.outcome !== 'keep-simple-baseline' && outcome.Finalist ? outcome.Finalist.hyperparameters : {});
+    const finalist = gate.decision.outcome !== 'keep-simple-baseline' && outcome.Finalist ? outcome.Finalist : null;
+    run.Hyperparameters = JSON.stringify(finalist ? finalist.hyperparameters : {});
+    // The algorithm the hyperparameters belong to: a search's finalist runs on its own algorithm row, not the pipeline's
+    // (the MoreCheese M1 rebuild's run named Logistic Regression beside the Random Forest finalist's hyperparameters).
+    if (finalist) run.AlgorithmID = finalist.algorithmId;
     run.ValidationResults = JSON.stringify(results);
     // The trainer's note, the gate's reason, the same leakage note every run carries (a dominant feature is a LEAKAGE
     // WARNING), then a held model's CALIBRATION HOLD.

@@ -609,6 +609,7 @@ describe('TrainingEngine — no unit pipeline trains without the protocol versio
     await engine.trainModel({ pipelineId: pipeline.ID, candidates }, deps);
     expect(trainer.Requests[0].candidates).toEqual(candidates);
     expect(JSON.parse(runs[0].Hyperparameters!)).toEqual({ max_depth: 2 });
+    expect(runs[0].AlgorithmID).toBe('algo-xgb2');
     expect(models[0].AlgorithmID).toBe('algo-xgb2');
   });
 
