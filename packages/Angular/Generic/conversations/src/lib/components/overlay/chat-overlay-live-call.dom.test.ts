@@ -1,12 +1,30 @@
 import { CommonModule } from '@angular/common';
-import { CUSTOM_ELEMENTS_SCHEMA } from '@angular/core';
+import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { BehaviorSubject, EMPTY, Subject } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConversationBridgeService, type ConversationSwitchEvent } from '../../services/conversation-bridge.service';
 import { RealtimeSessionService } from '../../services/realtime-session.service';
+import type { ConversationChatAreaComponent } from '../conversation/conversation-chat-area.component';
 import { ChatAgentsOverlayComponent } from './chat-overlay.component';
+
+@Component({
+    selector: 'mj-conversation-chat-area',
+    standalone: true,
+    template: '',
+    inputs: [
+        'Provider', 'environmentId', 'currentUser', 'conversationId', 'conversation', 'isNewConversation',
+        'pendingMessage', 'pendingAttachments', 'pendingMessageConversationId', 'composerDraft',
+        'linkedEntityId', 'linkedRecordId', 'overlayMode', 'showExportButton', 'showShareButton',
+        'showArtifactIndicator', 'appContext', 'emptyStateGreeting',
+    ] satisfies (keyof ConversationChatAreaComponent)[],
+})
+class StubChatAreaComponent {
+    conversationId: string | null = null;
+    overlayMode = false;
+}
 
 function render(hidden: boolean) {
     const active = new BehaviorSubject(false);
@@ -25,9 +43,10 @@ function render(hidden: boolean) {
         NotifyOverlayActive: vi.fn(),
     };
     TestBed.configureTestingModule({
-        imports: [CommonModule],
+        imports: [CommonModule, StubChatAreaComponent],
         declarations: [ChatAgentsOverlayComponent],
-        schemas: [CUSTOM_ELEMENTS_SCHEMA],
+        errorOnUnknownElements: true,
+        errorOnUnknownProperties: true,
         providers: [
             { provide: RealtimeSessionService, useValue: voice },
             { provide: ConversationBridgeService, useValue: bridge },
@@ -71,11 +90,14 @@ describe('Chat overlay live call control', () => {
         fixture.detectChanges();
         expect(voice.SetMinimized).toHaveBeenCalledWith(false);
         expect(pill()).toBeNull();
-        expect(root.querySelector('mj-conversation-chat-area')).toHaveProperty('conversationId', 'call-conversation');
+        const chat = fixture.debugElement.query(By.directive(StubChatAreaComponent)).injector.get(StubChatAreaComponent);
+        expect(chat.conversationId).toBe('call-conversation');
+        expect(chat.overlayMode).toBe(true);
         const minimize = root.querySelector<HTMLButtonElement>('button[aria-label="Minimize"]');
         expect(minimize).not.toBeNull();
         minimize?.click();
         fixture.detectChanges();
+        expect(fixture.debugElement.query(By.directive(StubChatAreaComponent))).toBeNull();
         expect(pill()).not.toBeNull();
         active.next(false);
         fixture.detectChanges();
