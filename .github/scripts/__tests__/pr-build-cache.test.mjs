@@ -104,6 +104,26 @@ describe('same-PR build cache', () => {
         expect(readdirSync(paths.dir).sort()).toEqual([...names(first), first + '.sha256'].sort());
     });
 
+    it.each(['same', 'changed', 'damaged'])('handles a %s working set after hitting the cap', scenario => {
+        const { dir, cache } = paths;
+        pair(cache, first, 'archive', 30);
+        pair(cache, post, 'archive', 10);
+        summary('main', build(first), build(post));
+        const cap = names(first).reduce((sum, file) => sum + readFileSync(join(cache, file)).length, 128);
+        expect(stage(paths, cap)).toMatchObject({ save: true, selected: 1, bytes: cap });
+        expect(existsSync(join(dir, archive(first)))).toBe(true);
+
+        rmSync(cache, { recursive: true });
+        if (scenario === 'damaged') rmSync(join(dir, archive(first)));
+        restore(paths);
+        if (scenario === 'damaged') pair(cache, first);
+        // A newly measured duration reverses the ranking on the second run.
+        const second = scenario === 'changed' ? other : post;
+        pair(cache, second, 'archive', 90);
+        summary('main', build(first, scenario === 'damaged' ? 'MISS' : 'HIT'), build(second));
+        expect(stage(paths, cap).save).toBe(scenario !== 'same');
+    });
+
     it('publishes both build phases and remote hits, excluding superseded archives and tests', () => {
         for (const hash of [first, warm, base, post, stale, other]) pair(paths.cache, hash);
         summary('main', build(first), build(base, 'HIT'), { ...build(warm), cache: { status: 'HIT', source: 'REMOTE' } });

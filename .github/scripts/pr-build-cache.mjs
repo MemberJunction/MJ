@@ -8,8 +8,9 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-// Each revision competes with the shared next seed in the Actions cache pool.
-const CAP = 64 * 1024 * 1024;
+// In the 41-pair replay 96 MiB retained >99% of modeled repeat hits.
+// Bound the total separately in next's cleanup job (see docs/performance/ci).
+const CAP = 96 * 1024 * 1024;
 // Retain the previous upper bound on a full next seed. Current builds are
 // much smaller. Limit the PR delta separately as many can coexist.
 const SEED_CAP = 3072 * 1024 * 1024;
@@ -105,6 +106,14 @@ function select(entries, cap) {
     return { selected, bytes };
 }
 
+// On overflow, recompiling the few tasks that did not fit can change their
+// measured cost. Avoid rotating a nearly identical archive just because of
+// timing noise. Include the restored set so missing entries get repaired.
+function selectionDigest(entries, hashes, cap) {
+    const active = entries.map(entry => entry.hash).sort();
+    return createHash('sha256').update(JSON.stringify([cap, active, [...hashes].sort()])).digest('hex');
+}
+
 // Backstops run the full graph. Publish both phases as soon as the manifest
 // gates pass. The shard planner runs later and must not be a prerequisite.
 export function seedNext({ cache, runs }, cap = SEED_CAP) {
@@ -139,16 +148,27 @@ export function stage({ dir, cache, imported, seed, runs }, cap = CAP) {
     const { selected, bytes } = select(entries, cap);
     const isReused = hash => prior.has(hash) && current.get(hash);
     const reused = entries.filter(e => isReused(e.hash)).length;
-    const save = selected.some(hash => !isReused(hash));
+    const stamp = join(dir, 'selection.sha256');
+    const overflow = selected.length < entries.length;
+    const stat = overflow && lstatSync(stamp, { throwIfNoEntry: false });
+    const unchanged = overflow && prior.size > 0 && reused === prior.size &&
+        stat?.isFile() && stat.size === digestSize &&
+        readFileSync(stamp, 'utf8') === selectionDigest(entries, prior, cap);
+    const save = !unchanged && selected.some(hash => !isReused(hash));
+    let stagedBytes = bytes;
     rmSync(dir, { recursive: true, force: true });
     if (save) {
         mkdirSync(dir);
+        if (overflow && bytes + digestSize <= cap) {
+            writeFileSync(stamp, selectionDigest(entries, selected, cap));
+            stagedBytes += digestSize;
+        }
         for (const hash of selected) {
             copyPair(cache, dir, hash);
             writeFileSync(join(dir, hash + '.sha256'), digest(cache, hash));
         }
     }
-    return { save, reused, available: entries.length, selected: selected.length, bytes };
+    return { save, reused, available: entries.length, selected: selected.length, bytes: stagedBytes };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {

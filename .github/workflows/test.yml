@@ -651,7 +651,7 @@ jobs:
       TURBO_API: ${{ vars.TURBO_API }}
       TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
     outputs:
-      handoff: ${{ steps.publish.outcome == 'success' && format('turbo-v1-{0}-{1}', runner.os, github.sha) || '' }}
+      handoff: ${{ steps.verify_seed.outputs.cache-hit == 'true' && steps.verify_seed.outputs.cache-matched-key || '' }}
       turbo_filter: ${{ steps.scope.outputs.turbo_filter }}
       is_full_suite: ${{ steps.scope.outputs.is_full_suite }}
       test_seed_prefix: ${{ steps.scope.outputs.test_seed_prefix }}
@@ -730,7 +730,7 @@ jobs:
                ! CHANGED="$(git diff --name-only --no-renames "$PR_BASE_SHA" HEAD)"; then
               echo "::warning::Cannot confirm the PR base. Running the full suite."
             else
-              if grep -qE '^(scripts/run-class-manifests\.mjs|package\.json|pnpm-lock\.yaml|turbo\.json|vitest\.[^/]+|tsconfig[^/]*\.json|\.github/workflows/test\.yml)$' <<< "$CHANGED"; then
+              if grep -qE '^(scripts/run-class-manifests\.mjs|package\.json|pnpm-lock\.yaml|turbo\.json|vitest\.[^/]+|tsconfig[^/]*\.json|\.github/workflows/test\.yml|\.github/actions/(mj-setup|restore-pr-build-cache)/.*|\.github/scripts/pr-build-cache\.mjs)$' <<< "$CHANGED"; then
                 echo "Root/global change detected — running the FULL suite."
               else
                 FILTER="--filter=...[$PR_BASE_SHA]"
@@ -848,8 +848,20 @@ jobs:
           path: .turbo/cache
           key: turbo-v1-${{ runner.os }}-${{ github.sha }}
 
-      - name: Save next build seed index
+      # The cache action can return success after warning about a failed
+      # upload. Only advertise the exact key once the service confirms it.
+      - name: Verify next build seed
+        id: verify_seed
         if: steps.publish.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/cache
+          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          lookup-only: true
+
+      - name: Save next build seed index
+        if: steps.verify_seed.outputs.cache-hit == 'true'
         continue-on-error: true
         uses: actions/cache/save@v6
         with:
@@ -938,7 +950,7 @@ jobs:
       # A PR, line branch or failed publication needs a separate handoff.
       # Cleanup removes it after the shards. Reruns can rebuild on a miss.
       - name: Save turbo cache for the test shards
-        if: steps.publish.outcome != 'success'
+        if: steps.verify_seed.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: .turbo/cache
@@ -1576,7 +1588,7 @@ jobs:
 
       # Use the existing inventory. Only next may prune shared caches. Keep
       # ten versions per seed family, and the latest delta for each of the
-      # ten most recently updated PRs (at most 640 MiB after cleanup).
+      # 16 most recently updated PRs (at most 1.5 GiB after cleanup).
       - name: Prune old turbo-v1 seed caches
         if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref_name == 'next'
         continue-on-error: true
@@ -1584,13 +1596,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           KEEP: '10'
+          KEEP_PRS: '16'
         run: |
           set -o pipefail
           # --slurp cannot be combined with --jq, so page into a file and filter with jq.
           gh api --paginate --slurp "repos/$REPO/actions/caches?per_page=100" > /tmp/caches.json
 
           for PREFIX in "turbo-v1-Linux-" "turbo-test-v1-Linux-" "turbo-types-v1-Linux-" "turbo-index-v1-Linux-" "shard-timings-v1-Linux-" "turbo-pr-build-v1-"; do
-            jq -r --arg p "$PREFIX" --argjson keep "$KEEP" '
+            keep=$KEEP
+            if [ "$PREFIX" = "turbo-pr-build-v1-" ]; then keep=$KEEP_PRS; fi
+            jq -r --arg p "$PREFIX" --argjson keep "$keep" '
               [ .[] | .actions_caches[] | select(.key | startswith($p)) ]
               | if $p == "turbo-pr-build-v1-" then
                   map(select(.ref | test("^refs/pull/[0-9]+/merge$"))) as $all

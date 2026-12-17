@@ -121,12 +121,12 @@ Keep merges independent. Before introducing an extra cache publication, measure 
 
 ## Incremental builds across revisions
 
-The unit build and the integration build planner prefer the seed for the PR's base commit and fall back to the latest available seed. After both manifest gates pass, a full `next` build publishes the current Turbo build archives and their index before planning the test shards. Workers on that push reuse the same upload. Other runs keep the run-scoped handoff and its retry fallback. On [a representative push](https://github.com/MemberJunction/MJ/actions/runs/49934505128/job/153906435167) the old order spent 27 seconds between manifest verification and the start of seed upload. Earlier publication cannot help PRs that already started compiling.
+The unit build and the integration build planner prefer the seed for the PR's base commit and fall back to the latest available seed. After both manifest gates pass, a full `next` build publishes the current Turbo build archives before planning the test shards. It verifies availability by exact key before publishing the index or asking workers to share that upload. If verification fails, workers use the run-scoped handoff and retry fallback. On [a representative push](https://github.com/MemberJunction/MJ/actions/runs/49934505128/job/153906435167) the old order spent 27 seconds between manifest verification and the start of seed upload. Earlier publication cannot help PRs that already started compiling.
 
 On same-repository PRs, the [restore action](../../../.github/actions/restore-pr-build-cache/action.yml) adds a small cache from the last build of that PR. The shared integration producer can use it too. Only the unit build writes it. Each successful Turbo build phase contributes complete archive and metadata pairs under their original hashes. The [helper](../../../.github/scripts/pr-build-cache.mjs) checks a digest on restore, never overwrites the base, and leaves test and spec results out. A cold build remains the fallback. The shard planner still estimates cold tests using the original base seed alone.
 
 - The key separates PR, platform, Node version, setup and root tools. The task hash handles package and dependency changes. No PR gets remote-cache write credentials.
-- The PR cache retains up to 64 MiB, prioritizing prior compile time per byte. It skips empty and unchanged uploads. The next cleanup keeps one entry per PR for the ten most recently updated PRs. Older PRs can fall back to the shared seed. The 640 MiB budget applies after successful cleanup. Concurrent runs can temporarily exceed it.
+- The PR cache retains up to 96 MiB of files, prioritizing prior compile time per byte. It skips empty uploads and entries already restored in full. When work exceeds the cap, a 64-byte digest of the candidate and selected hashes prevents small timing variations from forcing a new upload if space permits. The cleanup on `next` retains one entry per PR for the 16 most recently updated PRs. This bounds the payload to 1.5 GiB after successful cleanup, before archive overhead. Concurrent runs can temporarily exceed it.
 - The build summary reports reused hashes, eligible hashes and bytes staged. Compare the first and subsequent pushes of a PR with comparable changes. Check the slowest workflow, total job seconds and transfer time separately. A task hit outside the critical path can save compute without shortening the PR.
 
 ### Controlled replay
@@ -139,6 +139,36 @@ Across two revisions of #7817 ([earlier](https://github.com/MemberJunction/MJ/ac
 | Base plus PR archives | 371/371 | 4.51, 4.24 | 6.82 MiB |
 
 The digest of the 3,091 output files in those 61 packages matched across all four runs. Timings include local validation and copying. They exclude network transfer, installation, postbuild and tests. These runs measure a controlled local case. They cannot predict a full PR's bill or speedup.
+
+We also replayed the full `pnpm run build` at `49a78a3fc9` (#7817 merged), starting each run from the same `0249f1769d` cache with generated outputs moved aside. All 39,372 files in the resulting `dist` directories matched by path and SHA-256. This is a best case for reuse because the source stayed identical. All times include manifest regeneration and local cache preparation, with one run per condition.
+
+| Local build | First phase hits | Postbuild hits | Extra cache | Elapsed |
+| --- | ---: | ---: | ---: | ---: |
+| Previous base | 50/371 | 335/339 | None restored | 170.85 s |
+| Base and 96 MiB allowance | 368/371 | 339/339 | 94.84 MiB | 38.10 s |
+| Base and 128 MiB allowance | 371/371 | 339/339 | 125.11 MiB | 31.05 s |
+
+On the 96 MiB replay, timing noise reordered three excluded tasks and triggered another upload. Replaying those same summaries and archives with the selection digest retained 322 hits and skipped that upload.
+
+### Cache size and growth
+
+Across 41 pairs of successful builds on the same branches, 13 pairs had at least one repeated miss. In total, 1,527 of 7,122 later first-phase misses repeated the same package and hash. We could map 1,523 of those to local package sizes and compile times. Ranking by compile time per byte gave these estimates before eviction, intervening builds, network costs or changes to the setup key.
+
+| Budget per PR | Repeated misses covered | Last 15 pairs | Total modeled uploads |
+| --- | ---: | ---: | ---: |
+| 64 MiB | 1,470 | 270/274 | 1,922 MiB |
+| **96 MiB** | **1,515** | **272/274** | **2,681 MiB** |
+| 128 MiB | 1,523 | 274/274 | 3,238 MiB |
+
+Keep 96 MiB while the larger cap buys only eight more potential hits for 557 MiB of additional uploads. Recheck this tradeoff as the repository grows. Pair successive successful PR builds, match actual first-phase misses by package and Turbo hash, then pack the earlier build's entries under each budget using their metadata duration and archive size. Compare against later misses and record occupied runner time. A build hit can save seconds on multiple workers, or none on the critical path.
+
+### Dependency store reuse
+
+The [store key](../../../.github/actions/mj-setup/store-key.mjs) includes the pinned package manager and all pnpm v9 lockfile content except the workspace importer map. Package resolutions, settings, overrides, patches and snapshots still invalidate it. An unrecognized layout falls back to hashing the entire lockfile. Every install still uses `--frozen-lockfile` to resolve actual workspace links and fetch missing packages. Only the pnpm store is cached. No PR can write the shared store.
+
+In 90 first-parent lockfile revisions on `next` from November 7 to December 16, 2026, distinct keys fell from 90 to 22 and 65 of 89 consecutive revisions could share the same key. A snapshot of 14 existing Linux x64 store caches on `next` totaled 10.94 GB. Seven archives (5.47 GB) would have shared an earlier key. This estimates avoidable uploads and storage. It excludes one-time rotation of setup-dependent caches, eviction, per-job downloads and billing rounding.
+
+To verify resolution, we installed the workspace manifests, vendored tarball and patch files from `5d69edd6cb` and `c02df5f277` in separate empty directories against a populated local store. Both `pnpm install --offline --ignore-scripts --frozen-lockfile` runs used the same key and downloaded zero packages. Only the newer workspace linked the two newly declared dependencies, `ng-pages` and `ng-brand-kits`. The offline probe isolates dependency linking. Hosted builds still run their existing install scripts.
 
 ### Compiler state experiment
 

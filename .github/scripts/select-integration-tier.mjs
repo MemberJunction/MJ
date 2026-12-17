@@ -99,6 +99,7 @@ export const TRIGGER_GLOBS = [
     'turbo.json',
     '.github/workflows/integration.yml',
     '.github/actions/restore-sqlserver-db-snapshot/**',
+    '.github/actions/mj-setup/**',
     '.github/actions/restore-pr-build-cache/action.yml',
     'scripts/codegen-idempotency-check.mjs',
     '.github/scripts/wait-for-mjapi.sh',

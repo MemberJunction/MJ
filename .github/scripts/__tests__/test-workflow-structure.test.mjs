@@ -804,6 +804,7 @@ describe('build cache lifetime and isolation', () => {
         expect(order.every((p, i) => p >= 0 && (!i || order[i-1] < p))).toBe(true);
         expect(body('Restore turbo build cache')).toContain('github.event.pull_request.base.sha || github.sha');
         expect(body('Snapshot next build hashes')).toContain('restored-builds.txt');
+        expect(body('Determine test scope')).toContain('(mj-setup|restore-pr-build-cache)');
         expect(body('Build')).toContain("TURBO_RUN_SUMMARY: 'true'");
         expect(body('Plan test shards')).toContain('--restored-builds="$RUNNER_TEMP/restored-builds.txt"');
         expect(body('Restore prior PR builds')).toContain("if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository");
@@ -823,7 +824,14 @@ describe('build cache lifetime and isolation', () => {
         expect(position('Index next build seed')).toBeGreaterThan(position('Class-registration manifest freshness gate'));
         expect(body('Save turbo build cache')).toContain("if: steps.seed-index.outputs.ready == 'true'");
         expect(position('Save turbo build cache')).toBeLessThan(position('Plan test shards'));
-        expect(body('Save turbo cache for the test shards')).toContain("if: steps.publish.outcome != 'success'");
+        const verify = body('Verify next build seed');
+        expect(verify).toContain("if: steps.publish.outcome == 'success'");
+        expect(verify).toContain('lookup-only: true');
+        expect(verify).toContain('key: turbo-v1-${{ runner.os }}-${{ github.sha }}');
+        expect(verify).not.toContain('restore-keys:');
+        expect(body('Save next build seed index')).toContain("if: steps.verify_seed.outputs.cache-hit == 'true'");
+        expect(body('Save turbo cache for the test shards')).toContain("if: steps.verify_seed.outputs.cache-hit != 'true'");
+        expect(WORKFLOW_TEXT).toContain("handoff: ${{ steps.verify_seed.outputs.cache-hit == 'true' && steps.verify_seed.outputs.cache-matched-key || '' }}");
         for (const job of ['test', 'esm-guard']) {
             const restore = readJobSteps(job).find(s => s.name === "Restore the build job's turbo cache");
             expect(restore.body.join('\n')).toContain("needs.build.outputs.handoff || format('turbo-run-{0}-{1}'");
@@ -833,7 +841,7 @@ describe('build cache lifetime and isolation', () => {
     it('prunes only superseded PR deltas and the oldest excess PRs in the new namespace', () => {
         const cleanup = readJobSteps('cleanup').find(s => s.name === 'Prune old turbo-v1 seed caches').body.join('\n');
         expect(cleanup).toContain("&& github.ref_name == 'next'");
-        const filter = cleanup.split("--argjson keep \"$KEEP\" '")[1].split("' /tmp/caches.json")[0];
+        const filter = cleanup.split("--argjson keep \"$keep\" '")[1].split("' /tmp/caches.json")[0];
         const pr = (n, id) => ({ ref: `refs/pull/${n}/merge`, key: 'turbo-pr-build-v1-' + n + '-' + id,
             id, created_at: String(id), size_in_bytes: 42 });
         const caches = [pr(1, 1), pr(2, 2), pr(2, 3), pr(3, 4),

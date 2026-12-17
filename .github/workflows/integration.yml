@@ -74,6 +74,7 @@ on:
       - 'turbo.json'
       - '.github/workflows/integration.yml'
       - '.github/actions/restore-sqlserver-db-snapshot/**'
+      - '.github/actions/mj-setup/**'
       - '.github/actions/restore-pr-build-cache/action.yml'
       # The drift gate's own script. The changed-paths filter in the `changes` job below also
       # matches it, but that job only runs if the workflow starts at all — so without this entry
