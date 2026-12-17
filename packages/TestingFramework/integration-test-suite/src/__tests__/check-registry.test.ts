@@ -179,6 +179,7 @@ import { MessagingAppsChecks } from '../checks/messaging-apps.checks';
 import { UserViewsPlatformChecks } from '../checks/user-views-platform.checks';
 import { ListsAndViewsGraphQLChecks } from '../checks/lists-and-views-graphql.checks';
 import { AIConfigVendorRankingChecks } from '../checks/ai-config-vendor-ranking.checks';
+import { DocumentStructureChecks } from '../checks/document-structure.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -423,6 +424,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['user-views-platform', UserViewsPlatformChecks, 6], // UVP1-UVP6 PR #7533 ViewTypes & ViewTypeRegistryCore, consolidated apps & UserInfoEngine prefs, FLS pill suppression & SQL gate, Create/List/Update User View CoreActions, ViewerQueryPlanner + GridEditSessionCore, and viewing ComponentSpecs (IT237)
         ['lists-and-views-graphql', ListsAndViewsGraphQLChecks, 6], // LVG1-LVG6 Full-stack GraphQL Lists & User Views: multi-entity view CRUD + RunView + UserViewEngine, Lists/Categories CRUD, List Details management, ComposeLists set ops, MaterializeFromView/ApproveSource rehydration, and cross-user sharing + RLS (IT238)
         ['ai-config-vendor-ranking', AIConfigVendorRankingChecks, 5], // VRF1-VRF5 AI Configuration VendorPreferenceOrder ranking, ParentID inheritance, OverridePinnedVendors, CLI not_installed + 429 quota failover to Cloud API, and effort-agnostic Priority-0 shipped CLI link audit (IT239)
+        ['document-structure', DocumentStructureChecks, 10], // DS1-DS10 PDF + Word (.docx) extraction ON/OFF, Get Document Outline, Read Document Section, SearchAction + ScopedSearchAction Q3 hints + Audience suppression, per-source & multi-tenant Document Structure graphs, Section Summary coalescing/custom driver/TransientStageError, PDF prefix & MIME/XML gating, CWRS world questions/benchmark, and live-model smoke check (IT241)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -533,7 +535,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'canon-wave1-push': 4,
         'canon-wave1-lookups': 3,
         'canon-wave1-memory': 3,
-        'canon-wave1b-extraction': 23,
+        'canon-wave1b-extraction': 26,
         'canon-wave1b-extraction-live': 3,
         'canon-wave1b-extraction-replay': 6,
         'canon-wave1b-multimodal': 5,
@@ -620,6 +622,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'materialized-entity-read': 2,
         'materialized-read': 3,
         'messaging-adapters': 6,
+        'document-structure': 10,
         'messaging-apps': 7,
         'metadata-consistency': 8,
         'metadata-payload-client': 3,
@@ -853,7 +856,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(352);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(353);
     });
 });
 
@@ -1006,6 +1009,16 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'docs-semantic-graph.DSG6',
         'docs-slides-sheets-library.DSL3',
         'docs-slides-sheets-library.DSL8',
+        'document-structure.DS1',
+        'document-structure.DS10',
+        'document-structure.DS2',
+        'document-structure.DS3',
+        'document-structure.DS4',
+        'document-structure.DS5',
+        'document-structure.DS6',
+        'document-structure.DS7',
+        'document-structure.DS8',
+        'document-structure.DS9',
         'encrypted-read-client.ER1',
         'encrypted-read-client.ER2',
         'encrypted-read-client.ER3',
@@ -1558,6 +1571,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'chief-of-staff-live.COSL3',
         'chief-of-staff-live.COSL4',
         'content-pipeline.CP26',
+        'document-structure.DS8',
         'fp-live-jobtitle.L1',
         'native-tool-calling-live.NTC1',
         'native-tool-calling-live.NTC2',
