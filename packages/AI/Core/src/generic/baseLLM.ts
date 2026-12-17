@@ -101,12 +101,42 @@ export interface TrailingVolatileStateSplit {
  */
 export abstract class BaseLLM extends BaseModel {
     /**
+     * Whether this LLM driver requires an API key / platform credential to be considered available.
+     * Subclasses backed by local CLI subscriptions or local daemons (e.g., BaseHarnessLLM) override
+     * this to `false` so model selection does not require an `AI_VENDOR_API_KEY__*` env var.
+     * Mirrors `BaseEmbeddings.RequiresAPIKey` and `VectorDBBase.RequiresAPIKey`.
+     */
+    public static readonly RequiresAPIKey: boolean = true;
+
+    /**
+     * Whether this LLM driver must be explicitly opted into (via an AI Configuration's
+     * `VendorPreferenceOrder`, an explicit `vendorId` override, or `MJ_ENABLE_CLI_HARNESS_LLMS=1`)
+     * before model selection considers it. Prevents production deployments from accidentally
+     * routing prompts to local CLI subscription drivers when a cloud API key is missing or fails.
+     */
+    public static readonly RequiresExplicitVendorOptIn: boolean = false;
+
+    /**
      * Whether a reasoning block this driver replays is accepted only while everything before it
      * in the request is unchanged since the turn that produced it. When true, a caller that
      * replays reasoning must keep its history append-only: a message removed or rewritten between
      * requests invalidates every replayed block after it.
      */
     public static readonly ReplayedReasoningRequiresStablePrefix: boolean = false;
+
+    /**
+     * Instance accessor for {@link BaseLLM.RequiresAPIKey}.
+     */
+    public get RequiresAPIKey(): boolean {
+        return (this.constructor as typeof BaseLLM).RequiresAPIKey;
+    }
+
+    /**
+     * Instance accessor for {@link BaseLLM.RequiresExplicitVendorOptIn}.
+     */
+    public get RequiresExplicitVendorOptIn(): boolean {
+        return (this.constructor as typeof BaseLLM).RequiresExplicitVendorOptIn;
+    }
 
     /**
      * Process a chat completion request. If streaming is enabled and supported,

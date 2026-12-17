@@ -18,6 +18,7 @@ export class MJGraphFormComponent extends BaseFormComponent {
         this.initSections([
             { sectionKey: 'graphOverview', sectionName: 'Graph Overview', isExpanded: true },
             { sectionKey: 'configurationAndPolicies', sectionName: 'Configuration and Policies', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJGraphConcepts', sectionName: 'Graph Concepts', isExpanded: false },
             { sectionKey: 'mJGraphEdges', sectionName: 'Graph Edges', isExpanded: false },

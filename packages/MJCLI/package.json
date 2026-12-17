@@ -93,7 +93,7 @@
     "cosmiconfig": "9.0.0",
     "dotenv": "17.2.4",
     "fast-glob": "^3.3.3",
-    "figlet": "^1.10.0",
+    "figlet": "^1.11.3",
     "fs-extra": "^11.3.3",
     "mssql": "^11.0.1",
     "ora-classic": "^5.4.2",
@@ -106,7 +106,9 @@
     "@memberjunction/core-entities": "6.3.0-edge.5",
     "@memberjunction/core-entities-server": "6.3.0-edge.5",
     "@memberjunction/global": "6.3.0-edge.5",
-    "@memberjunction/aiengine": "6.3.0-edge.5"
+    "@memberjunction/aiengine": "6.3.0-edge.5",
+    "@memberjunction/ai-engine-base": "6.3.0-edge.5",
+    "@memberjunction/teams-app-manifest": "6.3.0-edge.5"
   },
   "devDependencies": {
     "@oclif/prettier-config": "^0.2.1",

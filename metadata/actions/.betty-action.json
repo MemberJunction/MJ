@@ -5,11 +5,11 @@
       "Config": {
         "sideEffectLevel": "read"
       },
-      "Description": "Query your organization's knowledge base assistant for information about company policies, procedures, documentation, and institutional knowledge. Betty provides context-aware responses with optional reference links to supporting materials.",
+      "Description": "Disabled in MemberJunction core. Install the standalone Betty Local Open App (`mj app install https://github.com/BlueCypress/betty-open-app`) for Betty knowledge base actions.",
       "Type": "Custom",
       "DriverClass": "BettyAction",
       "CategoryID": "@lookup:MJ: Action Categories.Name=AI",
-      "Status": "Active",
+      "Status": "Disabled",
       "IconClass": "fa-solid fa-book-open-reader",
       "UserPrompt": null,
       "Code": null,
@@ -207,8 +207,8 @@
       "ID": "B43A6411-D9BB-4604-8515-38EABBD85A64"
     },
     "sync": {
-      "lastModified": "2026-12-10T03:03:37.711Z",
-      "checksum": "9b0d976fd3ba0d3cbba7321bd94c279b60d939d34768c6520fd66300cba748b3"
+      "lastModified": "2026-12-17T18:26:58.305Z",
+      "checksum": "bf2295f1f6d53d668275e6b23bb503c43d57a01579bf67c7d50cf3bf86e8e79d"
     }
   }
 ]

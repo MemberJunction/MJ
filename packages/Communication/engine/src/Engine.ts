@@ -1,6 +1,7 @@
 import {
     BaseCommunicationProvider,
     CommunicationEngineBase,
+    ConsentChangeEvent,
     CreateDraftResult,
     EvaluateEligibilityParams,
     EvaluateEligibilityResult,
@@ -20,6 +21,25 @@ import { IMetadataProvider, LogError, LogStatus, UserInfo } from "@memberjunctio
 import { BaseSingleton, MJGlobal } from "@memberjunction/global";
 import { ProcessedMessageServer } from "./BaseProvider";
 import { CommunicationDispatchConfig, CommunicationSendService } from "./CommunicationSendService";
+import {
+    SendToAudience as SendToAudienceImpl,
+    type SendAudienceParams,
+    type SendToAudienceResult,
+} from "./SendToAudience";
+import {
+    BulkImportConsent,
+    InitiateDoubleOptIn,
+    RecordPublicConsent,
+    SyncExternalConsent,
+    type BulkImportConsentParams,
+    type BulkImportConsentResult,
+    type InitiateDoubleOptInParams,
+    type InitiateDoubleOptInResult,
+    type RecordPublicConsentParams,
+    type RecordPublicConsentResult,
+    type SyncExternalConsentOptions,
+    type SyncExternalConsentResult,
+} from "./ConsentService";
 import {
     LOCAL_JSON_COMMUNICATION_PROVIDER_NAME,
     LoadLocalJsonCommunicationProvider,
@@ -97,6 +117,7 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
     public async ProcessDueScheduledLogs(
         contextUser?: UserInfo,
         batchSize = 50,
+        asOfUtc?: Date,
     ): Promise<{ Processed: number; Sent: number; Failed: number; Redeferred: number }> {
         if (!this.Loaded) {
             throw new Error(`Metadata not loaded. Call Config() before accessing metadata.`);
@@ -109,6 +130,7 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
             user,
             (name) => this.GetProvider(name),
             batchSize,
+            asOfUtc,
         );
     }
 
@@ -212,6 +234,40 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
     }
 
     /**
+     * Resolves the merged template context for `senderID` (parent sender chain, linked
+     * `BrandKitID` WebTokens/AssetSnapshot/EditorialVoice, `TemplateContext` JSON, and
+     * sender-type driver extensions).
+     */
+    public async ResolveSenderTemplateContext(
+        senderID?: string,
+        contextUser?: UserInfo,
+    ): Promise<Record<string, unknown>> {
+        if (!this.Loaded) {
+            throw new Error(`Metadata not loaded. Call Config() before accessing metadata.`);
+        }
+        return this._sendService.ResolveSenderTemplateContext(senderID, contextUser ?? this.ContextUser);
+    }
+
+    /**
+     * Resolves an audience source (minus any `ExcludeSources` holdouts), injects optional
+     * `PerRecipientCorrelation`, and either returns a `PreviewOnly` dry-run estimate or dispatches
+     * messages via `Send()` (when `Envelope` is supplied) or `SendMessages()`.
+     */
+    public async SendToAudience(
+        params: Omit<SendAudienceParams, 'ContextUser'> & { ContextUser?: UserInfo },
+    ): Promise<SendToAudienceResult> {
+        const user = params.ContextUser ?? this.ContextUser;
+        if (!user) {
+            throw new Error('ContextUser is required for SendToAudience');
+        }
+        return SendToAudienceImpl({
+            ...params,
+            Provider: params.Provider ?? this.base.ProviderToUse,
+            ContextUser: user,
+        });
+    }
+
+    /**
      * Compliance-gated, endpoint-resolved send pipeline with link/open tracking and chunked fan-out.
      */
     public async Send(
@@ -226,6 +282,56 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
             contextUser ?? this.ContextUser,
             (name) => this.GetProvider(name),
         );
+    }
+
+    /**
+     * Initiates a double opt-in flow: creates or updates a `Pending` principal preference with
+     * `OptInMethod = 'Double'`, issues a random UUIDv4 `ConfirmationToken`, and appends an
+     * immutable `MJ: Communication Consent Audit Logs` entry.
+     */
+    public async InitiateDoubleOptIn(
+        params: InitiateDoubleOptInParams,
+        contextUser?: UserInfo,
+    ): Promise<InitiateDoubleOptInResult> {
+        const user = contextUser ?? this.ContextUser;
+        return InitiateDoubleOptIn(params, user);
+    }
+
+    /**
+     * Records a public self-service consent decision (`'Opted In'` or `'Opted Out'`),
+     * writing an immutable consent audit log entry and notifying registered consent bridges.
+     */
+    public async RecordPublicConsent(
+        params: RecordPublicConsentParams,
+        contextUser?: UserInfo,
+    ): Promise<RecordPublicConsentResult> {
+        const user = contextUser ?? this.ContextUser;
+        return RecordPublicConsent(params, user);
+    }
+
+    /**
+     * Ingests historical consent records in chronological `ConsentAt` order into
+     * `MJ: Communication Principal Preferences` and `MJ: Communication Consent Audit Logs`.
+     */
+    public async BulkImportConsent(
+        params: BulkImportConsentParams,
+        contextUser?: UserInfo,
+    ): Promise<BulkImportConsentResult> {
+        const user = contextUser ?? this.ContextUser;
+        return BulkImportConsent(params, user);
+    }
+
+    /**
+     * Synchronizes an external consent change from a registered `BaseCommunicationConsentBridge`
+     * into MJ with timestamp recency enforcement and `OriginBridgeKey` echo-loop prevention.
+     */
+    public async SyncExternalConsent(
+        event: ConsentChangeEvent,
+        contextUser?: UserInfo,
+        options?: SyncExternalConsentOptions,
+    ): Promise<SyncExternalConsentResult> {
+        const user = contextUser ?? this.ContextUser;
+        return SyncExternalConsent(event, user, options);
     }
 
     // ── Proxied cached collections (single source of truth: CommunicationEngineBase.Instance) ──
@@ -308,6 +414,12 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
             const messageCopy = new Message(message);
             messageCopy.To = r.To;
             messageCopy.ContextData = r.ContextData;
+            if (r.CorrelationData || message.CorrelationData) {
+                messageCopy.CorrelationData = {
+                    ...(message.CorrelationData ?? {}),
+                    ...(r.CorrelationData ?? {}),
+                };
+            }
             const result = await this.SendSingleMessage(providerName, providerMessageTypeName, messageCopy, run, previewOnly, credentials, contextUser);
             results.push(result);
         }
@@ -369,8 +481,11 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
             message.MessageType = providerMessageType;
         }
 
+        // Enrich template context with linked CommunicationSender BrandKit metadata when SenderID is supplied
+        const enrichedMessage = await this.enrichMessageWithSenderContext(message, contextUser ?? this.ContextUser);
+
         // now, process the message
-        const processedMessage = new ProcessedMessageServer(message);
+        const processedMessage = new ProcessedMessageServer(enrichedMessage);
         const processResult = await processedMessage.Process(false, contextUser ?? this.ContextUser);
         if (processResult.Success) {
             if (previewOnly) {
@@ -379,6 +494,9 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
             else {
                 const log = await this.base.StartLog(processedMessage, run, contextUser);
                 if (log) {
+                    if (message.CorrelationData && Object.keys(message.CorrelationData).length > 0) {
+                        log.CorrelationData = JSON.stringify(message.CorrelationData);
+                    }
                     const effectiveUser = contextUser ?? this.ContextUser;
                     const channelID = message.MessageType?.CommunicationBaseMessageTypeID;
                     const messageClass: MessageClass = message.MessageClass ?? 'Transactional';
@@ -477,7 +595,8 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
              }
 
              // Process message (render templates)
-             const processedMessage = new ProcessedMessageServer(message);
+             const enrichedMessage = await this.enrichMessageWithSenderContext(message, contextUser || this.ContextUser);
+             const processedMessage = new ProcessedMessageServer(enrichedMessage);
              const processResult = await processedMessage.Process(false, contextUser || this.ContextUser);
 
              if (!processResult.Success) {
@@ -508,5 +627,33 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
                  ErrorMessage: errorMessage
              };
          }
+     }
+
+     private async enrichMessageWithSenderContext(
+         message: Message,
+         contextUser: UserInfo,
+     ): Promise<Message> {
+         const hasTemplate = Boolean(message.BodyTemplate || message.HTMLBodyTemplate || message.SubjectTemplate);
+         const ctx: unknown = message.ContextData;
+         if (!hasTemplate || !ctx || typeof ctx !== 'object' || Array.isArray(ctx)) {
+             return message;
+         }
+         if ('Sender' in ctx && Reflect.get(ctx, 'Sender') !== undefined) {
+             return message;
+         }
+         const rawSenderId: unknown = Reflect.get(ctx, 'SenderID') ?? Reflect.get(ctx, 'CommunicationSenderID');
+         if (typeof rawSenderId !== 'string' || rawSenderId.trim().length === 0) {
+             return message;
+         }
+         const senderContext = await this.ResolveSenderTemplateContext(rawSenderId.trim(), contextUser);
+         if (Object.keys(senderContext).length === 0) {
+             return message;
+         }
+         const copy = new Message(message);
+         copy.ContextData = {
+             ...Object.fromEntries(Object.entries(ctx)),
+             Sender: senderContext,
+         };
+         return copy;
      }
 }

@@ -89,7 +89,7 @@ const loadNgDashboardsComponentStudioDashboardsModule = {
   load: () => import('@memberjunction/ng-dashboards/component-studio-dashboards.module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./core-dashboards.module (48 entries) ---
+// --- @memberjunction/ng-dashboards → ./core-dashboards.module (49 entries) ---
 const loadNgDashboardsCoreDashboardsModule = {
   chunkId: '@memberjunction/ng-dashboards/core-dashboards.module',
   load: () => import('@memberjunction/ng-dashboards/core-dashboards.module').then(() => {})
@@ -107,7 +107,7 @@ const loadNgDashboardsDataExplorerDashboardsModule = {
   load: () => import('@memberjunction/ng-dashboards/data-explorer-dashboards.module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./integration.module (6 entries) ---
+// --- @memberjunction/ng-dashboards → ./integration.module (7 entries) ---
 const loadNgDashboardsIntegrationModule = {
   chunkId: '@memberjunction/ng-dashboards/integration.module',
   load: () => import('@memberjunction/ng-dashboards/integration.module').then(() => {})
@@ -125,7 +125,7 @@ const loadNgDashboardsMcpModule = {
   load: () => import('@memberjunction/ng-dashboards/mcp.module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./module (1 entries) ---
+// --- @memberjunction/ng-dashboards → ./module (11 entries) ---
 const loadNgDashboardsModule = {
   chunkId: '@memberjunction/ng-dashboards/module',
   load: () => import('@memberjunction/ng-dashboards/module').then(() => {})
@@ -310,6 +310,7 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::SettingsExplorerInspector': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::SystemDiagnosticsResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::TabStripLabInspector': loadNgDashboardsCoreDashboardsModule,
+  'BaseResourceComponent::TelemetrySharingResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::TelephonyOperationsDashboard': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::ThemeManagerResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::ThemeStudioResource': loadNgDashboardsCoreDashboardsModule,
@@ -335,6 +336,7 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   // @memberjunction/ng-dashboards → ./integration.module
   'BaseResourceComponent::IntegrationActivity': loadNgDashboardsIntegrationModule,
   'BaseResourceComponent::IntegrationConnections': loadNgDashboardsIntegrationModule,
+  'BaseResourceComponent::IntegrationConnectorAnalytics': loadNgDashboardsIntegrationModule,
   'BaseResourceComponent::IntegrationMappingWorkspace': loadNgDashboardsIntegrationModule,
   'BaseResourceComponent::IntegrationOverview': loadNgDashboardsIntegrationModule,
   'BaseResourceComponent::IntegrationPipelines': loadNgDashboardsIntegrationModule,
@@ -354,7 +356,17 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::MCPResource': loadNgDashboardsMcpModule,
 
   // @memberjunction/ng-dashboards → ./module
+  'BaseDashboardPart::WebStudioBrandKitsWidget': loadNgDashboardsModule,
+  'BaseDashboardPart::WebStudioPagesWidget': loadNgDashboardsModule,
+  'BaseDashboardPart::WebStudioSplitTestsWidget': loadNgDashboardsModule,
+  'BaseDashboardPart::WebStudioVisitorsWidget': loadNgDashboardsModule,
+  'BaseResourceComponent::AgentRelaySlackResource': loadNgDashboardsModule,
+  'BaseResourceComponent::AgentRelayTeamsResource': loadNgDashboardsModule,
+  'BaseResourceComponent::BrandKitsResource': loadNgDashboardsModule,
   'BaseResourceComponent::DatabaseDesignerDashboard': loadNgDashboardsModule,
+  'BaseResourceComponent::PagesResource': loadNgDashboardsModule,
+  'BaseResourceComponent::SplitTestsResource': loadNgDashboardsModule,
+  'BaseResourceComponent::VisitorsResource': loadNgDashboardsModule,
 
   // @memberjunction/ng-dashboards → ./predictive-studio-dashboards.module
   'BaseFormPanel::form-panel:MJ: AI Agent Runs:decision-log': loadNgDashboardsPredictiveStudioDashboardsModule,
@@ -415,4 +427,4 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
 
 };
 
-export const LAZY_FEATURE_CONFIG_COUNT = 167;
+export const LAZY_FEATURE_CONFIG_COUNT = 179;

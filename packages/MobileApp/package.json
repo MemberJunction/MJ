@@ -59,12 +59,12 @@
     "expo-updates": "^29.0.20",
     "expo-web-browser": "~15.0.0",
     "graphql": "^16.11.0",
-    "lodash": "4.17.21",
+    "lodash": "4.18.1",
     "luxon": "3.7.1",
     "marked": "^17.0.1",
-    "mathjs": "12.2.1",
+    "mathjs": "15.2.0",
     "metro-runtime": "^0.83.0",
-    "moment": "2.29.4",
+    "moment": "2.31.0",
     "prismjs": "^1.30.0",
     "react": "19.1.0",
     "react-native": "0.81.5",
@@ -78,7 +78,7 @@
     "react-native-webview": "13.15.0",
     "simple-statistics": "7.8.3",
     "topojson-client": "3.1.0",
-    "uuid": "9.0.1",
+    "uuid": "13.0.1",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
@@ -89,7 +89,6 @@
     "@types/luxon": "^3.4.2",
     "@types/react": "^19.2.13",
     "@types/topojson-client": "^3.1.5",
-    "@types/uuid": "^9.0.8",
     "typescript": "~5.9.0",
     "vitest": "^4.0.18"
   }

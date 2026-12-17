@@ -55,6 +55,8 @@ export * from './lib/services/ui-command-handler.service';
 export * from './lib/services/conversation-bridge.service';
 export * from './lib/services/home-conversation.service';
 export * from './lib/services/realtime-session.service';
+export { BrowserTabControlHost, MJ_SHARED_SURFACE_CONTROL_HOST } from './lib/services/realtime-tab-control.service';
+export type { RealtimeTabNavigationPolicy } from './lib/services/realtime-tab-actions';
 export * from './lib/services/browser-realtime-media-host';
 // NOTE: the realtime session types (RealtimeCaption, RealtimeConnectionState,
 // RealtimeSessionRunOptions, …), the channel plugin base class, and the delegation-result
@@ -85,6 +87,7 @@ export * from './lib/components/message/agent-approval-card.component';
 export * from './lib/components/message/agent-handoff-card.component';
 export * from './lib/components/message/message-list.component';
 export * from './lib/components/message/message-input.component';
+export type { ChatSendProgress } from './lib/components/message/send-progress';
 // AI-aware composer wrapper (mj-ai-composer): mj-message-input-box + the three AI trigger
 // plugins built in, proxying the input box's full inputs/outputs/methods surface.
 export * from './lib/components/composer/ai-composer.component';

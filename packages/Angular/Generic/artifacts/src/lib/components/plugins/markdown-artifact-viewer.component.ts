@@ -98,21 +98,24 @@ import {
   type DocumentExportPreflightReport,
   type DocxImportFidelityReport,
 } from '../../services/document-import-export.service';
+import { CleanMarkdownForExport } from '@memberjunction/export-engine';
 import { ArtifactLinkTriggerProvider } from '../../services/artifact-link-trigger.provider';
+import {
+  ExtractDocRecordLinks,
+  HasDocRecordLinks,
+  StripDocRecordLinksToPlainText,
+  type ParsedDocRecordLink,
+} from '@memberjunction/ai-core-plus';
 import {
   CheckDocRecordLinksAccessBatch,
   DOC_LINK_PREVIEW_HREF_READABLE,
   DOC_LINK_PREVIEW_HREF_UNREADABLE,
-  ExtractDocRecordLinks,
   FindActiveDocLinkTrigger,
-  HasDocRecordLinks,
   RenderDocRecordLinkChipHtml,
   ReplaceDocLinkTriggerWithToken,
   ReplaceDocRecordLinksWithPreviewMarkdown,
   ResolveDocRecordLinkCompositeKey,
-  StripDocRecordLinksToPlainText,
   type DocRecordLinkAccessState,
-  type ParsedDocRecordLink,
 } from '../../utils/doc-record-link.util';
 import { ARTIFACT_AI_ASSISTANT_ENABLED, RequestArtifactAiAssistant } from '../../services/artifact-ai-assistant-bridge';
 import { ComputeBoundedSequenceDiff } from '../../utils/line-diff';
@@ -6310,7 +6313,8 @@ export class MarkdownArtifactViewerComponent
   public set CollaborationWsUrl(value: string | null) {
     if (value !== this._collaborationWsUrl) {
       this._collaborationWsUrl = value;
-      if (this.isInitialized) {
+      if (this.isInitialized && !this.IsHistoricalVersion && !this.documentInputsChanged) {
+        this.destroyCollaborationSession();
         this.setupCollaborationSession();
       }
     }
@@ -6689,6 +6693,7 @@ export class MarkdownArtifactViewerComponent
   private nextLocalIdSeq = 0;
   private isInitialized = false;
   private lastCheckedArtifactVersion: MJArtifactVersionEntity | undefined = undefined;
+  private lastCheckedHistoricalVersion = false;
   private lastCheckedReadonly: boolean | undefined = undefined;
 
   // Freeze Warning Modal (O5)
@@ -6768,7 +6773,7 @@ export class MarkdownArtifactViewerComponent
   }
 
   private get hasPermissionToEdit(): boolean {
-    return !this.readonly && this.HasEditPermission && this.CollaborationStatus !== 'revoked';
+    return !this.IsHistoricalVersion && !this.readonly && this.HasEditPermission && this.CollaborationStatus !== 'revoked';
   }
 
   public get CollaborationSession(): DocumentCollaborationSession | null {
@@ -6886,19 +6891,23 @@ export class MarkdownArtifactViewerComponent
   }
 
   public ngOnInit(): void {
-    this.lastCheckedArtifactVersion = this.artifactVersion;
     this.lastCheckedReadonly = this.readonly;
     this.isInitialized = true;
     this.initializeDocument();
     this.attachTouchPointerListenersOutsideZone();
   }
 
+  // A reused plugin receives the version and its history flag as separate inputs in the same render.
+  private get documentInputsChanged(): boolean {
+    return this.artifactVersion !== this.lastCheckedArtifactVersion ||
+      this.IsHistoricalVersion !== this.lastCheckedHistoricalVersion;
+  }
+
   public ngDoCheck(): void {
     if (!this.isInitialized || this.isComponentDestroyed) {
       return;
     }
-    if (this.artifactVersion !== this.lastCheckedArtifactVersion) {
-      this.lastCheckedArtifactVersion = this.artifactVersion;
+    if (this.documentInputsChanged) {
       this.initializeDocument();
     }
     if (this.readonly !== this.lastCheckedReadonly) {
@@ -10500,6 +10509,9 @@ export class MarkdownArtifactViewerComponent
    * Synchronizes Markdown edits with the parsed block segments, TOC outline, and Yjs session.
    */
   public OnMarkdownChanged(nextMarkdown: string, fromYjs = false): void {
+    if (this.IsHistoricalVersion) {
+      return;
+    }
     this.hasUncommittedDomInput = false;
     this.MarkdownContent = nextMarkdown ?? '';
     if (!fromYjs && this.session) {
@@ -16020,6 +16032,9 @@ export class MarkdownArtifactViewerComponent
   }
 
   public get HasUnsavedChanges(): boolean {
+    if (this.IsHistoricalVersion) {
+      return false;
+    }
     if (this.hasUncommittedDomInput) {
       return true;
     }
@@ -16043,6 +16058,7 @@ export class MarkdownArtifactViewerComponent
     }
     this.IsSavingVersion = true;
     this.cdr.markForCheck();
+    const generation = this.sessionInitGeneration;
     let awaitingSocketSaveAck = false;
     try {
       const hadPendingBefore = this.PendingSuggestionsCount;
@@ -16058,6 +16074,10 @@ export class MarkdownArtifactViewerComponent
         this.getSafeProvider(),
       );
 
+      // Thumbnail capture can outlive the document. Never submit a newly selected revision.
+      if (generation !== this.sessionInitGeneration || !this.CanUserEdit) {
+        return;
+      }
       const sentViaSocket = this.session?.RequestSaveVersion(CapturedThumbnailDataUrl) ?? false;
       if (sentViaSocket) {
         awaitingSocketSaveAck = true;
@@ -16083,6 +16103,9 @@ export class MarkdownArtifactViewerComponent
           CapturedThumbnailDataUrl,
           Policy,
         );
+        if (generation !== this.sessionInitGeneration) {
+          return;
+        }
         if (!persisted.ok) {
           this.notifyError(persisted.errorMessage || 'Failed to save document version.');
           return;
@@ -16108,7 +16131,7 @@ export class MarkdownArtifactViewerComponent
           ? `Committed ${committedSuggestionsCount} suggestion${committedSuggestionsCount === 1 ? '' : 's'} and saved document version v${savedVersionNumber}.`
           : `Saved document version v${savedVersionNumber}.`;
     } finally {
-      if (!awaitingSocketSaveAck) {
+      if (!awaitingSocketSaveAck && generation === this.sessionInitGeneration) {
         this.IsSavingVersion = false;
       }
       this.cdr.markForCheck();
@@ -16511,7 +16534,7 @@ export class MarkdownArtifactViewerComponent
   public OnExportMarkdown(): void {
     this.FlushPendingEdits();
     const baseTitle = (this.getDisplayTitle() || 'document').replace(/[^a-zA-Z0-9_-]+/g, '-');
-    const exportableMarkdown = StripDocRecordLinksToPlainText(this.MarkdownContent);
+    const exportableMarkdown = CleanMarkdownForExport(this.MarkdownContent);
     this.importExportService.DownloadMarkdownFile(exportableMarkdown, `${baseTitle}.md`);
     this.StatusBannerMessage = `Exported ${baseTitle}.md`;
   }
@@ -16603,6 +16626,7 @@ export class MarkdownArtifactViewerComponent
   }
 
   public RetryLiveCollaboration(): void {
+    if (this.IsHistoricalVersion) return;
     const artifactId = this.session?.ArtifactID || this.artifactVersion?.ArtifactID;
     if (!artifactId) {
       return;
@@ -16672,6 +16696,14 @@ export class MarkdownArtifactViewerComponent
   }
 
   private initializeDocument(): void {
+    this.lastCheckedArtifactVersion = this.artifactVersion;
+    this.lastCheckedHistoricalVersion = this.IsHistoricalVersion;
+    // Parsing reconciles suggestion anchors. Detach the previous room first so the new
+    // version cannot write through its suggestions or inherit its pending edits.
+    this.destroyCollaborationSession();
+    this.Suggestions = [];
+    this.hasUncommittedDomInput = false;
+    this.StatusBannerMessage = '';
     const raw = this.getContent();
     this.MarkdownContent = raw;
     this.initialLoadedMarkdown = raw;
@@ -16862,7 +16894,13 @@ export class MarkdownArtifactViewerComponent
   }
 
   private setupCollaborationSession(): void {
-    this.destroyCollaborationSession();
+    // Rooms are keyed by artifact, so even a read-only session would replace history
+    // with the live document. Only load suggestions saved in this version's configuration.
+    if (this.IsHistoricalVersion) {
+      this.CollaborationStatus = 'readonly';
+      this.syncSuggestionsFromSession();
+      return;
+    }
     const artifactId = this.artifactVersion?.ArtifactID || this.artifactVersion?.ID || 'local-doc';
     const provider = this.getSafeProvider();
     const user = this.getSafeCurrentUser();
@@ -17042,6 +17080,8 @@ export class MarkdownArtifactViewerComponent
       this.session.Destroy();
       this.session = null;
     }
+    this.Collaborators = [];
+    this.CollaborationStatus = 'local';
     this.liveSyncUnavailable = false;
   }
 

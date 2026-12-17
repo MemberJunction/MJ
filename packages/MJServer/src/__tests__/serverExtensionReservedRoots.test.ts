@@ -32,6 +32,8 @@ describe('coreReservedServerExtensionRoots', () => {
             exportedStringConst('auth/AuthProviderCatalogRouter.ts', 'AUTH_CATALOG_MOUNT_PATH'),
             exportedStringConst('auth/magicLink/MagicLinkRouter.ts', 'MAGIC_LINK_MOUNT_PATH'),
             exportedStringConst('realtimeWidget/WidgetRouter.ts', 'WIDGET_MOUNT_PATH'),
+            exportedStringConst('visitors/EngagementBeaconRouter.ts', 'ENGAGEMENT_BEACON_MOUNT_PATH'),
+            exportedStringConst('pages/PagesEdgeRouter.ts', 'PAGES_MOUNT_PATH'),
         ]);
     });
 
@@ -43,9 +45,12 @@ describe('coreReservedServerExtensionRoots', () => {
                 '/auth',
                 '/magic-link',
                 '/widget',
+                '/engagement',
+                '/pages',
                 '/healthcheck',
                 '/esignature',
                 '/media',
+                '/livekit',
                 '/oauth',
                 '/health',
                 '/realtime',
@@ -61,7 +66,10 @@ describe('coreReservedServerExtensionRoots', () => {
         expect(validateServerExtensionRootPath('/Healthcheck', extra)).toMatch(/reserved prefix/);
         expect(validateServerExtensionRootPath('/esignature', extra)).toMatch(/reserved prefix/);
         expect(validateServerExtensionRootPath('/media', extra)).toMatch(/reserved prefix/);
+        expect(validateServerExtensionRootPath('/livekit', extra)).toMatch(/reserved prefix/);
         expect(validateServerExtensionRootPath('/widget', extra)).toMatch(/reserved prefix/);
+        expect(validateServerExtensionRootPath('/engagement', extra)).toMatch(/reserved prefix/);
+        expect(validateServerExtensionRootPath('/Engagement/events', extra)).toMatch(/reserved prefix/);
         expect(validateServerExtensionRootPath('/realtime', extra)).toMatch(/reserved prefix/);
         expect(validateServerExtensionRootPath('/realtime-proxy', extra)).toMatch(/reserved prefix/);
         expect(validateServerExtensionRootPath('/Realtime', extra)).toMatch(/reserved prefix/);

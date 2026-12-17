@@ -107,6 +107,14 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="DefaultMessaging"
+            Type="checkbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
 
     </mj-collapsible-panel>
 
@@ -239,6 +247,31 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJScopedNotificationConfigs', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Scoped Notification Targets Section -->
+    <mj-collapsible-panel
+        SectionKey="mJScopedNotificationTargets"
+        SectionName="Scoped Notification Targets"
+        Icon="fa-solid fa-bullhorn"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJScopedNotificationTargets')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Scoped Notification Targets','NotificationTypeID')"
+                [NewRecordValues]="NewRecordValues('MJ: Scoped Notification Targets','NotificationTypeID')"
+                [AllowLoad]="IsSectionExpanded('mJScopedNotificationTargets')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJScopedNotificationTargets', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

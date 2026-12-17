@@ -1,4 +1,4 @@
-import { Component, ElementRef, EventEmitter, HostListener, Input, Output, OnDestroy, AfterViewInit, AfterViewChecked, ChangeDetectorRef, NgZone, TemplateRef, ViewChild, inject } from '@angular/core';
+import { afterNextRender, Injector, Component, ElementRef, EventEmitter, HostListener, Input, Output, OnDestroy, AfterViewInit, AfterViewChecked, ChangeDetectorRef, NgZone, TemplateRef, ViewChild, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Subscription } from 'rxjs';
 import type { RealtimeOutputMode } from '@memberjunction/ai';
@@ -30,8 +30,9 @@ import {
   type RealtimeMicrophoneState,
   type INotetakerAudioTap,
 } from '@memberjunction/realtime-runtime';
-import { MJAlertComponent } from '@memberjunction/ng-ui-components';
+import { MJAlertComponent, MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { RealtimeSessionService } from '../../services/realtime-session.service';
+import { RealtimeTabControlService } from '../../services/realtime-tab-control.service';
 import { ParsedDelegationArtifact } from '@memberjunction/realtime-runtime';
 import { BuildReviewThreadItems, RealtimeSessionReview, RealtimeSessionReviewTurn } from '../../services/realtime-session-review.service';
 import { RealtimeSessionState } from './realtime-session-state';
@@ -43,7 +44,7 @@ import { RealtimeComposerComponent } from './realtime-composer.component';
 import { RealtimeSurfaceTabsComponent, RealtimeChannelSlot } from './realtime-surface-tabs.component';
 import { RealtimeSurfaceStageModel } from './realtime-surface-stage.model';
 import { AgentOrbStateFor, RealtimeAgentOrbComponent, type RealtimeAgentOrbState } from './realtime-agent-orb.component';
-import { IsNarrowRealtimeViewport } from './capture/realtime-capture-channel';
+import { IsNarrowRealtimeViewport, REALTIME_SCREEN_SHARE_CHANNEL_NAME, RealtimeScreenShareChannel } from './capture/realtime-capture-channel';
 import { RealtimeCameraCheckCardComponent } from './capture/realtime-camera-check-card.component';
 import { SURFACE_PIP_PREF_KEY, SURFACE_PLACEMENT_PREF_KEY } from './realtime-surface-placement-prefs';
 import { RealtimeChannelPaneComponent } from './channels/realtime-channel-pane.component';
@@ -223,7 +224,8 @@ export interface RealtimeAvatarCaption {
     RealtimeMediaSurfaceComponent,
     RemoteBrowserSurfaceComponent,
     MJStorageMediaPlayerComponent,
-    MJAlertComponent
+    MJAlertComponent,
+    MJButtonDirective
   ],
   templateUrl: './realtime-session-overlay.component.html',
   styleUrl: './realtime-session-overlay.component.css'
@@ -559,6 +561,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   @Output() ControlInvoked = new EventEmitter<RealtimeControlId>();
 
   private realtime = inject(RealtimeSessionService);
+  public readonly TabControl = inject(RealtimeTabControlService);
   private cdr = inject(ChangeDetectorRef);
 
   /**
@@ -1003,7 +1006,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
       this.realtime.VideoSources$.subscribe(sources => { this.VideoSources = sources; this.cdr.markForCheck(); }),
       // The camera and screen share, and which of them the call offers: the composer's Camera and Share follow both.
       this.realtime.Captures$.subscribe(states => this.onCapturesChanged(states)),
-      this.realtime.CaptureOffers$.subscribe(offers => { this.CaptureOffers = offers; this.cdr.markForCheck(); }),
+      this.realtime.CaptureOffers$.subscribe(offers => { this.CaptureOffers = offers; this.recomputeUi(); }),
       // The call's microphone and the ones it can move to: the composer's device menu lists them.
       this.realtime.Microphone$.subscribe(microphone => this.onMicrophoneChanged(microphone)),
       // The panels of the page on screen, which the Share menu offers under "This panel"; a shared one that goes away
@@ -1179,6 +1182,27 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
       this.startPanelShare(request.PanelKey);
     }
     this.ControlInvoked.emit('share');
+  }
+
+  /** Only an active share in PiP has a compact alternative. A permission request must always remain visible. */
+  public get ScreenSharePip(): RealtimeScreenShareChannel | null {
+    if (this.IsReviewing || this.Ui.surfaceOnly || this.ChannelFocusMode || this.CaptureStates.Screen.Status !== 'on'
+        || this.SurfaceStage.Placements.get(REALTIME_SCREEN_SHARE_CHANNEL_NAME) !== 'pip') return null;
+    const channel = this.SurfaceStage.PluginFor(REALTIME_SCREEN_SHARE_CHANNEL_NAME);
+    return channel instanceof RealtimeScreenShareChannel ? channel : null;
+  }
+
+  private readonly injector = inject(Injector);
+
+  /** Both actions replace their button. Move focus to its counterpart after the stage has rendered. */
+  public SetSharePreviewMinimized(minimized: boolean): void {
+    const share = this.ScreenSharePip;
+    if (!share) return;
+    share.Model.PreviewMinimized = minimized;
+    afterNextRender(() => {
+      const host: HTMLElement = this.hostRef.nativeElement;
+      host.querySelector<HTMLButtonElement>(minimized ? '.share-preview-restore' : '.share-preview-minimize')?.focus({ preventScroll: true });
+    }, { injector: this.injector });
   }
 
   /** The composer's Stop sharing. */
@@ -1376,7 +1400,8 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    * inputs layered ON TOP, so a dedicated `@Input()` always wins over its bag entry.
    */
   private get mergedUiInputs(): RealtimeUiInputs {
-    return { ...(this._uiConfigBag ?? {}), ...this._uiInputs };
+    const inputs = { ...(this._uiConfigBag ?? {}), ...this._uiInputs };
+    return this.realtime?.SupportsTextInput === false ? { ...inputs, allowTyping: false } : inputs;
   }
 
   /**

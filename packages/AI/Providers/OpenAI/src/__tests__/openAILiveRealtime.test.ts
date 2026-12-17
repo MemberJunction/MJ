@@ -84,6 +84,29 @@ describe('OpenAILiveRealtime Driver & Session', () => {
         expect(instance).toBeInstanceOf(OpenAILiveRealtime);
     });
 
+    it('passes authorization in the second argument of the native Node WebSocket constructor', async () => {
+        const socket = new MockLiveWebSocket();
+        const opened = vi.fn(function (_url: string, _options: { headers: Record<string, string> }) {
+            return socket;
+        });
+        vi.stubGlobal('WebSocket', opened);
+        try {
+            const driver = new OpenAILiveRealtime('test-key');
+            const starting = driver.StartSession({ Model: 'gpt-live-1', SystemPrompt: 'Hello' });
+            socket.triggerOpen();
+            socket.triggerMessage(JSON.stringify({ type: 'session.started', session_id: 'live-test' }));
+            const session = await starting;
+            const closing = session.Close();
+            socket.triggerMessage(JSON.stringify({ type: 'session.closed' }));
+            await closing;
+            expect(opened).toHaveBeenCalledWith('wss://api.openai.com/v1/live/sessions', {
+                headers: { Authorization: 'Bearer test-key' },
+            });
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('performs handshake by sending session.start on open and resolving on session.started', async () => {
         const driver = new TestableOpenAILiveRealtime('test-key');
         const params: RealtimeSessionParams = {
@@ -662,7 +685,7 @@ describe('OpenAILiveRealtime Driver & Session', () => {
         expect((audioCfg.output as Record<string, unknown>).voice).toBe('echo');
 
         // Test SDP broker exchange
-        const result = await driver.ExchangeWebRtcSdp('v=0\r\no=local_offer_sdp', clientConfig.SessionConfig as Record<string, unknown>);
+        const result = await driver.ExchangeWebRtcSdp('v=0\r\no=local_offer_sdp', clientConfig.SessionConfig);
         expect(result.sessionId).toBe('live_sess_broker_1');
         expect(result.answerSdp).toBe('v=0\r\no=mock_answer_sdp');
         expect(result.prebillSeconds).toBe(15);

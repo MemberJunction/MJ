@@ -87,6 +87,10 @@ export type {
     LiveKitClientTokenResult,
     StartLiveKitAgentRoomSessionInput,
     LiveKitAgentRoomSessionResult,
+    LiveKitRoomAgentInfo,
+    LiveKitRecordingMode,
+    LiveKitRecordingOptions,
+    LiveKitRecordingStorageStatus,
     LiveKitRecordingResult,
     LiveKitAgentVisionResult,
     LiveKitRoomTurnState,
@@ -99,6 +103,7 @@ export type {
 } from './graphQLLiveKitClient';
 export { GraphQLHandoffClient } from './graphQLHandoffClient';
 export type {
+    HandoffContext,
     HandoffOfferInfo,
     HandoffOfferStatus,
     HandoffOfferChange,
@@ -186,6 +191,7 @@ export type {
 
 export { GraphQLMeetingClient } from './graphQLMeetingClient';
 export type {
+  GraphQLMeetingExecutor,
   MeetingInfo,
   MeetingParticipantInfo,
   DialInPhoneNumberInfo,
@@ -194,7 +200,37 @@ export type {
   UpdateMeetingInput,
   RSVPMeetingInput,
   MeetingResult,
+  MeetingRecordingSegmentInfo,
   StartMeetingResult,
+  MeetingChatAttachmentInfo,
+  MeetingChatMessageInfo,
+  SendMeetingChatMessageInput,
+  SendMeetingChatMessageResult,
+  ToggleMeetingChatReactionInput,
+  UpdateMeetingChatPolicyInput,
+  MeetingCaptionsResult,
+  CreateInstantMeetingInput,
+  ModerationActionResult,
+  MuteAllFailedIdentityInfo,
+  MuteAllResult,
+  PromoteToCoHostInput,
+  HostMuteParticipantInput,
+  RemoveAndBanParticipantInput,
+  LockMeetingInput,
+  SetParticipantScreenShareInput,
+  UpdateMeetingScreenSharePolicyInput,
+  WaitingRoomLobbyMessageInfo,
+  WaitingRoomEntryInfo,
+  GuestMeetingPreviewInfo,
+  GuestMeetingSessionResult,
+  WaitingRoomAdmissionResult,
+  CreateMeetingGuestInviteInput,
+  CreateMeetingGuestInviteResult,
+  StartGuestMeetingSessionInput,
+  RequestWaitingRoomAdmissionInput,
+  PollGuestAdmissionInput,
+  PostWaitingRoomLobbyMessageInput,
+  DecideWaitingRoomEntryInput,
 } from './graphQLMeetingClient';
 
 export { ClientTabInvalidationMultiplexer } from './ClientTabInvalidationMultiplexer';

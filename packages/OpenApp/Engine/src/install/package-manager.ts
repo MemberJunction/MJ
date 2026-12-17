@@ -435,6 +435,7 @@ function BuildPackageInstallPlan(
   // is a single literal element that a shell can never interpret (B40). On Windows the
   // package-manager binaries are `.cmd` shims, which only resolve when the name carries the extension.
   const argv: string[] = ['install'];
+  if (pm === 'pnpm') argv.push('--no-frozen-lockfile');
   if (pm === 'npm' && !verbose) argv.push('--loglevel=warn');
   if (isCustomRegistry) argv.push(`--registry=${registryUrl}`);
   // All package managers natively read .npmrc / .pnpmrc / .yarnrc.yml for scoped registries,
