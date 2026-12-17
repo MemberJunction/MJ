@@ -813,6 +813,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     const pinned = this.RailPinnedViews;
     this.navigationService.SetAgentContext(this, {
       ...context,
+      Workspace: this.ViewWorkspaceRef?.AgentSummary,
       SavedViewsLoading: this.savedViewsLoading,
       SavedViewCount: this.AccessibleSavedViews.length,
       VisibleSavedViews: DescribeSavedViews(visible),
