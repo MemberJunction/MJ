@@ -17,6 +17,9 @@ export const DEFAULT_KEYCHAIN_SESSION_KEY = 'mj-desktop-auth-session';
 const PKCE_VERIFIER_BYTE_LENGTH = 32; // 256 bits of CSPRNG entropy per RFC 7636 §4.1
 const PKCE_STATE_BYTE_LENGTH = 16; // 128-bit CSRF state nonce for OAuth authorization redirects
 const DEFAULT_CLOCK_SKEW_MS = 30_000; // 30s expiration safety buffer before treating access token as expired
+const DEFAULT_PKCE_FLOW_TTL_MS = 10 * 60 * 1000; // 10-minute expiration window for in-flight OAuth PKCE redirects
+const DEFAULT_PKCE_REDIRECT_URI = 'mj://auth/callback';
+const DEFAULT_PKCE_SCOPE = 'openid profile email';
 
 /** Supported OIDC / OAuth2 identity providers in DesktopApp. */
 export type DesktopAuthProvider = 'auth0' | 'entra' | 'oidc';
@@ -30,9 +33,38 @@ export interface ShellAuthSession {
     TokenType?: string;
     Scope?: string;
     Provider: DesktopAuthProvider;
+    ServerUrl?: string;
     UserId?: string;
     Email?: string;
     IssuedAtEpochMs?: number;
+}
+
+/** Input parameters for starting a main-process OIDC + PKCE login flow. */
+export interface DesktopPkceStartRequest {
+    readonly ClientId: string;
+    readonly ServerUrl: string;
+    readonly Provider: DesktopAuthProvider;
+    readonly Issuer?: string;
+    readonly AuthorizationEndpoint?: string;
+    readonly TokenEndpoint?: string;
+    readonly RedirectUri?: string;
+    readonly Scope?: string;
+    readonly Audience?: string;
+}
+
+/** Callback payload parsed from an `mj://auth/callback` OS deep link. */
+export interface DesktopPkceCallbackInput {
+    readonly Code?: string;
+    readonly State?: string;
+    readonly Error?: string;
+    readonly ErrorDescription?: string;
+}
+
+/** Result returned to main process when initiating an interactive PKCE browser redirect. */
+export interface InteractivePkceStartResult {
+    readonly AuthorizationUrl: string;
+    readonly Provider: DesktopAuthProvider;
+    readonly ServerUrl: string;
 }
 
 /** Input parameters for constructing an OAuth 2.0 Authorization Code + PKCE request. */
@@ -63,6 +95,7 @@ export interface PkceExchangeParams {
     ExpectedState: string;
     ReceivedState: string;
     Provider: DesktopAuthProvider;
+    ServerUrl?: string;
 }
 
 /** Minimal fetch seam for PKCE token exchange without requiring live network calls in tests. */
@@ -74,6 +107,9 @@ export interface AuthHttpResponse {
 
 /** Injectable HTTP transport used by {@link KeychainAuthAdapter.CompletePkceExchange}. */
 export type AuthHttpClient = (url: string, init: { Method: 'POST'; Headers: Record<string, string>; Body: string }) => Promise<AuthHttpResponse>;
+
+/** Injectable HTTP GET transport used for OIDC discovery (`/.well-known/openid-configuration`). */
+export type AuthDiscoveryHttpClient = (url: string) => Promise<AuthHttpResponse>;
 
 /** Unified cross-shell authentication session adapter contract. */
 export interface ShellAuthAdapter {
@@ -93,6 +129,7 @@ export interface KeychainAuthAdapterOptions {
     readonly StorageKey?: string;
     readonly Now?: () => number;
     readonly HttpClient?: AuthHttpClient;
+    readonly DiscoveryHttpClient?: AuthDiscoveryHttpClient;
 }
 
 /** Error raised when OS keychain encryption is unavailable or a session payload fails validation. */
@@ -124,6 +161,22 @@ export function CreatePkcePair(): { CodeVerifier: string; CodeChallenge: string 
     return { CodeVerifier: codeVerifier, CodeChallenge: codeChallenge };
 }
 
+interface PendingPkceFlow {
+    readonly State: string;
+    readonly CodeVerifier: string;
+    readonly TokenEndpoint: string;
+    readonly ClientId: string;
+    readonly RedirectUri: string;
+    readonly Provider: DesktopAuthProvider;
+    readonly ServerUrl: string;
+    readonly CreatedAtEpochMs: number;
+}
+
+/** Validates and normalizes an MJAPI server URL (`https://` or loopback `http://`). */
+export function ValidateDesktopServerUrl(rawUrl: string): string {
+    return parseHttpsOrLoopbackUrl(rawUrl, 'ServerUrl').toString();
+}
+
 /**
  * Electron OS Keychain implementation of {@link ShellAuthAdapter} (`Platform: 'desktop'`).
  *
@@ -139,6 +192,8 @@ export class KeychainAuthAdapter implements ShellAuthAdapter {
     private readonly storageKey: string;
     private readonly now: () => number;
     private readonly httpClient: AuthHttpClient;
+    private readonly discoveryHttpClient: AuthDiscoveryHttpClient;
+    private readonly pendingPkceFlows = new Map<string, PendingPkceFlow>();
 
     constructor(options: KeychainAuthAdapterOptions) {
         this.safeStorage = options.SafeStorage;
@@ -146,6 +201,7 @@ export class KeychainAuthAdapter implements ShellAuthAdapter {
         this.storageKey = options.StorageKey ?? DEFAULT_KEYCHAIN_SESSION_KEY;
         this.now = options.Now ?? (() => Date.now());
         this.httpClient = options.HttpClient ?? defaultAuthHttpClient;
+        this.discoveryHttpClient = options.DiscoveryHttpClient ?? defaultAuthDiscoveryHttpClient;
     }
 
     /** Decrypts and validates the persisted PKCE session from OS keychain storage. */
@@ -222,6 +278,91 @@ export class KeychainAuthAdapter implements ShellAuthAdapter {
         };
     }
 
+    /**
+     * Resolves OIDC authorization & token endpoints, generates RFC 7636 PKCE S256 + CSRF `state`,
+     * and retains the ephemeral `CodeVerifier` strictly inside main-process memory until
+     * {@link HandleAuthCallback} completes the code exchange.
+     */
+    public async BeginInteractivePkceLogin(request: DesktopPkceStartRequest): Promise<InteractivePkceStartResult> {
+        this.pruneExpiredPkceFlows();
+        const clientId = request.ClientId.trim();
+        if (!clientId) {
+            throw new KeychainAuthError('ClientId is required to start OAuth PKCE login.');
+        }
+        const serverUrl = ValidateDesktopServerUrl(request.ServerUrl);
+        const redirectUri = validatePkceRedirectUri(request.RedirectUri ?? DEFAULT_PKCE_REDIRECT_URI);
+        const scope = request.Scope?.trim() || DEFAULT_PKCE_SCOPE;
+        const endpoints = await this.resolveOidcEndpoints(request);
+
+        const pkce = await this.StartPkceLogin({
+            AuthorizationEndpoint: endpoints.AuthorizationEndpoint,
+            ClientId: clientId,
+            RedirectUri: redirectUri,
+            Scope: scope,
+            Provider: request.Provider,
+            Audience: request.Audience,
+        });
+
+        this.pendingPkceFlows.set(pkce.State, {
+            State: pkce.State,
+            CodeVerifier: pkce.CodeVerifier,
+            TokenEndpoint: endpoints.TokenEndpoint,
+            ClientId: clientId,
+            RedirectUri: redirectUri,
+            Provider: request.Provider,
+            ServerUrl: serverUrl,
+            CreatedAtEpochMs: this.now(),
+        });
+
+        return {
+            AuthorizationUrl: pkce.AuthorizationUrl,
+            Provider: request.Provider,
+            ServerUrl: serverUrl,
+        };
+    }
+
+    /**
+     * Completes an in-flight interactive PKCE flow upon receiving an `mj://auth/callback` deep link.
+     * Consumes the pending CSRF `State` entry (single-use), exchanges the code with `code_verifier`,
+     * and persists the resulting session + `ServerUrl` in Electron `safeStorage`.
+     */
+    public async HandleAuthCallback(callback: DesktopPkceCallbackInput): Promise<ShellAuthSession> {
+        this.pruneExpiredPkceFlows();
+        const state = callback.State?.trim() ?? '';
+        if (callback.Error) {
+            if (state) {
+                this.pendingPkceFlows.delete(state);
+            }
+            const desc = callback.ErrorDescription ? `: ${callback.ErrorDescription}` : '';
+            throw new KeychainAuthError(`OAuth provider rejected sign-in (${callback.Error}${desc}).`);
+        }
+        if (!state) {
+            throw new KeychainAuthError('OAuth callback is missing required CSRF state parameter.');
+        }
+        const pending = this.pendingPkceFlows.get(state);
+        if (!pending) {
+            throw new KeychainAuthError('OAuth callback state is unknown or expired; rejecting exchange.');
+        }
+        this.pendingPkceFlows.delete(state);
+
+        const code = callback.Code?.trim() ?? '';
+        if (!code) {
+            throw new KeychainAuthError('OAuth callback is missing required authorization code.');
+        }
+
+        return this.CompletePkceExchange({
+            TokenEndpoint: pending.TokenEndpoint,
+            ClientId: pending.ClientId,
+            RedirectUri: pending.RedirectUri,
+            Code: code,
+            CodeVerifier: pending.CodeVerifier,
+            ExpectedState: pending.State,
+            ReceivedState: state,
+            Provider: pending.Provider,
+            ServerUrl: pending.ServerUrl,
+        });
+    }
+
     /** Validates OAuth state, exchanges the authorization code with PKCE verifier, and persists via safeStorage. */
     public async CompletePkceExchange(params: PkceExchangeParams): Promise<ShellAuthSession> {
         if (!params.ExpectedState || params.ExpectedState !== params.ReceivedState) {
@@ -230,6 +371,7 @@ export class KeychainAuthAdapter implements ShellAuthAdapter {
         if (!params.Code.trim() || !params.CodeVerifier.trim()) {
             throw new KeychainAuthError('PKCE authorization code and codeVerifier are required.');
         }
+        const validatedServerUrl = params.ServerUrl ? ValidateDesktopServerUrl(params.ServerUrl) : undefined;
 
         const tokenUrl = parseHttpsOrLoopbackUrl(params.TokenEndpoint, 'TokenEndpoint');
         const body = new URLSearchParams({
@@ -270,10 +412,73 @@ export class KeychainAuthAdapter implements ShellAuthAdapter {
             TokenType: typeof tokenTypeRaw === 'string' ? tokenTypeRaw : 'Bearer',
             Scope: typeof scopeRaw === 'string' ? scopeRaw : undefined,
             Provider: params.Provider,
+            ...(validatedServerUrl ? { ServerUrl: validatedServerUrl } : {}),
             IssuedAtEpochMs: issuedAt,
         };
         await this.SaveSession(session);
         return session;
+    }
+
+    private async resolveOidcEndpoints(
+        request: DesktopPkceStartRequest
+    ): Promise<{ AuthorizationEndpoint: string; TokenEndpoint: string }> {
+        if (request.AuthorizationEndpoint && request.TokenEndpoint) {
+            return {
+                AuthorizationEndpoint: parseHttpsOrLoopbackUrl(request.AuthorizationEndpoint, 'AuthorizationEndpoint').toString(),
+                TokenEndpoint: parseHttpsOrLoopbackUrl(request.TokenEndpoint, 'TokenEndpoint').toString(),
+            };
+        }
+        const rawIssuer = request.Issuer?.trim();
+        if (!rawIssuer) {
+            throw new KeychainAuthError('OAuth PKCE login requires either Issuer or explicit AuthorizationEndpoint and TokenEndpoint.');
+        }
+        const issuerUrl = parseHttpsOrLoopbackUrl(rawIssuer, 'Issuer');
+        const baseIssuer = issuerUrl.toString().replace(/\/+$/, '');
+        const discovered = await this.tryDiscoverOidcEndpoints(baseIssuer);
+        if (discovered) {
+            return {
+                AuthorizationEndpoint: request.AuthorizationEndpoint
+                    ? parseHttpsOrLoopbackUrl(request.AuthorizationEndpoint, 'AuthorizationEndpoint').toString()
+                    : discovered.AuthorizationEndpoint,
+                TokenEndpoint: request.TokenEndpoint
+                    ? parseHttpsOrLoopbackUrl(request.TokenEndpoint, 'TokenEndpoint').toString()
+                    : discovered.TokenEndpoint,
+            };
+        }
+        return deriveFallbackProviderEndpoints(baseIssuer, request.Provider);
+    }
+
+    private async tryDiscoverOidcEndpoints(
+        baseIssuer: string
+    ): Promise<{ AuthorizationEndpoint: string; TokenEndpoint: string } | null> {
+        const discoveryUrl = `${baseIssuer}/.well-known/openid-configuration`;
+        try {
+            const response = await this.discoveryHttpClient(discoveryUrl);
+            if (!response.Ok) {
+                return null;
+            }
+            const doc = await response.Json();
+            const authEp = Reflect.get(doc, 'authorization_endpoint');
+            const tokenEp = Reflect.get(doc, 'token_endpoint');
+            if (typeof authEp === 'string' && typeof tokenEp === 'string') {
+                return {
+                    AuthorizationEndpoint: parseHttpsOrLoopbackUrl(authEp, 'authorization_endpoint').toString(),
+                    TokenEndpoint: parseHttpsOrLoopbackUrl(tokenEp, 'token_endpoint').toString(),
+                };
+            }
+            return null;
+        } catch {
+            return null;
+        }
+    }
+
+    private pruneExpiredPkceFlows(): void {
+        const cutoff = this.now() - DEFAULT_PKCE_FLOW_TTL_MS;
+        for (const [state, flow] of this.pendingPkceFlows.entries()) {
+            if (flow.CreatedAtEpochMs < cutoff) {
+                this.pendingPkceFlows.delete(state);
+            }
+        }
     }
 
     private assertEncryptionAvailable(): void {
@@ -301,6 +506,48 @@ async function defaultAuthHttpClient(
     };
 }
 
+async function defaultAuthDiscoveryHttpClient(url: string): Promise<AuthHttpResponse> {
+    const res = await fetch(url, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+    });
+    return {
+        Ok: res.ok,
+        Status: res.status,
+        Json: async () => (await res.json()) as JsonObject,
+    };
+}
+
+function validatePkceRedirectUri(rawRedirect: string): string {
+    const trimmed = rawRedirect.trim();
+    if (trimmed !== DEFAULT_PKCE_REDIRECT_URI) {
+        throw new KeychainAuthError(`Unsupported desktop PKCE RedirectUri "${rawRedirect}"; expected "${DEFAULT_PKCE_REDIRECT_URI}".`);
+    }
+    return trimmed;
+}
+
+function deriveFallbackProviderEndpoints(
+    baseIssuer: string,
+    provider: DesktopAuthProvider
+): { AuthorizationEndpoint: string; TokenEndpoint: string } {
+    if (provider === 'entra' || /\/v2\.0$/i.test(baseIssuer)) {
+        const tenantBase = baseIssuer.replace(/\/v2\.0$/i, '');
+        return {
+            AuthorizationEndpoint: `${tenantBase}/oauth2/v2.0/authorize`,
+            TokenEndpoint: `${tenantBase}/oauth2/v2.0/token`,
+        };
+    }
+    if (provider === 'auth0') {
+        return {
+            AuthorizationEndpoint: `${baseIssuer}/authorize`,
+            TokenEndpoint: `${baseIssuer}/oauth/token`,
+        };
+    }
+    throw new KeychainAuthError(
+        `OIDC discovery failed for issuer "${baseIssuer}" and explicit AuthorizationEndpoint/TokenEndpoint were not provided.`
+    );
+}
+
 function parseHttpsOrLoopbackUrl(raw: string, label: string): URL {
     let parsed: URL;
     try {
@@ -308,7 +555,8 @@ function parseHttpsOrLoopbackUrl(raw: string, label: string): URL {
     } catch {
         throw new KeychainAuthError(`Invalid ${label} URL "${raw}".`);
     }
-    const isLoopback = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+    const isLoopback =
+        parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]';
     if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
         throw new KeychainAuthError(`${label} must use https:// (or loopback http://localhost).`);
     }
@@ -322,6 +570,12 @@ function isValidShellAuthSession(value: RuntimeValue): value is ShellAuthSession
     const accessToken = Reflect.get(value, 'AccessToken');
     const expiresAt = Reflect.get(value, 'ExpiresAtEpochMs');
     const provider = Reflect.get(value, 'Provider');
+    const serverUrl = Reflect.get(value, 'ServerUrl');
+    if (serverUrl !== undefined) {
+        if (typeof serverUrl !== 'string' || !isValidHttpsOrLoopbackUrl(serverUrl)) {
+            return false;
+        }
+    }
     return (
         typeof accessToken === 'string' &&
         accessToken.trim().length > 0 &&
@@ -329,6 +583,15 @@ function isValidShellAuthSession(value: RuntimeValue): value is ShellAuthSession
         Number.isFinite(expiresAt) &&
         (provider === 'auth0' || provider === 'entra' || provider === 'oidc')
     );
+}
+
+function isValidHttpsOrLoopbackUrl(raw: string): boolean {
+    try {
+        parseHttpsOrLoopbackUrl(raw, 'ServerUrl');
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 function parseSessionJson(rawJson: string): ShellAuthSession | null {

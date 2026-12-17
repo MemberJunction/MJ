@@ -15,6 +15,7 @@ import {
     SafeHasOwnProperty,
 } from '../renderer/desktop-shell-host.js';
 import {
+    FakeApplicationMenuHost,
     FakeAutoUpdaterHost,
     FakeBrowserWindowFactory,
     FakeElectronAppHost,
@@ -61,6 +62,7 @@ describe('DesktopAppShell orchestration, shortcuts, tear-offs & repository compl
         const safeStorage = new FakeSafeStorageHost(true);
         const autoUpdater = new FakeAutoUpdaterHost();
         const trayHost = new FakeTrayHost();
+        const menuHost = new FakeApplicationMenuHost();
         const notificationFactory = new FakeNotificationFactory();
         const shellExternal = new FakeShellExternalHost();
 
@@ -117,6 +119,7 @@ describe('DesktopAppShell orchestration, shortcuts, tear-offs & repository compl
             DeepLinkRouter: deepLinkRouter,
             TrayController: trayController,
             PinnedWidgetsManager: pinnedWidgetsManager,
+            MenuHost: menuHost,
         });
         shellRef = shell;
 
@@ -125,6 +128,14 @@ describe('DesktopAppShell orchestration, shortcuts, tear-offs & repository compl
         expect(shortcutManager.DisplayLabel).toBe('Option+Space');
         expect(shortcutManager.IsRegistered).toBe(true);
         expect(shell.MainWindow).toBeTruthy();
+        expect(menuHost.GetApplicationMenuLabels()).toEqual([
+            'MemberJunction',
+            'File',
+            'Edit',
+            'View',
+            'Window',
+            'Help',
+        ]);
 
         // Trigger Option+Space global shortcut -> creates & shows floating Quick Summon Chat + Voice window
         shortcutHost.Trigger('Alt+Space');
@@ -133,11 +144,17 @@ describe('DesktopAppShell orchestration, shortcuts, tear-offs & repository compl
         expect(shell.QuickSummonWindow?.IsVisible()).toBe(true);
         expect(shell.CurrentNavigation.VoiceSessionActive).toBe(true);
 
-        // Tear off a Card Grid Dashboard window (and verify duplicate tear-off focuses existing)
+        // Tear off a Card Grid Dashboard window (and verify duplicate tear-off focuses existing + hash route)
         const dashWin1 = await shell.TearOffDashboard('dash-revenue', { Title: 'Revenue Ops' });
         const dashWin2 = await shell.TearOffDashboard('dash-revenue');
         expect(dashWin1).toBe(dashWin2);
         expect(shell.OpenDashboardWindows.size).toBe(1);
+        expect((dashWin1 as { LoadedUrls?: string[] }).LoadedUrls?.[0]).toContain('#/tearoff/dashboard/dash-revenue');
+
+        // Deep link mj://app/northstar-ops routes cleanly
+        await deepLinkRouter.HandleIncomingUrl('mj://app/northstar-ops');
+        expect(shell.CurrentNavigation.Route).toBe('explorer');
+        expect(shell.CurrentNavigation.AppSlug).toBe('northstar-ops');
 
         // Route RecordOpenRequested from Pinned Widget -> focuses main shell on Explorer record
         await shell.OpenRecord({
@@ -152,6 +169,18 @@ describe('DesktopAppShell orchestration, shortcuts, tear-offs & repository compl
         await deepLinkRouter.HandleIncomingUrl('mj://chat/conv-55');
         expect(shell.CurrentNavigation.Route).toBe('chat');
         expect(shell.CurrentNavigation.ChatConversationId).toBe('conv-55');
+
+        // P2-2: mj://dashboard/:id?tearOff=true spawns a tear-off window without changing MainWindow's active route
+        await deepLinkRouter.HandleIncomingUrl('mj://dashboard/ops-live?tearOff=true');
+        expect(shell.OpenDashboardWindows.has('ops-live')).toBe(true);
+        expect(shell.CurrentNavigation.Route).toBe('chat');
+        expect(shell.CurrentNavigation.ChatConversationId).toBe('conv-55');
+
+        // P2-2: mj://record/:entity/:id passes raw RecordKey without hardcoding fieldName: 'ID'
+        await deepLinkRouter.HandleIncomingUrl('mj://record/CustomOrders/ORD-7788');
+        expect(shell.CurrentNavigation.Route).toBe('explorer');
+        expect(shell.CurrentNavigation.EntityName).toBe('CustomOrders');
+        expect(shell.CurrentNavigation.RecordKey).toBe('ORD-7788');
 
         // Snapshot includes main window + torn-off dashboard
         const snap = shell.CaptureWorkspaceSnapshot();
@@ -186,7 +215,10 @@ describe('DesktopAppShell orchestration, shortcuts, tear-offs & repository compl
     });
 
     it('enforces AC-DESK-6: zero any, zero lazy unknown, zero localStorage, zero hardcoded colors, and zero trademarks', () => {
-        const srcFiles = collectTextFiles(join(pkgRoot, 'src'));
+        const srcFiles = [
+            ...collectTextFiles(join(pkgRoot, 'src')),
+            ...collectTextFiles(join(pkgRoot, 'renderer-app')),
+        ];
         const nonTestTsFiles = srcFiles.filter((f) => f.endsWith('.ts') && !f.includes('__tests__'));
 
         for (const file of nonTestTsFiles) {

@@ -7,7 +7,7 @@
  * strict path-traversal rejection, and cryptographic Subresource Integrity verification.
  */
 
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path, { dirname, extname, join, resolve, type PlatformPath } from 'node:path';
 import {
@@ -39,8 +39,17 @@ export const DESKTOP_ASSET_BASE_URL = 'app://mj-libs' as const;
 /** Allowed logical hostnames under the `app://` protocol scheme. */
 export const DEFAULT_ALLOWED_APP_HOSTS: readonly string[] = ['mj-libs', 'mj-shell'];
 
+/** Logical host under `app://` that serves static runtime libraries and styles (never shell HTML). */
+export const APP_LIBS_HOST = 'mj-libs' as const;
+
 /** Logical host under `app://` that serves desktop shell documents requiring strict CSP headers. */
 export const APP_SHELL_HOST = 'mj-shell' as const;
+
+/**
+ * Restrictive Content-Security-Policy header injected on all `app://mj-libs` responses so
+ * static asset URLs can never execute scripts or render interactive documents if navigated to.
+ */
+export const DEFAULT_LIBS_CONTENT_SECURITY_POLICY = "default-src 'none'; sandbox";
 
 /**
  * Strict Content-Security-Policy header injected on `app://mj-shell` responses.
@@ -50,9 +59,11 @@ export const DEFAULT_SHELL_CONTENT_SECURITY_POLICY = [
     "default-src 'self' app://mj-shell app://mj-libs",
     "script-src 'self' app://mj-shell app://mj-libs",
     "style-src 'self' 'unsafe-inline' app://mj-shell app://mj-libs",
-    "img-src 'self' app://mj-shell app://mj-libs data:",
+    "img-src 'self' app://mj-shell app://mj-libs data: blob: https: http://localhost:* http://127.0.0.1:*",
     "font-src 'self' app://mj-shell app://mj-libs data:",
-    "connect-src 'self' app://mj-shell app://mj-libs",
+    "media-src 'self' app://mj-shell app://mj-libs blob: https:",
+    "connect-src 'self' app://mj-shell app://mj-libs https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*",
+    "worker-src 'self' blob: app://mj-shell app://mj-libs",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
@@ -72,13 +83,22 @@ const MIME_TYPES_BY_EXTENSION: Readonly<Record<string, string>> = {
     '.html': 'text/html; charset=utf-8',
     '.svg': 'image/svg+xml',
     '.png': 'image/png',
+    '.ico': 'image/x-icon',
+    '.webp': 'image/webp',
+    '.woff': 'font/woff',
     '.woff2': 'font/woff2',
+    '.ttf': 'font/ttf',
+    '.eot': 'application/vnd.ms-fontobject',
+    '.wasm': 'application/wasm',
+    '.txt': 'text/plain; charset=utf-8',
 };
 
 /** Registered local asset entry served over `app://`. */
 export interface LocalAssetEntry {
     /** Relative path beneath the configured `app://<host>/` base. */
     readonly RelativePath: string;
+    /** Optional logical `app://` host owning this asset (`mj-libs` or `mj-shell`). */
+    readonly Host?: string;
     /** MIME content type emitted in the response `Content-Type` header. */
     readonly ContentType: string;
     /** Expected W3C SRI digest (`sha256-`, `sha384-`, `sha512-`). */
@@ -101,6 +121,8 @@ export interface LocalAssetProtocolOptions {
     readonly Assets?: readonly LocalAssetEntry[];
     /** Strict CSP header value emitted on `app://mj-shell` responses. */
     readonly ShellContentSecurityPolicy?: string;
+    /** Restrictive CSP header value emitted on `app://mj-libs` responses. */
+    readonly LibsContentSecurityPolicy?: string;
 }
 
 /** Error raised when an asset URL, path, or SRI digest fails desktop security checks. */
@@ -208,11 +230,14 @@ export function ResolveDesktopAssetUrl(relativePath: string, assetBaseUrl: strin
  */
 export class LocalAssetProtocolHandler {
     private readonly assetBaseUrl: string;
+    private readonly defaultAssetHost: string;
     private readonly allowedHosts: ReadonlySet<string>;
     private readonly trustedRootDir?: string;
+    private readonly directoryTrustedRoots = new Set<string>();
     private readonly shellContentSecurityPolicy: string;
+    private readonly libsContentSecurityPolicy: string;
     private readonly pathOps: Pick<PlatformPath, 'isAbsolute' | 'relative' | 'resolve' | 'sep'>;
-    private readonly assetsByPath = new Map<string, LocalAssetEntry>();
+    private readonly assetsByHostAndPath = new Map<string, LocalAssetEntry>();
 
     constructor(
         options: LocalAssetProtocolOptions & {
@@ -221,11 +246,14 @@ export class LocalAssetProtocolHandler {
     ) {
         this.pathOps = options.PathOps ?? path;
         this.assetBaseUrl = options.AssetBaseUrl ?? DESKTOP_ASSET_BASE_URL;
+        this.defaultAssetHost = extractDefaultHost(this.assetBaseUrl);
         const hosts = options.AllowedHosts ?? DEFAULT_ALLOWED_APP_HOSTS;
         this.allowedHosts = new Set(hosts.map((h) => h.trim().toLowerCase()).filter(Boolean));
         this.trustedRootDir = options.TrustedRootDir ? this.pathOps.resolve(options.TrustedRootDir) : undefined;
         this.shellContentSecurityPolicy =
             options.ShellContentSecurityPolicy ?? DEFAULT_SHELL_CONTENT_SECURITY_POLICY;
+        this.libsContentSecurityPolicy =
+            options.LibsContentSecurityPolicy ?? DEFAULT_LIBS_CONTENT_SECURITY_POLICY;
         if (options.Assets) {
             for (const entry of options.Assets) {
                 this.RegisterAsset(entry);
@@ -233,7 +261,7 @@ export class LocalAssetProtocolHandler {
         }
     }
 
-    /** Registers or updates a verified local asset entry after validating its path and SRI token. */
+    /** Registers or updates a verified local asset entry after validating its host, path, and SRI token. */
     public RegisterAsset(entry: LocalAssetEntry): void {
         const sanitizedPath = SanitizeRelativeAssetPath(entry.RelativePath);
         ValidateSriHash(entry.Integrity, sanitizedPath);
@@ -246,10 +274,13 @@ export class LocalAssetProtocolHandler {
         if (entry.FilePath) {
             this.assertPathInsideTrustedRoot(entry.FilePath);
         }
-        this.assetsByPath.set(sanitizedPath, {
+        const contentType = entry.ContentType || inferContentType(sanitizedPath);
+        const host = this.resolveEntryHost(entry.Host, sanitizedPath, contentType);
+        this.assetsByHostAndPath.set(formatHostPathKey(host, sanitizedPath), {
             ...entry,
+            Host: host,
             RelativePath: sanitizedPath,
-            ContentType: entry.ContentType || inferContentType(sanitizedPath),
+            ContentType: contentType,
         });
     }
 
@@ -258,18 +289,64 @@ export class LocalAssetProtocolHandler {
         relativePath: string,
         content: string,
         contentType?: string,
-        algorithm: SriAlgorithm = 'sha384'
+        algorithm: SriAlgorithm = 'sha384',
+        host?: string
     ): Promise<LocalAssetEntry> {
         const bytes = new TextEncoder().encode(content);
         const integrity = await ComputeSriDigest(bytes, algorithm);
         const entry: LocalAssetEntry = {
             RelativePath: relativePath,
+            ...(host ? { Host: host } : {}),
             ContentType: contentType ?? inferContentType(relativePath),
             Integrity: integrity,
             Bytes: bytes,
         };
         this.RegisterAsset(entry);
         return entry;
+    }
+
+    /**
+     * Recursively registers every compiled file under `rootDir` (for example the bundled Angular
+     * renderer in `dist/renderer/`) with computed SHA-384 SRI digests backed by `FilePath` reads
+     * so Electron serves the full desktop shell offline over `app://mj-shell` without pinning the
+     * entire compiled bundle in main-process RAM.
+     */
+    public async RegisterDirectoryAssets(
+        rootDir: string,
+        options: {
+            readonly Prefix?: string;
+            readonly Algorithm?: SriAlgorithm;
+            readonly Host?: string;
+        } = {}
+    ): Promise<number> {
+        const resolvedRoot = this.pathOps.resolve(rootDir);
+        if (this.trustedRootDir) {
+            this.assertPathInsideTrustedRoot(resolvedRoot);
+        }
+        this.directoryTrustedRoots.add(resolvedRoot);
+
+        const prefix = (options.Prefix ?? '').replace(/^\/+|\/+$/g, '');
+        const algorithm = options.Algorithm ?? 'sha384';
+        const targetHost = (options.Host ?? APP_SHELL_HOST).trim().toLowerCase();
+        const files = await collectDirectoryFilesRecursive(resolvedRoot);
+        let registeredCount = 0;
+
+        for (const relativeFile of files) {
+            const fullPath = join(resolvedRoot, relativeFile);
+            const normalizedRel = relativeFile.split(path.sep).join('/');
+            const assetPath = prefix ? `${prefix}/${normalizedRel}` : normalizedRel;
+            const bytes = new Uint8Array(await readFile(fullPath));
+            const integrity = await ComputeSriDigest(bytes, algorithm);
+            this.RegisterAsset({
+                RelativePath: assetPath,
+                Host: targetHost,
+                ContentType: inferContentType(assetPath),
+                Integrity: integrity,
+                FilePath: fullPath,
+            });
+            registeredCount += 1;
+        }
+        return registeredCount;
     }
 
     /** Registers this handler for the `app` scheme on the provided {@link ElectronProtocolHost}. */
@@ -282,10 +359,19 @@ export class LocalAssetProtocolHandler {
         return ResolveDesktopAssetUrl(relativePath, this.assetBaseUrl);
     }
 
-    /** Returns `true` when the normalized relative path is registered. */
-    public HasAsset(relativePath: string): boolean {
+    /** Returns `true` when the normalized relative path is registered (optionally scoped to `host`). */
+    public HasAsset(relativePath: string, host?: string): boolean {
         try {
-            return this.assetsByPath.has(SanitizeRelativeAssetPath(relativePath));
+            const sanitized = SanitizeRelativeAssetPath(relativePath);
+            if (host) {
+                return this.assetsByHostAndPath.has(formatHostPathKey(host.trim().toLowerCase(), sanitized));
+            }
+            for (const allowedHost of this.allowedHosts) {
+                if (this.assetsByHostAndPath.has(formatHostPathKey(allowedHost, sanitized))) {
+                    return true;
+                }
+            }
+            return false;
         } catch {
             return false;
         }
@@ -298,12 +384,13 @@ export class LocalAssetProtocolHandler {
     public async HandleRequest(request: ElectronProtocolRequest): Promise<ElectronProtocolResponse> {
         try {
             const target = this.extractSafeRequestTarget(request.Url);
-            const entry = this.assetsByPath.get(target.RelativePath);
+            const cspHeader = this.getCspForHost(target.Host);
+            const entry = this.assetsByHostAndPath.get(formatHostPathKey(target.Host, target.RelativePath));
             if (!entry) {
                 return buildErrorResponse(
                     DEFAULT_HTTP_STATUS_NOT_FOUND,
                     `Asset not found: ${target.RelativePath}`,
-                    target.Host === APP_SHELL_HOST ? this.shellContentSecurityPolicy : undefined
+                    cspHeader
                 );
             }
 
@@ -315,10 +402,8 @@ export class LocalAssetProtocolHandler {
                 'X-Content-Type-Options': 'nosniff',
                 'Cache-Control': 'public, max-age=31536000, immutable',
                 'X-MJ-SRI-Verified': entry.Integrity,
+                'Content-Security-Policy': cspHeader,
             };
-            if (target.Host === APP_SHELL_HOST) {
-                headers['Content-Security-Policy'] = this.shellContentSecurityPolicy;
-            }
 
             return {
                 StatusCode: DEFAULT_HTTP_STATUS_OK,
@@ -327,10 +412,10 @@ export class LocalAssetProtocolHandler {
             };
         } catch (err) {
             if (err instanceof LocalAssetSecurityError) {
-                return buildErrorResponse(err.StatusCode, err.message);
+                return buildErrorResponse(err.StatusCode, err.message, this.libsContentSecurityPolicy);
             }
             const message = err instanceof Error ? err.message : 'Asset verification failed';
-            return buildErrorResponse(DEFAULT_HTTP_STATUS_FORBIDDEN, message);
+            return buildErrorResponse(DEFAULT_HTTP_STATUS_FORBIDDEN, message, this.libsContentSecurityPolicy);
         }
     }
 
@@ -338,9 +423,9 @@ export class LocalAssetProtocolHandler {
      * Verifies a candidate buffer against a registered asset's expected SRI digest without
      * serving a response, useful for Gate G10 startup audits.
      */
-    public async VerifyAssetBytes(relativePath: string, bytes: Uint8Array): Promise<boolean> {
+    public async VerifyAssetBytes(relativePath: string, bytes: Uint8Array, host?: string): Promise<boolean> {
         const sanitizedPath = SanitizeRelativeAssetPath(relativePath);
-        const entry = this.assetsByPath.get(sanitizedPath);
+        const entry = this.findRegisteredEntry(sanitizedPath, host);
         if (!entry) {
             return false;
         }
@@ -380,7 +465,8 @@ export class LocalAssetProtocolHandler {
                 DEFAULT_HTTP_STATUS_FORBIDDEN
             );
         }
-        if (parsed.search || parsed.hash || parsed.username || parsed.password) {
+        const disallowHash = host !== APP_SHELL_HOST;
+        if (parsed.search || (disallowHash && parsed.hash) || parsed.username || parsed.password) {
             throw new LocalAssetSecurityError(
                 `Protocol URL "${trimmed}" must not include query, fragment, or credential segments.`,
                 DEFAULT_HTTP_STATUS_BAD_REQUEST
@@ -414,21 +500,98 @@ export class LocalAssetProtocolHandler {
     }
 
     private assertPathInsideTrustedRoot(filePath: string): void {
-        if (!this.trustedRootDir) {
+        if (this.trustedRootDir) {
+            if (!IsPathContainedInDirectory(this.trustedRootDir, filePath, this.pathOps, true)) {
+                throw new LocalAssetSecurityError(
+                    `Asset path "${filePath}" escapes trusted root "${this.trustedRootDir}".`,
+                    DEFAULT_HTTP_STATUS_FORBIDDEN
+                );
+            }
             return;
         }
-        if (!IsPathContainedInDirectory(this.trustedRootDir, filePath, this.pathOps, true)) {
+        if (this.directoryTrustedRoots.size > 0) {
+            for (const dirRoot of this.directoryTrustedRoots) {
+                if (IsPathContainedInDirectory(dirRoot, filePath, this.pathOps, true)) {
+                    return;
+                }
+            }
             throw new LocalAssetSecurityError(
-                `Asset path "${filePath}" escapes trusted root "${this.trustedRootDir}".`,
+                `Asset path "${filePath}" escapes registered directory roots.`,
                 DEFAULT_HTTP_STATUS_FORBIDDEN
             );
         }
     }
+
+    private resolveEntryHost(explicitHost: string | undefined, sanitizedPath: string, contentType: string): string {
+        const normalizedExplicit = explicitHost?.trim().toLowerCase();
+        const resolved = normalizedExplicit || (isHtmlDocument(sanitizedPath, contentType) ? APP_SHELL_HOST : this.defaultAssetHost);
+        if (!this.allowedHosts.has(resolved)) {
+            throw new LocalAssetSecurityError(
+                `Disallowed app:// host "${resolved}" for asset "${sanitizedPath}".`,
+                DEFAULT_HTTP_STATUS_FORBIDDEN
+            );
+        }
+        if (resolved === APP_LIBS_HOST && isHtmlDocument(sanitizedPath, contentType)) {
+            throw new LocalAssetSecurityError(
+                `HTML document "${sanitizedPath}" cannot be registered on static library host "${APP_LIBS_HOST}".`,
+                DEFAULT_HTTP_STATUS_FORBIDDEN
+            );
+        }
+        return resolved;
+    }
+
+    private findRegisteredEntry(sanitizedPath: string, host?: string): LocalAssetEntry | undefined {
+        if (host) {
+            return this.assetsByHostAndPath.get(formatHostPathKey(host.trim().toLowerCase(), sanitizedPath));
+        }
+        for (const allowedHost of this.allowedHosts) {
+            const match = this.assetsByHostAndPath.get(formatHostPathKey(allowedHost, sanitizedPath));
+            if (match) {
+                return match;
+            }
+        }
+        return undefined;
+    }
+
+    private getCspForHost(host: string): string {
+        return host === APP_SHELL_HOST ? this.shellContentSecurityPolicy : this.libsContentSecurityPolicy;
+    }
+}
+
+function formatHostPathKey(host: string, sanitizedPath: string): string {
+    return `${host}:${sanitizedPath}`;
+}
+
+function extractDefaultHost(assetBaseUrl: string): string {
+    try {
+        return new URL(assetBaseUrl).hostname.toLowerCase() || APP_LIBS_HOST;
+    } catch {
+        return APP_LIBS_HOST;
+    }
+}
+
+function isHtmlDocument(relativePath: string, contentType: string): boolean {
+    return extname(relativePath).toLowerCase() === '.html' || contentType.toLowerCase().includes('text/html');
 }
 
 function inferContentType(relativePath: string): string {
     const ext = extname(relativePath).toLowerCase();
     return MIME_TYPES_BY_EXTENSION[ext] ?? 'application/octet-stream';
+}
+
+async function collectDirectoryFilesRecursive(rootDir: string, currentRelDir = ''): Promise<string[]> {
+    const targetDir = currentRelDir ? join(rootDir, currentRelDir) : rootDir;
+    const entries = await readdir(targetDir, { withFileTypes: true });
+    const collected: string[] = [];
+    for (const entry of entries) {
+        const relPath = currentRelDir ? join(currentRelDir, entry.name) : entry.name;
+        if (entry.isDirectory()) {
+            collected.push(...(await collectDirectoryFilesRecursive(rootDir, relPath)));
+        } else if (entry.isFile()) {
+            collected.push(relPath);
+        }
+    }
+    return collected;
 }
 
 function buildErrorResponse(statusCode: number, message: string, contentSecurityPolicy?: string): ElectronProtocolResponse {

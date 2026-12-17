@@ -22,12 +22,20 @@ import {
     type WidgetRecordKeyField,
 } from '@memberjunction/interactive-component-types';
 import type { DesktopPrimaryRoute, ElectronUpdateHostAdapter } from '../adapters/electron-update-host-adapter.js';
-import type { DesktopAuthProvider, KeychainAuthAdapter, ShellAuthSession } from '../adapters/keychain-auth-adapter.js';
+import {
+    KeychainAuthError,
+    ValidateDesktopServerUrl,
+    type DesktopAuthProvider,
+    type DesktopPkceStartRequest,
+    type KeychainAuthAdapter,
+    type ShellAuthSession,
+} from '../adapters/keychain-auth-adapter.js';
 import {
     IsDisplayBounds,
     SerializeDisplayBounds,
     type DisplayBounds,
     type ElectronBrowserWindow,
+    type ElectronIpcInvokeContext,
     type ElectronIpcMainHost,
 } from '../contracts/electron-host.js';
 import {
@@ -55,8 +63,17 @@ import type {
 
 /** Handler function invoked by {@link RegisterDesktopIpcHandlers} for a validated invoke channel. */
 export type DesktopIpcInvokeHandler = (
-    payload: JsonValue | undefined
+    payload: JsonValue | undefined,
+    context?: ElectronIpcInvokeContext
 ) => Promise<JsonValue | void> | JsonValue | void;
+
+/** Main-to-renderer auth session status notification payload (never carries raw OAuth codes). */
+export interface DesktopAuthSessionChangedEvent {
+    readonly Authenticated: boolean;
+    readonly ServerUrl?: string;
+    readonly Provider?: DesktopAuthProvider;
+    readonly Error?: string;
+}
 
 /** Allowlisted request/response channels registered on `ElectronIpcMainHost.Handle`. */
 export const DESKTOP_INVOKE_IPC_CHANNELS: readonly DesktopIpcChannel[] = Object.freeze([
@@ -64,6 +81,7 @@ export const DESKTOP_INVOKE_IPC_CHANNELS: readonly DesktopIpcChannel[] = Object.
     DESKTOP_IPC_CHANNELS.AuthSaveSession,
     DESKTOP_IPC_CHANNELS.AuthClearSession,
     DESKTOP_IPC_CHANNELS.AuthHasSession,
+    DESKTOP_IPC_CHANNELS.AuthStartPkceLogin,
     DESKTOP_IPC_CHANNELS.UpdateGetSnapshot,
     DESKTOP_IPC_CHANNELS.UpdateCheck,
     DESKTOP_IPC_CHANNELS.UpdateApply,
@@ -73,6 +91,11 @@ export const DESKTOP_INVOKE_IPC_CHANNELS: readonly DesktopIpcChannel[] = Object.
     DESKTOP_IPC_CHANNELS.ShellNavigate,
     DESKTOP_IPC_CHANNELS.ShellTearOffDashboard,
     DESKTOP_IPC_CHANNELS.ShellRecordOpenRequested,
+    DESKTOP_IPC_CHANNELS.WindowMinimize,
+    DESKTOP_IPC_CHANNELS.WindowToggleMaximize,
+    DESKTOP_IPC_CHANNELS.WindowClose,
+    DESKTOP_IPC_CHANNELS.WindowGetState,
+    DESKTOP_IPC_CHANNELS.WindowOpenNew,
     DESKTOP_IPC_CHANNELS.WidgetPinDesktop,
     DESKTOP_IPC_CHANNELS.WidgetUnpinDesktop,
     DESKTOP_IPC_CHANNELS.WidgetEmitIntent,
@@ -84,9 +107,11 @@ export const DESKTOP_INVOKE_IPC_CHANNELS: readonly DesktopIpcChannel[] = Object.
 
 /** Allowlisted main-to-renderer event push channels emitted to trusted desktop windows. */
 export const DESKTOP_EVENT_IPC_CHANNELS: readonly DesktopIpcChannel[] = Object.freeze([
+    DESKTOP_IPC_CHANNELS.AuthSessionChanged,
     DESKTOP_IPC_CHANNELS.UpdateStateChanged,
     DESKTOP_IPC_CHANNELS.NotifyActionClicked,
     DESKTOP_IPC_CHANNELS.DeepLinkReceived,
+    DESKTOP_IPC_CHANNELS.ShellNavigateEvent,
     DESKTOP_IPC_CHANNELS.NotetakerStateChanged,
 ]);
 
@@ -113,7 +138,12 @@ export interface DesktopIpcRouterHandle {
     readonly InvokeChannels: readonly DesktopIpcChannel[];
     readonly EventChannels: readonly DesktopIpcChannel[];
     readonly IsDisposed: () => boolean;
-    InvokeChannel(channel: string, payload?: JsonValue): Promise<JsonValue | void>;
+    InvokeChannel(
+        channel: string,
+        payload?: JsonValue,
+        context?: ElectronIpcInvokeContext
+    ): Promise<JsonValue | void>;
+    EmitAuthSessionChanged(event: DesktopAuthSessionChangedEvent): void;
     EmitUpdateSnapshot(snapshot: UpdateStateSnapshot): void;
     EmitNotificationAction(event: DesktopNotificationActionEvent): void;
     EmitDeepLinkReceived(url: string): void;
@@ -147,6 +177,19 @@ export function RegisterDesktopIpcHandlers(options: DesktopIpcRouterOptions): De
         }
     };
 
+    const emitAuthSessionChanged = (event: DesktopAuthSessionChangedEvent): void => {
+        if (disposed) {
+            return;
+        }
+        const payload: JsonObject = {
+            Authenticated: event.Authenticated,
+            ...(event.ServerUrl ? { ServerUrl: event.ServerUrl } : {}),
+            ...(event.Provider ? { Provider: event.Provider } : {}),
+            ...(event.Error ? { Error: event.Error } : {}),
+        };
+        broadcast(DESKTOP_IPC_CHANNELS.AuthSessionChanged, payload);
+    };
+
     const emitDeepLinkReceived = (url: string): void => {
         if (disposed) {
             return;
@@ -154,6 +197,11 @@ export function RegisterDesktopIpcHandlers(options: DesktopIpcRouterOptions): De
         const parsed = ParseMjDeepLink(url);
         if (!parsed) {
             throw new DesktopSecurityError(`Rejected invalid mj:// deep link broadcast "${url}".`);
+        }
+        if (parsed.Kind === 'auth') {
+            throw new DesktopSecurityError(
+                'Refused to broadcast sensitive mj://auth/callback URL containing OAuth credentials to renderer windows.'
+            );
         }
         broadcast(DESKTOP_IPC_CHANNELS.DeepLinkReceived, parsed.RawUrl);
     };
@@ -179,7 +227,11 @@ export function RegisterDesktopIpcHandlers(options: DesktopIpcRouterOptions): De
         InvokeChannels: DESKTOP_INVOKE_IPC_CHANNELS,
         EventChannels: DESKTOP_EVENT_IPC_CHANNELS,
         IsDisposed: () => disposed,
-        InvokeChannel: async (channel: string, payload?: JsonValue): Promise<JsonValue | void> => {
+        InvokeChannel: async (
+            channel: string,
+            payload?: JsonValue,
+            context?: ElectronIpcInvokeContext
+        ): Promise<JsonValue | void> => {
             if (disposed) {
                 throw new DesktopSecurityError(`Cannot invoke IPC channel "${channel}" after router Dispose().`);
             }
@@ -191,8 +243,9 @@ export function RegisterDesktopIpcHandlers(options: DesktopIpcRouterOptions): De
             if (!handler) {
                 throw new DesktopSecurityError(`No handler registered for IPC channel "${validated}".`);
             }
-            return handler(payload);
+            return handler(payload, context);
         },
+        EmitAuthSessionChanged: emitAuthSessionChanged,
         EmitUpdateSnapshot: emitUpdateSnapshot,
         EmitNotificationAction: emitNotificationAction,
         EmitDeepLinkReceived: emitDeepLinkReceived,
@@ -229,6 +282,11 @@ function buildInvokeHandlerMap(options: DesktopIpcRouterOptions): Map<DesktopIpc
     handlers.set(DESKTOP_IPC_CHANNELS.AuthHasSession, async (payload) => {
         assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.AuthHasSession);
         return options.AuthAdapter.IsAuthenticated();
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.AuthStartPkceLogin, async (payload) => {
+        const req = parsePkceStartPayload(payload);
+        const started = await options.AuthAdapter.BeginInteractivePkceLogin(req);
+        return options.DeepLinkRouter.OpenExternalSafeUrl(started.AuthorizationUrl);
     });
 
     handlers.set(DESKTOP_IPC_CHANNELS.UpdateGetSnapshot, (payload) => {
@@ -267,6 +325,32 @@ function buildInvokeHandlerMap(options: DesktopIpcRouterOptions): Map<DesktopIpc
     });
     handlers.set(DESKTOP_IPC_CHANNELS.ShellRecordOpenRequested, async (payload) => {
         await options.AppShell.OpenRecord(parseOpenRecordRequest(payload));
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.WindowMinimize, (payload, context) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.WindowMinimize);
+        options.AppShell.MinimizeMainWindow(context?.SenderWindowId);
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.WindowToggleMaximize, (payload, context) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.WindowToggleMaximize);
+        return options.AppShell.ToggleMaximizeMainWindow(context?.SenderWindowId);
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.WindowClose, (payload, context) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.WindowClose);
+        options.AppShell.CloseMainWindow(context?.SenderWindowId);
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.WindowGetState, (payload, context) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.WindowGetState);
+        const state = options.AppShell.GetMainWindowState(context?.SenderWindowId);
+        return {
+            IsMaximized: state.IsMaximized,
+            IsFullScreen: state.IsFullScreen,
+            Platform: state.Platform,
+        };
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.WindowOpenNew, async (payload) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.WindowOpenNew);
+        const win = await options.AppShell.OpenAdditionalWindow();
+        return win.Id;
     });
 
     handlers.set(DESKTOP_IPC_CHANNELS.WidgetPinDesktop, async (payload) => {
@@ -390,6 +474,11 @@ function broadcastToShellWindows(shell: DesktopAppShell, channel: DesktopIpcChan
             targets.push(win);
         }
     }
+    for (const win of shell.SecondaryWindows) {
+        if (!win.IsDestroyed()) {
+            targets.push(win);
+        }
+    }
     for (const win of targets) {
         win.Send(channel, payload);
     }
@@ -470,10 +559,15 @@ function parseAuthSessionPayload(payload: RuntimeValue): ShellAuthSession {
     if (issuedAt !== undefined && (typeof issuedAt !== 'number' || !Number.isFinite(issuedAt) || issuedAt < 0)) {
         throw new DesktopSecurityError('Invalid IPC payload: "IssuedAtEpochMs" must be a finite number.');
     }
+    const rawServerUrl = expectOptionalString(payload, 'ServerUrl', 'ServerUrl');
+    const validatedServerUrl = rawServerUrl !== undefined && rawServerUrl.trim().length > 0
+        ? parseValidatedServerUrl(rawServerUrl, 'ServerUrl')
+        : undefined;
     return {
         AccessToken: accessToken,
         ExpiresAtEpochMs: expiresAt,
         Provider: parseAuthProvider(Reflect.get(payload, 'Provider')),
+        ...(validatedServerUrl ? { ServerUrl: validatedServerUrl } : {}),
         RefreshToken: expectOptionalString(payload, 'RefreshToken', 'RefreshToken'),
         IdToken: expectOptionalString(payload, 'IdToken', 'IdToken'),
         TokenType: expectOptionalString(payload, 'TokenType', 'TokenType'),
@@ -482,6 +576,42 @@ function parseAuthSessionPayload(payload: RuntimeValue): ShellAuthSession {
         Email: expectOptionalString(payload, 'Email', 'Email'),
         ...(typeof issuedAt === 'number' ? { IssuedAtEpochMs: issuedAt } : {}),
     };
+}
+
+function parsePkceStartPayload(payload: RuntimeValue): DesktopPkceStartRequest {
+    if (!IsPlainObject(payload)) {
+        throw new DesktopSecurityError('Invalid IPC payload: AuthStartPkceLogin requires an object.');
+    }
+    const clientId = expectNonEmptyString(Reflect.get(payload, 'ClientId'), 'ClientId');
+    const serverUrl = parseValidatedServerUrl(
+        expectNonEmptyString(Reflect.get(payload, 'ServerUrl'), 'ServerUrl'),
+        'ServerUrl'
+    );
+    const provider = parseAuthProvider(Reflect.get(payload, 'Provider'));
+    const issuer = expectOptionalString(payload, 'Issuer', 'Issuer');
+    const authorizationEndpoint = expectOptionalString(payload, 'AuthorizationEndpoint', 'AuthorizationEndpoint');
+    const tokenEndpoint = expectOptionalString(payload, 'TokenEndpoint', 'TokenEndpoint');
+    const scope = expectOptionalString(payload, 'Scope', 'Scope');
+    const audience = expectOptionalString(payload, 'Audience', 'Audience');
+    return {
+        ClientId: clientId,
+        ServerUrl: serverUrl,
+        Provider: provider,
+        ...(issuer ? { Issuer: issuer.trim() } : {}),
+        ...(authorizationEndpoint ? { AuthorizationEndpoint: authorizationEndpoint.trim() } : {}),
+        ...(tokenEndpoint ? { TokenEndpoint: tokenEndpoint.trim() } : {}),
+        ...(scope ? { Scope: scope.trim() } : {}),
+        ...(audience ? { Audience: audience.trim() } : {}),
+    };
+}
+
+function parseValidatedServerUrl(rawUrl: string, label: string): string {
+    try {
+        return ValidateDesktopServerUrl(rawUrl);
+    } catch (err) {
+        const message = err instanceof KeychainAuthError ? err.message : `Invalid "${label}" URL.`;
+        throw new DesktopSecurityError(`Invalid IPC payload: ${message}`);
+    }
 }
 
 function parseNotificationInput(payload: RuntimeValue): DesktopNotificationInput {
@@ -556,6 +686,7 @@ function parseNavigationState(payload: RuntimeValue): DesktopNavigationState {
         EntityName: expectOptionalString(source, 'EntityName', 'EntityName'),
         RecordKey: expectOptionalString(source, 'RecordKey', 'RecordKey'),
         ApprovalId: expectOptionalString(source, 'ApprovalId', 'ApprovalId'),
+        AppSlug: expectOptionalString(source, 'AppSlug', 'AppSlug'),
         VoiceSessionActive: expectOptionalBoolean(source, 'VoiceSessionActive', 'VoiceSessionActive'),
     };
 }
@@ -696,6 +827,12 @@ function serializeShellAuthSession(session: ShellAuthSession): JsonObject {
         ExpiresAtEpochMs: session.ExpiresAtEpochMs,
         Provider: session.Provider,
     };
+    if (session.Provider !== undefined) {
+        out.Provider = session.Provider;
+    }
+    if (session.ServerUrl !== undefined) {
+        out.ServerUrl = session.ServerUrl;
+    }
     if (session.RefreshToken !== undefined) {
         out.RefreshToken = session.RefreshToken;
     }

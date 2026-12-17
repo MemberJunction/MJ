@@ -1,15 +1,18 @@
 #!/usr/bin/env node
 /**
- * Real Electron E2E verification for `@memberjunction/desktop-app` preload, unified origin
- * allowlist, Playwright `_electron.launch()` entrypoint detection, and strict `app://mj-shell` CSP.
+ * Real Electron 35 E2E verification for `@memberjunction/desktop-app`:
  *
  * Proves end-to-end against real Electron (never mocked):
- *  1. `--preview` (`app://mj-shell/desktop-preview.html`) exposes deeply frozen `window.mjDesktopBridge`,
- *     completes real IPC round-trips, renders brand-neutral UI, and emits zero `SyntaxError` or
- *     `Electron Security Warning (Insecure Content-Security-Policy)` messages.
+ *  1. Default launch (`app://mj-shell/index.html`) loads the real bundled Angular 21 L3
+ *     desktop renderer, exposes deeply frozen `window.mjDesktopBridge`, completes real IPC
+ *     round-trips (`Auth.HasSession`, `Updates.GetSnapshot`, `Shell.GetWindowState`), installs
+ *     the native OS application menu (`Menu.getApplicationMenu()`), toggles Light/Dark themes
+ *     cleanly, spawns a real secondary tear-off Dashboard window (`#/tearoff/dashboard/:id`),
+ *     loads `app://mj-shell/offline.html`, and emits ZERO console errors, ZERO pageerrors,
+ *     and ZERO `Electron Security Warning (Insecure Content-Security-Policy)` messages.
  *  2. `--url=http://127.0.0.1:<port>/` exposes deeply frozen `window.mjDesktopBridge` on the
- *     allowlisted local dev origin, completes real IPC round-trips, and denies bridge access inside
- *     nested opaque-origin `sandbox="allow-scripts"` iframes.
+ *     allowlisted local dev origin and denies bridge access inside nested opaque-origin
+ *     `sandbox="allow-scripts"` iframes.
  */
 
 import { createServer } from 'node:http';
@@ -26,25 +29,27 @@ const artifactsDir = resolve(here, '__artifacts__');
 const require = createRequire(import.meta.url);
 
 const PRELOAD_SYNTAX_ERROR_PATTERN = /SyntaxError|Cannot use import statement|Unable to load preload script/i;
-const INSECURE_CSP_WARNING_PATTERN = /Insecure Content-Security-Policy|Content-Security-Policy/i;
-const LAUNCH_TIMEOUT_MS = 30_000; // 30s upper bound for Electron window startup in E2E verification
+const INSECURE_CSP_WARNING_PATTERN = /Insecure Content-Security-Policy|Refused to (execute|load|apply)/i;
+const LAUNCH_TIMEOUT_MS = 45_000; // 45s upper bound for Electron + Angular cold start
 
 function parseCliArgs(argv) {
-    let screenshotPath = resolve(artifactsDir, 'proof-desktop-0a.png');
+    let screenshotsDir = artifactsDir;
     let reportPath;
     for (let i = 0; i < argv.length; i++) {
         const arg = argv[i];
-        if (arg.startsWith('--screenshot=')) {
-            screenshotPath = resolve(arg.slice('--screenshot='.length));
-        } else if (arg === '--screenshot' && i + 1 < argv.length) {
-            screenshotPath = resolve(argv[++i]);
+        if (arg.startsWith('--screenshots-dir=')) {
+            screenshotsDir = resolve(arg.slice('--screenshots-dir='.length));
+        } else if (arg === '--screenshots-dir' && i + 1 < argv.length) {
+            screenshotsDir = resolve(argv[++i]);
+        } else if (arg.startsWith('--screenshot=')) {
+            screenshotsDir = dirname(resolve(arg.slice('--screenshot='.length)));
         } else if (arg.startsWith('--report=')) {
             reportPath = resolve(arg.slice('--report='.length));
         } else if (arg === '--report' && i + 1 < argv.length) {
             reportPath = resolve(argv[++i]);
         }
     }
-    return { screenshotPath, reportPath };
+    return { screenshotsDir, reportPath };
 }
 
 function resolveElectronExecutable() {
@@ -63,7 +68,6 @@ function resolveElectronExecutable() {
         }
     }
 
-    // Check cached npx electron installs (e.g. `npx --yes electron@35`)
     const npxCacheDir = join(homedir(), '.npm', '_npx');
     if (existsSync(npxCacheDir)) {
         for (const entry of readdirSync(npxCacheDir)) {
@@ -113,7 +117,7 @@ function startLocalDevOriginServer() {
     ].join('; ');
 
     return new Promise((resolveServer, rejectServer) => {
-        const server = createServer((req, res) => {
+        const server = createServer((_req, res) => {
             res.writeHead(200, {
                 'Content-Type': 'text/html; charset=utf-8',
                 'Content-Security-Policy': devCsp,
@@ -133,7 +137,7 @@ function startLocalDevOriginServer() {
     });
 }
 
-async function launchAndInspectElectron({ executablePath, mainEntry, launchArgs, onPageReady }) {
+async function launchAndInspectElectron({ executablePath, mainEntry, launchArgs, onAppReady }) {
     const { _electron: electron } = require('@playwright/test');
     const stderrChunks = [];
     const consoleMessages = [];
@@ -160,11 +164,9 @@ async function launchAndInspectElectron({ executablePath, mainEntry, launchArgs,
         });
         await page.waitForLoadState('domcontentloaded', { timeout: LAUNCH_TIMEOUT_MS });
         await page.waitForLoadState('load', { timeout: LAUNCH_TIMEOUT_MS });
+        await page.waitForTimeout(600);
 
-        // Give Electron security warning logger a brief tick to flush any warnings
-        await page.waitForTimeout(400);
-
-        const result = await onPageReady(page);
+        const result = await onAppReady(electronApp, page);
 
         const stderrText = stderrChunks.join('');
         const allDiagnosticText = [
@@ -179,7 +181,9 @@ async function launchAndInspectElectron({ executablePath, mainEntry, launchArgs,
         const cspWarnings = allDiagnosticText
             .split('\n')
             .filter((line) => INSECURE_CSP_WARNING_PATTERN.test(line));
-        const consoleErrors = consoleMessages.filter((m) => m.type === 'error').map((m) => m.text);
+        const consoleErrors = consoleMessages
+            .filter((m) => m.type === 'error')
+            .map((m) => m.text);
 
         if (syntaxErrors.length > 0) {
             throw new Error(`Preload SyntaxError detected:\n${syntaxErrors.join('\n')}`);
@@ -220,6 +224,7 @@ async function probeBridgeInPage(page) {
 
         const hasSession = await bridge.Auth.HasSession();
         const updateSnapshot = await bridge.Updates.GetSnapshot();
+        const winState = await bridge.Shell.GetWindowState();
         return {
             origin: window.location.origin,
             href: window.location.href,
@@ -239,6 +244,7 @@ async function probeBridgeInPage(page) {
             leakedProcess: typeof window.process !== 'undefined',
             ipcAuthHasSession: hasSession,
             ipcUpdateStatus: updateSnapshot?.status ?? null,
+            ipcWindowPlatform: winState?.Platform ?? null,
         };
     });
 }
@@ -276,56 +282,103 @@ function assertBridgeProbe(probe, expectedOrigin, scenarioName) {
 }
 
 async function runVerification() {
-    const { screenshotPath, reportPath } = parseCliArgs(process.argv.slice(2));
+    const { screenshotsDir, reportPath } = parseCliArgs(process.argv.slice(2));
     const mainEntry = resolve(pkgRoot, 'dist', 'main', 'electron-main.js');
     const preloadBundle = resolve(pkgRoot, 'dist', 'preload', 'electron-preload.cjs');
-    if (!existsSync(mainEntry) || !existsSync(preloadBundle)) {
+    const rendererIndex = resolve(pkgRoot, 'dist', 'renderer', 'index.html');
+    if (!existsSync(mainEntry) || !existsSync(preloadBundle) || !existsSync(rendererIndex)) {
         throw new Error(
-            `Missing built artifacts (${mainEntry} or ${preloadBundle}). Run \`pnpm run build\` in packages/DesktopApp first.`
+            `Missing built artifacts (${mainEntry}, ${preloadBundle}, or ${rendererIndex}). Run \`pnpm run build\` in packages/DesktopApp first.`
         );
     }
 
     const executablePath = resolveElectronExecutable();
-    mkdirSync(dirname(screenshotPath), { recursive: true });
+    mkdirSync(screenshotsDir, { recursive: true });
 
-    // Scenario 1: --preview (app://mj-shell/desktop-preview.html)
-    const previewReport = await launchAndInspectElectron({
+    const bootLightPath = resolve(screenshotsDir, '1a-desktop-boot.png');
+    const bootDarkPath = resolve(screenshotsDir, '1a-desktop-dark.png');
+    const tearOffPath = resolve(screenshotsDir, '1a-desktop-tearoff.png');
+    const offlinePath = resolve(screenshotsDir, '1a-desktop-offline.png');
+
+    // Scenario 1: Default real bundled Angular 21 renderer (app://mj-shell/index.html)
+    const angularAppReport = await launchAndInspectElectron({
         executablePath,
         mainEntry,
-        launchArgs: ['--preview'],
-        onPageReady: async (page) => {
+        launchArgs: [],
+        onAppReady: async (electronApp, page) => {
+            await page.waitForSelector('[data-testid="desktop-shell-root"]', { timeout: LAUNCH_TIMEOUT_MS });
+            await page.waitForSelector('[data-testid="desktop-titlebar"]', { timeout: LAUNCH_TIMEOUT_MS });
+
             const bridgeProbe = await probeBridgeInPage(page);
-            assertBridgeProbe(bridgeProbe, 'app://mj-shell', 'preview');
+            assertBridgeProbe(bridgeProbe, 'app://mj-shell', 'angular-shell');
 
-            const uiCheck = await page.evaluate(() => {
-                const badge = document.querySelector('[data-testid="agent-status-badge"]');
-                const rootStyles = getComputedStyle(document.documentElement);
-                return {
-                    badgeText: badge?.textContent?.trim() ?? '',
-                    bgCanvasToken: rootStyles.getPropertyValue('--mj-bg-canvas').trim(),
-                };
+            // Verify native OS application menu was installed via Menu.setApplicationMenu(...)
+            const menuLabels = await electronApp.evaluate(({ Menu }) => {
+                const appMenu = Menu.getApplicationMenu();
+                return appMenu ? appMenu.items.map((item) => item.label) : [];
             });
-            if (uiCheck.badgeText !== 'Assistant · Ready') {
-                throw new Error(`[preview] Expected brand-neutral badge "Assistant · Ready", got "${uiCheck.badgeText}"`);
-            }
-            if (!uiCheck.bgCanvasToken) {
-                throw new Error('[preview] Expected tokens.css --mj-bg-canvas token to load over app://mj-shell');
+            for (const expectedMenu of ['File', 'Edit', 'View', 'Window', 'Help']) {
+                if (!menuLabels.includes(expectedMenu)) {
+                    throw new Error(`[angular-shell] Expected native OS menu "${expectedMenu}", got ${JSON.stringify(menuLabels)}`);
+                }
             }
 
-            // Prove externalized desktop-preview.js runs cleanly under strict CSP
-            await page.click('[data-testid="theme-toggle-pill"]');
-            const darkTheme = await page.getAttribute('html', 'data-theme');
-            if (darkTheme !== 'dark') {
-                throw new Error(`[preview] Expected theme toggle to set data-theme="dark", got "${darkTheme}"`);
+            // Ensure Light mode first and capture real Electron 35 screenshot
+            const currentTheme = await page.getAttribute('html', 'data-theme');
+            if (currentTheme === 'dark') {
+                await page.click('[data-testid="desktop-theme-toggle"]');
+                await page.waitForTimeout(200);
             }
-            await page.click('[data-testid="theme-toggle-pill"]');
             const lightTheme = await page.getAttribute('html', 'data-theme');
             if (lightTheme !== 'light') {
-                throw new Error(`[preview] Expected second theme toggle to restore data-theme="light", got "${lightTheme}"`);
+                throw new Error(`[angular-shell] Expected light theme, got "${lightTheme}"`);
             }
+            await page.screenshot({ path: bootLightPath, animations: 'disabled' });
 
-            await page.screenshot({ path: screenshotPath, animations: 'disabled' });
-            return { bridgeProbe, uiCheck, screenshotPath };
+            // Toggle to Dark mode and verify + capture real screenshot
+            await page.click('[data-testid="desktop-theme-toggle"]');
+            await page.waitForTimeout(250);
+            const darkTheme = await page.getAttribute('html', 'data-theme');
+            if (darkTheme !== 'dark') {
+                throw new Error(`[angular-shell] Expected theme toggle to set data-theme="dark", got "${darkTheme}"`);
+            }
+            await page.screenshot({ path: bootDarkPath, animations: 'disabled' });
+
+            // Toggle back to light to prove round-trip
+            await page.click('[data-testid="desktop-theme-toggle"]');
+            await page.waitForTimeout(150);
+
+            // Prove multi-window Dashboard tear-off spawns a real second BrowserWindow on #/tearoff/dashboard/:id
+            const tearOffWindowPromise = electronApp.waitForEvent('window', { timeout: LAUNCH_TIMEOUT_MS });
+            await page.evaluate(() => window.mjDesktopBridge.Shell.TearOffDashboard('ops-overview'));
+            const tearOffPage = await tearOffWindowPromise;
+            await tearOffPage.waitForLoadState('load', { timeout: LAUNCH_TIMEOUT_MS });
+            await tearOffPage.waitForSelector('[data-testid="desktop-tearoff-view"]', { timeout: LAUNCH_TIMEOUT_MS });
+            await tearOffPage.waitForTimeout(300);
+            const tearOffUrl = tearOffPage.url();
+            if (!tearOffUrl.includes('#/tearoff/dashboard/ops-overview')) {
+                throw new Error(`[angular-shell] Expected tear-off URL to contain "#/tearoff/dashboard/ops-overview", got "${tearOffUrl}"`);
+            }
+            await tearOffPage.screenshot({ path: tearOffPath, animations: 'disabled' });
+            await tearOffPage.close();
+
+            // Prove real offline fallback page loads cleanly over app://mj-shell/offline.html
+            await page.click('[data-testid="desktop-offline-fallback-btn"]');
+            await page.waitForSelector('[data-testid="offline-shell-card"]', { timeout: LAUNCH_TIMEOUT_MS });
+            await page.waitForTimeout(250);
+            await page.screenshot({ path: offlinePath, animations: 'disabled' });
+
+            return {
+                bridgeProbe,
+                menuLabels,
+                tearOffUrl,
+                screenshots: {
+                    bootLightPath,
+                    bootDarkPath,
+                    tearOffPath,
+                    offlinePath,
+                },
+            };
         },
     });
 
@@ -337,11 +390,10 @@ async function runVerification() {
             executablePath,
             mainEntry,
             launchArgs: [`--url=${devServer.url}`],
-            onPageReady: async (page) => {
+            onAppReady: async (_electronApp, page) => {
                 const bridgeProbe = await probeBridgeInPage(page);
                 assertBridgeProbe(bridgeProbe, devServer.origin, 'local-dev-url');
 
-                // Verify nested opaque-origin sandbox="allow-scripts" iframe has NO window.mjDesktopBridge
                 const iframeProbe = await page.evaluate(
                     () =>
                         new Promise((resolveProbe, rejectProbe) => {
@@ -376,7 +428,7 @@ async function runVerification() {
 
     const report = {
         ok: true,
-        preview: previewReport,
+        angularShell: angularAppReport,
         localDevUrl: devOriginReport,
     };
     if (reportPath) {

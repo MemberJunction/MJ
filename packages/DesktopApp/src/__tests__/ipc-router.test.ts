@@ -12,10 +12,13 @@ import {
     BuildElectronHostAdapters,
     CreateElectronAutoUpdaterHost,
     CreateElectronIpcMainHost,
+    DEFAULT_DESKTOP_SHELL_URL,
+    DEFAULT_OFFLINE_SHELL_URL,
     DEFAULT_PREVIEW_SHELL_URL,
     IsExecutedAsElectronMainEntry,
     ParseDesktopLaunchArgs,
     ResolveDefaultPreloadScriptPath,
+    ResolveDefaultTrayIconPath,
     StartDesktopElectronApp,
     type RawElectronAutoUpdater,
     type RawElectronIpcMain,
@@ -256,21 +259,48 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         expect(h.Router.InvokeChannels).toEqual(DESKTOP_INVOKE_IPC_CHANNELS);
         expect(h.Router.EventChannels).toEqual(DESKTOP_EVENT_IPC_CHANNELS);
 
-        // 1. Auth channels
+        // 1. Auth channels (including P1-1 ServerUrl persistence and P1-2 PKCE start + AuthSessionChanged event)
         expect(await h.Bridge.Auth.HasSession()).toBe(false);
         expect(await h.Bridge.Auth.GetSession()).toBeNull();
         await h.Bridge.Auth.SaveSession({
             AccessToken: 'tok-abc-123',
             ExpiresAtEpochMs: Date.now() + 600_000,
             Provider: 'entra',
+            ServerUrl: 'https://api.northstar.example/graphql',
             Email: 'user@memberjunction.org',
         });
         expect(await h.Bridge.Auth.HasSession()).toBe(true);
         const loadedSession = await h.Bridge.Auth.GetSession();
         expect(loadedSession?.AccessToken).toBe('tok-abc-123');
         expect(loadedSession?.Provider).toBe('entra');
+        expect(loadedSession?.ServerUrl).toBe('https://api.northstar.example/graphql');
         await h.Bridge.Auth.ClearSession();
         expect(await h.Bridge.Auth.HasSession()).toBe(false);
+
+        const pkceOpened = await h.Bridge.Auth.StartPkceLogin({
+            ClientId: 'mj-desktop-client',
+            ServerUrl: 'https://api.northstar.example/graphql',
+            Provider: 'entra',
+            AuthorizationEndpoint: 'https://login.microsoftonline.com/tenant/oauth2/v2.0/authorize',
+            TokenEndpoint: 'https://login.microsoftonline.com/tenant/oauth2/v2.0/token',
+        });
+        expect(pkceOpened).toBe(true);
+        const openedPkceUrl = h.ShellExternal.OpenedUrls.pop();
+        expect(openedPkceUrl).toBeTruthy();
+        expect(openedPkceUrl).toContain('code_challenge_method=S256');
+        expect(openedPkceUrl).toContain('state=');
+
+        const authEvents: JsonValue[] = [];
+        const unsubAuth = h.Bridge.Auth.OnSessionChanged((evt) => authEvents.push(evt));
+        h.Router.EmitAuthSessionChanged({
+            Authenticated: true,
+            ServerUrl: 'https://api.northstar.example/graphql',
+            Provider: 'entra',
+        });
+        expect(authEvents).toEqual([
+            { Authenticated: true, ServerUrl: 'https://api.northstar.example/graphql', Provider: 'entra' },
+        ]);
+        unsubAuth();
 
         // 2. Update channels + UpdateStateChanged event push
         const initialSnap = await h.Bridge.Updates.GetSnapshot();
@@ -385,6 +415,20 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
             DesktopSecurityError
         );
         expect(() => h.Router.EmitDeepLinkReceived('https://evil.com/phish')).toThrow(DesktopSecurityError);
+        // P1-2: Never broadcast raw OAuth authorization code deep links to renderer windows
+        expect(() =>
+            h.Router.EmitDeepLinkReceived('mj://auth/callback?code=secret-code&state=csrf-nonce')
+        ).toThrow(DesktopSecurityError);
+
+        // P1-1: Reject insecure non-loopback HTTP ServerUrl on AuthSaveSession
+        await expect(
+            h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.AuthSaveSession, {
+                AccessToken: 'tok-1',
+                ExpiresAtEpochMs: Date.now() + 60_000,
+                Provider: 'oidc',
+                ServerUrl: 'http://remote.insecure.example/graphql',
+            })
+        ).rejects.toThrow(DesktopSecurityError);
 
         // Malformed payloads across channels fail closed with DesktopSecurityError
         await expect(h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.AuthGetSession, { Unexpected: true })).rejects.toThrow(
@@ -540,7 +584,12 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
     });
 
     it('parses CLI flags, binds Electron*Host adapters, enforces ipcMain sender origin, and captures PNG smoke screenshot', async () => {
+        // Default launch loads the real bundled Angular renderer (app://mj-shell/index.html)
         expect(ParseDesktopLaunchArgs([])).toEqual({
+            PreviewMode: false,
+            TargetUrl: DEFAULT_DESKTOP_SHELL_URL,
+        });
+        expect(ParseDesktopLaunchArgs(['--preview'])).toEqual({
             PreviewMode: true,
             TargetUrl: DEFAULT_PREVIEW_SHELL_URL,
         });
@@ -549,6 +598,14 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
             TargetUrl: 'https://explorer.memberjunction.org/',
         });
         expect(() => ParseDesktopLaunchArgs(['--url=javascript:alert(1)'])).toThrow(DesktopSecurityError);
+
+        // Verify real generated PNG tray icon assets exist for macOS template + Windows/Linux
+        const macTrayPath = ResolveDefaultTrayIconPath('darwin');
+        const winTrayPath = ResolveDefaultTrayIconPath('win32');
+        expect(existsSync(macTrayPath)).toBe(true);
+        expect(existsSync(winTrayPath)).toBe(true);
+        expect(readFileSync(macTrayPath).subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+        expect(readFileSync(winTrayPath).subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
 
         const tmpDir = mkdtempSync(join(tmpdir(), 'mj-desktop-e2e-'));
         tempDirs.push(tmpDir);
@@ -732,6 +789,11 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         expect(jsResp.status).toBe(200);
         expect(jsResp.headers.get('Content-Type')).toContain('javascript');
         expect(jsResp.headers.get('X-MJ-SRI-Verified')).toMatch(/^sha384-/);
+
+        const offlineResp = await appHandler!(new Request(DEFAULT_OFFLINE_SHELL_URL));
+        expect(offlineResp.status).toBe(200);
+        expect(offlineResp.headers.get('Content-Type')).toContain('text/html');
+        expect(offlineResp.headers.get('Content-Security-Policy')).toBe(DEFAULT_SHELL_CONTENT_SECURITY_POLICY);
 
         // Verify --url dev origin propagates unified allowlist into webPreferences.additionalArguments and ipcMain
         capturedWindowOptions.length = 0;
@@ -967,5 +1029,42 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         expect(received).toEqual([{ Version: '6.4.0', Percent: 75 }]);
         off();
         expect(listeners.get('download-progress')?.size).toBe(0);
+    });
+
+    it('targets the originating sender window for frameless WindowMinimize/Maximize/Close/GetState IPC calls (P2-1)', async () => {
+        const h = await createIpcHarness();
+        const mainWin = h.AppShell.MainWindow!;
+        const tearOffWin = await h.AppShell.TearOffDashboard('dash-sales');
+        const secondaryWin = await h.AppShell.OpenAdditionalWindow();
+
+        // Maximize tear-off window via SenderWindowId -> only tearOffWin maximizes, mainWin stays untouched
+        const isTearOffMax = await h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.WindowToggleMaximize, undefined, {
+            SenderWindowId: tearOffWin.Id,
+        });
+        expect(isTearOffMax).toBe(true);
+        expect(tearOffWin.IsMaximized?.()).toBe(true);
+        expect(mainWin.IsMaximized?.()).toBe(false);
+
+        const tearOffState = await h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.WindowGetState, undefined, {
+            SenderWindowId: tearOffWin.Id,
+        });
+        expect(tearOffState).toMatchObject({ IsMaximized: true });
+
+        // Close secondary window via SenderWindowId -> closes secondaryWin while MainWindow remains open!
+        await h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.WindowClose, undefined, {
+            SenderWindowId: secondaryWin.Id,
+        });
+        expect(secondaryWin.IsDestroyed()).toBe(true);
+        expect(mainWin.IsDestroyed()).toBe(false);
+        expect(h.AppShell.MainWindow).toBe(mainWin);
+
+        // Minimize tear-off window -> only tearOffWin minimizes
+        await h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.WindowMinimize, undefined, {
+            SenderWindowId: tearOffWin.Id,
+        });
+        expect((tearOffWin as { Minimized?: boolean }).Minimized).toBe(true);
+        expect((mainWin as { Minimized?: boolean }).Minimized).toBe(false);
+
+        h.Router.Dispose();
     });
 });

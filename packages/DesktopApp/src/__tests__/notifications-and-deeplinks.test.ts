@@ -91,6 +91,28 @@ describe('DesktopNotificationManager & mj:// Deep-Link Router', () => {
             RawUrl: 'mj://approval/APPR-99',
             ApprovalId: 'APPR-99',
         });
+        expect(ParseMjDeepLink('mj://app/acme-member-hub')).toEqual({
+            Kind: 'app',
+            RawUrl: 'mj://app/acme-member-hub',
+            AppSlug: 'acme-member-hub',
+        });
+
+        // P1-2 regression: parse OAuth PKCE callback mj://auth/callback?code=...&state=... without dropping it
+        expect(ParseMjDeepLink('mj://auth/callback?code=auth-code-123&state=csrf-nonce-456')).toEqual({
+            Kind: 'auth',
+            RawUrl: 'mj://auth/callback?code=auth-code-123&state=csrf-nonce-456',
+            Code: 'auth-code-123',
+            State: 'csrf-nonce-456',
+        });
+        expect(ParseMjDeepLink('mj://auth/callback?error=access_denied&error_description=User%20canceled&state=st-1')).toEqual({
+            Kind: 'auth',
+            RawUrl: 'mj://auth/callback?error=access_denied&error_description=User%20canceled&state=st-1',
+            State: 'st-1',
+            Error: 'access_denied',
+            ErrorDescription: 'User canceled',
+        });
+        expect(ParseMjDeepLink('mj://auth/callback')).toBeNull();
+        expect(ParseMjDeepLink('mj://auth/other?code=1&state=2')).toBeNull();
 
         // Reject invalid routes, foreign schemes, and traversal attempts
         expect(ParseMjDeepLink('https://evil.com/chat/1')).toBeNull();
