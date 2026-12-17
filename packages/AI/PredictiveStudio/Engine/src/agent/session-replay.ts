@@ -53,6 +53,8 @@ export const EXCLUDE_NAME_FLAGGED_CALL = 'exclude-name-flagged-features';
 export const EXCLUDE_LABEL_FEATURES_CALL = 'exclude-label-features';
 /** The call a `profile` row carries when candidate features were all-empty on the development rows: `{ Fields }`, dropped from the plan. */
 export const EXCLUDE_EMPTY_FEATURES_CALL = 'exclude-empty-features';
+/** The call a `profile` row carries when candidate features are kinds the build cannot read (`AgentControlPath.UnbuildableFeatures`): `{ Fields }`. */
+export const EXCLUDE_UNBUILDABLE_FEATURES_CALL = 'exclude-unbuildable-features';
 /** The call a `profile` row carries when the plan's feature-side names did not resolve: `{ References }`, dropped from the plan. */
 export const DROP_UNRESOLVED_CALL = 'drop-unresolved-names';
 /**
@@ -127,6 +129,7 @@ export class AgentSessionReplay {
       case EXCLUDE_NAME_FLAGGED_CALL: return AgentControlPath.ExcludeNameFlaggedFeatures(payload, JsonParse.JsonStringArray(result, 'Fields') || []);
       case EXCLUDE_LABEL_FEATURES_CALL: return AgentControlPath.ExcludeLabelFeatures(payload, JsonParse.JsonStringArray(result, 'Fields') || []);
       case EXCLUDE_EMPTY_FEATURES_CALL: return AgentControlPath.ExcludeEmptyFeatures(payload, JsonParse.JsonStringArray(result, 'Fields') || []);
+      case EXCLUDE_UNBUILDABLE_FEATURES_CALL: return AgentControlPath.ExcludeUnbuildableFeatures(payload, JsonParse.JsonStringArray(result, 'Fields') || []);
       case DROP_UNRESOLVED_CALL: return AgentControlPath.DropUnresolvedNames(payload, AgentControlPath.ReferencesIn(result));
       case ADD_REQUESTED_FIELDS_CALL: return AgentControlPath.AddRequestedFeatures(payload, AgentSessionReplay.requestedFieldsIn(result), JsonParse.JsonString(result, 'SourceRef') || '');
       default: return payload;

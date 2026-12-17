@@ -863,3 +863,27 @@ describe('Defect 2: all-empty target features are excluded at the profile while 
     expect(await AgentSessionReplay.Replay('RUN1', provider, USER)).toEqual({ planHash: table[table.length - 1].ResultingPayloadHash, steps: table.length });
   });
 });
+
+describe('MoreCheese M6 rebuild: a feature training cannot read is excluded at the profile, before approval', () => {
+  const withUnbuildable = (): ModelingPlanSpec => ({
+    ...plan(),
+    CandidateFeatures: [
+      { Name: 'EventsAttended', SourceRef: 'Years', Kind: 'numeric', Why: 'engagement' },
+      { Name: 'Region', SourceRef: 'Years', Kind: 'llm-derived', Why: 'region read by a model' },
+    ],
+    ProposedExperiments: [{ Label: 'lr', AlgorithmName: 'logistic_regression', FeatureSet: ['EventsAttended', 'Region'], Rationale: 'baseline', Priority: 1 }],
+  });
+
+  it('drops an llm-derived feature no Feature Pipeline persists, and the plan presented is the plan built', async () => {
+    const r = await drive('RUN1', null, withUnbuildable());
+    expect(r.Saved.CandidateFeatures.map((f) => f.Name)).toEqual(['EventsAttended']);
+    expect(r.Saved.ProposedExperiments[0].FeatureSet).toEqual(['EventsAttended']);
+    expect(r.Saved.LeakageNotes).toEqual([{ Field: 'Region', Action: 'exclude', Risk: expect.stringContaining('no Feature Pipeline persists its values') }]);
+    expect(table[1].ToolCalls).toContain('exclude-unbuildable-features');
+  });
+
+  it('replays the exclude-unbuildable-features call to the recorded payload hash', async () => {
+    await drive('RUN1', null, withUnbuildable());
+    expect(await AgentSessionReplay.Replay('RUN1', provider, USER)).toEqual({ planHash: table[table.length - 1].ResultingPayloadHash, steps: table.length });
+  });
+});

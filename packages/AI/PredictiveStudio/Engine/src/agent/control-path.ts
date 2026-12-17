@@ -348,6 +348,27 @@ export class AgentControlPath {
   }
 
   /**
+   * Candidate features the build cannot turn into steps (MoreCheese M6 rebuild: an approved plan listed the bill-to
+   * Title as `llm-derived`, and the build dropped it with only a warning): an `llm-derived` or `decision-derived`
+   * feature no `FeaturePipeline` source persists (no CandidateSource of that kind whose Ref is its SourceRef), and an
+   * `embedding` feature. The same rule as `ModelingPlanToPipelineConfig`'s classification, applied before approval.
+   */
+  public static UnbuildableFeatures(payload: Pick<ModelingPlanSpec, 'CandidateFeatures' | 'CandidateSources'>): string[] {
+    const pipelines = (payload.CandidateSources || []).filter((s) => s.Kind === 'FeaturePipeline').map((s) => s.Ref);
+    return (payload.CandidateFeatures || [])
+      .filter((f) => f.Kind === 'embedding' || ((f.Kind === 'llm-derived' || f.Kind === 'decision-derived') && !pipelines.includes(f.SourceRef)))
+      .map((f) => f.Name);
+  }
+
+  /** Drops the unbuildable features (`UnbuildableFeatures`) with a note saying why and what would let the build read each. */
+  public static ExcludeUnbuildableFeatures<T extends Pick<ModelingPlanSpec, 'CandidateFeatures' | 'ProposedExperiments' | 'LeakageNotes'>>(payload: T, fields: readonly string[]): T {
+    const kinds = new Map((payload.CandidateFeatures || []).map((f) => [f.Name.trim().toLowerCase(), f.Kind]));
+    return AgentControlPath.excludeFeatures(payload, fields, (field) => kinds.get(field.trim().toLowerCase()) === 'embedding'
+      ? 'an embedding feature needs a vector embedding step the build does not make, so training cannot read it'
+      : 'no Feature Pipeline persists its values, so training cannot read it; list it as numeric or categorical to read the column as it stands, or name the Feature Pipeline that persists it');
+  }
+
+  /**
    * The words that mark a feature's name as holding future or outcome information (Task 14c, A7b C4 `NextPeriodFlag`),
    * by where they stand among the name's words (split at `_` and at camel-case boundaries, compared case-insensitively):
    * `leading` — the name's first word (`NextPeriodFlag`, `FutureSpend`); `inner` — any word but the first

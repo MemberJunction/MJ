@@ -778,6 +778,33 @@ describe('Defect 2: all-empty feature exclusion', () => {
   });
 });
 
+describe('MoreCheese M6 rebuild: features training cannot read', () => {
+  const plan = {
+    CandidateSources: [{ Kind: 'Entity' as const, Ref: 'People', Why: 'bill-to' }, { Kind: 'FeaturePipeline' as const, Ref: 'Bio Summaries', Why: 'persisted' }],
+    CandidateFeatures: [
+      { Name: 'OrderType', SourceRef: 'Order Headers', Kind: 'categorical' as const, Why: 'type' },
+      { Name: 'Title', SourceRef: 'People', Kind: 'llm-derived' as const, Why: 'job title' },
+      { Name: 'BioTone', SourceRef: 'Bio Summaries', Kind: 'llm-derived' as const, Why: 'persisted by its pipeline' },
+      { Name: 'NotesVector', SourceRef: 'Order Headers', Kind: 'embedding' as const, Why: 'notes' },
+    ],
+    ProposedExperiments: [{ Label: 'rf', AlgorithmName: 'RandomForest', FeatureSet: ['OrderType', 'Title', 'BioTone', 'NotesVector'], Rationale: 'r', Priority: 1 }],
+    LeakageNotes: [],
+  };
+
+  it('names an llm-derived feature with no Feature Pipeline source and an embedding, never one its pipeline persists', () => {
+    expect(AgentControlPath.UnbuildableFeatures(plan)).toEqual(['Title', 'NotesVector']);
+  });
+
+  it('drops them from every FeatureSet with a note saying what would let training read each', () => {
+    const out = AgentControlPath.ExcludeUnbuildableFeatures(plan, ['Title', 'NotesVector']);
+    expect(out.CandidateFeatures.map((f) => f.Name)).toEqual(['OrderType', 'BioTone']);
+    expect(out.ProposedExperiments[0].FeatureSet).toEqual(['OrderType', 'BioTone']);
+    expect(out.LeakageNotes.map((n) => n.Field)).toEqual(['Title', 'NotesVector']);
+    expect(out.LeakageNotes[0].Risk).toContain('list it as numeric or categorical');
+    expect(out.LeakageNotes[1].Risk).toContain('vector embedding step');
+  });
+});
+
 describe('MoreCheese M6 rebuild: the label is never a feature', () => {
   const plan = {
     TargetDefinition: { EntityName: 'MJ_BizApps_Orders: Order Headers', TargetVariable: 'TotalGross', ProblemType: 'regression' as const, SuccessMetric: 'RMSE' },
