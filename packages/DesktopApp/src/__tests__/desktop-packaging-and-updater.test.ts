@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -33,13 +33,21 @@ interface MockElectronHarness {
     readonly LoadedUrls: string[];
     readonly SentEvents: Array<{ Channel: string; Payload: unknown }>;
     readonly CreatedWindowCount: () => number;
+    readonly QuitCallCount: () => number;
+    readonly RegisteredIpcChannels: string[];
 }
 
-function createMockElectronHarness(userDataDir: string, version = '6.3.0-edge.5'): MockElectronHarness {
+function createMockElectronHarness(
+    userDataDir: string,
+    version = '6.3.0-edge.5',
+    options: { readonly SingleInstanceLockGranted?: boolean } = {}
+): MockElectronHarness {
     const loadedUrls: string[] = [];
     const sentEvents: Array<{ Channel: string; Payload: unknown }> = [];
+    const registeredIpcChannels: string[] = [];
     let nextWindowId = 1;
     let createdCount = 0;
+    let quitCalls = 0;
 
     class MockRawBrowserWindow implements RawElectronBrowserWindow {
         public readonly id: number;
@@ -120,7 +128,10 @@ function createMockElectronHarness(userDataDir: string, version = '6.3.0-edge.5'
             isPackaged: false,
             getLocale: () => 'en-US',
             setAsDefaultProtocolClient: () => true,
-            quit: () => undefined,
+            requestSingleInstanceLock: () => options.SingleInstanceLockGranted ?? true,
+            quit: () => {
+                quitCalls += 1;
+            },
             relaunch: () => undefined,
             whenReady: async () => undefined,
             on: () => undefined,
@@ -161,7 +172,9 @@ function createMockElectronHarness(userDataDir: string, version = '6.3.0-edge.5'
             }
         },
         IpcMain: {
-            handle: () => undefined,
+            handle: (channel) => {
+                registeredIpcChannels.push(channel);
+            },
             removeHandler: () => undefined,
             on: () => undefined,
         },
@@ -175,6 +188,8 @@ function createMockElectronHarness(userDataDir: string, version = '6.3.0-edge.5'
         LoadedUrls: loadedUrls,
         SentEvents: sentEvents,
         CreatedWindowCount: () => createdCount,
+        QuitCallCount: () => quitCalls,
+        RegisteredIpcChannels: registeredIpcChannels,
     };
 }
 
@@ -221,6 +236,7 @@ describe('Slice 1E: Desktop Packaging, Fuses, Signing & Auto-Updater', () => {
                 mac: {
                     hardenedRuntime: boolean;
                     gatekeeperAssess: boolean;
+                    mergeASARs: boolean;
                     entitlements: string;
                     target: Array<{ target: string; arch: string[] }>;
                 };
@@ -249,6 +265,7 @@ describe('Slice 1E: Desktop Packaging, Fuses, Signing & Auto-Updater', () => {
         expect(defaults.publish[0]).toMatchObject({ provider: 'github', owner: 'MemberJunction', repo: 'MJ' });
         expect(defaults.mac.hardenedRuntime).toBe(true);
         expect(defaults.mac.gatekeeperAssess).toBe(false);
+        expect(defaults.mac.mergeASARs).toBe(false);
         expect(defaults.mac.entitlements).toContain('entitlements.mac.plist');
         expect(defaults.mac.target.map((t) => t.target)).toEqual(['dmg', 'zip']);
         expect(defaults.win.target[0]?.target).toBe('nsis');
@@ -548,7 +565,246 @@ describe('Slice 1E: Desktop Packaging, Fuses, Signing & Auto-Updater', () => {
         expect(boot2.AppShell.CurrentNavigation.Route).toBe('dashboards');
         expect(boot2.AppShell.CurrentNavigation.DashboardId).toBe('dash-ops-primary');
         expect(boot2.AppShell.OpenDashboardWindows.has('dash-ops-tearoff')).toBe(true);
+        // Main window must load with deterministic initial hash so Angular restores route even before IPC listener attaches
+        expect(harness2.LoadedUrls[0]).toBe('app://mj-shell/index.html#/dashboards/dash-ops-primary');
         boot2.Dispose();
+    });
+
+    it('skips intermediate mac-universal temp dirs, disables unsupported Linux ASAR integrity fuse, and gates Darwin ad-hoc reset', async () => {
+        const afterPackUrl = pathToFileURL(join(pkgRoot, 'build', 'after-pack.mjs')).href;
+        const afterPackMod = (await import(afterPackUrl)) as {
+            BuildDesktopFusesConfig: (
+                env?: Record<string, string | undefined>,
+                opts?: { platform?: string; isSignedMac?: boolean; enableAsarIntegrity?: boolean }
+            ) => Record<string | number, unknown>;
+            ApplyAfterPackFuses: (
+                ctx: {
+                    electronPlatformName: string;
+                    appOutDir: string;
+                    packager: { appInfo: { productFilename: string } };
+                },
+                env?: Record<string, string | undefined>,
+                flipFn?: (binaryPath: string, config: object) => Promise<void>
+            ) => Promise<boolean>;
+        };
+
+        const linuxFuses = afterPackMod.BuildDesktopFusesConfig({}, { platform: 'linux' });
+        expect(linuxFuses[FuseV1Options.EnableEmbeddedAsarIntegrityValidation]).toBe(false);
+        expect(linuxFuses.resetAdHocDarwinSignature).toBe(false);
+
+        const linuxOverrideFuses = afterPackMod.BuildDesktopFusesConfig(
+            { MJ_DESKTOP_ENABLE_ASAR_INTEGRITY: '1' },
+            { platform: 'linux' }
+        );
+        expect(linuxOverrideFuses[FuseV1Options.EnableEmbeddedAsarIntegrityValidation]).toBe(true);
+
+        const winFuses = afterPackMod.BuildDesktopFusesConfig({}, { platform: 'win32' });
+        expect(winFuses[FuseV1Options.EnableEmbeddedAsarIntegrityValidation]).toBe(true);
+        expect(winFuses.resetAdHocDarwinSignature).toBe(false);
+
+        const unsignedMacFuses = afterPackMod.BuildDesktopFusesConfig({}, { platform: 'darwin', isSignedMac: false });
+        expect(unsignedMacFuses[FuseV1Options.EnableEmbeddedAsarIntegrityValidation]).toBe(false);
+        expect(unsignedMacFuses.resetAdHocDarwinSignature).toBe(true);
+
+        const signedMacFuses = afterPackMod.BuildDesktopFusesConfig({}, { platform: 'darwin', isSignedMac: true });
+        expect(signedMacFuses[FuseV1Options.EnableEmbeddedAsarIntegrityValidation]).toBe(true);
+        expect(signedMacFuses.resetAdHocDarwinSignature).toBe(false);
+
+        const flipSpy = vi.fn(async () => undefined);
+        const skippedX64 = await afterPackMod.ApplyAfterPackFuses(
+            {
+                electronPlatformName: 'darwin',
+                appOutDir: '/tmp/release/mac-universal-x64-temp',
+                packager: { appInfo: { productFilename: 'MemberJunction Desktop' } },
+            },
+            {},
+            flipSpy
+        );
+        const skippedArm64 = await afterPackMod.ApplyAfterPackFuses(
+            {
+                electronPlatformName: 'darwin',
+                appOutDir: '/tmp/release/mac-universal-arm64-temp',
+                packager: { appInfo: { productFilename: 'MemberJunction Desktop' } },
+            },
+            {},
+            flipSpy
+        );
+        expect(skippedX64).toBe(false);
+        expect(skippedArm64).toBe(false);
+        expect(flipSpy).not.toHaveBeenCalled();
+
+        const appliedFinal = await afterPackMod.ApplyAfterPackFuses(
+            {
+                electronPlatformName: 'darwin',
+                appOutDir: '/tmp/release/mac-universal',
+                packager: { appInfo: { productFilename: 'MemberJunction Desktop' } },
+            },
+            {},
+            flipSpy
+        );
+        expect(appliedFinal).toBe(true);
+        expect(flipSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('configures desktop-v tagNamePrefix and update channel for GitHub Releases, rawUpdater, and release workflow', async () => {
+        const configUrl = pathToFileURL(join(pkgRoot, 'electron-builder.config.mjs')).href;
+        const mod = (await import(configUrl)) as {
+            BuildElectronBuilderConfig: (
+                options?: Record<string, string>,
+                env?: Record<string, string | undefined>
+            ) => {
+                publish: Array<{
+                    provider: string;
+                    owner?: string;
+                    repo?: string;
+                    tagNamePrefix?: string;
+                    channel?: string;
+                    releaseType?: string;
+                }>;
+            };
+        };
+
+        const latestCfg = mod.BuildElectronBuilderConfig({}, {});
+        expect(latestCfg.publish[0]).toMatchObject({
+            provider: 'github',
+            owner: 'MemberJunction',
+            repo: 'MJ',
+            tagNamePrefix: 'desktop-v',
+            channel: 'latest',
+            releaseType: 'release',
+        });
+
+        const edgeCfg = mod.BuildElectronBuilderConfig({ updateChannel: 'edge' }, {});
+        expect(edgeCfg.publish[0]).toMatchObject({
+            provider: 'github',
+            owner: 'MemberJunction',
+            repo: 'MJ',
+            tagNamePrefix: 'desktop-v',
+            channel: 'edge',
+            releaseType: 'prerelease',
+        });
+
+        // Simulate electron-updater's real `set channel` setter side-effect (flipping allowDowngrade = true)
+        let storedChannel: string | null | undefined;
+        let storedAllowDowngrade = false;
+        const rawUpdater: RawElectronAutoUpdater = {
+            autoDownload: true,
+            autoInstallOnAppQuit: false,
+            get channel() {
+                return storedChannel;
+            },
+            set channel(val: string | null | undefined) {
+                storedChannel = val;
+                storedAllowDowngrade = true;
+            },
+            get allowDowngrade() {
+                return storedAllowDowngrade;
+            },
+            set allowDowngrade(val: boolean) {
+                storedAllowDowngrade = val;
+            },
+            checkForUpdates: async () => ({ isUpdateAvailable: false }),
+            downloadUpdate: async () => undefined,
+            quitAndInstall: () => undefined,
+            on: () => undefined,
+        };
+        CreateElectronAutoUpdaterHost(rawUpdater, { Channel: 'edge' });
+        expect(rawUpdater.channel).toBe('edge');
+        expect(rawUpdater.allowDowngrade).toBe(false);
+
+        const workflowContent = readFileSync(
+            resolve(pkgRoot, '..', '..', '.github', 'workflows', 'desktop-release.yml'),
+            'utf8'
+        );
+        expect(workflowContent).toContain('DESKTOP_VERSION="${REF_NAME#desktop-v}"');
+        expect(workflowContent).toContain('MJ_DESKTOP_VERSION: ${{ steps.flags.outputs.version }}');
+    });
+
+    it('enforces single-instance lock and routes cold-start mj:// deep links from argv on Windows/Linux', async () => {
+        const userDataDir = mkdtempSync(join(tmpdir(), 'mj-desktop-deeplink-'));
+        tempDirs.push(userDataDir);
+
+        // Secondary instance must quit immediately without creating windows or registering IPC handlers
+        const secondaryHarness = createMockElectronHarness(userDataDir, '6.3.0-edge.5', {
+            SingleInstanceLockGranted: false,
+        });
+        const secondaryBoot = await StartDesktopElectronApp({
+            Argv: ['memberjunction-desktop', 'mj://dashboard/dash-exec-1'],
+            ElectronModule: secondaryHarness.ElectronMod,
+            UserDataDir: userDataDir,
+        });
+        expect(secondaryBoot.SecondaryInstanceExited).toBe(true);
+        expect(secondaryHarness.QuitCallCount()).toBe(1);
+        expect(secondaryHarness.CreatedWindowCount()).toBe(0);
+        expect(secondaryHarness.RegisteredIpcChannels).toHaveLength(0);
+        secondaryBoot.Dispose();
+
+        // Primary instance acquires lock and routes cold-start mj:// deep link from argv
+        const primaryHarness = createMockElectronHarness(userDataDir, '6.3.0-edge.5', {
+            SingleInstanceLockGranted: true,
+        });
+        const primaryBoot = await StartDesktopElectronApp({
+            Argv: ['memberjunction-desktop', 'mj://dashboard/dash-exec-1'],
+            ElectronModule: primaryHarness.ElectronMod,
+            UserDataDir: userDataDir,
+        });
+        expect(primaryBoot.SecondaryInstanceExited).toBeUndefined();
+        expect(primaryHarness.QuitCallCount()).toBe(0);
+        expect(primaryBoot.AppShell.CurrentNavigation.Route).toBe('dashboards');
+        expect(primaryBoot.AppShell.CurrentNavigation.DashboardId).toBe('dash-exec-1');
+        primaryBoot.Dispose();
+    });
+
+    it('handles circular runtime dependencies, nests conflicting transitive versions, and sets package homepage', async () => {
+        const pkgJson = JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8')) as { homepage?: string };
+        expect(pkgJson.homepage).toBe('https://memberjunction.org');
+
+        const prepareUrl = pathToFileURL(join(pkgRoot, 'scripts', 'prepare-package.mjs')).href;
+        const prepareMod = (await import(prepareUrl)) as {
+            CopyRuntimePackageTree: (
+                packageName: string,
+                fromDir: string,
+                targetNodeModulesDir: string,
+                visited: Set<string>
+            ) => void;
+        };
+
+        const fixtureRoot = mkdtempSync(join(tmpdir(), 'mj-desktop-pkg-tree-'));
+        tempDirs.push(fixtureRoot);
+
+        // Build fixture: root -> pkg-a@1.0.0 -> (pkg-b@1.0.0, shared@1.0.0); pkg-b -> (pkg-a@1.0.0 [cycle], shared@2.0.0 [conflict])
+        writeFileSync(join(fixtureRoot, 'package.json'), JSON.stringify({ name: 'fixture-root', version: '1.0.0' }));
+        const modDir = join(fixtureRoot, 'node_modules');
+        const pkgADir = join(modDir, 'pkg-a');
+        const pkgBDir = join(modDir, 'pkg-b');
+        const sharedV1Dir = join(modDir, 'shared');
+        const sharedV2Dir = join(pkgBDir, 'node_modules', 'shared');
+        for (const d of [pkgADir, pkgBDir, sharedV1Dir, sharedV2Dir]) {
+            mkdirSync(d, { recursive: true });
+        }
+        writeFileSync(
+            join(pkgADir, 'package.json'),
+            JSON.stringify({ name: 'pkg-a', version: '1.0.0', dependencies: { shared: '1.0.0', 'pkg-b': '1.0.0' } })
+        );
+        writeFileSync(
+            join(pkgBDir, 'package.json'),
+            JSON.stringify({ name: 'pkg-b', version: '1.0.0', dependencies: { 'pkg-a': '1.0.0', shared: '2.0.0' } })
+        );
+        writeFileSync(join(sharedV1Dir, 'package.json'), JSON.stringify({ name: 'shared', version: '1.0.0' }));
+        writeFileSync(join(sharedV2Dir, 'package.json'), JSON.stringify({ name: 'shared', version: '2.0.0' }));
+
+        const stagedNodeModules = join(fixtureRoot, 'staged', 'node_modules');
+        const visited = new Set<string>();
+        prepareMod.CopyRuntimePackageTree('pkg-a', fixtureRoot, stagedNodeModules, visited);
+
+        const topShared = JSON.parse(readFileSync(join(stagedNodeModules, 'shared', 'package.json'), 'utf8')) as {
+            version: string;
+        };
+        const nestedShared = JSON.parse(
+            readFileSync(join(stagedNodeModules, 'pkg-b', 'node_modules', 'shared', 'package.json'), 'utf8')
+        ) as { version: string };
+        expect(topShared.version).toBe('1.0.0');
+        expect(nestedShared.version).toBe('2.0.0');
     });
 
     it('renders the Update ready — Restart banner in DesktopShellAppComponent using semantic design tokens only', () => {

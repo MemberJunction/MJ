@@ -17,21 +17,48 @@ import { FuseV1Options, FuseVersion, flipFuses } from '@electron/fuses';
  */
 export function BuildDesktopFusesConfig(env = process.env, options = {}) {
     const allowInspect = env.MJ_DESKTOP_ALLOW_INSPECT_FUSE === '1';
-    const enableAsarIntegrity =
-        options.enableAsarIntegrity ??
-        (env.MJ_DESKTOP_ENABLE_ASAR_INTEGRITY === '1' ||
-            (options.platform !== 'darwin' && env.MJ_DESKTOP_ENABLE_ASAR_INTEGRITY !== '0'));
+    const platform = options.platform;
+    const isSignedMac = Boolean(options.isSignedMac);
+
+    let enableAsarIntegrity;
+    if (options.enableAsarIntegrity !== undefined) {
+        enableAsarIntegrity = Boolean(options.enableAsarIntegrity);
+    } else if (env.MJ_DESKTOP_ENABLE_ASAR_INTEGRITY === '1') {
+        enableAsarIntegrity = true;
+    } else if (env.MJ_DESKTOP_ENABLE_ASAR_INTEGRITY === '0') {
+        enableAsarIntegrity = false;
+    } else {
+        // Electron embeds ASAR integrity metadata on Windows PE and signed macOS Info.plist only.
+        // Linux builds embed no ASAR integrity metadata, so keep this disabled by default on Linux.
+        enableAsarIntegrity = platform === 'win32' || (platform === 'darwin' && isSignedMac);
+    }
 
     return {
         version: FuseVersion.V1,
-        resetAdHocDarwinSignature: options.platform === 'darwin',
+        // Signed macOS builds are immediately signed with Developer ID entitlements by electron-builder's
+        // doSignAfterPack step; only reset ad-hoc signatures for unsigned local macOS builds.
+        resetAdHocDarwinSignature: platform === 'darwin' && !isSignedMac,
         [FuseV1Options.RunAsNode]: false,
         [FuseV1Options.EnableCookieEncryption]: true,
         [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false,
         [FuseV1Options.EnableNodeCliInspectArguments]: allowInspect,
-        [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: Boolean(enableAsarIntegrity),
+        [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: enableAsarIntegrity,
         [FuseV1Options.OnlyLoadAppFromAsar]: true,
     };
+}
+
+/**
+ * Returns `true` when `appOutDir` is one of `electron-builder`'s temporary single-arch staging
+ * directories (`*-x64-temp` / `*-arm64-temp`) created during a macOS `universal` build.
+ * Flipping fuses or ad-hoc signing inside those temp dirs mutates `_CodeSignature/CodeResources`
+ * with arch-specific Mach-O hashes and causes `@electron/universal` `makeUniversalApp()` to abort.
+ */
+export function IsIntermediateUniversalPackDir(appOutDir) {
+    if (typeof appOutDir !== 'string') {
+        return false;
+    }
+    const normalized = appOutDir.replace(/[\\/]+$/, '');
+    return /(?:^|[\\/]).*-(?:x64|arm64)-temp$/i.test(normalized);
 }
 
 /**
@@ -56,27 +83,41 @@ export function ResolvePackagedElectronBinaryPath(context) {
 }
 
 /**
- * `electron-builder` `afterPack` entry point.
+ * Applies `@electron/fuses` to the packaged Electron binary, skipping intermediate
+ * `*-x64-temp` / `*-arm64-temp` directories produced during macOS universal packaging.
+ * Returns `true` when fuses were applied, or `false` when skipped.
  */
-export default async function afterPack(context) {
+export async function ApplyAfterPackFuses(context, env = process.env, flipFusesFn = flipFuses) {
+    if (IsIntermediateUniversalPackDir(context.appOutDir)) {
+        console.log(
+            `[afterPack] Skipping @electron/fuses for intermediate universal temp dir: ${context.appOutDir}`
+        );
+        return false;
+    }
+
     const binaryPath = ResolvePackagedElectronBinaryPath(context);
     const platform = context.electronPlatformName;
     const isSignedMac =
         platform === 'darwin' &&
         Boolean(
-            (process.env.CSC_LINK && process.env.CSC_LINK.trim().length > 0) ||
-                (process.env.CSC_NAME && process.env.CSC_NAME.trim().length > 0)
+            (env.CSC_LINK && env.CSC_LINK.trim().length > 0) ||
+                (env.CSC_NAME && env.CSC_NAME.trim().length > 0)
         );
-    const fuseConfig = BuildDesktopFusesConfig(process.env, {
+    const fuseConfig = BuildDesktopFusesConfig(env, {
         platform,
-        // On macOS, EmbeddedAsarIntegrityValidation relies on signed Info.plist ElectronAsarIntegrity.
-        // Enable automatically on signed macOS builds (or when explicitly requested via env) so
-        // unsigned local macOS `--dir` verification builds boot cleanly on Apple Silicon.
-        enableAsarIntegrity: platform === 'darwin' ? isSignedMac : true,
+        isSignedMac,
     });
 
-    await flipFuses(binaryPath, fuseConfig);
+    await flipFusesFn(binaryPath, fuseConfig);
     console.log(
-        `[afterPack] Applied @electron/fuses to ${binaryPath} (platform=${platform}, inspect=${fuseConfig[FuseV1Options.EnableNodeCliInspectArguments]}, asarOnly=${fuseConfig[FuseV1Options.OnlyLoadAppFromAsar]}).`
+        `[afterPack] Applied @electron/fuses to ${binaryPath} (platform=${platform}, signedMac=${isSignedMac}, inspect=${fuseConfig[FuseV1Options.EnableNodeCliInspectArguments]}, asarIntegrity=${fuseConfig[FuseV1Options.EnableEmbeddedAsarIntegrityValidation]}, asarOnly=${fuseConfig[FuseV1Options.OnlyLoadAppFromAsar]}).`
     );
+    return true;
+}
+
+/**
+ * `electron-builder` `afterPack` entry point.
+ */
+export default async function afterPack(context) {
+    await ApplyAfterPackFuses(context, process.env, flipFuses);
 }

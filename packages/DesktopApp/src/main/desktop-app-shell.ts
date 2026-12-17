@@ -36,7 +36,12 @@ import { InstallDesktopApplicationMenu } from './desktop-menu.js';
 import type { DesktopRealtimeMiniBarController } from './desktop-companion-windows.js';
 import type { DesktopMediaPermissionsManager } from './desktop-media-permissions.js';
 import type { LocalAssetProtocolHandler } from './local-asset-protocol.js';
-import type { DesktopDeepLinkRouter, DesktopNotificationManager, ParsedMjDeepLink } from './notifications-and-deeplinks.js';
+import {
+    ExtractMjDeepLinkFromArgv,
+    type DesktopDeepLinkRouter,
+    type DesktopNotificationManager,
+    type ParsedMjDeepLink,
+} from './notifications-and-deeplinks.js';
 import type { DesktopTrayController, PinnedDesktopWidgetsManager } from './tray-and-pinned-widgets.js';
 
 /** Default Electron global accelerator for summoning Quick Chat + Realtime Voice. */
@@ -303,6 +308,12 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             this.appHost.On('activate', () => {
                 void this.EnsureMainWindow();
             }),
+            this.appHost.On('second-instance', (payload) => {
+                const hasDeepLink = payload?.Argv ? ExtractMjDeepLinkFromArgv(payload.Argv) !== null : false;
+                if (!hasDeepLink) {
+                    void this.EnsureMainWindow();
+                }
+            }),
             this.appHost.On('will-quit', () => {
                 this.Dispose();
             })
@@ -326,7 +337,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     }
 
     /** Creates or focuses the primary MemberJunction Desktop window with custom titlebar style. */
-    public async EnsureMainWindow(bounds?: DisplayBounds): Promise<ElectronBrowserWindow> {
+    public async EnsureMainWindow(bounds?: DisplayBounds, initialHash?: string): Promise<ElectronBrowserWindow> {
         if (this.mainWindow && !this.mainWindow.IsDestroyed()) {
             this.mainWindow.Show();
             this.mainWindow.Focus();
@@ -359,7 +370,9 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         win.On('closed', () => {
             this.mainWindow = null;
         });
-        await win.LoadURL(this.mainShellUrl);
+        const baseShellUrl = this.mainShellUrl.split('#')[0];
+        const targetUrl = initialHash ? `${baseShellUrl}${initialHash}` : this.mainShellUrl;
+        await win.LoadURL(targetUrl);
         win.Show();
         win.Focus();
         this.mainWindow = win;
@@ -492,7 +505,15 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     }
 
     /** Navigates the main desktop window between `chat`, `dashboards`, and `explorer`. */
-    public async NavigateMain(nextState: DesktopNavigationState): Promise<void> {
+    public async NavigateMain(
+        nextState: DesktopNavigationState,
+        options?: { readonly SkipMainWindowEmit?: boolean }
+    ): Promise<void> {
+        if (options?.SkipMainWindowEmit) {
+            this.navigationState = { ...nextState };
+            this.onNavigationChanged?.(this.CurrentNavigation);
+            return;
+        }
         const win = await this.EnsureMainWindow();
         this.navigationState = { ...nextState };
         const serialized = serializeNavigationState(this.navigationState);
@@ -692,6 +713,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
                 DashboardId: this.navigationState.DashboardId,
                 EntityName: this.navigationState.EntityName,
                 RecordKey: this.navigationState.RecordKey,
+                AppSlug: this.navigationState.AppSlug,
                 Bounds: this.mainWindow.GetBounds(),
             });
         }
@@ -724,6 +746,9 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             ActiveRoute: this.navigationState.Route,
             ActiveChatConversationId: this.navigationState.ChatConversationId,
             ActiveDashboardId: this.navigationState.DashboardId,
+            ...(this.navigationState.EntityName ? { ActiveEntityName: this.navigationState.EntityName } : {}),
+            ...(this.navigationState.RecordKey ? { ActiveRecordKey: this.navigationState.RecordKey } : {}),
+            ...(this.navigationState.AppSlug ? { ActiveAppSlug: this.navigationState.AppSlug } : {}),
             OpenWindows: windows,
         };
     }
@@ -731,14 +756,19 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     /** Restores main window navigation, Chat/Dashboard context, and torn-off Dashboard windows. */
     public async RestoreWorkspaceSnapshot(snapshot: DesktopWorkspaceSnapshot): Promise<void> {
         const mainWinSnap = snapshot.OpenWindows.find((w) => w.Kind === 'main');
-        await this.EnsureMainWindow(mainWinSnap?.Bounds);
-        await this.NavigateMain({
+        const restoredNav: DesktopNavigationState = {
             Route: snapshot.ActiveRoute,
-            ChatConversationId: snapshot.ActiveChatConversationId,
-            DashboardId: snapshot.ActiveDashboardId,
-            EntityName: mainWinSnap?.EntityName,
-            RecordKey: mainWinSnap?.RecordKey,
-        });
+            ChatConversationId: snapshot.ActiveChatConversationId ?? mainWinSnap?.ChatConversationId,
+            DashboardId: snapshot.ActiveDashboardId ?? mainWinSnap?.DashboardId,
+            EntityName: snapshot.ActiveEntityName ?? mainWinSnap?.EntityName,
+            RecordKey: snapshot.ActiveRecordKey ?? mainWinSnap?.RecordKey,
+            AppSlug: snapshot.ActiveAppSlug ?? mainWinSnap?.AppSlug,
+        };
+        // Pass restored route via initial URL hash so Angular's Initialize() applies it deterministically
+        // even before ipcRenderer listeners are attached after did-finish-load.
+        const initialHash = BuildShellNavigationHash(restoredNav);
+        await this.EnsureMainWindow(mainWinSnap?.Bounds, initialHash);
+        await this.NavigateMain(restoredNav);
 
         for (const winSnap of snapshot.OpenWindows) {
             if (winSnap.Kind === 'dashboard' && winSnap.DashboardId) {
@@ -811,6 +841,29 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             },
         });
     }
+}
+
+/** Builds the deterministic `#/...` renderer hash route corresponding to a {@link DesktopNavigationState}. */
+export function BuildShellNavigationHash(state: DesktopNavigationState): string {
+    if (state.AppSlug) {
+        return `#/app/${encodeURIComponent(state.AppSlug)}`;
+    }
+    if (state.Route === 'dashboards') {
+        return state.DashboardId ? `#/dashboards/${encodeURIComponent(state.DashboardId)}` : '#/dashboards';
+    }
+    if (state.Route === 'explorer') {
+        if (state.EntityName && state.RecordKey) {
+            return `#/explorer/${encodeURIComponent(state.EntityName)}/${encodeURIComponent(state.RecordKey)}`;
+        }
+        if (state.EntityName) {
+            return `#/explorer/${encodeURIComponent(state.EntityName)}`;
+        }
+        return '#/explorer';
+    }
+    if (state.VoiceSessionActive) {
+        return '#/livekit';
+    }
+    return state.ChatConversationId ? `#/chat/${encodeURIComponent(state.ChatConversationId)}` : '#/chat';
 }
 
 function serializeNavigationState(state: DesktopNavigationState): JsonObject {

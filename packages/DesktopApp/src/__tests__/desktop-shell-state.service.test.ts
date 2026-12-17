@@ -146,6 +146,12 @@ const mocks = vi.hoisted(() => {
         }),
     });
 
+    const applyUpdateSpy = vi.fn(async () => true);
+    const notifyRouteChangedSpy = vi.fn(
+        async (_route: string, _params?: Record<string, string | number | boolean | null>) => true
+    );
+    const openExternalUrlSpy = vi.fn(async (_url: string) => true);
+
     const bridgeService = {
         IsElectron: true,
         Platform: 'darwin' as const,
@@ -172,14 +178,15 @@ const mocks = vi.hoisted(() => {
         MinimizeWindow: async () => true,
         ToggleMaximizeWindow: async () => true,
         CloseWindow: async () => true,
-        ApplyUpdate: async () => true,
+        ApplyUpdate: applyUpdateSpy,
     };
 
     const desktopIntegrationService = {
         DeepLinkIntent$: deepLinkIntentSubject.asObservable(),
         MainNavigate$: mainNavigateSubject.asObservable(),
         TearOffDashboard: async () => true,
-        OpenExternalUrl: async () => true,
+        OpenExternalUrl: openExternalUrlSpy,
+        NotifyRouteChanged: notifyRouteChangedSpy,
     };
 
     return {
@@ -213,6 +220,9 @@ const mocks = vi.hoisted(() => {
         createEngineFactory,
         bridgeService,
         desktopIntegrationService,
+        applyUpdateSpy,
+        notifyRouteChangedSpy,
+        openExternalUrlSpy,
     };
 });
 
@@ -340,6 +350,9 @@ describe('DesktopShellStateService (P1-1, P1-2, P1-4, P2-2 renderer regressions)
         mocks.setNextSessionContext('user-a', 'alice@northstar.example', 'provider-a');
         mocks.setDashboardPermissionConstrained(false);
         mocks.setEditableDashboardIds(['dash-editable']);
+        mocks.applyUpdateSpy.mockClear();
+        mocks.notifyRouteChangedSpy.mockClear();
+        mocks.openExternalUrlSpy.mockClear();
 
         vi.stubGlobal('window', {
             location: { hash: '' },
@@ -588,6 +601,70 @@ describe('DesktopShellStateService (P1-1, P1-2, P1-4, P2-2 renderer regressions)
         expect(service.Snapshot.AvailableAgents).toEqual([]);
         expect(service.Snapshot.RecentNotifications).toEqual([]);
         expect(service.Snapshot.UnreadNotificationCount).toBe(0);
+        service.ngOnDestroy();
+    });
+
+    it('syncs active Angular dashboard/chat/entity/app routes to main before ApplyDesktopUpdate triggers quitAndInstall', async () => {
+        const callOrder: string[] = [];
+        mocks.notifyRouteChangedSpy.mockImplementation(async () => {
+            callOrder.push('NotifyRouteChanged');
+            return true;
+        });
+        mocks.applyUpdateSpy.mockImplementation(async () => {
+            callOrder.push('ApplyUpdate');
+            return true;
+        });
+
+        const service = new DesktopShellStateService();
+        await service.Initialize();
+
+        service.SelectDashboard('dash-revenue-q4');
+        expect(mocks.notifyRouteChangedSpy).toHaveBeenCalledWith(
+            'dashboards',
+            expect.objectContaining({ DashboardId: 'dash-revenue-q4' })
+        );
+
+        callOrder.length = 0;
+        await service.ApplyDesktopUpdate();
+        expect(mocks.notifyRouteChangedSpy).toHaveBeenLastCalledWith(
+            'dashboards',
+            expect.objectContaining({ DashboardId: 'dash-revenue-q4' })
+        );
+        expect(mocks.applyUpdateSpy).toHaveBeenCalledTimes(1);
+        expect(callOrder).toEqual(['NotifyRouteChanged', 'ApplyUpdate']);
+
+        // Verify conversation, entity/record, and app-slug navigation also sync to main
+        service.SelectConversation('conv-q4-ops');
+        expect(mocks.notifyRouteChangedSpy).toHaveBeenLastCalledWith('chat', { ChatConversationId: 'conv-q4-ops' });
+
+        service.SelectEntity('CustomOrders', 'ORD-101');
+        expect(mocks.notifyRouteChangedSpy).toHaveBeenLastCalledWith('explorer', {
+            EntityName: 'CustomOrders',
+            RecordKey: 'ORD-101',
+        });
+
+        service.SelectSection('app', 'crm');
+        expect(mocks.notifyRouteChangedSpy).toHaveBeenLastCalledWith('explorer', { AppSlug: 'crm' });
+
+        // Main-originated deep links must NOT echo back to NotifyRouteChanged
+        mocks.notifyRouteChangedSpy.mockClear();
+        mocks.deepLinkIntentSubject.next({ Kind: 'chat', ConversationId: 'conv-from-main' });
+        expect(mocks.notifyRouteChangedSpy).not.toHaveBeenCalled();
+
+        service.ngOnDestroy();
+    });
+
+    it('rejects unsafe external URL schemes before forwarding to browser fallback in OpenExternalUrl', async () => {
+        const service = new DesktopShellStateService();
+        expect(await service.OpenExternalUrl('javascript:alert(1)')).toBe(false);
+        expect(await service.OpenExternalUrl('file:///etc/passwd')).toBe(false);
+        expect(await service.OpenExternalUrl('smb://internal-host/share')).toBe(false);
+        expect(await service.OpenExternalUrl('http://untrusted.example/phish')).toBe(false);
+        expect(mocks.openExternalUrlSpy).not.toHaveBeenCalled();
+
+        expect(await service.OpenExternalUrl('https://memberjunction.org/releases')).toBe(true);
+        expect(await service.OpenExternalUrl('http://localhost:4000/docs')).toBe(true);
+        expect(mocks.openExternalUrlSpy).toHaveBeenCalledTimes(2);
         service.ngOnDestroy();
     });
 });

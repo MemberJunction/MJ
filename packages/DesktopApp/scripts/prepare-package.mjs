@@ -33,19 +33,57 @@ const require = createRequire(import.meta.url);
 /**
  * Recursively collects and copies a package's runtime `dependencies` (dereferencing pnpm
  * symlinks) into `targetNodeModulesDir` so `app.asar` contains only real runtime modules.
+ * Guards against circular runtime dependencies and nests conflicting transitive versions
+ * under `<parentDestDir>/node_modules/<dep>` instead of overwriting flat top-level packages.
  */
-function copyRuntimePackageTree(packageName, fromDir, targetNodeModulesDir, visited) {
+export function CopyRuntimePackageTree(
+    packageName,
+    fromDir,
+    targetNodeModulesDir,
+    visited,
+    parentDestDir = null,
+    activeStack = new Set()
+) {
     const pkgJsonPath = resolvePackageJson(packageName, fromDir);
     if (!pkgJsonPath) {
         return;
     }
     const realPkgDir = realpathSync(dirname(pkgJsonPath));
     const pkgJson = JSON.parse(readFileSync(pkgJsonPath, 'utf8'));
-    const visitKey = `${pkgJson.name}@${pkgJson.version}`;
-    const destDir = join(targetNodeModulesDir, ...packageName.split('/'));
+    const version = typeof pkgJson.version === 'string' ? pkgJson.version : '0.0.0';
+    const visitKey = `${pkgJson.name}@${version}`;
+    if (activeStack.has(visitKey)) {
+        return;
+    }
 
-    if (!visited.has(visitKey) || !existsSync(destDir)) {
-        visited.add(visitKey);
+    let destDir = join(targetNodeModulesDir, ...packageName.split('/'));
+    let alreadyCopiedSameVersion = false;
+    if (existsSync(destDir)) {
+        const existingPkgPath = join(destDir, 'package.json');
+        const existingVersion = existsSync(existingPkgPath)
+            ? JSON.parse(readFileSync(existingPkgPath, 'utf8')).version
+            : undefined;
+        if (existingVersion === version) {
+            alreadyCopiedSameVersion = true;
+        } else if (parentDestDir) {
+            destDir = join(parentDestDir, 'node_modules', ...packageName.split('/'));
+            if (existsSync(destDir)) {
+                const nestedPkgPath = join(destDir, 'package.json');
+                const nestedVersion = existsSync(nestedPkgPath)
+                    ? JSON.parse(readFileSync(nestedPkgPath, 'utf8')).version
+                    : undefined;
+                alreadyCopiedSameVersion = nestedVersion === version;
+            }
+        }
+    }
+
+    const destVisitKey = `${destDir}::${visitKey}`;
+    if (visited.has(destVisitKey) && alreadyCopiedSameVersion) {
+        return;
+    }
+
+    visited.add(destVisitKey);
+    if (!alreadyCopiedSameVersion) {
         mkdirSync(dirname(destDir), { recursive: true });
         cpSync(realPkgDir, destDir, {
             recursive: true,
@@ -60,11 +98,16 @@ function copyRuntimePackageTree(packageName, fromDir, targetNodeModulesDir, visi
         });
     }
 
-    const runtimeDeps = {
-        ...(pkgJson.dependencies ?? {}),
-    };
-    for (const depName of Object.keys(runtimeDeps)) {
-        copyRuntimePackageTree(depName, realPkgDir, targetNodeModulesDir, visited);
+    activeStack.add(visitKey);
+    try {
+        const runtimeDeps = {
+            ...(pkgJson.dependencies ?? {}),
+        };
+        for (const depName of Object.keys(runtimeDeps)) {
+            CopyRuntimePackageTree(depName, realPkgDir, targetNodeModulesDir, visited, destDir, activeStack);
+        }
+    } finally {
+        activeStack.delete(visitKey);
     }
 }
 
@@ -198,13 +241,14 @@ export function PrepareDesktopPackageStage(options = {}) {
 
     // 4. Stage electron-updater + its minimal runtime dependency tree
     const visited = new Set();
-    copyRuntimePackageTree('electron-updater', root, join(outDir, 'node_modules'), visited);
+    CopyRuntimePackageTree('electron-updater', root, join(outDir, 'node_modules'), visited);
 
     // 5. Write minimal runtime package.json for electron-builder
     const runtimePkg = {
         name: process.env.MJ_DESKTOP_PACKAGE_NAME?.trim() || 'memberjunction-desktop',
         version: process.env.MJ_DESKTOP_VERSION?.trim() || sourcePkg.version,
         description: sourcePkg.description,
+        homepage: process.env.MJ_DESKTOP_HOMEPAGE?.trim() || sourcePkg.homepage || 'https://memberjunction.org',
         author: process.env.MJ_DESKTOP_AUTHOR?.trim() || 'MemberJunction',
         license: sourcePkg.license || 'BUSL-1.1',
         type: 'module',

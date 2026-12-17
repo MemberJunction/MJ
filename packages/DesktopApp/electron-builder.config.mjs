@@ -21,6 +21,7 @@ export const DEFAULT_DESKTOP_PROTOCOL_SCHEME = 'mj';
 export const DEFAULT_DESKTOP_LINUX_MENU_NAME = 'MJ: Desktop';
 export const DEFAULT_DESKTOP_GITHUB_OWNER = 'MemberJunction';
 export const DEFAULT_DESKTOP_GITHUB_REPO = 'MJ';
+export const DEFAULT_DESKTOP_GITHUB_TAG_PREFIX = 'desktop-v';
 
 /**
  * Resolves the `electron-updater` publish provider list.
@@ -44,12 +45,24 @@ export function BuildDesktopPublishConfig(options = {}, env = process.env) {
 
     const owner = (options.githubOwner ?? env.MJ_DESKTOP_GITHUB_OWNER ?? DEFAULT_DESKTOP_GITHUB_OWNER).trim();
     const repo = (options.githubRepo ?? env.MJ_DESKTOP_GITHUB_REPO ?? DEFAULT_DESKTOP_GITHUB_REPO).trim();
+    const tagNamePrefix = (
+        options.githubTagPrefix ??
+        env.MJ_DESKTOP_GITHUB_TAG_PREFIX ??
+        DEFAULT_DESKTOP_GITHUB_TAG_PREFIX
+    ).trim();
+    const releaseType = (
+        options.releaseType ??
+        env.MJ_DESKTOP_RELEASE_TYPE ??
+        (channel !== 'latest' ? 'prerelease' : 'release')
+    ).trim();
     return [
         {
             provider: 'github',
             owner,
             repo,
-            releaseType: 'release',
+            channel,
+            tagNamePrefix,
+            releaseType,
         },
     ];
 }
@@ -162,6 +175,11 @@ export function BuildElectronBuilderConfig(options = {}, env = process.env) {
             entitlements: resolve(buildResourcesDir, 'entitlements.mac.plist'),
             entitlementsInherit: resolve(buildResourcesDir, 'entitlements.mac.inherit.plist'),
             notarize: false, // Handled cleanly by our env-gated build/notarize.mjs afterSign hook
+            // DesktopApp ships zero native `.node` addons inside app.asar, so x64 and arm64 ASARs
+            // are byte-for-byte identical. Disabling mergeASARs avoids repacking the 146 MB ASAR
+            // and bypasses @electron/asar@3.4.1's `util.promisify(glob)` incompatibility with the
+            // monorepo's root `glob@^10.5.0` security override.
+            mergeASARs: false,
             target: [
                 { target: 'dmg', arch: macArches },
                 { target: 'zip', arch: macArches },

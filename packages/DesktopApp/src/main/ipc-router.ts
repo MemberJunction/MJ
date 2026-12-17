@@ -489,8 +489,13 @@ function buildInvokeHandlerMap(options: DesktopIpcRouterOptions): Map<DesktopIpc
         return options.DeepLinkRouter.OpenExternalSafeUrl(url);
     });
 
-    handlers.set(DESKTOP_IPC_CHANNELS.ShellNavigate, async (payload) => {
-        await options.AppShell.NavigateMain(parseNavigationState(payload));
+    handlers.set(DESKTOP_IPC_CHANNELS.ShellNavigate, async (payload, context) => {
+        const navState = parseNavigationState(payload);
+        const isFromMainWindow =
+            context?.SenderWindowId !== undefined &&
+            options.AppShell.MainWindow !== null &&
+            context.SenderWindowId === options.AppShell.MainWindow.Id;
+        await options.AppShell.NavigateMain(navState, { SkipMainWindowEmit: isFromMainWindow });
     });
     handlers.set(DESKTOP_IPC_CHANNELS.ShellTearOffDashboard, async (payload) => {
         const parsed = parseTearOffDashboardPayload(payload);

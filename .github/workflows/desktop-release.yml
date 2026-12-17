@@ -94,8 +94,11 @@ jobs:
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
           INPUT_SIGN: ${{ inputs.sign }}
           INPUT_PUBLISH: ${{ inputs.publish }}
+          INPUT_UPDATE_CHANNEL: ${{ inputs.update_channel }}
         run: |
           if [ "$EVENT_NAME" = "push" ]; then
             SIGN_MODE="true"
@@ -108,8 +111,29 @@ jobs:
               PUBLISH_MODE="never"
             fi
           fi
+
+          DESKTOP_VERSION=""
+          UPDATE_CHANNEL="${INPUT_UPDATE_CHANNEL:-latest}"
+          if [ "$REF_TYPE" = "tag" ] && [[ "$REF_NAME" == desktop-v* ]]; then
+            DESKTOP_VERSION="${REF_NAME#desktop-v}"
+            if [[ ! "$DESKTOP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+              echo "ERROR: Tag '$REF_NAME' does not contain a valid SemVer version after 'desktop-v'." >&2
+              exit 1
+            fi
+            # Derive prerelease channel (e.g. desktop-v6.4.0-edge.1 -> edge) when not explicitly set
+            if [ -z "${INPUT_UPDATE_CHANNEL:-}" ] && [[ "$DESKTOP_VERSION" == *-* ]]; then
+              PRERELEASE_PART="${DESKTOP_VERSION#*-}"
+              PRERELEASE_HEAD="${PRERELEASE_PART%%.*}"
+              if [[ "$PRERELEASE_HEAD" =~ ^[A-Za-z][A-Za-z0-9-]*$ ]]; then
+                UPDATE_CHANNEL="$PRERELEASE_HEAD"
+              fi
+            fi
+          fi
+
           echo "sign=$SIGN_MODE" >> "$GITHUB_OUTPUT"
           echo "publish=$PUBLISH_MODE" >> "$GITHUB_OUTPUT"
+          echo "version=$DESKTOP_VERSION" >> "$GITHUB_OUTPUT"
+          echo "update_channel=$UPDATE_CHANNEL" >> "$GITHUB_OUTPUT"
 
       - name: Package macOS installers (.dmg & .zip)
         if: matrix.platform == 'mac'
@@ -124,7 +148,9 @@ jobs:
           MJ_DESKTOP_SKIP_NOTARIZE: ${{ steps.flags.outputs.sign == 'true' && '0' || '1' }}
           MJ_DESKTOP_MAC_ARCH: ${{ inputs.mac_arch || 'universal' }}
           MJ_DESKTOP_FEED_URL: ${{ inputs.desktop_feed_url || '' }}
-          MJ_DESKTOP_UPDATE_CHANNEL: ${{ inputs.update_channel || 'latest' }}
+          MJ_DESKTOP_UPDATE_CHANNEL: ${{ steps.flags.outputs.update_channel }}
+          MJ_DESKTOP_VERSION: ${{ steps.flags.outputs.version }}
+          MJ_DESKTOP_GITHUB_TAG_PREFIX: desktop-v
         run: |
           if [ "${{ steps.flags.outputs.sign }}" = "true" ] && [ -n "$CSC_LINK" ]; then
             pnpm run dist:mac -- --publish "${{ steps.flags.outputs.publish }}"
@@ -146,7 +172,9 @@ jobs:
           AZURE_CLIENT_ID: ${{ steps.flags.outputs.sign == 'true' && secrets.AZURE_CLIENT_ID || '' }}
           AZURE_CLIENT_SECRET: ${{ steps.flags.outputs.sign == 'true' && secrets.AZURE_CLIENT_SECRET || '' }}
           MJ_DESKTOP_FEED_URL: ${{ inputs.desktop_feed_url || '' }}
-          MJ_DESKTOP_UPDATE_CHANNEL: ${{ inputs.update_channel || 'latest' }}
+          MJ_DESKTOP_UPDATE_CHANNEL: ${{ steps.flags.outputs.update_channel }}
+          MJ_DESKTOP_VERSION: ${{ steps.flags.outputs.version }}
+          MJ_DESKTOP_GITHUB_TAG_PREFIX: desktop-v
         run: |
           pnpm run dist:win -- --publish "${{ steps.flags.outputs.publish }}"
 
@@ -156,7 +184,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MJ_DESKTOP_FEED_URL: ${{ inputs.desktop_feed_url || '' }}
-          MJ_DESKTOP_UPDATE_CHANNEL: ${{ inputs.update_channel || 'latest' }}
+          MJ_DESKTOP_UPDATE_CHANNEL: ${{ steps.flags.outputs.update_channel }}
+          MJ_DESKTOP_VERSION: ${{ steps.flags.outputs.version }}
+          MJ_DESKTOP_GITHUB_TAG_PREFIX: desktop-v
         run: |
           pnpm run dist:linux -- --publish "${{ steps.flags.outputs.publish }}"
 

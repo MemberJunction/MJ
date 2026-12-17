@@ -52,6 +52,7 @@ export interface WorkspaceWindowSnapshot {
     ChatConversationId?: string;
     EntityName?: string;
     RecordKey?: string;
+    AppSlug?: string;
     Bounds: DisplayBounds;
     PinnedWidgetId?: string;
     AlwaysOnTop?: boolean;
@@ -64,6 +65,9 @@ export interface DesktopWorkspaceSnapshot {
     ActiveRoute: DesktopPrimaryRoute;
     ActiveChatConversationId?: string;
     ActiveDashboardId?: string;
+    ActiveEntityName?: string;
+    ActiveRecordKey?: string;
+    ActiveAppSlug?: string;
     OpenWindows: readonly WorkspaceWindowSnapshot[];
 }
 
@@ -706,12 +710,18 @@ function parseWorkspaceSnapshotJson(raw: string): DesktopWorkspaceSnapshot | nul
         }
         const activeChat = Reflect.get(parsed, 'ActiveChatConversationId');
         const activeDashboard = Reflect.get(parsed, 'ActiveDashboardId');
+        const activeEntityName = Reflect.get(parsed, 'ActiveEntityName');
+        const activeRecordKey = Reflect.get(parsed, 'ActiveRecordKey');
+        const activeAppSlug = Reflect.get(parsed, 'ActiveAppSlug');
         return {
             Version: version,
             CapturedAt: capturedAt,
             ActiveRoute: activeRoute,
             ...(typeof activeChat === 'string' ? { ActiveChatConversationId: activeChat } : {}),
             ...(typeof activeDashboard === 'string' ? { ActiveDashboardId: activeDashboard } : {}),
+            ...(typeof activeEntityName === 'string' ? { ActiveEntityName: activeEntityName } : {}),
+            ...(typeof activeRecordKey === 'string' ? { ActiveRecordKey: activeRecordKey } : {}),
+            ...(typeof activeAppSlug === 'string' ? { ActiveAppSlug: activeAppSlug } : {}),
             OpenWindows: validWindows,
         };
     } catch {
@@ -739,6 +749,7 @@ function parseWindowSnapshot(entry: RuntimeValue): WorkspaceWindowSnapshot | nul
     const chatId = Reflect.get(entry, 'ChatConversationId');
     const entityName = Reflect.get(entry, 'EntityName');
     const recordKey = Reflect.get(entry, 'RecordKey');
+    const appSlug = Reflect.get(entry, 'AppSlug');
     const pinnedWidgetId = Reflect.get(entry, 'PinnedWidgetId');
     const alwaysOnTop = Reflect.get(entry, 'AlwaysOnTop');
     return {
@@ -750,6 +761,7 @@ function parseWindowSnapshot(entry: RuntimeValue): WorkspaceWindowSnapshot | nul
         ...(typeof chatId === 'string' ? { ChatConversationId: chatId } : {}),
         ...(typeof entityName === 'string' ? { EntityName: entityName } : {}),
         ...(typeof recordKey === 'string' ? { RecordKey: recordKey } : {}),
+        ...(typeof appSlug === 'string' ? { AppSlug: appSlug } : {}),
         ...(typeof pinnedWidgetId === 'string' ? { PinnedWidgetId: pinnedWidgetId } : {}),
         ...(typeof alwaysOnTop === 'boolean' ? { AlwaysOnTop: alwaysOnTop } : {}),
     };

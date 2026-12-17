@@ -5,6 +5,7 @@
   "license": "BUSL-1.1",
   "type": "module",
   "description": "MemberJunction Native Desktop Electron Shell (Windows, macOS & Linux) with Bundled Angular 21 L1/L2 Renderer",
+  "homepage": "https://memberjunction.org",
   "main": "dist/main/electron-main.js",
   "types": "dist/index.d.ts",
   "exports": {

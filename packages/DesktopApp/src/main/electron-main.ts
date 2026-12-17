@@ -87,7 +87,11 @@ import {
     DESKTOP_ASSET_BASE_URL,
     LocalAssetProtocolHandler,
 } from './local-asset-protocol.js';
-import { DesktopDeepLinkRouter, DesktopNotificationManager } from './notifications-and-deeplinks.js';
+import {
+    DesktopDeepLinkRouter,
+    DesktopNotificationManager,
+    ExtractMjDeepLinkFromArgv,
+} from './notifications-and-deeplinks.js';
 import { DesktopTrayController, PinnedDesktopWidgetsManager } from './tray-and-pinned-widgets.js';
 
 const ELECTRON_MODULE_SPECIFIER = 'electron';
@@ -484,6 +488,10 @@ export interface RawElectronAutoUpdater {
     // case-violation-ok-legacy-back-compat: mirrors electron-updater API
     autoInstallOnAppQuit?: boolean;
     // case-violation-ok-legacy-back-compat: mirrors electron-updater API
+    channel?: string | null;
+    // case-violation-ok-legacy-back-compat: mirrors electron-updater API
+    allowDowngrade?: boolean;
+    // case-violation-ok-legacy-back-compat: mirrors electron-updater API
     setFeedURL?(options: { provider: 'generic'; url: string; channel?: string } | string): void;
     // case-violation-ok-legacy-back-compat: mirrors electron-updater API
     checkForUpdates(): Promise<{
@@ -548,6 +556,7 @@ export interface DesktopElectronBootstrapResult {
     readonly ControlManager: DesktopControlHostManager;
     readonly ControlBackend: DesktopHostControlBackend;
     readonly ScreenshotWrittenPath?: string;
+    readonly SecondaryInstanceExited?: boolean;
     Dispose(): void;
 }
 
@@ -1265,13 +1274,18 @@ function configureRawAutoUpdater(
         rawUpdater.autoInstallOnAppQuit = true;
     }
     const feedUrl = options.FeedUrl?.trim();
+    const channel = options.Channel?.trim();
     if (feedUrl && feedUrl.length > 0 && typeof rawUpdater.setFeedURL === 'function') {
-        const channel = options.Channel?.trim();
         rawUpdater.setFeedURL({
             provider: 'generic',
             url: feedUrl,
             ...(channel ? { channel } : {}),
         });
+    } else if (channel && channel.length > 0) {
+        rawUpdater.channel = channel;
+        // electron-updater's `set channel` setter flips `allowDowngrade = true` as a side effect;
+        // reset `allowDowngrade = false` immediately to prevent unintended version downgrades.
+        rawUpdater.allowDowngrade = false;
     }
 }
 
@@ -1391,7 +1405,8 @@ function injectDesktopSurfaceMeta(baseHtml: string, surfaceName: string, title: 
 export async function StartDesktopElectronApp(
     options: DesktopElectronBootstrapOptions = {}
 ): Promise<DesktopElectronBootstrapResult> {
-    const launchOptions = ParseDesktopLaunchArgs(options.Argv ?? process.argv.slice(1));
+    const rawArgv = options.Argv ?? process.argv.slice(1);
+    const launchOptions = ParseDesktopLaunchArgs(rawArgv);
     // Load Electron and register privileged `app://` scheme BEFORE any async I/O (such as
     // loading `electron-updater`) so `registerSchemesAsPrivileged` always runs prior to `app.ready`.
     const electronMod = options.ElectronModule ?? loadElectronMainModuleSync();
@@ -1420,6 +1435,17 @@ export async function StartDesktopElectronApp(
         UpdateFeedUrl: updateFeedUrl,
         UpdateChannel: updateChannel,
     });
+
+    if (!launchOptions.CaptureScreenshotPath) {
+        const gotLock = adapters.AppHost.RequestSingleInstanceLock
+            ? adapters.AppHost.RequestSingleInstanceLock()
+            : true;
+        if (!gotLock) {
+            adapters.AppHost.Quit();
+            return createSecondaryInstanceExitResult(launchOptions, adapters, options, allowedIpcOrigins);
+        }
+    }
+
     const assetProtocol = await CreateDefaultLocalAssetProtocolHandler({
         RendererDistDir: options.RendererDistDir,
         PreviewHtmlPath: options.PreviewHtmlPath,
@@ -1458,6 +1484,12 @@ export async function StartDesktopElectronApp(
     });
     shell.SetRouterHandle(ipcRouter);
     await shell.AppShell.Start();
+
+    // Route any cold-start `mj://` deep link passed via OS argv (Windows / Linux protocol launches).
+    const startupDeepLink = ExtractMjDeepLinkFromArgv(rawArgv);
+    if (startupDeepLink) {
+        await shell.DeepLinkRouter.HandleIncomingUrl(startupDeepLink);
+    }
 
     let screenshotWrittenPath: string | undefined;
     let updateStartupTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1509,6 +1541,66 @@ export async function StartDesktopElectronApp(
             shell.ControlManager.Dispose();
             shell.AppShell.Dispose();
         },
+    };
+}
+
+function createSecondaryInstanceExitResult(
+    launchOptions: DesktopLaunchOptions,
+    adapters: ElectronHostAdapterBundle,
+    options: DesktopElectronBootstrapOptions,
+    allowedIpcOrigins: ReadonlySet<string>
+): DesktopElectronBootstrapResult {
+    const assetProtocol = new LocalAssetProtocolHandler({ AssetBaseUrl: DESKTOP_ASSET_BASE_URL });
+    const userDataDir = options.UserDataDir ?? adapters.AppHost.GetPath('userData');
+    const stateStore = new NodeFsDesktopStateStore(userDataDir);
+    const preloadPath = options.PreloadScriptPath ?? ResolveDefaultPreloadScriptPath();
+    const shell = wireDesktopShell(
+        adapters,
+        assetProtocol,
+        stateStore,
+        preloadPath,
+        launchOptions.TargetUrl,
+        allowedIpcOrigins
+    );
+    const noopRouter = createNoopIpcRouterHandle();
+    return {
+        LaunchOptions: launchOptions,
+        Adapters: adapters,
+        AssetProtocol: assetProtocol,
+        AppShell: shell.AppShell,
+        IpcRouter: noopRouter,
+        ControlManager: shell.ControlManager,
+        ControlBackend: shell.ControlBackend,
+        SecondaryInstanceExited: true,
+        Dispose: () => {
+            shell.ControlManager.Dispose();
+            shell.AppShell.Dispose();
+        },
+    };
+}
+
+function createNoopIpcRouterHandle(): DesktopIpcRouterHandle {
+    const noop = (): void => undefined;
+    return {
+        RegisteredChannels: Object.freeze([]),
+        InvokeChannels: Object.freeze([]),
+        EventChannels: Object.freeze([]),
+        IsDisposed: () => true,
+        InvokeChannel: async () => undefined,
+        EmitAuthSessionChanged: noop,
+        EmitUpdateSnapshot: noop,
+        EmitNotificationAction: noop,
+        EmitDeepLinkReceived: noop,
+        EmitNotetakerStateChanged: noop,
+        EmitDisplayPickerRequested: noop,
+        EmitDisplayPickerDismissed: noop,
+        EmitMiniBarStateChanged: noop,
+        EmitMiniBarAction: noop,
+        EmitCompanionStateChanged: noop,
+        EmitControlStateChanged: noop,
+        EmitControlConsentRequested: noop,
+        EmitControlAuditEntry: noop,
+        Dispose: noop,
     };
 }
 
