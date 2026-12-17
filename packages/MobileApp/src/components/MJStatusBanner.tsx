@@ -143,8 +143,8 @@ function SignInModal({ open, onClose }: { open: boolean; onClose: () => void }) 
                                     Sign in with your Microsoft work account against the MJ Explorer tenant.
                                 </Text>
                                 <View style={styles.kvBlock}>
-                                    <KV k="Tenant" v={Env.msalTenantId} />
-                                    <KV k="Client ID" v={Env.msalClientId} />
+                                    <KV k="Tenant" v={Env.msalTenantId || '(not configured)'} />
+                                    <KV k="Client ID" v={Env.msalClientId || '(not configured)'} />
                                     <KV k="Redirect" v="mjmobile://auth" />
                                 </View>
                                 <Pressable

@@ -26,7 +26,7 @@ import {
     type TokenResponse,
 } from 'expo-auth-session';
 import * as SecureStore from 'expo-secure-store';
-import { Env } from '@/config/env';
+import { AssertMsalConfigured, Env } from '@/config/env';
 
 /** expo-secure-store key holding the persisted MSAL token bundle (JSON). */
 const STORE_KEY = 'mj-msal-tokens';
@@ -61,6 +61,7 @@ export function getRedirectUri(): string {
  * configured Azure AD authority (`Env.msalAuthority`).
  */
 export function GetDiscovery(): DiscoveryDocument {
+    AssertMsalConfigured();
     return {
         authorizationEndpoint: `${Env.msalAuthority}/oauth2/v2.0/authorize`,
         tokenEndpoint: `${Env.msalAuthority}/oauth2/v2.0/token`,
@@ -77,6 +78,7 @@ export function getDiscovery(): DiscoveryDocument {
  * Build the AuthRequest. PKCE is enabled by default in expo-auth-session.
  */
 export function BuildAuthRequest(): AuthRequest {
+    AssertMsalConfigured();
     return new AuthRequest({
         clientId: Env.msalClientId,
         scopes: [...Env.msalScopes],
@@ -133,6 +135,7 @@ function bundleFromResponse(resp: TokenResponse): MJAuthTokens {
  * @throws If the token endpoint rejects the exchange.
  */
 export async function ExchangeCodeForTokens(code: string, codeVerifier: string): Promise<MJAuthTokens> {
+    AssertMsalConfigured();
     const resp = await exchangeCodeAsync(
         {
             clientId: Env.msalClientId,
@@ -196,6 +199,7 @@ export async function clearStoredTokens(): Promise<void> {
  * refresh token is missing or rejected.
  */
 export async function RefreshTokens(): Promise<MJAuthTokens> {
+    AssertMsalConfigured();
     const current = await LoadStoredTokens();
     if (!current?.refreshToken) {
         throw new Error('No refresh token stored — user must re-authenticate.');

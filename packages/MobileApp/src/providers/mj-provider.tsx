@@ -24,7 +24,7 @@ import { ResetModalityCache } from '@/data/services/attachment-storage';
  * MJ provider boot. Supports three auth paths in priority order:
  *
  *   1. Auth0 (primary) — OAuth via expo-auth-session against the
- *      BlueCypress dev Auth0 tenant.
+ *      configured Auth0 tenant (`EXPO_PUBLIC_AUTH0_*`).
  *   2. MSAL (Azure AD) — same library, different tenant. Available once
  *      the `mjmobile://auth` redirect URI is registered in Azure AD.
  *   3. Dev JWT paste (fallback) — manual JWT for ad-hoc API testing.

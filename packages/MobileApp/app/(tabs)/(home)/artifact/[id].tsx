@@ -1,14 +1,8 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icons } from '@/components/Icon';
-import { HtmlRenderer } from '@/components/artifacts/html-renderer';
-import { Chart } from '@/components/charts/Chart';
-import { HighlightCode } from '@/components/markdown/highlight';
 import { useArtifact } from '@/hooks/useConversations';
-import type { LoadedArtifact } from '@/data/services/artifacts';
-import { DesktopFallback, InteractiveComponentRenderer } from '@/interactive/InteractiveComponentRenderer';
-import { AssessSpec } from '@/interactive/mobile-safety';
 import { ArtifactContentView } from '@/artifacts/ArtifactContentView';
 import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
 
@@ -27,10 +21,10 @@ const BODY_PADDING = 16;
  *   markdown   → lightweight markdown (headings/bold/bullets)
  *   html       → native HTML renderer (headings/lists/tables/links/…)
  *   chart      → custom SVG chart (bar/line/pie)
- *   code       → syntax-highlighted monospace (prismjs)
+ *   code       → syntax-highlighted monospace (zero-dependency tokenizer)
  *   text       → plain
- * Interactive components are a Phase 2 item (react-runtime) — shown as a
- * "view on desktop" notice for now (see plan §4.3).
+ * Interactive components execute inside the sandboxed P7 `DomComponentHost`
+ * WebView (or native RN primitives when eligible).
  * Data: `useArtifact(id)` -> artifacts service `LoadArtifact()`, which uses
  * `Metadata.GetEntityObject('MJ: Conversation Artifacts')` for the header and a
  * `RunView` over `MJ: Conversation Artifact Versions` to read the latest

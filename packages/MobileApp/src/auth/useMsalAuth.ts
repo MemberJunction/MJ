@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import { useAuthRequest } from 'expo-auth-session';
 import { ResponseType } from 'expo-auth-session';
-import { Env } from '@/config/env';
+import { AssertMsalConfigured, Env, IsMsalConfigured } from '@/config/env';
 import { GetDiscovery, GetRedirectUri, ExchangeCodeForTokens, type MJAuthTokens } from '@/auth/msal';
 
 /**
@@ -23,7 +23,8 @@ import { GetDiscovery, GetRedirectUri, ExchangeCodeForTokens, type MJAuthTokens 
  *  - `ready`: `true` once the underlying auth request has initialized.
  */
 export function UseMsalAuth() {
-    const discovery = GetDiscovery();
+    const configured = IsMsalConfigured();
+    const discovery = configured ? GetDiscovery() : null;
     const [request, , promptAsync] = useAuthRequest(
         {
             clientId: Env.msalClientId,
@@ -36,6 +37,7 @@ export function UseMsalAuth() {
     );
 
     const signIn = useCallback(async (): Promise<MJAuthTokens> => {
+        AssertMsalConfigured();
         if (!request) {
             throw new Error('Auth request is still initializing — try again in a moment.');
         }
@@ -51,7 +53,7 @@ export function UseMsalAuth() {
         return ExchangeCodeForTokens(code, verifier);
     }, [request, promptAsync]);
 
-    return { signIn, ready: !!request };
+    return { signIn, ready: configured && !!request, configured };
 }
 
 /** @deprecated Use {@link UseMsalAuth}. */

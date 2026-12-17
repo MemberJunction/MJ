@@ -3,7 +3,7 @@
     "name": "MJ Mobile",
     "slug": "mj-mobile",
     "scheme": "mjmobile",
-    "version": "0.1.0",
+    "version": "6.3.0",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,

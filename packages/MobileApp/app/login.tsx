@@ -29,9 +29,8 @@ import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
  *   plus `status`/`error`), `useAuth0Auth()` and `useMsalAuth()` (interactive
  *   OAuth sign-in hooks exposing `signIn` + `ready`).
  * Interactions:
- *   - Primary: "Continue with Auth0" (BlueCypress dev tenant).
- *   - Secondary: "Continue with Microsoft" (works once the Azure AD redirect
- *     URI is registered — surfaces a clear error otherwise).
+ *   - Primary: "Continue with Auth0" (configured via `EXPO_PUBLIC_AUTH0_*`).
+ *   - Secondary: "Continue with Microsoft" (configured via `EXPO_PUBLIC_MSAL_*`).
  *   - Tertiary: "Developer options" opens {@link DevTokenSheet} for paste-JWT
  *     testing.
  *   On success the MJ provider transitions to `ready`; a `useEffect` here (and
@@ -40,8 +39,8 @@ import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
  */
 export default function LoginScreen() {
     const { status, error, bootWithAuth0Tokens, bootWithMsalTokens } = useMJ();
-    const { signIn: signInAuth0, ready: auth0Ready } = useAuth0Auth();
-    const { signIn: signInMsal, ready: msalReady } = useMsalAuth();
+    const { signIn: signInAuth0, ready: auth0Ready, configured: auth0Configured } = useAuth0Auth();
+    const { signIn: signInMsal, ready: msalReady, configured: msalConfigured } = useMsalAuth();
 
     const [signingIn, setSigningIn] = useState<'auth0' | 'msal' | null>(null);
     const [localError, setLocalError] = useState<string | null>(null);
@@ -126,6 +125,15 @@ export default function LoginScreen() {
                         <Text style={styles.secondaryText}>Continue with Microsoft</Text>
                     )}
                 </Pressable>
+
+                {!auth0Configured && !msalConfigured ? (
+                    <View style={styles.configNotice}>
+                        <Text style={styles.configNoticeTitle}>Identity provider not configured</Text>
+                        <Text style={styles.configNoticeText}>
+                            Set EXPO_PUBLIC_AUTH0_* or EXPO_PUBLIC_MSAL_* in packages/MobileApp/.env (see .env.example), or use Developer options below.
+                        </Text>
+                    </View>
+                ) : null}
 
                 {(localError || error) ? (
                     <View style={styles.errorBox}>
@@ -280,6 +288,16 @@ const styles = StyleSheet.create({
     },
     errorTitle: { fontSize: 12, fontWeight: Type.bold, color: Colors.danger, letterSpacing: 0.8 },
     errorText: { fontSize: 12.5, color: Colors.danger, marginTop: 4, lineHeight: 17 },
+
+    configNotice: {
+        marginTop: 18,
+        padding: 14,
+        backgroundColor: Colors.warnSoft,
+        borderRadius: Radius.lg,
+        borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2,
+    },
+    configNoticeTitle: { fontSize: 12, fontWeight: Type.bold, color: Colors.warn, letterSpacing: 0.6 },
+    configNoticeText: { fontSize: 12.5, color: Colors.ink2, marginTop: 4, lineHeight: 17 },
 
     devLink: {
         textAlign: 'center', marginTop: 22,

@@ -1,10 +1,16 @@
 /**
- * @fileoverview Renders an interactive component artifact or widget natively.
+ * @fileoverview Renders an interactive component artifact or widget.
  *
- * Injects `props.primitives` (all 10 core RN MJ UI Primitives from `rn-primitives.ts`),
- * supports `WidgetHostProps` (`sizeClass`, `placementId`, `surfaceKind`, `settings`,
- * `onRecordOpenRequested`, `onActionRequested`), and attaches closed allowlist-enforced
- * `utilities.ops.Execute` against `spec.dataRequirements.remoteOperations`.
+ * Under ADR-3 (`@babel/standalone` and heavy visualization/spreadsheet/date libraries moved out
+ * of the main Hermes `.hbc` bundle), runtime-compiled interactive `ComponentSpec` payloads
+ * execute inside the sandboxed {@link DomComponentHost} WebView using lazy local P7 assets,
+ * while forwarding unified `WidgetHostProps` (`sizeClass`, `placementId`, `surfaceKind`,
+ * `settings`, `onRecordOpenRequested`, `onActionRequested`), `props.primitives`, and
+ * allowlist-enforced `utilities.ops.Execute`.
+ *
+ * If an optional native compiler runtime is registered via
+ * {@link RegisterNativeInteractiveRuntimeLoader}, native execution remains supported via the
+ * same component contract.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -17,6 +23,7 @@ import {
     IsJsonObject,
     WidgetEventNames,
     type BaseEventArgs,
+    type ComponentStyles,
     type JsonObject,
     type RuntimeValue,
     type WidgetActionRequestedArgs,
@@ -31,7 +38,7 @@ import {
 } from '@memberjunction/interactive-component-types';
 import { Icons } from '@/components/Icon';
 import { Colors, Radius, Spacing, Type } from '@/theme/tokens';
-import { GetInteractiveRuntime } from './runtime-loader';
+import { GetInteractiveRuntime, type InteractiveRuntime } from './runtime-loader';
 import { ShimReact } from './react-native-shim';
 import { BuildMobileComponentStyles } from './component-styles';
 import { BuildSaveUserSettings, LoadUserSettings } from './user-settings';
@@ -39,6 +46,9 @@ import { ResolveHierarchy } from './hierarchy-resolver';
 import { CapturedData, WrapUtilitiesWithCapture } from './captured-data';
 import { CapturedDataFallback } from './CapturedDataFallback';
 import { CreateMobileUIPrimitiveRegistry, type MobileUIPrimitiveRegistry } from './rn-primitives';
+import { DomComponentHost } from './dom-host/DomComponentHost';
+import { DeclaredGlobals, LoadDomHostLibraries } from './dom-host/library-definitions';
+import type { DomHostLibrary } from './dom-host/bridge-protocol';
 import {
     ExecuteAllowlistedRemoteOperation,
     ResolveMobileWidgetHostProps,
@@ -87,14 +97,23 @@ type CompiledComponent = React.ComponentType<MobileRuntimeProps>;
 /** An error-boundary component produced by the runtime's `createErrorBoundary`. */
 type BoundaryComponent = React.ComponentType<{ children?: React.ReactNode }>;
 
-/** Internal load state for the async compile pipeline. */
+/** Internal load state for the async compile or WebView delegation pipeline. */
 type LoadState =
     | { status: 'loading' }
     | { status: 'ready'; Compiled: CompiledComponent; Boundary: BoundaryComponent; props: MobileRuntimeProps }
+    | {
+          status: 'dom-delegate';
+          Spec: ComponentSpec;
+          Libraries: DomHostLibrary[];
+          Styles: ComponentStyles;
+          SavedUserSettings: JsonObject;
+          OnSaveUserSettings: (settings: JsonObject) => void;
+      }
     | { status: 'failed'; reason: string };
 
 /**
- * Render an interactive component artifact or widget natively.
+ * Render an interactive component artifact or widget, delegating runtime-compiled specs
+ * to the sandboxed P7 `DomComponentHost` WebView when no native Hermes compiler is installed.
  */
 export function InteractiveComponentRenderer({
     spec,
@@ -148,6 +167,28 @@ export function InteractiveComponentRenderer({
     }
     if (state.status === 'failed') {
         return <DesktopFallback reason={state.reason} />;
+    }
+    if (state.status === 'dom-delegate') {
+        return (
+            <View>
+                {notice ? <ComponentNoticeBanner Notice={notice} OnDismiss={dismiss} /> : null}
+                <DomComponentHost
+                    Spec={state.Spec}
+                    Libraries={state.Libraries}
+                    Styles={state.Styles}
+                    SavedUserSettings={state.SavedUserSettings}
+                    OnSaveUserSettings={state.OnSaveUserSettings}
+                    OnNotify={notify}
+                    WidgetHost={mergedWidgetHost}
+                    sizeClass={sizeClass}
+                    placementId={placementId}
+                    surfaceKind={surfaceKind}
+                    settings={settings}
+                    onRecordOpenRequested={onRecordOpenRequested}
+                    onActionRequested={onActionRequested}
+                />
+            </View>
+        );
     }
 
     const { Compiled, Boundary, props } = state;
@@ -214,19 +255,43 @@ async function compileSpec(
     componentProps: JsonObject | undefined,
 ): Promise<LoadState> {
     try {
-        const runtime = await GetInteractiveRuntime();
-
         const user = Metadata.Provider?.CurrentUser;
         const hierarchy = await ResolveHierarchy(spec, user);
+        const resolvedSpec = hierarchy.Spec ?? spec;
+        const savedUserSettings = (await LoadUserSettings(spec, user)) as JsonObject;
+        const saveSettingsFn = BuildSaveUserSettings(spec, user, savedUserSettings);
+        const runtime = await GetInteractiveRuntime();
 
-        const missing = await runtime.EnsureLibraries(spec, hierarchy.Libraries);
-        if (missing.length > 0) {
-            return { status: 'failed', reason: `This component needs ${missing.join(', ')}.` };
+        // Default ADR-3 path: delegate runtime JSX/TSX compilation to the sandboxed WebView
+        // so `@babel/standalone` and heavy viz/spreadsheet/date libraries stay out of Hermes.
+        if (!runtime) {
+            const libraries = await LoadDomHostLibraries(DeclaredGlobals(resolvedSpec, hierarchy.Libraries), user);
+            return {
+                status: 'dom-delegate',
+                Spec: resolvedSpec,
+                Libraries: libraries,
+                Styles: BuildMobileComponentStyles(spec),
+                SavedUserSettings: savedUserSettings,
+                OnSaveUserSettings: saveSettingsFn,
+            };
         }
 
-        const result = await runtime.Manager.loadHierarchy(spec, {
+        const missing = await runtime.EnsureLibraries(resolvedSpec, hierarchy.Libraries);
+        if (missing.length > 0) {
+            const libraries = await LoadDomHostLibraries(DeclaredGlobals(resolvedSpec, hierarchy.Libraries), user);
+            return {
+                status: 'dom-delegate',
+                Spec: resolvedSpec,
+                Libraries: libraries,
+                Styles: BuildMobileComponentStyles(spec),
+                SavedUserSettings: savedUserSettings,
+                OnSaveUserSettings: saveSettingsFn,
+            };
+        }
+
+        const result = await runtime.Manager.loadHierarchy(resolvedSpec, {
             defaultNamespace: 'Global',
-            defaultVersion: spec.version || runtime.GenerateComponentHierarchyHash(spec),
+            defaultVersion: resolvedSpec.version || runtime.GenerateComponentHierarchyHash(resolvedSpec),
             returnType: 'both',
         });
 
@@ -241,9 +306,7 @@ async function compileSpec(
             return { status: 'failed', reason: describeErrors(result.errors) };
         }
 
-        const savedUserSettings = (await LoadUserSettings(spec, user)) as JsonObject;
-        const saveSettingsFn = BuildSaveUserSettings(spec, user, savedUserSettings);
-        const resolvedWidgetHost = ResolveMobileWidgetHostProps(spec, widgetHost, {
+        const resolvedWidgetHost = ResolveMobileWidgetHostProps(resolvedSpec, widgetHost, {
             SavedUserSettings: savedUserSettings,
             OnNotify: notify,
             OnSaveUserSettings: saveSettingsFn,
@@ -258,7 +321,7 @@ async function compileSpec(
             ...baseUtilities,
             ops: {
                 Execute: (operationKey: string, input: JsonObject = {}) =>
-                    ExecuteAllowlistedRemoteOperation(spec, operationKey, input, Metadata.Provider),
+                    ExecuteAllowlistedRemoteOperation(resolvedSpec, operationKey, input, Metadata.Provider),
             },
         };
 
@@ -268,7 +331,7 @@ async function compileSpec(
             utilitiesWithOps,
             buildCallbacks(notify, resolvedWidgetHost),
             result.components ?? {},
-            BuildMobileComponentStyles(spec),
+            BuildMobileComponentStyles(resolvedSpec),
         );
 
         const props: MobileRuntimeProps = {
@@ -332,7 +395,7 @@ function describeErrors(errors: { componentName?: string; message: string }[] | 
 function buildCallbacks(
     notify: (message: string, style: string) => void,
     widgetHost: ResolvedMobileWidgetHost,
-): Parameters<InteractiveRuntimeBuildProps>[3] {
+): Parameters<InteractiveRuntime['BuildComponentProps']>[3] {
     return {
         OpenEntityRecord: async (entityName, key) => {
             if (widgetHost.HasWidgetHost) {
@@ -392,8 +455,6 @@ function buildCallbacks(
         RegisterMethod: () => {},
     };
 }
-
-type InteractiveRuntimeBuildProps = Awaited<ReturnType<typeof GetInteractiveRuntime>>['BuildComponentProps'];
 
 function ComponentErrorFallback({ Captured }: { Captured: CapturedData }): React.ReactElement {
     if (Captured.HasData) {
