@@ -122,6 +122,9 @@ export type DesktopWindowSurfaceMode = 'main' | 'quick-summon' | 'tray' | 'mini-
                 (TearOffRequested)="OnTearOffDashboard($event)"
                 (EntitySelected)="OnEntitySelected($event)"
                 (ArtifactSelected)="OnArtifactSelected($event)"
+                (ComposerDraftConsumed)="OnComposerDraftConsumed()"
+                (ComposerAgentMentionConsumed)="OnComposerAgentMentionConsumed()"
+                (VoiceSessionEnded)="OnVoiceSessionEnded()"
               ></mj-desktop-workspace>
             } @else {
               <mj-desktop-connect-screen
@@ -133,17 +136,19 @@ export type DesktopWindowSurfaceMode = 'main' | 'quick-summon' | 'tray' | 'mini-
                 (OpenOfflineRequested)="OnOpenOfflineFallback()"
               ></mj-desktop-connect-screen>
             }
+
+            @if (!state.IsTearOffWindow) {
+              @if (DisplayPickerRequest$ | async; as pickerReq) {
+                <mj-desktop-screen-picker-modal
+                  [Request]="pickerReq"
+                  (SourceSelected)="OnScreenPickerSelected($event)"
+                  (Cancelled)="OnScreenPickerCancelled($event)"
+                ></mj-desktop-screen-picker-modal>
+              }
+            }
           </div>
         }
       }
-    }
-
-    @if (DisplayPickerRequest$ | async; as pickerReq) {
-      <mj-desktop-screen-picker-modal
-        [Request]="pickerReq"
-        (SourceSelected)="OnScreenPickerSelected($event)"
-        (Cancelled)="OnScreenPickerCancelled($event)"
-      ></mj-desktop-screen-picker-modal>
     }
   `,
   styles: [`
@@ -215,6 +220,15 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
           this.syncCompanionSummary(state);
         })
       );
+    } else {
+      this.subscriptions.add(
+        this.CompanionBridge.CompanionSummary$.subscribe((summary) => {
+          if (summary.Theme) {
+            applyCompanionThemeAttribute(summary.Theme);
+          }
+        })
+      );
+      void this.CompanionBridge.RefreshCompanionState();
     }
   }
 
@@ -235,7 +249,17 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
   }
 
   public OnStartVoiceCall(): void {
-    void this.CompanionBridge.StartVoiceCall({ AgentName: 'MemberJunction Agent' });
+    const snap = this.StateService.Snapshot;
+    const agentId = snap.SelectedAgentId ?? snap.AvailableAgents[0]?.Id ?? undefined;
+    const agentName = snap.SelectedAgentName ?? snap.AvailableAgents[0]?.Name ?? 'MemberJunction Agent';
+    if (snap.ConnectionStatus !== 'connected') {
+      this.StateService.NotifySignInRequiredForVoice(agentName);
+      return;
+    }
+    void this.CompanionBridge.StartVoiceCall({
+      ...(agentId ? { AgentId: agentId } : {}),
+      AgentName: agentName,
+    });
   }
 
   public OnToggleQuickSummon(): void {
@@ -310,20 +334,47 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
     this.StateService.SelectArtifact(artifactId);
   }
 
+  public OnComposerDraftConsumed(): void {
+    this.StateService.ClearPendingComposerDraft();
+  }
+
+  public OnComposerAgentMentionConsumed(): void {
+    this.StateService.ClearPendingComposerAgentMention();
+  }
+
+  public OnVoiceSessionEnded(): void {
+    this.StateService.ClearVoiceSessionRequest();
+  }
+
   private syncCompanionSummary(state: DesktopShellViewState): void {
     if (!this.CompanionBridge.IsAvailable || state.IsTearOffWindow) {
       return;
     }
     void this.CompanionBridge.UpdateCompanionSummary({
       ConnectionStatus: state.ConnectionStatus,
+      Theme: state.Theme,
       ServerUrl: state.ServerUrl,
       ...(state.CurrentUser?.Name ? { UserName: state.CurrentUser.Name } : {}),
+      ...(state.SelectedAgentId ? { SelectedAgentId: state.SelectedAgentId } : {}),
+      ...(state.SelectedAgentName ? { SelectedAgentName: state.SelectedAgentName } : {}),
+      AvailableAgents: state.AvailableAgents.map((a) => ({ Id: a.Id, Name: a.Name })),
       RecentThreads: state.Conversations.slice(0, 8).map((c) => ({
         Id: c.ID,
         Kind: 'thread',
         Title: c.Name || 'Untitled Conversation',
         ConversationId: c.ID,
       })),
+      RecentNotifications: state.RecentNotifications.map((n) => ({
+        Id: n.Id,
+        Kind: n.Kind,
+        Title: n.Title,
+        ...(n.Subtitle ? { Subtitle: n.Subtitle } : {}),
+        ...(n.EntityName ? { EntityName: n.EntityName } : {}),
+        ...(n.RecordKey ? { RecordKey: n.RecordKey } : {}),
+        ...(n.ConversationId ? { ConversationId: n.ConversationId } : {}),
+        ...(n.DeepLinkUrl ? { DeepLinkUrl: n.DeepLinkUrl } : {}),
+      })),
+      UnreadNotificationCount: state.UnreadNotificationCount,
     });
   }
 }
@@ -378,5 +429,11 @@ function parseWidgetPlacementIdFromLocation(): string | null {
 function applySurfaceAttribute(surface: DesktopWindowSurfaceMode): void {
   if (typeof document !== 'undefined' && document.documentElement) {
     document.documentElement.setAttribute('data-surface', surface === 'main' ? 'main' : 'overlay');
+  }
+}
+
+function applyCompanionThemeAttribute(theme: 'light' | 'dark'): void {
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.setAttribute('data-theme', theme);
   }
 }

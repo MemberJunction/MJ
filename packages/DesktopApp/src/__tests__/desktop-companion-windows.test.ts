@@ -114,12 +114,21 @@ describe('Bundled Companion Surfaces & Quick Summon / Tray / Mini-Bar Lifecycle'
         expect(shell.CurrentNavigation.Route).toBe('chat');
         expect(shell.CurrentNavigation.PromptText).toBe('Summarize Q4 pipeline health');
 
-        // 1-Click Voice Call hides Quick Summon & Tray, navigates main window, and opens Floating Realtime Mini-Bar
+        // 1-Click Voice Call while unauthenticated focuses MainWindow WITHOUT opening an orphaned Mini-Bar (P1-2)
         await tray.ShowPopover();
         expect(tray.IsPopoverVisible).toBe(true);
         expect(shell.FindWindowById(tray.PopoverWindow!.Id)).toBe(tray.PopoverWindow);
 
-        await shell.StartVoiceCall({ AgentName: 'Contoso Assist' });
+        await shell.StartVoiceCall({ AgentId: 'agent-contoso', AgentName: 'Contoso Assist' });
+        expect(tray.IsPopoverVisible).toBe(false);
+        expect(miniBar.IsVisible).toBe(false);
+        expect(shell.CurrentNavigation.VoiceSessionActive).toBe(true);
+        expect(shell.CurrentNavigation.AgentId).toBe('agent-contoso');
+
+        // Once connected, 1-Click Voice Call hides Tray, navigates main window, and opens Floating Realtime Mini-Bar
+        miniBar.UpdateCompanionSummary({ ConnectionStatus: 'connected' });
+        await tray.ShowPopover();
+        await shell.StartVoiceCall({ AgentId: 'agent-contoso', AgentName: 'Contoso Assist' });
         expect(tray.IsPopoverVisible).toBe(false);
         expect(miniBar.IsVisible).toBe(true);
         expect(miniBar.CurrentState.Active).toBe(true);
@@ -203,12 +212,24 @@ describe('Bundled Companion Surfaces & Quick Summon / Tray / Mini-Bar Lifecycle'
         await controller.DispatchAction('expand-main');
         expect(expandCalls).toBe(1);
 
-        // Hang up resets state and hides mini-bar
+        // Hang up resets state, clears StartedAtEpochMs, and hides mini-bar (P2-2)
         const afterHangup = await controller.DispatchAction('hang-up');
         expect(afterHangup.Active).toBe(false);
         expect(afterHangup.Status).toBe('disconnected');
         expect(afterHangup.DesktopControlActive).toBe(false);
+        expect(afterHangup.StartedAtEpochMs).toBeUndefined();
         expect(controller.IsVisible).toBe(false);
+
+        // Starting a second call gets a fresh StartedAtEpochMs rather than inheriting the first call's timestamp (P2-2)
+        const firstStartedAt = states[0]!.StartedAtEpochMs!;
+        await new Promise((r) => setTimeout(r, 10));
+        const secondCall = await controller.UpdateState({ Active: true, Status: 'connected', AgentName: 'Second Agent' });
+        expect(secondCall.StartedAtEpochMs).toBeDefined();
+        expect(secondCall.StartedAtEpochMs!).toBeGreaterThan(firstStartedAt);
+
+        const afterInactivePatch = await controller.UpdateState({ Active: false, Status: 'disconnected' });
+        expect(afterInactivePatch.StartedAtEpochMs).toBeUndefined();
+
         expect(actions).toEqual([
             'toggle-mic',
             'toggle-camera',
@@ -219,15 +240,17 @@ describe('Bundled Companion Surfaces & Quick Summon / Tray / Mini-Bar Lifecycle'
         ]);
         expect(states.length).toBeGreaterThanOrEqual(6);
 
-        // Companion summary mirroring works cleanly
+        // Companion summary mirroring works cleanly (including Theme sync for companion windows — P2-3)
         const summary = controller.UpdateCompanionSummary({
             ConnectionStatus: 'connected',
+            Theme: 'dark',
             UserName: 'Alex Rivera',
             ServerUrl: 'https://api.northstar.example/graphql',
             AvailableAgents: [{ Id: 'agent-1', Name: 'Northstar Ops' }],
             UnreadNotificationCount: 2,
         });
         expect(summary.ConnectionStatus).toBe('connected');
+        expect(summary.Theme).toBe('dark');
         expect(summary.AvailableAgents).toHaveLength(1);
         expect(summary.UnreadNotificationCount).toBe(2);
 

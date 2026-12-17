@@ -343,6 +343,17 @@ export class DesktopCompanionBridgeService implements OnDestroy {
           }
         })
       );
+      if (typeof media.OnDisplayPickerDismissed === 'function') {
+        this.unsubscribers.push(
+          media.OnDisplayPickerDismissed((payload) => {
+            const dismissedId = Reflect.get(payload, 'RequestId');
+            const current = this.displayPickerSubject.value;
+            if (!current || typeof dismissedId !== 'string' || current.RequestId === dismissedId) {
+              this.displayPickerSubject.next(null);
+            }
+          })
+        );
+      }
     }
     if (companion) {
       this.unsubscribers.push(
@@ -498,6 +509,8 @@ function parseCompanionSummary(raw: JsonObject): DesktopCompanionSummaryState {
     connRaw === 'offline'
       ? connRaw
       : 'disconnected';
+  const themeRaw = Reflect.get(raw, 'Theme');
+  const theme: 'light' | 'dark' | undefined = themeRaw === 'light' || themeRaw === 'dark' ? themeRaw : undefined;
   const serverUrl = Reflect.get(raw, 'ServerUrl');
   const userName = Reflect.get(raw, 'UserName');
   const selectedAgentId = Reflect.get(raw, 'SelectedAgentId');
@@ -505,6 +518,7 @@ function parseCompanionSummary(raw: JsonObject): DesktopCompanionSummaryState {
   const unread = Reflect.get(raw, 'UnreadNotificationCount');
   return {
     ConnectionStatus: connectionStatus,
+    ...(theme ? { Theme: theme } : {}),
     ...(typeof serverUrl === 'string' ? { ServerUrl: serverUrl } : {}),
     ...(typeof userName === 'string' ? { UserName: userName } : {}),
     ...(typeof selectedAgentId === 'string' ? { SelectedAgentId: selectedAgentId } : {}),

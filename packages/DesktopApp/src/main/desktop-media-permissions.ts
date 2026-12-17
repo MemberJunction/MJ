@@ -72,6 +72,15 @@ export interface DesktopDisplayPickerRequestPayload {
     readonly Sources: readonly DesktopCaptureSourceDescriptor[];
 }
 
+/** Reason why a pending display-media picker request was dismissed. */
+export type DesktopDisplayPickerDismissReason = 'selected' | 'cancelled' | 'timeout' | 'disposed';
+
+/** Event emitted whenever a display-media picker request settles so every window clears stale overlays. */
+export interface DesktopDisplayPickerDismissedPayload {
+    readonly RequestId: string;
+    readonly Reason: DesktopDisplayPickerDismissReason;
+}
+
 /** Options controlling {@link SanitizeDesktopCapturerSources}. */
 export interface SanitizeCaptureSourcesOptions {
     readonly ExcludedWindowTitles?: readonly string[];
@@ -89,6 +98,7 @@ export interface DesktopMediaPermissionsManagerOptions {
     readonly ExcludedWindowTitles?: readonly string[];
     readonly PickerTimeoutMs?: number;
     readonly OnDisplayPickerRequested?: (request: DesktopDisplayPickerRequestPayload) => void;
+    readonly OnDisplayPickerDismissed?: (event: DesktopDisplayPickerDismissedPayload) => void;
 }
 
 interface PendingDisplayPickerEntry {
@@ -108,7 +118,12 @@ export function EvaluateSessionPermission(
     request: ElectronSessionPermissionRequest,
     allowedOrigins: ReadonlySet<string> = ALLOWED_SHELL_ORIGINS
 ): boolean {
-    if (!request || typeof request.Permission !== 'string' || !ALLOWED_SESSION_PERMISSION_SET.has(request.Permission)) {
+    if (
+        !request ||
+        request.IsMainFrame === false ||
+        typeof request.Permission !== 'string' ||
+        !ALLOWED_SESSION_PERMISSION_SET.has(request.Permission)
+    ) {
         return false;
     }
     const normalizedOrigin = tryNormalizeTrustedOrigin(request.Origin);
@@ -223,6 +238,7 @@ export class DesktopMediaPermissionsManager {
     private readonly excludedWindowTitles: readonly string[];
     private readonly pickerTimeoutMs: number;
     private readonly onDisplayPickerRequested?: (request: DesktopDisplayPickerRequestPayload) => void;
+    private readonly onDisplayPickerDismissed?: (event: DesktopDisplayPickerDismissedPayload) => void;
 
     private readonly pendingPickers = new Map<string, PendingDisplayPickerEntry>();
     private installed = false;
@@ -237,6 +253,7 @@ export class DesktopMediaPermissionsManager {
         this.excludedWindowTitles = options.ExcludedWindowTitles ?? DEFAULT_EXCLUDED_CAPTURE_WINDOW_TITLES;
         this.pickerTimeoutMs = options.PickerTimeoutMs ?? DEFAULT_PICKER_REQUEST_TIMEOUT_MS;
         this.onDisplayPickerRequested = options.OnDisplayPickerRequested;
+        this.onDisplayPickerDismissed = options.OnDisplayPickerDismissed;
     }
 
     /** Returns `true` after {@link InstallSessionHandlers} has wired session handlers. */
@@ -345,17 +362,22 @@ export class DesktopMediaPermissionsManager {
             Video: rawSource.RawSourceHandle,
             ...(shouldIncludeAudio ? { Audio: 'loopback' } : {}),
         });
+        this.onDisplayPickerDismissed?.({ RequestId: requestId, Reason: 'selected' });
         return true;
     }
 
     /** Cancels a pending display-media picker request without granting any capture stream. */
-    public CancelDisplaySelection(requestId: string): boolean {
+    public CancelDisplaySelection(
+        requestId: string,
+        reason: DesktopDisplayPickerDismissReason = 'cancelled'
+    ): boolean {
         const entry = this.pendingPickers.get(requestId);
         if (!entry) {
             return false;
         }
         this.deletePendingPicker(requestId);
         entry.Respond({});
+        this.onDisplayPickerDismissed?.({ RequestId: requestId, Reason: reason });
         return true;
     }
 
@@ -364,6 +386,7 @@ export class DesktopMediaPermissionsManager {
         for (const [requestId, entry] of Array.from(this.pendingPickers.entries())) {
             this.deletePendingPicker(requestId);
             entry.Respond({});
+            this.onDisplayPickerDismissed?.({ RequestId: requestId, Reason: 'disposed' });
         }
         if (this.installed && this.sessionPermissionsHost) {
             this.sessionPermissionsHost.SetPermissionRequestHandler(null);
@@ -377,7 +400,7 @@ export class DesktopMediaPermissionsManager {
         request: ElectronDisplayMediaRequestDetails,
         respond: (grant: ElectronDisplayMediaGrant) => void
     ): Promise<void> {
-        const normalizedOrigin = tryNormalizeTrustedOrigin(request.Origin);
+        const normalizedOrigin = request.IsMainFrame === false ? null : tryNormalizeTrustedOrigin(request.Origin);
         if (!normalizedOrigin || !this.allowedOrigins.has(normalizedOrigin) || !this.desktopCapturerHost) {
             respond({});
             return;
@@ -409,7 +432,7 @@ export class DesktopMediaPermissionsManager {
         const timer =
             this.pickerTimeoutMs > 0
                 ? setTimeout(() => {
-                      this.CancelDisplaySelection(requestId);
+                      this.CancelDisplaySelection(requestId, 'timeout');
                   }, this.pickerTimeoutMs)
                 : undefined;
 

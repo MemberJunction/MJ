@@ -1,5 +1,6 @@
 ---
 "@memberjunction/desktop-app": patch
+"@memberjunction/ng-auth-services": patch
 "@memberjunction/ng-mj-livekit-room": patch
 ---
 

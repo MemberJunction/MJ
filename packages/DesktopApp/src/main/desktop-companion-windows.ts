@@ -66,6 +66,7 @@ export interface CompanionRecentItem {
 /** Shared companion summary mirrored from the main desktop renderer into Quick Summon & Tray. */
 export interface DesktopCompanionSummaryState {
     readonly ConnectionStatus: 'disconnected' | 'discovering' | 'connecting' | 'connected' | 'offline';
+    readonly Theme?: 'light' | 'dark';
     readonly ServerUrl?: string;
     readonly UserName?: string;
     readonly SelectedAgentId?: string;
@@ -148,6 +149,9 @@ export function SerializeCompanionSummaryState(summary: DesktopCompanionSummaryS
         RecentNotifications: summary.RecentNotifications.map(serializeCompanionRecentItem),
         UnreadNotificationCount: summary.UnreadNotificationCount,
     };
+    if (summary.Theme !== undefined) {
+        obj.Theme = summary.Theme;
+    }
     if (summary.ServerUrl !== undefined) {
         obj.ServerUrl = summary.ServerUrl;
     }
@@ -232,18 +236,26 @@ export class DesktopRealtimeMiniBarController {
      * cleanly at the bottom-center of the primary display work area.
      */
     public async Show(initialPatch?: Partial<RealtimeMiniBarState>): Promise<ElectronBrowserWindow> {
+        const wasActive = this.state.Active;
         if (initialPatch) {
+            const nextActive = initialPatch.Active ?? true;
+            const nextStartedAt = !nextActive
+                ? undefined
+                : !wasActive
+                  ? (initialPatch.StartedAtEpochMs ?? Date.now())
+                  : (initialPatch.StartedAtEpochMs ?? this.state.StartedAtEpochMs ?? Date.now());
             this.state = normalizeMiniBarState({
                 ...this.state,
                 ...initialPatch,
-                Active: initialPatch.Active ?? true,
+                Active: nextActive,
+                StartedAtEpochMs: nextStartedAt,
             });
         } else if (!this.state.Active) {
             this.state = normalizeMiniBarState({
                 ...this.state,
                 Active: true,
                 Status: this.state.Status === 'disconnected' ? 'connected' : this.state.Status,
-                StartedAtEpochMs: this.state.StartedAtEpochMs ?? Date.now(),
+                StartedAtEpochMs: Date.now(),
             });
         }
 
@@ -260,12 +272,17 @@ export class DesktopRealtimeMiniBarController {
      */
     public async UpdateState(patch: Partial<RealtimeMiniBarState>): Promise<RealtimeMiniBarState> {
         const wasActive = this.state.Active;
+        const nextActive = patch.Active ?? this.state.Active;
+        const nextStartedAt = !nextActive
+            ? undefined
+            : !wasActive
+              ? (patch.StartedAtEpochMs ?? Date.now())
+              : (patch.StartedAtEpochMs ?? this.state.StartedAtEpochMs ?? Date.now());
         this.state = normalizeMiniBarState({
             ...this.state,
             ...patch,
-            ...(patch.Active === true && !this.state.StartedAtEpochMs
-                ? { StartedAtEpochMs: Date.now() }
-                : {}),
+            Active: nextActive,
+            StartedAtEpochMs: nextStartedAt,
         });
 
         if (this.state.Active && (!wasActive || !this.IsVisible)) {
@@ -321,6 +338,7 @@ export class DesktopRealtimeMiniBarController {
                 CameraEnabled: false,
                 DesktopControlActive: false,
                 AudioLevel: 0,
+                StartedAtEpochMs: undefined,
             });
             this.Hide();
         }

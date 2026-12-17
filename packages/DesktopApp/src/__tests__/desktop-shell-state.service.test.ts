@@ -35,9 +35,15 @@ const mocks = vi.hoisted(() => {
     const deepLinkIntentSubject = createSimpleSubject<ParsedExplorerDesktopDeepLink>();
     const mainNavigateSubject = createSimpleSubject<{
         Route: 'chat' | 'dashboards' | 'explorer';
+        ChatConversationId?: string;
         DashboardId?: string;
         EntityName?: string;
         RecordKey?: string;
+        AppSlug?: string;
+        VoiceSessionActive?: boolean;
+        PromptText?: string;
+        AgentId?: string;
+        AgentName?: string;
     }>();
 
     let storedSession: DesktopBridgeAuthSession | null = null;
@@ -53,6 +59,42 @@ const mocks = vi.hoisted(() => {
     let nextProviderId = 'provider-1';
     let dashboardThrowPermissionConstrained = false;
     let editableDashboardIds = new Set<string>(['dash-editable']);
+    let mockAgents: Array<{ ID: string; Name: string; Status?: string }> = [
+        { ID: 'agent-ops', Name: 'Northstar Ops', Status: 'Active' },
+        { ID: 'agent-fin', Name: 'Acme Finance', Status: 'Active' },
+        { ID: 'agent-old', Name: 'Legacy Disabled', Status: 'Disabled' },
+    ];
+    let mockNotifications: Array<{
+        ID: string;
+        Title: string | null;
+        Message: string | null;
+        Unread: boolean;
+        ResourceType?: string | null;
+        NotificationType?: string | null;
+        ResourceRecordID?: string | null;
+        __mj_CreatedAt?: Date;
+    }> = [
+        {
+            ID: 'notif-1',
+            Title: 'Approval Needed',
+            Message: 'PO-402 requires sign-off',
+            Unread: true,
+            ResourceType: 'MJ: Approvals',
+            NotificationType: 'Approval',
+            ResourceRecordID: 'app-402',
+            __mj_CreatedAt: new Date('2026-12-17T12:00:00Z'),
+        },
+        {
+            ID: 'notif-2',
+            Title: 'Report Ready',
+            Message: 'Monthly forecast completed',
+            Unread: false,
+            ResourceType: 'MJ: Conversations',
+            NotificationType: 'System',
+            ResourceRecordID: 'conv-88',
+            __mj_CreatedAt: new Date('2026-12-17T11:00:00Z'),
+        },
+    ];
 
     class MockPermissionConstrainedError extends Error {
         constructor(message = 'Permission constrained') {
@@ -85,6 +127,12 @@ const mocks = vi.hoisted(() => {
                     throw new MockPermissionConstrainedError('No read access to MJ: Dashboard Categories');
                 }
                 return [{ ID: 'cat-1', Name: 'Operations' }];
+            },
+            get Agents() {
+                return mockAgents;
+            },
+            get UserNotifications() {
+                return mockNotifications;
             },
             GetDashboardPermissions: (dashboardId: string, _userId: string) => ({
                 DashboardID: dashboardId,
@@ -223,6 +271,7 @@ vi.mock('@memberjunction/core-entities', () => ({
     MJConversationEntity: class {},
     MJDashboardCategoryEntity: class {},
     MJDashboardEntity: class {},
+    MJUserNotificationEntity: class {},
 }));
 
 vi.mock('@memberjunction/ai-engine-base', () => ({
@@ -463,5 +512,82 @@ describe('DesktopShellStateService (P1-1, P1-2, P1-4, P2-2 renderer regressions)
         expect(svc.Snapshot.SelectedEntityName).toBe('CustomOrders');
 
         svc.ngOnDestroy();
+    });
+
+    it('propagates 1-click voice call target agent into DesktopShellViewState so LiveKit mounts in agent mode (P1-2)', async () => {
+        const service = new DesktopShellStateService();
+        await service.Initialize();
+
+        mocks.mainNavigateSubject.next({
+            Route: 'chat',
+            VoiceSessionActive: true,
+            AgentId: 'agent-ops',
+            AgentName: 'Northstar Ops',
+        });
+
+        expect(service.Snapshot.ActiveSection).toBe('livekit');
+        expect(service.Snapshot.VoiceSessionRequested).toBe(true);
+        expect(service.Snapshot.VoiceSessionRequestNonce).toBe(1);
+        expect(service.Snapshot.SelectedAgentId).toBe('agent-ops');
+        expect(service.Snapshot.ActiveVoiceAgentId).toBe('agent-ops');
+        expect(service.Snapshot.ActiveVoiceAgentName).toBe('Northstar Ops');
+        // While unauthenticated, Connect screen surfaces sign-in guidance
+        expect(service.Snapshot.StatusMessage).toMatch(/Sign in.*Northstar Ops/i);
+
+        service.ClearVoiceSessionRequest();
+        expect(service.Snapshot.VoiceSessionRequested).toBe(false);
+        service.ngOnDestroy();
+    });
+
+    it('hydrates AvailableAgents + RecentNotifications from engines and delivers Quick Summon prompts to Chat composer (P1-3)', async () => {
+        const service = new DesktopShellStateService();
+        await service.Initialize();
+        await service.SignInWithBearerToken('https://api.northstar.example/graphql', 'tok-user-a');
+
+        // Active agents hydrated and sorted alphabetically; disabled agents excluded
+        expect(service.Snapshot.AvailableAgents).toEqual([
+            { Id: 'agent-fin', Name: 'Acme Finance' },
+            { Id: 'agent-ops', Name: 'Northstar Ops' },
+        ]);
+        expect(service.Snapshot.SelectedAgentId).toBe('agent-fin');
+        expect(service.Snapshot.SelectedAgentName).toBe('Acme Finance');
+
+        // Recent notifications + unread count hydrated from UserInfoEngine
+        expect(service.Snapshot.UnreadNotificationCount).toBe(1);
+        expect(service.Snapshot.RecentNotifications).toHaveLength(2);
+        expect(service.Snapshot.RecentNotifications[0]).toMatchObject({
+            Id: 'notif-1',
+            Kind: 'approval',
+            Title: 'Approval Needed',
+            EntityName: 'MJ: Approvals',
+            RecordKey: 'app-402',
+        });
+        expect(service.Snapshot.RecentNotifications[1]).toMatchObject({
+            Id: 'notif-2',
+            Kind: 'notification',
+            ConversationId: 'conv-88',
+        });
+
+        // Quick Summon prompt routes to fresh Chat conversation and populates PendingComposerDraft
+        mocks.mainNavigateSubject.next({
+            Route: 'chat',
+            PromptText: 'Summarize Q4 pipeline health',
+            AgentId: 'agent-ops',
+            AgentName: 'Northstar Ops',
+        });
+        expect(service.Snapshot.ActiveSection).toBe('chat');
+        expect(service.Snapshot.SelectedConversationId).toBeNull();
+        expect(service.Snapshot.SelectedAgentId).toBe('agent-ops');
+        expect(service.Snapshot.PendingComposerDraft).toBe('@Northstar Ops Summarize Q4 pipeline health');
+
+        service.ClearPendingComposerDraft();
+        expect(service.Snapshot.PendingComposerDraft).toBeNull();
+
+        // SignOut clears companion agents, notifications, and staged drafts
+        await service.SignOut();
+        expect(service.Snapshot.AvailableAgents).toEqual([]);
+        expect(service.Snapshot.RecentNotifications).toEqual([]);
+        expect(service.Snapshot.UnreadNotificationCount).toBe(0);
+        service.ngOnDestroy();
     });
 });

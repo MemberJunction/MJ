@@ -53,7 +53,7 @@ import {
               type="button"
               class="mj-tray-primary-btn"
               data-testid="tray-talk-btn"
-              (click)="OnTalkToAgent(summary.SelectedAgentName)"
+              (click)="OnTalkToAgent(summary.SelectedAgentId, summary.SelectedAgentName)"
             >
               <i class="fa-solid fa-microphone" aria-hidden="true"></i>
               <span>Talk to Agent</span>
@@ -631,8 +631,11 @@ export class DesktopTrayPopoverComponent implements OnInit {
     this.cdr.markForCheck();
   }
 
-  public OnTalkToAgent(agentName?: string): void {
-    void this.companion.StartVoiceCall({ AgentName: agentName ?? 'MemberJunction Agent' });
+  public OnTalkToAgent(agentId?: string, agentName?: string): void {
+    void this.companion.StartVoiceCall({
+      ...(agentId ? { AgentId: agentId } : {}),
+      AgentName: agentName ?? 'MemberJunction Agent',
+    });
   }
 
   public OnOpenQuickSummon(): void {

@@ -412,12 +412,14 @@ export interface ElectronSystemPreferencesHost {
 export interface ElectronSessionPermissionRequest {
     readonly Origin: string;
     readonly Permission: string;
+    readonly IsMainFrame?: boolean;
     readonly MediaTypes?: readonly ('video' | 'audio')[];
 }
 
 /** Incoming display-media capture request forwarded from `session.setDisplayMediaRequestHandler`. */
 export interface ElectronDisplayMediaRequestDetails {
     readonly Origin: string;
+    readonly IsMainFrame?: boolean;
     readonly VideoRequested: boolean;
     readonly AudioRequested: boolean;
 }

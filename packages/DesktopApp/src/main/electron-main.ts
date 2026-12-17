@@ -385,10 +385,15 @@ export interface RawElectronSessionInstance {
     setPermissionRequestHandler?(
         handler:
             | ((
-                  webContents: { getURL?(): string } | null,
+                  webContents: { getURL?(): string; readonly mainFrame?: object | null } | null,
                   permission: string,
                   callback: (granted: boolean) => void,
-                  details?: { securityOrigin?: string; requestingUrl?: string; mediaTypes?: readonly ('video' | 'audio')[] }
+                  details?: {
+                      securityOrigin?: string;
+                      requestingUrl?: string;
+                      isMainFrame?: boolean;
+                      mediaTypes?: readonly ('video' | 'audio')[];
+                  }
               ) => void)
             | null
     ): void;
@@ -396,10 +401,14 @@ export interface RawElectronSessionInstance {
     setPermissionCheckHandler?(
         handler:
             | ((
-                  webContents: { getURL?(): string } | null,
+                  webContents: { getURL?(): string; readonly mainFrame?: object | null } | null,
                   permission: string,
                   requestingOrigin: string,
-                  details?: { securityOrigin?: string; requestingUrl?: string }
+                  details?: {
+                      securityOrigin?: string;
+                      requestingUrl?: string;
+                      isMainFrame?: boolean;
+                  }
               ) => boolean)
             | null
     ): void;
@@ -408,7 +417,12 @@ export interface RawElectronSessionInstance {
         handler:
             | ((
                   request: {
-                      frame?: { origin?: string; url?: string } | null;
+                      frame?: {
+                          origin?: string;
+                          url?: string;
+                          parent?: object | null;
+                          top?: object | null;
+                      } | null;
                       securityOrigin?: string;
                       videoRequested?: boolean;
                       audioRequested?: boolean;
@@ -991,13 +1005,21 @@ export function CreateElectronSessionPermissionsHost(
                 sess.setPermissionRequestHandler(null);
                 return;
             }
-            sess.setPermissionRequestHandler((webContents, permission, callback, details) => {
-                const origin =
-                    details?.securityOrigin || details?.requestingUrl || webContents?.getURL?.() || '';
+            sess.setPermissionRequestHandler((_webContents, permission, callback, details) => {
+                if (!details || details.isMainFrame === false) {
+                    callback(false);
+                    return;
+                }
+                const origin = resolvePermissionRequestOrigin(details);
+                if (!origin) {
+                    callback(false);
+                    return;
+                }
                 const req: ElectronSessionPermissionRequest = {
                     Origin: origin,
                     Permission: permission,
-                    ...(details?.mediaTypes ? { MediaTypes: details.mediaTypes } : {}),
+                    IsMainFrame: true,
+                    ...(details.mediaTypes ? { MediaTypes: details.mediaTypes } : {}),
                 };
                 void Promise.resolve(handler(req))
                     .then((granted) => callback(Boolean(granted)))
@@ -1013,11 +1035,16 @@ export function CreateElectronSessionPermissionsHost(
                 sess.setPermissionCheckHandler(null);
                 return;
             }
-            sess.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
-                const origin =
-                    requestingOrigin || details?.securityOrigin || details?.requestingUrl || webContents?.getURL?.() || '';
+            sess.setPermissionCheckHandler((_webContents, permission, requestingOrigin, details) => {
+                if (details?.isMainFrame === false) {
+                    return false;
+                }
+                const origin = resolvePermissionCheckOrigin(requestingOrigin, details);
+                if (!origin) {
+                    return false;
+                }
                 try {
-                    return Boolean(handler({ Origin: origin, Permission: permission }));
+                    return Boolean(handler({ Origin: origin, Permission: permission, IsMainFrame: true }));
                 } catch {
                     return false;
                 }
@@ -1033,9 +1060,19 @@ export function CreateElectronSessionPermissionsHost(
                 return;
             }
             sess.setDisplayMediaRequestHandler((rawReq, callback) => {
-                const origin = rawReq?.frame?.origin || rawReq?.frame?.url || rawReq?.securityOrigin || '';
+                const frame = rawReq?.frame;
+                if (!frame || frame.parent != null || (frame.top !== undefined && frame.top !== frame)) {
+                    callback({});
+                    return;
+                }
+                const origin = resolveDisplayMediaFrameOrigin(frame);
+                if (!origin) {
+                    callback({});
+                    return;
+                }
                 const details: ElectronDisplayMediaRequestDetails = {
                     Origin: origin,
+                    IsMainFrame: true,
                     VideoRequested: rawReq?.videoRequested !== false,
                     AudioRequested: Boolean(rawReq?.audioRequested),
                 };
@@ -1049,6 +1086,64 @@ export function CreateElectronSessionPermissionsHost(
             });
         },
     };
+}
+
+function resolvePermissionRequestOrigin(details: {
+    securityOrigin?: string;
+    requestingUrl?: string;
+    isMainFrame?: boolean;
+}): string {
+    if (details.isMainFrame === false) {
+        return '';
+    }
+    if (typeof details.securityOrigin === 'string') {
+        const trimmed = details.securityOrigin.trim();
+        return trimmed.toLowerCase() === 'null' ? '' : trimmed;
+    }
+    if (typeof details.requestingUrl === 'string') {
+        const trimmed = details.requestingUrl.trim();
+        return trimmed.toLowerCase() === 'null' ? '' : trimmed;
+    }
+    return '';
+}
+
+function resolvePermissionCheckOrigin(
+    requestingOrigin: string,
+    details?: { securityOrigin?: string; requestingUrl?: string; isMainFrame?: boolean }
+): string {
+    if (details?.isMainFrame === false) {
+        return '';
+    }
+    if (typeof details?.securityOrigin === 'string') {
+        const secOrigin = details.securityOrigin.trim();
+        if (!secOrigin || secOrigin.toLowerCase() === 'null') {
+            return '';
+        }
+    }
+    const reqOrigin = typeof requestingOrigin === 'string' ? requestingOrigin.trim() : '';
+    if (reqOrigin) {
+        return reqOrigin.toLowerCase() === 'null' ? '' : reqOrigin;
+    }
+    if (typeof details?.securityOrigin === 'string') {
+        return details.securityOrigin.trim();
+    }
+    if (typeof details?.requestingUrl === 'string') {
+        const reqUrl = details.requestingUrl.trim();
+        return reqUrl.toLowerCase() === 'null' ? '' : reqUrl;
+    }
+    return '';
+}
+
+function resolveDisplayMediaFrameOrigin(frame: { origin?: string; url?: string }): string {
+    if (typeof frame.origin === 'string') {
+        const trimmed = frame.origin.trim();
+        return trimmed.toLowerCase() === 'null' ? '' : trimmed;
+    }
+    if (typeof frame.url === 'string') {
+        const trimmed = frame.url.trim();
+        return trimmed.toLowerCase() === 'null' ? '' : trimmed;
+    }
+    return '';
 }
 
 /** Wraps optional `electron-updater` behind {@link ElectronAutoUpdaterHost} with a safe no-op fallback. */
@@ -1314,6 +1409,7 @@ function wireDesktopShell(
         SystemPreferencesHost: adapters.SystemPreferencesHost,
         ShellExternalHost: adapters.ShellExternalHost,
         OnDisplayPickerRequested: (req) => routerRef?.EmitDisplayPickerRequested(req),
+        OnDisplayPickerDismissed: (evt) => routerRef?.EmitDisplayPickerDismissed(evt),
     });
 
     const miniBarController = new DesktopRealtimeMiniBarController({
@@ -1321,7 +1417,12 @@ function wireDesktopShell(
         ScreenHost: adapters.ScreenHost,
         PreloadScriptPath: preloadPath,
         OnStateChanged: (state) => routerRef?.EmitMiniBarStateChanged(state),
-        OnAction: (action) => routerRef?.EmitMiniBarAction(action),
+        OnAction: async (action) => {
+            if (action === 'toggle-screen-share') {
+                await shellRef?.EnsureMainWindow();
+            }
+            routerRef?.EmitMiniBarAction(action);
+        },
         OnExpandMainWindow: async () => {
             await shellRef?.NavigateMain({ Route: 'chat', VoiceSessionActive: true });
         },

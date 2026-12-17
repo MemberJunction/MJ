@@ -42,6 +42,7 @@ function createFakeBridge() {
   let storedSession: DesktopBridgeAuthSession | null = null;
   let deepLinkListener: ((url: string) => void) | null = null;
   let authSessionChangedListener: ((evt: { Authenticated: boolean; ServerUrl?: string; Provider?: 'auth0' | 'entra' | 'oidc'; Error?: string }) => void) | null = null;
+  let navigateListener: ((payload: Record<string, string | number | boolean | null | undefined>) => void) | null = null;
   const startedPkceRequests: Array<Record<string, unknown>> = [];
   const openedExternal: string[] = [];
   const tornOffDashboards: string[] = [];
@@ -102,6 +103,12 @@ function createFakeBridge() {
       PinDesktopWidget: async () => undefined,
       UnpinDesktopWidget: async () => undefined,
       EmitWidgetIntent: async () => undefined,
+      OnNavigate: (listener) => {
+        navigateListener = listener;
+        return () => {
+          navigateListener = null;
+        };
+      },
     }),
   });
 
@@ -114,6 +121,8 @@ function createFakeBridge() {
     emitDeepLink: (url: string) => deepLinkListener?.(url),
     emitAuthSessionChanged: (evt: { Authenticated: boolean; ServerUrl?: string; Provider?: 'auth0' | 'entra' | 'oidc'; Error?: string }) =>
       authSessionChangedListener?.(evt),
+    emitNavigate: (payload: Record<string, string | number | boolean | null | undefined>) =>
+      navigateListener?.(payload),
   };
 }
 
@@ -184,6 +193,32 @@ describe('DesktopBridgeService & MJAuthBase safeStorage delegation', () => {
     fake.emitAuthSessionChanged({ Authenticated: true, ServerUrl: 'https://api.northstar.example/graphql', Provider: 'entra' });
     expect(authUpdates).toEqual([{ Authenticated: true, ServerUrl: 'https://api.northstar.example/graphql', Provider: 'entra' }]);
     authSub.unsubscribe();
+
+    const navEvents: Array<Record<string, unknown>> = [];
+    const navSub = service.Navigate$.subscribe((evt) => navEvents.push({ ...evt }));
+    fake.emitNavigate({
+      Route: 'chat',
+      VoiceSessionActive: true,
+      PromptText: 'Summarize Q4 pipeline health',
+      AgentId: 'agent-ops',
+      AgentName: 'Northstar Ops',
+    });
+    expect(navEvents).toEqual([
+      {
+        Route: 'chat',
+        ChatConversationId: undefined,
+        DashboardId: undefined,
+        EntityName: undefined,
+        RecordKey: undefined,
+        ApprovalId: undefined,
+        AppSlug: undefined,
+        VoiceSessionActive: true,
+        PromptText: 'Summarize Q4 pipeline health',
+        AgentId: 'agent-ops',
+        AgentName: 'Northstar Ops',
+      },
+    ]);
+    navSub.unsubscribe();
 
     service.ngOnDestroy();
   });

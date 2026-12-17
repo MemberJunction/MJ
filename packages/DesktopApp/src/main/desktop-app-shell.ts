@@ -454,21 +454,33 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
 
     /**
      * Launches a 1-click realtime agent voice session from Quick Summon, Tray, or Main Window,
-     * navigating the main window to LiveKit and displaying the Floating Realtime Mini-Bar.
+     * navigating the main window to LiveKit and displaying the Floating Realtime Mini-Bar when
+     * the workspace is connected. When unauthenticated, focuses the Connect screen instead of
+     * opening an orphaned "Connecting..." Mini-Bar.
      */
     public async StartVoiceCall(options: { readonly AgentId?: string; readonly AgentName?: string } = {}): Promise<void> {
         this.HideQuickSummon();
         this.trayController?.HidePopover();
+        const summary = this.miniBarController?.CompanionSummary;
+        const isConnected = summary?.ConnectionStatus === 'connected';
+        const resolvedAgentId = options.AgentId ?? summary?.SelectedAgentId;
+        const resolvedAgentName = options.AgentName ?? summary?.SelectedAgentName ?? 'MemberJunction Agent';
+
         await this.NavigateMain({
             Route: 'chat',
             VoiceSessionActive: true,
-            AgentId: options.AgentId,
-            AgentName: options.AgentName,
+            ...(resolvedAgentId ? { AgentId: resolvedAgentId } : {}),
+            AgentName: resolvedAgentName,
         });
+
+        if (!isConnected) {
+            return;
+        }
+
         await this.miniBarController?.Show({
             Active: true,
             Status: 'connecting',
-            AgentName: options.AgentName ?? 'MemberJunction Agent',
+            AgentName: resolvedAgentName,
             MicrophoneEnabled: true,
             StartedAtEpochMs: Date.now(),
         });

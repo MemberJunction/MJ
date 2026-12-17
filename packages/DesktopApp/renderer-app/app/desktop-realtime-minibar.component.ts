@@ -1,5 +1,5 @@
 import { AsyncPipe } from '@angular/common';
-import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, inject } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnDestroy, OnInit, inject } from '@angular/core';
 import type {
   RealtimeMiniBarActionType,
   RealtimeMiniBarState,
@@ -309,6 +309,7 @@ const ELAPSED_TICK_INTERVAL_MS = 1000; // 1s elapsed call duration timer refresh
 })
 export class DesktopRealtimeMiniBarComponent implements OnInit, OnDestroy {
   private readonly companion = inject(DesktopCompanionBridgeService);
+  private readonly cdr = inject(ChangeDetectorRef);
 
   public readonly MiniBar$ = this.companion.MiniBarState$;
   public readonly WaveWeights = WAVEFORM_BAR_WEIGHTS;
@@ -319,6 +320,7 @@ export class DesktopRealtimeMiniBarComponent implements OnInit, OnDestroy {
     void this.companion.RefreshCompanionState();
     this.tickTimer = setInterval(() => {
       this.NowEpochMs = Date.now();
+      this.cdr.markForCheck();
     }, ELAPSED_TICK_INTERVAL_MS);
   }
 

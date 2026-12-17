@@ -8,8 +8,13 @@ import {
     ResolveSystemPreferencesUrl,
     SanitizeCaptureImageDataUrl,
     SanitizeDesktopCapturerSources,
+    type DesktopDisplayPickerDismissedPayload,
     type DesktopDisplayPickerRequestPayload,
 } from '../main/desktop-media-permissions.js';
+import {
+    CreateElectronSessionPermissionsHost,
+    type RawElectronSessionInstance,
+} from '../main/electron-main.js';
 import { ALLOWED_SHELL_ORIGINS, DesktopSecurityError } from '../preload/desktop-preload-bridge.js';
 import {
     FakeDesktopCapturerHost,
@@ -258,5 +263,148 @@ describe('DesktopMediaPermissionsManager & desktopCapturer sanitization', () => 
             DesktopCapturerHost: failingCapturer,
         });
         expect(await failingManager.ListDisplaySources()).toEqual([]);
+    });
+
+    it('fails closed for opaque/empty-origin subframes instead of falling back to parent webContents.getURL() (P1-1)', async () => {
+        let checkFn: Parameters<NonNullable<RawElectronSessionInstance['setPermissionCheckHandler']>>[0] = null;
+        let reqFn: Parameters<NonNullable<RawElectronSessionInstance['setPermissionRequestHandler']>>[0] = null;
+        let displayFn: Parameters<NonNullable<RawElectronSessionInstance['setDisplayMediaRequestHandler']>>[0] = null;
+        const host = CreateElectronSessionPermissionsHost({
+            defaultSession: {
+                setPermissionCheckHandler: (fn) => {
+                    checkFn = fn;
+                },
+                setPermissionRequestHandler: (fn) => {
+                    reqFn = fn;
+                },
+                setDisplayMediaRequestHandler: (fn) => {
+                    displayFn = fn;
+                },
+            },
+        });
+        const capturerHost = new FakeDesktopCapturerHost();
+        capturerHost.Sources = [
+            {
+                Id: 'screen:1:0',
+                Name: 'Primary Display',
+                ThumbnailDataUrl: SAMPLE_PNG_DATA_URL,
+                RawSourceHandle: { id: 'screen:1:0' },
+            },
+        ];
+        const pickerRequests: DesktopDisplayPickerRequestPayload[] = [];
+        const mgr = new DesktopMediaPermissionsManager({
+            Platform: 'darwin',
+            SessionPermissionsHost: host,
+            DesktopCapturerHost: capturerHost,
+            OnDisplayPickerRequested: (req) => pickerRequests.push(req),
+        });
+        mgr.InstallSessionHandlers();
+
+        const shellWebContents = { getURL: () => 'app://mj-shell/index.html' };
+        // Reviewer repro: empty/opaque origin fields must NOT fall back to shellWebContents.getURL()
+        expect(checkFn!(shellWebContents, 'media', '', { securityOrigin: '', requestingUrl: '' })).toBe(false);
+        expect(checkFn!(shellWebContents, 'media', '', undefined)).toBe(false);
+        expect(checkFn!(shellWebContents, 'media', 'app://mj-shell', { isMainFrame: false })).toBe(false);
+        expect(checkFn!(shellWebContents, 'media', 'app://mj-shell', { isMainFrame: true })).toBe(true);
+
+        let reqGranted = true;
+        reqFn!(shellWebContents, 'media', (g) => {
+            reqGranted = g;
+        }, { securityOrigin: '', requestingUrl: '' });
+        await Promise.resolve();
+        expect(reqGranted).toBe(false);
+
+        // Subframe with isMainFrame: false must be denied even if requestingUrl is app://mj-shell
+        let subframeGranted = true;
+        reqFn!(shellWebContents, 'notifications', (g) => {
+            subframeGranted = g;
+        }, { requestingUrl: 'app://mj-shell/index.html', isMainFrame: false });
+        await Promise.resolve();
+        expect(subframeGranted).toBe(false);
+
+        // Trusted top-level main frame succeeds
+        let mainFrameGranted = false;
+        reqFn!(shellWebContents, 'notifications', (g) => {
+            mainFrameGranted = g;
+        }, { requestingUrl: 'app://mj-shell/index.html', isMainFrame: true });
+        await Promise.resolve();
+        expect(mainFrameGranted).toBe(true);
+
+        // setDisplayMediaRequestHandler rejects missing frame, subframes (parent != null), and opaque origins
+        const deniedDisplayGrants: Array<{ video?: object; audio?: string }> = [];
+        displayFn!({ frame: null, securityOrigin: 'app://mj-shell', videoRequested: true }, (g) => deniedDisplayGrants.push(g));
+        displayFn!(
+            { frame: { origin: 'app://mj-shell', parent: { id: 'main' } }, videoRequested: true },
+            (g) => deniedDisplayGrants.push(g)
+        );
+        displayFn!(
+            { frame: { origin: '', url: 'app://mj-shell/index.html', parent: null }, videoRequested: true },
+            (g) => deniedDisplayGrants.push(g)
+        );
+        expect(deniedDisplayGrants).toEqual([{}, {}, {}]);
+        expect(pickerRequests).toHaveLength(0);
+
+        // Top-level trusted frame opens the display picker cleanly
+        const topFrame = { origin: 'app://mj-shell', url: 'app://mj-shell/index.html', parent: null as object | null };
+        displayFn!({ frame: { ...topFrame, top: undefined }, videoRequested: true, audioRequested: false }, () => {});
+        await new Promise((r) => setTimeout(r, 10));
+        expect(pickerRequests).toHaveLength(1);
+        mgr.Dispose();
+    });
+
+    it('emits OnDisplayPickerDismissed on selection, cancellation, timeout, and dispose (P1-4)', async () => {
+        const sessionHost = new FakeSessionPermissionsHost();
+        const capturerHost = new FakeDesktopCapturerHost();
+        capturerHost.Sources = [
+            {
+                Id: 'screen:1:0',
+                Name: 'Primary Monitor',
+                ThumbnailDataUrl: SAMPLE_PNG_DATA_URL,
+                RawSourceHandle: { id: 'screen:1:0' },
+            },
+        ];
+        const requests: DesktopDisplayPickerRequestPayload[] = [];
+        const dismissed: DesktopDisplayPickerDismissedPayload[] = [];
+        const mgr = new DesktopMediaPermissionsManager({
+            Platform: 'darwin',
+            SessionPermissionsHost: sessionHost,
+            DesktopCapturerHost: capturerHost,
+            PickerTimeoutMs: 25,
+            OnDisplayPickerRequested: (req) => requests.push(req),
+            OnDisplayPickerDismissed: (evt) => dismissed.push(evt),
+        });
+        mgr.InstallSessionHandlers();
+
+        // 1. Selected
+        await sessionHost.DisplayMediaRequestHandler?.(
+            { Origin: 'app://mj-shell', VideoRequested: true, AudioRequested: false },
+            () => {}
+        );
+        mgr.ResolveDisplaySelection(requests[0]!.RequestId, 'screen:1:0', false);
+        expect(dismissed[0]).toEqual({ RequestId: requests[0]!.RequestId, Reason: 'selected' });
+
+        // 2. Cancelled
+        await sessionHost.DisplayMediaRequestHandler?.(
+            { Origin: 'app://mj-shell', VideoRequested: true, AudioRequested: false },
+            () => {}
+        );
+        mgr.CancelDisplaySelection(requests[1]!.RequestId);
+        expect(dismissed[1]).toEqual({ RequestId: requests[1]!.RequestId, Reason: 'cancelled' });
+
+        // 3. Timeout
+        await sessionHost.DisplayMediaRequestHandler?.(
+            { Origin: 'app://mj-shell', VideoRequested: true, AudioRequested: false },
+            () => {}
+        );
+        await new Promise((r) => setTimeout(r, 50));
+        expect(dismissed[2]).toEqual({ RequestId: requests[2]!.RequestId, Reason: 'timeout' });
+
+        // 4. Dispose
+        await sessionHost.DisplayMediaRequestHandler?.(
+            { Origin: 'app://mj-shell', VideoRequested: true, AudioRequested: false },
+            () => {}
+        );
+        mgr.Dispose();
+        expect(dismissed[3]).toEqual({ RequestId: requests[3]!.RequestId, Reason: 'disposed' });
     });
 });

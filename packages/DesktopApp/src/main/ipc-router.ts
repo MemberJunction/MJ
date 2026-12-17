@@ -59,6 +59,7 @@ import {
     type RealtimeMiniBarState,
 } from './desktop-companion-windows.js';
 import type {
+    DesktopDisplayPickerDismissedPayload,
     DesktopDisplayPickerRequestPayload,
     DesktopMediaPermissionsManager,
 } from './desktop-media-permissions.js';
@@ -149,6 +150,7 @@ export const DESKTOP_EVENT_IPC_CHANNELS: readonly DesktopIpcChannel[] = Object.f
     DESKTOP_IPC_CHANNELS.ShellNavigateEvent,
     DESKTOP_IPC_CHANNELS.NotetakerStateChanged,
     DESKTOP_IPC_CHANNELS.MediaDisplayPickerRequested,
+    DESKTOP_IPC_CHANNELS.MediaDisplayPickerDismissed,
     DESKTOP_IPC_CHANNELS.CompanionMiniBarStateChanged,
     DESKTOP_IPC_CHANNELS.CompanionMiniBarActionEvent,
     DESKTOP_IPC_CHANNELS.CompanionQuickSummonEvent,
@@ -191,6 +193,7 @@ export interface DesktopIpcRouterHandle {
     EmitDeepLinkReceived(url: string): void;
     EmitNotetakerStateChanged(snapshot: DesktopNotetakerStateSnapshot): void;
     EmitDisplayPickerRequested(request: DesktopDisplayPickerRequestPayload): void;
+    EmitDisplayPickerDismissed(event: DesktopDisplayPickerDismissedPayload): void;
     EmitMiniBarStateChanged(state: RealtimeMiniBarState): void;
     EmitMiniBarAction(action: RealtimeMiniBarActionType): void;
     EmitCompanionStateChanged(summary: DesktopCompanionSummaryState): void;
@@ -267,11 +270,33 @@ export function RegisterDesktopIpcHandlers(options: DesktopIpcRouterOptions): De
     };
 
     const emitDisplayPickerRequested = (request: DesktopDisplayPickerRequestPayload): void => {
+        if (disposed) {
+            return;
+        }
+        const payload: JsonObject = {
+            RequestId: request.RequestId,
+            AudioRequested: request.AudioRequested,
+            Sources: request.Sources.map(serializeCaptureSourceDescriptor),
+        };
+        const mainWin = options.AppShell.MainWindow;
+        if (mainWin) {
+            mainWin.Show();
+            mainWin.Focus();
+            mainWin.Send(DESKTOP_IPC_CHANNELS.MediaDisplayPickerRequested, payload);
+            return;
+        }
+        void options.AppShell.EnsureMainWindow().then((win) => {
+            if (!disposed && !win.IsDestroyed()) {
+                win.Send(DESKTOP_IPC_CHANNELS.MediaDisplayPickerRequested, payload);
+            }
+        });
+    };
+
+    const emitDisplayPickerDismissed = (event: DesktopDisplayPickerDismissedPayload): void => {
         if (!disposed) {
-            broadcast(DESKTOP_IPC_CHANNELS.MediaDisplayPickerRequested, {
-                RequestId: request.RequestId,
-                AudioRequested: request.AudioRequested,
-                Sources: request.Sources.map(serializeCaptureSourceDescriptor),
+            broadcast(DESKTOP_IPC_CHANNELS.MediaDisplayPickerDismissed, {
+                RequestId: event.RequestId,
+                Reason: event.Reason,
             });
         }
     };
@@ -325,6 +350,7 @@ export function RegisterDesktopIpcHandlers(options: DesktopIpcRouterOptions): De
         EmitDeepLinkReceived: emitDeepLinkReceived,
         EmitNotetakerStateChanged: emitNotetakerStateChanged,
         EmitDisplayPickerRequested: emitDisplayPickerRequested,
+        EmitDisplayPickerDismissed: emitDisplayPickerDismissed,
         EmitMiniBarStateChanged: emitMiniBarStateChanged,
         EmitMiniBarAction: emitMiniBarAction,
         EmitCompanionStateChanged: emitCompanionStateChanged,
@@ -1345,6 +1371,15 @@ function parseCompanionSummaryPatch(payload: RuntimeValue): Partial<DesktopCompa
             throw new DesktopSecurityError('Invalid IPC payload: invalid ConnectionStatus.');
         }
     }
+    const themeRaw = Reflect.get(payload, 'Theme');
+    let theme: 'light' | 'dark' | undefined;
+    if (themeRaw !== undefined) {
+        if (themeRaw === 'light' || themeRaw === 'dark') {
+            theme = themeRaw;
+        } else {
+            throw new DesktopSecurityError('Invalid IPC payload: invalid Theme.');
+        }
+    }
     const unreadRaw = Reflect.get(payload, 'UnreadNotificationCount');
     const unread =
         unreadRaw === undefined ? undefined : parseNonNegativeInteger(unreadRaw, 'UnreadNotificationCount');
@@ -1353,6 +1388,7 @@ function parseCompanionSummaryPatch(payload: RuntimeValue): Partial<DesktopCompa
     const notificationsRaw = Reflect.get(payload, 'RecentNotifications');
     return {
         ...(connectionStatus ? { ConnectionStatus: connectionStatus } : {}),
+        ...(theme ? { Theme: theme } : {}),
         ...(expectOptionalString(payload, 'ServerUrl', 'ServerUrl') !== undefined
             ? { ServerUrl: expectOptionalString(payload, 'ServerUrl', 'ServerUrl') }
             : {}),

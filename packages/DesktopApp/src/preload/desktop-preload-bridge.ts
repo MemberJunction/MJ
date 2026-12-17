@@ -95,6 +95,7 @@ export const DESKTOP_IPC_CHANNELS = Object.freeze({
     MediaSelectDisplaySource: 'mj:media:select-display-source',
     MediaCancelDisplaySelection: 'mj:media:cancel-display-selection',
     MediaDisplayPickerRequested: 'mj:media:display-picker-requested',
+    MediaDisplayPickerDismissed: 'mj:media:display-picker-dismissed',
     CompanionToggleQuickSummon: 'mj:companion:toggle-quick-summon',
     CompanionHideQuickSummon: 'mj:companion:hide-quick-summon',
     CompanionSubmitQuickSummon: 'mj:companion:submit-quick-summon',
@@ -197,6 +198,7 @@ export interface DesktopPreloadMediaBridge {
     SelectDisplaySource(requestId: string, sourceId: string, includeAudio?: boolean): Promise<boolean>;
     CancelDisplaySelection(requestId: string): Promise<boolean>;
     OnDisplayPickerRequested(listener: (payload: JsonObject) => void): () => void;
+    OnDisplayPickerDismissed(listener: (payload: JsonObject) => void): () => void;
 }
 
 /** Companion overlays (Quick Summon, Tray Popover, Floating Realtime Mini-Bar) bridge exposed on `window.mjDesktopBridge.Companion`. */
@@ -653,6 +655,12 @@ function createFrozenMediaBridge(
         },
         OnDisplayPickerRequested: (listener: (payload: JsonObject) => void) =>
             subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.MediaDisplayPickerRequested, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
+        OnDisplayPickerDismissed: (listener: (payload: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.MediaDisplayPickerDismissed, (payload) => {
                 if (isPlainJsonObject(payload)) {
                     listener(payload);
                 }

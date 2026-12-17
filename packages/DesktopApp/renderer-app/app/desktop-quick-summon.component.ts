@@ -4,10 +4,13 @@ import {
   Component,
   ElementRef,
   HostListener,
+  OnDestroy,
   OnInit,
   ViewChild,
   inject,
 } from '@angular/core';
+import { Subscription } from 'rxjs';
+import { UUIDsEqual } from '@memberjunction/global';
 import type { CompanionRecentItem } from '../../src/main/desktop-companion-windows';
 import { DesktopCompanionBridgeService } from './desktop-companion-bridge.service';
 
@@ -119,7 +122,7 @@ const DEFAULT_QUICK_JUMPS: readonly QuickJumpPreset[] = [
               class="mj-qs-voice-btn"
               title="1-Click Talk to Agent"
               data-testid="quick-summon-voice-btn"
-              (click)="OnStartVoiceCall(summary.SelectedAgentName)"
+              (click)="OnStartVoiceCall(summary.SelectedAgentId, summary.SelectedAgentName)"
             >
               <i class="fa-solid fa-microphone" aria-hidden="true"></i>
               <span>Talk</span>
@@ -529,8 +532,9 @@ const DEFAULT_QUICK_JUMPS: readonly QuickJumpPreset[] = [
     }
   `],
 })
-export class DesktopQuickSummonComponent implements OnInit {
+export class DesktopQuickSummonComponent implements OnInit, OnDestroy {
   private readonly companion = inject(DesktopCompanionBridgeService);
+  private readonly subscriptions = new Subscription();
 
   @ViewChild('promptInput') public PromptInputRef?: ElementRef<HTMLInputElement>;
 
@@ -555,9 +559,15 @@ export class DesktopQuickSummonComponent implements OnInit {
 
   public ngOnInit(): void {
     void this.companion.RefreshCompanionState();
-    this.companion.QuickSummon$.subscribe(() => {
-      setTimeout(() => this.PromptInputRef?.nativeElement.focus(), 20);
-    });
+    this.subscriptions.add(
+      this.companion.QuickSummon$.subscribe(() => {
+        setTimeout(() => this.PromptInputRef?.nativeElement.focus(), 20);
+      })
+    );
+  }
+
+  public ngOnDestroy(): void {
+    this.subscriptions.unsubscribe();
   }
 
   @HostListener('document:keydown.escape')
@@ -575,7 +585,7 @@ export class DesktopQuickSummonComponent implements OnInit {
   ): void {
     const nextId = (event.target as HTMLSelectElement).value;
     this.SelectedAgentId = nextId;
-    this.SelectedAgentName = agents.find((a) => a.Id === nextId)?.Name ?? '';
+    this.SelectedAgentName = agents.find((a) => UUIDsEqual(a.Id, nextId))?.Name ?? '';
   }
 
   public OnSubmitPrompt(event: Event): void {
@@ -585,18 +595,22 @@ export class DesktopQuickSummonComponent implements OnInit {
       return;
     }
     this.PromptText = '';
+    const summary = this.companion.CurrentSummary;
+    const effectiveAgentId = this.SelectedAgentId || summary.SelectedAgentId;
+    const effectiveAgentName = this.SelectedAgentName || summary.SelectedAgentName;
     void this.companion.SubmitQuickSummon({
       PromptText: trimmed,
       Route: 'chat',
-      ...(this.SelectedAgentId ? { AgentId: this.SelectedAgentId } : {}),
-      ...(this.SelectedAgentName ? { AgentName: this.SelectedAgentName } : {}),
+      ...(effectiveAgentId ? { AgentId: effectiveAgentId } : {}),
+      ...(effectiveAgentName ? { AgentName: effectiveAgentName } : {}),
     });
   }
 
-  public OnStartVoiceCall(fallbackAgentName?: string): void {
+  public OnStartVoiceCall(fallbackAgentId?: string, fallbackAgentName?: string): void {
+    const agentId = this.SelectedAgentId || fallbackAgentId;
     const agentName = this.SelectedAgentName || fallbackAgentName || 'MemberJunction Agent';
     void this.companion.StartVoiceCall({
-      ...(this.SelectedAgentId ? { AgentId: this.SelectedAgentId } : {}),
+      ...(agentId ? { AgentId: agentId } : {}),
       AgentName: agentName,
     });
   }

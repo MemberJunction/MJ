@@ -190,12 +190,18 @@ async function createIpcHarness(): Promise<TestHarness> {
         SystemPreferencesHost: systemPreferences,
         ShellExternalHost: shellExternal,
         OnDisplayPickerRequested: (req) => routerRef?.EmitDisplayPickerRequested(req),
+        OnDisplayPickerDismissed: (evt) => routerRef?.EmitDisplayPickerDismissed(evt),
     });
     const miniBarController = new DesktopRealtimeMiniBarController({
         WindowFactory: windowFactory,
         ScreenHost: screenHost,
         OnStateChanged: (state) => routerRef?.EmitMiniBarStateChanged(state),
-        OnAction: (action) => routerRef?.EmitMiniBarAction(action),
+        OnAction: async (action) => {
+            if (action === 'toggle-screen-share') {
+                await shellRef?.EnsureMainWindow();
+            }
+            routerRef?.EmitMiniBarAction(action);
+        },
         OnExpandMainWindow: () => shellRef?.NavigateMain({ Route: 'chat', VoiceSessionActive: true }),
     });
     const updateAdapter = new ElectronUpdateHostAdapter({
@@ -1158,6 +1164,46 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         expect((tearOffWin as { Minimized?: boolean }).Minimized).toBe(true);
         expect((mainWin as { Minimized?: boolean }).Minimized).toBe(false);
 
+        h.Router.Dispose();
+    });
+
+    it('targets display picker requests only to the primary shell window (never the 560x76 Mini-Bar or Tray HUD) and broadcasts dismissal (P1-4)', async () => {
+        const h = await createIpcHarness();
+        await h.AppShell.Start();
+        await h.TrayController.ShowPopover();
+        await h.MiniBarController.Show({ Active: true, Status: 'connected' });
+
+        const mainWin = h.WindowFactory.CreatedWindows.find((w) => w.Id === h.AppShell.MainWindow!.Id)!;
+        const miniWin = h.WindowFactory.CreatedWindows.find((w) => w.Id === h.MiniBarController.MiniBarWindow!.Id)!;
+        const trayWin = h.WindowFactory.CreatedWindows.find((w) => w.Id === h.TrayController.PopoverWindow!.Id)!;
+
+        const dismissedEvents: JsonValue[] = [];
+        const unsubDismissed = h.Bridge.Media.OnDisplayPickerDismissed((evt) => dismissedEvents.push(evt));
+
+        h.MediaPermissionsManager.InstallSessionHandlers();
+        await h.SessionPermissions.DisplayMediaRequestHandler?.(
+            { Origin: 'app://mj-shell', VideoRequested: true, AudioRequested: false },
+            () => {}
+        );
+
+        const mainPickerMessages = mainWin.SentMessages.filter(
+            (m) => m.Channel === DESKTOP_IPC_CHANNELS.MediaDisplayPickerRequested
+        );
+        expect(mainPickerMessages).toHaveLength(1);
+        expect(miniWin.SentMessages.filter((m) => m.Channel === 'mj:media:display-picker-requested')).toHaveLength(0);
+        expect(trayWin.SentMessages.filter((m) => m.Channel === 'mj:media:display-picker-requested')).toHaveLength(0);
+
+        const reqPayload = mainPickerMessages[0]!.Payload as { RequestId: string };
+        await h.Bridge.Media.CancelDisplaySelection(reqPayload.RequestId);
+        expect(dismissedEvents).toEqual([{ RequestId: reqPayload.RequestId, Reason: 'cancelled' }]);
+
+        // Triggering toggle-screen-share from Mini-Bar focuses/shows MainWindow
+        mainWin.Hide();
+        expect(mainWin.IsVisible()).toBe(false);
+        await h.Bridge.Companion.SendMiniBarAction('toggle-screen-share');
+        expect(mainWin.IsVisible()).toBe(true);
+
+        unsubDismissed();
         h.Router.Dispose();
     });
 });
