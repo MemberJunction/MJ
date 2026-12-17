@@ -80,6 +80,7 @@ import {
   RealtimeCaptures,
   REALTIME_CAPTURES_OFF,
   REALTIME_CAPTURE_OFFERS_NONE,
+  REALTIME_CAPTURE_SOURCE_IDS,
   type RealtimeCaptureAdmission,
   type RealtimeCaptureOffers,
   type RealtimeCaptureKind,
@@ -3790,6 +3791,24 @@ export class RealtimeSessionRuntime {
       ActiveSurface: activeSurface,
       ActiveChannels: channels,
     };
+    const sessionActions: JSONObject[] = [];
+    for (const name of this.appToolRegistry.Names()) {
+      const tool = this.appToolRegistry.Find(name);
+      if (tool?.IncludeInSurfaceSnapshot) sessionActions.push({ Name: tool.Name, Description: tool.Description ?? '' });
+    }
+    if (sessionActions.length) snapshot.SessionActions = sessionActions;
+    const screen = this.findCaptureChannel('screen');
+    if (screen && this._captureOffers$.value.Screen && screen.Plugin.Exposure === 'pixels') {
+      // An on-demand channel stays open after the user declines or stops. Don't invite a
+      // second request or interrupt a camera the user is already sharing. Only the user
+      // can start capture. An open channel alone doesn't mean its frames reach the model.
+      snapshot.ScreenShare = {
+        ChannelKey: screen.Plugin.ChannelName,
+        CanRequest: !screen.IsOpen && this._captures$.value.Camera.Status === 'off' && this._captures$.value.Screen.Status === 'off',
+        IsSending: this._videoSources$.value.some(source =>
+          source.SourceID === REALTIME_CAPTURE_SOURCE_IDS.screen && source.Enabled && source.Active),
+      };
+    }
     if (this.hostUnavailableChannels.length > 0) {
       snapshot.UnavailableChannels = this.hostUnavailableChannels.map<JSONObject>((u) => ({
         ChannelKey: u.Key,
