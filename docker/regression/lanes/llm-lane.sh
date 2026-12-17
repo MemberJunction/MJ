@@ -79,11 +79,11 @@ NAMES="$(node "$LANES/llm-lane.mjs" names --repo "$REPO" --run "$RUN_ID")" || ex
 FIRST_TIER=""
 case " $* " in *" --from "*) FIRST_TIER=llm ;; esac
 
-echo "Running $(echo "$NAMES" | tr ',' '\n' | wc -l | tr -d ' ') tests with the model..."
+count() { [ -n "$1" ] && node "$REGRESSION/scripts/lib/test-names.cjs" --count "$1" || echo 0; }
+
+echo "Running $(count "$NAMES") tests with the model..."
 RESULTS="$(CU_FORCE_TIER="$FIRST_TIER" run_tests "$NAMES" "$LANE_DIR/llm-run1.log")" || { echo "ERROR: the run wrote no result file — see $LANE_DIR/llm-run1.log" >&2; exit 2; }
 export_scripts export1.jsonl || { echo "ERROR: the script export failed — see $LANE_DIR/export.log" >&2; exit 2; }
-
-count() { [ -n "$1" ] && echo "$1" | tr ',' '\n' | wc -l | tr -d ' ' || echo 0; }
 
 RETRY_ARGS=()
 FAILED="$(node "$LANES/llm-lane.mjs" failed --repo "$REPO" --run "$RUN_ID" --results "$RESULTS")" || exit 2
@@ -113,8 +113,11 @@ node "$LANES/llm-lane.mjs" apply --repo "$REPO" --run "$RUN_ID" --results "$RESU
 LANE_EXIT=$?
 
 # One failure package per test that failed two times.
-IFS=',' read -r -a FAILURES <<< "$FAILED_TWICE"
+FAILURES=()
 if [ -n "$FAILED_TWICE" ]; then
+    while IFS= read -r -d '' name; do
+        FAILURES+=("$name")
+    done < <(TEST_NAMES="$FAILED_TWICE" node "$REGRESSION/scripts/lib/test-names.cjs" --nul TEST_NAMES)
     in_stack /app/docker/regression/scripts/stack-facts.cjs "$IN_STACK_DIR/stack.json" >> "$LANE_DIR/diag.log" 2>&1
 fi
 for name in ${FAILURES[@]+"${FAILURES[@]}"}; do

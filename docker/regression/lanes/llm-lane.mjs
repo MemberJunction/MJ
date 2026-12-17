@@ -4,7 +4,7 @@
  *   plan   --repo <root> --commit <sha> (--from <script lane run> | --all | --tests T001,T002)
  *          [--apps-status <file>] [--min-cover <share>]
  *                                           writes llm-plan.json, prints the run id
- *   names  --repo <root> --run <id>         prints the names to run (comma-separated)
+ *   names  --repo <root> --run <id>         prints the names to run (JSON array)
  *   failed --repo <root> --run <id> --results <file> [--names a,b]
  *                                           prints the names (of the input, or of --names) that did not pass
  *   clean  --repo <root> --run <id> --results <file> --log <file>
@@ -27,6 +27,7 @@ import {
     LaneDir, ReadAppVersion, ReadAppsStatus, ReadJsonIfExists, ReadJsonLines, ReadNotScriptable, ReadState, ReadTests, ReadText,
     RemoveFile, ScriptPath, WriteJson, WriteNotScriptable, WriteState, WriteText,
 } from './lib/files.mjs';
+import { formatTestNames, parseTestNames } from '../scripts/lib/test-names.cjs';
 
 const { positionals, values } = parseArgs({
     allowPositionals: true,
@@ -48,7 +49,7 @@ function inputNames(tests) {
         const lane = ReadState(values.repo, values.from, 'script-lane.json');
         return [...lane.failedTwice.map((f) => f.name), ...lane.noScript];
     }
-    const selection = values.all ? undefined : values.tests?.split(',').map((t) => t.trim()).filter(Boolean);
+    const selection = values.all ? undefined : parseTestNames(values.tests);
     if (!values.all && !selection?.length) throw new Error('Give --from <script lane run>, --all or --tests');
     const split = SplitTests(tests, {}, selection);
     const selected = new Set([...split.Scripted, ...split.NoScript]);
@@ -63,8 +64,6 @@ function plan() {
     const selected = inputNames(tests);
     const notRun = stackPlan.NotRun.filter((entry) => selected.includes(entry.Test));
     const input = selected.filter((name) => !notRun.some((entry) => entry.Test === name));
-    const withComma = input.filter((name) => name.includes(','));
-    if (withComma.length > 0) throw new Error(`A test name with a comma cannot be selected: ${withComma.join('; ')}`);
     const header = { RunId: RunId(new Date(), values.commit), Commit: values.commit, AppVersion: ReadAppVersion(values.repo) };
     const hadScript = tests.filter((t) => t.HasScript && input.includes(t.Name)).map((t) => t.Name);
     WriteState(values.repo, header.RunId, 'llm-plan.json', {
@@ -146,13 +145,13 @@ function apply() {
 
 const commands = {
     plan,
-    names: () => console.log(ReadState(values.repo, values.run, 'llm-plan.json').Input.join(',')),
-    failed: () => console.log(FailedNames(values.names ? values.names.split(',') : ReadState(values.repo, values.run, 'llm-plan.json').Input, resultsOf(values.results)).join(',')),
-    clean: () => console.log(CleanRunNames(
+    names: () => console.log(formatTestNames(ReadState(values.repo, values.run, 'llm-plan.json').Input)),
+    failed: () => console.log(formatTestNames(FailedNames(values.names ? parseTestNames(values.names) : ReadState(values.repo, values.run, 'llm-plan.json').Input, resultsOf(values.results)))),
+    clean: () => console.log(formatTestNames(CleanRunNames(
         ReadState(values.repo, values.run, 'llm-plan.json').Input,
         resultsOf(values.results),
         ParseRefusals(values.log && existsSync(values.log) ? ReadText(values.log) : ''),
-    ).join(',')),
+    ))),
     apply,
 };
 
