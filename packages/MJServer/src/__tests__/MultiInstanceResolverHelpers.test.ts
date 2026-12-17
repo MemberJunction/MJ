@@ -430,11 +430,11 @@ describe('MultiInstanceResolverHelpers', () => {
             expect(body).not.toMatch(/IsActive\s*=\s*1/i);
             // Must fail closed if the entity-map lookup itself fails
             expect(body).toMatch(/if\s*\(!otherMaps\.Success\)/);
-            // Must pass companyIntegration.InstanceCode and classified sets
+            // Must pass companyIntegration.InstanceCode directly into CheckLegacySharedTableOverwriteConflict
             expect(body).toContain('ClassifyLegacySiblingMaps(');
-            expect(body).toContain('companyIntegration.InstanceCode');
-            expect(body).toContain('classified.OtherActiveCodedEntityIDs');
-            expect(body).toContain('classified.OtherMappedEntityIDs');
+            expect(body).toMatch(
+                /CheckLegacySharedTableOverwriteConflict\(\s*companyIntegration\.ID,\s*companyIntegration\.StorageMode,\s*targetConfigs,\s*existingByKey,\s*classified\.OtherActiveEntityIDs,\s*derivedSchemaName,\s*companyIntegration\.InstanceCode,\s*classified\.OtherActiveCodedEntityIDs,\s*classified\.OtherMappedEntityIDs\s*\)/
+            );
         });
 
         it('collects diff.DeferredColumns in Phase 5 and passes deferredCols to reconcileFieldMapsForEntityMap in Phase 6', () => {

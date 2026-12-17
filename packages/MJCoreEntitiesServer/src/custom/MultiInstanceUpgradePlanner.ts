@@ -166,7 +166,7 @@ export function ParseExplicitCodeMapEntries(entries: readonly string[]): {
     const map: Record<string, string> = {};
     const errors: string[] = [];
     for (const raw of entries) {
-        const eqIdx = raw.indexOf('=');
+        const eqIdx = raw.lastIndexOf('=');
         if (eqIdx <= 0 || eqIdx === raw.length - 1) {
             errors.push(`Invalid --map entry '${raw}'. Expected 'key=code' (<connectionID-or-Name>=<code>).`);
             continue;
@@ -421,8 +421,14 @@ function getColumnMeta(table: LegacySharedTableInput, pk: string): PrimaryKeyCol
     return undefined;
 }
 
+function stripSqlTypeParams(sqlType: string | null | undefined): string {
+    const trimmed = (sqlType ?? '').trim().toLowerCase();
+    const parenIdx = trimmed.indexOf('(');
+    return parenIdx >= 0 ? trimmed.slice(0, parenIdx).trim() : trimmed;
+}
+
 function classifySqlKeyType(sqlType: string | null | undefined): 'decimal' | 'float' | 'date' | 'default' {
-    const t = (sqlType ?? '').trim().toLowerCase().replace(/\(.*\)$/, '');
+    const t = stripSqlTypeParams(sqlType);
     if (t === 'decimal' || t === 'numeric' || t === 'money' || t === 'smallmoney') return 'decimal';
     if (t === 'float' || t === 'real' || t === 'double precision' || t === 'float4' || t === 'float8') return 'float';
     if (
@@ -443,23 +449,26 @@ function classifySqlKeyType(sqlType: string | null | undefined): 'decimal' | 'fl
 
 function buildSqlServerTrimTrailingZerosExpr(textExpr: string): string {
     const trimmed = `REPLACE(RTRIM(REPLACE(${textExpr}, N'0', N' ')), N' ', N'0')`;
+    // Cast back to NVARCHAR(50) because REPLACE widens its return type to NVARCHAR(4000),
+    // which bloats SQL Server hash-join memory grants on large decimal tables.
     return (
-        `CASE WHEN CHARINDEX(N'.', ${textExpr}) = 0 THEN ${textExpr} ` +
-        `ELSE CASE WHEN RIGHT(${trimmed}, 1) = N'.' THEN LEFT(${trimmed}, LEN(${trimmed}) - 1) ELSE ${trimmed} END END`
+        `CAST(CASE WHEN CHARINDEX(N'.', ${textExpr}) = 0 THEN ${textExpr} ` +
+        `ELSE CASE WHEN RIGHT(${trimmed}, 1) = N'.' THEN LEFT(${trimmed}, LEN(${trimmed}) - 1) ELSE ${trimmed} END END AS NVARCHAR(50))`
     );
 }
 
 /**
- * Builds a dialect-safe equality predicate matching `CompanyIntegrationRecordMap.EntityRecordID`
+ * Builds one or more dialect-safe equality predicates matching `CompanyIntegrationRecordMap.EntityRecordID`
  * against the un-suffixed natural primary key column(s) of table alias `t`.
- * Handles collation alignment on SQL Server and numeric/date cast differences between SQL and JS.
+ * Returns separate predicates (rather than `A OR B`) so each emitted `UPDATE` executes with a
+ * hash/merge join instead of an O(N^2) nested-loop scan on large numeric/date tables.
  */
-function buildNaturalKeyMatchPredicate(
+function buildNaturalKeyMatchPredicates(
     platform: UpgradeDatabasePlatform,
     table: LegacySharedTableInput,
     warnings: string[],
     recordDateWarning: boolean
-): string {
+): string[] {
     const d = GetDialect(platform);
     const isSqlServer = platform === 'sqlserver';
     const concatOp = d.ConcatOperator();
@@ -471,14 +480,21 @@ function buildNaturalKeyMatchPredicate(
     const rawParts: string[] = [];
     const normParts: string[] = [];
     let hasAlternateNorm = false;
+    let hasFloatKey = false;
     let hasDateKey = false;
 
     for (const pk of table.PrimaryKeyFields) {
         const colRef = `t.${d.QuoteIdentifier(pk)}`;
-        const rawCast = d.CastToText(colRef);
+        const kind = classifySqlKeyType(getColumnMeta(table, pk)?.SqlType);
+        // On SQL Server, avoid NVARCHAR(MAX) in join expressions because LOB types prevent
+        // in-memory hash joins (turning large backfills into slow nested loops). NVARCHAR(800)
+        // stays non-LOB and compact while comfortably exceeding CompanyIntegrationRecordMap.EntityRecordID (750).
+        const sqlServerCastWidth = kind === 'decimal' || kind === 'float' || kind === 'date' ? '50' : '800';
+        const rawCast = isSqlServer
+            ? `CAST(${colRef} AS NVARCHAR(${sqlServerCastWidth}))`
+            : d.CastToText(colRef);
         rawParts.push(rawCast);
 
-        const kind = classifySqlKeyType(getColumnMeta(table, pk)?.SqlType);
         if (kind === 'decimal') {
             hasAlternateNorm = true;
             if (isSqlServer) {
@@ -487,10 +503,10 @@ function buildNaturalKeyMatchPredicate(
                 normParts.push(`regexp_replace(regexp_replace(${rawCast}, '(\\.[0-9]*?[1-9])0+$', '\\1'), '\\.0+$', '')`);
             }
         } else if (kind === 'float') {
+            hasFloatKey = true;
             hasAlternateNorm = true;
             if (isSqlServer) {
-                const fixedStr = `LTRIM(STR(${colRef}, 38, 10))`;
-                normParts.push(`CASE WHEN ABS(${colRef}) < 1e20 THEN ${buildSqlServerTrimTrailingZerosExpr(fixedStr)} ELSE ${rawCast} END`);
+                normParts.push(`CONVERT(NVARCHAR(50), ${colRef}, 3)`);
             } else {
                 normParts.push(`regexp_replace(regexp_replace(${rawCast}, '(\\.[0-9]*?[1-9])0+$', '\\1'), '\\.0+$', '')`);
             }
@@ -520,28 +536,40 @@ function buildNaturalKeyMatchPredicate(
         return isSqlServer ? `(${joined}) COLLATE DATABASE_DEFAULT` : joined;
     };
 
-    const rawJoined = joinExpr(rawParts);
     const predicates: string[] = [];
+    const pushUnique = (pred: string): void => {
+        if (!predicates.includes(pred)) {
+            predicates.push(pred);
+        }
+    };
 
     if (hasAlternateNorm) {
-        predicates.push(`${rmCol} = ${joinExpr(normParts)}`);
+        pushUnique(`${rmCol} = ${joinExpr(normParts)}`);
     }
-    predicates.push(`${rmCol} = ${rawJoined}`);
+    pushUnique(`${rmCol} = ${joinExpr(rawParts)}`);
+
+    // For single-column float PKs on SQL Server, compare exact IEEE-754 values via TRY_CAST so
+    // decimals (1234567.891), integers (1234567), and tiny values (1e-12 vs 0) match with full
+    // precision and hash-join speed; suffixed maps ('...|code') return NULL from TRY_CAST.
+    if (isSqlServer && hasFloatKey && table.PrimaryKeyFields.length === 1) {
+        const colRef = `t.${d.QuoteIdentifier(table.PrimaryKeyFields[0])}`;
+        pushUnique(`TRY_CAST(rm.${d.QuoteIdentifier('EntityRecordID')} AS FLOAT) = ${colRef}`);
+    }
 
     // For single-column date PKs on SQL Server, also match ISO-Z / YYYY-MM-DD formats via TRY_CONVERT.
     if (isSqlServer && hasDateKey && table.PrimaryKeyFields.length === 1) {
         const colRef = `t.${d.QuoteIdentifier(table.PrimaryKeyFields[0])}`;
-        predicates.push(`TRY_CONVERT(DATETIME2, rm.${d.QuoteIdentifier('EntityRecordID')}) = ${colRef}`);
+        pushUnique(`TRY_CONVERT(DATETIME2, rm.${d.QuoteIdentifier('EntityRecordID')}) = ${colRef}`);
     }
 
-    return predicates.length === 1 ? predicates[0] : `(${predicates.join(' OR ')})`;
+    return predicates;
 }
 
 function getNonIndexableSqlServerKeyReason(table: LegacySharedTableInput): string | null {
     for (const pk of table.PrimaryKeyFields) {
         const meta = getColumnMeta(table, pk);
         if (!meta) continue;
-        const sqlType = (meta.SqlType ?? '').trim().toLowerCase().replace(/\(.*\)$/, '');
+        const sqlType = stripSqlTypeParams(meta.SqlType);
         if (sqlType === 'text' || sqlType === 'ntext' || sqlType === 'image' || sqlType === 'xml') {
             return `column '${pk}' has non-indexable SQL Server type '${sqlType}'`;
         }
@@ -647,38 +675,40 @@ function renderUpgradeSQL(
 
     // Phase 2: Backfill __mj_integration_InstanceCode from CompanyIntegrationRecordMap.
     lines.push('-- Phase 2: Backfill __mj_integration_InstanceCode per connection from CompanyIntegrationRecordMap');
-    const keyPredicatesByEntity = new Map<string, string>();
+    const keyPredicatesByEntity = new Map<string, string[]>();
     for (const table of tables) {
         const qTable = d.QuoteSchema(table.SchemaName, table.TableName);
-        const keyPredicate = buildNaturalKeyMatchPredicate(platform, table, warnings, true);
-        keyPredicatesByEntity.set(table.EntityID, keyPredicate);
+        const keyPredicates = buildNaturalKeyMatchPredicates(platform, table, warnings, true);
+        keyPredicatesByEntity.set(table.EntityID, keyPredicates);
         const qEntityID = d.QuoteStringLiteral(table.EntityID);
         const tableConns = connectionsForTable(table, connections);
 
         for (const conn of tableConns) {
             const qCode = d.QuoteStringLiteral(conn.AssignedInstanceCode);
             const qCiID = d.QuoteStringLiteral(conn.CompanyIntegrationID);
-            if (isSqlServer) {
-                lines.push(
-                    `UPDATE t\n` +
-                    `SET t.${qInstCol} = ${qCode}\n` +
-                    `FROM ${qTable} AS t\n` +
-                    `INNER JOIN ${qRecordMap} AS rm\n` +
-                    `    ON rm.${d.QuoteIdentifier('EntityID')} = ${qEntityID}\n` +
-                    `   AND rm.${d.QuoteIdentifier('CompanyIntegrationID')} = ${qCiID}\n` +
-                    `   AND ${keyPredicate}\n` +
-                    `WHERE t.${qInstCol} IS NULL;`
-                );
-            } else {
-                lines.push(
-                    `UPDATE ${qTable} AS t\n` +
-                    `SET ${qInstCol} = ${qCode}\n` +
-                    `FROM ${qRecordMap} AS rm\n` +
-                    `WHERE rm.${d.QuoteIdentifier('EntityID')} = ${qEntityID}\n` +
-                    `  AND rm.${d.QuoteIdentifier('CompanyIntegrationID')} = ${qCiID}\n` +
-                    `  AND ${keyPredicate}\n` +
-                    `  AND t.${qInstCol} IS NULL;`
-                );
+            for (const keyPredicate of keyPredicates) {
+                if (isSqlServer) {
+                    lines.push(
+                        `UPDATE t\n` +
+                        `SET t.${qInstCol} = ${qCode}\n` +
+                        `FROM ${qTable} AS t\n` +
+                        `INNER JOIN ${qRecordMap} AS rm\n` +
+                        `    ON rm.${d.QuoteIdentifier('EntityID')} = ${qEntityID}\n` +
+                        `   AND rm.${d.QuoteIdentifier('CompanyIntegrationID')} = ${qCiID}\n` +
+                        `   AND ${keyPredicate}\n` +
+                        `WHERE t.${qInstCol} IS NULL;`
+                    );
+                } else {
+                    lines.push(
+                        `UPDATE ${qTable} AS t\n` +
+                        `SET ${qInstCol} = ${qCode}\n` +
+                        `FROM ${qRecordMap} AS rm\n` +
+                        `WHERE rm.${d.QuoteIdentifier('EntityID')} = ${qEntityID}\n` +
+                        `  AND rm.${d.QuoteIdentifier('CompanyIntegrationID')} = ${qCiID}\n` +
+                        `  AND ${keyPredicate}\n` +
+                        `  AND t.${qInstCol} IS NULL;`
+                    );
+                }
             }
         }
 
@@ -738,36 +768,38 @@ function renderUpgradeSQL(
     for (const table of tables) {
         const qTable = d.QuoteSchema(table.SchemaName, table.TableName);
         const qEntityID = d.QuoteStringLiteral(table.EntityID);
-        const keyPredicate = keyPredicatesByEntity.get(table.EntityID) ?? buildNaturalKeyMatchPredicate(platform, table, warnings, false);
+        const keyPredicates = keyPredicatesByEntity.get(table.EntityID) ?? buildNaturalKeyMatchPredicates(platform, table, warnings, false);
         const tableConns = connectionsForTable(table, connections);
 
         for (const conn of tableConns) {
             const qCode = d.QuoteStringLiteral(conn.AssignedInstanceCode);
             const qSuffix = d.QuoteStringLiteral(`|${conn.AssignedInstanceCode}`);
             const qCiID = d.QuoteStringLiteral(conn.CompanyIntegrationID);
-            if (isSqlServer) {
-                lines.push(
-                    `UPDATE rm\n` +
-                    `SET rm.${qEntRecordID} = rm.${qEntRecordID} ${concatOp} ${qSuffix}\n` +
-                    `FROM ${qRecordMap} AS rm\n` +
-                    `INNER JOIN ${qTable} AS t\n` +
-                    `    ON rm.${qEntID} = ${qEntityID}\n` +
-                    `   AND rm.${qCompanyIntID} = ${qCiID}\n` +
-                    `   AND t.${qInstCol} = ${qCode}\n` +
-                    `   AND ${keyPredicate}\n` +
-                    `WHERE rm.${qEntID} = ${qEntityID}\n` +
-                    `  AND rm.${qCompanyIntID} = ${qCiID};`
-                );
-            } else {
-                lines.push(
-                    `UPDATE ${qRecordMap} AS rm\n` +
-                    `SET ${qEntRecordID} = rm.${qEntRecordID} ${concatOp} ${qSuffix}\n` +
-                    `FROM ${qTable} AS t\n` +
-                    `WHERE rm.${qEntID} = ${qEntityID}\n` +
-                    `  AND rm.${qCompanyIntID} = ${qCiID}\n` +
-                    `  AND t.${qInstCol} = ${qCode}\n` +
-                    `  AND ${keyPredicate};`
-                );
+            for (const keyPredicate of keyPredicates) {
+                if (isSqlServer) {
+                    lines.push(
+                        `UPDATE rm\n` +
+                        `SET rm.${qEntRecordID} = rm.${qEntRecordID} ${concatOp} ${qSuffix}\n` +
+                        `FROM ${qRecordMap} AS rm\n` +
+                        `INNER JOIN ${qTable} AS t\n` +
+                        `    ON rm.${qEntID} = ${qEntityID}\n` +
+                        `   AND rm.${qCompanyIntID} = ${qCiID}\n` +
+                        `   AND t.${qInstCol} = ${qCode}\n` +
+                        `   AND ${keyPredicate}\n` +
+                        `WHERE rm.${qEntID} = ${qEntityID}\n` +
+                        `  AND rm.${qCompanyIntID} = ${qCiID};`
+                    );
+                } else {
+                    lines.push(
+                        `UPDATE ${qRecordMap} AS rm\n` +
+                        `SET ${qEntRecordID} = rm.${qEntRecordID} ${concatOp} ${qSuffix}\n` +
+                        `FROM ${qTable} AS t\n` +
+                        `WHERE rm.${qEntID} = ${qEntityID}\n` +
+                        `  AND rm.${qCompanyIntID} = ${qCiID}\n` +
+                        `  AND t.${qInstCol} = ${qCode}\n` +
+                        `  AND ${keyPredicate};`
+                    );
+                }
             }
         }
     }

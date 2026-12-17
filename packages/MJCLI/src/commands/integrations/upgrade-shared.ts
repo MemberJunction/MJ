@@ -16,7 +16,7 @@ import {
     type UpgradeDatabasePlatform,
 } from '@memberjunction/core-entities-server';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
-import { GetValidatedConfig } from '../../config.js';
+import { GetRawConfig, GetValidatedConfig } from '../../config.js';
 import { BuildContextUser, CloseConnectionPool, EnsureProviderInitialized } from '../../utils/open-app-context.js';
 
 interface IntegrationRow {
@@ -205,13 +205,15 @@ export default class IntegrationsUpgradeShared extends Command {
                 this.log(chalk.yellow(`\nWarning: ${w}`));
             }
 
-            const configuredSchemaInfo = (config as { additionalSchemaInfo?: unknown }).additionalSchemaInfo;
-            const rawSchemaInfoPath =
-                flags['additional-schema-info'] ??
-                (typeof configuredSchemaInfo === 'string' && configuredSchemaInfo.trim().length > 0
-                    ? configuredSchemaInfo.trim()
-                    : null);
-            const schemaInfoPath = rawSchemaInfoPath ? path.resolve(rawSchemaInfoPath) : null;
+            const configuredSchemaInfo = config.additionalSchemaInfo;
+            const rawConfigInfo = GetRawConfig();
+            let schemaInfoPath: string | null = null;
+            if (flags['additional-schema-info']) {
+                schemaInfoPath = path.resolve(flags['additional-schema-info']);
+            } else if (typeof configuredSchemaInfo === 'string' && configuredSchemaInfo.trim().length > 0) {
+                const baseDir = rawConfigInfo.configFilePath ? path.dirname(rawConfigInfo.configFilePath) : process.cwd();
+                schemaInfoPath = path.resolve(baseDir, configuredSchemaInfo.trim());
+            }
 
             let schemaInfoUpdate: { UpdatedJSON: string; ModifiedTables: string[] } | null = null;
             if (schemaInfoPath) {
@@ -323,7 +325,8 @@ export default class IntegrationsUpgradeShared extends Command {
                 const msg =
                     `Found ${collisionRows.length}+ colliding EntityRecordID(s) mapped by multiple Shared connections (${samples}). ` +
                     `In a single-PK table only one row exists per colliding key, so Phase 2 can stamp it for only one connection ` +
-                    `and the other colliding connection(s) must run a full sync afterward to re-create their own isolated rows.`;
+                    `and its data may belong to another account. ALL colliding connections (including the connection whose row gets stamped) ` +
+                    `must run a full sync afterward to ensure every account has its own accurate isolated rows.`;
                 if (!allowKeyCollisions) {
                     this.error(`${msg} Re-run with --allow-key-collisions to proceed anyway.`);
                 }
@@ -435,7 +438,9 @@ export default class IntegrationsUpgradeShared extends Command {
             for (const pk of entity.PrimaryKeys) {
                 pkMeta[pk.Name] = {
                     SqlType: pk.Type,
-                    MaxLength: pk.Length,
+                    // EntityFieldInfo.Length is byte length on SQL Server (e.g., 510 for NVARCHAR(255)),
+                    // whereas MaxLength is character length (0 for MAX columns where Length === -1).
+                    MaxLength: pk.Length === -1 ? -1 : pk.MaxLength,
                 };
             }
 

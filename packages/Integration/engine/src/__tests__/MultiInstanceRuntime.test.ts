@@ -310,6 +310,22 @@ describe('Multi-instance runtime isolation', () => {
                 validateSharedSchemaSafety: (ci: MJCompanyIntegrationEntity, maps: ICompanyIntegrationEntityMap[], user: UserInfo) => Promise<void>;
             }).validateSharedSchemaSafety(ci, maps, mockUser)
         ).rejects.toThrow(/LEGACY_SHARED_TABLE_CONFLICT/);
+
+        // Second lookup succeeds but omits a sibling ID referenced by an active map -> fail closed
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+            if (params.EntityName === 'MJ: Company Integrations') {
+                return { Success: true, Results: [] } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            return {
+                Success: true,
+                Results: [{ CompanyIntegrationID: 'ci-missing-row', EntityID: legacy.ID, SyncEnabled: true }],
+            } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+        });
+        await expect(
+            (engine as unknown as {
+                validateSharedSchemaSafety: (ci: MJCompanyIntegrationEntity, maps: ICompanyIntegrationEntityMap[], user: UserInfo) => Promise<void>;
+            }).validateSharedSchemaSafety(ci, maps, mockUser)
+        ).rejects.toThrow(/LEGACY_SHARED_TABLE_CONFLICT/);
     });
 
     it('IntegrationEngine legacy guard grandfathers pre-#7592 NULL-code connections sharing a single-PK table when all active siblings are also NULL-code and warns about overwrite risk', async () => {

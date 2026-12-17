@@ -72,10 +72,16 @@ describe('MultiInstanceUpgradePlanner', () => {
         expect(plan.SQL).not.toContain('CREATE UNIQUE INDEX');
 
         // Phase 4: join to stamped mirror row so missed rows never have their maps rewritten
-        expect(plan.SQL).toContain("INNER JOIN [bill_com].[customers] AS t");
-        expect(plan.SQL).toContain("t.[__mj_integration_InstanceCode] = 'blue_cypress'");
-        expect(plan.SQL).toContain("rm.[CompanyIntegrationID] = 'aaaa0001-0000-0000-0000-000000000001'");
-        expect(plan.SQL).toContain("rm.[EntityID] = '11111111-1111-1111-1111-111111111111'");
+        const phase4Start = plan.SQL.indexOf('-- Phase 4:');
+        const phase5Start = plan.SQL.indexOf('-- Phase 5:');
+        expect(phase4Start).toBeGreaterThan(-1);
+        expect(phase5Start).toBeGreaterThan(phase4Start);
+        const phase4Sql = plan.SQL.slice(phase4Start, phase5Start);
+        expect(phase4Sql).toContain('INNER JOIN [bill_com].[customers] AS t');
+        expect(phase4Sql).toContain("AND t.[__mj_integration_InstanceCode] = 'blue_cypress'");
+        expect(phase4Sql).toContain("AND rm.[CompanyIntegrationID] = 'aaaa0001-0000-0000-0000-000000000001'");
+        expect(phase4Sql).toContain("ON rm.[EntityID] = '11111111-1111-1111-1111-111111111111'");
+        expect(phase4Sql).toContain('rm.[EntityRecordID] COLLATE DATABASE_DEFAULT =');
         expect(plan.SQL).not.toContain('NOT LIKE');
 
         // Phase 5: stamp CompanyIntegration.InstanceCode + StorageMode
@@ -221,10 +227,14 @@ describe('MultiInstanceUpgradePlanner', () => {
         });
 
         expect(plan.Valid).toBe(true);
-        // Decimal trims trailing .00 while keeping raw match option
+        // Decimal trims trailing .00 via separate equality UPDATEs (no O(N^2) OR join in Phase 2 or Phase 4!)
         expect(plan.SQL).toContain("CHARINDEX(N'.'");
-        // Float avoids scientific notation with STR()
-        expect(plan.SQL).toContain('STR(t.[flt_id]');
+        const phase2Sql = plan.SQL.slice(plan.SQL.indexOf('-- Phase 2:'), plan.SQL.indexOf('-- Phase 3:'));
+        const phase4Sql = plan.SQL.slice(plan.SQL.indexOf('-- Phase 4:'), plan.SQL.indexOf('-- Phase 5:'));
+        expect(phase2Sql).not.toMatch(/\sOR\s/);
+        expect(phase4Sql).not.toMatch(/\sOR\s/);
+        // Float uses exact IEEE-754 TRY_CAST equality (avoids STR rounding 1e-12 to 0)
+        expect(plan.SQL).toContain('TRY_CAST(rm.[EntityRecordID] AS FLOAT) = t.[flt_id]');
         // NVARCHAR(MAX) skips CREATE INDEX to prevent SQL Server error 1919
         expect(plan.SQL).not.toContain('CREATE INDEX [IX_bill_com_max_items_PK]');
         expect(plan.Warnings.some(w => w.includes('bill_com.max_items') && /index/i.test(w))).toBe(true);
@@ -379,10 +389,10 @@ describe('MultiInstanceUpgradePlanner', () => {
         expect(second.ModifiedTables).toEqual([]);
     });
 
-    it('ParseExplicitCodeMapEntries parses key=value pairs and rejects malformed entries', () => {
-        expect(ParseExplicitCodeMapEntries(['ci-1=alpha', 'Bill.com - Beta=beta'])).toEqual({
+    it('ParseExplicitCodeMapEntries parses key=value pairs (including names containing =) and rejects malformed entries', () => {
+        expect(ParseExplicitCodeMapEntries(['ci-1=alpha', 'Bill.com - Beta=beta', 'Org A=B=org_ab'])).toEqual({
             Valid: true,
-            Map: { 'ci-1': 'alpha', 'Bill.com - Beta': 'beta' },
+            Map: { 'ci-1': 'alpha', 'Bill.com - Beta': 'beta', 'Org A=B': 'org_ab' },
             Errors: [],
         });
         const bad = ParseExplicitCodeMapEntries(['missing_equals']);

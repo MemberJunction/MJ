@@ -4,11 +4,19 @@ import * as path from 'node:path';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { EntityInfo, RunView, type DatabaseProviderBase, type UserInfo } from '@memberjunction/core';
 
+const mockGetConfig = vi.fn(() => ({
+    dbPlatform: 'sqlserver',
+    coreSchema: '__mj',
+    additionalSchemaInfo: undefined as string | undefined,
+}));
+const mockGetRawConfig = vi.fn(() => ({
+    config: undefined as Record<string, unknown> | undefined,
+    configFilePath: undefined as string | undefined,
+}));
+
 vi.mock('../config.js', () => ({
-    GetValidatedConfig: () => ({
-        dbPlatform: 'sqlserver',
-        coreSchema: '__mj',
-    }),
+    GetValidatedConfig: () => mockGetConfig(),
+    GetRawConfig: () => mockGetRawConfig(),
 }));
 
 const mockClosePool = vi.fn(async () => undefined);
@@ -46,6 +54,15 @@ describe('mj integrations upgrade-shared CLI command', () => {
         vi.restoreAllMocks();
         mockClosePool.mockClear();
         mockEnsureProvider.mockReset();
+        mockGetConfig.mockReturnValue({
+            dbPlatform: 'sqlserver',
+            coreSchema: '__mj',
+            additionalSchemaInfo: undefined,
+        });
+        mockGetRawConfig.mockReturnValue({
+            config: undefined,
+            configFilePath: undefined,
+        });
         for (const dir of tmpDirs.splice(0)) {
             fs.rmSync(dir, { recursive: true, force: true });
         }
@@ -323,7 +340,8 @@ describe('mj integrations upgrade-shared CLI command', () => {
             if (msg !== undefined) logs.push(msg);
         });
         await cmdAllowed.run();
-        expect(logs.join('\n')).toMatch(/full sync/i);
+        const allowedOut = logs.join('\n');
+        expect(allowedOut).toMatch(/all colliding connections.*full sync|including the connection/i);
 
         // Keys containing pipe characters are always rejected
         executeSQL.mockImplementation(async (sql: string) => {
@@ -338,5 +356,102 @@ describe('mj integrations upgrade-shared CLI command', () => {
         );
         vi.spyOn(cmdPipe, 'log').mockImplementation(() => {});
         await expect(cmdPipe.run()).rejects.toThrow(/pipe|bad\|key/i);
+    });
+
+    it('uses character MaxLength for NVARCHAR(255) (Length=510 bytes) so its index is created, skips Length=-1 MAX columns, and resolves additionalSchemaInfo relative to configFilePath', async () => {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-upgrade-cfg-'));
+        tmpDirs.push(tmpDir);
+        const cfgDir = path.join(tmpDir, 'repo');
+        const schemaDir = path.join(cfgDir, 'config');
+        fs.mkdirSync(schemaDir, { recursive: true });
+        const schemaFile = path.join(schemaDir, 'additionalSchemaInfo.json');
+        fs.writeFileSync(
+            schemaFile,
+            JSON.stringify({ bill_com: [{ TableName: 'customers', PrimaryKey: [{ FieldName: 'id' }] }] }, null, 2),
+            'utf8'
+        );
+
+        mockGetConfig.mockReturnValue({
+            dbPlatform: 'sqlserver',
+            coreSchema: '__mj',
+            additionalSchemaInfo: './config/additionalSchemaInfo.json',
+        });
+        mockGetRawConfig.mockReturnValue({
+            config: { additionalSchemaInfo: './config/additionalSchemaInfo.json' },
+            configFilePath: path.join(cfgDir, 'mj.config.cjs'),
+        });
+
+        // Length: 510 bytes = NVARCHAR(255) (255 chars <= 450 -> MUST create index!)
+        // Length: -1 = NVARCHAR(MAX) -> MUST skip index!
+        const entities = [
+            new EntityInfo({
+                ID: '11111111-1111-1111-1111-111111111111',
+                Name: 'Bill.com Customers',
+                SchemaName: 'bill_com',
+                BaseTable: 'customers',
+                BaseView: 'vwCustomers',
+                EntityFields: [
+                    { ID: 'f-1', Name: 'id', Type: 'nvarchar', Length: 510, Sequence: 1, IsPrimaryKey: true, IsVirtual: false },
+                ],
+            }),
+            new EntityInfo({
+                ID: '22222222-2222-2222-2222-222222222222',
+                Name: 'Bill.com Notes',
+                SchemaName: 'bill_com',
+                BaseTable: 'notes',
+                BaseView: 'vwNotes',
+                EntityFields: [
+                    { ID: 'f-2', Name: 'note_id', Type: 'nvarchar', Length: -1, Sequence: 1, IsPrimaryKey: true, IsVirtual: false },
+                ],
+            }),
+        ];
+        const provider = {
+            Dialect: { PlatformKey: 'sqlserver' },
+            EntityByID: (id: string) => entities.find(e => e.ID === id),
+            Entities: entities,
+            ExecuteSQL: vi.fn(async () => []),
+        } as unknown as DatabaseProviderBase;
+        mockEnsureProvider.mockResolvedValue(provider);
+
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+            if (params.EntityName === 'MJ: Integrations') {
+                return { Success: true, Results: [{ ID: 'int-billcom', Name: 'Bill.com' }] } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            if (params.EntityName === 'MJ: Company Integrations') {
+                return {
+                    Success: true,
+                    Results: [{ ID: 'ci-1', Name: 'Alpha', InstanceCode: null, StorageMode: 'Shared', IsActive: true }],
+                } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            if (params.EntityName === 'MJ: Company Integration Entity Maps') {
+                return {
+                    Success: true,
+                    Results: [
+                        { CompanyIntegrationID: 'ci-1', EntityID: entities[0].ID },
+                        { CompanyIntegrationID: 'ci-1', EntityID: entities[1].ID },
+                    ],
+                } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            return { Success: true, Results: [] } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+        });
+
+        const logs: string[] = [];
+        const cmd = new IntegrationsUpgradeShared(
+            ['--integration', 'Bill.com', '--dry-run'],
+            { bin: 'mj', runHook: vi.fn(async () => ({ successes: [], failures: [] })) } as unknown as ConstructorParameters<typeof IntegrationsUpgradeShared>[1]
+        );
+        vi.spyOn(cmd, 'log').mockImplementation((msg?: string) => {
+            if (msg !== undefined) logs.push(msg);
+        });
+
+        await cmd.run();
+        const out = logs.join('\n');
+        // NVARCHAR(255) (510 bytes) MUST get its composite index!
+        expect(out).toContain('CREATE INDEX [IX_bill_com_customers_PK]');
+        // NVARCHAR(MAX) (Length = -1) MUST skip index!
+        expect(out).not.toContain('CREATE INDEX [IX_bill_com_notes_PK]');
+        // additionalSchemaInfo resolved from mj.config.cjs directory (no missing-path warning!)
+        expect(out).toContain(schemaFile);
+        expect(out).not.toMatch(/No --additional-schema-info path provided/i);
     });
 });
