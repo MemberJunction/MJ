@@ -42,6 +42,10 @@ Discover again after navigating, rebinding a view or changing the active surface
 
 ### An example in Data Explorer
 
+Start at **Data Explorer → Overview**. `ListSavedViews` and `OpenEntityData` are dashboard tools available before a grid exists. `BackToEntityBrowser` returns to Overview. For a saved view, pass its exact ID from the list to `OpenSavedViewInExplorer`.
+
+![Overview in the Data Explorer navigation rail](images/agent-aware-ui/06-overview.png)
+
 The workspace, viewer and grid each handle their own part of this interaction. Sorting on the viewer applies across the result set. Filtering on the workspace updates the same quick filter a user can type into.
 
 ![AI Vendors before sorting](images/agent-aware-ui/01-vendors.png)

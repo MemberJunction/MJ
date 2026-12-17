@@ -37,10 +37,32 @@ try {
 
 async function openVendors(page) {
     const nav = page.locator('mj-explorer-navigation-panel');
-    await nav.locator('.ri-label').first().waitFor();
-    await nav.locator('input').fill('MJ: AI Vendors');
-    await nav.locator('.ri-label').filter({ hasText: /^AI Vendors$/ }).first().click();
-    await rowName(page, 0).waitFor();
+    const overview = nav.getByText('Overview', { exact: true }).first();
+    await overview.waitFor();
+    await page.waitForFunction(() => {
+        const app = window.ng.getComponent(document.querySelector('mj-explorer-app'));
+        return app.appManager.GetActiveApp()?.Name === 'Data Explorer';
+    });
+    await overview.click();
+    const atOverview = () => expect(nav.locator('.rail-shortcut-item.active')).toContainText('Overview', { timeout });
+    const run = async (name, params = {}) => {
+        const ok = await page.evaluate(async args => {
+            const app = window.ng.getComponent(document.querySelector('mj-explorer-app'));
+            const response = await app.realtimeSession.executeAppClientTool(args.name, args.params);
+            return response.Success && response.Result?.Success;
+        }, { name, params });
+        expect(ok, name + ' should be available on the active surface').toBe(true);
+    };
+    const open = async () => {
+        await run('OpenEntityData', { entityName: 'MJ: AI Vendors' });
+        await rowName(page, 0).waitFor();
+    };
+    await atOverview();
+    await run('ListSavedViews', { query: 'AI Vendors' });
+    await open();
+    await run('BackToEntityBrowser');
+    await atOverview();
+    await open();
 }
 
 function rowName(page, index) {
