@@ -14,7 +14,11 @@ import { MJAIAgentTypeEntity,  } from '@memberjunction/core-entities';
 import { ChatMessage, ChatReasoningBlock, ChatToolCall } from '@memberjunction/ai';
 import {  } from '@memberjunction/core-entities';
 import { CODE_FALLBACK_LIMITS, LimitsConfigResolver, UserInfo, IMetadataProvider, type MJLimitsOverride } from '@memberjunction/core';
-import type { MJAIAgentUserPolicyEntity } from '@memberjunction/core-entities';
+import type {
+    CanonAsOfDateParseOptions,
+    CanonClarifiedTermsMap,
+    MJAIAgentUserPolicyEntity,
+} from '@memberjunction/core-entities';
 import type { LimitsDiagnosticsSnapshot } from './limits-diagnostics';
 import type { RealtimeToolPolicy } from './realtime-host-narrowing';
 import type { WorkflowBudgetBreachDiagnostic } from './workflow-budget';
@@ -2312,6 +2316,23 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
         maxNodes?: number;
         includeProposed?: boolean;
         asOfDate?: Date | string;
+        /**
+         * When `true` and `asOfDate` is omitted, deterministically parse explicit time intent from
+         * the user's input via `ParseCanonAsOfDate` before D16 effective-date filtering (default `false`).
+         */
+        autoParseAsOfDate?: boolean;
+        /** Optional parser settings (`Now`, `FiscalYearStartMonth`, `RangeAnchor`) used when `autoParseAsOfDate` is `true`. */
+        asOfDateParseOptions?: CanonAsOfDateParseOptions;
+        /**
+         * Conversation-scoped disambiguation memory (`term -> chosen ConceptID + optional PolicyHint`).
+         * Re-verified per turn against `usableGraphIds`, `FilterNodesForUser`, FLS, `IncludeProposed`, and `AsOfDate`.
+         */
+        clarifiedTerms?: CanonClarifiedTermsMap;
+        /**
+         * When `true`, verified `clarifiedTerms` remain active on follow-up turns even when the term
+         * is not repeated verbatim (default `false`).
+         */
+        stickyClarifiedTerms?: boolean;
         includeSynonymsInPrompt?: boolean;
         recordRetrievedTelemetry?: boolean;
         emitGapAlerts?: boolean;

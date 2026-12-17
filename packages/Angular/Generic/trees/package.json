@@ -39,6 +39,7 @@
     "@memberjunction/ng-base-types": "6.3.0-edge.5",
     "@memberjunction/core-entities": "6.3.0-edge.5",
     "@memberjunction/global": "6.3.0-edge.5",
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.5",
     "tslib": "^2.8.1",
     "rxjs": "^7.8.2"
   },

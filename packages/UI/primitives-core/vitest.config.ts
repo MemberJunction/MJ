@@ -19,6 +19,7 @@ coreNodeProject.test = {
   ...coreNodeProject.test,
   include: [
     'src/__tests__/core-surface-row.test.ts',
+    'src/__tests__/agent-component-registry.test.ts',
     'src/__tests__/badge.test.ts',
     'src/__tests__/metric.test.ts',
     'src/__tests__/card.test.ts',

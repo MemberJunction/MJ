@@ -146,6 +146,8 @@ export interface RealtimeCapturesOptions {
     CreateSampler?: RealtimeFrameSamplerFactory;
     /** Asked before each start, before anything is added or opened. Default: admitted, visible, with no channel. */
     Admit?: (kind: RealtimeCaptureKind) => RealtimeCaptureAdmission;
+    /** Only emitted for frames accepted by the connected driver. */
+    OnFrameAccepted?: (kind: RealtimeCaptureKind) => void;
     /**
      * Hold the first camera start for the user's check: the camera opens, and reaches the agent only after
      * {@link RealtimeCaptures.ConfirmCamera}. Later starts skip the check. Default: off.
@@ -257,6 +259,9 @@ export class RealtimeCaptures {
         const admission = this.options.Admit?.(kind) ?? ADMITTED;
         if (!admission.Admitted) {
             return this.fail(kind, 'policy', admission.Message);
+        }
+        if (this.options.Host.SupportsCapture?.(kind) === false) {
+            return this.fail(kind, 'unsupported', 'This call cannot accept this capture.');
         }
         this.showing[kind] = { ChannelKey: admission.ChannelKey, VisibleToAgent: admission.VisibleToAgent };
         const generation = ++this.generation[kind];
@@ -457,9 +462,14 @@ export class RealtimeCaptures {
         const arbiter = VideoSourceArbiter.ForSink(this.options.Client);
         const sourceId = REALTIME_CAPTURE_SOURCE_IDS[kind];
         const create = this.options.CreateSampler ?? createDomSampler;
+        const generation = this.generation[kind];
         const sampler = create(stream, {
             Rate: this.options.Client.InboundVideoRate ?? 1,
-            OnFrame: (frame) => arbiter.PushFrame(sourceId, frame.Data, frame.MimeType),
+            OnFrame: (frame) => {
+                if (this.generation[kind] === generation && arbiter.PushFrame(sourceId, frame.Data, frame.MimeType)) {
+                    this.options.OnFrameAccepted?.(kind);
+                }
+            },
         });
         if (!sampler.Start()) {
             sampler.Stop();

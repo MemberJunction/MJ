@@ -70,7 +70,6 @@ import {
   VideoSourceArbiter,
   type DisplayCaptureOptions,
   type MediaVideoSource,
-  type VideoSourceState,
   REQUESTED_TRACKS_SESSION_KEY
 } from '@memberjunction/ai-realtime-client';
 import { DefaultRealtimeSessionLauncher, HasClientCredential, IsUnsupportedGraphQLExtension, type IRealtimeSessionLauncher } from './session-launcher';
@@ -80,7 +79,6 @@ import {
   RealtimeCaptures,
   REALTIME_CAPTURES_OFF,
   REALTIME_CAPTURE_OFFERS_NONE,
-  REALTIME_CAPTURE_SOURCE_IDS,
   type RealtimeCaptureAdmission,
   type RealtimeCaptureOffers,
   type RealtimeCaptureKind,
@@ -88,6 +86,7 @@ import {
   type RealtimeCaptureStates,
   type RealtimeFrameSamplerFactory,
 } from './realtime-captures';
+import { SessionCaptureCapabilities, type SessionVideoSource } from './capture-capabilities';
 import { REALTIME_MICROPHONE_NONE, ReadMicrophoneState, SameMicrophoneState, type RealtimeMicrophoneState } from './realtime-microphone';
 import { RealtimeSessionEventHub, type IRealtimeSessionEventSource, type RealtimeSessionStreamEvent } from './session-event-hub';
 import { BuildNarrationInstructions } from '../narration/narration-template';
@@ -849,14 +848,24 @@ export class RealtimeSessionRuntime {
    */
   public readonly ActiveChannels$: Observable<BaseRealtimeChannelClient[]> = this._activeChannels$.asObservable();
 
-  private readonly _videoSources$ = new BehaviorSubject<readonly VideoSourceState[]>([]);
+  private readonly captureCapabilities = new SessionCaptureCapabilities(
+    this.mediaHost, () => !!this.localMedia, kind => this.admitCapture(kind), () => this.refreshCaptureOffers()
+  );
+  public get SupportsTextInput(): boolean {
+    // Older clients predate the capability flag and implement the original SendText contract.
+    return typeof this.client?.SendText === 'function' && this.client.SupportsTextInput !== false;
+  }
+
+  public readonly CaptureCapabilities$ = this.captureCapabilities.State.asObservable();
+
+  private readonly _videoSources$ = new BehaviorSubject<readonly SessionVideoSource[]>([]);
   /**
    * The video sources the agent is perceiving or could perceive right now (a whiteboard, a remote browser, a
    * shared screen), with whether each is on and whether its frames are reaching the model. Empty when no
    * session is live or nothing has offered a frame source. This is what the "agent can see" control renders;
    * toggle one with {@link SetVideoSourceEnabled}.
    */
-  public readonly VideoSources$: Observable<readonly VideoSourceState[]> = this._videoSources$.asObservable();
+  public readonly VideoSources$: Observable<readonly SessionVideoSource[]> = this._videoSources$.asObservable();
 
   private readonly _captures$ = new BehaviorSubject<RealtimeCaptureStates>(REALTIME_CAPTURES_OFF);
   /**
@@ -2375,12 +2384,15 @@ export class RealtimeSessionRuntime {
       LocalMedia: this.localMedia,
       Host: this.mediaHost,
       CreateSampler: this.hostFrameSampler(),
+      OnFrameAccepted: kind => this.refreshCaptureOffers(kind),
       Admit: (kind) => this.admitCapture(kind),
       CameraCheck: cameraCheck,
     });
     this.captures = captures;
-    this.capturesSubscription = captures.States$.subscribe((states) => this._captures$.next(states));
-    this.refreshCaptureOffers();
+    this.capturesSubscription = captures.States$.subscribe(states => {
+      this._captures$.next(states);
+      this.refreshCaptureOffers();
+    });
   }
 
   /**
@@ -2406,19 +2418,16 @@ export class RealtimeSessionRuntime {
   }
 
   /** Works out which captures the call offers ({@link CaptureOffers$}) and publishes a change. */
-  private refreshCaptureOffers(): void {
-    const offers: RealtimeCaptureOffers =
-      this.captures && this.client?.SupportsInboundVideo ? { Camera: this.canOffer('camera'), Screen: this.canOffer('screen') } : REALTIME_CAPTURE_OFFERS_NONE;
+  private refreshCaptureOffers(accepted?: RealtimeCaptureKind): void {
+    // A call may end before video observation was installed. Never create an arbiter during teardown.
+    const sources = this.client && this.stopWatchingVideoSources ? VideoSourceArbiter.ForSink(this.client).GetSources() : [];
+    const videos = this.captureCapabilities.Update(this.captures ? this.client : null, this._captures$.value, sources, accepted);
+    const { Camera, Screen } = this.captureCapabilities.State.value;
     const current = this._captureOffers$.value;
-    if (offers.Camera !== current.Camera || offers.Screen !== current.Screen) {
-      this._captureOffers$.next(offers);
+    if (Camera.Offered !== current.Camera || Screen.Offered !== current.Screen) {
+      this._captureOffers$.next({ Camera: Camera.Offered, Screen: Screen.Offered });
     }
-  }
-
-  /** Whether the host can open a capture and the call's policy admits it. */
-  private canOffer(kind: RealtimeCaptureKind): boolean {
-    const hostCanOpen = kind === 'camera' ? this.localMedia !== null : typeof this.mediaHost.RequestDisplayCapture === 'function';
-    return hostCanOpen && this.admitCapture(kind).Admitted;
+    if (videos.length || this._videoSources$.value.length) this._videoSources$.next(videos);
   }
 
   /** What a capture reports when there is no live session to show it to. */
@@ -2652,7 +2661,7 @@ export class RealtimeSessionRuntime {
       return;
     }
     // Voice-only sessions cannot accept typed turns. Never persist a message the agent did not receive.
-    if (client.SendText(trimmed) === false) {
+    if (!this.SupportsTextInput || client.SendText(trimmed) === false) {
       return;
     }
     if (this._connectionState$.value === 'listening') {
@@ -3615,6 +3624,7 @@ export class RealtimeSessionRuntime {
     const kind = plugin.CaptureKind;
     if (kind) {
       this.captures?.SetVisibleToAgent(kind, plugin.Exposure === 'pixels');
+      if (this.captures) this.refreshCaptureOffers();
     }
     this.syncChannelVideoSource(plugin);
   }
@@ -3665,8 +3675,8 @@ export class RealtimeSessionRuntime {
     this.unwatchVideoSources();
     const arbiter = VideoSourceArbiter.ForSink(client);
     arbiter.SetFocusedChannel(this.focusedChannelKey);
-    this.stopWatchingVideoSources = arbiter.OnChange(() => this._videoSources$.next(arbiter.GetSources()));
-    this._videoSources$.next(arbiter.GetSources());
+    this.stopWatchingVideoSources = arbiter.OnChange(() => this.refreshCaptureOffers());
+    this.refreshCaptureOffers();
   }
 
   /** The channel whose surface the user is looking at, kept so it applies to an arbiter created after it was set. */
@@ -3798,15 +3808,26 @@ export class RealtimeSessionRuntime {
     }
     if (sessionActions.length) snapshot.SessionActions = sessionActions;
     const screen = this.findCaptureChannel('screen');
-    if (screen && this._captureOffers$.value.Screen && screen.Plugin.Exposure === 'pixels') {
+    const { Camera, Screen } = this.captureCapabilities.State.value;
+    if (this.client && this.captures) {
+      snapshot.Media = {
+        TextInput: this.SupportsTextInput,
+        OutputMode: this.client.OutputMode,
+        AgentVideo: this.client.IsTrackEstablished('video', 'outbound'),
+        InboundVideo: this.client.SupportsInboundVideo,
+        ActiveVideoLimit: this.client.SupportsInboundVideo ? this.client.MaxInboundVideoStreams : 0,
+        Camera: Camera.VisibleToAgent ? Camera.Delivery : 'unavailable',
+        Screen: Screen.VisibleToAgent ? Screen.Delivery : 'unavailable',
+      };
+    }
+    if (screen && Screen.VisibleToAgent) {
       // An on-demand channel stays open after the user declines or stops. Don't invite a
       // second request or interrupt a camera the user is already sharing. Only the user
       // can start capture. An open channel alone doesn't mean its frames reach the model.
       snapshot.ScreenShare = {
         ChannelKey: screen.Plugin.ChannelName,
         CanRequest: !screen.IsOpen && this._captures$.value.Camera.Status === 'off' && this._captures$.value.Screen.Status === 'off',
-        IsSending: this._videoSources$.value.some(source =>
-          source.SourceID === REALTIME_CAPTURE_SOURCE_IDS.screen && source.Enabled && source.Active),
+        IsSending: Screen.Delivery === 'transmitting',
       };
     }
     if (this.hostUnavailableChannels.length > 0) {
