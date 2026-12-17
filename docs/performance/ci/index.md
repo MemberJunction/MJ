@@ -170,6 +170,14 @@ In 90 first-parent lockfile revisions on `next` from November 7 to December 16, 
 
 To verify resolution, we installed the workspace manifests, vendored tarball and patch files from `5d69edd6cb` and `c02df5f277` in separate empty directories against a populated local store. Both `pnpm install --offline --ignore-scripts --frozen-lockfile` runs used the same key and downloaded zero packages. Only the newer workspace linked the two newly declared dependencies, `ng-pages` and `ng-brand-kits`. The offline probe isolates dependency linking. Hosted builds still run their existing install scripts.
 
+### Sharing Git objects across unit workers
+
+In six recent 18-worker runs the median checkout step per worker ranged from 16 to 61.5 seconds. Five runs used between 17.18 and 18.65 runner-minutes on checkout alone. [The first run of #7878](https://github.com/MemberJunction/MJ/actions/runs/49950528451) spent 17.62 runner-minutes on checkout and 14.75 on dependency setup.
+
+For same-repository PRs the build prepares a single Git pack of the tested commit and its tree before installing dependencies. Only multi-worker plans upload it. The key includes the run and attempt, has no prefix fallback and is removed in cleanup. Each worker checks the digest, imports the objects in an empty temporary repository, verifies shallow connectivity and supplies the matching PR ref. The existing checkout action still fetches the merge ref and writes all files. A missing, mismatched or unusable pack leaves the ordinary checkout path available. No Git configuration, credentials, hooks or parent commits travel in the pack.
+
+Local verification compared all 35,358 tracked paths, modes and object IDs at `0d534094a1`. Both checkouts had depth one. With only a detached HEAD, Git fetched a second pack in 15.63 s. With the matching PR ref it advertised the commit during negotiation and fetched no additional objects in 0.087 s. The [fixture](../../../.github/scripts/__tests__/unit-shard-checkout.test.mjs) checks that negotiation and materialization, including failure paths. These local fetch timings exclude the pack transfer. For a hosted comparison, add the producer's pack and save times to the workers' restore, verification and checkout times. Include all workers for runner cost and the slowest worker for elapsed time. Compare against standard checkout, including both fast and slow Git fetches.
+
 ### Compiler state experiment
 
 Run `node .github/scripts/ci-compiler-reuse.mjs 3` after installation. This uses temporary copies of MJGlobal and SQLDialect to change an upstream implementation while keeping its declarations stable, then removes an export to verify downstream errors. In three trials the median downstream compile took 698 ms with a complete prior output directory vs 1,067 ms clean. The experiment excludes the cost of restoring the directory.

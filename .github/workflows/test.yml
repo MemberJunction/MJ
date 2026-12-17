@@ -651,6 +651,7 @@ jobs:
       TURBO_API: ${{ vars.TURBO_API }}
       TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
     outputs:
+      pack_digest: ${{ steps.save_pack.outcome == 'success' && steps.pack.outputs.digest || '' }}
       handoff: ${{ steps.verify_seed.outputs.cache-hit == 'true' && steps.verify_seed.outputs.cache-matched-key || '' }}
       turbo_filter: ${{ steps.scope.outputs.turbo_filter }}
       is_full_suite: ${{ steps.scope.outputs.is_full_suite }}
@@ -665,6 +666,23 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+
+      # Pilot on same-repository PRs only. Reuse the server's existing
+      # compression and include just HEAD's objects, never its parents,
+      # repository config, refs, hooks or anything produced by an install.
+      - name: Pack Git objects for unit shards
+        id: pack
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -eo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          pack="$RUNNER_TEMP/unit-head.pack"
+          git rev-list --no-walk --objects --no-object-names HEAD |
+            git pack-objects --window=0 --stdout > "$pack"
+          digest=$(sha256sum < "$pack" | cut -d' ' -f1)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - uses: ./.github/actions/mj-setup
 
@@ -947,6 +965,16 @@ jobs:
           # The filter is itself a flag. Keep the = so the CLI parses it as one argument.
           node .github/scripts/plan-test-shards.mjs --timings=.turbo/shard-timings --restored-builds="$RUNNER_TEMP/restored-builds.txt" --shards="$SHARD_COUNT" --split-above=240 --turbo-args="$TURBO_FILTER" "${EXTRA[@]}"
 
+      # A single shard cannot amortize a separate upload.
+      - name: Save Git objects for unit shards
+        id: save_pack
+        if: steps.pack.outcome == 'success' && steps.plan.outputs.has_tests == 'true' && fromJSON(steps.plan.outputs.shards)[0].total > 1
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/unit-head.pack
+          key: unit-head-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
       # A PR, line branch or failed publication needs a separate handoff.
       # Cleanup removes it after the shards. Reruns can rebuild on a miss.
       - name: Save turbo cache for the test shards
@@ -1005,14 +1033,57 @@ jobs:
       # keyspace to share with anyone.
       REDIS_URL: redis://127.0.0.1:6379
     steps:
-      # fetch-depth 1: a shard runs tests against the working tree and never diffs a base ref.
-      # No blobless filter: a shard needs every file of the commit, and one download of the
-      # full commit is faster than a filtered fetch plus a second download during checkout.
+      # No prefix fallback. A different attempt or a missed upload simply
+      # uses the normal checkout. Only the build output supplies the digest.
+      - name: Restore Git objects for this attempt
+        id: objects
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.build.outputs.pack_digest != ''
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/unit-head.pack
+          key: unit-head-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Prime the shallow Git repository
+        id: prime
+        if: steps.objects.outputs.cache-hit == 'true'
+        continue-on-error: true
+        shell: bash
+        env:
+          PACK_DIGEST: ${{ needs.build.outputs.pack_digest }}
+        run: |
+          set -eo pipefail
+          pack="$RUNNER_TEMP/unit-head.pack"
+          test -f "$pack" && test ! -L "$pack" || exit 1
+          test "$(sha256sum < "$pack" | cut -d' ' -f1)" = "$PACK_DIGEST"
+          stage=$(mktemp -d "$RUNNER_TEMP/unit-git.XXXXXXXX")
+          git init -q --template= "$stage"
+          git -C "$stage" index-pack --stdin < "$pack"
+          echo "$GITHUB_SHA" > "$stage/.git/shallow"
+          git -C "$stage" update-ref --no-deref HEAD "$GITHUB_SHA"
+          # Detached HEAD alone is not advertised during fetch. Give Git
+          # the same tracking ref checkout fetches for the tested PR merge.
+          [[ "$GITHUB_REF" =~ ^refs/pull/[0-9]+/merge$ ]]
+          git -C "$stage" update-ref "refs/remotes/${GITHUB_REF#refs/}" "$GITHUB_SHA"
+          git -C "$stage" fsck --connectivity-only --no-reflogs HEAD
+          git -C "$stage" remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          # Atomic rename only into an empty workspace. Cross-device moves
+          # fail without installing a partial repository.
+          python3 - "$stage/.git" <<'PY'
+          import os, sys
+          if os.listdir():
+              sys.exit("Workspace is already populated")
+          os.rename(sys.argv[1], ".git")
+          PY
+
+      # Always let checkout fetch and materialize the tested merge. Only a
+      # fresh, verified repository can skip the redundant pre-fetch reset.
       - name: Checkout repo
         uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 1
+          clean: ${{ steps.prime.outcome != 'success' }}
 
       - uses: ./.github/actions/mj-setup
 
@@ -1572,6 +1643,14 @@ jobs:
         with:
           path: .turbo/test-seed
           key: ${{ needs.build.outputs.test_seed_prefix }}${{ github.sha }}
+
+      - name: Delete Git objects for this attempt
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && needs.build.outputs.pack_digest != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_KEY: unit-head-v1-${{ github.run_id }}-${{ github.run_attempt }}
+        run: gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/caches?key=$CACHE_KEY&ref=$GITHUB_REF"
 
       - name: Delete the run-scoped turbo cache
         if: needs.build.outputs.handoff == ''
