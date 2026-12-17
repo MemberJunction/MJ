@@ -39,7 +39,7 @@ import { Component, Input } from '@angular/core';
   standalone: true,
   styleUrls: ['./page-header.scss'],
   template: `
-    <header class="mj-page-header">
+    <header class="mj-page-header" [class.mj-page-header--inline]="Variant === 'inline'">
       <div class="mj-page-header-row mj-page-header-row--primary">
         <div class="mj-page-header-titlebar">
           @if (Icon) {
@@ -71,4 +71,12 @@ export class MJPageHeaderComponent {
   @Input() Title: string = '';
   @Input() Icon: string | null = null;
   @Input() Subtitle: string | null = null;
+  /**
+   * Visual presentation variant:
+   * - `'default'` — full elevated page header band with drop shadow.
+   * - `'inline'` — compact, borderless inline header for sub-pages rendered inside a left-nav shell.
+   *
+   * @deprecated Use `<mj-page-header-interior>` for sub-pages rendered inside a left-nav shell.
+   */
+  @Input() Variant: 'default' | 'inline' = 'default';
 }

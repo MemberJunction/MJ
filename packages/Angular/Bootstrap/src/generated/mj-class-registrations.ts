@@ -941,7 +941,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (152 classes)
+// @memberjunction/ng-dashboards (164 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -952,12 +952,24 @@ import {
     ActionsOverviewComponent,
     ActionsSummaryWidgetComponent,
     ActivityComponent,
+    AdminAnalyticsAuditComponent,
+    AdminAuditErrorsComponent,
+    AdminAuthorizationsResourceComponent,
     AdminDataSchemaComponent,
     AdminDevToolsResourceComponent,
     AdminIdentityAccessComponent,
     AdminLimitsResourceComponent,
+    AdminMemberAdoptionWidgetComponent,
     AdminMetadataOverridesResourceComponent,
     AdminMonitoringComponent,
+    AdminOverviewResourceComponent,
+    AdminRuntimeTelemetryWidgetComponent,
+    AdminSecurityWatchlistWidgetComponent,
+    AdminSystemDevComponent,
+    AdminTopMembersWidgetComponent,
+    AdminUsageAIComponent,
+    AdminUsageContentComponent,
+    AdminUsageMembersComponent,
     AgentConfigurationComponent,
     AgentRelaySlackResourceComponent,
     AgentRelayTeamsResourceComponent,
@@ -1985,12 +1997,24 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ActionsOverviewComponent,
     ActionsSummaryWidgetComponent,
     ActivityComponent,
+    AdminAnalyticsAuditComponent,
+    AdminAuditErrorsComponent,
+    AdminAuthorizationsResourceComponent,
     AdminDataSchemaComponent,
     AdminDevToolsResourceComponent,
     AdminIdentityAccessComponent,
     AdminLimitsResourceComponent,
+    AdminMemberAdoptionWidgetComponent,
     AdminMetadataOverridesResourceComponent,
     AdminMonitoringComponent,
+    AdminOverviewResourceComponent,
+    AdminRuntimeTelemetryWidgetComponent,
+    AdminSecurityWatchlistWidgetComponent,
+    AdminSystemDevComponent,
+    AdminTopMembersWidgetComponent,
+    AdminUsageAIComponent,
+    AdminUsageContentComponent,
+    AdminUsageMembersComponent,
     AgentConfigurationComponent,
     AgentRelaySlackResourceComponent,
     AgentRelayTeamsResourceComponent,
@@ -2126,6 +2150,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     WebStudioVisitorsWidgetComponent,
     WorkQueueDashboardComponent,
     WorkflowRunsResourceComponent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     WorkflowsDashboardComponent,
     WorkflowsResourceComponent,
     ConnectedAccountOAuthConsentCommandHandler,
@@ -2138,10 +2166,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     OmnibarRecordProvider,
     OmnibarSearchProvider,
     QueryResource,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     SearchResultsResource,
     UserViewResource,
 ];
@@ -2160,7 +2184,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1002;
+export const CLASS_REGISTRATIONS_COUNT = 1014;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
