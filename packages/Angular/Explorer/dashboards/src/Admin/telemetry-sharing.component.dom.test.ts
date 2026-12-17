@@ -5,6 +5,7 @@ import { of, Subject } from 'rxjs';
 import { ResourceData, type TelemetryConsentOutput, type TelemetrySetConsentInput } from '@memberjunction/core-entities';
 import { NavigationService } from '@memberjunction/ng-shared';
 import { MJButtonDirective, MJPageBodyInteriorComponent, MJPageHeaderInteriorComponent } from '@memberjunction/ng-ui-components';
+import { MJBadgeComponent } from '@memberjunction/ui-primitives-core/angular';
 import { RenderComponentFixture, CreateFakeProvider, Query, QueryAll } from '@memberjunction/ng-test-utils';
 import { HealthObservatoryService, type ShareLayerPreviewModel } from '../HealthObservatory/services/health-observatory.service';
 import { TelemetrySharingComponent } from './telemetry-sharing.component';
@@ -83,7 +84,7 @@ const settle = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0
 async function render() {
   const provider = CreateFakeProvider({ currentUser: { Type: 'Owner' } });
   const fixture = RenderComponentFixture(TelemetrySharingComponent, {
-    imports: [CommonModule, MJPageHeaderInteriorComponent, MJPageBodyInteriorComponent, MJButtonDirective, LoadingStub],
+    imports: [CommonModule, MJBadgeComponent, MJPageHeaderInteriorComponent, MJPageBodyInteriorComponent, MJButtonDirective, LoadingStub],
     declarations: [TelemetrySharingComponent],
     providers: [
       { provide: NavigationService, useValue: fakeNavigation() },
