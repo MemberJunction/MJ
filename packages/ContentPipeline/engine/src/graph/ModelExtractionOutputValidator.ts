@@ -785,6 +785,9 @@ function validateSingleEdge(
  * Deliberately omits verbatim `SourceText` and `Quote` so source text retains the exact read
  * permissions of `MJ: Content Item Chunks`: readers resolve the passage by loading the cited
  * chunk under their own permissions and slicing `[StartOffset, EndOffset)`.
+ * Note: for combined multi-chunk audio/video transcripts (`SectionTextIsChunkText: false`),
+ * offsets are intentionally `null`, so those edges omit verbatim highlights until chunk-relative
+ * media offsets are recorded.
  */
 export interface StoredEdgeEvidenceAttributes {
     readonly Status: ExtractionEvidence['Status'];

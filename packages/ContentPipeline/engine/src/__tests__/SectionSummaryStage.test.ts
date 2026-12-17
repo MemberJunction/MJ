@@ -323,6 +323,23 @@ describe('SegmentStage opt-in handoff to SectionSummary', () => {
             expect(item.Children.every((c) => !c.GetExtension<string>('Pipeline', 'segmentTitle'))).toBe(true);
             expect(item.Children.every((c) => c.GetExtension('Pipeline', 'summaryStatus') === undefined)).toBe(true);
         }
+        // JATS/BITS XML extracted by XmlExtractor emits Markdown headings and must keep its section structure.
+        const xmlArticle = '# Clinical Study\n\n## Abstract\nPrimary cohort findings.\n\n## Methods\nRandomized control group.';
+        for (const withExtractorKey of [true, false]) {
+            const item = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/article.xml', ITEM));
+            item.Propose('Text', xmlArticle, 8, 'Extract');
+            if (withExtractorKey) {
+                item.SetExtension('Pipeline', 'extractorKey', 'Xml');
+            }
+            const outcome = await new SegmentStage().Run(
+                item,
+                context({ Configuration: { SectionSummaries: { Enabled: true } } }),
+            );
+            expect(outcome.Status).toBe('Complete');
+            const titles = item.Children.map((c) => c.GetExtension<string>('Pipeline', 'segmentTitle'));
+            expect(titles).toEqual(['Clinical Study', 'Abstract', 'Methods']);
+            expect(item.Children.every((c) => c.GetExtension('Pipeline', 'summaryStatus') === 'Pending')).toBe(true);
+        }
     });
 });
 

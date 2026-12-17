@@ -300,6 +300,13 @@ async function resolveMissingChunkParents(
     }
 }
 
+/**
+ * Aggregates used to approximate outline richness without transferring any chunk rows.
+ * Note: `COUNT(DISTINCT SegmentTitle)` collapses repeated heading titles (e.g. an "Overview"
+ * subsection in multiple chapters) into one distinct title; this is an intentional low-cost
+ * approximation for advisory hints, while `ChunkCount` and `MaxPage` still trigger hints on
+ * long multi-page / multi-chunk documents.
+ */
 const OUTLINE_HINT_AGGREGATES = [
     { expression: 'COUNT(*)', alias: 'ChunkCount' },
     { expression: 'COUNT(SegmentTitle)', alias: 'TitledChunkCount' },

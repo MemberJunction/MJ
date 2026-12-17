@@ -1,6 +1,6 @@
 /**
  * @fileoverview Comprehensive deterministic integration check helpers (`DS9` and `DS10`) for the
- * `document-structure` bundle (`IT240`), exercising all PR #7595 review fixes and edge cases
+ * `document-structure` bundle (`IT241`), exercising all PR #7595 review fixes and edge cases
  * against real database rows:
  *
  * - **DS9**:
@@ -291,6 +291,32 @@ export async function RunDS9CoverageCheck(
         Assert(
             mdChunks.every((c) => c.SummaryStatus === 'Pending'),
             'DS9 text/markdown headed chunks queue SummaryStatus = Pending when SectionSummaries is enabled',
+        );
+
+        // JATS/BITS XML extracted by XmlExtractor emits Markdown headings and must keep its section structure.
+        const xmlArticleItem = await createItem(ctx, tracked, input, (item) => {
+            item.Name = `${input.Prefix}-article.xml ${MARKER}`;
+            item.URL = `it-docstruct://cwrs/${input.Prefix}-article.xml`;
+            item.Text = '# Clinical Study\n\n## Abstract\nPrimary cohort findings.\n\n## Methods\nRandomized control group.\n';
+            item.Checksum = `${input.Prefix}-xml`;
+            item.ExtractionStatus = 'Complete';
+            item.SegmentationStatus = 'Pending';
+        });
+        await input.RunStages(ctx, ['Segment'], [xmlArticleItem.ID]);
+        const xmlChunks = await queryRows<MJContentItemChunkEntity>(
+            ctx,
+            'MJ: Content Item Chunks',
+            `ContentItemID='${EscapeSQLString(xmlArticleItem.ID)}' AND DeleteStatus IS NULL`,
+            'Sequence',
+        );
+        AssertEqual(
+            JSON.stringify(xmlChunks.map((c) => c.SegmentTitle)),
+            JSON.stringify(['Clinical Study', 'Abstract', 'Methods']),
+            'DS9 extracted .xml article preserves JATS/BITS Markdown headings as sections',
+        );
+        Assert(
+            xmlChunks.every((c) => c.SummaryStatus === 'Pending'),
+            'DS9 extracted .xml headed chunks queue SummaryStatus = Pending when SectionSummaries is enabled',
         );
 
         // 3. Oversized first-chunk MaxCharacters enforcement in Read Document Section.

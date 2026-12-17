@@ -164,6 +164,8 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
     public Edges: GraphEdge[] = [];
     public Categories: GraphCategoryConfig[] = [...DEFAULT_SEMANTIC_GRAPH_CATEGORIES];
     public SelectedNodeId?: string;
+    private provenanceEdgesByNodeKey = new Map<string, MJGraphEdgeEntity[]>();
+    private hydratedProvenanceNodeKeys = new Set<string>();
 
     // ================================================================
     // Lifecycle
@@ -288,6 +290,7 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
             ConnectedChunkCount: node.ProvenanceChunks?.length ?? 0,
             ConflictCount: node.Conflicts?.length ?? 0,
         });
+        void this.hydrateNodeProvenanceOnDemand(node);
     }
 
     public OnNodeNavigated(event: NodeNavigatedEventArgs): void {
@@ -588,11 +591,8 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
 
             const graphEdges: GraphEdge[] = [];
             let conflictCount = 0;
-
-            // Load readable text ONLY for `SourcedFrom` content chunks under the viewing user's
-            // own permissions (entity permissions, RLS, FLS) so provenance snippets never expose
-            // source text from chunks the user cannot read.
-            const readableChunkTextByID = await this.loadReadableProvenanceChunkTexts(rv, edges, user);
+            this.provenanceEdgesByNodeKey.clear();
+            this.hydratedProvenanceNodeKeys.clear();
 
             for (const e of edges) {
                 const edgeLabel = e.EdgeType || 'RelatedTo';
@@ -628,16 +628,14 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
                         TargetDisplayName: `${e.TargetEntity || 'Entity'}: ${tgtNode.Label}`,
                     });
                 } else if (edgeLabel === 'SourcedFrom') {
+                    const edgeList = this.provenanceEdgesByNodeKey.get(srcKey) ?? [];
+                    edgeList.push(e);
+                    this.provenanceEdgesByNodeKey.set(srcKey, edgeList);
                     srcNode.ProvenanceChunks = srcNode.ProvenanceChunks ?? [];
                     srcNode.ProvenanceChunks.push({
                         ChunkID: e.TargetRecordID,
                         SourceName: e.TargetEntity || 'MJ: Content Item Chunks',
-                        Snippet: BuildProvenanceSnippet(
-                            e.Attributes,
-                            e.TargetRecordID,
-                            e.Confidence,
-                            readableChunkTextByID.get(tgtKey) ?? null,
-                        ),
+                        Snippet: BuildProvenanceSnippet(e.Attributes, e.TargetRecordID, e.Confidence, null),
                     });
                 } else if (isConflict) {
                     const conflictItem: GraphConflictItem = {
@@ -675,6 +673,39 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
             this.IsLoading = false;
             this.cdr.detectChanges();
         }
+    }
+
+    /**
+     * Lazy-loads readable `Text` for the selected concept's `SourcedFrom` chunks when its detail
+     * drawer opens — avoids pulling chunk text for the entire graph upfront while keeping strict
+     * viewer-permission enforcement via `MJ: Content Item Chunks`.
+     */
+    private async hydrateNodeProvenanceOnDemand(node: GraphNode): Promise<void> {
+        if (!this.SelectedGraph || this.SelectedGraph.IsSample) return;
+        const nodeKey = NormalizeUUID(node.ID);
+        if (this.hydratedProvenanceNodeKeys.has(nodeKey)) return;
+        const nodeEdges = this.provenanceEdgesByNodeKey.get(nodeKey);
+        if (!nodeEdges || nodeEdges.length === 0) return;
+
+        const graphIDAtStart = this.SelectedGraphID;
+        this.hydratedProvenanceNodeKeys.add(nodeKey);
+        const provider = this.ProviderToUse;
+        const rv = RunView.FromMetadataProvider(provider);
+        const textsByID = await this.loadReadableProvenanceChunkTexts(rv, nodeEdges, provider.CurrentUser);
+        if (!UUIDsEqual(this.SelectedGraphID, graphIDAtStart)) return;
+
+        node.ProvenanceChunks = nodeEdges.map((e) => ({
+            ChunkID: e.TargetRecordID,
+            SourceName: e.TargetEntity || 'MJ: Content Item Chunks',
+            Snippet: BuildProvenanceSnippet(
+                e.Attributes,
+                e.TargetRecordID,
+                e.Confidence,
+                textsByID.get(NormalizeUUID(e.TargetRecordID)) ?? null,
+            ),
+        }));
+        this.Nodes = [...this.Nodes];
+        this.cdr.detectChanges();
     }
 
     /**

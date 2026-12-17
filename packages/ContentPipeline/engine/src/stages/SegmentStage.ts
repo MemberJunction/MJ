@@ -916,16 +916,16 @@ const MARKDOWN_HEADING_MIME_TYPES = new Set([
     'application/msword',
 ]);
 
-/** Extractors that emit synthetic Markdown headings from document bookmarks or heading styles. */
-const STRUCTURED_MARKDOWN_EXTRACTOR_KEYS = new Set(['pdf', 'word', 'docx', 'markdown']);
+/** Extractors that emit synthetic Markdown headings from document bookmarks, styles, or JATS/BITS XML structure. */
+const STRUCTURED_MARKDOWN_EXTRACTOR_KEYS = new Set(['pdf', 'word', 'docx', 'markdown', 'xml']);
 
 /** File extensions/types whose `# Heading` lines represent real document structure. */
-const MARKDOWN_HEADING_FILE_EXTENSIONS = new Set(['md', 'markdown', 'mdx', 'pdf', 'docx', 'doc']);
+const MARKDOWN_HEADING_FILE_EXTENSIONS = new Set(['md', 'markdown', 'mdx', 'pdf', 'docx', 'doc', 'xml']);
 
 /** File extensions/types where `#` lines are code/config comments or plain text, not Markdown headings. */
 const NON_MARKDOWN_HEADING_EXTENSIONS = new Set([
     'py', 'sh', 'bash', 'zsh', 'fish', 'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'env',
-    'txt', 'text', 'log', 'csv', 'tsv', 'json', 'jsonc', 'xml', 'sql', 'rb', 'pl', 'r',
+    'txt', 'text', 'log', 'csv', 'tsv', 'json', 'jsonc', 'sql', 'rb', 'pl', 'r',
     'ps1', 'tf', 'hcl', 'properties', 'makefile', 'dockerfile', 'js', 'mjs', 'cjs', 'ts',
     'mts', 'cts', 'jsx', 'tsx', 'java', 'c', 'cc', 'cpp', 'h', 'hpp', 'cs', 'go', 'rs', 'php',
     'plain text', 'text/plain', 'python', 'shell',
