@@ -224,6 +224,54 @@ describe('@memberjunction/ai-control-security-core', () => {
             expect(mgr.LastEndedLease?.LastTransitionReason).toBe('mdm-revoked');
             expect(mgr.EvaluateAction('mouseClick').ErrorCode).toBe('mdm_desktop_control_disabled');
         });
+
+        it('denies or clamps a pending lease when SetManagedPolicy tightens MDM policy before user responds', () => {
+            const mgr = new ControlLeaseManager();
+            const pending = mgr.RequestLease({
+                RequestId: 'req-pending-mdm',
+                SessionId: 'sess-mdm',
+                RequesterName: 'Northstar Ops Assistant',
+                RequesterKind: 'agent',
+                RequestedLevel: 'ActSupervised',
+                RequestedDurationMs: 20 * 60 * 1000,
+            });
+            expect(mgr.PendingLease?.Status).toBe('pending');
+
+            // Tightening ceiling & max duration clamps pending lease in place
+            mgr.SetManagedPolicy({
+                LockedSupportPermissionCeiling: 'SeeOnly',
+                MaxDesktopLeaseDurationMs: 5 * 60 * 1000,
+            });
+            expect(mgr.PendingLease?.EffectiveLevel).toBe('SeeOnly');
+            expect(mgr.PendingLease?.RequestedDurationMs).toBe(5 * 60 * 1000);
+            expect(mgr.PendingLease?.ClampedByMdm).toBe(true);
+
+            // Disabling desktop control denies & clears pending lease immediately
+            mgr.SetManagedPolicy({ AllowDesktopControl: false });
+            expect(mgr.PendingLease).toBeNull();
+            expect(mgr.LastEndedLease?.Status).toBe('denied');
+            expect(mgr.LastEndedLease?.LastTransitionReason).toBe('mdm-blocked');
+            expect(mgr.LastEndedLease?.LeaseId).toBe(pending.LeaseId);
+        });
+
+        it('rejects consent approval or denial when ExpectedLeaseId does not match the pending lease', () => {
+            const mgr = new ControlLeaseManager();
+            const pending = mgr.RequestLease({
+                RequestId: 'req-lease-check',
+                SessionId: 'sess-lc',
+                RequesterName: 'Northstar Ops Assistant',
+                RequesterKind: 'agent',
+                RequestedLevel: 'SeeOnly',
+            });
+            expect(() =>
+                mgr.ApproveLease('req-lease-check', { ExpectedLeaseId: 'forged-lease-id' })
+            ).toThrow(/LeaseId mismatch/i);
+            expect(() => mgr.DenyLease('req-lease-check', 'user-denied', 'forged-lease-id')).toThrow(
+                /LeaseId mismatch/i
+            );
+            const approved = mgr.ApproveLease('req-lease-check', { ExpectedLeaseId: pending.LeaseId });
+            expect(approved.Status).toBe('active');
+        });
     });
 
     describe('SensitiveTargetGuard', () => {
@@ -258,6 +306,43 @@ describe('@memberjunction/ai-control-security-core', () => {
                 FocusedField: { Role: 'AXTextField', Name: 'Notes' },
             });
             expect(normalWorkApp.Blocked).toBe(false);
+
+            // Sensitive controls ("Reveal", "Copy Password", "Always Allow") and multi-word secret labels are blocked
+            expect(
+                guard.IsSensitiveFieldDescriptor({ Role: 'AXTextField', Name: 'API Secret' })
+            ).toBe(true);
+            expect(
+                guard.IsSensitiveFieldDescriptor({ Role: 'AXTextField', Name: 'Credit Card' })
+            ).toBe(true);
+            expect(
+                guard.IsSensitiveFieldDescriptor({ Role: 'AXButton', Name: 'Reveal' })
+            ).toBe(true);
+            expect(
+                guard.IsSensitiveFieldDescriptor({ Role: 'AXButton', Name: 'Copy Password' })
+            ).toBe(true);
+            expect(
+                guard.IsSensitiveFieldDescriptor({ Role: 'AXButton', Name: 'Allow' })
+            ).toBe(true);
+            expect(
+                guard.IsSensitiveFieldDescriptor({ Role: 'AXButton', Name: 'Save' })
+            ).toBe(false);
+        });
+
+        it('recursively sanitizes accessibility trees masking sensitive child values', () => {
+            const sanitized = guard.SanitizeAccessibilityTree({
+                Role: 'AXWindow',
+                Name: 'Acme Member Hub',
+                Children: [
+                    { Role: 'AXTextField', Name: 'API Secret', Value: 'sk-live-99999' },
+                    { Role: 'AXTextField', Subrole: 'AXSecureTextField', Name: 'Vault Pin', Value: '123456' },
+                    { Role: 'AXTextField', Name: 'Notes', Value: 'Quarterly planning' },
+                ],
+            });
+            expect(sanitized.Children?.[0]?.Value).toBe(REDACTED_SENTINEL);
+            expect(sanitized.Children?.[0]?.IsPasswordField).toBe(true);
+            expect(sanitized.Children?.[1]?.Value).toBe(REDACTED_SENTINEL);
+            expect(sanitized.Children?.[1]?.IsPasswordField).toBe(true);
+            expect(sanitized.Children?.[2]?.Value).toBe('Quarterly planning');
         });
 
         it('preserves wildcard matching, externally_connectable validation, and URL scheme safety', () => {

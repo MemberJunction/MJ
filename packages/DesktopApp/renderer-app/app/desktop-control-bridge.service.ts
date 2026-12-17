@@ -86,6 +86,7 @@ export class DesktopControlBridgeService implements OnDestroy {
 
   public async RespondConsent(params: {
     readonly RequestId: string;
+    readonly LeaseId: string;
     readonly Approved: boolean;
     readonly ApprovedLevel?: SupportPermissionLevel;
     readonly DurationMs?: number;
@@ -97,6 +98,7 @@ export class DesktopControlBridgeService implements OnDestroy {
     }
     const payload: JsonObject = {
       RequestId: params.RequestId,
+      LeaseId: params.LeaseId,
       Approved: params.Approved,
       ...(params.ApprovedLevel ? { ApprovedLevel: params.ApprovedLevel } : {}),
       ...(params.DurationMs !== undefined ? { DurationMs: params.DurationMs } : {}),
@@ -142,6 +144,23 @@ export class DesktopControlBridgeService implements OnDestroy {
   public async RequestAccessibility(): Promise<boolean> {
     const control = this.getControlBridge();
     return control ? control.RequestAccessibility() : false;
+  }
+
+  public async SetScreenShareState(active: boolean): Promise<void> {
+    const control = this.getControlBridge();
+    if (!control) {
+      return;
+    }
+    const raw = await control.SetScreenShareState(active);
+    this.stateSubject.next(parseControlState(raw));
+  }
+
+  public async FlushAuditBuffer(): Promise<number> {
+    const control = this.getControlBridge();
+    if (!control) {
+      return 0;
+    }
+    return control.FlushAuditBuffer();
   }
 
   public ngOnDestroy(): void {

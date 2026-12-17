@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { REDACTED_SENTINEL, type ControlAuditLogEntry } from '@memberjunction/ai-control-security-core';
+import { BrowserConfig, ClickAction, DesktopControlBrowserAdapter } from '@memberjunction/computer-use';
 import { InMemoryDesktopStateStore } from '../contracts/electron-host.js';
+import { GraphQLDesktopControlAuditSink } from '../control/desktop-control-audit-sink.js';
 import {
     DEFAULT_CONTROL_BORDER_URL,
     DEFAULT_CONTROL_HUD_URL,
@@ -8,6 +10,7 @@ import {
     DESKTOP_CONTROL_AUDIT_BUFFER_KEY,
     DesktopControlHostManager,
 } from '../control/desktop-control-host-manager.js';
+import { DesktopHostControlBackend } from '../control/desktop-host-control-backend.js';
 import {
     DesktopControlPermissionError,
     type DesktopActiveWindowInfo,
@@ -18,8 +21,12 @@ import {
 import {
     LinuxDesktopInputBackend,
     MacOSDesktopInputBackend,
+    NodeProcessCommandRunner,
+    ResolveWindowsModifierKeyCodes,
+    ResolveWindowsVirtualKeyCode,
     WindowsDesktopInputBackend,
 } from '../control/native-input-backends.js';
+import { CreateElectronBrowserWindowFactory, CreateElectronScreenHost } from '../main/electron-main.js';
 import {
     FakeBrowserWindowFactory,
     FakeGlobalShortcutHost,
@@ -359,6 +366,405 @@ describe('DesktopControlHostManager (ADR-6 Opt-In OS Desktop Control)', () => {
             manager.Dispose();
         }
     });
+
+    it('redacts sensitive child values in getAccessibilityTree even when active window is permitted (P1-1)', async () => {
+        const fake = createFakeNativeBackend();
+        vi.mocked(fake.Backend.GetAccessibilityTree).mockResolvedValueOnce({
+            Role: 'AXWindow',
+            Name: 'Acme Member Hub',
+            Children: [
+                { Role: 'AXTextField', Name: 'API Secret', Value: 'sk-live-99999' },
+                { Role: 'AXTextField', Subrole: 'AXSecureTextField', Name: 'Vault Pin', Value: '123456' },
+                { Role: 'AXTextField', Name: 'Notes', Value: 'Visible note' },
+            ],
+        });
+        const manager = new DesktopControlHostManager({
+            Platform: 'darwin',
+            InputBackend: fake.Backend,
+            WindowFactory: new FakeBrowserWindowFactory(),
+            ScreenHost: new FakeScreenHost(),
+            GlobalShortcutHost: new FakeGlobalShortcutHost(),
+            TakeoverPollIntervalMs: 60_000,
+        });
+        try {
+            await manager.RequestControlLease({
+                RequestId: 'r-ax',
+                SessionId: 's-ax',
+                RequesterName: 'Northstar Ops Assistant',
+                RequesterKind: 'agent',
+                RequestedLevel: 'SeeOnly',
+            });
+            await manager.RespondToConsentRequest('r-ax', true);
+
+            const res = await manager.ExecuteAction({ Kind: 'getAccessibilityTree' });
+            expect(res.Executed).toBe(true);
+            expect(JSON.stringify(res.AccessibilityTree)).not.toContain('sk-live-99999');
+            expect(JSON.stringify(res.AccessibilityTree)).not.toContain('123456');
+            expect(res.AccessibilityTree?.Children?.[0]?.Value).toBe(REDACTED_SENTINEL);
+            expect(res.AccessibilityTree?.Children?.[0]?.IsPasswordField).toBe(true);
+            expect(res.AccessibilityTree?.Children?.[1]?.Value).toBe(REDACTED_SENTINEL);
+            expect(res.AccessibilityTree?.Children?.[2]?.Value).toBe('Visible note');
+        } finally {
+            manager.Dispose();
+        }
+    });
+
+    it('blocks full-screen snapshot when an unfocused sensitive window is visible on screen and blocks coordinate pointer actions hitting sensitive windows or controls (P1-1)', async () => {
+        const fake = createFakeNativeBackend();
+        const visibleWindows: DesktopActiveWindowInfo[] = [
+            {
+                AppName: 'Northstar Workspace',
+                BundleId: 'com.northstar.workspace',
+                WindowTitle: 'Acme Member Hub',
+                IsSecureDesktop: false,
+                Bounds: { X: 0, Y: 0, Width: 960, Height: 1080 },
+            },
+            {
+                AppName: '1Password',
+                BundleId: 'com.1password.1password',
+                WindowTitle: 'Personal Vault',
+                IsSecureDesktop: false,
+                Bounds: { X: 960, Y: 0, Width: 960, Height: 1080 },
+            },
+        ];
+        fake.Backend.GetVisibleWindows = vi.fn(async () => visibleWindows);
+        fake.Backend.GetTargetAtPoint = vi.fn(async (x: number, _y: number): Promise<DesktopActiveWindowInfo | null> => {
+            if (x >= 960) {
+                return visibleWindows[1];
+            }
+            if (x === 450) {
+                return {
+                    AppName: 'Northstar Workspace',
+                    BundleId: 'com.northstar.workspace',
+                    WindowTitle: 'Acme Member Hub',
+                    IsSecureDesktop: false,
+                    FocusedElementRole: 'AXButton',
+                    FocusedElementLabel: 'Reveal',
+                };
+            }
+            if (x === 460) {
+                return {
+                    AppName: 'Northstar Workspace',
+                    BundleId: 'com.northstar.workspace',
+                    WindowTitle: 'Acme Member Hub',
+                    IsSecureDesktop: false,
+                    FocusedElementRole: 'AXTextField',
+                    FocusedElementSubrole: 'AXSecureTextField',
+                    IsFocusedElementPassword: true,
+                };
+            }
+            return visibleWindows[0];
+        });
+
+        const manager = new DesktopControlHostManager({
+            Platform: 'darwin',
+            InputBackend: fake.Backend,
+            WindowFactory: new FakeBrowserWindowFactory(),
+            ScreenHost: new FakeScreenHost(),
+            GlobalShortcutHost: new FakeGlobalShortcutHost(),
+            TakeoverPollIntervalMs: 60_000,
+        });
+        try {
+            await manager.RequestControlLease({
+                RequestId: 'r-hit',
+                SessionId: 's-hit',
+                RequesterName: 'Northstar Ops Assistant',
+                RequesterKind: 'agent',
+                RequestedLevel: 'ActSupervised',
+            });
+            await manager.RespondToConsentRequest('r-hit', true);
+
+            // Full-screen snapshot blocked because 1Password is visible side-by-side!
+            const snapBlocked = await manager.ExecuteAction({ Kind: 'snapshot' });
+            expect(snapBlocked.Allowed).toBe(false);
+            expect(snapBlocked.ErrorCode).toBe('sensitive_app_blocked-app');
+
+            // Coordinate click into unfocused 1Password window on right half -> blocked!
+            const clickVault = await manager.ExecuteAction({ Kind: 'click', X: 1100, Y: 300 });
+            expect(clickVault.Allowed).toBe(false);
+            expect(clickVault.ErrorCode).toBe('sensitive_app_blocked-app');
+
+            // Drag starting in safe window (200, 200) ending inside 1Password (1200, 400) -> blocked!
+            const dragIntoVault = await manager.ExecuteAction({
+                Kind: 'drag',
+                FromX: 200,
+                FromY: 200,
+                ToX: 1200,
+                ToY: 400,
+            });
+            expect(dragIntoVault.Allowed).toBe(false);
+            expect(dragIntoVault.ErrorCode).toBe('sensitive_app_blocked-app');
+
+            // Click on "Reveal" button or AXSecureTextField while focus is elsewhere -> blocked!
+            const clickReveal = await manager.ExecuteAction({ Kind: 'click', X: 450, Y: 200 });
+            expect(clickReveal.Allowed).toBe(false);
+            expect(clickReveal.ErrorCode).toBe('sensitive_app_password-field');
+
+            const clickSecureField = await manager.ExecuteAction({ Kind: 'click', X: 460, Y: 200 });
+            expect(clickSecureField.Allowed).toBe(false);
+            expect(clickSecureField.ErrorCode).toBe('sensitive_app_password-field');
+
+            // Safe coordinate click in permitted app still succeeds
+            const safeClick = await manager.ExecuteAction({ Kind: 'click', X: 200, Y: 200 });
+            expect(safeClick.Allowed).toBe(true);
+            expect(safeClick.Executed).toBe(true);
+            expect(fake.Calls).toEqual(['click:200,200:left']);
+        } finally {
+            manager.Dispose();
+        }
+    });
+
+    it('preserves and flushes persisted offline audit entries across DesktopControlHostManager restarts (P1-2)', async () => {
+        const stateStore = new InMemoryDesktopStateStore();
+        const first = new DesktopControlHostManager({
+            Platform: 'darwin',
+            InputBackend: createFakeNativeBackend().Backend,
+            WindowFactory: new FakeBrowserWindowFactory(),
+            ScreenHost: new FakeScreenHost(),
+            GlobalShortcutHost: new FakeGlobalShortcutHost(),
+            StateStore: stateStore,
+            AuditSink: { Emit: async () => false },
+            TakeoverPollIntervalMs: 60_000,
+        });
+        await first.RequestControlLease({
+            RequestId: 'req-1',
+            SessionId: 'sess-1',
+            RequesterName: 'Northstar Ops Assistant',
+            RequesterKind: 'agent',
+            RequestedLevel: 'SeeOnly',
+        });
+        first.Dispose();
+
+        const delivered: ControlAuditLogEntry[] = [];
+        const restarted = new DesktopControlHostManager({
+            Platform: 'darwin',
+            InputBackend: createFakeNativeBackend().Backend,
+            WindowFactory: new FakeBrowserWindowFactory(),
+            ScreenHost: new FakeScreenHost(),
+            GlobalShortcutHost: new FakeGlobalShortcutHost(),
+            StateStore: stateStore,
+            AuditSink: {
+                Emit: async (e) => {
+                    delivered.push(e);
+                    return true;
+                },
+            },
+            TakeoverPollIntervalMs: 60_000,
+        });
+        // Even if a new event happens before flush, prior offline entries must not be overwritten and stay FIFO
+        await restarted.RequestControlLease({
+            RequestId: 'req-2',
+            SessionId: 'sess-2',
+            RequesterName: 'Northstar Ops Assistant',
+            RequesterKind: 'agent',
+            RequestedLevel: 'SeeOnly',
+        });
+        await restarted.FlushPendingAuditEntries();
+        expect(delivered.map((d) => d.SessionId)).toEqual(['sess-1', 'sess-2']);
+        expect(await stateStore.ReadItem(DESKTOP_CONTROL_AUDIT_BUFFER_KEY)).toBeNull();
+        restarted.Dispose();
+    });
+
+    it('delivers redacted audit entries to MJ Server via GraphQLDesktopControlAuditSink and bridges DesktopHostControlBackend into DesktopControlBrowserAdapter (P1-2)', async () => {
+        let signedIn = false;
+        const graphQlPayloads: Array<{ Url: string; Auth: string; Body: string }> = [];
+        const auditSink = new GraphQLDesktopControlAuditSink({
+            AuthAdapter: {
+                GetSession: async () =>
+                    signedIn
+                        ? {
+                              AccessToken: 'tok-abc',
+                              ExpiresAtEpochMs: Date.now() + 3_600_000,
+                              Provider: 'oidc',
+                              ServerUrl: 'https://api.northstar-ops.example',
+                              UserId: 'user-111',
+                          }
+                        : null,
+            },
+            HttpClient: async (url, init) => {
+                graphQlPayloads.push({
+                    Url: url,
+                    Auth: init.Headers['Authorization'] ?? '',
+                    Body: init.Body,
+                });
+                if (init.Body.includes('DesktopControlResolveAuditContext')) {
+                    return {
+                        Ok: true,
+                        Status: 200,
+                        Json: async () => ({
+                            data: {
+                                CurrentUser: { ID: 'user-111' },
+                                RunView: {
+                                    Success: true,
+                                    Results: [
+                                        { Data: JSON.stringify({ ID: 'type-ctrl-1', Name: 'Desktop Control' }) },
+                                    ],
+                                },
+                            },
+                        }),
+                    };
+                }
+                return {
+                    Ok: true,
+                    Status: 200,
+                    Json: async () => ({
+                        data: { CreateMJAuditLog: { ID: 'mj-audit-001' } },
+                    }),
+                };
+            },
+        });
+
+        const fake = createFakeNativeBackend();
+        const screenHost = new FakeScreenHost();
+        const stateStore = new InMemoryDesktopStateStore();
+        const manager = new DesktopControlHostManager({
+            Platform: 'darwin',
+            InputBackend: fake.Backend,
+            WindowFactory: new FakeBrowserWindowFactory(),
+            ScreenHost: screenHost,
+            GlobalShortcutHost: new FakeGlobalShortcutHost(),
+            StateStore: stateStore,
+            AuditSink: auditSink,
+            TakeoverPollIntervalMs: 60_000,
+        });
+        const hostBackend = new DesktopHostControlBackend({
+            ControlManager: manager,
+            ScreenHost: screenHost,
+        });
+        const adapter = new DesktopControlBrowserAdapter(hostBackend);
+
+        try {
+            await adapter.Launch(new BrowserConfig());
+            expect(adapter.IsOpen).toBe(false);
+            expect(adapter.ViewportWidth).toBe(1920);
+
+            await manager.RequestControlLease({
+                RequestId: 'req-bridge',
+                SessionId: 'sess-bridge',
+                RequesterName: 'Northstar Ops Assistant',
+                RequesterKind: 'agent',
+                RequestedLevel: 'ActSupervised',
+            });
+            await manager.RespondToConsentRequest('req-bridge', true);
+
+            expect(adapter.IsOpen).toBe(true);
+            const clickAction = new ClickAction();
+            clickAction.X = 240;
+            clickAction.Y = 180;
+            const clickRes = await adapter.ExecuteAction(clickAction);
+            expect(clickRes.Success).toBe(true);
+            expect(fake.Calls).toContain('click:240,180:left');
+
+            // Offline while signed out -> buffered on disk
+            expect(graphQlPayloads).toHaveLength(0);
+            expect(manager.GetStateSnapshot().PendingAuditCount).toBeGreaterThanOrEqual(3);
+
+            // User signs in -> FlushPendingAuditEntries delivers all buffered entries via CreateMJAuditLog
+            signedIn = true;
+            const flushed = await manager.FlushPendingAuditEntries();
+            expect(flushed).toBeGreaterThanOrEqual(3);
+            expect(graphQlPayloads[0]?.Url).toBe('https://api.northstar-ops.example/graphql');
+            expect(graphQlPayloads[0]?.Auth).toBe('Bearer tok-abc');
+            const mutations = graphQlPayloads.filter((p) => p.Body.includes('CreateMJAuditLog'));
+            expect(mutations.length).toBe(flushed);
+        } finally {
+            manager.Dispose();
+        }
+    });
+
+    it('repositions border & HUD overlays to secondary display bounds and honors AlwaysOnTopLevel + undefined cursor fallback (P2-2, P2-3)', async () => {
+        const fake = createFakeNativeBackend();
+        const winFactory = new FakeBrowserWindowFactory();
+        const screenHost = new FakeScreenHost();
+        const manager = new DesktopControlHostManager({
+            Platform: 'darwin',
+            InputBackend: fake.Backend,
+            WindowFactory: winFactory,
+            ScreenHost: screenHost,
+            GlobalShortcutHost: new FakeGlobalShortcutHost(),
+            TakeoverPollIntervalMs: 60_000,
+        });
+        try {
+            await manager.RequestControlLease({
+                RequestId: 'req-mon2',
+                SessionId: 'sess-mon2',
+                RequesterName: 'Northstar Ops Assistant',
+                RequesterKind: 'agent',
+                RequestedLevel: 'ActSupervised',
+            });
+            await manager.RespondToConsentRequest('req-mon2', true);
+
+            // Click on secondary display (X: 2100 is inside display-2 [1920..4480])
+            await manager.ExecuteAction({ Kind: 'click', X: 2100, Y: 400 });
+            expect(manager.BorderWindow?.GetBounds().X).toBe(1920);
+            expect(manager.BorderWindow?.GetBounds().Width).toBe(2560);
+        } finally {
+            manager.Dispose();
+        }
+
+        // P2-2: CreateElectronBrowserWindowFactory invokes setAlwaysOnTop(true, level) + setVisibleOnAllWorkspaces
+        const setAlwaysOnTopCalls: Array<[boolean, string | undefined]> = [];
+        const setAllWorkspacesCalls: Array<[boolean, { visibleOnFullScreen?: boolean } | undefined]> = [];
+        class MockRawBrowserWindow {
+            public readonly id = 99;
+            public readonly webContents = { send: vi.fn(), capturePage: vi.fn() };
+            public loadURL = vi.fn(async () => undefined);
+            public show = vi.fn();
+            public hide = vi.fn();
+            public focus = vi.fn();
+            public close = vi.fn();
+            public destroy = vi.fn();
+            public isDestroyed = () => false;
+            public isVisible = () => true;
+            public getBounds = () => ({ x: 0, y: 0, width: 100, height: 100 });
+            public setBounds = vi.fn();
+            public setAlwaysOnTop = (flag: boolean, level?: string) => {
+                setAlwaysOnTopCalls.push([flag, level]);
+            };
+            public setVisibleOnAllWorkspaces = (
+                visible: boolean,
+                opts?: { visibleOnFullScreen?: boolean }
+            ) => {
+                setAllWorkspacesCalls.push([visible, opts]);
+            };
+            public on = vi.fn();
+        }
+        const factory = CreateElectronBrowserWindowFactory(MockRawBrowserWindow);
+        factory.CreateWindow({
+            Title: 'Overlay',
+            Width: 800,
+            Height: 600,
+            AlwaysOnTop: true,
+            AlwaysOnTopLevel: 'floating',
+            WebPreferences: {
+                ContextIsolation: true,
+                NodeIntegration: false,
+                Sandbox: true,
+                WebSecurity: true,
+                AllowRunningInsecureContent: false,
+            },
+        });
+        expect(setAlwaysOnTopCalls).toEqual([[true, 'floating']]);
+        expect(setAllWorkspacesCalls).toEqual([[true, { visibleOnFullScreen: true }]]);
+
+        // P2-3: CreateElectronScreenHost returns undefined when getCursorScreenPoint is absent
+        const hostNoCursor = CreateElectronScreenHost({
+            getAllDisplays: () => [],
+            getPrimaryDisplay: () => ({
+                id: 1,
+                bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+                workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+                scaleFactor: 1,
+            }),
+            getDisplayMatching: () => ({
+                id: 1,
+                bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+                workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+                scaleFactor: 1,
+            }),
+        });
+        expect(hostNoCursor.GetCursorScreenPoint?.()).toBeUndefined();
+    });
 });
 
 describe('Native OS Input Backends (macOS, Windows, Linux)', () => {
@@ -422,6 +828,111 @@ describe('Native OS Input Backends (macOS, Windows, Linux)', () => {
         expect(calls).toHaveLength(2);
         expect(calls[0]?.Input).toContain('click:left');
         expect(calls[1]?.Input).toBe('contoso');
+    });
+
+    it('Windows backend uses SendInput virtual keys for special keys, honors mouse button on doubleClick/drag, and walks UIA ControlViewWalker (P1-4)', async () => {
+        expect(ResolveWindowsVirtualKeyCode('Enter')).toBe(0x0d);
+        expect(ResolveWindowsVirtualKeyCode('Tab')).toBe(0x09);
+        expect(ResolveWindowsVirtualKeyCode('Escape')).toBe(0x1b);
+        expect(ResolveWindowsVirtualKeyCode('ArrowUp')).toBe(0x26);
+        expect(ResolveWindowsVirtualKeyCode('+')).toBe(0xbb);
+        expect(ResolveWindowsVirtualKeyCode('F5')).toBe(0x74);
+        expect(ResolveWindowsModifierKeyCodes(['ControlOrMeta', 'Shift', 'Meta'])).toEqual([0x11, 0x10, 0x5b]);
+
+        const seen: Array<{ Script: string; Input?: string }> = [];
+        const runner: DesktopControlCommandRunner = {
+            Run: async (_cmd, args, opts) => {
+                const script = args[args.length - 1] ?? '';
+                if (script.includes('MjDesktopCheck')) {
+                    return { ExitCode: 0, Stdout: 'interactive', Stderr: '' };
+                }
+                seen.push({ Script: script, Input: opts?.Input });
+                if (script.includes('ControlViewWalker')) {
+                    return {
+                        ExitCode: 0,
+                        Stdout: JSON.stringify({
+                            Role: 'ControlType.Window',
+                            Name: 'Acme Hub',
+                            IsPasswordField: false,
+                            Children: [{ Role: 'ControlType.Button', Name: 'Save', IsPasswordField: false }],
+                        }),
+                        Stderr: '',
+                    };
+                }
+                return { ExitCode: 0, Stdout: '', Stderr: '' };
+            },
+        };
+
+        const win = new WindowsDesktopInputBackend({ CommandRunner: runner });
+        await win.KeyPress('Enter', ['ControlOrMeta']);
+        await win.DoubleClick(40, 50, 'right');
+        await win.Drag(10, 20, 80, 90, 'middle');
+        const tree = await win.GetAccessibilityTree(3);
+
+        // KeyPress uses Win32 SendInput with resolved VK codes (never SendKeys)
+        expect(seen[0]?.Script).toContain('SendInput');
+        expect(seen[0]?.Script).not.toContain('SendKeys');
+        expect(JSON.parse(seen[0]?.Input ?? '{}')).toEqual({
+            Key: 'Enter',
+            VirtualKey: 0x0d,
+            ModifierVirtualKeys: [0x11],
+        });
+
+        // DoubleClick & Drag forward right/middle buttons and script uses $down/$up (never hardcoded 0x02/0x04)
+        expect(seen[1]?.Input).toContain('doubleClick:right');
+        expect(seen[2]?.Input).toContain('drag:middle');
+        expect(seen[1]?.Script).toContain('SendMouseEvent($down');
+        expect(seen[1]?.Script).not.toContain('mouse_event(0x02');
+
+        // UIA tree uses ControlViewWalker and returns real children without undeclared MaxDepth
+        expect(tree?.Role).toBe('ControlType.Window');
+        expect(tree?.Children?.[0]?.Name).toBe('Save');
+        expect(Reflect.get(tree as object, 'MaxDepth')).toBeUndefined();
+    });
+
+    it('passes Linux X11 typed text over stdin (never argv) and preserves binary PNG bytes on screenshot capture (P1-4)', async () => {
+        const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+        const seenArgs: string[][] = [];
+        const seenInputs: Array<string | undefined> = [];
+        const unlinked: string[] = [];
+
+        const runner: DesktopControlCommandRunner = {
+            Run: async (cmd, args, opts) => {
+                seenArgs.push([cmd, ...args]);
+                seenInputs.push(opts?.Input);
+                if (cmd === 'which') {
+                    return { ExitCode: 0, Stdout: '/usr/bin/xdotool', Stderr: '' };
+                }
+                return { ExitCode: 0, Stdout: '', Stderr: '' };
+            },
+        };
+        const linux = new LinuxDesktopInputBackend({
+            Env: { XDG_SESSION_TYPE: 'x11', DISPLAY: ':0' },
+            CommandRunner: runner,
+            ReadFileBytes: async () => new Uint8Array(pngMagic),
+            UnlinkFile: async (p) => {
+                unlinked.push(p);
+            },
+        });
+
+        await linux.TypeText('ConfidentialNote42');
+        expect(JSON.stringify(seenArgs)).not.toContain('ConfidentialNote42');
+        expect(seenArgs.some((a) => a[0] === 'xdotool' && a.includes('--file') && a.includes('-'))).toBe(true);
+        expect(seenInputs).toContain('ConfidentialNote42');
+
+        const b64 = await linux.CaptureScreenSnapshot();
+        expect(Buffer.from(b64, 'base64').subarray(0, 8)).toEqual(pngMagic);
+        expect(unlinked).toHaveLength(1);
+
+        // NodeProcessCommandRunner BinaryStdout preserves raw bytes >= 0x80 without UTF-8 replacement
+        const nodeRunner = new NodeProcessCommandRunner();
+        const binRes = await nodeRunner.Run(
+            process.execPath,
+            ['-e', 'process.stdout.write(Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]))'],
+            { BinaryStdout: true }
+        );
+        expect(binRes.ExitCode).toBe(0);
+        expect(Buffer.from(binRes.StdoutBytes ?? new Uint8Array())).toEqual(pngMagic);
     });
 
     it('Linux backend detects X11 vs Wayland, fails closed when tool is missing, and runs xdotool/ydotool when present', async () => {

@@ -23,6 +23,7 @@ import { EntityViewerModule } from '@memberjunction/ng-entity-viewer';
 import { MJLiveKitRoomComponent } from '@memberjunction/ng-mj-livekit-room';
 import type { RealtimeMiniBarActionType } from '../../src/main/desktop-companion-windows';
 import { DesktopCompanionBridgeService } from './desktop-companion-bridge.service';
+import { DesktopControlBridgeService } from './desktop-control-bridge.service';
 import type { DesktopShellViewState, DesktopWorkspaceSection } from './desktop-shell-state.service';
 
 /**
@@ -692,6 +693,7 @@ import type { DesktopShellViewState, DesktopWorkspaceSection } from './desktop-s
 })
 export class DesktopWorkspaceComponent implements OnInit, OnDestroy {
   private readonly companion = inject(DesktopCompanionBridgeService);
+  private readonly controlBridge = inject(DesktopControlBridgeService);
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly subscriptions = new Subscription();
 
@@ -700,6 +702,7 @@ export class DesktopWorkspaceComponent implements OnInit, OnDestroy {
   private _state!: DesktopShellViewState;
   private lastHandledVoiceNonce = 0;
   private isLiveKitConnected = false;
+  private lastScreenShareActive = false;
 
   @Input({ required: true })
   public set State(value: DesktopShellViewState) {
@@ -778,12 +781,14 @@ export class DesktopWorkspaceComponent implements OnInit, OnDestroy {
   }
 
   public ngOnDestroy(): void {
+    this.syncScreenShareOverlay(false);
     this.subscriptions.unsubscribe();
   }
 
   public OnLiveKitStateChanged(roomState: LiveKitRoomState): void {
     const isConnected = roomState.Status === 'connected' || roomState.Status === 'reconnecting';
     this.isLiveKitConnected = isConnected;
+    this.syncScreenShareOverlay(isConnected && roomState.LocalMedia.ScreenShareEnabled);
     if (isConnected && this.LiveKitErrorNotice) {
       this.LiveKitErrorNotice = null;
       this.cdr.markForCheck();
@@ -825,6 +830,7 @@ export class DesktopWorkspaceComponent implements OnInit, OnDestroy {
 
   public OnLiveKitDisconnected(): void {
     this.isLiveKitConnected = false;
+    this.syncScreenShareOverlay(false);
     this.VoiceSessionEnded.emit();
     if (!this.companion.IsAvailable) {
       return;
@@ -843,6 +849,7 @@ export class DesktopWorkspaceComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
     if (!this.isLiveKitConnected || error.Kind === 'connect') {
       this.isLiveKitConnected = false;
+      this.syncScreenShareOverlay(false);
       this.VoiceSessionEnded.emit();
       if (this.companion.IsAvailable) {
         void this.companion.UpdateMiniBarState({
@@ -858,6 +865,16 @@ export class DesktopWorkspaceComponent implements OnInit, OnDestroy {
 
   public OnOpenScreenSettings(): void {
     void this.companion.OpenSystemPreferences('screen');
+  }
+
+  private syncScreenShareOverlay(active: boolean): void {
+    if (active === this.lastScreenShareActive) {
+      return;
+    }
+    this.lastScreenShareActive = active;
+    if (this.controlBridge.IsAvailable) {
+      void this.controlBridge.SetScreenShareState(active);
+    }
   }
 
   private async handleMiniBarAction(action: RealtimeMiniBarActionType): Promise<void> {

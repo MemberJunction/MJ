@@ -73,7 +73,9 @@ import {
 import { DesktopAppShell, DesktopShortcutManager } from './desktop-app-shell.js';
 import { DesktopRealtimeMiniBarController } from './desktop-companion-windows.js';
 import { DesktopMediaPermissionsManager } from './desktop-media-permissions.js';
+import { GraphQLDesktopControlAuditSink } from '../control/desktop-control-audit-sink.js';
 import { DesktopControlHostManager } from '../control/desktop-control-host-manager.js';
+import { DesktopHostControlBackend } from '../control/desktop-host-control-backend.js';
 import { CreatePlatformDesktopInputBackend } from '../control/native-input-backends.js';
 import { RegisterDesktopIpcHandlers, type DesktopIpcRouterHandle } from './ipc-router.js';
 import {
@@ -162,6 +164,8 @@ export interface RawElectronBrowserWindow {
     setBounds(bounds: { x: number; y: number; width: number; height: number }): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
     setAlwaysOnTop(flag: boolean, level?: string): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    setVisibleOnAllWorkspaces?(visible: boolean, options?: { visibleOnFullScreen?: boolean }): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
     setIgnoreMouseEvents?(ignore: boolean, options?: { forward?: boolean }): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
@@ -522,6 +526,8 @@ export interface DesktopElectronBootstrapResult {
     readonly AssetProtocol: LocalAssetProtocolHandler;
     readonly AppShell: DesktopAppShell;
     readonly IpcRouter: DesktopIpcRouterHandle;
+    readonly ControlManager: DesktopControlHostManager;
+    readonly ControlBackend: DesktopHostControlBackend;
     readonly ScreenshotWrittenPath?: string;
     Dispose(): void;
 }
@@ -658,6 +664,10 @@ export function CreateElectronBrowserWindowFactory(
     return {
         CreateWindow: (options: ElectronBrowserWindowOptions): ElectronBrowserWindow => {
             const rawWin = new BrowserWindowCtor(mapBrowserWindowOptions(options, allowedOrigins));
+            if (options.AlwaysOnTop && options.AlwaysOnTopLevel) {
+                rawWin.setAlwaysOnTop(true, options.AlwaysOnTopLevel);
+                rawWin.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true });
+            }
             webContentsWindowIds.set(rawWin.webContents, rawWin.id);
             hardenWebContentsNavigation(rawWin, allowedOrigins);
             const wrapped = wrapRawBrowserWindow(rawWin);
@@ -683,7 +693,7 @@ export function CreateElectronScreenHost(rawScreen: RawElectronScreen): Electron
             ),
         GetCursorScreenPoint: () => {
             const pt = rawScreen.getCursorScreenPoint?.();
-            return pt ? { X: pt.x, Y: pt.y } : { X: 0, Y: 0 };
+            return pt ? { X: pt.x, Y: pt.y } : undefined;
         },
     };
 }
@@ -1395,6 +1405,8 @@ export async function StartDesktopElectronApp(
         AssetProtocol: assetProtocol,
         AppShell: shell.AppShell,
         IpcRouter: ipcRouter,
+        ControlManager: shell.ControlManager,
+        ControlBackend: shell.ControlBackend,
         ...(screenshotWrittenPath ? { ScreenshotWrittenPath: screenshotWrittenPath } : {}),
         Dispose: () => {
             ipcRouter.Dispose();
@@ -1422,25 +1434,31 @@ function wireDesktopShell(
     MiniBarController: DesktopRealtimeMiniBarController;
     MediaPermissionsManager: DesktopMediaPermissionsManager;
     ControlManager: DesktopControlHostManager;
+    ControlBackend: DesktopHostControlBackend;
     SetRouterHandle: (handle: DesktopIpcRouterHandle) => void;
 } {
     const authAdapter = new KeychainAuthAdapter({ SafeStorage: adapters.SafeStorageHost, StateStore: stateStore });
     let shellRef: DesktopAppShell | null = null;
     let routerRef: DesktopIpcRouterHandle | null = null;
+    let lastMiniBarScreenShare = false;
 
     const platform = adapters.AppHost.GetPlatform();
-    const controlBackend = CreatePlatformDesktopInputBackend({
+    const controlInputBackend = CreatePlatformDesktopInputBackend({
         Platform: platform,
         SystemPreferencesHost: adapters.SystemPreferencesHost,
         ScreenHost: adapters.ScreenHost,
     });
+    const controlAuditSink = new GraphQLDesktopControlAuditSink({
+        AuthAdapter: authAdapter,
+    });
     const controlManager = new DesktopControlHostManager({
         Platform: platform,
-        InputBackend: controlBackend,
+        InputBackend: controlInputBackend,
         WindowFactory: adapters.WindowFactory,
         ScreenHost: adapters.ScreenHost,
         GlobalShortcutHost: adapters.GlobalShortcutHost,
         StateStore: stateStore,
+        AuditSink: controlAuditSink,
         PreloadScriptPath: preloadPath,
         OnStateChanged: (snapshot) => {
             routerRef?.EmitControlStateChanged(snapshot);
@@ -1452,6 +1470,10 @@ function wireDesktopShell(
         },
         OnConsentRequested: (lease) => routerRef?.EmitControlConsentRequested(lease),
         OnAuditEntry: (entry) => routerRef?.EmitControlAuditEntry(entry),
+    });
+    const controlBackend = new DesktopHostControlBackend({
+        ControlManager: controlManager,
+        ScreenHost: adapters.ScreenHost,
     });
 
     const mediaPermissionsManager = new DesktopMediaPermissionsManager({
@@ -1469,7 +1491,14 @@ function wireDesktopShell(
         WindowFactory: adapters.WindowFactory,
         ScreenHost: adapters.ScreenHost,
         PreloadScriptPath: preloadPath,
-        OnStateChanged: (state) => routerRef?.EmitMiniBarStateChanged(state),
+        OnStateChanged: (state) => {
+            routerRef?.EmitMiniBarStateChanged(state);
+            const nextScreenShare = state.Active && state.ScreenShareEnabled;
+            if (nextScreenShare !== lastMiniBarScreenShare) {
+                lastMiniBarScreenShare = nextScreenShare;
+                void controlManager.SetScreenShareActive(nextScreenShare);
+            }
+        },
         OnAction: async (action) => {
             if (action === 'toggle-screen-share') {
                 await shellRef?.EnsureMainWindow();
@@ -1513,7 +1542,7 @@ function wireDesktopShell(
         ShellExternalHost: adapters.ShellExternalHost,
         OnRoute: async (link) => {
             if (link.Kind === 'auth') {
-                await handleAuthCallbackDeepLink(authAdapter, link, routerRef);
+                await handleAuthCallbackDeepLink(authAdapter, link, routerRef, controlManager);
                 return;
             }
             if (link.Kind === 'dashboard' && link.TearOff) {
@@ -1585,6 +1614,7 @@ function wireDesktopShell(
         MiniBarController: miniBarController,
         MediaPermissionsManager: mediaPermissionsManager,
         ControlManager: controlManager,
+        ControlBackend: controlBackend,
         SetRouterHandle: (handle) => {
             routerRef = handle;
         },
@@ -1795,7 +1825,8 @@ function resolveSenderWindowId(
 async function handleAuthCallbackDeepLink(
     authAdapter: KeychainAuthAdapter,
     link: { readonly Code?: string; readonly State?: string; readonly Error?: string; readonly ErrorDescription?: string },
-    routerRef: DesktopIpcRouterHandle | null
+    routerRef: DesktopIpcRouterHandle | null,
+    controlManager?: DesktopControlHostManager
 ): Promise<void> {
     try {
         const session = await authAdapter.HandleAuthCallback(link);
@@ -1804,6 +1835,7 @@ async function handleAuthCallbackDeepLink(
             ServerUrl: session.ServerUrl,
             Provider: session.Provider,
         });
+        void controlManager?.FlushPendingAuditEntries();
     } catch (err) {
         const message = err instanceof Error ? err.message : 'OAuth PKCE sign-in failed.';
         routerRef?.EmitAuthSessionChanged({

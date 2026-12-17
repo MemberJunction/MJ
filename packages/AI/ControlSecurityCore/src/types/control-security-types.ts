@@ -249,6 +249,16 @@ export interface SensitiveFieldDescriptor {
     IsSecureTextField?: boolean;
 }
 
+/** Platform-agnostic OS accessibility tree node sanitized by {@link SensitiveTargetGuard.SanitizeAccessibilityTree}. */
+export interface SensitiveAccessibilityTreeNode {
+    readonly Role: string;
+    readonly Subrole?: string;
+    readonly Name?: string;
+    readonly Value?: string;
+    readonly IsPasswordField?: boolean;
+    readonly Children?: readonly SensitiveAccessibilityTreeNode[];
+}
+
 /** Combined browser + desktop target context inspected by {@link SensitiveTargetGuard.EvaluateTarget}. */
 export interface SensitiveTargetContext {
     readonly Url?: string;

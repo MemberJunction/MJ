@@ -8,6 +8,8 @@ import { ElectronUpdateHostAdapter } from '../adapters/electron-update-host-adap
 import { KeychainAuthAdapter } from '../adapters/keychain-auth-adapter.js';
 import { InMemoryDesktopStateStore } from '../contracts/electron-host.js';
 import { DesktopAppShell, DesktopShortcutManager } from '../main/desktop-app-shell.js';
+import { DesktopControlHostManager } from '../control/desktop-control-host-manager.js';
+import type { INativeDesktopInputBackend } from '../control/desktop-control-contracts.js';
 import { DesktopRealtimeMiniBarController } from '../main/desktop-companion-windows.js';
 import { DesktopMediaPermissionsManager } from '../main/desktop-media-permissions.js';
 import {
@@ -1205,5 +1207,151 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
 
         unsubDismissed();
         h.Router.Dispose();
+    });
+
+    it('restricts ControlRespondConsent and ControlExecuteAction to MainWindow and requires matching LeaseId (P1-3)', async () => {
+        const h = await createIpcHarness();
+        const stubInputBackend: INativeDesktopInputBackend = {
+            Platform: 'darwin',
+            CheckAccessibilityPermission: async () => true,
+            RequestAccessibilityPermission: async () => true,
+            GetActiveWindowInfo: async () => ({
+                AppName: 'Northstar Workspace',
+                BundleId: 'com.northstar.workspace',
+                WindowTitle: 'Acme Member Hub',
+                IsSecureDesktop: false,
+            }),
+            GetAccessibilityTree: async () => ({ Role: 'AXWindow', Name: 'Acme Member Hub' }),
+            CaptureScreenSnapshot: async () => 'iVBORw0KGgo=',
+            GetCursorPosition: async () => ({ X: 100, Y: 100 }),
+            MoveMouse: async () => undefined,
+            Click: async () => undefined,
+            DoubleClick: async () => undefined,
+            Drag: async () => undefined,
+            Scroll: async () => undefined,
+            TypeText: async () => undefined,
+            KeyPress: async () => undefined,
+        };
+        const controlManager = new DesktopControlHostManager({
+            Platform: 'darwin',
+            InputBackend: stubInputBackend,
+            WindowFactory: h.WindowFactory,
+            ScreenHost: h.AppShell ? new FakeScreenHost() : new FakeScreenHost(),
+            GlobalShortcutHost: new FakeGlobalShortcutHost(),
+            TakeoverPollIntervalMs: 60_000,
+        });
+        h.Router.Dispose();
+        const routerWithControl = RegisterDesktopIpcHandlers({
+            IpcMain: h.IpcMain,
+            AppShell: h.AppShell,
+            AuthAdapter: h.AuthAdapter,
+            UpdateAdapter: h.UpdateAdapter,
+            NotificationManager: h.NotificationManager,
+            DeepLinkRouter: h.DeepLinkRouter,
+            TrayController: h.TrayController,
+            PinnedWidgetsManager: h.PinnedWidgets,
+            MiniBarController: h.MiniBarController,
+            MediaPermissionsManager: h.MediaPermissionsManager,
+            ControlManager: controlManager,
+        });
+
+        try {
+            const mainWinId = h.AppShell.MainWindow!.Id;
+            const secondaryWin = await h.AppShell.OpenAdditionalWindow();
+            expect(secondaryWin.Id).not.toBe(mainWinId);
+
+            // Request lease -> main process mints LeaseId
+            const pendingRaw = (await h.IpcMain.Invoke(DESKTOP_IPC_CHANNELS.ControlRequestLease, {
+                RequestId: 'req-ipc-sec',
+                SessionId: 'sess-ipc-sec',
+                RequesterName: 'Northstar Ops Assistant',
+                RequesterKind: 'agent',
+                RequestedLevel: 'ActSupervised',
+            })) as { LeaseId: string };
+            expect(typeof pendingRaw.LeaseId).toBe('string');
+
+            // Secondary window attempting to self-approve -> REJECTED!
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.ControlRespondConsent,
+                    {
+                        RequestId: 'req-ipc-sec',
+                        LeaseId: pendingRaw.LeaseId,
+                        Approved: true,
+                    },
+                    { SenderWindowId: secondaryWin.Id }
+                )
+            ).rejects.toThrow(/restricted to the main desktop shell window/i);
+
+            // Unknown / missing SenderWindowId -> REJECTED!
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.ControlRespondConsent,
+                    {
+                        RequestId: 'req-ipc-sec',
+                        LeaseId: pendingRaw.LeaseId,
+                        Approved: true,
+                    },
+                    { SenderWindowId: undefined }
+                )
+            ).rejects.toThrow(/restricted to the main desktop shell window/i);
+
+            // Main window with missing or forged LeaseId -> REJECTED!
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.ControlRespondConsent,
+                    {
+                        RequestId: 'req-ipc-sec',
+                        Approved: true,
+                    },
+                    { SenderWindowId: mainWinId }
+                )
+            ).rejects.toThrow(/LeaseId/i);
+
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.ControlRespondConsent,
+                    {
+                        RequestId: 'req-ipc-sec',
+                        LeaseId: 'wrong-lease-id',
+                        Approved: true,
+                    },
+                    { SenderWindowId: mainWinId }
+                )
+            ).rejects.toThrow(/LeaseId mismatch/i);
+
+            // Main window with valid RequestId + LeaseId -> APPROVED!
+            const approved = (await h.IpcMain.Invoke(
+                DESKTOP_IPC_CHANNELS.ControlRespondConsent,
+                {
+                    RequestId: 'req-ipc-sec',
+                    LeaseId: pendingRaw.LeaseId,
+                    Approved: true,
+                },
+                { SenderWindowId: mainWinId }
+            )) as { Status: string };
+            expect(approved.Status).toBe('active');
+
+            // Secondary window cannot invoke ControlExecuteAction; main window can while lease is active
+            await expect(
+                h.IpcMain.Invoke(
+                    DESKTOP_IPC_CHANNELS.ControlExecuteAction,
+                    { Kind: 'snapshot' },
+                    { SenderWindowId: secondaryWin.Id }
+                )
+            ).rejects.toThrow(/restricted to the main desktop shell window/i);
+
+            const snapRes = (await h.IpcMain.Invoke(
+                DESKTOP_IPC_CHANNELS.ControlExecuteAction,
+                { Kind: 'snapshot' },
+                { SenderWindowId: mainWinId }
+            )) as { Allowed: boolean; Executed: boolean; ScreenshotBase64?: string };
+            expect(snapRes.Allowed).toBe(true);
+            expect(snapRes.Executed).toBe(true);
+            expect(snapRes.ScreenshotBase64).toBe('iVBORw0KGgo=');
+        } finally {
+            controlManager.Dispose();
+            routerWithControl.Dispose();
+        }
     });
 });

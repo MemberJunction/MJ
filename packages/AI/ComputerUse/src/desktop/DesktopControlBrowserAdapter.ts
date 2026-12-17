@@ -4,6 +4,7 @@
  * can operate on a user-approved OS desktop surface without altering browser-only adapters.
  */
 
+import { SensitiveTargetGuard } from '@memberjunction/ai-control-security-core';
 import { BaseBrowserAdapter } from '../browser/BaseBrowserAdapter.js';
 import {
     AccessibilityNode,
@@ -28,6 +29,7 @@ const MAX_WAIT_DURATION_MS = 30_000; // Upper bound on single WaitAction sleep i
  */
 export class DesktopControlBrowserAdapter extends BaseBrowserAdapter {
     private readonly backend: IDesktopControlBackend;
+    private readonly sensitiveGuard = new SensitiveTargetGuard();
     private isOpen = false;
     private viewportWidth = DEFAULT_DESKTOP_VIEWPORT_WIDTH;
     private viewportHeight = DEFAULT_DESKTOP_VIEWPORT_HEIGHT;
@@ -71,7 +73,7 @@ export class DesktopControlBrowserAdapter extends BaseBrowserAdapter {
             return null;
         }
         const tree = await this.backend.GetAccessibilityTree();
-        return tree ? mapToAccessibilityNode(tree) : null;
+        return tree ? mapToAccessibilityNode(tree, this.sensitiveGuard) : null;
     }
 
     public async ExecuteAction(action: BrowserAction): Promise<ActionExecutionResult> {
@@ -170,15 +172,25 @@ export class DesktopControlBrowserAdapter extends BaseBrowserAdapter {
     }
 }
 
-function mapToAccessibilityNode(node: DesktopControlAccessibilityTreeNode): AccessibilityNode {
+function mapToAccessibilityNode(
+    node: DesktopControlAccessibilityTreeNode,
+    sensitiveGuard: SensitiveTargetGuard
+): AccessibilityNode {
     const mapped = new AccessibilityNode();
     mapped.Role = node.Role;
     mapped.Name = node.Name ?? '';
-    if (node.Value !== undefined && !node.IsPasswordField) {
+    const isSensitive = sensitiveGuard.IsSensitiveFieldDescriptor({
+        Role: node.Role,
+        Subrole: node.Subrole,
+        Name: node.Name,
+        AriaLabel: node.Name,
+        IsPasswordField: node.IsPasswordField,
+    });
+    if (node.Value !== undefined && !isSensitive) {
         mapped.Value = node.Value;
     }
     if (node.Children && node.Children.length > 0) {
-        mapped.Children = node.Children.map(mapToAccessibilityNode);
+        mapped.Children = node.Children.map((child) => mapToAccessibilityNode(child, sensitiveGuard));
     }
     return mapped;
 }

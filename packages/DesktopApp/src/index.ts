@@ -5,8 +5,11 @@
 
 export * from './contracts/index.js';
 export * from './control/desktop-control-contracts.js';
+export * from './control/desktop-control-serializers.js';
+export * from './control/desktop-control-audit-sink.js';
 export * from './control/native-input-backends.js';
 export * from './control/desktop-control-host-manager.js';
+export * from './control/desktop-host-control-backend.js';
 export * from './main/local-asset-protocol.js';
 export * from './main/notifications-and-deeplinks.js';
 export * from './main/tray-and-pinned-widgets.js';

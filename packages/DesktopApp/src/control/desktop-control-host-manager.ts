@@ -34,13 +34,13 @@ import {
     type EnterpriseManagedPolicy,
     type SupportPermissionLevel,
 } from '@memberjunction/ai-control-security-core';
-import type { JsonObject } from '@memberjunction/interactive-component-types';
 import type {
     DesktopPlatform,
     DesktopStateStore,
     DisplayBounds,
     ElectronBrowserWindow,
     ElectronBrowserWindowFactory,
+    ElectronDisplay,
     ElectronGlobalShortcutHost,
     ElectronScreenHost,
 } from '../contracts/electron-host.js';
@@ -55,6 +55,20 @@ import type {
     DesktopCursorPoint,
     INativeDesktopInputBackend,
 } from './desktop-control-contracts.js';
+import {
+    DeserializeControlAuditEntries,
+    SerializeControlAuditEntry,
+    SerializeControlLease,
+    SerializeDesktopControlActionResult,
+    SerializeDesktopControlState,
+} from './desktop-control-serializers.js';
+
+export {
+    SerializeControlAuditEntry,
+    SerializeControlLease,
+    SerializeDesktopControlActionResult,
+    SerializeDesktopControlState,
+};
 
 /** Default Electron global kill-switch accelerator revoking desktop control immediately. */
 export const DEFAULT_CONTROL_KILL_SWITCH_ACCELERATOR = 'CommandOrControl+Alt+Escape';
@@ -123,14 +137,18 @@ export class DesktopControlHostManager {
 
     private borderWindow: ElectronBrowserWindow | null = null;
     private hudWindow: ElectronBrowserWindow | null = null;
+    private activeOverlayDisplayId: string | null = null;
     private killSwitchRegistered = false;
     private screenShareActive = false;
     private accessibilityGranted = false;
     private lastAgentCursorTarget: DesktopCursorPoint | null = null;
     private monitorTimer: ReturnType<typeof setInterval> | null = null;
+    private readonly instanceNonce = Math.random().toString(36).slice(2, 8);
     private auditSeq = 0;
     private readonly auditLog: ControlAuditLogEntry[] = [];
     private readonly pendingAuditBuffer: ControlAuditLogEntry[] = [];
+    private auditHydrated = false;
+    private auditHydrationPromise: Promise<void> | null = null;
     private disposed = false;
 
     public constructor(options: DesktopControlHostManagerOptions) {
@@ -282,7 +300,7 @@ export class DesktopControlHostManager {
         options: ControlLeaseApprovalOptions = {}
     ): Promise<ControlLease | null> {
         if (!approved) {
-            const denied = this.leaseManager.DenyLease(requestId, 'user-denied');
+            const denied = this.leaseManager.DenyLease(requestId, 'user-denied', options.ExpectedLeaseId);
             if (denied) {
                 await this.recordAudit({
                     SessionId: denied.SessionId,
@@ -517,21 +535,8 @@ export class DesktopControlHostManager {
         }
 
         const activeWindow = await this.inputBackend.GetActiveWindowInfo();
-        const sensitiveEval = this.sensitiveGuard.EvaluateTarget({
-            AppBundleId: activeWindow.BundleId,
-            ProcessName: activeWindow.ProcessName,
-            AppName: activeWindow.AppName,
-            WindowTitle: activeWindow.WindowTitle,
-            IsSecureDesktop: activeWindow.IsSecureDesktop,
-            FocusedField: {
-                Role: activeWindow.FocusedElementRole,
-                Subrole: activeWindow.FocusedElementSubrole,
-                AriaLabel: activeWindow.FocusedElementLabel,
-                IsPasswordField: activeWindow.IsFocusedElementPassword,
-            },
-        });
-
-        if (sensitiveEval.Blocked) {
+        const blockedByGuard = await this.evaluateSensitiveGuardsForRequest(request, activeWindow);
+        if (blockedByGuard) {
             const audit = await this.recordAudit({
                 SessionId: sessionId,
                 LeaseId: decision.LeaseId,
@@ -540,17 +545,20 @@ export class DesktopControlHostManager {
                 PermissionTier: decision.EffectiveLevel,
                 ActionVerb: verb,
                 TypedTextLength: request.Kind === 'typeText' ? request.Text.length : undefined,
-                TargetApp: activeWindow.BundleId ?? activeWindow.ProcessName ?? activeWindow.AppName,
-                TargetWindowTitle: activeWindow.WindowTitle,
+                TargetApp:
+                    blockedByGuard.Target.BundleId ??
+                    blockedByGuard.Target.ProcessName ??
+                    blockedByGuard.Target.AppName,
+                TargetWindowTitle: blockedByGuard.Target.WindowTitle,
                 Outcome: 'blocked',
-                ErrorCode: `sensitive_app_${sensitiveEval.Category ?? 'blocked'}`,
-                Reason: sensitiveEval.Reason,
+                ErrorCode: blockedByGuard.ErrorCode,
+                Reason: blockedByGuard.Reason,
             });
             return {
                 Allowed: false,
                 Executed: false,
-                ErrorCode: `sensitive_app_${sensitiveEval.Category ?? 'blocked'}`,
-                Reason: sensitiveEval.Reason,
+                ErrorCode: blockedByGuard.ErrorCode,
+                Reason: blockedByGuard.Reason,
                 AuditId: audit.AuditId,
             };
         }
@@ -560,24 +568,11 @@ export class DesktopControlHostManager {
 
     /** Retries sending any locally buffered offline audit log entries to the configured sink. */
     public async FlushPendingAuditEntries(): Promise<number> {
-        if (!this.auditSink || this.pendingAuditBuffer.length === 0) {
-            return 0;
+        await this.ensureAuditBufferHydrated();
+        const flushed = await this.drainPendingAuditBuffer();
+        if (flushed > 0) {
+            this.emitStateSnapshot();
         }
-        let flushed = 0;
-        while (this.pendingAuditBuffer.length > 0) {
-            const next = this.pendingAuditBuffer[0];
-            try {
-                const ok = await this.auditSink.Emit(next);
-                if (!ok) {
-                    break;
-                }
-                this.pendingAuditBuffer.shift();
-                flushed += 1;
-            } catch {
-                break;
-            }
-        }
-        await this.persistAuditBuffer();
         return flushed;
     }
 
@@ -656,17 +651,103 @@ export class DesktopControlHostManager {
         }
     }
 
+    private async evaluateSensitiveGuardsForRequest(
+        request: DesktopControlActionRequest,
+        activeWindow: DesktopActiveWindowInfo
+    ): Promise<{ readonly Target: DesktopActiveWindowInfo; readonly ErrorCode: string; readonly Reason?: string } | null> {
+        const activeBlock = this.evaluateWindowTarget(activeWindow);
+        if (activeBlock) {
+            return activeBlock;
+        }
+
+        let visibleWindowsCache: readonly DesktopActiveWindowInfo[] | null = null;
+        const loadVisibleWindows = async (): Promise<readonly DesktopActiveWindowInfo[]> => {
+            if (visibleWindowsCache === null) {
+                visibleWindowsCache = this.inputBackend.GetVisibleWindows
+                    ? await this.inputBackend.GetVisibleWindows()
+                    : [];
+            }
+            return visibleWindowsCache;
+        };
+
+        if (request.Kind === 'snapshot') {
+            const visible = await loadVisibleWindows();
+            for (const win of visible) {
+                const blocked = this.evaluateWindowTarget(win);
+                if (blocked) {
+                    return blocked;
+                }
+            }
+        }
+
+        const points = extractRequestTargetPoints(request);
+        for (const pt of points) {
+            const hitTarget = this.inputBackend.GetTargetAtPoint
+                ? await this.inputBackend.GetTargetAtPoint(pt.X, pt.Y)
+                : null;
+            if (hitTarget) {
+                const blocked = this.evaluateWindowTarget(hitTarget);
+                if (blocked) {
+                    return blocked;
+                }
+                continue;
+            }
+            const visible = await loadVisibleWindows();
+            for (const win of visible) {
+                if (win.Bounds && pointInsideBounds(pt, win.Bounds)) {
+                    const blocked = this.evaluateWindowTarget(win);
+                    if (blocked) {
+                        return blocked;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private evaluateWindowTarget(
+        target: DesktopActiveWindowInfo
+    ): { readonly Target: DesktopActiveWindowInfo; readonly ErrorCode: string; readonly Reason?: string } | null {
+        const evalRes = this.sensitiveGuard.EvaluateTarget({
+            AppBundleId: target.BundleId,
+            ProcessName: target.ProcessName,
+            AppName: target.AppName,
+            WindowTitle: target.WindowTitle,
+            IsSecureDesktop: target.IsSecureDesktop,
+            FocusedField: {
+                Role: target.FocusedElementRole,
+                Subrole: target.FocusedElementSubrole,
+                Name: target.FocusedElementLabel,
+                AriaLabel: target.FocusedElementLabel,
+                IsPasswordField: target.IsFocusedElementPassword,
+            },
+        });
+        if (!evalRes.Blocked) {
+            return null;
+        }
+        return {
+            Target: target,
+            ErrorCode: `sensitive_app_${evalRes.Category ?? 'blocked'}`,
+            Reason: evalRes.Reason,
+        };
+    }
+
     private async executeOnBackend(
         request: DesktopControlActionRequest,
         activeWindow: DesktopActiveWindowInfo
     ): Promise<Pick<DesktopControlActionResult, 'ScreenshotBase64' | 'ActiveWindow' | 'AccessibilityTree'>> {
+        this.syncOverlayDisplayForAction(request, activeWindow);
         switch (request.Kind) {
             case 'snapshot':
                 return { ScreenshotBase64: await this.inputBackend.CaptureScreenSnapshot() };
             case 'getActiveWindowInfo':
                 return { ActiveWindow: activeWindow };
-            case 'getAccessibilityTree':
-                return { AccessibilityTree: await this.inputBackend.GetAccessibilityTree(request.MaxDepth) };
+            case 'getAccessibilityTree': {
+                const rawTree = await this.inputBackend.GetAccessibilityTree(request.MaxDepth);
+                return {
+                    AccessibilityTree: rawTree ? this.sensitiveGuard.SanitizeAccessibilityTree(rawTree) : null,
+                };
+            }
             case 'moveMouse':
                 await this.inputBackend.MoveMouse(request.X, request.Y);
                 this.lastAgentCursorTarget = { X: request.X, Y: request.Y };
@@ -827,8 +908,8 @@ export class DesktopControlHostManager {
         return win;
     }
 
-    private computeHudBounds(): DisplayBounds {
-        const work = this.screenHost.GetPrimaryDisplay().WorkArea;
+    private computeHudBounds(display: ElectronDisplay = this.screenHost.GetPrimaryDisplay()): DisplayBounds {
+        const work = display.WorkArea;
         const width = Math.min(DEFAULT_HUD_WIDTH, work.Width);
         const x = Math.round(work.X + (work.Width - width) / 2);
         const y = Math.round(work.Y + DEFAULT_HUD_TOP_OFFSET);
@@ -837,8 +918,32 @@ export class DesktopControlHostManager {
             Y: y,
             Width: width,
             Height: DEFAULT_HUD_HEIGHT,
-            DisplayId: this.screenHost.GetPrimaryDisplay().Id,
+            DisplayId: display.Id,
         };
+    }
+
+    private syncOverlayDisplayForAction(
+        request: DesktopControlActionRequest,
+        activeWindow: DesktopActiveWindowInfo
+    ): void {
+        const points = extractRequestTargetPoints(request);
+        let lookupBounds: DisplayBounds | null = null;
+        if (points.length > 0) {
+            const pt = points[0];
+            lookupBounds = { X: pt.X, Y: pt.Y, Width: 1, Height: 1 };
+        } else if (activeWindow.Bounds) {
+            lookupBounds = activeWindow.Bounds;
+        }
+        if (!lookupBounds) {
+            return;
+        }
+        const matched = this.screenHost.GetDisplayMatching(lookupBounds);
+        if (matched.Id === this.activeOverlayDisplayId) {
+            return;
+        }
+        this.activeOverlayDisplayId = matched.Id;
+        this.BorderWindow?.SetBounds(matched.Bounds);
+        this.HudWindow?.SetBounds(this.computeHudBounds(matched));
     }
 
     private emitStateSnapshot(): DesktopControlStateSnapshot {
@@ -868,7 +973,7 @@ export class DesktopControlHostManager {
         this.auditSeq += 1;
         const entry = CreateSanitizedControlAuditEntry(
             {
-                AuditId: `ctrl-audit-${this.clock()}-${this.auditSeq}`,
+                AuditId: `ctrl-audit-${this.clock()}-${this.instanceNonce}-${this.auditSeq}`,
                 SessionId: params.SessionId,
                 LeaseId: params.LeaseId,
                 Actor: params.Actor,
@@ -887,13 +992,20 @@ export class DesktopControlHostManager {
             this.sensitiveGuard
         );
 
+        await this.ensureAuditBufferHydrated();
         this.auditLog.push(entry);
+
         let delivered = false;
         if (this.auditSink) {
-            try {
-                delivered = await this.auditSink.Emit(entry);
-            } catch {
-                delivered = false;
+            if (this.pendingAuditBuffer.length > 0) {
+                await this.drainPendingAuditBuffer();
+            }
+            if (this.pendingAuditBuffer.length === 0) {
+                try {
+                    delivered = await this.auditSink.Emit(entry);
+                } catch {
+                    delivered = false;
+                }
             }
         }
         if (!delivered) {
@@ -904,116 +1016,109 @@ export class DesktopControlHostManager {
         return entry;
     }
 
+    private async drainPendingAuditBuffer(): Promise<number> {
+        if (!this.auditSink || this.pendingAuditBuffer.length === 0) {
+            return 0;
+        }
+        let flushed = 0;
+        while (this.pendingAuditBuffer.length > 0) {
+            const next = this.pendingAuditBuffer[0];
+            try {
+                const ok = await this.auditSink.Emit(next);
+                if (!ok) {
+                    break;
+                }
+                this.pendingAuditBuffer.shift();
+                flushed += 1;
+            } catch {
+                break;
+            }
+        }
+        if (flushed > 0) {
+            await this.persistAuditBuffer();
+        }
+        return flushed;
+    }
+
+    private async ensureAuditBufferHydrated(): Promise<void> {
+        if (this.auditHydrated || !this.stateStore) {
+            this.auditHydrated = true;
+            return;
+        }
+        if (!this.auditHydrationPromise) {
+            this.auditHydrationPromise = this.hydrateAuditBufferFromStore();
+        }
+        await this.auditHydrationPromise;
+    }
+
+    private async hydrateAuditBufferFromStore(): Promise<void> {
+        if (!this.stateStore) {
+            this.auditHydrated = true;
+            return;
+        }
+        try {
+            const raw = await this.stateStore.ReadItem(DESKTOP_CONTROL_AUDIT_BUFFER_KEY);
+            if (raw) {
+                const parsed = DeserializeControlAuditEntries(raw);
+                if (parsed.length > 0) {
+                    const existingIds = new Set(this.pendingAuditBuffer.map((e) => e.AuditId));
+                    const priorEntries = parsed.filter((e) => !existingIds.has(e.AuditId));
+                    if (priorEntries.length > 0) {
+                        this.pendingAuditBuffer.unshift(...priorEntries);
+                    }
+                }
+            }
+        } catch {
+            // Leave in-memory buffer intact if persisted buffer is corrupt or unreadable
+        } finally {
+            this.auditHydrated = true;
+        }
+    }
+
     private async persistAuditBuffer(): Promise<void> {
         if (!this.stateStore) {
             return;
         }
         try {
-            await this.stateStore.WriteItem(DESKTOP_CONTROL_AUDIT_BUFFER_KEY, JSON.stringify(this.pendingAuditBuffer));
+            if (this.pendingAuditBuffer.length === 0) {
+                await this.stateStore.DeleteItem(DESKTOP_CONTROL_AUDIT_BUFFER_KEY);
+            } else {
+                await this.stateStore.WriteItem(
+                    DESKTOP_CONTROL_AUDIT_BUFFER_KEY,
+                    JSON.stringify(this.pendingAuditBuffer)
+                );
+            }
         } catch {
             // Keep in-memory buffer intact if filesystem storage is unavailable
         }
     }
 }
 
-/** Serializes a {@link ControlLease} into a plain {@link JsonObject} for IPC delivery. */
-export function SerializeControlLease(lease: ControlLease): JsonObject {
-    const obj: JsonObject = {
-        LeaseId: lease.LeaseId,
-        RequestId: lease.RequestId,
-        SessionId: lease.SessionId,
-        RequesterName: lease.RequesterName,
-        RequesterKind: lease.RequesterKind,
-        RequestedLevel: lease.RequestedLevel,
-        EffectiveLevel: lease.EffectiveLevel,
-        ClampedByMdm: lease.ClampedByMdm,
-        Status: lease.Status,
-        RequestedDurationMs: lease.RequestedDurationMs,
-        ApprovedDurationMs: lease.ApprovedDurationMs,
-        RequestedAtEpochMs: lease.RequestedAtEpochMs,
-    };
-    if (lease.RequesterId !== undefined) {
-        obj.RequesterId = lease.RequesterId;
+function extractRequestTargetPoints(request: DesktopControlActionRequest): DesktopCursorPoint[] {
+    switch (request.Kind) {
+        case 'moveMouse':
+        case 'click':
+        case 'doubleClick':
+            return [{ X: request.X, Y: request.Y }];
+        case 'drag':
+            return [
+                { X: request.FromX, Y: request.FromY },
+                { X: request.ToX, Y: request.ToY },
+            ];
+        case 'scroll':
+            return request.X !== undefined && request.Y !== undefined ? [{ X: request.X, Y: request.Y }] : [];
+        default:
+            return [];
     }
-    if (lease.ApprovedAtEpochMs !== undefined) {
-        obj.ApprovedAtEpochMs = lease.ApprovedAtEpochMs;
-    }
-    if (lease.ExpiresAtEpochMs !== undefined) {
-        obj.ExpiresAtEpochMs = lease.ExpiresAtEpochMs;
-    }
-    if (lease.PausedAtEpochMs !== undefined) {
-        obj.PausedAtEpochMs = lease.PausedAtEpochMs;
-    }
-    if (lease.EndedAtEpochMs !== undefined) {
-        obj.EndedAtEpochMs = lease.EndedAtEpochMs;
-    }
-    if (lease.LastTransitionReason !== undefined) {
-        obj.LastTransitionReason = lease.LastTransitionReason;
-    }
-    if (lease.Reason !== undefined) {
-        obj.Reason = lease.Reason;
-    }
-    return obj;
 }
 
-/** Serializes a {@link DesktopControlStateSnapshot} into a plain {@link JsonObject} for IPC delivery. */
-export function SerializeDesktopControlState(snapshot: DesktopControlStateSnapshot): JsonObject {
-    const obj: JsonObject = {
-        Platform: snapshot.Platform,
-        OverlayState: snapshot.OverlayState,
-        AccessibilityGranted: snapshot.AccessibilityGranted,
-        KillSwitchAccelerator: snapshot.KillSwitchAccelerator,
-        ScreenShareActive: snapshot.ScreenShareActive,
-        MdmDesktopControlPermitted: snapshot.MdmDesktopControlPermitted,
-        MdmPermissionCeiling: snapshot.MdmPermissionCeiling,
-        MdmMaxLeaseDurationMs: snapshot.MdmMaxLeaseDurationMs,
-        PendingLease: snapshot.PendingLease ? SerializeControlLease(snapshot.PendingLease) : null,
-        ActiveLease: snapshot.ActiveLease ? SerializeControlLease(snapshot.ActiveLease) : null,
-        RemainingMs: snapshot.RemainingMs,
-        PendingAuditCount: snapshot.PendingAuditCount,
-    };
-    if (snapshot.LastTransitionReason !== undefined) {
-        obj.LastTransitionReason = snapshot.LastTransitionReason;
-    }
-    if (snapshot.ManagedPolicySummary) {
-        obj.ManagedPolicySummary = {
-            TenantOrganizationID: snapshot.ManagedPolicySummary.TenantOrganizationID,
-            AllowDesktopControl: snapshot.ManagedPolicySummary.AllowDesktopControl,
-        };
-    }
-    return obj;
-}
-
-/** Serializes a {@link ControlAuditLogEntry} into a plain {@link JsonObject} for IPC delivery. */
-export function SerializeControlAuditEntry(entry: ControlAuditLogEntry): JsonObject {
-    const obj: JsonObject = {
-        AuditId: entry.AuditId,
-        SessionId: entry.SessionId,
-        LeaseId: entry.LeaseId,
-        Actor: entry.Actor,
-        ActorKind: entry.ActorKind,
-        PermissionTier: entry.PermissionTier,
-        ActionVerb: entry.ActionVerb,
-        ActionSummary: entry.ActionSummary,
-        Outcome: entry.Outcome,
-        TimestampIso: entry.TimestampIso,
-    };
-    if (entry.TargetApp !== undefined) {
-        obj.TargetApp = entry.TargetApp;
-    }
-    if (entry.TargetWindowTitle !== undefined) {
-        obj.TargetWindowTitle = entry.TargetWindowTitle;
-    }
-    if (entry.TargetHostname !== undefined) {
-        obj.TargetHostname = entry.TargetHostname;
-    }
-    if (entry.ErrorCode !== undefined) {
-        obj.ErrorCode = entry.ErrorCode;
-    }
-    if (entry.Reason !== undefined) {
-        obj.Reason = entry.Reason;
-    }
-    return obj;
+function pointInsideBounds(pt: DesktopCursorPoint, bounds: DisplayBounds): boolean {
+    return (
+        pt.X >= bounds.X &&
+        pt.X <= bounds.X + bounds.Width &&
+        pt.Y >= bounds.Y &&
+        pt.Y <= bounds.Y + bounds.Height
+    );
 }
 
 function buildSensitiveGuardFromPolicy(policy: EnterpriseManagedPolicy | null): SensitiveTargetGuard {

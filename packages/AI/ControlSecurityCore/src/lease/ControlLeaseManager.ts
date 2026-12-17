@@ -42,6 +42,8 @@ export interface ControlLeaseApprovalOptions {
     ApprovedLevel?: SupportPermissionLevel;
     /** Optional duration selected by the user in the opt-in modal (clamped to `[1 min, 30 min]` and MDM max). */
     DurationMs?: number;
+    /** Optional main-process-minted `LeaseId` required to match the pending lease before approval. */
+    ExpectedLeaseId?: string;
 }
 
 /**
@@ -81,27 +83,13 @@ export class ControlLeaseManager {
     }
 
     /**
-     * Updates the enforced MDM policy at runtime. If the updated policy disables desktop control
-     * or lowers the ceiling below an active lease, the active lease is immediately revoked or clamped.
+     * Updates the enforced MDM policy at runtime. Evaluates both any pending consent request
+     * and any active/paused lease, immediately denying/revoking or clamping them to the new policy.
      */
     public SetManagedPolicy(policy: EnterpriseManagedPolicy | null): void {
         this.managedPolicy = policy;
-        const current = this.GetActiveLease();
-        if (!current) {
-            return;
-        }
-        const resolved = this.resolvePolicyForLevel(current.EffectiveLevel);
-        if (!resolved.DesktopControlPermittedByPolicy || resolved.EffectiveSupportPermission === 'Disabled') {
-            this.RevokeLease('mdm-revoked');
-            return;
-        }
-        if (resolved.EffectiveSupportPermission !== current.EffectiveLevel) {
-            this.activeLease = {
-                ...current,
-                EffectiveLevel: resolved.EffectiveSupportPermission,
-                ClampedByMdm: true,
-            };
-        }
+        this.reconcilePendingLeaseWithPolicy();
+        this.reconcileActiveLeaseWithPolicy();
     }
 
     /** Returns the currently pending opt-in consent lease request, if any. */
@@ -213,6 +201,11 @@ export class ControlLeaseManager {
         if (!this.pendingLease || this.pendingLease.RequestId !== requestId) {
             throw new Error(`No pending desktop control request found for RequestId "${requestId}".`);
         }
+        if (options.ExpectedLeaseId !== undefined && this.pendingLease.LeaseId !== options.ExpectedLeaseId) {
+            throw new Error(
+                `Pending desktop control LeaseId mismatch for RequestId "${requestId}".`
+            );
+        }
         const pending = this.pendingLease;
         this.pendingLease = null;
 
@@ -260,10 +253,16 @@ export class ControlLeaseManager {
     /** Explicitly denies a pending consent request. */
     public DenyLease(
         requestId: string,
-        reason: ControlLeaseTransitionReason = 'user-denied'
+        reason: ControlLeaseTransitionReason = 'user-denied',
+        expectedLeaseId?: string
     ): ControlLease | null {
         if (!this.pendingLease || this.pendingLease.RequestId !== requestId) {
             return null;
+        }
+        if (expectedLeaseId !== undefined && this.pendingLease.LeaseId !== expectedLeaseId) {
+            throw new Error(
+                `Pending desktop control LeaseId mismatch for RequestId "${requestId}".`
+            );
         }
         const now = this.clock();
         const denied: ControlLease = {
@@ -410,6 +409,67 @@ export class ControlLeaseManager {
             ...(verbDecision.ErrorCode ? { ErrorCode: verbDecision.ErrorCode } : {}),
             ...(verbDecision.Reason ? { Reason: verbDecision.Reason } : {}),
         };
+    }
+
+    private reconcilePendingLeaseWithPolicy(): void {
+        if (!this.pendingLease) {
+            return;
+        }
+        const pending = this.pendingLease;
+        const resolved = this.resolvePolicyForLevel(pending.EffectiveLevel);
+        if (!resolved.DesktopControlPermittedByPolicy || resolved.EffectiveSupportPermission === 'Disabled') {
+            const now = this.clock();
+            this.lastEndedLease = {
+                ...pending,
+                EffectiveLevel: 'Disabled',
+                ClampedByMdm: true,
+                Status: 'denied',
+                ApprovedDurationMs: 0,
+                EndedAtEpochMs: now,
+                LastTransitionReason: 'mdm-blocked',
+            };
+            this.pendingLease = null;
+            return;
+        }
+        const clampedDuration = this.clampDurationMs(pending.RequestedDurationMs, resolved.MaxDesktopLeaseDurationMs);
+        const levelTightened = resolved.EffectiveSupportPermission !== pending.EffectiveLevel;
+        const durationTightened = clampedDuration < pending.RequestedDurationMs;
+        if (levelTightened || durationTightened) {
+            this.pendingLease = {
+                ...pending,
+                EffectiveLevel: resolved.EffectiveSupportPermission,
+                RequestedDurationMs: clampedDuration,
+                ClampedByMdm: true,
+            };
+        }
+    }
+
+    private reconcileActiveLeaseWithPolicy(): void {
+        const current = this.GetActiveLease();
+        if (!current) {
+            return;
+        }
+        const resolved = this.resolvePolicyForLevel(current.EffectiveLevel);
+        if (!resolved.DesktopControlPermittedByPolicy || resolved.EffectiveSupportPermission === 'Disabled') {
+            this.RevokeLease('mdm-revoked');
+            return;
+        }
+        const now = this.clock();
+        let nextExpiresAt = current.ExpiresAtEpochMs;
+        if (resolved.MaxDesktopLeaseDurationMs !== null && current.ExpiresAtEpochMs !== undefined) {
+            const maxAllowedExpiry = now + this.clampDurationMs(resolved.MaxDesktopLeaseDurationMs, resolved.MaxDesktopLeaseDurationMs);
+            if (current.ExpiresAtEpochMs > maxAllowedExpiry) {
+                nextExpiresAt = maxAllowedExpiry;
+            }
+        }
+        if (resolved.EffectiveSupportPermission !== current.EffectiveLevel || nextExpiresAt !== current.ExpiresAtEpochMs) {
+            this.activeLease = {
+                ...current,
+                EffectiveLevel: resolved.EffectiveSupportPermission,
+                ...(nextExpiresAt !== undefined ? { ExpiresAtEpochMs: nextExpiresAt } : {}),
+                ClampedByMdm: true,
+            };
+        }
     }
 
     private resolvePolicyForLevel(level: SupportPermissionLevel) {

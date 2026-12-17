@@ -7,6 +7,7 @@
  */
 
 import type {
+    SensitiveAccessibilityTreeNode,
     SensitiveFieldDescriptor,
     SensitiveTargetContext,
     SensitiveTargetEvaluation,
@@ -402,9 +403,62 @@ export class SensitiveTargetGuard {
         const combined = [field.Name ?? '', field.Id ?? '', field.AriaLabel ?? '']
             .join(' ')
             .toLowerCase();
-        return /\b(password|passcode|passphrase|one[-_]?time[-_]?code|otp|totp|2fa|mfa[-_]?code|cvv|cvc|card[-_]?number|cc[-_]?num|ssn|social[-_]?security|client[-_]?secret|api[-_]?secret|private[-_]?key|recovery[-_]?code|secret[-_]?key)\b/.test(
-            combined
-        );
+        if (
+            /\b(password|passcode|passphrase|one[-_\s]?time[-_\s]?code|otp|totp|2fa|mfa[-_\s]?code|cvv|cvc|credit[-_\s]?card|card[-_\s]?number|cc[-_\s]?num|ssn|social[-_\s]?security|client[-_\s]?secret|api[-_\s]?secret|api[-_\s]?key|private[-_\s]?key|recovery[-_\s]?code|secret[-_\s]?key|vault[-_\s]?pin|pin[-_\s]?code)\b/.test(
+                combined
+            )
+        ) {
+            return true;
+        }
+        if (
+            /\b(reveal|copy|show)\s+(password|passcode|secret|key|token|pin)\b/.test(combined)
+        ) {
+            return true;
+        }
+        const isButtonRole =
+            role === 'axbutton' ||
+            role === 'button' ||
+            role === 'controltype.button' ||
+            role === 'push button';
+        if (isButtonRole) {
+            const label = (field.Name ?? field.AriaLabel ?? '').trim().toLowerCase();
+            if (
+                label === 'reveal' ||
+                label === 'allow' ||
+                label === 'always allow' ||
+                label === 'allow once' ||
+                label === 'grant access' ||
+                label === 'authorize'
+            ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Recursively redacts sensitive field values in an OS accessibility tree to {@link REDACTED_SENTINEL}
+     * and stamps `IsPasswordField: true` on any node matching {@link IsSensitiveFieldDescriptor}.
+     */
+    public SanitizeAccessibilityTree<T extends SensitiveAccessibilityTreeNode>(node: T): T {
+        const isSensitive = this.IsSensitiveFieldDescriptor({
+            Role: node.Role,
+            Subrole: node.Subrole,
+            Name: node.Name,
+            AriaLabel: node.Name,
+            IsPasswordField: node.IsPasswordField,
+        });
+        const sanitizedChildren = node.Children
+            ? node.Children.map((child) => this.SanitizeAccessibilityTree(child))
+            : undefined;
+        return {
+            ...node,
+            ...(isSensitive ? { IsPasswordField: true } : {}),
+            ...(node.Value !== undefined
+                ? { Value: isSensitive && node.Value.length > 0 ? REDACTED_SENTINEL : node.Value }
+                : {}),
+            ...(sanitizedChildren ? { Children: sanitizedChildren } : {}),
+        };
     }
 
     /**

@@ -120,6 +120,8 @@ export const DESKTOP_IPC_CHANNELS = Object.freeze({
     ControlCheckAccessibility: 'mj:control:check-accessibility',
     ControlRequestAccessibility: 'mj:control:request-accessibility',
     ControlGetAuditLog: 'mj:control:get-audit-log',
+    ControlFlushAuditBuffer: 'mj:control:flush-audit-buffer',
+    ControlExecuteAction: 'mj:control:execute-action',
     ControlSetScreenShareState: 'mj:control:set-screen-share-state',
     ControlStateChanged: 'mj:control:state-changed',
     ControlConsentRequested: 'mj:control:consent-requested',
@@ -244,6 +246,8 @@ export interface DesktopPreloadControlBridge {
     CheckAccessibility(): Promise<boolean>;
     RequestAccessibility(): Promise<boolean>;
     GetAuditLog(): Promise<readonly JsonObject[]>;
+    FlushAuditBuffer(): Promise<number>;
+    ExecuteAction(payload: JsonObject): Promise<JsonObject>;
     SetScreenShareState(active: boolean): Promise<JsonObject>;
     OnStateChanged(listener: (payload: JsonObject) => void): () => void;
     OnConsentRequested(listener: (payload: JsonObject) => void): () => void;
@@ -823,6 +827,14 @@ function createFrozenControlBridge(
                 return [];
             }
             return res.filter((item): item is JsonObject => isPlainJsonObject(item));
+        },
+        FlushAuditBuffer: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlFlushAuditBuffer);
+            return typeof res === 'number' && Number.isFinite(res) ? res : 0;
+        },
+        ExecuteAction: async (payload: JsonObject) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlExecuteAction, payload);
+            return isPlainJsonObject(res) ? res : {};
         },
         SetScreenShareState: async (active: boolean) => {
             const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlSetScreenShareState, {

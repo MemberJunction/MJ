@@ -1,10 +1,13 @@
 import {
+  AfterViewInit,
   ChangeDetectionStrategy,
   Component,
+  ElementRef,
   EventEmitter,
   HostListener,
   Input,
   Output,
+  ViewChild,
 } from '@angular/core';
 import {
   FormatPermissionLevelLabel,
@@ -171,20 +174,22 @@ const SELECTABLE_TIERS: readonly PermissionTierOption[] = [
         <footer class="mj-dc-footer">
           <button
             type="button"
-            class="mj-dc-btn-deny"
-            data-testid="control-consent-deny-btn"
-            (click)="OnDeny()"
-          >
-            Deny (Default)
-          </button>
-          <button
-            type="button"
             class="mj-dc-btn-allow"
             data-testid="control-consent-allow-btn"
             (click)="OnAllow()"
           >
             <i class="fa-solid fa-check" aria-hidden="true"></i>
             <span>Allow for {{ SelectedDurationMinutes }} min</span>
+          </button>
+          <button
+            #denyBtn
+            type="button"
+            class="mj-dc-btn-deny"
+            data-testid="control-consent-deny-btn"
+            autofocus
+            (click)="OnDeny()"
+          >
+            Deny (Default)
           </button>
         </footer>
       </div>
@@ -486,8 +491,10 @@ const SELECTABLE_TIERS: readonly PermissionTierOption[] = [
     }
   `],
 })
-export class DesktopControlConsentModalComponent {
+export class DesktopControlConsentModalComponent implements AfterViewInit {
   private _lease!: ControlLease;
+
+  @ViewChild('denyBtn') private denyBtnRef?: ElementRef<HTMLButtonElement>;
 
   @Input({ required: true })
   public set Lease(value: ControlLease) {
@@ -506,10 +513,18 @@ export class DesktopControlConsentModalComponent {
 
   @Output() public Approved = new EventEmitter<{
     readonly RequestId: string;
+    readonly LeaseId: string;
     readonly ApprovedLevel: SupportPermissionLevel;
     readonly DurationMs: number;
   }>();
-  @Output() public Denied = new EventEmitter<string>();
+  @Output() public Denied = new EventEmitter<{
+    readonly RequestId: string;
+    readonly LeaseId: string;
+  }>();
+
+  public ngAfterViewInit(): void {
+    this.denyBtnRef?.nativeElement.focus();
+  }
 
   public readonly TierOptions = SELECTABLE_TIERS;
   public readonly DurationOptionsMinutes = DURATION_OPTIONS_MINUTES;
@@ -558,13 +573,17 @@ export class DesktopControlConsentModalComponent {
   public OnAllow(): void {
     this.Approved.emit({
       RequestId: this.Lease.RequestId,
+      LeaseId: this.Lease.LeaseId,
       ApprovedLevel: this.SelectedLevel,
       DurationMs: this.SelectedDurationMinutes * MS_PER_MINUTE,
     });
   }
 
   public OnDeny(): void {
-    this.Denied.emit(this.Lease.RequestId);
+    this.Denied.emit({
+      RequestId: this.Lease.RequestId,
+      LeaseId: this.Lease.LeaseId,
+    });
   }
 
   public OnBackdropClick(event: MouseEvent): void {

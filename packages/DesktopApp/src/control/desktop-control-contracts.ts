@@ -70,6 +70,8 @@ export interface DesktopControlCommandOptions {
     readonly Input?: string;
     readonly TimeoutMs?: number;
     readonly Env?: Readonly<Record<string, string | undefined>>;
+    /** When `true`, captures raw stdout bytes in `StdoutBytes` without UTF-8 decoding. */
+    readonly BinaryStdout?: boolean;
 }
 
 /** Result returned by {@link DesktopControlCommandRunner.Run}. */
@@ -77,6 +79,7 @@ export interface DesktopControlCommandResult {
     readonly ExitCode: number;
     readonly Stdout: string;
     readonly Stderr: string;
+    readonly StdoutBytes?: Uint8Array;
 }
 
 /** DI command execution abstraction (implemented via `child_process.execFile` in production). */
@@ -97,6 +100,10 @@ export interface INativeDesktopInputBackend {
     CheckAccessibilityPermission(): Promise<boolean>;
     RequestAccessibilityPermission(): Promise<boolean>;
     GetActiveWindowInfo(): Promise<DesktopActiveWindowInfo>;
+    /** Returns visible on-screen desktop windows for full-screen capture Sensitive-App Guard checks. */
+    GetVisibleWindows?(): Promise<readonly DesktopActiveWindowInfo[]>;
+    /** Hit-tests the window and accessibility element at logical screen coordinates `(x, y)`. */
+    GetTargetAtPoint?(x: number, y: number): Promise<DesktopActiveWindowInfo | null>;
     GetAccessibilityTree(maxDepth?: number): Promise<DesktopAccessibilityNode | null>;
     CaptureScreenSnapshot(): Promise<string>;
     GetCursorPosition(): Promise<DesktopCursorPoint | null>;

@@ -51,6 +51,7 @@
     "@memberjunction/ai-engine-base": "6.3.0-edge.5",
     "@memberjunction/ai-realtime-client": "6.3.0-edge.5",
     "@memberjunction/ai-vectors-memory": "6.3.0-edge.5",
+    "@memberjunction/computer-use": "6.3.0-edge.5",
     "@memberjunction/conversations-runtime": "6.3.0-edge.5",
     "@memberjunction/core": "6.3.0-edge.5",
     "@memberjunction/core-entities": "6.3.0-edge.5",

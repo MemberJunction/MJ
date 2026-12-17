@@ -22,6 +22,10 @@ function createMockDesktopBackend(active = true): IDesktopControlBackend {
             Name: 'Acme Member Hub',
             Children: [
                 { Role: 'AXTextField', Name: 'Password', Value: 'do-not-expose', IsPasswordField: true },
+                { Role: 'AXTextField', Name: 'API Secret', Value: 'sk-live-secret-123' },
+                { Role: 'AXTextField', Subrole: 'AXSecureTextField', Name: 'Vault Pin', Value: '654321' },
+                { Role: 'AXTextField', Name: 'Credit Card', Value: '4111-1111-1111-1111' },
+                { Role: 'AXTextField', Name: 'Notes', Value: 'Regular note' },
                 { Role: 'AXButton', Name: 'Save' },
             ],
         })),
@@ -63,7 +67,15 @@ describe('DesktopControlBrowserAdapter', () => {
 
         const ax = await adapter.GetAccessibilitySnapshot();
         expect(ax?.Role).toBe('AXWindow');
-        expect(ax?.Children?.[0]?.Value).toBeUndefined(); // password field value never exposed
+        expect(ax?.Children?.[0]?.Value).toBeUndefined(); // explicit password field value never exposed
+        expect(ax?.Children?.[1]?.Value).toBeUndefined(); // API Secret matched by Name
+        expect(ax?.Children?.[2]?.Value).toBeUndefined(); // AXSecureTextField matched by Subrole
+        expect(ax?.Children?.[3]?.Value).toBeUndefined(); // Credit Card matched by Name
+        expect(ax?.Children?.[4]?.Value).toBe('Regular note'); // ordinary text field preserved
+        const serializedAx = JSON.stringify(ax);
+        expect(serializedAx).not.toContain('sk-live-secret-123');
+        expect(serializedAx).not.toContain('654321');
+        expect(serializedAx).not.toContain('4111-1111-1111-1111');
 
         const click = new ClickAction();
         click.X = 300;

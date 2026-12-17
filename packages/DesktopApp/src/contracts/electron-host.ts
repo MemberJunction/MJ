@@ -62,7 +62,7 @@ export interface ElectronScreenHost {
     GetAllDisplays(): readonly ElectronDisplay[];
     GetPrimaryDisplay(): ElectronDisplay;
     GetDisplayMatching(bounds: DisplayBounds): ElectronDisplay;
-    GetCursorScreenPoint?(): { readonly X: number; readonly Y: number };
+    GetCursorScreenPoint?(): { readonly X: number; readonly Y: number } | undefined;
 }
 
 /** Electron `app.getPath(name)` path categories used by the desktop shell. */

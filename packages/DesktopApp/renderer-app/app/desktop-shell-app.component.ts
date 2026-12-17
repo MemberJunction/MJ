@@ -243,6 +243,8 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
   public readonly WidgetPlacementId: string | null = parseWidgetPlacementIdFromLocation();
 
   private readonly subscriptions = new Subscription();
+  private lastConnectionStatus: DesktopShellViewState['ConnectionStatus'] | null = null;
+  public LastControlAuditId: string | null = null;
 
   public ngOnInit(): void {
     applySurfaceAttribute(this.SurfaceMode);
@@ -251,6 +253,18 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
       this.subscriptions.add(
         this.State$.subscribe((state) => {
           this.syncCompanionSummary(state);
+          if (state.ConnectionStatus === 'connected' && this.lastConnectionStatus !== 'connected') {
+            void this.ControlBridge.FlushAuditBuffer();
+          }
+          this.lastConnectionStatus = state.ConnectionStatus;
+        })
+      );
+      this.subscriptions.add(
+        this.ControlBridge.AuditEntry$.subscribe((entry) => {
+          this.LastControlAuditId = entry.AuditId;
+          if (this.StateService.Snapshot.ConnectionStatus === 'connected' && this.ControlBridge.CurrentState.PendingAuditCount > 0) {
+            void this.ControlBridge.FlushAuditBuffer();
+          }
         })
       );
     } else {
@@ -313,20 +327,23 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
 
   public OnControlConsentApproved(event: {
     readonly RequestId: string;
+    readonly LeaseId: string;
     readonly ApprovedLevel: SupportPermissionLevel;
     readonly DurationMs: number;
   }): void {
     void this.ControlBridge.RespondConsent({
       RequestId: event.RequestId,
+      LeaseId: event.LeaseId,
       Approved: true,
       ApprovedLevel: event.ApprovedLevel,
       DurationMs: event.DurationMs,
     });
   }
 
-  public OnControlConsentDenied(requestId: string): void {
+  public OnControlConsentDenied(event: { readonly RequestId: string; readonly LeaseId: string }): void {
     void this.ControlBridge.RespondConsent({
-      RequestId: requestId,
+      RequestId: event.RequestId,
+      LeaseId: event.LeaseId,
       Approved: false,
     });
   }

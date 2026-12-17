@@ -18,6 +18,7 @@ export interface DesktopControlBackendActionOutcome {
 /** Optional OS accessibility tree node returned by an {@link IDesktopControlBackend}. */
 export interface DesktopControlAccessibilityTreeNode {
     readonly Role: string;
+    readonly Subrole?: string;
     readonly Name?: string;
     readonly Value?: string;
     readonly IsPasswordField?: boolean;
