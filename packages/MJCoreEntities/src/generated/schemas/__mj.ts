@@ -41259,6 +41259,126 @@ export const MJPageVersionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
 export type MJPageVersionEntityType = z.infer<typeof MJPageVersionSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Page Widget Types
+ */
+export const MJPageWidgetTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Code: z.string().describe(`
+        * * Field Name: Code
+        * * Display Name: Code
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Canonical kebab-case block type code registered in BlockRegistry (for example event-registration).`),
+    DisplayName: z.string().describe(`
+        * * Field Name: DisplayName
+        * * Display Name: Display Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Human-friendly name shown in the Web Studio block palette and inspector.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional description of what the widget renders and when authors or AI agents should use it.`),
+    Category: z.union([z.literal('content'), z.literal('conversion'), z.literal('embed'), z.literal('layout'), z.literal('navigation')]).describe(`
+        * * Field Name: Category
+        * * Display Name: Category
+        * * SQL Data Type: nvarchar(50)
+        * * Default Value: embed
+    * * Value List Type: List
+    * * Possible Values 
+    *   * content
+    *   * conversion
+    *   * embed
+    *   * layout
+    *   * navigation
+        * * Description: Palette category grouping: layout, content, conversion, embed, or navigation.`),
+    Icon: z.string().nullable().describe(`
+        * * Field Name: Icon
+        * * Display Name: Icon
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional Font Awesome icon class (for example fa-solid fa-calendar-check) rendered in the block palette.`),
+    IslandKind: z.union([z.literal('checkout'), z.literal('custom'), z.literal('form'), z.literal('widget')]).describe(`
+        * * Field Name: IslandKind
+        * * Display Name: Island Kind
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: custom
+    * * Value List Type: List
+    * * Possible Values 
+    *   * checkout
+    *   * custom
+    *   * form
+    *   * widget
+        * * Description: Island hydration category emitted on mj-page-island: form, checkout, widget, or custom.`),
+    IslandScriptPath: z.string().nullable().describe(`
+        * * Field Name: IslandScriptPath
+        * * Display Name: Island Script Path
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Relative path or allowlisted origin URL of the ES module script that hydrates this widget island.`),
+    CustomElementTag: z.string().nullable().describe(`
+        * * Field Name: CustomElementTag
+        * * Display Name: Custom Element Tag
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Optional custom element tag name (for example mj-event-registration) mounted inside the island.`),
+    PropsSchemaJSON: z.string().nullable().describe(`
+        * * Field Name: PropsSchemaJSON
+        * * Display Name: Props Schema JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON object mapping prop names to BlockPropSchema definitions used for validation, sanitization, and fallback editor forms.`),
+    DefaultPropsJSON: z.string().nullable().describe(`
+        * * Field Name: DefaultPropsJSON
+        * * Display Name: Default Props JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON object of default prop values applied when adding a new instance of this widget block.`),
+    ConfigDriverClass: z.string().nullable().describe(`
+        * * Field Name: ConfigDriverClass
+        * * Display Name: Config Driver Class
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional MJ ClassFactory registration key for a custom BasePageWidgetConfigComponent inspector UI in Web Studio.`),
+    ConversionEventType: z.string().nullable().describe(`
+        * * Field Name: ConversionEventType
+        * * Display Name: Conversion Event Type
+        * * SQL Data Type: nvarchar(50)
+        * * Description: Optional default conversion engagement event type emitted by this widget (for example Form Submit, Checkout Start, or Widget Open).`),
+    Aliases: z.string().nullable().describe(`
+        * * Field Name: Aliases
+        * * Display Name: Aliases
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Optional comma-separated alternate type names resolved to this widget in BlockRegistry.`),
+    PackageName: z.string().nullable().describe(`
+        * * Field Name: PackageName
+        * * Display Name: Package Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional npm package or Open App identifier that owns this widget type.`),
+    Status: z.union([z.literal('Active'), z.literal('Deprecated')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Deprecated
+        * * Description: Lifecycle status of the widget type: Active or Deprecated.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+  });
+});
+
+export type MJPageWidgetTypeEntityType = z.infer<typeof MJPageWidgetTypeSchema>;
+
+/**
  * zod schema definition for the entity MJ: Pages
  */
 export const MJPageSchema = /* @__PURE__ */ deferredEntitySchema(() => {

@@ -1,29 +1,27 @@
-import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, inject } from '@angular/core';
-import { LogError, RunView } from '@memberjunction/core';
-import {
-    MJPageEntity,
-    MJSplitTestEntity,
-    MJSplitTestGoalEntity,
-    MJSplitTestSnapshotEntity,
-    MJSplitTestVariantEntity,
-    ResourceData,
-} from '@memberjunction/core-entities';
-import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, OnDestroy, inject } from '@angular/core';
+import { CompositeKey, LogError, RunView } from '@memberjunction/core';
+import { MJPageEntity, MJSplitTestEntity, ResourceData } from '@memberjunction/core-entities';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { FormatPercent, LoadSplitTestAnalyticsData, SplitTestAnalytics, SplitTestAnalyticsPanel, SplitTestChartLayout } from '@memberjunction/ng-pages';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
 import { AgentToolResult, ValidateStringParam } from '../shared/agent-tool-validation';
 import { BuildSplitTestsAgentContext } from './split-tests-agent-context';
-import { ComputeSplitTestAnalytics, EngagementEventRow, SplitTestAnalytics, SplitTestAssignmentRow } from './split-tests-analytics';
-import { BuildIntervalChart, BuildLineChart, FormatPercent, IntervalChartGeometry, LineChartGeometry } from './split-tests-charts';
 import { NamedAgentRow, ResolveNamedRow } from './web-studio-agent-helpers';
-import { LoadAllWithKeyset, RowsOf } from './web-studio-data';
+import { RowsOf } from './web-studio-data';
+import {
+    DefaultSplitTestsPrefs,
+    NormalizeSplitTestLayout,
+    NormalizeSplitTestPanels,
+    NormalizeSplitTestsPrefs,
+    SPLIT_TESTS_PREFS_KEY,
+    PrefsRestoreGate,
+    SplitTestsPrefs,
+} from './web-studio-prefs';
 
 /** Page projection used to show a Page-target test's slug. */
 type TargetPageRow = Pick<MJPageEntity, 'ID' | 'Slug' | 'SplitTestID'>;
-
-/** Event fields the analytics reads (a `simple` projection — events can number in the thousands). */
-const EVENT_FIELDS: Array<keyof EngagementEventRow> = ['ID', 'VisitorID', 'EventType', 'Channel', 'SourceEntityID', 'SourceRecordID', 'SplitTestID', 'SplitTestVariantID', 'IsMachineEvent', 'OccurredAt'];
 
 /** Header status pill variant per split-test status. */
 const STATUS_VARIANT: Readonly<Record<MJSplitTestEntity['Status'], 'success' | 'warning' | 'info' | 'error' | 'default'>> = {
@@ -39,8 +37,9 @@ const STATUS_VARIANT: Readonly<Record<MJSplitTestEntity['Status'], 'success' | '
 /**
  * Web Studio → Split Tests. Thin L3 host over real `MJ: Split Tests`, `MJ: Split Test Variants`,
  * `MJ: Split Test Goals`, `MJ: Split Test Assignments`, `MJ: Split Test Snapshots` and
- * `MJ: Engagement Events`. All statistics come from the pure `split-tests-analytics` module (latest
- * snapshots when present, otherwise computed live from assignments + human events).
+ * `MJ: Engagement Events`. Rows are loaded and analysed by `LoadSplitTestAnalyticsData` (latest
+ * snapshots when present, otherwise computed live from assignments + human events) and rendered by
+ * the reusable `<mj-split-test-analytics>` widget — both from `@memberjunction/ng-pages`.
  *
  * 🚨 SAFETY BOUNDARY 🚨 (full statement in split-tests-agent-context.ts) — agent tools are refresh /
  * select only. Pause, resume and promote are confirmed, human-driven UI actions.
@@ -53,7 +52,7 @@ const STATUS_VARIANT: Readonly<Record<MJSplitTestEntity['Status'], 'success' | '
     styleUrls: ['./split-tests-resource.component.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class SplitTestsResourceComponent extends BaseResourceComponent implements AfterViewInit {
+export class SplitTestsResourceComponent extends BaseResourceComponent implements AfterViewInit, OnDestroy {
     private readonly cdr = inject(ChangeDetectorRef);
     private readonly confirm = inject(MJConfirmService);
 
@@ -66,18 +65,40 @@ export class SplitTestsResourceComponent extends BaseResourceComponent implement
     public SelectedTest: MJSplitTestEntity | null = null;
     public TargetSlug: string | null = null;
     public Analytics: SplitTestAnalytics | null = null;
-    public LineChart: LineChartGeometry | null = null;
-    public IntervalChart: IntervalChartGeometry | null = null;
+    /** Chart arrangement inside `<mj-split-test-analytics>` — persisted per user. */
+    public ChartLayout: SplitTestChartLayout = DefaultSplitTestsPrefs().ChartLayout;
+    /** Analytics panels the user collapsed — persisted per user. */
+    public CollapsedPanels: SplitTestAnalyticsPanel[] = [];
+
+    /** Restored `MJ: User Settings` prefs; `LastTestID` is only honoured when no `?test=` deep link is present. */
+    private prefs: SplitTestsPrefs = DefaultSplitTestsPrefs();
+
+    /** Stages query params delivered before the saved prefs are restored (see {@link PrefsRestoreGate}). */
+    private readonly prefsGate = new PrefsRestoreGate();
 
     private pages: TargetPageRow[] = [];
-    private loadGeneration = 0;
+    /** Bumped per test-list load; a stale list response is discarded. Independent of analytics loads. */
+    private listLoadGeneration = 0;
+    /** Bumped per selected-test analytics load; a stale analytics response is discarded. */
+    private analyticsLoadGeneration = 0;
+    /** True while the test list is in flight — a selection requested meanwhile is recorded, not loaded. */
+    private isListLoading = false;
     private viewReady = false;
 
     override async ngOnInit(): Promise<void> {
         super.ngOnInit();
-        this.SelectedTestID = this.GetQueryParams()['test'] || null;
+        this.prefs = ReadUserJsonSetting(SPLIT_TESTS_PREFS_KEY, DefaultSplitTestsPrefs(), NormalizeSplitTestsPrefs);
+        this.ChartLayout = this.prefs.ChartLayout;
+        this.CollapsedPanels = [...this.prefs.CollapsedPanels];
+        // Params delivered synchronously by super.ngOnInit() were staged; apply them over the restored prefs.
+        this.SelectedTestID = this.prefsGate.Open(this.GetQueryParams())['test'] || null;
         await this.LoadData();
         this.NotifyLoadComplete();
+    }
+
+    override ngOnDestroy(): void {
+        super.ngOnDestroy();
+        FlushPendingUserJsonSetting(SPLIT_TESTS_PREFS_KEY).catch((err) => LogError(`SplitTestsResource: flushing prefs failed: ${err}`));
     }
 
     ngAfterViewInit(): void {
@@ -95,13 +116,18 @@ export class SplitTestsResourceComponent extends BaseResourceComponent implement
     }
 
     protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        if (!this.prefsGate.Accept(params)) return;
         const testID = params['test'] || null;
         if (testID) {
             if (!UUIDsEqual(testID, this.SelectedTestID)) {
-                void this.selectTest(testID);
+                // While the list is loading, only record the request: the list load selects the latest one.
+                this.SelectedTestID = testID;
+                this.persistPrefs();
+                if (!this.isListLoading) void this.selectTest(testID);
             }
             return;
         }
+        if (this.isListLoading) return; // the list load resolves the default selection itself
         const defaultID = this.Tests.find((t) => t.Status === 'Running')?.ID ?? this.Tests[0]?.ID ?? null;
         if (defaultID && !UUIDsEqual(defaultID, this.SelectedTestID)) {
             void this.selectTest(defaultID);
@@ -128,34 +154,37 @@ export class SplitTestsResourceComponent extends BaseResourceComponent implement
             && !!this.Analytics.RecommendedWinner && (status === 'Running' || status === 'Paused');
     }
 
-    public IsRecommendedWinner(variant: { VariantID: string }): boolean {
-        return !!this.Analytics?.RecommendedWinner && UUIDsEqual(this.Analytics.RecommendedWinner.VariantID, variant.VariantID);
-    }
-
     public get BurnInLabel(): string {
         const a = this.Analytics;
         if (!a || !this.SelectedTest) return '';
         return a.InBurnIn ? `burn-in · ${a.MinExposedPerArm.toLocaleString()} / ${this.SelectedTest.MinSampleSizePerVariant.toLocaleString()} exposed per arm` : 'burn-in complete';
     }
 
-    public Percent(value: number | null | undefined, digits = 1): string {
-        return FormatPercent(value, digits);
-    }
-
-    public Lift(value: number | null): string {
-        if (value == null) return '—';
-        const pct = (value * 100).toFixed(1);
-        return `${value >= 0 ? '+' : ''}${pct}%`;
-    }
-
     // ── Loading ──────────────────────────────────────────────────────────────────────────────
 
-    /** Loads the test list (and Page targets), then the selected test's rows. */
+    /**
+     * Loads the test list (and Page targets), then the selected test's rows. A selection requested
+     * while the list is in flight (deep link, popstate) is recorded in `SelectedTestID` and honoured
+     * once the list arrives — it never cancels the list load.
+     */
     public async LoadData(): Promise<void> {
-        const generation = ++this.loadGeneration;
+        const generation = ++this.listLoadGeneration;
+        this.isListLoading = true;
         this.IsLoading = true;
         this.ErrorMessage = null;
         this.cdr.markForCheck();
+        const loaded = await this.loadTestList(generation);
+        if (generation !== this.listLoadGeneration) return;
+        this.isListLoading = false;
+        if (loaded) {
+            await this.selectTest(this.resolveInitialTestID());
+            return;
+        }
+        this.finishLoading();
+    }
+
+    /** Reads the tests + Page targets; false (with `ErrorMessage` set) when the current load failed. */
+    private async loadTestList(generation: number): Promise<boolean> {
         try {
             const p = this.ProviderToUse;
             const [tests, pages] = await RunView.FromMetadataProvider(p).RunViews(
@@ -165,48 +194,76 @@ export class SplitTestsResourceComponent extends BaseResourceComponent implement
                 ],
                 p.CurrentUser,
             );
-            if (generation !== this.loadGeneration) return;
+            if (generation !== this.listLoadGeneration) return false;
             this.Tests = RowsOf<MJSplitTestEntity>(tests, 'MJ: Split Tests');
             this.pages = RowsOf<TargetPageRow>(pages, 'MJ: Pages');
-            await this.loadTest(this.resolveInitialTestID(), generation);
+            return true;
         } catch (err) {
-            this.fail(err);
-        } finally {
-            if (generation === this.loadGeneration) {
-                this.IsLoading = false;
-                this.publishAgentContext();
-                this.cdr.markForCheck();
-            }
+            // A superseded list load's failure must not overwrite a newer load's state.
+            if (generation === this.listLoadGeneration) this.fail(err);
+            return false;
         }
     }
 
-    /** The requested test when it exists, else the first Running test, else the first. */
+    private finishLoading(): void {
+        this.IsLoading = false;
+        this.publishAgentContext();
+        this.cdr.markForCheck();
+    }
+
+    /**
+     * The deep-linked (or current) test when it exists, else the user's last viewed test when it
+     * still exists, else the first Running test, else the first.
+     */
     private resolveInitialTestID(): string | null {
-        const requested = this.SelectedTestID ? this.Tests.find((t) => UUIDsEqual(t.ID, this.SelectedTestID)) : undefined;
-        return (requested ?? this.Tests.find((t) => t.Status === 'Running') ?? this.Tests[0])?.ID ?? null;
+        const find = (id: string | null) => (id ? this.Tests.find((t) => UUIDsEqual(t.ID, id)) : undefined);
+        const test = find(this.SelectedTestID) ?? find(this.prefs.LastTestID) ?? this.Tests.find((t) => t.Status === 'Running') ?? this.Tests[0];
+        return test?.ID ?? null;
     }
 
     public async OnTestSelected(value: unknown): Promise<void> {
         const testID = typeof value === 'string' && value ? value : null;
         if (!testID || UUIDsEqual(testID, this.SelectedTestID)) return;
+        // Record the selection first: a synchronous OnQueryParamsChanged delivery from
+        // UpdateQueryParams then sees it as current and does not start a duplicate load.
+        this.SelectedTestID = testID;
         this.UpdateQueryParams({ test: testID });
-        await this.selectTest(testID);
+        this.persistPrefs();
+        if (!this.isListLoading) await this.selectTest(testID);
     }
 
-    private async selectTest(testID: string): Promise<void> {
-        const generation = ++this.loadGeneration;
+    /** Two-way partner of `<mj-split-test-analytics [ChartLayout]>`; persists the choice. */
+    public OnChartLayoutChange(layout: string): void {
+        this.ChartLayout = NormalizeSplitTestLayout(layout, this.ChartLayout);
+        this.persistPrefs();
+        this.cdr.markForCheck();
+    }
+
+    /** Two-way partner of `<mj-split-test-analytics [CollapsedPanels]>`; persists the new set. */
+    public OnCollapsedPanelsChange(panels: ReadonlyArray<string>): void {
+        this.CollapsedPanels = NormalizeSplitTestPanels(panels);
+        this.persistPrefs();
+        this.cdr.markForCheck();
+    }
+
+    private persistPrefs(): void {
+        if (!this.prefsGate.IsOpen) return; // never serialize a partially initialized state
+        this.prefs = { LastTestID: this.SelectedTestID, ChartLayout: this.ChartLayout, CollapsedPanels: [...this.CollapsedPanels] };
+        WriteUserJsonSettingDebounced(SPLIT_TESTS_PREFS_KEY, this.prefs);
+    }
+
+    private async selectTest(testID: string | null): Promise<void> {
+        const generation = ++this.analyticsLoadGeneration;
         this.IsLoading = true;
         this.cdr.markForCheck();
         try {
             await this.loadTest(testID, generation);
         } catch (err) {
-            this.fail(err);
+            // A superseded request's failure must not overwrite a newer selection's state.
+            if (generation === this.analyticsLoadGeneration) this.fail(err);
         } finally {
-            if (generation === this.loadGeneration) {
-                this.IsLoading = false;
-                this.publishAgentContext();
-                this.cdr.markForCheck();
-            }
+            // A list reload started meanwhile owns IsLoading until it settles.
+            if (generation === this.analyticsLoadGeneration && !this.isListLoading) this.finishLoading();
         }
     }
 
@@ -218,42 +275,9 @@ export class SplitTestsResourceComponent extends BaseResourceComponent implement
         if (!this.SelectedTest) {
             return;
         }
-        const filter = `SplitTestID='${EscapeSQLString(this.SelectedTest.ID)}'`;
-        const p = this.ProviderToUse;
-        const [[variants, goals, snapshots], assignmentRows, eventRows] = await Promise.all([
-            RunView.FromMetadataProvider(p).RunViews(
-                [
-                    { EntityName: 'MJ: Split Test Variants', ExtraFilter: filter, OrderBy: 'VariantKey', ResultType: 'entity_object' },
-                    { EntityName: 'MJ: Split Test Goals', ExtraFilter: filter, OrderBy: 'Name', ResultType: 'entity_object' },
-                    { EntityName: 'MJ: Split Test Snapshots', ExtraFilter: filter, OrderBy: 'SnapshotAt DESC', ResultType: 'entity_object' },
-                ],
-                p.CurrentUser,
-            ),
-            LoadAllWithKeyset<SplitTestAssignmentRow>(p, {
-                EntityName: 'MJ: Split Test Assignments',
-                ExtraFilter: filter,
-                Fields: ['ID', 'SplitTestID', 'SplitTestVariantID', 'VisitorID', 'PromotedFromVisitorID', 'SubjectKey', 'AssignedAt', 'FirstExposedAt', 'ExposureCount'],
-                ResultType: 'simple',
-            }),
-            LoadAllWithKeyset<EngagementEventRow>(p, {
-                EntityName: 'MJ: Engagement Events',
-                ExtraFilter: filter,
-                Fields: EVENT_FIELDS,
-                ResultType: 'simple',
-            }),
-        ]);
-        if (generation !== this.loadGeneration) return;
-        this.Analytics = ComputeSplitTestAnalytics({
-            Test: this.SelectedTest,
-            Variants: RowsOf<MJSplitTestVariantEntity>(variants, 'MJ: Split Test Variants'),
-            Goals: RowsOf<MJSplitTestGoalEntity>(goals, 'MJ: Split Test Goals'),
-            Assignments: assignmentRows,
-            Snapshots: RowsOf<MJSplitTestSnapshotEntity>(snapshots, 'MJ: Split Test Snapshots'),
-            Events: eventRows,
-            Now: new Date(),
-        });
-        this.LineChart = BuildLineChart(this.Analytics.Series);
-        this.IntervalChart = BuildIntervalChart(this.Analytics.Variants);
+        const analytics = await LoadSplitTestAnalyticsData(this.ProviderToUse, this.SelectedTest);
+        if (generation !== this.analyticsLoadGeneration) return;
+        this.Analytics = analytics;
         this.TargetSlug = this.targetSlugFor(this.SelectedTest);
         this.ErrorMessage = null;
     }
@@ -265,14 +289,19 @@ export class SplitTestsResourceComponent extends BaseResourceComponent implement
 
     private clearAnalytics(): void {
         this.Analytics = null;
-        this.LineChart = null;
-        this.IntervalChart = null;
         this.TargetSlug = null;
     }
 
     private fail(err: unknown): void {
         this.ErrorMessage = err instanceof Error ? err.message : String(err);
         LogError(`SplitTestsResource: ${this.ErrorMessage}`);
+    }
+
+    /** Opens the selected test's `MJ: Split Tests` record. */
+    public OpenTestRecord(): void {
+        if (this.SelectedTest) {
+            this.navigationService.OpenEntityRecord('MJ: Split Tests', CompositeKey.FromID(this.SelectedTest.ID));
+        }
     }
 
     // ── Lifecycle actions (confirmed, human-only) ───────────────────────────────────────────

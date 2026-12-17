@@ -1,4 +1,4 @@
-import { ChangeDetectorRef, Component, OnInit, inject } from '@angular/core';
+import { ChangeDetectorRef, Component, HostListener, OnInit, inject } from '@angular/core';
 import { takeUntil, type Subscription } from 'rxjs';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { ResourceData } from '@memberjunction/core-entities';
@@ -244,7 +244,7 @@ export const MEETINGS_RESOURCE_TEMPLATE = `
       }
       @case ('lobby') {
         @if (ActiveMeeting) {
-          <div class="mj-mtg-resource-wrapper" data-testid="meet-green-room">
+          <div class="mj-mtg-resource-wrapper mj-mtg-resource-wrapper--lobby" data-testid="meet-green-room">
             <button type="button" mjButton Variant="flat" Size="sm" class="mj-mtg-back-btn" (click)="OnLobbyCancelled()">
               <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to Meetings
             </button>
@@ -290,7 +290,7 @@ export const MEETINGS_RESOURCE_TEMPLATE = `
         }
       }
       @case ('schedule') {
-        <div class="mj-mtg-resource-wrapper" data-testid="meet-home-schedule-view">
+        <div class="mj-mtg-resource-wrapper mj-mtg-resource-wrapper--schedule" data-testid="meet-home-schedule-view">
           <button type="button" mjButton Variant="flat" Size="sm" class="mj-mtg-back-btn" (click)="OnScheduleCancelled()">
             <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to Meetings
           </button>
@@ -507,7 +507,8 @@ export const MEETINGS_RESOURCE_TEMPLATE = `
                     <p>Recaps of your past meetings will appear here.</p>
                   </div>
                 } @else {
-                  <ul class="mj-mtg-rows">
+                  <!-- The narrow side column stacks each memory row as a two-row card (see .mj-mtg-rows--compact). -->
+                  <ul class="mj-mtg-rows mj-mtg-rows--compact" data-testid="meet-recent-memory-rows">
                     @for (row of RecentMemoryRows; track row.Key) {
                       <ng-container *ngTemplateOutlet="memoryRow; context: { $implicit: row }"></ng-container>
                     }
@@ -572,7 +573,7 @@ export const MEETINGS_RESOURCE_TEMPLATE = `
             </span>
             <div class="mj-mtg-row__cta">
               @if (row.ActionLabel && row.Meeting) {
-                <button mjButton type="button" Variant="secondary" Size="sm" [attr.data-testid]="'meet-memory-open-' + row.Key" (click)="OnOpenReplayForMeeting(row.Meeting)">
+                <button mjButton type="button" Variant="secondary" Size="sm" class="mj-mtg-row__open" [attr.data-testid]="'meet-memory-open-' + row.Key" (click)="OnOpenReplayForMeeting(row.Meeting)">
                   {{ row.ActionLabel }}
                 </button>
               }
@@ -594,11 +595,12 @@ export const MEETINGS_RESOURCE_TEMPLATE = `
                   AriaLabel="More actions"
                   [attr.aria-expanded]="OpenOverflowKey === key"
                   [attr.data-testid]="'meet-row-overflow-' + key"
-                  (click)="ToggleOverflow(key)">
+                  (click)="$event.stopPropagation(); ToggleOverflow(key)">
                   <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
                 </button>
                 @if (OpenOverflowKey === key) {
-                  <div class="mj-mtg-overflow__menu" role="menu">
+                  <!-- Clicks inside the menu never reach the document listener that dismisses it on an outside click. -->
+                  <div class="mj-mtg-overflow__menu" role="menu" [attr.data-testid]="'meet-row-overflow-menu-' + key" (click)="$event.stopPropagation()">
                     @if (actions.CanOpenBusinessMeeting) {
                       <button type="button" role="menuitem" class="mj-mtg-overflow__item" data-testid="meet-open-business-meeting-btn" (click)="OpenBusinessMeeting(actions.Item); ToggleOverflow(key)">
                         <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i> Open Business Meeting
@@ -633,6 +635,15 @@ export const MEETINGS_RESOURCE_STYLES = [
       }
       .mj-mtg-resource-wrapper,
       .mj-mtg-home {
+        /* Meet-scoped secondary buttons. The app-wide secondary fill is --mj-bg-surface-sunken (near-black in the dark theme)
+           with a --mj-bg-surface-active hover (mid-gray) — a pitch-black button that flashes light gray. On Meet's card
+           surfaces the secondary fill follows the card instead, with a gentle hover step, in both themes. Set through the
+           mjButton directive's public --mj-button-secondary-* properties (never .mj-btn rules). */
+        --mj-button-secondary-bg: var(--mj-bg-surface-card);
+        --mj-button-secondary-bg-hover: color-mix(in srgb, var(--mj-bg-surface-hover) 60%, var(--mj-bg-surface-card));
+        --mj-button-secondary-bg-active: var(--mj-bg-surface-hover);
+        --mj-button-secondary-border: var(--mj-border-default);
+        --mj-button-secondary-border-hover: var(--mj-border-strong);
         display: flex;
         flex-direction: column;
         gap: var(--mj-space-4, 16px);
@@ -657,6 +668,20 @@ export const MEETINGS_RESOURCE_STYLES = [
       }
       .mj-mtg-back-btn {
         align-self: flex-start;
+      }
+      /* The Back button sits in the wrapper, so on ultrawide screens the wrapper caps to the centered card it holds and
+         the button lines up with that card's left edge instead of floating far left. Each cap is the card's own
+         max-width plus the wrapper's horizontal padding (border-box). The Recap fills the default 1280px wrapper. */
+      .mj-mtg-resource-wrapper--schedule {
+        /* mj-meeting-schedule-form caps its host at 680px. */
+        max-width: calc(680px + 2 * var(--mj-space-5, 24px));
+      }
+      .mj-mtg-resource-wrapper--lobby {
+        /* mj-meeting-lobby caps its card at 1120px inside 16px of lobby padding per side. */
+        max-width: calc(1120px + 2 * var(--mj-space-4, 16px) + 2 * var(--mj-space-5, 24px));
+      }
+      .mj-mtg-resource-wrapper--lobby > .mj-mtg-back-btn {
+        margin-left: var(--mj-space-4, 16px);
       }
       .mj-mtg-home__hero {
         display: flex;
@@ -764,7 +789,8 @@ export const MEETINGS_RESOURCE_STYLES = [
         align-items: center;
         gap: var(--mj-space-3, 12px);
         padding: var(--mj-space-3, 12px);
-        border: 1px solid var(--mj-border-subtle);
+        /* --mj-border-default (not -subtle) keeps row edges visible on the dark theme's surface. */
+        border: 1px solid var(--mj-border-default);
         border-radius: var(--mj-radius-md);
         background: var(--mj-bg-surface);
       }
@@ -809,6 +835,45 @@ export const MEETINGS_RESOURCE_STYLES = [
         align-items: center;
         gap: var(--mj-space-1, 4px);
         flex-shrink: 0;
+      }
+      /* Recent Meeting Memory's narrow column: a two-row card instead of one squeezed row. Row 1 is the full-width
+         title plus the overflow button; row 2 is when · badge · CTA (wrapping cleanly if the column is very narrow).
+         The main/CTA wrappers dissolve (display: contents) so their children flow as items of the card. */
+      .mj-mtg-rows--compact .mj-mtg-row--memory {
+        flex-wrap: wrap;
+        row-gap: var(--mj-space-2, 8px);
+        column-gap: var(--mj-space-2, 8px);
+      }
+      .mj-mtg-rows--compact .mj-mtg-row--memory .mj-mtg-row__main,
+      .mj-mtg-rows--compact .mj-mtg-row--memory .mj-mtg-row__cta {
+        display: contents;
+      }
+      .mj-mtg-rows--compact .mj-mtg-row--memory .mj-mtg-row__title {
+        order: 1;
+        flex: 1 1 0;
+        min-width: 0;
+      }
+      .mj-mtg-rows--compact .mj-mtg-row--memory .mj-mtg-overflow {
+        order: 2;
+        flex-shrink: 0;
+      }
+      .mj-mtg-rows--compact .mj-mtg-row--memory .mj-mtg-row__meta {
+        order: 3;
+        white-space: nowrap;
+      }
+      .mj-mtg-rows--compact .mj-mtg-row--memory .mj-mtg-badge {
+        order: 4;
+      }
+      .mj-mtg-rows--compact .mj-mtg-row--memory .mj-mtg-row__open {
+        order: 5;
+        margin-left: auto;
+      }
+      /* The line break between row 1 and row 2 of the compact card. */
+      .mj-mtg-rows--compact .mj-mtg-row--memory::after {
+        content: '';
+        order: 2;
+        flex-basis: 100%;
+        height: 0;
       }
       .mj-mtg-badge {
         display: inline-flex;
@@ -874,7 +939,8 @@ export const MEETINGS_RESOURCE_STYLES = [
         right: 0;
         top: calc(100% + 4px);
         z-index: 20;
-        min-width: 220px;
+        min-width: 240px;
+        width: max-content;
         display: flex;
         flex-direction: column;
         padding: var(--mj-space-1, 4px);
@@ -887,6 +953,8 @@ export const MEETINGS_RESOURCE_STYLES = [
         display: flex;
         align-items: center;
         gap: var(--mj-space-2, 8px);
+        /* Menu labels ("Save to BizApps Meetings") stay on one line; the menu grows to fit them. */
+        white-space: nowrap;
         padding: var(--mj-space-2, 8px);
         border: none;
         border-radius: var(--mj-radius-sm);
@@ -1046,6 +1114,10 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
   public BizAppsInstalled = false;
   public SavingBizAppsMeetingID: string | null = null;
   public UnifiedMeetings: MeetHomeUnifiedMeetingItem[] = [];
+  /** Whether {@link LoadMeetHomeData} has succeeded at least once (a tab opened on a recap deep link has not). */
+  private meetHomeLoaded = false;
+  /** The in-flight first load of Meet Home, shared by every caller of `ensureMeetHomeLoaded()`. */
+  private meetHomeLoading: Promise<void> | null = null;
   public AvailableAgents: MeetHomeAgentOption[] = [];
   public SelectedAgentID: string | null = null;
   /** How the chosen agent behaves (On Cue / Silent Scribe / Co-Host), picked in the Green Room. */
@@ -1422,12 +1494,31 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
       this.applyAgentCatalog(agents);
       this.recordingFlags = await this.loadRecordingFlags();
       this.rebuildRows();
+      this.meetHomeLoaded = true;
     } catch (err) {
       LogError(`MeetingsResource.LoadMeetHomeData failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       this.HubLoading = false;
       this.cdr.markForCheck();
     }
+  }
+
+  /**
+   * Loads Meet Home's meetings once: a no-op after a successful {@link LoadMeetHomeData}, and the in-flight load when
+   * one is already running (so a deep-link fallback and `initialize()` never load the list twice). Used wherever a
+   * meeting deep link falls back to the list — including a LATER query-param navigation in a tab that started directly
+   * in a recap or Green Room, where the list was never loaded.
+   */
+  private ensureMeetHomeLoaded(): Promise<void> {
+    if (this.meetHomeLoaded) {
+      return Promise.resolve();
+    }
+    if (!this.meetHomeLoading) {
+      this.meetHomeLoading = this.LoadMeetHomeData().finally(() => {
+        this.meetHomeLoading = null;
+      });
+    }
+    return this.meetHomeLoading;
   }
 
   /** Recording readiness for the past core meetings (best-effort: a failure reads as "no recording"). */
@@ -1546,6 +1637,27 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
   public ToggleOverflow(key: string): void {
     this.OpenOverflowKey = this.OpenOverflowKey === key ? null : key;
     this.cdr.markForCheck();
+  }
+
+  /** Closes any open row overflow menu (outside click or Escape); a no-op when none is open. */
+  public CloseOverflow(): void {
+    if (this.OpenOverflowKey === null) {
+      return;
+    }
+    this.OpenOverflowKey = null;
+    this.cdr.markForCheck();
+  }
+
+  /** An outside click dismisses the open row overflow menu (the trigger and the menu stop their own clicks). */
+  @HostListener('document:click')
+  public OnDocumentClick(): void {
+    this.CloseOverflow();
+  }
+
+  /** Escape dismisses the open row overflow menu. */
+  @HostListener('document:keydown.escape')
+  public OnDocumentEscape(): void {
+    this.CloseOverflow();
   }
 
   /** Whether the signed-in user may edit a scheduled meeting (its host or a co-host). */
@@ -1906,8 +2018,11 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
       // A direct schedule deep link still gets the real agent catalog for the AI co-host picker.
       this.Phase = 'schedule';
       await this.ensureAgentCatalog();
-    } else {
-      await this.LoadMeetHomeData();
+    }
+    // Plain Meetings/Library, or a meetingId/joinCode deep link that fell back to the list (not found, ended, or not
+    // accessible): load the user's real meetings instead of leaving an empty "No past meetings" view.
+    if (this.Phase === 'list') {
+      await this.ensureMeetHomeLoaded();
     }
     this.publishAgentContext();
     this.NotifyLoadComplete();
@@ -1925,7 +2040,7 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
       const wantsReplay = requestedPhase === 'replay';
       const wantsEdit = requestedPhase === 'schedule';
       if (!sameMeeting || (wantsReplay && this.Phase !== 'replay') || (wantsEdit && this.Phase !== 'schedule')) {
-        void this.loadMeetingById(meetingId, requestedPhase);
+        void this.openMeetingFromQueryParams(meetingId, requestedPhase);
       }
       return;
     }
@@ -1948,6 +2063,35 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
       this.Phase = 'list';
       this.cdr.markForCheck();
     }
+  }
+
+  /**
+   * A later query-param navigation to a meeting. When that meeting cannot be opened (unknown id, no access, or the
+   * lookup failed) the previous meeting must not stay on screen under the new URL: drop it, return to Meet Home, and
+   * load the list if this tab never did (it may have started directly in a recap).
+   */
+  private async openMeetingFromQueryParams(meetingId: string, requestedPhase: string | null): Promise<void> {
+    const opened = await this.loadMeetingById(meetingId, requestedPhase);
+    if (!opened) {
+      this.fallBackToMeetHome(null);
+    }
+  }
+
+  /**
+   * A meeting deep link could not be opened: leave any Green Room / pending join, clear the stale meeting, show Meet
+   * Home (with `message` as the join error, when there is one), strip the dead Meet params, and make sure the list is
+   * loaded.
+   */
+  private fallBackToMeetHome(message: string | null): void {
+    this.leaveGreenRoomForNavigation();
+    this.ActiveMeeting = null;
+    this.EditingMeeting = null;
+    this.Phase = 'list';
+    this.JoinError = message;
+    this.UpdateQueryParams?.({ joinCode: null, meetingId: null, phase: null });
+    void this.ensureMeetHomeLoaded();
+    this.publishAgentContext();
+    this.cdr.markForCheck();
   }
 
   /**
@@ -1986,13 +2130,9 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     }
   }
 
-  /** A join attempt failed: back to Meet Home with the reason. */
+  /** A join attempt failed: back to Meet Home (loading it if this tab never did) with the reason. */
   private failJoin(message: string): void {
-    this.ActiveMeeting = null;
-    this.Phase = 'list';
-    this.JoinError = message;
-    this.UpdateQueryParams?.({ joinCode: null, meetingId: null, phase: null });
-    this.cdr.markForCheck();
+    this.fallBackToMeetHome(message);
   }
 
   private async loadMeetingById(meetingId: string, requestedPhase?: string | null): Promise<boolean> {
@@ -2028,6 +2168,7 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
         this.ActiveMeeting = null;
         this.Phase = 'list';
         this.UpdateQueryParams?.({ meetingId: null, phase: null });
+        void this.ensureMeetHomeLoaded();
         this.cdr.markForCheck();
         return true;
       }

@@ -833,7 +833,19 @@ Hidden fields reach `PublicTrackingContext` only when their names are in the end
 
 ![Web Studio Pages composer in MJ Explorer](./assets/web-studio/web-studio-pages-composer.png)
 
-*The **Web Studio** application (`Pages`, `Brand Kits`, `Split Tests`, `Visitors`) in MJ Explorer showing `Summit 2027 Landing` — page list rail, 7-block spec editor, variant selector, validation summary, and sandboxed live preview.*
+*The **Web Studio** application (`Pages`, `Brand Kits`, `Split Tests`, `Visitors`) in MJ Explorer showing `Summit 2027 Landing` — resizable/collapsible page list rail, 7-block spec editor, variant selector, validation summary, and resizable sandboxed live preview.*
+
+![Web Studio Pages composer with MJ Form interactive widget block configured](./assets/page-widget-types/01-pages-composer-mj-form-widget.png)
+
+*Configuring an `MJ Form` widget block inside `<mj-pages-workspace>` using the `MJ: Page Widget Types` registry.*
+
+![Web Studio Pages composer with Orders Checkout interactive widget block configured](./assets/page-widget-types/02-pages-composer-orders-checkout-widget.png)
+
+*Configuring an `Orders Checkout` widget block alongside live sanitized HTML preview.*
+
+![Live SSR Public Page with hydrated MJ Form and Orders Checkout widget islands](./assets/page-widget-types/03-ssr-live-form-and-checkout-widgets.png)
+
+*Server-rendered public page served by `PagesEdgeRouter` with live hydrated `MJ Form` and `Orders Checkout` islands under per-request nonce CSP.*
 
 The composer is a set of Generic Angular widgets that never navigate and never import
 `@angular/router`; they read and write only through their `Provider` input and announce intent

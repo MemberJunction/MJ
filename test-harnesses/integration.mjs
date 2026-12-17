@@ -41,6 +41,10 @@ const CHECKS = {
     'data-explorer-user-views': runDataExplorerUserViewsCheck,
     'livekit-room-registry': runLiveKitRoomRegistryCheck,
     'meeting-chat-rls-and-captions': runMeetingChatRlsAndCaptionsCheck,
+    'mj-meet-world': async () => {
+        const { runMjMeetWorldCheck } = await import('../packages/IntegrationTests/checks/mj-meet-world.check.mjs');
+        return runMjMeetWorldCheck();
+    },
     'guest-waiting-room-and-rls': runGuestWaitingRoomAndRlsCheck,
     'browser-extension-context': runBrowserExtensionContextCheck,
     'brand-core-slice1': runBrandCoreSlice1DbCheck,
@@ -49,6 +53,15 @@ const CHECKS = {
     'visitors-engagement-lifecycle': runVisitorEngagementLifecycleDbCheck,
     'workflow-enrollment-slice6': () => runWorkflowEnrollmentSlice6DbCheck(),
     'pages-slice7': () => runPagesSlice7DbCheck(),
+    'pages-slice7-multi-brand': async () => {
+        const checkUrl = new URL('../packages/IntegrationTests/checks/pages-slice7.check.mjs', import.meta.url).href;
+        const worldUrl = new URL('../packages/IntegrationTests/world/pages-world.mjs', import.meta.url).href;
+        const coreUrl = new URL('../packages/MJCore/dist/index.js', import.meta.url).href;
+        const bkeUrl = new URL('../packages/MJCoreEntities/dist/index.js', import.meta.url).href;
+        const script = `import { runPagesSlice7MultiBrandCheck } from ${JSON.stringify(checkUrl)}; import { CreateSqlDialectPagesProvider } from ${JSON.stringify(worldUrl)}; import { UserInfo } from ${JSON.stringify(coreUrl)}; import { BrandKitEngine } from ${JSON.stringify(bkeUrl)}; BrandKitEngine.Instance._provider = undefined; BrandKitEngine.Instance._loaded = false; const world = CreateSqlDialectPagesProvider({ UserInfo }); const report = await runPagesSlice7MultiBrandCheck(world); console.log(JSON.stringify({ check: "pages-slice7-multi-brand", platform: "world", passed: Boolean(report.passed), assertionsPassed: report.assertionsPassed }));`;
+        const stdout = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', cwd: fileURLToPath(new URL('..', import.meta.url)) });
+        return JSON.parse(stdout.trim().split('\n').pop());
+    },
     'marketing-core-slice8': async () => {
         const checkUrl = new URL('../packages/IntegrationTests/checks/marketing-core-slice8.check.mjs', import.meta.url).href;
         const provUrl = new URL('../packages/IntegrationTests/checks/marketing-core-slice8.provider.mjs', import.meta.url).href;
@@ -56,6 +69,10 @@ const CHECKS = {
         const script = `import { runMarketingCoreSlice8Check, buildMarketingCoreContextUser } from ${JSON.stringify(checkUrl)}; import { createMarketingCoreWorldProvider } from ${JSON.stringify(provUrl)}; import { BrandKitEngine } from ${JSON.stringify(bkeUrl)}; const provider = createMarketingCoreWorldProvider(); await BrandKitEngine.Instance.Config(true, buildMarketingCoreContextUser(), provider); const report = await runMarketingCoreSlice8Check(provider); console.log(JSON.stringify({ check: "marketing-core-slice8", platform: "world", passed: Boolean(report.passed), stages: report.stages }));`;
         const stdout = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', cwd: fileURLToPath(new URL('..', import.meta.url)) });
         return JSON.parse(stdout.trim().split('\n').pop());
+    },
+    'marketing-core-web-studio': async () => {
+        const { runMarketingCoreWebStudioCrossPillarCheck } = await import('../packages/IntegrationTests/checks/marketing-core-slice8.check.mjs');
+        return runMarketingCoreWebStudioCrossPillarCheck();
     },
     'realtime-wait-for-ready': runRealtimeWaitForReadyCheck,
     'coagent-prompt-run-rls': runCoAgentPromptRunRlsCheck,

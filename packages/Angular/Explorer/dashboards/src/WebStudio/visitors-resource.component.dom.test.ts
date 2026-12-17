@@ -1,13 +1,14 @@
-import { ComponentFixture } from '@angular/core/testing';
-import { EMPTY } from 'rxjs';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { BehaviorSubject, EMPTY, Observable, of } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RunViewParams } from '@memberjunction/core';
-import { ResourceData } from '@memberjunction/core-entities';
-import { NavigationService } from '@memberjunction/ng-shared';
+import { ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
+import { CancelPendingUserJsonSetting, FlushPendingUserJsonSetting, NavigationService } from '@memberjunction/ng-shared';
 import { CreateFakeProvider, Query, QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
 import { WebStudioDashboardsModule } from '../web-studio-dashboards.module';
 import type { PageLookupRow, StreamEventRow, UserLookupRow, VariantLookupRow, VisitorRow } from './visitors-view-model';
 import { VisitorsResourceComponent } from './visitors-resource.component';
+import { DEFAULT_INSPECTOR_WIDTH_PX, INSPECTOR_KEYBOARD_STEP_PX, MAX_INSPECTOR_WIDTH_PX, MIN_INSPECTOR_WIDTH_PX, VISITORS_PREFS_KEY } from './web-studio-prefs';
 
 /**
  * DOM coverage for Web Studio → Visitors: chrome + toolbar (search + filter popover), KPI cards,
@@ -78,7 +79,7 @@ function createProvider() {
 function createNavigationStub() {
     return {
         QueryParamChanged$: EMPTY,
-        ObserveTabQueryParams: vi.fn(() => EMPTY),
+        ObserveTabQueryParams: vi.fn((): Observable<Record<string, string>> => EMPTY),
         IsTabShowingResource: vi.fn(() => true),
         UpdateTabQueryParams: vi.fn(),
         SetAgentContext: vi.fn(),
@@ -95,8 +96,7 @@ async function settle(fixture: ComponentFixture<VisitorsResourceComponent>): Pro
     fixture.detectChanges();
 }
 
-async function render(queryParams: Record<string, string> = {}) {
-    const nav = createNavigationStub();
+async function render(queryParams: Record<string, string> = {}, nav = createNavigationStub()) {
     const notifySpy = vi.spyOn(VisitorsResourceComponent.prototype as object as { NotifyLoadComplete: () => void }, 'NotifyLoadComplete');
     const fixture = RenderComponentFixture(VisitorsResourceComponent, {
         imports: [WebStudioDashboardsModule],
@@ -203,3 +203,300 @@ describe('VisitorsResourceComponent (DOM)', () => {
         expect(nav.UpdateTabQueryParams.mock.calls.length).toBe(urlCallsBefore);
     });
 });
+
+/** In-memory `MJ: User Settings` behind `UserInfoEngine.Instance` (what the ng-shared pref helpers call). */
+function installUserSettings(saved: Record<string, string> = {}) {
+    const settings = new Map<string, string>(Object.entries(saved));
+    const stub = {
+        GetSetting: vi.fn((key: string) => settings.get(key)),
+        SetSetting: vi.fn(async (key: string, value: string) => {
+            settings.set(key, value);
+            return true;
+        }),
+    };
+    vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue(stub as object as UserInfoEngine);
+    return stub;
+}
+
+function savedPrefs(stub: ReturnType<typeof installUserSettings>): Record<string, unknown> | null {
+    const call = stub.SetSetting.mock.calls.filter((c) => c[0] === VISITORS_PREFS_KEY).at(-1);
+    return call ? (JSON.parse(call[1]) as Record<string, unknown>) : null;
+}
+
+function saved(prefs: Record<string, unknown>): Record<string, string> {
+    return { [VISITORS_PREFS_KEY]: JSON.stringify(prefs) };
+}
+
+function splitter(fixture: ComponentFixture<VisitorsResourceComponent>): HTMLElement {
+    const el = Query(fixture, '[data-testid="vs-splitter"]') as HTMLElement | null;
+    if (!el) throw new Error('splitter not rendered');
+    return el;
+}
+
+function pointer(type: string, clientX: number, button = 0): PointerEvent {
+    // jsdom lacks the PointerEvent constructor; a MouseEvent carries clientX/button and dispatches under the pointer* type.
+    return new MouseEvent(type, { clientX, button, bubbles: true, cancelable: true }) as PointerEvent;
+}
+
+describe('VisitorsResourceComponent — persisted layout, pause + filters (DOM)', () => {
+    afterEach(() => {
+        CancelPendingUserJsonSetting();
+        vi.restoreAllMocks();
+    });
+
+    it('renders an accessible splitter at the default width when nothing is saved', async () => {
+        installUserSettings();
+        const { fixture, component } = await render();
+        const handle = splitter(fixture);
+        expect(handle.getAttribute('role')).toBe('separator');
+        expect(handle.getAttribute('aria-orientation')).toBe('vertical');
+        expect(handle.getAttribute('tabindex')).toBe('0');
+        expect(handle.getAttribute('aria-valuenow')).toBe(String(DEFAULT_INSPECTOR_WIDTH_PX));
+        expect(handle.getAttribute('aria-valuemin')).toBe(String(MIN_INSPECTOR_WIDTH_PX));
+        expect(handle.getAttribute('aria-valuemax')).toBe(String(MAX_INSPECTOR_WIDTH_PX));
+        expect(component.IsPaused).toBe(false);
+        expect(component.InspectorCollapsed).toBe(false);
+    });
+
+    it('restores width (clamped), collapsed, paused and filters from the saved prefs', async () => {
+        installUserSettings(saved({ InspectorWidthPx: 9000, InspectorCollapsed: true, IsPaused: true, Filters: { SearchText: '', EventType: null, IdentityConfidence: null, Traffic: 'Machine', Channel: null } }));
+        const { fixture, nav, component } = await render();
+        expect(component.InspectorWidthPx).toBe(MAX_INSPECTOR_WIDTH_PX);
+        expect(component.InspectorCollapsed).toBe(true);
+        expect(Query(fixture, '[data-testid="vs-inspector"]')).toBeNull();
+        expect(Query(fixture, '[data-testid="vs-splitter"]')).toBeNull();
+        expect(Query(fixture, '[data-testid="vs-main"]')?.classList.contains('vs-main--inspector-collapsed')).toBe(true);
+        expect(component.IsPaused).toBe(true);
+        expect(Query(fixture, '[data-testid="vs-live"]')?.textContent).toContain('Paused');
+        expect(component.FilteredRows.map((r) => r.EventID)).toEqual(['e3']);
+        // Restored dropdown filters are mirrored to the URL so the tab deep-links the same view.
+        expect(nav.UpdateTabQueryParams).toHaveBeenCalledWith('tab-1', { type: null, identity: null, traffic: 'Machine', channel: null }, expect.anything());
+    });
+
+    it('lets filter query params override the saved filters entirely', async () => {
+        installUserSettings(saved({ Filters: { SearchText: 'marcus', Traffic: 'Machine' } }));
+        const { component } = await render({ identity: 'Verified' });
+        expect(component.Filters).toEqual({ SearchText: '', EventType: null, IdentityConfidence: 'Verified', Traffic: null, Channel: null });
+        expect(component.FilteredRows.map((r) => r.EventID)).toEqual(['e1']);
+    });
+
+    it('uses saved search text when no filter params are present (without pushing it to the URL)', async () => {
+        installUserSettings(saved({ Filters: { SearchText: 'expose' } }));
+        const { nav, component } = await render();
+        expect(component.Filters.SearchText).toBe('expose');
+        expect(component.FilteredRows.map((r) => r.EventID)).toEqual(['e4']);
+        expect(nav.UpdateTabQueryParams).not.toHaveBeenCalled();
+    });
+
+    it('persists search, filter, reset and query-param filter changes', async () => {
+        const stub = installUserSettings();
+        const { component } = await render();
+        component.OnSearch('elena');
+        component.OnFilterValuesChange({ Traffic: 'Human', EventType: null, IdentityConfidence: null, Channel: 'Web' });
+        await FlushPendingUserJsonSetting(VISITORS_PREFS_KEY);
+        expect(savedPrefs(stub)?.['Filters']).toEqual({ SearchText: 'elena', EventType: null, IdentityConfidence: null, Traffic: 'Human', Channel: 'Web' });
+        component.ResetFilters();
+        await FlushPendingUserJsonSetting(VISITORS_PREFS_KEY);
+        expect(savedPrefs(stub)?.['Filters']).toEqual({ SearchText: 'elena', EventType: null, IdentityConfidence: null, Traffic: null, Channel: null });
+        const access = component as object as { OnQueryParamsChanged(p: Record<string, string>, s: 'popstate' | 'deeplink'): void };
+        access.OnQueryParamsChanged({ type: 'Page View' }, 'popstate');
+        await FlushPendingUserJsonSetting(VISITORS_PREFS_KEY);
+        expect(savedPrefs(stub)?.['Filters']).toMatchObject({ SearchText: '', EventType: 'Page View' });
+    });
+
+    it('persists the stream pause state', async () => {
+        const stub = installUserSettings();
+        const { component } = await render();
+        component.ToggleStreamPause();
+        await FlushPendingUserJsonSetting(VISITORS_PREFS_KEY);
+        expect(savedPrefs(stub)).toMatchObject({ IsPaused: true });
+    });
+
+    it('resizes with ArrowLeft (wider) / ArrowRight (narrower), clamps at the limits, and resets on double-click', async () => {
+        const stub = installUserSettings();
+        const { fixture, component } = await render();
+        const handle = splitter(fixture);
+        handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+        expect(component.InspectorWidthPx).toBe(DEFAULT_INSPECTOR_WIDTH_PX + INSPECTOR_KEYBOARD_STEP_PX);
+        handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+        handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+        expect(component.InspectorWidthPx).toBe(DEFAULT_INSPECTOR_WIDTH_PX - INSPECTOR_KEYBOARD_STEP_PX);
+        handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+        handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+        expect(component.InspectorWidthPx).toBe(MAX_INSPECTOR_WIDTH_PX);
+        handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+        expect(component.InspectorWidthPx).toBe(MIN_INSPECTOR_WIDTH_PX);
+        fixture.detectChanges();
+        expect(handle.getAttribute('aria-valuenow')).toBe(String(MIN_INSPECTOR_WIDTH_PX));
+        handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+        expect(component.InspectorWidthPx).toBe(DEFAULT_INSPECTOR_WIDTH_PX);
+        await FlushPendingUserJsonSetting(VISITORS_PREFS_KEY);
+        expect(savedPrefs(stub)).toMatchObject({ InspectorWidthPx: DEFAULT_INSPECTOR_WIDTH_PX });
+    });
+
+    it('drags via window pointer listeners (left widens), clamps, persists on release and removes its listeners', async () => {
+        const stub = installUserSettings();
+        const add = vi.spyOn(window, 'addEventListener');
+        const remove = vi.spyOn(window, 'removeEventListener');
+        const { fixture, component } = await render();
+        splitter(fixture).dispatchEvent(pointer('pointerdown', 800));
+        expect(component.IsResizingInspector).toBe(true);
+        expect(add.mock.calls.map((c) => c[0])).toEqual(expect.arrayContaining(['pointermove', 'pointerup']));
+        window.dispatchEvent(pointer('pointermove', 760));
+        expect(component.InspectorWidthPx).toBe(DEFAULT_INSPECTOR_WIDTH_PX + 40);
+        window.dispatchEvent(pointer('pointermove', 0));
+        expect(component.InspectorWidthPx).toBe(MAX_INSPECTOR_WIDTH_PX);
+        window.dispatchEvent(pointer('pointermove', 2000));
+        expect(component.InspectorWidthPx).toBe(MIN_INSPECTOR_WIDTH_PX);
+        window.dispatchEvent(pointer('pointerup', 2000));
+        expect(component.IsResizingInspector).toBe(false);
+        expect(remove.mock.calls.map((c) => c[0])).toEqual(expect.arrayContaining(['pointermove', 'pointerup']));
+        window.dispatchEvent(pointer('pointermove', 700)); // listener gone — no further change
+        expect(component.InspectorWidthPx).toBe(MIN_INSPECTOR_WIDTH_PX);
+        await FlushPendingUserJsonSetting(VISITORS_PREFS_KEY);
+        expect(savedPrefs(stub)).toMatchObject({ InspectorWidthPx: MIN_INSPECTOR_WIDTH_PX });
+    });
+
+    it('ignores non-primary buttons and removes in-flight drag listeners on destroy, flushing the pending write', async () => {
+        const stub = installUserSettings();
+        const remove = vi.spyOn(window, 'removeEventListener');
+        const { fixture, component } = await render();
+        splitter(fixture).dispatchEvent(pointer('pointerdown', 800, 2));
+        expect(component.IsResizingInspector).toBe(false);
+        splitter(fixture).dispatchEvent(pointer('pointerdown', 800));
+        window.dispatchEvent(pointer('pointermove', 780));
+        component.ToggleStreamPause();
+        fixture.destroy();
+        await Promise.resolve();
+        expect(remove.mock.calls.map((c) => c[0])).toEqual(expect.arrayContaining(['pointermove', 'pointerup']));
+        const width = component.InspectorWidthPx;
+        window.dispatchEvent(pointer('pointermove', 100));
+        expect(component.InspectorWidthPx).toBe(width);
+        expect(savedPrefs(stub)).toMatchObject({ IsPaused: true });
+    });
+
+    it('collapses and expands the inspector from the toggle button (aria-expanded) and persists it', async () => {
+        const stub = installUserSettings();
+        const { fixture, component } = await render();
+        const toggle = () => Query(fixture, '[data-testid="vs-inspector-toggle"]') as HTMLButtonElement;
+        expect(toggle().getAttribute('aria-expanded')).toBe('true');
+        toggle().click();
+        fixture.detectChanges();
+        expect(component.InspectorCollapsed).toBe(true);
+        expect(toggle().getAttribute('aria-expanded')).toBe('false');
+        expect(Query(fixture, '[data-testid="vs-inspector"]')).toBeNull();
+        expect(Query(fixture, '[data-testid="vs-splitter"]')).toBeNull();
+        await FlushPendingUserJsonSetting(VISITORS_PREFS_KEY);
+        expect(savedPrefs(stub)).toMatchObject({ InspectorCollapsed: true });
+        toggle().click();
+        fixture.detectChanges();
+        expect(Query(fixture, '[data-testid="vs-inspector"]')).not.toBeNull();
+    });
+
+    it('preserves saved layout when the tab synchronously replays a deep link (H1)', async () => {
+        const stub = installUserSettings(saved({ InspectorWidthPx: 511, InspectorCollapsed: true, IsPaused: true }));
+        const params = { traffic: 'Machine' };
+        const nav = { ...createNavigationStub(), ObserveTabQueryParams: vi.fn(() => of(params)) };
+        const { fixture, component } = await render(params, nav);
+        expect(component.Filters.Traffic).toBe('Machine'); // the staged deep link was applied over the restored prefs
+        expect(component.InspectorWidthPx).toBe(511);
+        fixture.destroy();
+        await FlushPendingUserJsonSetting(VISITORS_PREFS_KEY);
+        expect(JSON.parse(stub.GetSetting(VISITORS_PREFS_KEY) ?? '{}')).toMatchObject({ InspectorWidthPx: 511, InspectorCollapsed: true, IsPaused: true });
+    });
+
+    it('selects ?visitor=<VisitorID> after load, and again when the param changes later (H2)', async () => {
+        installUserSettings(saved({ InspectorCollapsed: true }));
+        const { fixture, component } = await render({ visitor: MARCUS.toLowerCase() });
+        expect(component.SelectedVisitorID).toBe(MARCUS);
+        expect(component.InspectorCollapsed).toBe(false); // the navigation asked to show this visitor
+        expect(Query(fixture, '[data-testid="vs-profile-name"]')?.textContent).toContain('Marcus Hale');
+        const access = component as object as { OnQueryParamsChanged(p: Record<string, string>, s: 'popstate' | 'deeplink'): void };
+        access.OnQueryParamsChanged({ visitor: ANON }, 'popstate');
+        expect(component.SelectedVisitorID).toBe(ANON);
+        expect(component.Filters.SearchText).toBe(''); // an opaque ID — never turned into a search
+    });
+
+    it('ignores a ?visitor= that matches no loaded visitor', async () => {
+        installUserSettings();
+        const { component } = await render({ visitor: 'VI000000-0000-4000-8000-0000000000FF' });
+        expect(component.SelectedVisitorID).toBe(ELENA); // default: newest human event
+    });
+
+    it('keeps restored and typed search text when its own filter sync echoes back through the tab (M3)', async () => {
+        installUserSettings(saved({ Filters: { SearchText: 'expose', Traffic: 'Human' } }));
+        const nav = echoingNavigationStub();
+        const { component } = await render({}, nav);
+        expect(nav.UpdateTabQueryParams).toHaveBeenCalledWith('tab-1', { type: null, identity: null, traffic: 'Human', channel: null }, expect.anything());
+        expect(component.Filters).toMatchObject({ SearchText: 'expose', Traffic: 'Human' });
+        component.OnSearch('elena');
+        component.OnFilterValuesChange({ Traffic: null, EventType: null, IdentityConfidence: 'Verified', Channel: null });
+        expect(component.Filters).toMatchObject({ SearchText: 'elena', IdentityConfidence: 'Verified', Traffic: null });
+        expect(component.FilteredRows.map((r) => r.EventID)).toEqual(['e1']);
+        // External navigation is still a complete filter state.
+        nav.Emit({ channel: 'Web' });
+        expect(component.Filters).toMatchObject({ SearchText: '', IdentityConfidence: null, Channel: 'Web' });
+        // Search text never reaches the URL.
+        expect(JSON.stringify(nav.UpdateTabQueryParams.mock.calls)).not.toMatch(/expose|elena|"q"/);
+    });
+
+    it('gives each instance a unique inspector id and drops aria-controls while the inspector is collapsed (L3)', async () => {
+        installUserSettings();
+        const first = await render();
+        const id = (f: typeof first.fixture) => (Query(f, '[data-testid="vs-inspector"]') as HTMLElement).id;
+        const secondFixture = TestBed.createComponent(VisitorsResourceComponent); // a second instance, never initialized
+        const secondID = secondFixture.componentInstance.InspectorElementId;
+        secondFixture.destroy();
+        expect(id(first.fixture)).toBe(first.component.InspectorElementId);
+        expect(secondID).not.toBe(first.component.InspectorElementId);
+        const toggle = Query(first.fixture, '[data-testid="vs-inspector-toggle"]') as HTMLButtonElement;
+        expect(toggle.getAttribute('aria-controls')).toBe(id(first.fixture));
+        expect(splitter(first.fixture).getAttribute('aria-controls')).toBe(id(first.fixture));
+        toggle.click();
+        first.fixture.detectChanges();
+        expect(toggle.getAttribute('aria-controls')).toBeNull();
+    });
+
+    it('ends the drag on window blur and ignores moves from another pointer (L2)', async () => {
+        installUserSettings();
+        const { fixture, component } = await render();
+        splitter(fixture).dispatchEvent(pointerWithId('pointerdown', 800, 7));
+        window.dispatchEvent(pointerWithId('pointermove', 700, 9)); // a second pointer — ignored
+        expect(component.InspectorWidthPx).toBe(DEFAULT_INSPECTOR_WIDTH_PX);
+        window.dispatchEvent(pointerWithId('pointermove', 780, 7));
+        expect(component.InspectorWidthPx).toBe(DEFAULT_INSPECTOR_WIDTH_PX + 20);
+        window.dispatchEvent(pointerWithId('pointerup', 780, 9)); // another pointer's release does not end this drag
+        expect(component.IsResizingInspector).toBe(true);
+        window.dispatchEvent(new Event('blur'));
+        expect(component.IsResizingInspector).toBe(false);
+    });
+});
+
+/** A pointer event carrying a `pointerId` (jsdom has no PointerEvent constructor). */
+function pointerWithId(type: string, clientX: number, pointerId: number): PointerEvent {
+    const event = pointer(type, clientX);
+    Object.defineProperty(event, 'pointerId', { value: pointerId });
+    return event;
+}
+
+/**
+ * A navigation stub whose tab params live in a BehaviorSubject: `UpdateTabQueryParams` merges (null
+ * removes) and re-emits, so the component receives the echo of its own URL writes like in Explorer.
+ */
+function echoingNavigationStub() {
+    const params$ = new BehaviorSubject<Record<string, string>>({});
+    const merge = (_tabId: string, update: Record<string, string | null>): void => {
+        const next = { ...params$.value };
+        for (const [key, value] of Object.entries(update)) {
+            if (value == null) delete next[key];
+            else next[key] = value;
+        }
+        params$.next(next);
+    };
+    return {
+        ...createNavigationStub(),
+        ObserveTabQueryParams: vi.fn(() => params$.asObservable()),
+        UpdateTabQueryParams: vi.fn(merge),
+        Emit: (next: Record<string, string>) => params$.next(next),
+    };
+}

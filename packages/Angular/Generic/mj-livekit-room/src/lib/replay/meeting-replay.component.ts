@@ -82,6 +82,14 @@ export interface MeetingRecapAskAgentResult {
 /** Milliseconds per second conversion factor. */
 const MS_PER_SECOND = 1_000; // Time unit conversion: 1s = 1000ms
 
+/** Joins recap artifact labels as prose: `a`, `a and b`, `a, b and c`. */
+function joinRecapLabels(labels: readonly string[]): string {
+  if (labels.length <= 1) {
+    return labels[0] ?? 'notes';
+  }
+  return `${labels.slice(0, -1).join(', ')} and ${labels[labels.length - 1]}`;
+}
+
 interface TranscriptSegmentRow {
   ID: string;
   Sequence: number;
@@ -373,12 +381,7 @@ interface WhiteboardArtifactRow {
             @if (ExecutiveSummary?.trim()) {
               <p class="mj-mr__summary-text" data-testid="recap-summary-text">{{ ExecutiveSummary }}</p>
             } @else {
-              <p class="mj-mr__empty-card" data-testid="recap-summary-empty">
-                No executive summary was captured for this meeting yet.
-                @if (ShowAskAgent) {
-                  Ask {{ AgentName }} below to draft one from the transcript.
-                }
-              </p>
+              <p class="mj-mr__empty-card" data-testid="recap-summary-empty">{{ SummaryEmptyText }}</p>
             }
           </section>
         </ng-template>
@@ -1221,7 +1224,8 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
       RecordingProcessing: !this.HasRecording && this.recordingProcessing,
       RecordingMediaKind: this.Playlist.some((entry) => !this.IsAudioEntry(entry)) ? 'video' : 'audio',
       TranscriptID: this.TranscriptCues.length > 0 ? (this.ResolvedMeeting?.TranscriptID ?? null) : null,
-      HasNotes: this.TranscriptCues.length > 0 || this.DecisionItems.length > 0,
+      // Archived chat counts as notes: a meeting with chat but no media is "Notes only", never "No recording".
+      HasNotes: this.HasCapturedNotes,
       HasSummary: Boolean(this.ExecutiveSummary?.trim()),
       HasWhiteboard: this.SavedWhiteboards.length > 0,
     });
@@ -1248,16 +1252,77 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
     }
   }
 
-  /** Plain explanation for the notes-only layout. */
+  /** Whether the meeting left any text record: transcript, archived chat, or decisions/notes. */
+  public get HasCapturedNotes(): boolean {
+    return this.TranscriptCues.length > 0 || this.ChatMessages.length > 0 || this.DecisionItems.length > 0;
+  }
+
+  /** What the notes-only recap actually holds, in reading order (e.g. `['archived chat', 'notes']`). */
+  public get CapturedArtifactLabels(): string[] {
+    const labels: string[] = [];
+    if (this.TranscriptCues.length > 0) {
+      labels.push('the transcript');
+    }
+    if (this.ChatMessages.length > 0) {
+      labels.push('archived chat');
+    }
+    if (this.DecisionItems.length > 0 || this.ExecutiveSummary?.trim()) {
+      labels.push('notes');
+    }
+    if (this.SavedWhiteboards.length > 0) {
+      labels.push('saved whiteboards');
+    }
+    return labels;
+  }
+
+  /**
+   * Whether the recording's absence is KNOWN: the lookup succeeded and found no saved-but-unplayable segments. When the
+   * lookup failed, or segments exist that this player cannot play, the recap shows that honest notice instead and the
+   * notes-only banner must not contradict it by claiming there is no recording.
+   */
+  public get RecordingConfirmedAbsent(): boolean {
+    return !this.RecordingLookupError && this.UnplayableSegmentCount === 0;
+  }
+
+  /** Plain, honest explanation for the notes-only layout: names what WAS captured instead of claiming nothing was. */
   public get NotesOnlyExplanation(): string {
     switch (this.ArtifactReadiness.Kind) {
       case 'processing':
         return 'The recording is still processing. Notes, transcript and whiteboards are below; the video appears here once it is ready.';
       case 'notes_only':
-        return 'Notes only — this meeting was not recorded, so the recap is built from its notes, transcript and whiteboards.';
+        return this.capturedNotesSentence();
       default:
-        return 'No recording — nothing was captured for this meeting yet.';
+        return this.RecordingConfirmedAbsent
+          ? 'No recording — nothing was captured for this meeting yet.'
+          : 'No transcript, chat or notes were captured for this meeting.';
     }
+  }
+
+  /**
+   * "<what was captured> is/are available below", prefixed with "No audio or video recording — " only when the
+   * recording is {@link RecordingConfirmedAbsent known to be absent}.
+   */
+  private capturedNotesSentence(): string {
+    const labels = this.CapturedArtifactLabels;
+    const verb = labels.length === 1 && !labels[0].endsWith('s') ? 'is' : 'are';
+    const captured = `${joinRecapLabels(labels)} ${verb} available below.`;
+    if (this.RecordingConfirmedAbsent) {
+      return `No audio or video recording — ${captured}`;
+    }
+    return `${captured.charAt(0).toUpperCase()}${captured.slice(1)}`;
+  }
+
+  /**
+   * The Executive Summary card's empty state. It never points "below" (Ask lives in the side column) and never promises
+   * a transcript that does not exist.
+   */
+  public get SummaryEmptyText(): string {
+    if (!this.HasCapturedNotes) {
+      return 'No executive summary or transcript was captured for this meeting.';
+    }
+    return this.ShowAskAgent
+      ? `No executive summary was captured yet. Ask ${this.AgentName} to summarize this meeting.`
+      : 'No executive summary was captured yet.';
   }
 
   /** Meeting window (or end time) in the viewer's local zone. */

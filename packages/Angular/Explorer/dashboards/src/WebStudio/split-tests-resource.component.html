@@ -17,6 +17,9 @@
           [ValuePrimitive]="true" [ngModel]="SelectedTestID" (ValueChange)="OnTestSelected($event)" />
       }
       <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData()"></mj-refresh-button>
+      <button mjButton Variant="secondary" Size="sm" data-testid="st-open-test" [disabled]="!SelectedTest" (click)="OpenTestRecord()">
+        <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> Open test
+      </button>
       @if (CanTogglePause) {
         <button mjButton Variant="secondary" Size="sm" data-testid="st-pause" [disabled]="IsSaving" (click)="TogglePause()">
           @if (SelectedTest?.Status === 'Running') {
@@ -35,203 +38,14 @@
   </mj-page-header>
 
   <mj-page-body>
-    @if (IsLoading && !Analytics) {
-      <mj-loading text="Loading split tests..."></mj-loading>
-    } @else if (ErrorMessage) {
-      <mj-empty-state Variant="error" Icon="fa-solid fa-triangle-exclamation" Title="Split tests could not be loaded" [Message]="ErrorMessage"
-        ActionText="Retry" ActionIcon="fa-solid fa-rotate" (Action)="LoadData()" />
-    } @else if (!SelectedTest || !Analytics) {
+    @if (!IsLoading && !ErrorMessage && Tests.length === 0) {
       <mj-empty-state Icon="fa-solid fa-flask" Title="No split tests yet"
         Message="Split tests appear here once a page, email or prompt starts testing variants." />
     } @else {
-      <div class="st-body">
-        <!-- KPI row -->
-        <div class="st-kpis" data-testid="st-kpis">
-          <div class="st-kpi">
-            <span class="st-kpi-label">Assigned</span>
-            <span class="st-kpi-value" data-testid="st-kpi-assigned">{{ Analytics.TotalAssigned | number }}</span>
-            <span class="st-kpi-sub">{{ Analytics.Source === 'snapshot' ? 'from latest snapshot' : 'live from assignments' }}</span>
-          </div>
-          <div class="st-kpi">
-            <span class="st-kpi-label">Exposed</span>
-            <span class="st-kpi-value" data-testid="st-kpi-exposed">{{ Analytics.TotalExposed | number }}</span>
-            <span class="st-kpi-sub">{{ Percent(Analytics.TotalAssigned > 0 ? Analytics.TotalExposed / Analytics.TotalAssigned : null, 0) }} of assigned</span>
-          </div>
-          <div class="st-kpi">
-            <span class="st-kpi-label">Conversions</span>
-            <span class="st-kpi-value" data-testid="st-kpi-conversions">{{ Analytics.TotalConversions | number }}</span>
-            <span class="st-kpi-sub">{{ Analytics.PrimaryGoalName ?? 'No primary goal' }}</span>
-          </div>
-          <div class="st-kpi">
-            <span class="st-kpi-label">P({{ Analytics.ChallengerKey ?? 'B' }} beats {{ Analytics.ControlKey ?? 'A' }})</span>
-            <span class="st-kpi-value st-kpi-value--brand" data-testid="st-kpi-prob">{{ Percent(Analytics.ProbChallengerBeatsControl) }}</span>
-            <span class="st-kpi-sub">threshold {{ Percent(SelectedTest.ConfidenceThreshold, 0) }}</span>
-          </div>
-          <div class="st-kpi">
-            <span class="st-kpi-label">Guardrails</span>
-            <span class="st-kpi-value" data-testid="st-kpi-guardrails" [class.st-kpi-value--success]="Analytics.GuardrailsHealthy" [class.st-kpi-value--error]="!Analytics.GuardrailsHealthy">
-              {{ Analytics.GuardrailsHealthy ? 'Healthy' : 'Breached' }}
-            </span>
-            <span class="st-kpi-sub">{{ Analytics.Guardrails.length }} guardrail goal{{ Analytics.Guardrails.length === 1 ? '' : 's' }}</span>
-          </div>
-        </div>
-
-        <!-- Variants table -->
-        <section class="st-card" data-testid="st-variants-card">
-          <header class="st-card-header">
-            <div>
-              <h3 class="st-card-title">Variants</h3>
-              <p class="st-card-subtitle">MJ: Split Test Variants · {{ SelectedTest.PartitionStrategy }} · {{ BurnInLabel }}</p>
-            </div>
-            @if (Analytics.ExcludedMachineEventCount > 0) {
-              <span class="st-note"><i class="fa-solid fa-robot" aria-hidden="true"></i> {{ Analytics.ExcludedMachineEventCount }} machine events excluded</span>
-            }
-          </header>
-          <div class="st-table-wrap">
-            <table class="st-table">
-              <thead>
-                <tr>
-                  <th scope="col">Variant</th>
-                  <th scope="col" class="st-num">Traffic</th>
-                  <th scope="col" class="st-num">Assigned</th>
-                  <th scope="col" class="st-num">Exposed</th>
-                  <th scope="col" class="st-num">Conversions</th>
-                  <th scope="col" class="st-num">Conv. rate</th>
-                  <th scope="col" class="st-num">Lift vs {{ Analytics.ControlKey ?? 'A' }}</th>
-                  <th scope="col" class="st-num">95% credible interval</th>
-                  <th scope="col" class="st-num">P(best)</th>
-                </tr>
-              </thead>
-              <tbody>
-                @for (v of Analytics.Variants; track v.VariantID; let i = $index) {
-                  <tr data-testid="st-variant-row" [class.st-row--winner]="IsRecommendedWinner(v)">
-                    <td>
-                      <div class="st-variant">
-                        <span class="st-key" [attr.data-series]="i">{{ v.VariantKey }}</span>
-                        <div class="st-variant-text">
-                          <span class="st-variant-name">{{ v.Name }}</span>
-                          <span class="st-variant-sub">{{ v.IsControl ? 'Control' : v.IsHoldout ? 'Holdout' : 'Treatment' }} · key {{ v.VariantKey }}</span>
-                        </div>
-                      </div>
-                    </td>
-                    <td class="st-num">{{ Percent(v.TrafficShare, 0) }}</td>
-                    <td class="st-num">{{ v.Assigned | number }}</td>
-                    <td class="st-num">{{ v.Exposed | number }}</td>
-                    <td class="st-num">{{ v.Conversions | number }}</td>
-                    <td class="st-num st-strong">{{ Percent(v.ConversionRate, 2) }}</td>
-                    <td class="st-num" [class.st-pos]="(v.LiftVsControl ?? 0) > 0" [class.st-neg]="(v.LiftVsControl ?? 0) < 0">{{ v.IsControl ? '—' : Lift(v.LiftVsControl) }}</td>
-                    <td class="st-num st-mono">[{{ Percent(v.CredibleLow, 1) }}, {{ Percent(v.CredibleHigh, 1) }}]</td>
-                    <td class="st-num st-strong">{{ Percent(v.ProbBeatBest) }}</td>
-                  </tr>
-                }
-              </tbody>
-            </table>
-          </div>
-        </section>
-
-        <div class="st-bottom">
-          <!-- Cumulative conversion rate -->
-          <section class="st-card" data-testid="st-line-card">
-            <header class="st-card-header">
-              <div>
-                <h3 class="st-card-title">Cumulative conversion rate</h3>
-                <p class="st-card-subtitle">{{ Analytics.PrimaryGoalName }} · daily, UTC</p>
-              </div>
-              @if (LineChart) {
-                <div class="st-legend">
-                  @for (s of LineChart.Series; track s.Key) {
-                    <span class="st-legend-item"><span class="st-legend-swatch" [attr.data-series]="s.Index"></span>{{ s.Label }}</span>
-                  }
-                </div>
-              }
-            </header>
-            @if (LineChart) {
-              <svg class="st-chart" data-testid="st-line-chart" [attr.viewBox]="'0 0 ' + LineChart.Width + ' ' + LineChart.Height" role="img"
-                aria-label="Cumulative conversion rate by day for each variant" preserveAspectRatio="xMidYMid meet">
-                @for (t of LineChart.YTicks; track $index) {
-                  <line class="st-grid" [attr.x1]="LineChart.PlotLeft" [attr.x2]="LineChart.PlotRight" [attr.y1]="t.Position" [attr.y2]="t.Position" />
-                  <text class="st-axis-label" [attr.x]="LineChart.PlotLeft - 6" [attr.y]="t.Position + 3" text-anchor="end">{{ t.Label }}</text>
-                }
-                @for (t of LineChart.XTicks; track $index) {
-                  <text class="st-axis-label" [attr.x]="t.Position" [attr.y]="LineChart.PlotBottom + 16" text-anchor="middle">{{ t.Label }}</text>
-                }
-                @for (s of LineChart.Series; track s.Key) {
-                  <path class="st-line" [attr.data-series]="s.Index" [attr.d]="s.Path" />
-                  <circle class="st-dot" [attr.data-series]="s.Index" [attr.cx]="s.EndX" [attr.cy]="s.EndY" r="3.5" />
-                  <text class="st-end-label" [attr.data-series]="s.Index" [attr.x]="s.EndX + 8" [attr.y]="s.EndLabelY + 4">{{ s.Key }} {{ s.EndLabel }}</text>
-                }
-              </svg>
-            } @else {
-              <mj-empty-state Size="compact" Icon="fa-solid fa-chart-line" Title="No daily data yet"
-                Message="The chart fills in as assigned visitors are exposed and convert." />
-            }
-          </section>
-
-          <div class="st-col">
-            <!-- Posterior interval -->
-            <section class="st-card" data-testid="st-interval-card">
-              <header class="st-card-header">
-                <div>
-                  <h3 class="st-card-title">Posterior · 95% credible interval</h3>
-                  <p class="st-card-subtitle">Beta-Binomial posterior of each arm's conversion rate</p>
-                </div>
-                <span class="st-pval" data-testid="st-pvalue">p = {{ Analytics.ChallengerPValue != null ? Analytics.ChallengerPValue.toFixed(3) : '—' }}</span>
-              </header>
-              @if (IntervalChart) {
-                <svg class="st-chart" data-testid="st-interval-chart" [attr.viewBox]="'0 0 ' + IntervalChart.Width + ' ' + IntervalChart.Height" role="img"
-                  aria-label="95% credible interval of each variant's conversion rate" preserveAspectRatio="xMidYMid meet">
-                  @for (t of IntervalChart.Ticks; track $index) {
-                    <line class="st-grid" [attr.x1]="t.Position" [attr.x2]="t.Position" [attr.y1]="0" [attr.y2]="IntervalChart.AxisY" />
-                    <text class="st-axis-label" [attr.x]="t.Position" [attr.y]="IntervalChart.AxisY + 16" text-anchor="middle">{{ t.Label }}</text>
-                  }
-                  @for (r of IntervalChart.Rows; track r.Key) {
-                    <text class="st-row-label" [attr.x]="IntervalChart.PlotLeft - 12" [attr.y]="r.Y + 4" text-anchor="end">{{ r.Label }}</text>
-                    <line class="st-whisker" [attr.data-series]="r.Index" [attr.x1]="r.LowX" [attr.x2]="r.HighX" [attr.y1]="r.Y" [attr.y2]="r.Y" />
-                    <line class="st-whisker-cap" [attr.data-series]="r.Index" [attr.x1]="r.LowX" [attr.x2]="r.LowX" [attr.y1]="r.Y - 6" [attr.y2]="r.Y + 6" />
-                    <line class="st-whisker-cap" [attr.data-series]="r.Index" [attr.x1]="r.HighX" [attr.x2]="r.HighX" [attr.y1]="r.Y - 6" [attr.y2]="r.Y + 6" />
-                    <circle class="st-dot" [attr.data-series]="r.Index" [attr.cx]="r.PointX" [attr.cy]="r.Y" r="5" />
-                    <text class="st-point-label" [attr.x]="r.PointX" [attr.y]="r.Y - 10" text-anchor="middle">{{ r.PointLabel }}</text>
-                  }
-                </svg>
-              }
-            </section>
-
-            <!-- Guardrails -->
-            <section class="st-card" data-testid="st-guardrails-card">
-              <header class="st-card-header">
-                <div>
-                  <h3 class="st-card-title">Guardrail goals</h3>
-                  <p class="st-card-subtitle">Kill thresholds evaluated per arm</p>
-                </div>
-                <span class="st-pill" [class.st-pill--success]="Analytics.GuardrailsHealthy" [class.st-pill--error]="!Analytics.GuardrailsHealthy">
-                  {{ Analytics.GuardrailsHealthy ? 'Healthy' : 'Breached' }}
-                </span>
-              </header>
-              @if (Analytics.Guardrails.length > 0) {
-                <ul class="st-guardrails">
-                  @for (g of Analytics.Guardrails; track g.GoalID) {
-                    <li class="st-guardrail" data-testid="st-guardrail">
-                      <div class="st-guardrail-head">
-                        <span class="st-guardrail-name">{{ g.Name }}</span>
-                        <span class="st-guardrail-status" [class.st-guardrail-status--ok]="g.Status === 'Within limit'"
-                          [class.st-guardrail-status--bad]="g.Status === 'Breached'">{{ g.Status }}</span>
-                      </div>
-                      <div class="st-guardrail-meta">
-                        {{ g.Direction === 'Minimize' ? 'Kill above' : 'Kill below' }} {{ Percent(g.Threshold, 1) }} ·
-                        @for (a of g.Arms; track a.VariantKey; let last = $last) {
-                          <span [class.st-neg]="a.Breached">{{ a.VariantKey }} {{ Percent(a.Rate, 2) }}</span>@if (!last) { <span> · </span> }
-                        }
-                      </div>
-                    </li>
-                  }
-                </ul>
-              } @else {
-                <p class="st-muted">No guardrail goals on this test.</p>
-              }
-            </section>
-          </div>
-        </div>
-      </div>
+      <mj-split-test-analytics [Test]="SelectedTest" [Analytics]="Analytics" [Loading]="IsLoading" [ErrorMessage]="ErrorMessage"
+        [Provider]="ProviderToUse" (RetryRequested)="LoadData()"
+        [ChartLayout]="ChartLayout" (ChartLayoutChange)="OnChartLayoutChange($event)"
+        [CollapsedPanels]="CollapsedPanels" (CollapsedPanelsChange)="OnCollapsedPanelsChange($event)" />
     }
   </mj-page-body>
 </mj-page-layout>

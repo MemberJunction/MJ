@@ -71,6 +71,8 @@ export interface IBlockDefinition {
     DisplayName: string;
     Description?: string;
     Category: BlockCategory;
+    /** Optional CSS icon class shown in the editor palette (for example `fa-solid fa-calendar`). */
+    Icon?: string;
     /** Alternate names resolved to this type (for example `HeroBanner`). */
     Aliases?: readonly string[];
     Props: Readonly<Record<string, BlockPropSchema>>;
@@ -78,6 +80,8 @@ export interface IBlockDefinition {
     AcceptsChildren?: boolean;
     /** Set when the block hydrates as a lazy island. */
     Island?: IslandKind;
+    /** When true, existing blocks still validate/render, but editors omit the block from the "Add a block" palette. */
+    Deprecated?: boolean;
     /** Produces SSR HTML. Must escape everything it interpolates (use the helpers in this package). */
     Render(context: BlockRenderContext): string;
 }
@@ -125,6 +129,12 @@ export interface IslandMarkupInput {
     SlotText?: string | null;
     /** Non-secret JSON config serialized into `data-island-config`. */
     Config?: PageJsonObject | null;
+    /** When true, `Config` was already sanitized against its typed {@link BlockPropSchema} (preserves safe HTML props). */
+    ConfigAlreadySanitized?: boolean;
+    /** Optional canonical external widget code stamped as `data-island-widget-code`. */
+    WidgetCode?: string | null;
+    /** Optional default conversion beacon event type stamped as `data-island-conversion-event`. */
+    ConversionEventType?: string | null;
     /** Accessible SSR fallback content (already-escaped HTML). */
     FallbackHtml: string;
 }
@@ -136,11 +146,38 @@ export const DEFAULT_HTML_PROP_MAX_LENGTH = 100_000; // ResourceGuard: ~100KB of
 /** Default max items for list props. */
 export const DEFAULT_PROP_MAX_ITEMS = 50; // ResourceGuard: bounds list props (FAQ items, stats, links) per block
 /** Longest accepted block type or alias name. */
-const MAX_BLOCK_TYPE_LENGTH = 64; // ResourceGuard: type names are short identifiers
+export const MAX_BLOCK_TYPE_LENGTH = 64; // ResourceGuard: type names are short identifiers
 
 const BLOCK_TYPE_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const CUSTOM_ELEMENT_PATTERN = /^[a-z][a-z0-9]*-[a-z0-9-]*$/;
 const ISLAND_RESOURCE_KEY_PATTERN = /^[A-Za-z0-9_\-:.]{1,128}$/;
+const ISLAND_CONVERSION_EVENT_PATTERN = /^[A-Za-z0-9 _-]{1,50}$/;
+
+const VALID_BLOCK_PROP_KIND_SET = new Set<string>([
+    'string', 'text', 'html', 'url', 'image-url', 'number', 'boolean', 'enum', 'string-list', 'object-list', 'json',
+]);
+const VALID_BLOCK_CATEGORY_SET = new Set<string>(['layout', 'content', 'conversion', 'embed', 'navigation']);
+const VALID_ISLAND_KIND_SET = new Set<string>(['form', 'checkout', 'widget', 'custom']);
+
+/** True when `value` is a valid kebab-case block type identifier within the length bound. */
+export function IsValidBlockType(value: string | null | undefined): value is string {
+    return typeof value === 'string' && value.length <= MAX_BLOCK_TYPE_LENGTH && BLOCK_TYPE_PATTERN.test(value);
+}
+
+/** True when `value` is one of the declared {@link BlockPropKind} values. */
+export function IsValidBlockPropKind(value: string | null | undefined): value is BlockPropKind {
+    return typeof value === 'string' && VALID_BLOCK_PROP_KIND_SET.has(value);
+}
+
+/** True when `value` is one of the declared {@link BlockCategory} values. */
+export function IsValidBlockCategory(value: string | null | undefined): value is BlockCategory {
+    return typeof value === 'string' && VALID_BLOCK_CATEGORY_SET.has(value);
+}
+
+/** True when `value` is one of the declared {@link IslandKind} values. */
+export function IsValidIslandKind(value: string | null | undefined): value is IslandKind {
+    return typeof value === 'string' && VALID_ISLAND_KIND_SET.has(value);
+}
 /** Longest custom-island fallback/slot text carried into island markup. */
 export const MAX_ISLAND_SLOT_TEXT_LENGTH = 300; // Matches the custom-island FallbackText prop limit
 
@@ -462,7 +499,7 @@ function sanitizePropsAgainstSchema(schemas: Readonly<Record<string, BlockPropSc
         if (value === undefined || value === null) {
             continue;
         }
-        const sanitized = sanitizePropValue(schema, value);
+        const sanitized = SanitizePropValue(schema, value);
         if (sanitized !== undefined) {
             clean[name] = sanitized;
         }
@@ -470,7 +507,8 @@ function sanitizePropsAgainstSchema(schemas: Readonly<Record<string, BlockPropSc
     return clean;
 }
 
-function sanitizePropValue(schema: BlockPropSchema, value: PageJsonValue): PageJsonValue | undefined {
+/** Sanitizes one prop value according to its declared {@link BlockPropSchema}. */
+export function SanitizePropValue(schema: BlockPropSchema, value: PageJsonValue): PageJsonValue | undefined {
     switch (schema.Kind) {
         case 'string':
         case 'text':
@@ -555,6 +593,7 @@ export function RenderIslandMarkup(input: IslandMarkupInput, allowedOrigins: rea
         'data-island-lazy="intersection"',
         'data-island-state="pending"',
         `data-island-id="${EscapeAttribute(input.BlockID)}"`,
+        `data-island-block-id="${EscapeAttribute(input.BlockID)}"`,
     ];
     const src = input.Src ? SanitizeUrl(input.Src, { AllowContactSchemes: false }) : null;
     if (src && IsIslandSourceAllowed(src, allowedOrigins)) {
@@ -574,8 +613,16 @@ export function RenderIslandMarkup(input: IslandMarkupInput, allowedOrigins: rea
     if (slotText) {
         attrs.push(`data-island-slot-text="${EscapeAttribute(slotText.slice(0, MAX_ISLAND_SLOT_TEXT_LENGTH))}"`);
     }
+    if (input.WidgetCode && IsValidBlockType(input.WidgetCode)) {
+        attrs.push(`data-island-widget-code="${EscapeAttribute(input.WidgetCode)}"`);
+    }
+    const convEvent = input.ConversionEventType?.trim();
+    if (convEvent && ISLAND_CONVERSION_EVENT_PATTERN.test(convEvent)) {
+        attrs.push(`data-island-conversion-event="${EscapeAttribute(convEvent)}"`);
+    }
     if (input.Config && Object.keys(input.Config).length > 0) {
-        attrs.push(`data-island-config="${EscapeAttribute(JSON.stringify(SanitizeJsonValue(input.Config)))}"`);
+        const serializedConfig = input.ConfigAlreadySanitized ? input.Config : SanitizeJsonValue(input.Config);
+        attrs.push(`data-island-config="${EscapeAttribute(JSON.stringify(serializedConfig))}"`);
     }
     return `<mj-page-island ${attrs.join(' ')}><div class="mjp-island-fallback">${input.FallbackHtml}</div></mj-page-island>`;
 }

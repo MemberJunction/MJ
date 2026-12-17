@@ -63,7 +63,27 @@ const state = vi.hoisted(() => ({
     nextIdSeq: 1,
     failDomainSave: false,
     failInviteRollbackSave: false,
+    /** Calls on the isolated provider each redemption runs its transaction on (MJ-132). */
+    transactionCalls: [] as string[],
 }));
+
+/**
+ * The guarded consume (`spConsumeMagicLinkInvite`): spends one use of an eligible invite and
+ * returns its row, or returns no row. A redemption runs it on its isolated provider (MJ-132).
+ */
+const consumeInviteRow = vi.hoisted(() => (params?: unknown[]): Array<{ ID: string }> => {
+    const inviteId = String(params?.[0] ?? '');
+    const invite = state.invites.find((i) => i.ID === inviteId);
+    if (!invite || invite.Status !== 'Active' || invite.UseCount >= invite.MaxUses || invite.ExpiresAt.getTime() <= Date.now()) {
+        return [];
+    }
+    invite.UseCount += 1;
+    invite.ConsumedAt = new Date();
+    if (invite.UseCount >= invite.MaxUses) {
+        invite.Status = 'Consumed';
+    }
+    return [{ ID: invite.ID }];
+});
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core')>();
@@ -107,19 +127,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
         BuildParameterPlaceholder: (idx: number) => `@p${idx}`,
         Roles: state.roles,
         Applications: state.applications,
-        ExecuteSQL: async <T>(_sql: string, params?: unknown[]): Promise<T[]> => {
-            const inviteId = String(params?.[0] ?? '');
-            const invite = state.invites.find((i) => i.ID === inviteId);
-            if (!invite || invite.Status !== 'Active' || invite.UseCount >= invite.MaxUses || invite.ExpiresAt.getTime() <= Date.now()) {
-                return [];
-            }
-            invite.UseCount += 1;
-            invite.ConsumedAt = new Date();
-            if (invite.UseCount >= invite.MaxUses) {
-                invite.Status = 'Consumed';
-            }
-            return [{ ID: invite.ID } as T];
-        },
+        ExecuteSQL: async <T>(_sql: string, params?: unknown[]): Promise<T[]> => consumeInviteRow(params) as unknown as T[],
         GetEntityObject: async <T>(entityName: string): Promise<T> => {
             if (entityName === 'MJ: Magic Link Invites') {
                 const copyInviteFields = (src: StoredInviteRow): Partial<StoredInviteRow> => ({
@@ -268,10 +276,27 @@ vi.mock('../../config.js', () => ({
     },
 }));
 
+// A redemption provisions and consumes in one transaction on an isolated provider (MJ-132).
+// Anonymous redemptions write nothing but the consume, so this fake only has to run it.
 vi.mock('../../isolatedProvider.js', () => ({
-    CreateIsolatedProvider: async () => {
-        throw new Error('isolated provider not required in mocked Phase 6 test');
-    },
+    CreateIsolatedProvider: async () => ({
+        PlatformKey: 'mssql',
+        MJCoreSchemaName: '__mj',
+        Dialect: {
+            ProcedureCallSyntax: (_schema: string, name: string) => `EXEC ${name}`,
+        },
+        BuildParameterPlaceholder: (idx: number) => `@p${idx}`,
+        TransactionDepth: 0,
+        BeginTransaction: async () => { state.transactionCalls.push('begin'); },
+        CommitTransaction: async () => { state.transactionCalls.push('commit'); },
+        RollbackTransaction: async () => { state.transactionCalls.push('rollback'); },
+        ResetTransactionState: async () => undefined,
+        ReleaseIndependentInstance: async () => { state.transactionCalls.push('release'); },
+        ExecuteSQL: async <T>(_sql: string, params?: unknown[]): Promise<T[]> => {
+            state.transactionCalls.push('consume');
+            return consumeInviteRow(params) as unknown as T[];
+        },
+    }),
 }));
 
 import { createServer } from 'node:http';
@@ -355,7 +380,7 @@ describe('MagicLink Phase 6 pure helpers (anonymous-embed, AllowedDomains, Redir
             ResourceID: RESOURCE_ID,
         });
         expect(missingDomains.Ok).toBe(false);
-        if (!missingDomains.Ok) {
+        if (missingDomains.Ok === false) {
             expect(missingDomains.ErrorCode).toBe('invalid_allowed_domain');
         }
 
@@ -438,6 +463,7 @@ describe('MagicLinkService Phase 6 (MintAnonymousResourceInvite, domain enforcem
         state.redemptions = [];
         state.failDomainSave = false;
         state.failInviteRollbackSave = false;
+        state.transactionCalls = [];
         state.cachedUsers = [
             {
                 ID: 'owner-user-1',
@@ -560,6 +586,8 @@ describe('MagicLinkService Phase 6 (MintAnonymousResourceInvite, domain enforcem
         const rejectedMissing = await service.RedeemInvite(created.rawToken!, { ipAddress: '198.51.100.12' });
         expect(rejectedMissing.success).toBe(false);
         expect(rejectedMissing.errorCode).toBe('domain_not_allowed');
+        // A framing rejection happens before the redemption transaction opens.
+        expect(state.transactionCalls).toEqual([]);
 
         // Redemption when Origin is omitted but Referer matches allowed domain succeeds
         const acceptedViaReferer = await service.RedeemInvite(created.rawToken!, {
@@ -568,6 +596,8 @@ describe('MagicLinkService Phase 6 (MintAnonymousResourceInvite, domain enforcem
         });
         expect(acceptedViaReferer.success).toBe(true);
         expect(state.invites[0]?.UseCount).toBe(1);
+        // The use is spent inside the redemption transaction, which commits (MJ-132).
+        expect(state.transactionCalls).toEqual(['begin', 'consume', 'commit', 'release']);
 
         // Redemption from allowed Origin succeeds and returns resolved redirectPath + CSP frame-ancestors
         const accepted = await service.RedeemInvite(created.rawToken!, {

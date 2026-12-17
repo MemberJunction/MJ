@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (635 classes)
+// @memberjunction/core-entities (636 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -490,6 +490,7 @@ import {
     MJPageDomainEntity,
     MJPageEntity,
     MJPageVersionEntity,
+    MJPageWidgetTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
@@ -832,7 +833,7 @@ import {
     RubricEngineBase,
 } from '@memberjunction/rubrics-base';
 
-// @memberjunction/ng-core-entity-forms (89 classes)
+// @memberjunction/ng-core-entity-forms (93 classes)
 import {
     AIAgentCategoryHeaderPanel,
     AIAgentCategoryHierarchyPanel,
@@ -872,6 +873,8 @@ import {
     MJAIPromptRunFormComponentExtended,
     MJActionExecutionLogFormComponentExtended,
     MJActionFormComponentExtended,
+    MJBrandKitFormComponentExtended,
+    MJBrandKitFormPolicy,
     MJContentItemFormComponentExtended,
     MJContentSourceFormComponentExtended,
     MJEntityActionFormComponentExtended,
@@ -889,6 +892,8 @@ import {
     MJRubricScaleFormComponentExtended,
     MJRubricScaleLevelFormComponentExtended,
     MJRubricVersionFormComponentExtended,
+    MJSplitTestFormComponentExtended,
+    MJSplitTestFormPolicy,
     MJTemplateFormComponentExtended,
     MJTestFormComponentExtended,
     MJTestRubricFormComponentExtended,
@@ -930,7 +935,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (146 classes)
+// @memberjunction/ng-dashboards (150 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -1074,6 +1079,10 @@ import {
     VideoStudioProductionsResourceComponent,
     VisitorsResourceComponent,
     VisualizeResourceComponent,
+    WebStudioBrandKitsWidgetComponent,
+    WebStudioPagesWidgetComponent,
+    WebStudioSplitTestsWidgetComponent,
+    WebStudioVisitorsWidgetComponent,
     WorkQueueDashboardComponent,
     WorkflowRunsResourceComponent,
     WorkflowsDashboardComponent,
@@ -1578,6 +1587,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJPageDomainEntity,
     MJPageEntity,
     MJPageVersionEntity,
+    MJPageWidgetTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
@@ -1712,11 +1722,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
-    MJUserNotificationPreferenceEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJUserNotificationPreferenceEntity,
     MJUserNotificationTypeEntity,
     MJUserRecordLogEntity,
     MJUserRoleEntity,
@@ -1892,6 +1902,8 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJAIPromptRunFormComponentExtended,
     MJActionExecutionLogFormComponentExtended,
     MJActionFormComponentExtended,
+    MJBrandKitFormComponentExtended,
+    MJBrandKitFormPolicy,
     MJContentItemFormComponentExtended,
     MJContentSourceFormComponentExtended,
     MJEntityActionFormComponentExtended,
@@ -1909,18 +1921,20 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJRubricScaleFormComponentExtended,
     MJRubricScaleLevelFormComponentExtended,
     MJRubricVersionFormComponentExtended,
+    MJSplitTestFormComponentExtended,
+    MJSplitTestFormPolicy,
     MJTemplateFormComponentExtended,
     MJTestFormComponentExtended,
     MJTestRubricFormComponentExtended,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     MJTestRunFeedbackFormComponentExtended,
     MJTestRunFormComponentExtended,
     MJTestSuiteFormComponentExtended,
     MJTestSuiteRunFormComponentExtended,
     MLModelFormComponentExtended,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     MLModelFormPolicy,
     ProjectHierarchyPanel,
     QueryCategoryHierarchyPanel,
@@ -2090,6 +2104,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     VideoStudioProductionsResourceComponent,
     VisitorsResourceComponent,
     VisualizeResourceComponent,
+    WebStudioBrandKitsWidgetComponent,
+    WebStudioPagesWidgetComponent,
+    WebStudioSplitTestsWidgetComponent,
+    WebStudioVisitorsWidgetComponent,
     WorkQueueDashboardComponent,
     WorkflowRunsResourceComponent,
     WorkflowsDashboardComponent,
@@ -2121,7 +2139,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 985;
+export const CLASS_REGISTRATIONS_COUNT = 994;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

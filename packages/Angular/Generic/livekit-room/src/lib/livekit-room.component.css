@@ -140,6 +140,52 @@
 .lk-room__pill--ai:hover {
   background: color-mix(in srgb, var(--lk-ai-accent) 28%, transparent);
 }
+/* The pill sits on the always-dark stage scrim, so its label uses the stage text colour in BOTH themes. */
+.lk-room__pill-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--lk-stage-text);
+}
+/* The agent's live visual state as a leading dot on the AI presence pill (ShowAgentState). */
+.lk-room__pill-state {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--mj-radius-full);
+  background: var(--lk-stage-text-muted);
+}
+.lk-room__pill-state--listening {
+  background: var(--mj-status-success);
+}
+.lk-room__pill-state--thinking {
+  background: var(--mj-status-warning);
+  animation: lk-pill-state-pulse 1.2s ease-in-out infinite;
+}
+.lk-room__pill-state--speaking {
+  background: var(--lk-ai-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--lk-ai-accent) 35%, transparent);
+  animation: lk-pill-state-pulse 0.9s ease-in-out infinite;
+}
+@keyframes lk-pill-state-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lk-room__pill-state {
+    animation: none;
+  }
+}
+/* The diagnostics (Stats) trigger matches the translucent top-bar pills in both themes: it reads the
+   --lk-diag-toggle-* properties the drawer exposes instead of its light-surface defaults. */
+.lk-room__top-right {
+  --lk-diag-toggle-bg: var(--lk-pill-bg);
+  --lk-diag-toggle-bg-hover: var(--lk-pill-bg-hover);
+  --lk-diag-toggle-border: var(--lk-stage-border);
+  --lk-diag-toggle-text: var(--lk-stage-text-muted);
+  --lk-diag-toggle-text-hover: var(--lk-stage-text);
+}
 /* Stage | Whiteboard switcher. */
 .lk-room__mode-switch {
   display: inline-flex;
@@ -264,7 +310,7 @@
 }
 .lk-room__ptt-badge {
   position: absolute;
-  bottom: 76px;
+  bottom: 12px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 35;
@@ -282,13 +328,24 @@
 }
 
 /* ── Body & stage ─────────────────────────────────────── */
-/* The stage owns the full room height (>= 85% of the viewport in immersive mode): the top bar and the dock float over
-   it instead of consuming layout boxes. */
+/* The top bar floats over the stage; the body only reserves the host's optional top-bar clearance. */
 .lk-room__body {
   flex: 1;
   display: flex;
   min-height: 0;
   padding-top: var(--lk-topbar-clearance, 0px);
+}
+/* The stage column stacks the stage over its own bottom bands (captions, then the dock). The dock is a flex item in
+   flow, never an overlay, so its band grows with it when its controls wrap to a second row (narrow viewports, drawer
+   open) and the stage — the positioned box <mj-media-stage> fills with inset: 0 — shrinks to match. No tile, AI tile
+   action, whiteboard status bar or picture-in-picture box can ever sit under the dock, with no pixel clearance to
+   keep in sync with the dock's height. */
+.lk-room__stage-col {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
 }
 .lk-room__stage {
   position: relative;
@@ -296,6 +353,7 @@
   flex-direction: column;
   flex: 1;
   min-width: 0;
+  min-height: 0;
   padding: calc(var(--lk-topbar-height, 48px) + 8px) 14px 8px;
   overflow: hidden;
 }
@@ -339,10 +397,11 @@
     transform: translateY(0) scale(1);
   }
 }
+/* Captions sit in their own band between the stage and the dock, outside the stage box, so picture-in-picture boxes
+   (which stack from the stage's bottom-right corner) never cover them. */
 .lk-room__captions-dock {
-  margin-top: 10px;
   flex-shrink: 0;
-  z-index: 20;
+  padding: 0 14px;
 }
 /* ── The one coordinated right drawer ─────────────────── */
 /* On desktop the drawer starts BELOW the floating top bar (its height plus a gap), and stacks above it, so the top
@@ -586,23 +645,15 @@
 }
 
 /* ── The single floating dock ──────────────────────────── */
-/* The footer is a transparent band the dock pill floats in; it stays in flow (not absolutely positioned) so the stage
-   never hides under it and the popovers anchor to it. It sets no stacking context (see popover-stacking.test.ts). */
-/* The dock floats over the bottom of the stage; only the dock itself takes pointer events. */
+/* The footer is the stage column's bottom band: transparent around the dock pill, in flow below the stage (never over
+   it), and the anchor the dock popovers open above (bottom: calc(100% + 6px)). Positioned without a z-index, it sets no
+   stacking context (see popover-stacking.test.ts), so the popovers still paint above the host's floating toolbars. */
 .lk-room__footer {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  /* Deliberately no stacking order of its own: a positioned footer after the stage already paints above it, and a
-     stacking context here would trap the dock popovers under the host's floating toolbars. */
+  position: relative;
+  flex-shrink: 0;
   display: flex;
   justify-content: center;
   padding: 4px 14px 12px;
-  pointer-events: none;
-}
-.lk-room__footer > * {
-  pointer-events: auto;
 }
 .lk-room__dock {
   display: flex;
@@ -946,11 +997,6 @@
 }
 
 /* Narrow screens: the one drawer becomes a full-width sheet over the stage instead of squeezing it to a sliver. */
-@media (min-width: 768px) {
-  .lk-room--panel-open .lk-room__footer {
-    right: 374px;
-  }
-}
 @media (max-width: 767px) {
   .lk-room__panel {
     position: absolute;

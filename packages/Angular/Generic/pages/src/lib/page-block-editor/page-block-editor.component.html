@@ -13,7 +13,7 @@
             [attr.data-block-type]="option.Type"
             data-testid="pbe-palette-item"
             (click)="AddBlock(option.Type)">
-            <i class="fa-solid fa-plus" aria-hidden="true"></i>
+            <i [class]="option.Icon || 'fa-solid fa-plus'" aria-hidden="true"></i>
             <span>{{ option.DisplayName }}</span>
           </button>
         }
@@ -65,6 +65,10 @@
     @if (SelectedBlock; as block) {
       <section class="pbe-card" aria-label="Block properties" data-testid="pbe-props">
         <h3 class="pbe-section-title"><i class="fa-solid fa-sliders" aria-hidden="true"></i> {{ BlockDisplayName(block) }} properties</h3>
+        <div class="pbe-widget-config-host" [hidden]="!HasCustomConfigDriver" data-testid="pbe-widget-config-host">
+          <ng-container #widgetConfigHost></ng-container>
+        </div>
+        @if (!HasCustomConfigDriver) {
         @if (!SelectedDefinition) {
           <p class="pbe-muted">Block type "{{ block.Type }}" is not registered, so its props cannot be edited.</p>
         }
@@ -203,6 +207,7 @@
               <p class="pbe-help">{{ field.Description }}</p>
             }
           </div>
+        }
         }
       </section>
     }

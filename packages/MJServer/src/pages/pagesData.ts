@@ -11,9 +11,15 @@ import type {
     MJPageDomainEntity,
     MJPageEntity,
     MJPageVersionEntity,
+    MJPageWidgetTypeEntity,
     MJSplitTestVariantEntity,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import {
+    BlockRegistry,
+    BuildBlockRegistryWithWidgets,
+    type PageWidgetTypeDefinition,
+} from '@memberjunction/public-pages-core';
 import type { PublicEndpointRowProjection } from '../publicEdge/PublicEndpointResolver.js';
 import { InvalidateDirectSqlEntityCaches } from '../visitors/CoreVisitorService.js';
 import { EmitDirectEngagementEventCreated } from '../visitors/EngagementEventService.js';
@@ -44,6 +50,64 @@ const PUBLIC_ENDPOINT_FIELDS = [
     'Status', 'AllowAnyOrigin', 'AllowedOrigins', 'AllowedFrameDomains', 'RequireTurnstile', 'Configuration',
 ];
 
+/** Columns read for active external widget types (`MJ: Page Widget Types`). */
+const PAGE_WIDGET_TYPE_FIELDS: readonly (keyof MJPageWidgetTypeEntity)[] = [
+    'ID', 'Code', 'DisplayName', 'Description', 'Category', 'Icon', 'IslandKind',
+    'IslandScriptPath', 'CustomElementTag', 'PropsSchemaJSON', 'DefaultPropsJSON',
+    'ConfigDriverClass', 'ConversionEventType', 'Aliases', 'PackageName', 'Status',
+];
+
+/** Projection of one `MJ: Page Widget Types` row returned by `ResultType: 'simple'`. */
+type PageWidgetTypeRowProjection = Pick<
+    MJPageWidgetTypeEntity,
+    | 'ID'
+    | 'Code'
+    | 'DisplayName'
+    | 'Description'
+    | 'Category'
+    | 'Icon'
+    | 'IslandKind'
+    | 'IslandScriptPath'
+    | 'CustomElementTag'
+    | 'PropsSchemaJSON'
+    | 'DefaultPropsJSON'
+    | 'ConfigDriverClass'
+    | 'ConversionEventType'
+    | 'Aliases'
+    | 'PackageName'
+    | 'Status'
+>;
+
+interface CachedWidgetTypesEntry {
+    Epoch: number;
+    ProviderGeneration: number;
+    ExpiresAt: number;
+    Widgets: readonly Readonly<PageWidgetTypeDefinition>[];
+}
+
+interface ProviderWidgetTypesCache {
+    Generation: number;
+    Active?: CachedWidgetTypesEntry;
+    Renderable?: CachedWidgetTypesEntry;
+}
+
+/** Per-provider WeakMap cache for `MJ: Page Widget Types` rows (GC'd with per-request providers). */
+const widgetTypesCacheByProvider = new WeakMap<PagesDataProvider, ProviderWidgetTypesCache>();
+let widgetTypesCacheEpoch = 0;
+
+function getOrCreateProviderWidgetCache(provider: PagesDataProvider): ProviderWidgetTypesCache {
+    let entry = widgetTypesCacheByProvider.get(provider);
+    if (!entry) {
+        entry = { Generation: 0 };
+        widgetTypesCacheByProvider.set(provider, entry);
+    }
+    return entry;
+}
+
+function cloneWidgetDefinitions(widgets: readonly Readonly<PageWidgetTypeDefinition>[]): PageWidgetTypeDefinition[] {
+    return widgets.map((w) => ({ ...w }));
+}
+
 /** Fields written for one engagement event. */
 export interface PageEngagementEventInput {
     EventType: MJEngagementEventEntity['EventType'];
@@ -70,6 +134,21 @@ export interface PageEngagementEventInput {
 
 /** Data access bound to one request's provider and principal. */
 export class PagesDataAccess {
+    /** Short TTL for cached active `MJ: Page Widget Types` rows. */
+    public static readonly DEFAULT_WIDGET_TYPES_CACHE_TTL_MS = 60_000; // 60s TTL keeps SSR hot while picking up newly registered widgets quickly
+
+    /** Clears cached `MJ: Page Widget Types` for one provider, or across all providers when omitted. */
+    public static InvalidateWidgetTypesCache(provider?: PagesDataProvider): void {
+        if (provider) {
+            const cache = getOrCreateProviderWidgetCache(provider);
+            cache.Generation += 1;
+            cache.Active = undefined;
+            cache.Renderable = undefined;
+        } else {
+            widgetTypesCacheEpoch += 1;
+        }
+    }
+
     constructor(
         public readonly Provider: PagesDataProvider,
         public readonly ContextUser: UserInfo,
@@ -172,6 +251,98 @@ export class PagesDataAccess {
             this.ContextUser,
         );
         return result.Success ? result.Results[0]?.ID ?? null : null;
+    }
+
+    /**
+     * Loads `MJ: Page Widget Types` rows from the database (cached per provider with a short TTL).
+     * When `IncludeDeprecated` is true, both `Active` and `Deprecated` rows are returned so
+     * already-published pages keep rendering and validating after a widget type is deprecated.
+     * Transient lookup failures are never cached as empty results; when a prior good snapshot
+     * exists for the same provider and cache generation, it is retained.
+     */
+    public async LoadActiveWidgetTypes(
+        options: { BypassCache?: boolean; CacheTtlMs?: number; Now?: Date; IncludeDeprecated?: boolean } = {},
+    ): Promise<PageWidgetTypeDefinition[]> {
+        const ttlMs = options.CacheTtlMs ?? PagesDataAccess.DEFAULT_WIDGET_TYPES_CACHE_TTL_MS;
+        const nowMs = (options.Now ?? new Date()).getTime();
+        const includeDeprecated = options.IncludeDeprecated === true;
+        const slotKey: 'Active' | 'Renderable' = includeDeprecated ? 'Renderable' : 'Active';
+        const providerCache = getOrCreateProviderWidgetCache(this.Provider);
+        const startEpoch = widgetTypesCacheEpoch;
+        const startGen = providerCache.Generation;
+        const existing = providerCache[slotKey];
+
+        if (!options.BypassCache && ttlMs > 0 && existing && existing.Epoch === startEpoch && existing.ProviderGeneration === startGen && nowMs < existing.ExpiresAt) {
+            return cloneWidgetDefinitions(existing.Widgets);
+        }
+
+        const extraFilter = includeDeprecated ? "Status IN ('Active', 'Deprecated')" : "Status='Active'";
+        try {
+            const result = await this.runView.RunView<PageWidgetTypeRowProjection>(
+                {
+                    EntityName: 'MJ: Page Widget Types',
+                    ExtraFilter: extraFilter,
+                    OrderBy: 'DisplayName ASC',
+                    Fields: [...PAGE_WIDGET_TYPE_FIELDS],
+                    ResultType: 'simple',
+                    ...(options.BypassCache ? { BypassCache: true } : {}),
+                },
+                this.ContextUser,
+            );
+            if (!result.Success) {
+                LogError(`[Pages] MJ: Page Widget Types lookup failed: ${result.ErrorMessage ?? 'unknown error'}`);
+                return existing && existing.Epoch === startEpoch && existing.ProviderGeneration === startGen
+                    ? cloneWidgetDefinitions(existing.Widgets)
+                    : [];
+            }
+            const frozenSnapshot: readonly Readonly<PageWidgetTypeDefinition>[] = Object.freeze(
+                result.Results.map((row) =>
+                    Object.freeze({
+                        ID: row.ID,
+                        Code: row.Code,
+                        DisplayName: row.DisplayName,
+                        Description: row.Description,
+                        Category: row.Category,
+                        Icon: row.Icon,
+                        IslandKind: row.IslandKind,
+                        IslandScriptPath: row.IslandScriptPath,
+                        CustomElementTag: row.CustomElementTag,
+                        PropsSchemaJSON: row.PropsSchemaJSON,
+                        DefaultPropsJSON: row.DefaultPropsJSON,
+                        ConfigDriverClass: row.ConfigDriverClass,
+                        ConversionEventType: row.ConversionEventType,
+                        Aliases: row.Aliases,
+                        PackageName: row.PackageName,
+                        Status: row.Status,
+                    }),
+                ),
+            );
+            if (ttlMs > 0 && widgetTypesCacheEpoch === startEpoch && providerCache.Generation === startGen) {
+                providerCache[slotKey] = {
+                    Epoch: startEpoch,
+                    ProviderGeneration: startGen,
+                    ExpiresAt: nowMs + ttlMs,
+                    Widgets: frozenSnapshot,
+                };
+            }
+            return cloneWidgetDefinitions(frozenSnapshot);
+        } catch (error) {
+            LogError(`[Pages] MJ: Page Widget Types lookup threw: ${error instanceof Error ? error.message : String(error)}`);
+            return existing && existing.Epoch === startEpoch && existing.ProviderGeneration === startGen
+                ? cloneWidgetDefinitions(existing.Widgets)
+                : [];
+        }
+    }
+
+    /** Builds a {@link BlockRegistry} hydrated with registered `MJ: Page Widget Types` rows. */
+    public async BuildHydratedBlockRegistry(
+        baseRegistry: BlockRegistry = BlockRegistry.Default,
+        options: { BypassCache?: boolean; CacheTtlMs?: number; Now?: Date; IncludeDeprecated?: boolean } = {},
+    ): Promise<BlockRegistry> {
+        const widgets = await this.LoadActiveWidgetTypes(options);
+        return widgets.length > 0
+            ? BuildBlockRegistryWithWidgets(widgets, baseRegistry, { IncludeDeprecated: options.IncludeDeprecated === true })
+            : baseRegistry;
     }
 
     /** Entity ID for an entity name (used as `SourceEntityID`), or null. */

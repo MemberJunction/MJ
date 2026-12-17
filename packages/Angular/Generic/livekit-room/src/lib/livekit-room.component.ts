@@ -81,7 +81,6 @@ import type { Subscription } from 'rxjs';
 import {
   CameraCheckComponent,
   LOCAL_MEDIA_CONTROLLER_FACTORY,
-  MediaAgentStateComponent,
   MediaConnectionOverlayComponent,
   MediaDeviceMenuComponent,
   MediaMoveMenuComponent,
@@ -216,7 +215,6 @@ export interface LiveKitLayoutOption {
     SharePanelDirective,
     LiveKitRoomTileDirective,
     MJButtonDirective,
-    MediaAgentStateComponent,
     MediaConnectionOverlayComponent,
     MediaDeviceMenuComponent,
     LiveKitParticipantAudioComponent,
@@ -368,7 +366,10 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
     return this._shortcutsActive;
   }
   private _shortcutsActive = true;
-  /** Show the agent-state visualizer (listening/thinking/speaking) for the agent participant. */
+  /**
+   * Animate the agent's visual state (listening/thinking/speaking) on the top bar's AI presence pill. The pill is the
+   * room's ONE AI presence indicator; this adds its live state dot rather than a second agent-state orb beside it.
+   */
   @Input() public ShowAgentState = false;
   /** Enable the collaborative whiteboard surface (data-channel-synced; agent co-authoring supported). */
   @Input() public ShowWhiteboard = false;

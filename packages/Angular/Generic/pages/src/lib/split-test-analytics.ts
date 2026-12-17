@@ -1,5 +1,6 @@
 /**
- * @fileoverview Pure, Angular-free split-test analytics for the Web Studio "Split Tests" surface (L0).
+ * @fileoverview Pure, Angular-free split-test analytics (L0) shared by the Web Studio Split Tests
+ * dashboard and the `<mj-split-test-analytics>` widget.
  *
  * Every number is derived from real `MJ: Split Test*` and `MJ: Engagement Events` rows:
  *
@@ -105,6 +106,8 @@ export interface GuardrailResult {
 
 /** One arm's line on the cumulative conversion chart. */
 export interface CumulativeSeriesLine {
+    /** `MJ: Split Test Variants` ID of the arm (stable color mapping across charts + table). */
+    VariantID: string;
     VariantKey: string;
     Name: string;
     IsControl: boolean;
@@ -136,7 +139,10 @@ export interface SplitTestAnalytics {
     ControlKey: string | null;
     /** Pairwise z-test p-value of the challenger vs control. */
     ChallengerPValue: number | null;
-    /** Arm whose P(best) clears the test's `ConfidenceThreshold` (never the control). */
+    /**
+     * Arm whose P(best) clears the test's `ConfidenceThreshold` (never the control, never an
+     * unexposed arm, never against an unexposed control); null when conversions are unavailable.
+     */
     RecommendedWinner: VariantMetrics | null;
     InBurnIn: boolean;
     MinExposedPerArm: number;
@@ -146,6 +152,11 @@ export interface SplitTestAnalytics {
     ExcludedMachineEventCount: number;
     /** 1-based day of the test since `StartedAt` (null when not started). */
     DayNumber: number | null;
+    /**
+     * Explains why conversion statistics are unavailable (e.g. a `Manual` primary goal with no
+     * complete snapshot set — conversions are never inferred from engagement events for it).
+     */
+    DataNote?: string | null;
 }
 
 // ── Constants ────────────────────────────────────────────────────────────────────────────────
@@ -465,6 +476,35 @@ interface GoalCounts {
     Source: 'snapshot' | 'live';
     Counts: UUIDMap<ArmCounts>;
     Snapshots: UUIDMap<SplitTestSnapshotRow>;
+    /**
+     * True when conversions cannot be known: the goal is not an engagement-event goal (so live
+     * engagement events must not be read as its conversions) and no complete snapshot set exists.
+     * Assigned / Exposed are still real; Conversions are 0 and no statistics are derived.
+     */
+    ConversionsUnavailable: boolean;
+}
+
+/**
+ * True when live conversions for `goal` can be computed from engagement events. Only
+ * `Engagement Event` goals (or rows without a `GoalKind`) match events; `Manual`, `Comms Activity`
+ * and `Entity Condition` goals are evaluated server-side and only reach the client as snapshots.
+ */
+export function GoalSupportsLiveConversions(goal: { GoalKind?: SplitTestGoalRow['GoalKind'] | null }): boolean {
+    return !goal.GoalKind || goal.GoalKind === 'Engagement Event';
+}
+
+/** The `DataNote` for a goal whose conversions need a snapshot. */
+function snapshotRequiredNote(goal: SplitTestGoalRow): string {
+    return `Snapshot required for ${goal.GoalKind} goals — conversions are not inferred from engagement events.`;
+}
+
+/** Live arm counts with conversions dropped (exposure is real; conversions are unknown). */
+function withoutConversions(counts: UUIDMap<ArmCounts>): UUIDMap<ArmCounts> {
+    const result = new UUIDMap<ArmCounts>();
+    for (const [id, c] of counts) {
+        result.Set(id, { ...c, Conversions: 0, ConversionTimes: [] });
+    }
+    return result;
 }
 
 /** Counts for a goal from its latest snapshots when every arm has one, else live. */
@@ -477,9 +517,13 @@ function goalCounts(input: SplitTestAnalyticsInput, goal: SplitTestGoalRow, huma
             const s = snapshots.Get(v.ID);
             counts.Set(v.ID, { Assigned: s?.AssignedCount ?? 0, Exposed: s?.ExposedCount ?? 0, Conversions: s?.ConversionsCount ?? 0, ExposureTimes: [], ConversionTimes: [] });
         }
-        return { Source: 'snapshot', Counts: counts, Snapshots: snapshots };
+        return { Source: 'snapshot', Counts: counts, Snapshots: snapshots, ConversionsUnavailable: false };
     }
-    return { Source: 'live', Counts: live ?? countLive(input, goal, humanEvents), Snapshots: new UUIDMap<SplitTestSnapshotRow>() };
+    const liveCounts = live ?? countLive(input, goal, humanEvents);
+    if (!GoalSupportsLiveConversions(goal)) {
+        return { Source: 'live', Counts: withoutConversions(liveCounts), Snapshots: new UUIDMap<SplitTestSnapshotRow>(), ConversionsUnavailable: true };
+    }
+    return { Source: 'live', Counts: liveCounts, Snapshots: new UUIDMap<SplitTestSnapshotRow>(), ConversionsUnavailable: false };
 }
 
 /** Builds the per-arm metric rows for the primary goal. */
@@ -501,6 +545,9 @@ function buildVariantMetrics(input: SplitTestAnalyticsInput, goal: SplitTestGoal
         const rate = c.Exposed > 0 ? c.Conversions / c.Exposed : 0;
         const controlRate = controlCounts && controlCounts.Exposed > 0 ? controlCounts.Conversions / controlCounts.Exposed : 0;
         const isControl = !!control && UUIDsEqual(control.ID, v.ID);
+        if (gc.ConversionsUnavailable) {
+            return unavailableMetrics(v, c, isControl, totalWeight);
+        }
         return {
             VariantID: v.ID, VariantKey: v.VariantKey, Name: v.Name, IsControl: isControl, IsHoldout: v.IsHoldout,
             TrafficWeight: v.TrafficWeight, TrafficShare: totalWeight > 0 ? Math.max(0, v.TrafficWeight) / totalWeight : 0,
@@ -513,6 +560,16 @@ function buildVariantMetrics(input: SplitTestAnalyticsInput, goal: SplitTestGoal
             PValue: isControl || v.IsHoldout || !controlCounts ? null : (snap?.FrequentistPValue ?? TwoProportionPValue(c.Conversions, c.Exposed, controlCounts.Conversions, controlCounts.Exposed)),
         };
     });
+}
+
+/** One arm's metrics when its conversions are unknown: real exposure, no derived statistics. */
+function unavailableMetrics(v: SplitTestVariantRow, c: ArmCounts, isControl: boolean, totalWeight: number): VariantMetrics {
+    return {
+        VariantID: v.ID, VariantKey: v.VariantKey, Name: v.Name, IsControl: isControl, IsHoldout: v.IsHoldout,
+        TrafficWeight: v.TrafficWeight, TrafficShare: totalWeight > 0 ? Math.max(0, v.TrafficWeight) / totalWeight : 0,
+        Assigned: c.Assigned, Exposed: c.Exposed, Conversions: 0, ConversionRate: 0, LiftVsControl: null,
+        CredibleLow: null, CredibleHigh: null, ProbBeatBest: null, PValue: null,
+    };
 }
 
 /** Best challenger (highest P(best)) and its pairwise P(beats control), recomputed from the counts. */
@@ -542,6 +599,9 @@ function evaluateGuardrails(input: SplitTestAnalyticsInput, humanEvents: Engagem
     return input.Goals.filter((g) => g.GoalRole === 'Guardrail').map((goal) => {
         const gc = goalCounts(input, goal, humanEvents, null);
         const threshold = goal.GuardrailKillThreshold;
+        if (gc.ConversionsUnavailable) {
+            return unavailableGuardrail(goal, ordered, gc, primaryLive);
+        }
         const arms = ordered.map((v): GuardrailArmObservation => {
             const c = gc.Counts.Get(v.ID);
             const exposed = c?.Exposed ?? primaryLive?.Get(v.ID)?.Exposed ?? 0;
@@ -552,6 +612,14 @@ function evaluateGuardrails(input: SplitTestAnalyticsInput, humanEvents: Engagem
         const status: GuardrailStatus = arms.some((a) => a.Breached) ? 'Breached' : arms.every((a) => a.Exposed < GUARDRAIL_MIN_SAMPLE_SIZE) ? 'Insufficient data' : 'Within limit';
         return { GoalID: goal.ID, Name: goal.Name, Direction: goal.Direction, Threshold: threshold, Status: status, Arms: arms };
     });
+}
+
+/** A guardrail whose conversions are unknown: never breached, always `Insufficient data`. */
+function unavailableGuardrail(goal: SplitTestGoalRow, ordered: SplitTestVariantRow[], gc: GoalCounts, primaryLive: UUIDMap<ArmCounts> | null): GuardrailResult {
+    const arms = ordered.map((v): GuardrailArmObservation => ({
+        VariantKey: v.VariantKey, Exposed: gc.Counts.Get(v.ID)?.Exposed ?? primaryLive?.Get(v.ID)?.Exposed ?? 0, Rate: 0, Breached: false,
+    }));
+    return { GoalID: goal.ID, Name: goal.Name, Direction: goal.Direction, Threshold: goal.GuardrailKillThreshold, Status: 'Insufficient data', Arms: arms };
 }
 
 /** `YYYY-MM-DD` UTC day key of an epoch-ms time. */
@@ -584,7 +652,7 @@ export function BuildCumulativeSeries(variants: SplitTestVariantRow[], counts: U
             const exposed = countBefore(exposures, end);
             return exposed > 0 ? countBefore(conversions, end) / exposed : null;
         });
-        return { VariantKey: v.VariantKey, Name: v.Name, IsControl: v.IsControl, Rates: rates };
+        return { VariantID: v.ID, VariantKey: v.VariantKey, Name: v.Name, IsControl: v.IsControl, Rates: rates };
     });
     return { Days: dayEnds.map((end) => UtcDayKey(end - MS_PER_DAY)), Lines: lines };
 }
@@ -652,10 +720,11 @@ export function ComputeSplitTestAnalytics(input: SplitTestAnalyticsInput): Split
     const live = input.Assignments.length > 0 ? countLive(input, goal, humanEvents) : null;
     const gc = goalCounts(input, goal, humanEvents, live);
     const metrics = buildVariantMetrics(input, goal, gc);
-    const pair = challengerVsControl(input, goal, metrics);
+    const unavailable = gc.ConversionsUnavailable;
+    const pair = unavailable ? { Challenger: null, Control: metrics.find((m) => m.IsControl) ?? null, Prob: null } : challengerVsControl(input, goal, metrics);
     const active = metrics.filter((m) => !m.IsHoldout);
     const minExposed = active.length > 0 ? Math.min(...active.map((m) => m.Exposed)) : 0;
-    const winner = resolveRecommendedWinner(input.Test, active);
+    const winner = unavailable ? null : resolveRecommendedWinner(input.Test, active);
     const guardrails = evaluateGuardrails(input, humanEvents, live);
     const endTime = ToTime(input.Test.EndedAt) ?? input.Now.getTime();
     return {
@@ -666,8 +735,9 @@ export function ComputeSplitTestAnalytics(input: SplitTestAnalyticsInput): Split
         ProbChallengerBeatsControl: pair.Prob, ChallengerKey: pair.Challenger?.VariantKey ?? null, ControlKey: pair.Control?.VariantKey ?? null, ChallengerPValue: pair.Challenger?.PValue ?? null,
         RecommendedWinner: winner, InBurnIn: active.length > 0 && minExposed < input.Test.MinSampleSizePerVariant, MinExposedPerArm: minExposed,
         Guardrails: guardrails, GuardrailsHealthy: guardrails.every((g) => g.Status !== 'Breached'),
-        Series: live ? BuildCumulativeSeries(input.Variants, live, ToTime(input.Test.StartedAt), endTime) : { Days: [], Lines: [] },
+        Series: live && !unavailable ? BuildCumulativeSeries(input.Variants, live, ToTime(input.Test.StartedAt), endTime) : { Days: [], Lines: [] },
         ExcludedMachineEventCount: excluded, DayNumber: TestDayNumber(input.Test, input.Now),
+        DataNote: unavailable ? snapshotRequiredNote(goal) : null,
     };
 }
 
@@ -678,7 +748,12 @@ function resolveRecommendedWinner(test: SplitTestRow, active: VariantMetrics[]):
     if (test.WinnerVariantID) {
         return active.find((m) => UUIDsEqual(m.VariantID, test.WinnerVariantID)) ?? null;
     }
-    const candidates = active.filter((m) => !m.IsControl && (m.ProbBeatBest ?? 0) >= test.ConfidenceThreshold);
+    // An arm nobody saw (or a comparison against an unseen control) is a prior, not evidence.
+    const control = active.find((m) => m.IsControl);
+    if (control && control.Exposed <= 0) {
+        return null;
+    }
+    const candidates = active.filter((m) => !m.IsControl && m.Exposed > 0 && (m.ProbBeatBest ?? 0) >= test.ConfidenceThreshold);
     if (candidates.length === 0) {
         return null;
     }

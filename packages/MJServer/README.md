@@ -795,11 +795,22 @@ mutation {
   - Hosts can extend the defaults in `mj.config.cjs` without copy-pasting them by setting `cacheSettings.broadcast.additionalExcludedEntities: ['Custom: High Churn Log']` (unioned with `excludedEntities`).
   - Downstream Open App server packages can register their own telemetry entities programmatically at startup via `RegisterBroadcastExcludedEntities(['MyApp: Sync Events'])` exported from `@memberjunction/server`.
 
+#### Keeping the user cache current
+
+The user cache reloads the users an MJ write names, on this server and (through the shared cache) on its peers. Two `cacheSettings` keys in `mj.config.cjs` cover what those notices cannot:
+
+- `cacheSettings.userCacheCheckIntervalSeconds` (default 300; `0` disables): how often the cache compares the user and user-role row counts and newest update times, plus the role definitions', with the database, and reloads what changed. It runs only when peers share the cache or `MJ: Users`, `MJ: User Roles` or `MJ: Roles` declares `TrustServerCacheCompletely = false`, so a single trusted server issues no query. `0` also turns off the periodic full reload below, which runs only where this check is scheduled.
+- `cacheSettings.userCacheReconcileIntervalSeconds` (default 21600, six hours; `0` disables): on one of those checks, the cache reloads every user once this long after its last full reload, plus a random offset of up to one check interval per server. It bounds how long a change made outside MJ that no check can name (raw SQL committed beyond the check's lookback) stays cached. Each run costs one full read per server (13–21 s at 341k users).
+
+A renamed or deleted role reloads every user, since each cached role assignment carries the role's name.
+
 #### Reusing protected view results
 
 For repeated columnar responses, MJAPI can reuse the JSON tuple string when the **same frozen result array** reaches the serializer again. Field protection runs first on every read. The second read checks eligibility and the third can reuse the encoding. A different projection, refreshed array or new mapping will miss. The server always recomputes primary key positions and returns a fresh column list. It checks timestamps on each hit because JavaScript dates can change even when frozen. Binary, sparse, accessor-backed and nested values take the ordinary encoding path.
 
 Set `cacheSettings.columnarMemoMB` in `mj.config.cjs` to adjust the estimated payload allowance per process (default 8 MiB). Set it to `0` and restart to disable reuse. The allowance covers raw and mapped columnar bodies, converted dates and numbers, and the legacy `Data` strings described below. A weak key releases the entry with its source array. New admissions can rotate the memo. An encoded body that would evict its own normalized source is skipped. This is a payload estimate. Measure actual process memory separately, including the underlying data and compression caches.
+
+Set `cacheSettings.metadataDatasetMemoMB` in `mj.config.cjs` to adjust the per-process allowance for retained `MJ_Metadata` dataset response bodies (default 256 MiB). It holds up to one serialized `Results` string per `(backend, request shape, wire format)` slot, charged at `Results.length * 2` bytes (the UTF-16 upper bound); on a core MJ database of 553 entities, all four bodies total 180.82 MiB under that bound (unfiltered JSON 62.60 MiB, unfiltered columnar 29.89 MiB, canonical JSON 60.30 MiB, canonical columnar 28.02 MiB; about 40% below the default). A body that does not fit alongside the other slots is served without being retained, and `0` disables retention while still coalescing concurrent in-flight builds.
 
 For ordinary row responses, eligible views reuse only mapped JSON strings. Each call rebuilds the wrappers, current entity ID and primary keys. The original mapping path remains in use for custom result hooks, ambiguous key mappings and unsafe cells. When Redis supplies ISO timestamps, normalization can require one additional admission read.
 
