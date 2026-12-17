@@ -143,6 +143,7 @@ import {
     RealtimeToolBrokerDeps,
     INVOKE_TARGET_AGENT_TOOL_NAME,
     INVOKE_TARGET_AGENT_DESCRIPTION,
+    REALTIME_APP_CONTROL_GUIDANCE,
     BuildRealtimeAgentFraming,
     RealtimeColleague,
     DelegateToTargetRequest,
@@ -3980,14 +3981,7 @@ export class RealtimeClientSessionService {
                 `with { "action": "<action name>", "params": { ... } } — it runs in the user's browser IMMEDIATELY. ` +
                 `Use 'ContextTool' YOURSELF for anything that navigates or acts in the app (e.g. "take me to ` +
                 `Knowledge Hub" → ContextTool with action 'NavigateToApp'; "open this record"; "switch to the X tab"). ` +
-                `Even during screen sharing, prefer the matching MemberJunction client or navigation action. ` +
-                `It is usually faster and more accurate than inspecting and clicking visible controls. ` +
-                `Use shared video for context. If an app action covers the request, call it directly without ` +
-                `waiting for a frame or requesting control. Respect an explicit request to demonstrate the visible steps. ` +
-                `Use 'ControlSharedSurface' only when the task needs visible interaction or the user explicitly requests it, ` +
-                `and only while the user has granted control and the action is listed in surfaceSnapshot.SessionActions. ` +
-                `Never use screen control to bypass a denial or a required confirmation. Never repeat a successful action ` +
-                `through another route. If the outcome is uncertain, check the current state before retrying. ` +
+                REALTIME_APP_CONTROL_GUIDANCE +
                 `Do NOT route in-app navigation/actions through '${INVOKE_TARGET_AGENT_TOOL_NAME}', and NEVER say you ` +
                 `need an active session id or a screen snapshot to do them — calling 'ContextTool' is all that's ` +
                 `needed. Reserve '${INVOKE_TARGET_AGENT_TOOL_NAME}' for actual analysis / data / artifact creation work, not navigation. ` +
