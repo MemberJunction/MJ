@@ -63,11 +63,25 @@ export interface CompanionRecentItem {
     readonly DeepLinkUrl?: string;
 }
 
+/** Brand logos mirrored from the main desktop shell into companion surfaces (Tray Popover). */
+export interface CompanionBrandLogos {
+    // case-violation-ok-legacy-back-compat: canonical ThemeLogos shape from @memberjunction/theme-engine
+    readonly lightMarkURL?: string;
+    // case-violation-ok-legacy-back-compat: canonical ThemeLogos shape from @memberjunction/theme-engine
+    readonly darkMarkURL?: string;
+    // case-violation-ok-legacy-back-compat: canonical ThemeLogos shape from @memberjunction/theme-engine
+    readonly wordmarkURL?: string;
+    // case-violation-ok-legacy-back-compat: canonical ThemeLogos shape from @memberjunction/theme-engine
+    readonly monochromeURL?: string;
+}
+
 /** Shared companion summary mirrored from the main desktop renderer into Quick Summon & Tray. */
 export interface DesktopCompanionSummaryState {
     readonly ConnectionStatus: 'disconnected' | 'discovering' | 'connecting' | 'connected' | 'offline';
     readonly Theme?: 'light' | 'dark';
     readonly ServerUrl?: string;
+    readonly BrandDisplayName?: string;
+    readonly BrandLogos?: CompanionBrandLogos;
     readonly UserName?: string;
     readonly SelectedAgentId?: string;
     readonly SelectedAgentName?: string;
@@ -156,6 +170,25 @@ export function SerializeCompanionSummaryState(summary: DesktopCompanionSummaryS
     }
     if (summary.ServerUrl !== undefined) {
         obj.ServerUrl = summary.ServerUrl;
+    }
+    if (summary.BrandDisplayName !== undefined) {
+        obj.BrandDisplayName = summary.BrandDisplayName;
+    }
+    if (summary.BrandLogos !== undefined) {
+        const logosObj: JsonObject = {};
+        if (summary.BrandLogos.lightMarkURL !== undefined) {
+            logosObj.lightMarkURL = summary.BrandLogos.lightMarkURL;
+        }
+        if (summary.BrandLogos.darkMarkURL !== undefined) {
+            logosObj.darkMarkURL = summary.BrandLogos.darkMarkURL;
+        }
+        if (summary.BrandLogos.wordmarkURL !== undefined) {
+            logosObj.wordmarkURL = summary.BrandLogos.wordmarkURL;
+        }
+        if (summary.BrandLogos.monochromeURL !== undefined) {
+            logosObj.monochromeURL = summary.BrandLogos.monochromeURL;
+        }
+        obj.BrandLogos = logosObj;
     }
     if (summary.UserName !== undefined) {
         obj.UserName = summary.UserName;

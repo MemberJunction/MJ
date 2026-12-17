@@ -76,7 +76,23 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
               <i class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i>
               <span>Downloading Update ({{ DownloadPercent }}%)...</span>
             </button>
+          } @else if (State.UpdateSnapshot?.status === 'checking') {
+            <button
+              type="button"
+              class="mj-hu-btn-primary"
+              disabled
+              data-testid="hard-update-checking-btn"
+            >
+              <i class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i>
+              <span>Checking for Updates...</span>
+            </button>
           } @else {
+            @if (State.UpdateSnapshot?.status === 'store-upgrade-required' && !EffectiveUpdateUrl) {
+              <p class="mj-hu-fallback-note" data-testid="hard-update-manual-guidance">
+                Automatic update is currently unavailable. Retry checking for updates below or contact your workspace
+                administrator for the latest installer.
+              </p>
+            }
             @if (State.IsElectron && State.UpdateSnapshot?.status !== 'store-upgrade-required') {
               <button
                 type="button"
@@ -101,6 +117,20 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
               >
                 <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
                 <span>Download Latest Release</span>
+              </button>
+            }
+            @if (
+              (State.IsElectron && State.UpdateSnapshot?.status === 'store-upgrade-required') ||
+              (!State.IsElectron && !EffectiveUpdateUrl)
+            ) {
+              <button
+                type="button"
+                [class]="EffectiveUpdateUrl ? 'mj-hu-btn-secondary' : 'mj-hu-btn-primary'"
+                data-testid="hard-update-check-btn"
+                (click)="CheckAndDownloadClicked.emit()"
+              >
+                <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i>
+                <span>Retry Update Check</span>
               </button>
             }
           }
@@ -208,6 +238,18 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
       display: flex;
       flex-direction: column;
       gap: 10px;
+    }
+
+    .mj-hu-fallback-note {
+      margin: 0;
+      padding: 10px 12px;
+      border-radius: 9px;
+      background: var(--mj-bg-surface-card);
+      border: 1px solid var(--mj-border-subtle);
+      color: var(--mj-text-secondary);
+      font-size: 12px;
+      line-height: 1.45;
+      text-align: center;
     }
 
     .mj-hu-btn-primary,

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as SecureStore from 'expo-secure-store';
 import { LocalCacheManager, type ILocalStorageProvider } from '@memberjunction/core';
 import { ConversationsRuntime, MentionAutocomplete } from '@memberjunction/conversations-runtime';
@@ -13,7 +13,7 @@ import { ResolveAppVersion } from '@/config/app-version';
 import type { ThemeLogos } from '@memberjunction/theme-engine';
 import { ReadExpoStampedMobileBrandConfig } from '@/brand/expo-brand-config';
 import {
-    HydrateMobileBrandAndVersionPolicy,
+    MobileRuntimeBrandCoordinator,
     type MobileClientVersionPolicy,
     type MobileScopedLoginScreen,
 } from '@/brand/runtime-brand-hydration';
@@ -201,6 +201,23 @@ export function useMJ(): MJState {
 export function MJProviderRoot({ children }: { children: ReactNode }) {
     const { SetBrandIdentity } = UseTheme();
     const stampedBrand = useMemo(() => ReadExpoStampedMobileBrandConfig(), []);
+    const brandCoordinatorRef = useRef<MobileRuntimeBrandCoordinator | null>(null);
+    if (!brandCoordinatorRef.current) {
+        brandCoordinatorRef.current = new MobileRuntimeBrandCoordinator({
+            StampedBrand: stampedBrand,
+            ExplicitGraphqlEnvUrl: Env.ExplicitGraphqlUrl,
+            ExplicitGraphqlWsUrl: Env.ExplicitGraphqlWsUrl,
+            FallbackEnvGraphqlUrl: Env.graphqlUrl,
+        });
+    }
+    const mountedRef = useRef<boolean>(true);
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            brandCoordinatorRef.current?.InvalidatePending();
+        };
+    }, []);
     const [status, setStatus] = useState<MJStatus>('loading');
     const [error, setError] = useState<Error | null>(null);
     const [authMethod, setAuthMethod] = useState<AuthMethod>(null);
@@ -215,30 +232,37 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
      * Hydrates runtime brand seeds/logos (`GET /auth/login-screen?appSlug=...`) and client
      * version policy (`GET /client-version-policy?...`), updating ThemeEngine reactively for
      * both pre-auth and post-auth screens with clean offline fallback to `brand-stamped.json`.
+     * Preserves active Tier 1 switched tenant URL/slug across no-arg refreshes and discards
+     * stale out-of-order responses.
      */
     const refreshRuntimeBrandAndPolicy = useCallback(
         async (overrideServerUrl?: string, overrideAppSlug?: string) => {
-            const targetUrl = overrideServerUrl?.trim() || Env.graphqlUrl;
-            const hydrated = await HydrateMobileBrandAndVersionPolicy({
-                GraphqlUrl: targetUrl,
-                AppSlugOverride: overrideAppSlug ?? stampedBrand.Slug,
+            const coordinator = brandCoordinatorRef.current;
+            if (!coordinator) {
+                return;
+            }
+            const next = await coordinator.Refresh({
+                OverrideServerUrl: overrideServerUrl,
+                OverrideAppSlug: overrideAppSlug,
                 CurrentVersion: ResolveAppVersion(),
-                StampedBrand: stampedBrand,
             });
-            setBrandDisplayName(hydrated.Brand.DisplayName);
-            setBrandSlug(hydrated.Brand.Slug);
-            setBrandLogos(hydrated.Brand.Logos);
-            setLoginScreen(hydrated.LoginScreen);
-            setVersionPolicy(hydrated.VersionPolicy);
-            setForceUpdateRequired(hydrated.ForceUpdateRequired);
+            if (!next || !mountedRef.current) {
+                return;
+            }
+            setBrandDisplayName(next.Brand.DisplayName);
+            setBrandSlug(next.Brand.Slug);
+            setBrandLogos(next.Brand.Logos);
+            setLoginScreen(next.LoginScreen);
+            setVersionPolicy(next.VersionPolicy);
+            setForceUpdateRequired(next.ForceUpdateRequired);
             SetBrandIdentity({
-                DisplayName: hydrated.Brand.DisplayName,
-                Slug: hydrated.Brand.Slug,
-                Logos: hydrated.Brand.Logos,
-                Seeds: hydrated.Brand.Seeds,
+                DisplayName: next.Brand.DisplayName,
+                Slug: next.Brand.Slug,
+                Logos: next.Brand.Logos,
+                Seeds: next.Brand.Seeds,
             });
         },
-        [SetBrandIdentity, stampedBrand],
+        [SetBrandIdentity],
     );
 
     /**
@@ -259,10 +283,14 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         setStatus('loading');
         setError(null);
         try {
+            const activeEndpoints = brandCoordinatorRef.current?.GetActiveGraphqlEndpoints() ?? {
+                GraphqlUrl: Env.graphqlUrl,
+                GraphqlWsUrl: Env.graphqlWsUrl,
+            };
             const config = new GraphQLProviderConfigData(
                 token,
-                Env.graphqlUrl,
-                Env.graphqlWsUrl,
+                activeEndpoints.GraphqlUrl,
+                activeEndpoints.GraphqlWsUrl,
                 async () => {
                     if (method === 'auth0') {
                         try { return await GetValidAuth0IdToken(); }
@@ -289,7 +317,10 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             await Promise.race([
                 setupGraphQLClient(config, mobileProvider).then((p) => { console.log('[MJProvider] setupGraphQLClient ok'); return p; }),
                 new Promise<never>((_, reject) =>
-                    setTimeout(() => reject(new Error(`Connection to ${Env.graphqlUrl} timed out after ${SETUP_TIMEOUT_MS}ms`)), SETUP_TIMEOUT_MS),
+                    setTimeout(
+                        () => reject(new Error(`Connection to ${activeEndpoints.GraphqlUrl} timed out after ${SETUP_TIMEOUT_MS}ms`)),
+                        SETUP_TIMEOUT_MS,
+                    ),
                 ),
             ]);
             // Detect silent account switches (e.g., refresh token expired and a different user

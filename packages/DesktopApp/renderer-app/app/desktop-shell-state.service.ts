@@ -151,6 +151,9 @@ export class DesktopShellStateService implements OnDestroy {
   private readonly stateSubject: BehaviorSubject<DesktopShellViewState>;
   private graphqlProvider: GraphQLDataProvider | null = null;
   private suppressMainRouteSync = false;
+  private runtimeHydrationSeq = 0;
+  private lastHydratedPolicyServerUrl: string | null = null;
+  private lastHydratedBrandServerUrl: string | null = null;
   private readonly onlineHandler = (): void => this.handleOnlineStateChanged(true);
   private readonly offlineHandler = (): void => this.handleOnlineStateChanged(false);
   private readonly hashChangeHandler = (): void => this.applyHashRoute(window.location.hash);
@@ -240,14 +243,16 @@ export class DesktopShellStateService implements OnDestroy {
       await this.refreshElectronBridgeState();
     }
 
-    // Non-blocking boot hydration of /auth/login-screen?appSlug=... and /client-version-policy
-    // with automatic offline fallback to stamped brand-stamped.json themeFallback.
-    void this.HydrateRuntimeBrandAndVersionPolicy(this.Snapshot.ServerUrl);
-
     const restoredSession = await this.tryRestoreSafeStorageSession();
     if (restoredSession) {
-      await this.connectRestoredSession(restoredSession);
+      const connected = await this.connectRestoredSession(restoredSession);
+      if (!connected) {
+        void this.HydrateRuntimeBrandAndVersionPolicy(this.Snapshot.ServerUrl);
+      }
     } else {
+      // Non-blocking boot hydration of /auth/login-screen?appSlug=... and /client-version-policy
+      // with automatic offline fallback to stamped brand-stamped.json themeFallback.
+      void this.HydrateRuntimeBrandAndVersionPolicy(this.Snapshot.ServerUrl);
       const brandName = this.Snapshot.BrandConfig?.displayName;
       this.patchState({
         ConnectionStatus: 'disconnected',
@@ -363,16 +368,17 @@ export class DesktopShellStateService implements OnDestroy {
     appSlugOverride?: string | null
   ): Promise<{ readonly LoginScreen: PublicLoginScreen | null; readonly VersionPolicy: DesktopClientVersionPolicy | null }> {
     const normalizedUrl = normalizeGraphqlEndpoint(rawServerUrl);
-    const snap = this.Snapshot;
-    const effectiveSlug = appSlugOverride?.trim().toLowerCase() || snap.BrandConfig?.slug || null;
-    const currentVersion = snap.UpdateSnapshot?.currentVersion?.trim() || '6.3.0';
+    const requestSeq = ++this.runtimeHydrationSeq;
+    const initialSnap = this.Snapshot;
+    const effectiveSlug = appSlugOverride?.trim().toLowerCase() || initialSnap.BrandConfig?.slug || null;
+    const currentVersion = initialSnap.UpdateSnapshot?.currentVersion?.trim() || '6.3.0';
 
     const [loginScreen, versionPolicy] = await Promise.all([
       FetchDesktopLoginScreen(normalizedUrl, effectiveSlug, { TimeoutMs: DEFAULT_DISCOVERY_TIMEOUT_MS }),
       FetchDesktopClientVersionPolicy(
         normalizedUrl,
         {
-          Platform: snap.Platform,
+          Platform: initialSnap.Platform,
           AppSlug: effectiveSlug,
           CurrentVersion: currentVersion,
         },
@@ -380,51 +386,102 @@ export class DesktopShellStateService implements OnDestroy {
       ),
     ]);
 
-    const mergedLogos: ThemeLogos = {
-      ...(snap.BrandConfig?.logos ?? {}),
-      ...(loginScreen?.Logos ?? {}),
-    };
-    const nextDisplayName =
-      loginScreen?.DisplayName?.trim() ||
-      loginScreen?.ThemeName?.trim() ||
-      snap.BrandConfig?.displayName?.trim() ||
-      snap.EffectiveDisplayName;
-
-    if (loginScreen?.Seeds?.primary) {
-      this.applyThemeOverlaySeeds(effectiveSlug ?? 'brand', loginScreen.Seeds, mergedLogos);
-    } else if (snap.BrandConfig?.themeFallback?.primary) {
-      this.applyBrandFallbackTheme({
-        ...snap.BrandConfig,
-        logos: mergedLogos,
-      });
+    const freshSnap = this.Snapshot;
+    if (
+      requestSeq !== this.runtimeHydrationSeq ||
+      !areSameServerEndpoints(normalizedUrl, freshSnap.ServerUrl)
+    ) {
+      return { LoginScreen: loginScreen, VersionPolicy: versionPolicy };
     }
 
-    if (typeof document !== 'undefined' && nextDisplayName) {
-      document.title = nextDisplayName;
-    }
+    const brandOutcome = this.resolveHydratedBrandUpdate(normalizedUrl, effectiveSlug, loginScreen, freshSnap);
+    const policyOutcome = this.resolveHydratedPolicyUpdate(normalizedUrl, currentVersion, versionPolicy, freshSnap);
 
-    const forceUpdateRequired = Boolean(
-      versionPolicy &&
-        (versionPolicy.forceUpdate ||
-          (versionPolicy.minSupportedVersion !== null &&
-            IsDesktopPolicyVersionBelowMinimum(currentVersion, versionPolicy.minSupportedVersion)))
-    );
+    if (typeof document !== 'undefined' && brandOutcome.DisplayName) {
+      document.title = brandOutcome.DisplayName;
+    }
 
     const discoveredFromLogin =
-      loginScreen?.AuthProviders && loginScreen.AuthProviders.length > 0 && snap.DiscoveredProviders.length === 0
+      loginScreen?.AuthProviders && loginScreen.AuthProviders.length > 0 && freshSnap.DiscoveredProviders.length === 0
         ? loginScreen.AuthProviders
         : undefined;
 
     this.patchState({
       ...(loginScreen ? { LoginScreen: loginScreen } : {}),
       ...(discoveredFromLogin ? { DiscoveredProviders: discoveredFromLogin } : {}),
-      ClientVersionPolicy: versionPolicy ?? snap.ClientVersionPolicy,
-      ForceUpdateRequired: forceUpdateRequired,
-      EffectiveDisplayName: nextDisplayName,
-      EffectiveLogos: mergedLogos,
+      ClientVersionPolicy: policyOutcome.ClientVersionPolicy,
+      ForceUpdateRequired: policyOutcome.ForceUpdateRequired,
+      EffectiveDisplayName: brandOutcome.DisplayName,
+      EffectiveLogos: brandOutcome.Logos,
     });
 
     return { LoginScreen: loginScreen, VersionPolicy: versionPolicy };
+  }
+
+  private resolveHydratedBrandUpdate(
+    normalizedUrl: string,
+    effectiveSlug: string | null,
+    loginScreen: PublicLoginScreen | null,
+    freshSnap: DesktopShellViewState
+  ): { readonly DisplayName: string; readonly Logos: ThemeLogos } {
+    const sameBrandServer =
+      this.lastHydratedBrandServerUrl !== null &&
+      areSameServerEndpoints(normalizedUrl, this.lastHydratedBrandServerUrl);
+    if (loginScreen) {
+      this.lastHydratedBrandServerUrl = normalizedUrl;
+      const mergedLogos: ThemeLogos = {
+        ...(freshSnap.BrandConfig?.logos ?? {}),
+        ...(loginScreen.Logos ?? {}),
+      };
+      const scopedDisplayName = (loginScreen as { readonly DisplayName?: string | null }).DisplayName;
+      const nextDisplayName =
+        scopedDisplayName?.trim() ||
+        loginScreen.ThemeName?.trim() ||
+        freshSnap.BrandConfig?.displayName?.trim() ||
+        freshSnap.EffectiveDisplayName;
+      if (loginScreen.Seeds?.primary) {
+        this.applyThemeOverlaySeeds(effectiveSlug ?? 'brand', loginScreen.Seeds, mergedLogos);
+      } else if (freshSnap.BrandConfig?.themeFallback?.primary) {
+        this.applyBrandFallbackTheme({ ...freshSnap.BrandConfig, logos: mergedLogos });
+      }
+      return { DisplayName: nextDisplayName, Logos: mergedLogos };
+    }
+    if (sameBrandServer) {
+      return { DisplayName: freshSnap.EffectiveDisplayName, Logos: freshSnap.EffectiveLogos };
+    }
+    const fallbackLogos: ThemeLogos = { ...(freshSnap.BrandConfig?.logos ?? {}) };
+    const fallbackDisplayName = freshSnap.BrandConfig?.displayName?.trim() || 'MemberJunction Desktop';
+    if (freshSnap.BrandConfig?.themeFallback?.primary) {
+      this.applyBrandFallbackTheme({ ...freshSnap.BrandConfig, logos: fallbackLogos });
+    }
+    return { DisplayName: fallbackDisplayName, Logos: fallbackLogos };
+  }
+
+  private resolveHydratedPolicyUpdate(
+    normalizedUrl: string,
+    currentVersion: string,
+    versionPolicy: DesktopClientVersionPolicy | null,
+    freshSnap: DesktopShellViewState
+  ): { readonly ClientVersionPolicy: DesktopClientVersionPolicy | null; readonly ForceUpdateRequired: boolean } {
+    const samePolicyServer =
+      this.lastHydratedPolicyServerUrl !== null &&
+      areSameServerEndpoints(normalizedUrl, this.lastHydratedPolicyServerUrl);
+    if (versionPolicy) {
+      this.lastHydratedPolicyServerUrl = normalizedUrl;
+      const forceUpdateRequired = Boolean(
+        versionPolicy.forceUpdate ||
+          (versionPolicy.minSupportedVersion !== null &&
+            IsDesktopPolicyVersionBelowMinimum(currentVersion, versionPolicy.minSupportedVersion))
+      );
+      return { ClientVersionPolicy: versionPolicy, ForceUpdateRequired: forceUpdateRequired };
+    }
+    if (samePolicyServer) {
+      return {
+        ClientVersionPolicy: freshSnap.ClientVersionPolicy,
+        ForceUpdateRequired: freshSnap.ForceUpdateRequired,
+      };
+    }
+    return { ClientVersionPolicy: null, ForceUpdateRequired: false };
   }
 
   /** Returns `true` iff the signed-in user holds `CanEdit` permission for `dashboardId`. */
@@ -439,7 +496,18 @@ export class DesktopShellStateService implements OnDestroy {
       this.patchState({ ServerUrl: check.PinnedUrl, ErrorMessage: check.ErrorMessage });
       return;
     }
-    this.patchState({ ServerUrl: url.trim(), ErrorMessage: null });
+    const trimmed = url.trim();
+    const switchedServer = !areSameServerEndpoints(trimmed, this.Snapshot.ServerUrl);
+    if (switchedServer) {
+      this.runtimeHydrationSeq += 1;
+      this.lastHydratedPolicyServerUrl = null;
+      this.lastHydratedBrandServerUrl = null;
+    }
+    this.patchState({
+      ServerUrl: trimmed,
+      ErrorMessage: null,
+      ...(switchedServer ? { ClientVersionPolicy: null, ForceUpdateRequired: false } : {}),
+    });
   }
 
   /** Toggles between light and dark themes and updates `<html data-theme="...">`. */
@@ -756,6 +824,10 @@ export class DesktopShellStateService implements OnDestroy {
   }
 
   public async CheckForDesktopUpdates(): Promise<DesktopBridgeUpdateSnapshot | null> {
+    if (!this.bridge.IsElectron) {
+      await this.HydrateRuntimeBrandAndVersionPolicy(this.Snapshot.ServerUrl);
+      return this.Snapshot.UpdateSnapshot;
+    }
     const snap = await this.bridge.CheckForUpdates();
     if (snap) {
       this.patchState({ UpdateSnapshot: snap });

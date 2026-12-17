@@ -25,7 +25,10 @@ export const DEFAULT_MOBILE_BRAND_SLUG = 'mj-mobile';
 const DEFAULT_FETCH_TIMEOUT_MS = 5000; // Fast pre-auth timeout so offline cold start falls back cleanly
 const VALID_HEX_REGEX = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 const VALID_APP_SLUG_REGEX = /^[a-z0-9](?:[a-z0-9_-]{0,118}[a-z0-9])?$/;
-const SAFE_LOGO_URL_REGEX = /^(?:https:\/\/[^\s"'<>()\\]+|data:image\/(?:png|jpeg|webp|svg\+xml);)/i;
+const SAFE_HTTPS_LOGO_URL_REGEX = /^https:\/\/[^\s"'<>()\\]+$/i;
+const SAFE_LOOPBACK_HTTP_LOGO_URL_REGEX = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/[^\s"'<>()\\]*$/i;
+const SAFE_DATA_IMAGE_URI_REGEX = /^data:image\/(?:png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/i;
+const CONTROL_CHARS_REGEX = /[\u0000-\u001f\u007f]/;
 const ALLOWED_UPDATE_URL_PROTOCOLS = new Set(['https:', 'itms-apps:', 'market:']);
 const ALLOWED_RELEASE_NOTES_PROTOCOLS = new Set(['https:']);
 const UNSAFE_TEXT_CHARS = /[\u0000-\u001f\u007f<>]/g;
@@ -139,6 +142,22 @@ function readValidHex(value: unknown): string | undefined {
     return VALID_HEX_REGEX.test(trimmed) ? trimmed : undefined;
 }
 
+/** Validates that a mobile brand logo URL is strictly https, loopback http, or strict base64 image data URI. */
+export function IsSafeMobileLogoUrl(raw: unknown): raw is string {
+    if (typeof raw !== 'string') {
+        return false;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed || CONTROL_CHARS_REGEX.test(trimmed)) {
+        return false;
+    }
+    return (
+        SAFE_HTTPS_LOGO_URL_REGEX.test(trimmed) ||
+        SAFE_LOOPBACK_HTTP_LOGO_URL_REGEX.test(trimmed) ||
+        SAFE_DATA_IMAGE_URI_REGEX.test(trimmed)
+    );
+}
+
 function sanitizeLogos(raw: unknown): ThemeLogos {
     if (!isRecord(raw)) {
         return {};
@@ -146,7 +165,7 @@ function sanitizeLogos(raw: unknown): ThemeLogos {
     const out: ThemeLogos = {};
     for (const key of ['lightMarkURL', 'darkMarkURL', 'wordmarkURL', 'monochromeURL'] as const) {
         const candidate = typeof raw[key] === 'string' ? raw[key].trim() : '';
-        if (candidate.length > 0 && SAFE_LOGO_URL_REGEX.test(candidate)) {
+        if (IsSafeMobileLogoUrl(candidate)) {
             out[key] = candidate;
         }
     }
@@ -251,6 +270,86 @@ export function ReadStampedMobileBrandConfig(rawMjBrand?: unknown): StampedMobil
     };
 }
 
+/** Parameters for {@link ResolveEffectiveMobileServerUrl}. */
+export interface ResolveEffectiveMobileServerUrlParams {
+    /** Explicit runtime tenant override URL (honored only when `StampedBrand.AllowServerSwitching !== false`). */
+    readonly OverrideServerUrl?: string | null;
+    /** Explicit `EXPO_PUBLIC_MJ_GRAPHQL_URL` build/env override, if configured. */
+    readonly ExplicitGraphqlEnvUrl?: string | null;
+    /** Local dev fallback URL (`Env.graphqlUrl`, e.g. `http://localhost:4000/graphql` or `http://10.0.2.2:4000/graphql`). */
+    readonly FallbackEnvGraphqlUrl: string;
+    /** Stamped runtime brand config from `expoConfig.extra.mjBrand`. */
+    readonly StampedBrand: StampedMobileBrandConfig;
+}
+
+/**
+ * Resolves the effective MJAPI server URL in deterministic precedence order:
+ * 1. Explicit Tier 1 `OverrideServerUrl` (only when `StampedBrand.AllowServerSwitching !== false`)
+ * 2. Explicit `EXPO_PUBLIC_MJ_GRAPHQL_URL` env override (when explicitly configured)
+ * 3. Stamped `brand-stamped.json` `api.defaultServerUrl` (zero-edit white-label builds)
+ * 4. Local dev fallback (`FallbackEnvGraphqlUrl`)
+ */
+export function ResolveEffectiveMobileServerUrl(params: ResolveEffectiveMobileServerUrlParams): string {
+    const overrideUrl = params.OverrideServerUrl?.trim() || '';
+    if (params.StampedBrand.AllowServerSwitching !== false && overrideUrl.length > 0) {
+        return overrideUrl;
+    }
+    const explicitEnvUrl = params.ExplicitGraphqlEnvUrl?.trim() || '';
+    if (explicitEnvUrl.length > 0) {
+        return explicitEnvUrl;
+    }
+    const stampedUrl = params.StampedBrand.DefaultServerUrl.trim();
+    if (stampedUrl.length > 0) {
+        return stampedUrl;
+    }
+    return params.FallbackEnvGraphqlUrl.trim();
+}
+
+/** Normalizes an MJAPI base/GraphQL URL into matching HTTP GraphQL and WebSocket subscription URLs. */
+export function ResolveMobileGraphqlEndpoints(
+    serverUrl: string,
+    explicitWsUrl?: string | null,
+): { readonly GraphqlUrl: string; readonly GraphqlWsUrl: string } {
+    const trimmed = serverUrl.trim();
+    let graphqlUrl = trimmed;
+    if (trimmed) {
+        try {
+            const parsed = new URL(trimmed);
+            if (!parsed.pathname || parsed.pathname === '/') {
+                graphqlUrl = `${trimmed.replace(/\/+$/, '')}/graphql`;
+            }
+        } catch {
+            // Preserve unparseable raw strings verbatim
+        }
+    }
+    const trimmedWs = explicitWsUrl?.trim() || '';
+    const derivedWs = /^https:\/\//i.test(graphqlUrl)
+        ? graphqlUrl.replace(/^https:\/\//i, 'wss://')
+        : /^http:\/\//i.test(graphqlUrl)
+          ? graphqlUrl.replace(/^http:\/\//i, 'ws://')
+          : graphqlUrl;
+    return {
+        GraphqlUrl: graphqlUrl,
+        GraphqlWsUrl: trimmedWs || derivedWs,
+    };
+}
+
+/** Returns `true` when two server/GraphQL URLs refer to the same MJAPI endpoint. */
+export function AreSameMobileServerEndpoints(urlA: string, urlB: string): boolean {
+    const baseA = BuildMobileApiBaseUrl(urlA);
+    const baseB = BuildMobileApiBaseUrl(urlB);
+    try {
+        const a = new URL(baseA);
+        const b = new URL(baseB);
+        return (
+            a.origin.toLowerCase() === b.origin.toLowerCase() &&
+            a.pathname.replace(/\/+$/, '').toLowerCase() === b.pathname.replace(/\/+$/, '').toLowerCase()
+        );
+    } catch {
+        return baseA.toLowerCase() === baseB.toLowerCase();
+    }
+}
+
 /**
  * Converts a GraphQL URL (or stamped server URL) into the MJAPI HTTP base URL used for
  * `/auth/login-screen` and `/client-version-policy`.
@@ -310,7 +409,7 @@ export function PickMobileLogoUrl(logos: ThemeLogos | null | undefined, isDark: 
         ? [logos.darkMarkURL, logos.lightMarkURL, logos.wordmarkURL, logos.monochromeURL]
         : [logos.lightMarkURL, logos.darkMarkURL, logos.wordmarkURL, logos.monochromeURL];
     for (const candidate of ordered) {
-        if (typeof candidate === 'string' && candidate.trim().length > 0 && SAFE_LOGO_URL_REGEX.test(candidate.trim())) {
+        if (IsSafeMobileLogoUrl(candidate)) {
             return candidate.trim();
         }
     }
@@ -472,6 +571,191 @@ export async function HydrateMobileBrandAndVersionPolicy(
         VersionPolicy: versionPolicy,
         ForceUpdateRequired: forceUpdateRequired,
     };
+}
+
+/** Options for constructing {@link MobileRuntimeBrandCoordinator}. */
+export interface MobileRuntimeBrandCoordinatorOptions {
+    readonly StampedBrand: StampedMobileBrandConfig;
+    readonly ExplicitGraphqlEnvUrl?: string | null;
+    readonly ExplicitGraphqlWsUrl?: string | null;
+    readonly FallbackEnvGraphqlUrl: string;
+}
+
+/** Authoritative snapshot published by {@link MobileRuntimeBrandCoordinator}. */
+export interface MobileRuntimeBrandCoordinatorSnapshot extends MobileRuntimeHydrationResult {
+    readonly ActiveServerUrl: string;
+    readonly ActiveAppSlug: string;
+    readonly ActiveGraphqlUrl: string;
+    readonly ActiveGraphqlWsUrl: string;
+}
+
+/** Refresh parameters for {@link MobileRuntimeBrandCoordinator.Refresh}. */
+export interface MobileRuntimeBrandRefreshParams extends MobileHydrationFetchOptions {
+    readonly OverrideServerUrl?: string;
+    readonly OverrideAppSlug?: string;
+    readonly CurrentVersion: string;
+    readonly PlatformOs?: string;
+}
+
+/**
+ * Stateful, pure-TypeScript coordinator used by `MJProviderRoot` to manage active server URL
+ * resolution, Tier 1 tenant switching persistence across post-auth refreshes, monotonic
+ * out-of-order response discarding, and transient offline hard-update gate preservation.
+ */
+export class MobileRuntimeBrandCoordinator {
+    private readonly stampedBrand: StampedMobileBrandConfig;
+    private readonly explicitGraphqlEnvUrl: string;
+    private readonly explicitGraphqlWsUrl: string;
+    private readonly fallbackEnvGraphqlUrl: string;
+
+    private activeServerUrl: string;
+    private activeAppSlug: string;
+    private requestSeq = 0;
+    private lastBrandServerUrl: string | null = null;
+    private lastPolicyServerUrl: string | null = null;
+    private snapshot: MobileRuntimeBrandCoordinatorSnapshot;
+
+    constructor(options: MobileRuntimeBrandCoordinatorOptions) {
+        this.stampedBrand = options.StampedBrand;
+        this.explicitGraphqlEnvUrl = options.ExplicitGraphqlEnvUrl?.trim() || '';
+        this.explicitGraphqlWsUrl = options.ExplicitGraphqlWsUrl?.trim() || '';
+        this.fallbackEnvGraphqlUrl = options.FallbackEnvGraphqlUrl.trim();
+        this.activeServerUrl = ResolveEffectiveMobileServerUrl({
+            ExplicitGraphqlEnvUrl: this.explicitGraphqlEnvUrl,
+            FallbackEnvGraphqlUrl: this.fallbackEnvGraphqlUrl,
+            StampedBrand: this.stampedBrand,
+        });
+        this.activeAppSlug = this.stampedBrand.Slug;
+        const endpoints = this.GetActiveGraphqlEndpoints();
+        this.snapshot = {
+            Brand: ResolveEffectiveMobileBrand(null, this.stampedBrand, this.activeAppSlug),
+            LoginScreen: null,
+            VersionPolicy: null,
+            ForceUpdateRequired: false,
+            ActiveServerUrl: this.activeServerUrl,
+            ActiveAppSlug: this.activeAppSlug,
+            ActiveGraphqlUrl: endpoints.GraphqlUrl,
+            ActiveGraphqlWsUrl: endpoints.GraphqlWsUrl,
+        };
+    }
+
+    /** Current authoritative runtime brand and version-policy snapshot. */
+    public get Snapshot(): MobileRuntimeBrandCoordinatorSnapshot {
+        return this.snapshot;
+    }
+
+    /** Resolves the active GraphQL HTTP and WebSocket URLs matching the active server/tenant. */
+    public GetActiveGraphqlEndpoints(): { readonly GraphqlUrl: string; readonly GraphqlWsUrl: string } {
+        const useExplicitWs =
+            this.explicitGraphqlWsUrl.length > 0 &&
+            (this.explicitGraphqlEnvUrl.length === 0 ||
+                AreSameMobileServerEndpoints(this.activeServerUrl, this.explicitGraphqlEnvUrl)) &&
+            AreSameMobileServerEndpoints(
+                this.activeServerUrl,
+                this.explicitGraphqlEnvUrl || this.fallbackEnvGraphqlUrl,
+            );
+        return ResolveMobileGraphqlEndpoints(this.activeServerUrl, useExplicitWs ? this.explicitGraphqlWsUrl : undefined);
+    }
+
+    /** Invalidates any in-flight hydration responses (e.g. on provider unmount). */
+    public InvalidatePending(): void {
+        this.requestSeq += 1;
+    }
+
+    /**
+     * Fetches runtime branding & version policy for the active (or newly switched) server/slug.
+     * Returns `null` when the response was superseded by a newer request or server switch.
+     */
+    public async Refresh(
+        params: MobileRuntimeBrandRefreshParams,
+    ): Promise<MobileRuntimeBrandCoordinatorSnapshot | null> {
+        const allowSwitching = this.stampedBrand.AllowServerSwitching !== false;
+        const requestedServer = params.OverrideServerUrl?.trim() || '';
+        const nextServerUrl =
+            allowSwitching && requestedServer.length > 0 ? requestedServer : this.activeServerUrl;
+        const requestedSlug = readValidSlug(params.OverrideAppSlug);
+        const nextAppSlug =
+            requestedSlug && (allowSwitching || requestedSlug === this.stampedBrand.Slug)
+                ? requestedSlug
+                : this.activeAppSlug;
+
+        const switchedServer = !AreSameMobileServerEndpoints(nextServerUrl, this.activeServerUrl);
+        this.activeServerUrl = nextServerUrl;
+        this.activeAppSlug = nextAppSlug;
+        if (switchedServer) {
+            this.lastBrandServerUrl = null;
+            this.lastPolicyServerUrl = null;
+        }
+
+        const seq = ++this.requestSeq;
+        const hydrated = await HydrateMobileBrandAndVersionPolicy({
+            GraphqlUrl: nextServerUrl,
+            AppSlugOverride: nextAppSlug,
+            CurrentVersion: params.CurrentVersion,
+            PlatformOs: params.PlatformOs,
+            StampedBrand: this.stampedBrand,
+            FetchImpl: params.FetchImpl,
+            TimeoutMs: params.TimeoutMs,
+        });
+
+        if (seq !== this.requestSeq || !AreSameMobileServerEndpoints(nextServerUrl, this.activeServerUrl)) {
+            return null;
+        }
+
+        const brandOutcome = this.mergeBrandOutcome(nextServerUrl, hydrated);
+        const policyOutcome = this.mergePolicyOutcome(nextServerUrl, hydrated);
+        const endpoints = this.GetActiveGraphqlEndpoints();
+
+        this.snapshot = {
+            Brand: brandOutcome.Brand,
+            LoginScreen: brandOutcome.LoginScreen,
+            VersionPolicy: policyOutcome.VersionPolicy,
+            ForceUpdateRequired: policyOutcome.ForceUpdateRequired,
+            ActiveServerUrl: this.activeServerUrl,
+            ActiveAppSlug: this.activeAppSlug,
+            ActiveGraphqlUrl: endpoints.GraphqlUrl,
+            ActiveGraphqlWsUrl: endpoints.GraphqlWsUrl,
+        };
+        return this.snapshot;
+    }
+
+    private mergeBrandOutcome(
+        serverUrl: string,
+        hydrated: MobileRuntimeHydrationResult,
+    ): { readonly Brand: EffectiveMobileBrand; readonly LoginScreen: MobileScopedLoginScreen | null } {
+        if (hydrated.LoginScreen !== null) {
+            this.lastBrandServerUrl = serverUrl;
+            return { Brand: hydrated.Brand, LoginScreen: hydrated.LoginScreen };
+        }
+        const sameBrandServer =
+            this.lastBrandServerUrl !== null && AreSameMobileServerEndpoints(serverUrl, this.lastBrandServerUrl);
+        if (sameBrandServer) {
+            return { Brand: this.snapshot.Brand, LoginScreen: this.snapshot.LoginScreen };
+        }
+        return { Brand: hydrated.Brand, LoginScreen: null };
+    }
+
+    private mergePolicyOutcome(
+        serverUrl: string,
+        hydrated: MobileRuntimeHydrationResult,
+    ): { readonly VersionPolicy: MobileClientVersionPolicy | null; readonly ForceUpdateRequired: boolean } {
+        if (hydrated.VersionPolicy !== null) {
+            this.lastPolicyServerUrl = serverUrl;
+            return {
+                VersionPolicy: hydrated.VersionPolicy,
+                ForceUpdateRequired: hydrated.ForceUpdateRequired,
+            };
+        }
+        const samePolicyServer =
+            this.lastPolicyServerUrl !== null && AreSameMobileServerEndpoints(serverUrl, this.lastPolicyServerUrl);
+        if (samePolicyServer) {
+            return {
+                VersionPolicy: this.snapshot.VersionPolicy,
+                ForceUpdateRequired: this.snapshot.ForceUpdateRequired,
+            };
+        }
+        return { VersionPolicy: null, ForceUpdateRequired: false };
+    }
 }
 
 function sanitizeMobileVersionPolicy(raw: unknown): MobileClientVersionPolicy | null {

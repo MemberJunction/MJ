@@ -892,4 +892,139 @@ describe('DesktopShellStateService (P1-1, P1-2, P1-4, P2-2 renderer regressions)
             Reflect.set(globalThis, 'document', origDoc);
         }
     });
+
+    it('ignores stale out-of-order HydrateRuntimeBrandAndVersionPolicy responses so a slow localhost timeout cannot clear ForceUpdateRequired (P1-2)', async () => {
+        const origFetch = globalThis.fetch;
+        const rejectSlowLocalhost: Array<(err: Error) => void> = [];
+
+        globalThis.fetch = vi.fn((input: string | URL | Request) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            if (url.startsWith('http://localhost:4000/')) {
+                return new Promise<Response>((_resolve, reject) => {
+                    rejectSlowLocalhost.push(reject);
+                });
+            }
+            if (url.includes('/auth/login-screen')) {
+                return Promise.resolve(
+                    new Response(
+                        JSON.stringify({
+                            ThemeName: 'Acme Live',
+                            DisplayName: 'Acme Member Hub',
+                            Design: null,
+                            Seeds: { primary: '#1E3A8A' },
+                            Logos: {},
+                            AuthProviders: [],
+                        }),
+                        { status: 200 }
+                    )
+                );
+            }
+            return Promise.resolve(
+                new Response(
+                    JSON.stringify({
+                        minSupportedVersion: '99.0.0',
+                        recommendedVersion: '99.1.0',
+                        updateUrl: 'https://downloads.acme-assoc.org/desktop',
+                        releaseNotesUrl: null,
+                        forceUpdate: true,
+                        message: 'Mandatory upgrade.',
+                    }),
+                    { status: 200 }
+                )
+            );
+        }) as unknown as typeof fetch;
+
+        const service = new DesktopShellStateService();
+        try {
+            const staleBootPromise = service.HydrateRuntimeBrandAndVersionPolicy('http://localhost:4000/graphql');
+            service.SetServerUrl('https://api.acme-assoc.org/graphql');
+            await service.HydrateRuntimeBrandAndVersionPolicy('https://api.acme-assoc.org/graphql');
+
+            expect(service.Snapshot.ForceUpdateRequired).toBe(true);
+            expect(service.Snapshot.EffectiveDisplayName).toBe('Acme Member Hub');
+
+            for (const rejectSlow of rejectSlowLocalhost) {
+                rejectSlow(new Error('ETIMEDOUT'));
+            }
+            await staleBootPromise;
+
+            expect(service.Snapshot.ForceUpdateRequired).toBe(true);
+            expect(service.Snapshot.EffectiveDisplayName).toBe('Acme Member Hub');
+        } finally {
+            service.ngOnDestroy();
+            globalThis.fetch = origFetch;
+        }
+    });
+
+    it('preserves ForceUpdateRequired and hydrated branding on transient same-server offline refresh and does not probe localhost before session restore (P1-2)', async () => {
+        const origFetch = globalThis.fetch;
+        const seenUrls: string[] = [];
+        let failNetwork = false;
+
+        globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            seenUrls.push(url);
+            if (failNetwork) {
+                throw new Error('ETIMEDOUT');
+            }
+            if (url.includes('/auth/login-screen')) {
+                return new Response(
+                    JSON.stringify({
+                        ThemeName: 'Northstar Live',
+                        DisplayName: 'Northstar Desktop',
+                        Design: null,
+                        Seeds: { primary: '#0B6E4F' },
+                        Logos: { lightMarkURL: 'https://cdn.northstar.example/mark.svg' },
+                        AuthProviders: [],
+                    }),
+                    { status: 200 }
+                );
+            }
+            return new Response(
+                JSON.stringify({
+                    minSupportedVersion: '99.0.0',
+                    recommendedVersion: '99.1.0',
+                    updateUrl: 'https://downloads.northstar.example/desktop',
+                    releaseNotesUrl: null,
+                    forceUpdate: true,
+                    message: 'Upgrade required.',
+                }),
+                { status: 200 }
+            );
+        }) as unknown as typeof fetch;
+
+        mocks.setStoredSession({
+            AccessToken: 'restored-remote-token',
+            ExpiresAtEpochMs: Date.now() + 600_000,
+            Provider: 'oidc',
+            ServerUrl: 'https://api.northstar.example/graphql',
+        });
+
+        const service = new DesktopShellStateService();
+        try {
+            await service.Initialize();
+            await service.HydrateRuntimeBrandAndVersionPolicy('https://api.northstar.example/graphql');
+
+            // Restored remote session never probed throwaway localhost:4000
+            expect(seenUrls.some((u) => u.startsWith('http://localhost:4000/'))).toBe(false);
+            expect(service.Snapshot.ForceUpdateRequired).toBe(true);
+            expect(service.Snapshot.EffectiveDisplayName).toBe('Northstar Desktop');
+            expect(service.Snapshot.EffectiveLogos.lightMarkURL).toBe('https://cdn.northstar.example/mark.svg');
+
+            // Transient offline refresh against the same server must NOT clear ForceUpdateRequired or branding
+            failNetwork = true;
+            await service.HydrateRuntimeBrandAndVersionPolicy('https://api.northstar.example/graphql');
+            expect(service.Snapshot.ForceUpdateRequired).toBe(true);
+            expect(service.Snapshot.EffectiveDisplayName).toBe('Northstar Desktop');
+            expect(service.Snapshot.EffectiveLogos.lightMarkURL).toBe('https://cdn.northstar.example/mark.svg');
+
+            // Switching to a different server clears the old server's hard-update gate
+            service.SetServerUrl('https://api.other-tenant.example/graphql');
+            expect(service.Snapshot.ForceUpdateRequired).toBe(false);
+            expect(service.Snapshot.ClientVersionPolicy).toBeNull();
+        } finally {
+            service.ngOnDestroy();
+            globalThis.fetch = origFetch;
+        }
+    });
 });

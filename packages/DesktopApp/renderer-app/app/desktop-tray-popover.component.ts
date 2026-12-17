@@ -28,12 +28,13 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
           <header class="mj-tray-header">
             <div class="mj-tray-brand">
               <mj-desktop-brand-logo
+                [Logos]="summary.BrandLogos"
                 [Theme]="summary.Theme === 'dark' ? 'dark' : 'light'"
-                DisplayName="MemberJunction"
+                [DisplayName]="summary.BrandDisplayName || 'MemberJunction'"
                 Size="md"
               ></mj-desktop-brand-logo>
               <div class="mj-tray-brand-text">
-                <span class="mj-tray-title">MemberJunction</span>
+                <span class="mj-tray-title">{{ summary.BrandDisplayName || 'MemberJunction' }}</span>
                 <span class="mj-tray-subtitle">
                   {{ summary.ServerUrl ? FormatHost(summary.ServerUrl) : 'Desktop Companion' }}
                 </span>

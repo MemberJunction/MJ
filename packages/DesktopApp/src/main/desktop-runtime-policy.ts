@@ -21,7 +21,11 @@ import {
 
 const DEFAULT_RUNTIME_POLICY_TIMEOUT_MS = 4000; // Fast pre-auth timeout so offline startup falls back promptly
 const VALID_APP_SLUG_REGEX = /^[a-z0-9](?:[a-z0-9_-]{0,118}[a-z0-9])?$/;
-const SAFE_LOGO_URL_REGEX = /^(?:https?:\/\/[^\s"'<>()\\]+|\/[^\s"'<>()\\]+|data:image\/(?:png|jpeg|webp|svg\+xml);)/i;
+const SAFE_HTTPS_LOGO_URL_REGEX = /^https:\/\/[^\s"'<>()\\]+$/i;
+const SAFE_LOOPBACK_HTTP_LOGO_URL_REGEX = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\/[^\s"'<>()\\]*$/i;
+const SAFE_RELATIVE_LOGO_PATH_REGEX = /^\/(?!\/)[^\s"'<>()\\]+$/;
+const SAFE_DATA_IMAGE_URI_REGEX = /^data:image\/(?:png|jpeg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/i;
+const CONTROL_CHARS_REGEX = /[\u0000-\u001f\u007f]/;
 const SAFE_CSS_FONT_STACK_REGEX = /^[A-Za-z0-9 ,'"._-]{1,200}$/;
 const UNSAFE_TEXT_CHARS = /[\u0000-\u001f\u007f<>]/g;
 const SEMVER_PATTERN = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -207,6 +211,23 @@ export function BuildDesktopClientVersionPolicyUrl(
     return `${base}/client-version-policy?${search.toString()}`;
 }
 
+/** Validates that a desktop brand logo URL is strictly https, loopback http, single-slash relative, or base64 image data URI. */
+export function IsSafeDesktopLogoUrl(raw: unknown): raw is string {
+    if (typeof raw !== 'string') {
+        return false;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed || CONTROL_CHARS_REGEX.test(trimmed)) {
+        return false;
+    }
+    return (
+        SAFE_HTTPS_LOGO_URL_REGEX.test(trimmed) ||
+        SAFE_LOOPBACK_HTTP_LOGO_URL_REGEX.test(trimmed) ||
+        SAFE_RELATIVE_LOGO_PATH_REGEX.test(trimmed) ||
+        SAFE_DATA_IMAGE_URI_REGEX.test(trimmed)
+    );
+}
+
 /** Selects the best sanitized brand logo URL for the current light or dark theme. */
 export function PickDesktopBrandLogoUrl(
     logos: ThemeLogos | null | undefined,
@@ -220,7 +241,7 @@ export function PickDesktopBrandLogoUrl(
             ? [logos.darkMarkURL, logos.lightMarkURL, logos.wordmarkURL, logos.monochromeURL]
             : [logos.lightMarkURL, logos.darkMarkURL, logos.wordmarkURL, logos.monochromeURL];
     for (const candidate of ordered) {
-        if (typeof candidate === 'string' && candidate.trim().length > 0 && SAFE_LOGO_URL_REGEX.test(candidate.trim())) {
+        if (IsSafeDesktopLogoUrl(candidate)) {
             return candidate.trim();
         }
     }
@@ -261,8 +282,16 @@ export function BuildDesktopOverlayThemeCss(
 
     const derived = Derive(resolvedSeeds);
     const baseCss = EmitOverlayCss(cleanSlug, derived, overrides ? { overrides } : undefined);
-    const hasLogo = Boolean(logos.lightMarkURL || logos.darkMarkURL || logos.wordmarkURL || logos.monochromeURL);
-    return hasLogo ? `${baseCss}\n${EmitLogoOverlayCss(cleanSlug, logos)}` : baseCss;
+    const safeLogos: ThemeLogos = {
+        ...(IsSafeDesktopLogoUrl(logos.lightMarkURL) ? { lightMarkURL: logos.lightMarkURL.trim() } : {}),
+        ...(IsSafeDesktopLogoUrl(logos.darkMarkURL) ? { darkMarkURL: logos.darkMarkURL.trim() } : {}),
+        ...(IsSafeDesktopLogoUrl(logos.wordmarkURL) ? { wordmarkURL: logos.wordmarkURL.trim() } : {}),
+        ...(IsSafeDesktopLogoUrl(logos.monochromeURL) ? { monochromeURL: logos.monochromeURL.trim() } : {}),
+    };
+    const hasLogo = Boolean(
+        safeLogos.lightMarkURL || safeLogos.darkMarkURL || safeLogos.wordmarkURL || safeLogos.monochromeURL
+    );
+    return hasLogo ? `${baseCss}\n${EmitLogoOverlayCss(cleanSlug, safeLogos)}` : baseCss;
 }
 
 /** Fetches `GET /auth/login-screen?appSlug=...` with timeout and strict sanitization. Never throws. */

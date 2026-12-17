@@ -8,6 +8,7 @@ import {
     BuildDesktopOverlayThemeCss,
     FetchDesktopClientVersionPolicy,
     FetchDesktopLoginScreen,
+    IsSafeDesktopLogoUrl,
     MapDesktopPlatformToPolicyPlatform,
     PickDesktopBrandLogoUrl,
 } from '../main/desktop-runtime-policy.js';
@@ -192,5 +193,59 @@ describe('DesktopApp runtime brand hydration & version policy', () => {
 
         // desktopControlEnabled capability gate in MiniBar
         expect(minibarSource).toContain('@if (state.DesktopControlAvailable)');
+
+        // P1-1: hard-update modal always provides retry/guidance when store-upgrade-required has no updateUrl
+        const hardUpdateModalSource = readFileSync(resolve(appDir, 'desktop-hard-update-modal.component.ts'), 'utf8');
+        expect(hardUpdateModalSource).toContain('hard-update-manual-guidance');
+        expect(hardUpdateModalSource).toContain('Retry Update Check');
+
+        // P1-2: hard-update modal renders outside tear-off guard and marks background surfaces inert
+        const shellAppSource = readFileSync(resolve(appDir, 'desktop-shell-app.component.ts'), 'utf8');
+        expect(shellAppSource).toContain('[attr.inert]="IsHardUpdateGateActive(state)');
+        const tearOffCloseIdx = shellAppSource.lastIndexOf('@if (!state.IsTearOffWindow)');
+        const hardUpdateRenderIdx = shellAppSource.indexOf('<mj-desktop-hard-update-modal');
+        expect(hardUpdateRenderIdx).toBeGreaterThan(tearOffCloseIdx);
+        expect(shellAppSource.slice(tearOffCloseIdx, hardUpdateRenderIdx)).toContain('@if (IsHardUpdateGateActive(state))');
+
+        // P3-1: tray popover binds dynamic BrandLogos and BrandDisplayName from CompanionSummary
+        const traySource = readFileSync(resolve(appDir, 'desktop-tray-popover.component.ts'), 'utf8');
+        expect(traySource).toContain('[Logos]="summary.BrandLogos"');
+        expect(traySource).toContain("summary.BrandDisplayName || 'MemberJunction'");
+    });
+
+    it('rejects unanchored trailing payloads, CR/LF control chars, protocol-relative //host, and non-loopback http logo URLs (P2-1)', () => {
+        // Safe desktop logo URLs
+        expect(IsSafeDesktopLogoUrl('https://cdn.acme-assoc.org/mark-light.svg')).toBe(true);
+        expect(IsSafeDesktopLogoUrl('http://localhost:4000/assets/logo.svg')).toBe(true);
+        expect(IsSafeDesktopLogoUrl('/assets/logo.png')).toBe(true);
+        expect(IsSafeDesktopLogoUrl('data:image/png;base64,iVBORw0KGgo=')).toBe(true);
+
+        // Unsafe / injection payloads
+        const unsafeCandidates = [
+            'https://cdn.example/a.png" trailing',
+            'https://cdn.example/a.png trailing',
+            'https://cdn.example/a.png\r\nX-Injected: 1',
+            'data:image/png;base64,iVBORw0KGgo=\rtrailing',
+            'data:image/svg+xml,<svg onload=alert(1)>',
+            '//attacker.example/logo.png',
+            'http://attacker.example/logo.png',
+            'javascript:alert(1)',
+        ];
+        for (const candidate of unsafeCandidates) {
+            expect(IsSafeDesktopLogoUrl(candidate)).toBe(false);
+            expect(PickDesktopBrandLogoUrl({ lightMarkURL: candidate }, 'light')).toBeNull();
+            const sanitized = SanitizeDesktopRuntimeBrandConfig({
+                slug: 'acme-member-hub',
+                logos: { lightMarkURL: candidate },
+            });
+            expect(sanitized.logos.lightMarkURL).toBeUndefined();
+            const css = BuildDesktopOverlayThemeCss(
+                'acme-member-hub',
+                { primary: '#0F2A44' },
+                { lightMarkURL: candidate }
+            );
+            expect(css).not.toContain('attacker.example');
+            expect(css).not.toContain('trailing');
+        }
     });
 });

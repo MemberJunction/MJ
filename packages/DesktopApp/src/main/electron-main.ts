@@ -1817,7 +1817,13 @@ function wireDesktopShell(
         StateStore: stateStore,
         ResolvePolicy: async () => {
             const storedSession = await authAdapter.GetSession().catch(() => null);
-            const serverUrl = storedSession?.ServerUrl || brandBundle.RuntimeConfig.api.defaultServerUrl;
+            const allowSwitching = brandBundle.RuntimeConfig.api.allowServerSwitching !== false;
+            const activeCompanionServerUrl = allowSwitching
+                ? miniBarController.CompanionSummary.ServerUrl?.trim()
+                : undefined;
+            const serverUrl = allowSwitching
+                ? activeCompanionServerUrl || storedSession?.ServerUrl || brandBundle.RuntimeConfig.api.defaultServerUrl
+                : brandBundle.RuntimeConfig.api.defaultServerUrl;
             const policy = await FetchDesktopClientVersionPolicy(serverUrl, {
                 Platform: platform,
                 AppSlug: brandBundle.RuntimeConfig.slug,
