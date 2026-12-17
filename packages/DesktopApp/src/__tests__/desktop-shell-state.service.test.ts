@@ -667,4 +667,125 @@ describe('DesktopShellStateService (P1-1, P1-2, P1-4, P2-2 renderer regressions)
         expect(mocks.openExternalUrlSpy).toHaveBeenCalledTimes(2);
         service.ngOnDestroy();
     });
+
+    it('enforces allowServerSwitching: false across SetServerUrl, DiscoverServer, SignIn, and session restore, and passes branded PKCE scheme', async () => {
+        const brandedConfig = {
+            schemaVersion: '1.0' as const,
+            slug: 'acme-member-hub',
+            displayName: 'Acme Member Hub',
+            productName: 'Acme Member Hub',
+            brandKitId: null,
+            distributionTier: 'client-store' as const,
+            api: {
+                defaultServerUrl: 'https://api.acme-assoc.org',
+                allowServerSwitching: false,
+                authDiscoveryMode: 'catalog' as const,
+            },
+            identity: {
+                urlScheme: 'acmemembers',
+                associatedDomains: ['app.acme-assoc.org'],
+            },
+            themeFallback: {
+                primary: '#0F2A44',
+                accent: '#E86F3A',
+                fontFamily: "'Inter', system-ui, sans-serif",
+                fontFamilyMono: "'JetBrains Mono', monospace",
+            },
+            logos: {
+                lightMarkURL: 'https://cdn.acme-assoc.org/logo-light.svg',
+            },
+            capabilities: {
+                tabs: ['home', 'chats', 'apps', 'you'],
+                desktopControlEnabled: false,
+                realtimeVoiceEnabled: true,
+            },
+            openApps: [],
+        };
+
+        // Simulate app://mj-shell/brand-config.json fetch and a foreign restored safeStorage session
+        const origFetch = globalThis.fetch;
+        const origWindow = globalThis.window;
+        const styleElMock: { id: string; textContent: string | null } = { id: '', textContent: null };
+        const attrs = new Map<string, string>();
+        const origDoc = globalThis.document;
+
+        globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+            const url = String(input);
+            if (url === 'app://mj-shell/brand-config.json') {
+                return new Response(JSON.stringify(brandedConfig), { status: 200 });
+            }
+            throw new Error(`Unexpected fetch to ${url}`);
+        }) as unknown as typeof fetch;
+
+        Reflect.set(globalThis, 'window', {
+            location: { protocol: 'app:', hash: '' },
+            addEventListener: () => undefined,
+            removeEventListener: () => undefined,
+        });
+        Reflect.set(globalThis, 'document', {
+            title: '',
+            documentElement: {
+                setAttribute: (k: string, v: string) => attrs.set(k, v),
+            },
+            head: {
+                appendChild: () => undefined,
+            },
+            getElementById: () => null,
+            createElement: () => styleElMock,
+        });
+
+        mocks.setStoredSession({
+            AccessToken: 'foreign-session-token',
+            ExpiresAtEpochMs: Date.now() + 600_000,
+            Provider: 'oidc',
+            ServerUrl: 'https://evil-tenant.example/graphql',
+        });
+
+        const service = new DesktopShellStateService();
+        try {
+            await service.Initialize();
+
+            // Foreign safeStorage session must be rejected when allowServerSwitching is false
+            expect(service.Snapshot.ConnectionStatus).toBe('disconnected');
+            expect(service.Snapshot.ServerUrl).toBe('https://api.acme-assoc.org');
+            expect(service.Snapshot.ErrorMessage).toMatch(/Server switching is disabled/i);
+            expect(mocks.setupGraphqlCalls).toHaveLength(0);
+
+            // Fallback theme emits fontFamily, fontFamilyMono, and logo overlay CSS
+            expect(styleElMock.textContent).toContain("'Inter', system-ui, sans-serif");
+            expect(styleElMock.textContent).toContain("'JetBrains Mono', monospace");
+            expect(styleElMock.textContent).toContain('https://cdn.acme-assoc.org/logo-light.svg');
+            expect(attrs.get('data-theme-overlay')).toBe('acme-member-hub');
+
+            // SetServerUrl, DiscoverServer, SignInWithLocalDev, SignInWithBearerToken all reject foreign URLs
+            service.SetServerUrl('https://other.example/graphql');
+            expect(service.Snapshot.ServerUrl).toBe('https://api.acme-assoc.org');
+            expect(service.Snapshot.ErrorMessage).toMatch(/Server switching is disabled/i);
+
+            await service.DiscoverServer('https://other.example/graphql');
+            expect(service.Snapshot.ErrorMessage).toMatch(/Server switching is disabled/i);
+
+            expect(await service.SignInWithLocalDev('http://localhost:4000/graphql')).toBe(false);
+            expect(await service.SignInWithBearerToken('https://other.example/graphql', 'tok')).toBe(false);
+            expect(mocks.setupGraphqlCalls).toHaveLength(0);
+
+            // External PKCE login uses pinned server URL and branded acmemembers://auth/callback redirect
+            await service.LaunchExternalProviderLogin({
+                name: 'AcmeSSO',
+                displayName: 'Acme SSO',
+                type: 'oidc',
+                clientId: 'acme-client',
+                issuer: 'https://idp.acme-assoc.org',
+            });
+            expect(mocks.startedPkceRequests[0]).toMatchObject({
+                ServerUrl: 'https://api.acme-assoc.org',
+                RedirectUri: 'acmemembers://auth/callback',
+            });
+        } finally {
+            service.ngOnDestroy();
+            globalThis.fetch = origFetch;
+            Reflect.set(globalThis, 'window', origWindow);
+            Reflect.set(globalThis, 'document', origDoc);
+        }
+    });
 });

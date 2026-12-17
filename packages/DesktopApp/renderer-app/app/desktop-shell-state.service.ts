@@ -47,7 +47,14 @@ import {
   type ParsedExplorerDesktopDeepLink,
 } from '@memberjunction/ng-explorer-core';
 import { ReleaseRecordingShardsAtLogout } from '@memberjunction/realtime-runtime';
-import type { PublicLoginScreen } from '@memberjunction/theme-engine';
+import {
+  Derive,
+  EmitLogoOverlayCss,
+  EmitOverlayCss,
+  ResolveSeeds,
+  type PublicLoginScreen,
+} from '@memberjunction/theme-engine';
+import type { DesktopSafeRuntimeBrandConfig } from '../../src/main/desktop-brand-config';
 import type { CompanionRecentItem } from '../../src/main/desktop-companion-windows';
 
 /** Active top-level desktop navigation surface. */
@@ -79,6 +86,7 @@ export interface DesktopShellViewState {
   readonly StatusMessage: string | null;
   readonly ErrorMessage: string | null;
   readonly IsOffline: boolean;
+  readonly BrandConfig: DesktopSafeRuntimeBrandConfig | null;
   readonly LoginScreen: PublicLoginScreen | null;
   readonly DiscoveredProviders: readonly PublicAuthProviderInfo[];
   readonly ActiveSection: DesktopWorkspaceSection;
@@ -162,6 +170,7 @@ export class DesktopShellStateService implements OnDestroy {
       StatusMessage: null,
       ErrorMessage: null,
       IsOffline: typeof navigator !== 'undefined' ? !navigator.onLine : false,
+      BrandConfig: null,
       LoginScreen: null,
       DiscoveredProviders: [],
       ActiveSection: tearOffId ? 'dashboards' : 'chat',
@@ -211,10 +220,11 @@ export class DesktopShellStateService implements OnDestroy {
     return this.graphqlProvider;
   }
 
-  /** Initializes Electron bridge listeners, restores `safeStorage` session if present, and discovers server auth. */
+  /** Initializes Electron bridge listeners, loads stamped brand fallback, restores `safeStorage` session if present, and discovers server auth. */
   public async Initialize(): Promise<void> {
     this.wireWindowAndBridgeListeners();
     this.applyHashRoute(typeof window !== 'undefined' ? window.location.hash : '');
+    await this.loadStampedBrandFallback();
 
     if (this.bridge.IsElectron) {
       await this.refreshElectronBridgeState();
@@ -224,10 +234,108 @@ export class DesktopShellStateService implements OnDestroy {
     if (restoredSession) {
       await this.connectRestoredSession(restoredSession);
     } else {
+      const brandName = this.Snapshot.BrandConfig?.displayName;
       this.patchState({
         ConnectionStatus: 'disconnected',
-        StatusMessage: 'Enter your MJAPI server URL and click Discover or Local Dev Sign In.',
+        StatusMessage: brandName && brandName !== 'MemberJunction Desktop'
+          ? `Sign in to ${brandName} using your configured API workspace.`
+          : 'Enter your MJAPI server URL and click Discover or Local Dev Sign In.',
       });
+    }
+  }
+
+  private async loadStampedBrandFallback(): Promise<void> {
+    if (typeof fetch !== 'function' || typeof window === 'undefined') {
+      return;
+    }
+    const brandConfigUrl =
+      window.location?.protocol === 'app:'
+        ? 'app://mj-shell/brand-config.json'
+        : null;
+    if (!brandConfigUrl) {
+      return;
+    }
+    try {
+      const response = await fetch(brandConfigUrl, { method: 'GET' });
+      if (!response.ok) {
+        return;
+      }
+      const parsed = (await response.json()) as DesktopSafeRuntimeBrandConfig;
+      if (!parsed || typeof parsed !== 'object' || typeof parsed.slug !== 'string') {
+        return;
+      }
+      const nextServerUrl =
+        typeof parsed.api?.defaultServerUrl === 'string' && parsed.api.defaultServerUrl.trim().length > 0
+          ? parsed.api.defaultServerUrl.trim()
+          : this.Snapshot.ServerUrl;
+      this.patchState({
+        BrandConfig: parsed,
+        ServerUrl: nextServerUrl,
+      });
+      this.applyBrandFallbackTheme(parsed);
+      if (typeof document !== 'undefined' && parsed.displayName) {
+        document.title = parsed.displayName;
+      }
+    } catch {
+      // Non-fatal: continue with brand-neutral MemberJunction defaults
+    }
+  }
+
+  private applyBrandFallbackTheme(brandConfig: DesktopSafeRuntimeBrandConfig): void {
+    if (typeof document === 'undefined' || !brandConfig.themeFallback?.primary) {
+      return;
+    }
+    const slug = brandConfig.slug?.trim().toLowerCase() ?? '';
+    if (!SAFE_BRAND_SLUG_REGEX.test(slug)) {
+      return;
+    }
+    try {
+      const fontFamily =
+        typeof brandConfig.themeFallback.fontFamily === 'string' &&
+        SAFE_CSS_FONT_STACK_REGEX.test(brandConfig.themeFallback.fontFamily.trim())
+          ? brandConfig.themeFallback.fontFamily.trim()
+          : undefined;
+      const fontFamilyMono =
+        typeof brandConfig.themeFallback.fontFamilyMono === 'string' &&
+        SAFE_CSS_FONT_STACK_REGEX.test(brandConfig.themeFallback.fontFamilyMono.trim())
+          ? brandConfig.themeFallback.fontFamilyMono.trim()
+          : undefined;
+      const resolvedSeeds = ResolveSeeds({
+        primary: brandConfig.themeFallback.primary,
+        ...(brandConfig.themeFallback.accent ? { accent: brandConfig.themeFallback.accent } : {}),
+        ...(brandConfig.themeFallback.tertiary ? { tertiary: brandConfig.themeFallback.tertiary } : {}),
+        ...(brandConfig.themeFallback.neutralChroma !== undefined
+          ? { neutralChroma: brandConfig.themeFallback.neutralChroma }
+          : {}),
+        ...(brandConfig.themeFallback.radius !== undefined ? { radius: brandConfig.themeFallback.radius } : {}),
+        ...(fontFamily ? { fontFamily } : {}),
+        ...(fontFamilyMono ? { fontFamilyMono } : {}),
+      });
+      const derived = Derive(resolvedSeeds);
+      const baseCss = EmitOverlayCss(slug, derived, {
+        overrides: {
+          '--mj-brand-primary': brandConfig.themeFallback.primary,
+          ...(brandConfig.themeFallback.accent
+            ? { '--mj-brand-accent': brandConfig.themeFallback.accent }
+            : {}),
+        },
+      });
+      const logos = brandConfig.logos ?? {};
+      const hasLogo = Boolean(
+        logos.lightMarkURL || logos.darkMarkURL || logos.wordmarkURL || logos.monochromeURL
+      );
+      const css = hasLogo ? `${baseCss}\n${EmitLogoOverlayCss(slug, logos)}` : baseCss;
+      const styleId = 'mj-desktop-brand-fallback-theme';
+      let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
+      if (!styleEl) {
+        styleEl = document.createElement('style');
+        styleEl.id = styleId;
+        document.head.appendChild(styleEl);
+      }
+      styleEl.textContent = css;
+      document.documentElement.setAttribute('data-theme-overlay', slug);
+    } catch {
+      // Non-fatal fallback
     }
   }
 
@@ -236,8 +344,13 @@ export class DesktopShellStateService implements OnDestroy {
     return this.computeCanEditDashboard(dashboardId, this.graphqlProvider, this.Snapshot.CurrentUser);
   }
 
-  /** Updates the target MJAPI server URL without connecting yet. */
+  /** Updates the target MJAPI server URL without connecting yet (enforces `allowServerSwitching: false`). */
   public SetServerUrl(url: string): void {
+    const check = this.checkServerUrlPinning(url);
+    if (!check.Allowed) {
+      this.patchState({ ServerUrl: check.PinnedUrl, ErrorMessage: check.ErrorMessage });
+      return;
+    }
     this.patchState({ ServerUrl: url.trim(), ErrorMessage: null });
   }
 
@@ -330,7 +443,17 @@ export class DesktopShellStateService implements OnDestroy {
    * to hydrate white-label branding and available sign-in providers before authentication.
    */
   public async DiscoverServer(rawUrl: string): Promise<void> {
-    const normalizedUrl = normalizeGraphqlEndpoint(rawUrl);
+    const check = this.checkServerUrlPinning(rawUrl);
+    if (!check.Allowed) {
+      this.patchState({
+        ServerUrl: check.PinnedUrl,
+        ConnectionStatus: 'disconnected',
+        StatusMessage: null,
+        ErrorMessage: check.ErrorMessage,
+      });
+      return;
+    }
+    const normalizedUrl = check.NormalizedUrl;
     this.patchState({
       ServerUrl: normalizedUrl,
       ConnectionStatus: 'discovering',
@@ -365,7 +488,17 @@ export class DesktopShellStateService implements OnDestroy {
 
   /** Signs in against a localhost MJAPI server with `MJ_DEV_AUTH_ENABLED=true` (`POST /auth/dev-login`). */
   public async SignInWithLocalDev(serverUrl: string, email?: string): Promise<boolean> {
-    const normalizedUrl = normalizeGraphqlEndpoint(serverUrl);
+    const check = this.checkServerUrlPinning(serverUrl);
+    if (!check.Allowed) {
+      this.patchState({
+        ServerUrl: check.PinnedUrl,
+        ConnectionStatus: 'disconnected',
+        StatusMessage: null,
+        ErrorMessage: check.ErrorMessage,
+      });
+      return false;
+    }
+    const normalizedUrl = check.NormalizedUrl;
     const devLoginUrl = buildDevLoginUrl(normalizedUrl);
     this.patchState({
       ServerUrl: normalizedUrl,
@@ -411,17 +544,32 @@ export class DesktopShellStateService implements OnDestroy {
 
   /** Connects directly using a user-supplied or OAuth-exchanged bearer token, encrypting it in `safeStorage`. */
   public async SignInWithBearerToken(serverUrl: string, bearerToken: string): Promise<boolean> {
+    const check = this.checkServerUrlPinning(serverUrl);
+    if (!check.Allowed) {
+      this.patchState({
+        ServerUrl: check.PinnedUrl,
+        ConnectionStatus: 'disconnected',
+        StatusMessage: null,
+        ErrorMessage: check.ErrorMessage,
+      });
+      return false;
+    }
     const trimmed = bearerToken.trim();
     if (!trimmed) {
       this.patchState({ ErrorMessage: 'Enter a valid bearer token to connect.' });
       return false;
     }
-    return this.connectWithToken(normalizeGraphqlEndpoint(serverUrl), trimmed, true);
+    return this.connectWithToken(check.NormalizedUrl, trimmed, true);
   }
 
   /** Initiates main-process OAuth 2.0 Authorization Code + PKCE S256 login in the OS browser. */
   public async LaunchExternalProviderLogin(provider: PublicAuthProviderInfo): Promise<void> {
-    const pkceRequest = buildDesktopPkceStartRequest(provider, this.Snapshot.ServerUrl);
+    const effectiveServerUrl = this.getPinnedServerUrl() ?? this.Snapshot.ServerUrl;
+    const pkceRequest = buildDesktopPkceStartRequest(
+      provider,
+      effectiveServerUrl,
+      this.Snapshot.BrandConfig?.identity?.urlScheme
+    );
     if (!pkceRequest) {
       this.patchState({
         ErrorMessage: `Provider "${provider.displayName || provider.name}" does not expose an OIDC issuer/clientId for desktop PKCE sign-in. Use Local Dev Auth or paste a bearer token.`,
@@ -542,12 +690,65 @@ export class DesktopShellStateService implements OnDestroy {
     this.stateSubject.complete();
   }
 
+  private getPinnedServerUrl(): string | null {
+    const brandApi = this.Snapshot.BrandConfig?.api;
+    if (brandApi?.allowServerSwitching === false && brandApi.defaultServerUrl?.trim()) {
+      return normalizeGraphqlEndpoint(brandApi.defaultServerUrl);
+    }
+    return null;
+  }
+
+  private checkServerUrlPinning(rawUrl: string): {
+    readonly Allowed: boolean;
+    readonly NormalizedUrl: string;
+    readonly PinnedUrl: string;
+    readonly ErrorMessage: string | null;
+  } {
+    const normalized = normalizeGraphqlEndpoint(rawUrl);
+    const pinned = this.getPinnedServerUrl();
+    if (!pinned) {
+      return { Allowed: true, NormalizedUrl: normalized, PinnedUrl: normalized, ErrorMessage: null };
+    }
+    if (areSameServerEndpoints(normalized, pinned)) {
+      return { Allowed: true, NormalizedUrl: pinned, PinnedUrl: pinned, ErrorMessage: null };
+    }
+    const brandName = this.Snapshot.BrandConfig?.displayName || 'this branded application';
+    return {
+      Allowed: false,
+      NormalizedUrl: normalized,
+      PinnedUrl: pinned,
+      ErrorMessage: `Server switching is disabled by ${brandName}; connections are pinned to ${pinned}.`,
+    };
+  }
+
   private async connectRestoredSession(
     restoredSession: DesktopBridgeAuthSession,
     requestedServerUrl?: string
   ): Promise<boolean> {
     const candidateUrl = requestedServerUrl?.trim() || restoredSession.ServerUrl?.trim() || this.Snapshot.ServerUrl;
-    const normalizedTarget = normalizeGraphqlEndpoint(candidateUrl);
+    const pinningCheck = this.checkServerUrlPinning(candidateUrl);
+    if (!pinningCheck.Allowed) {
+      this.patchState({
+        ServerUrl: pinningCheck.PinnedUrl,
+        ConnectionStatus: 'disconnected',
+        StatusMessage: null,
+        ErrorMessage: pinningCheck.ErrorMessage,
+      });
+      return false;
+    }
+    if (restoredSession.ServerUrl?.trim()) {
+      const originPinCheck = this.checkServerUrlPinning(restoredSession.ServerUrl);
+      if (!originPinCheck.Allowed) {
+        this.patchState({
+          ServerUrl: originPinCheck.PinnedUrl,
+          ConnectionStatus: 'disconnected',
+          StatusMessage: null,
+          ErrorMessage: originPinCheck.ErrorMessage,
+        });
+        return false;
+      }
+    }
+    const normalizedTarget = pinningCheck.NormalizedUrl;
     const transportError = validateRestoredTokenTransport(normalizedTarget, restoredSession.ServerUrl);
     if (transportError) {
       this.patchState({
@@ -1232,9 +1433,26 @@ function readClientConfigString(provider: PublicAuthProviderInfo, key: string): 
   return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : undefined;
 }
 
+const SAFE_BRAND_SLUG_REGEX = /^(?:[a-z0-9][a-z0-9-]{1,62}[a-z0-9]|[a-z0-9]{2})$/;
+const SAFE_CSS_FONT_STACK_REGEX = /^[A-Za-z0-9 ,'"._-]{1,200}$/;
+const VALID_URL_SCHEME_REGEX = /^[a-z][a-z0-9+.-]{1,63}$/;
+
+function areSameServerEndpoints(urlA: string, urlB: string): boolean {
+  try {
+    const a = new URL(urlA);
+    const b = new URL(urlB);
+    const normalizePath = (pathname: string): string =>
+      pathname.replace(/\/+$/, '').replace(/\/graphql$/i, '').toLowerCase() || '/';
+    return a.origin.toLowerCase() === b.origin.toLowerCase() && normalizePath(a.pathname) === normalizePath(b.pathname);
+  } catch {
+    return urlA.trim().toLowerCase() === urlB.trim().toLowerCase();
+  }
+}
+
 function buildDesktopPkceStartRequest(
   provider: PublicAuthProviderInfo,
-  graphqlUrl: string
+  graphqlUrl: string,
+  protocolScheme?: string
 ): DesktopBridgePkceStartRequest | null {
   const clientId = provider.clientId?.trim();
   const rawIssuer =
@@ -1249,6 +1467,9 @@ function buildDesktopPkceStartRequest(
   }
   const audience = readClientConfigString(provider, 'audience');
   const scope = provider.scopes && provider.scopes.length > 0 ? provider.scopes.join(' ') : 'openid profile email';
+  const cleanedScheme = protocolScheme?.trim().toLowerCase();
+  const redirectUri =
+    cleanedScheme && VALID_URL_SCHEME_REGEX.test(cleanedScheme) ? `${cleanedScheme}://auth/callback` : undefined;
   return {
     ClientId: clientId,
     ServerUrl: normalizeGraphqlEndpoint(graphqlUrl),
@@ -1256,6 +1477,7 @@ function buildDesktopPkceStartRequest(
     ...(rawIssuer ? { Issuer: rawIssuer } : {}),
     ...(authorizationEndpoint ? { AuthorizationEndpoint: authorizationEndpoint } : {}),
     ...(tokenEndpoint ? { TokenEndpoint: tokenEndpoint } : {}),
+    ...(redirectUri ? { RedirectUri: redirectUri } : {}),
     Scope: scope,
     ...(audience ? { Audience: audience } : {}),
   };

@@ -83,6 +83,8 @@ export interface DesktopRealtimeMiniBarControllerOptions {
     readonly ScreenHost: ElectronScreenHost;
     readonly PreloadScriptPath?: string;
     readonly MiniBarUrl?: string;
+    /** Whether opt-in desktop control is enabled for this brand build (default `true`). */
+    readonly DesktopControlEnabled?: boolean;
     readonly OnStateChanged?: (state: RealtimeMiniBarState) => void;
     readonly OnAction?: (action: RealtimeMiniBarActionType) => Promise<void> | void;
     readonly OnExpandMainWindow?: () => Promise<void> | void;
@@ -176,6 +178,7 @@ export class DesktopRealtimeMiniBarController {
     private readonly screenHost: ElectronScreenHost;
     private readonly preloadScriptPath?: string;
     private readonly miniBarUrl: string;
+    private readonly desktopControlEnabled: boolean;
     private readonly onStateChanged?: (state: RealtimeMiniBarState) => void;
     private readonly onAction?: (action: RealtimeMiniBarActionType) => Promise<void> | void;
     private readonly onExpandMainWindow?: () => Promise<void> | void;
@@ -189,9 +192,17 @@ export class DesktopRealtimeMiniBarController {
         this.screenHost = options.ScreenHost;
         this.preloadScriptPath = options.PreloadScriptPath;
         this.miniBarUrl = options.MiniBarUrl ?? DEFAULT_MINI_BAR_URL;
+        this.desktopControlEnabled = options.DesktopControlEnabled !== false;
         this.onStateChanged = options.OnStateChanged;
         this.onAction = options.OnAction;
         this.onExpandMainWindow = options.OnExpandMainWindow;
+        if (!this.desktopControlEnabled) {
+            this.state = {
+                ...this.state,
+                DesktopControlAvailable: false,
+                DesktopControlActive: false,
+            };
+        }
     }
 
     /** Returns the current live Floating Realtime Mini-Bar state. */
@@ -249,6 +260,9 @@ export class DesktopRealtimeMiniBarController {
                 ...initialPatch,
                 Active: nextActive,
                 StartedAtEpochMs: nextStartedAt,
+                ...(!this.desktopControlEnabled
+                    ? { DesktopControlAvailable: false, DesktopControlActive: false }
+                    : {}),
             });
         } else if (!this.state.Active) {
             this.state = normalizeMiniBarState({
@@ -283,6 +297,9 @@ export class DesktopRealtimeMiniBarController {
             ...patch,
             Active: nextActive,
             StartedAtEpochMs: nextStartedAt,
+            ...(!this.desktopControlEnabled
+                ? { DesktopControlAvailable: false, DesktopControlActive: false }
+                : {}),
         });
 
         if (this.state.Active && (!wasActive || !this.IsVisible)) {
@@ -323,6 +340,14 @@ export class DesktopRealtimeMiniBarController {
                 CameraEnabled: !this.state.CameraEnabled,
             });
         } else if (action === 'toggle-desktop-control') {
+            if (!this.desktopControlEnabled) {
+                this.state = normalizeMiniBarState({
+                    ...this.state,
+                    DesktopControlAvailable: false,
+                    DesktopControlActive: false,
+                });
+                return this.CurrentState;
+            }
             this.state = normalizeMiniBarState({
                 ...this.state,
                 DesktopControlActive: !this.state.DesktopControlActive,
