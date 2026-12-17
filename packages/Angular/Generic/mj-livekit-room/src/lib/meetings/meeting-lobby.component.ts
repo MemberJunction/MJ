@@ -50,6 +50,7 @@ import {
   type SpeakerTestHandle,
 } from '@memberjunction/ai-realtime-client/media';
 import { MJMeetAgentPickerComponent } from './meet-agent-picker.component';
+import { ResolveJoinDeviceId, ResolveShownDeviceId } from './greenroom-device-selection';
 import type { MeetAgentOption } from './meet-agent-catalog';
 import { MJMeetModelVoicePickerComponent, ShowMeetModelPicker } from './meet-model-voice-picker.component';
 
@@ -331,7 +332,7 @@ export function ResolveLobbyRecordingBadge(policy: MeetingInfo['RecordingPolicy'
                 <select
                   class="mj-mtg-lobby__select"
                   data-testid="greenroom-mic-select"
-                  [ngModel]="CurrentMicrophoneId ?? ''"
+                  [ngModel]="ShownMicrophoneId ?? ''"
                   (ngModelChange)="OnDeviceSelected('microphone', $event)"
                 >
                   @if (Microphones.length === 0) {
@@ -347,7 +348,7 @@ export function ResolveLobbyRecordingBadge(policy: MeetingInfo['RecordingPolicy'
                 <select
                   class="mj-mtg-lobby__select"
                   data-testid="greenroom-cam-select"
-                  [ngModel]="CurrentCameraId ?? ''"
+                  [ngModel]="ShownCameraId ?? ''"
                   (ngModelChange)="OnDeviceSelected('camera', $event)"
                 >
                   @if (Cameras.length === 0) {
@@ -580,6 +581,15 @@ export function ResolveLobbyRecordingBadge(policy: MeetingInfo['RecordingPolicy'
   styles: [
     `
       .mj-mtg-lobby {
+        /* Meet-scoped secondary buttons. The app-wide secondary fill is --mj-bg-surface-sunken (near-black in the dark theme)
+           with a --mj-bg-surface-active hover (mid-gray) — a pitch-black button that flashes light gray. On Meet's card
+           surfaces the secondary fill follows the card instead, with a gentle hover step, in both themes. Set through the
+           mjButton directive's public --mj-button-secondary-* properties (never .mj-btn rules). */
+        --mj-button-secondary-bg: var(--mj-bg-surface-card);
+        --mj-button-secondary-bg-hover: color-mix(in srgb, var(--mj-bg-surface-hover) 60%, var(--mj-bg-surface-card));
+        --mj-button-secondary-bg-active: var(--mj-bg-surface-hover);
+        --mj-button-secondary-border: var(--mj-border-default);
+        --mj-button-secondary-border-hover: var(--mj-border-strong);
         display: flex;
         justify-content: center;
         padding: var(--mj-space-4);
@@ -1047,6 +1057,29 @@ export class MJMeetingLobbyComponent extends BaseAngularComponent implements OnI
     return this.PreviewState?.Choices?.CameraDeviceID ?? this.SelectedCameraDeviceId;
   }
 
+  /**
+   * The microphone the Green Room's Microphone dropdown shows: the live microphone track's device first (so a failed
+   * switch, which leaves the requested id in the choices while the track stays on the previous device, still names the
+   * device really capturing), then the current choice, then the saved choice, else the first enumerated microphone
+   * (the system default) — so the dropdown never renders blank.
+   */
+  public get ShownMicrophoneId(): string | null {
+    return ResolveShownDeviceId(this.Microphones, [
+      this.liveDeviceId('microphone'),
+      this.PreviewState?.Choices?.MicrophoneDeviceID,
+      this.SelectedMicrophoneDeviceId,
+    ]);
+  }
+
+  /** The camera the Camera dropdown shows: the live camera track's device, else the current choice, else the first. */
+  public get ShownCameraId(): string | null {
+    return ResolveShownDeviceId(this.Cameras, [
+      this.liveDeviceId('camera'),
+      this.PreviewState?.Choices?.CameraDeviceID,
+      this.SelectedCameraDeviceId,
+    ]);
+  }
+
   /** The selected AI co-host option, when it is one of {@link AgentOptions}. */
   public get SelectedAgent(): MeetAgentOption | null {
     const id = this.SelectedAgentID;
@@ -1123,8 +1156,9 @@ export class MJMeetingLobbyComponent extends BaseAngularComponent implements OnI
     return {
       startWithAudio: this.StartWithAudio,
       startWithVideo: this.StartWithVideo,
-      microphoneDeviceId: this.CurrentMicrophoneId,
-      cameraDeviceId: this.CurrentCameraId,
+      // Never an unplugged device, and after a failed switch the device the live track kept (see ResolveJoinDeviceId).
+      microphoneDeviceId: ResolveJoinDeviceId(this.Microphones, this.CurrentMicrophoneId, this.liveDeviceId('microphone')),
+      cameraDeviceId: ResolveJoinDeviceId(this.Cameras, this.CurrentCameraId, this.liveDeviceId('camera')),
       speakerDeviceId: this.SelectedSpeakerDeviceId,
       backgroundEffect: this.resolveBackgroundEffect(),
       noiseFilterEnabled: this.NoiseFilterEnabled,
@@ -1439,6 +1473,19 @@ export class MJMeetingLobbyComponent extends BaseAngularComponent implements OnI
     }
     this.WakeLockActive = await this.wakeLockManager.Acquire();
     this.cdr?.markForCheck();
+  }
+
+  /**
+   * The device the live preview track of one kind is capturing from, or `null` while that track is not on. Only an
+   * `on` track's id counts: an off track's last id would otherwise outrank a device the user picked while it was off.
+   */
+  private liveDeviceId(kind: 'microphone' | 'camera'): string | null {
+    const state = this.PreviewState;
+    const track = kind === 'camera' ? state?.Camera : state?.Microphone;
+    if (track?.Status === 'on' && track.DeviceID) {
+      return track.DeviceID;
+    }
+    return kind === 'camera' ? (this.currentPreviewVideoTrack()?.getSettings?.().deviceId ?? null) : null;
   }
 
   /** Raw camera `MediaStreamTrack` of the current preview, or `null` when the camera is off. */

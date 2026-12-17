@@ -3129,8 +3129,19 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT240 - Document Structure: Pages, Outlines and Sections",
+            "TestID": "@lookup:MJ: Tests.Name=IT240 - Messaging Apps Save, Manifest and Delete",
             "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "62B70CB9-D615-425E-B197-84DEF4F2EE3E"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT241 - Document Structure: Pages, Outlines and Sections",
+            "Sequence": 50,
             "Status": "Active"
           },
           "primaryKey": {

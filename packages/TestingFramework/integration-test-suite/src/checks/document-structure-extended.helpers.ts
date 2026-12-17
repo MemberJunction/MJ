@@ -1,6 +1,6 @@
 /**
  * @fileoverview Extended deterministic (DS7) and live-model (DS8) helpers for the
- * `document-structure` integration check bundle (`IT240`).
+ * `document-structure` integration check bundle (`IT241`).
  *
  * Kept in a sibling helper module so `document-structure.checks.ts` stays well under
  * MJ's 1,000-line file limit while preserving the same lifecycle and cleanup guarantees.

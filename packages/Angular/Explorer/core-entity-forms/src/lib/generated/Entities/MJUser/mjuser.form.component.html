@@ -4570,6 +4570,31 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Messaging App User Conversations Section -->
+    <mj-collapsible-panel
+        SectionKey="mJMessagingAppUserConversations"
+        SectionName="Messaging App User Conversations"
+        Icon="fa-solid fa-comments"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJMessagingAppUserConversations')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Messaging App User Conversations','UserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Messaging App User Conversations','UserID')"
+                [AllowLoad]="IsSectionExpanded('mJMessagingAppUserConversations')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJMessagingAppUserConversations', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

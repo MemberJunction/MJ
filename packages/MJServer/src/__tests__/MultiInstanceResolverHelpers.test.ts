@@ -7,6 +7,7 @@ import {
     ApplyMultiInstancePrimaryKeys,
     CheckLegacySharedTableOverwriteConflict,
     CheckNullInstanceCodeCompositePKConflict,
+    ClassifyLegacySiblingMaps,
     IsTypeFamilyConflict,
     ShouldSkipReconciledFieldMap,
 } from '../integration/MultiInstanceResolverHelpers.js';
@@ -214,6 +215,79 @@ describe('MultiInstanceResolverHelpers', () => {
             );
             expect(err).toBeNull();
         });
+
+        it('grandfathers NULL-code legacy connections when all active siblings on the table are also NULL-code', () => {
+            const err = CheckLegacySharedTableOverwriteConflict(
+                'ci-legacy-1',
+                'Shared',
+                [{ SchemaName: 'rasa', TableName: 'Blast' }],
+                legacyMap,
+                new Set(['ent-blast']),
+                'rasa',
+                null,
+                new Set()
+            );
+            expect(err).toBeNull();
+        });
+
+        it('still blocks a coded connection on a legacy table even when active siblings are NULL-code', () => {
+            const err = CheckLegacySharedTableOverwriteConflict(
+                'ci-new-10',
+                'Shared',
+                [{ SchemaName: 'rasa', TableName: 'Blast' }],
+                legacyMap,
+                new Set(['ent-blast']),
+                'rasa',
+                'company_10',
+                new Set()
+            );
+            expect(err).toMatch(/LEGACY_SHARED_TABLE_CONFLICT/);
+            expect(err).toMatch(/upgrade-shared/);
+        });
+
+        it('still blocks a coded connection on a legacy table when the only sibling is paused (in otherMappedEntityIDs but not otherActiveEntityIDs)', () => {
+            const err = CheckLegacySharedTableOverwriteConflict(
+                'ci-new-10',
+                'Shared',
+                [{ SchemaName: 'rasa', TableName: 'Blast' }],
+                legacyMap,
+                new Set(),
+                'rasa',
+                'company_10',
+                new Set(),
+                new Set(['ent-blast'])
+            );
+            expect(err).toMatch(/LEGACY_SHARED_TABLE_CONFLICT/);
+        });
+
+        it('allows a NULL-code connection on a legacy table when the only sibling is paused (in otherMappedEntityIDs only)', () => {
+            const err = CheckLegacySharedTableOverwriteConflict(
+                'ci-legacy-1',
+                'Shared',
+                [{ SchemaName: 'rasa', TableName: 'Blast' }],
+                legacyMap,
+                new Set(),
+                'rasa',
+                null,
+                new Set(),
+                new Set(['ent-blast'])
+            );
+            expect(err).toBeNull();
+        });
+
+        it('still blocks a NULL-code connection when an active sibling on the legacy table has an InstanceCode', () => {
+            const err = CheckLegacySharedTableOverwriteConflict(
+                'ci-legacy-1',
+                'Shared',
+                [{ SchemaName: 'rasa', TableName: 'Blast' }],
+                legacyMap,
+                new Set(['ent-blast']),
+                'rasa',
+                null,
+                new Set(['ent-blast'])
+            );
+            expect(err).toMatch(/LEGACY_SHARED_TABLE_CONFLICT/);
+        });
     });
 
     describe('CheckNullInstanceCodeCompositePKConflict', () => {
@@ -326,13 +400,41 @@ describe('MultiInstanceResolverHelpers', () => {
             return resolverSrc.slice(start, end);
         };
 
-        it('wires CheckNullInstanceCodeCompositePKConflict into assertNoLegacySharedTableConflict before the legacy-only early return', () => {
+        it('treats IsActive=null as active, excludes explicit IsActive=false from active sets while keeping OtherMappedEntityIDs, and fails closed when sibling lookup fails', () => {
+            const maps = [
+                { CompanyIntegrationID: 'ci-null-active', EntityID: 'ent-1', SyncEnabled: true },
+                { CompanyIntegrationID: 'ci-paused', EntityID: 'ent-2', SyncEnabled: true },
+            ];
+            const conns = [
+                { ID: 'ci-null-active', InstanceCode: 'alpha', IsActive: null },
+                { ID: 'ci-paused', InstanceCode: 'beta', IsActive: false },
+            ];
+            const res = ClassifyLegacySiblingMaps(maps, conns, true);
+            expect(res.OtherMappedEntityIDs).toEqual(new Set(['ent-1', 'ent-2']));
+            expect(res.OtherActiveEntityIDs).toEqual(new Set(['ent-1']));
+            expect(res.OtherActiveCodedEntityIDs).toEqual(new Set(['ent-1']));
+
+            const failed = ClassifyLegacySiblingMaps(maps, [], false);
+            expect(failed.OtherActiveEntityIDs).toEqual(new Set(['ent-1', 'ent-2']));
+            expect(failed.OtherActiveCodedEntityIDs).toEqual(new Set(['ent-1', 'ent-2']));
+        });
+
+        it('wires CheckNullInstanceCodeCompositePKConflict, ClassifyLegacySiblingMaps, paused-sibling blocking for coded connections, and fail-closed lookups into assertNoLegacySharedTableConflict', () => {
             const body = sliceMethod('private async assertNoLegacySharedTableConflict(');
             const nullCheckIdx = body.indexOf('CheckNullInstanceCodeCompositePKConflict(');
             const earlyReturnIdx = body.indexOf('if (candidateEntityIDs.length === 0) return;');
             expect(nullCheckIdx).toBeGreaterThan(-1);
             expect(earlyReturnIdx).toBeGreaterThan(nullCheckIdx);
             expect(body).toMatch(/if\s*\(nullCodeConflict\)\s*\{\s*throw new Error\(nullCodeConflict\);/);
+            // Must NOT drop IsActive IS NULL rows with IsActive=1
+            expect(body).not.toMatch(/IsActive\s*=\s*1/i);
+            // Must fail closed if the entity-map lookup itself fails
+            expect(body).toMatch(/if\s*\(!otherMaps\.Success\)/);
+            // Must pass companyIntegration.InstanceCode directly into CheckLegacySharedTableOverwriteConflict
+            expect(body).toContain('ClassifyLegacySiblingMaps(');
+            expect(body).toMatch(
+                /CheckLegacySharedTableOverwriteConflict\(\s*companyIntegration\.ID,\s*companyIntegration\.StorageMode,\s*targetConfigs,\s*existingByKey,\s*classified\.OtherActiveEntityIDs,\s*derivedSchemaName,\s*companyIntegration\.InstanceCode,\s*classified\.OtherActiveCodedEntityIDs,\s*classified\.OtherMappedEntityIDs\s*\)/
+            );
         });
 
         it('collects diff.DeferredColumns in Phase 5 and passes deferredCols to reconcileFieldMapsForEntityMap in Phase 6', () => {

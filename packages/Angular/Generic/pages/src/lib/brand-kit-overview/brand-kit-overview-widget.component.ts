@@ -27,6 +27,19 @@ import {
 } from '../brand-kit-view-model';
 
 /**
+ * The collapsible cards of `<mj-brand-kit-overview>`: `palette` (Palette · WCAG audit),
+ * `typography` (Typography scale), `assets` (Logo assets) and `guardrails` (NeverInvent rules +
+ * the effective GenerationPolicy grid, which share one card).
+ */
+export type BrandKitOverviewSection = 'palette' | 'typography' | 'assets' | 'guardrails';
+
+/** Every collapsible section, in render order. */
+export const BRAND_KIT_OVERVIEW_SECTIONS: ReadonlyArray<BrandKitOverviewSection> = ['palette', 'typography', 'assets', 'guardrails'];
+
+/** Monotonic per-page counter so each widget instance gets unique `aria-controls` target ids. */
+let nextOverviewInstanceId = 0;
+
+/**
  * `<mj-brand-kit-overview>` — the rich visual preview + governance grid for one `MJ: Brand Kits`
  * record (L2 widget): live WCAG 2.1 AA palette audit, typography scale, logo assets, NeverInvent
  * guardrails and the effective GenerationPolicy, plus an optional usage summary strip (version,
@@ -75,6 +88,24 @@ export class BrandKitOverviewWidgetComponent extends BaseAngularComponent implem
     @Output() OpenKitRequested = new EventEmitter<void>();
     /** Emitted after every recompute with the palette audit (null without a kit). */
     @Output() AuditComputed = new EventEmitter<PaletteAudit | null>();
+
+    /** Emitted with the new collapsed-section list whenever the user toggles a card (the input is never mutated). */
+    @Output() CollapsedSectionsChange = new EventEmitter<BrandKitOverviewSection[]>();
+
+    /** Unique prefix for this instance's card-body element ids (`aria-controls` targets). */
+    public readonly InstanceId = `bk-overview-${++nextOverviewInstanceId}`;
+
+    private _collapsedSections: ReadonlyArray<BrandKitOverviewSection> = [];
+
+    /** Cards rendered collapsed (header only). Bind two-way with `CollapsedSectionsChange` to persist. */
+    @Input()
+    set CollapsedSections(value: ReadonlyArray<BrandKitOverviewSection> | null) {
+        this._collapsedSections = value ?? [];
+        this.cdr.markForCheck();
+    }
+    get CollapsedSections(): ReadonlyArray<BrandKitOverviewSection> {
+        return this._collapsedSections;
+    }
 
     /** Show the "Open kit" button in the Logo assets card header. */
     @Input() ShowOpenKitButton = false;
@@ -204,6 +235,25 @@ export class BrandKitOverviewWidgetComponent extends BaseAngularComponent implem
 
     public FontLabel(row: TypographyRow): string {
         return row.FromKit ? row.FontFamily.split(',')[0] : 'System';
+    }
+
+    /** True when `section`'s card body is collapsed. */
+    public IsSectionCollapsed(section: BrandKitOverviewSection): boolean {
+        return this._collapsedSections.includes(section);
+    }
+
+    /** Flips `section` and emits the new collapsed list (in render order) via `CollapsedSectionsChange`. */
+    public ToggleSection(section: BrandKitOverviewSection): void {
+        const collapse = !this.IsSectionCollapsed(section);
+        const next = BRAND_KIT_OVERVIEW_SECTIONS.filter((s) => (s === section ? collapse : this.IsSectionCollapsed(s)));
+        this._collapsedSections = next;
+        this.CollapsedSectionsChange.emit([...next]);
+        this.cdr.markForCheck();
+    }
+
+    /** The DOM id of `section`'s collapsible body (the toggle button's `aria-controls` target). */
+    public SectionBodyId(section: BrandKitOverviewSection): string {
+        return `${this.InstanceId}-${section}-body`;
     }
 
     public OnOpenKit(): void {

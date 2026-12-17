@@ -114,6 +114,8 @@
                                     <i [class]="AccessBadge.Icon" aria-hidden="true"></i>
                                     {{ AccessBadge.Label }}
                                 </button>
+                                <mj-publish-agent-app-button Platform="Microsoft Teams" [AgentID]="Record.ID" [Provider]="FormComponent.ProviderToUse"></mj-publish-agent-app-button>
+                                <mj-publish-agent-app-button Platform="Slack" [AgentID]="Record.ID" [Provider]="FormComponent.ProviderToUse"></mj-publish-agent-app-button>
                             }
                         </div>
                     </div>
