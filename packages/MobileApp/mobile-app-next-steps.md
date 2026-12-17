@@ -28,7 +28,7 @@ cd packages/MobileApp
 npm run ios                              # first run builds native shell (~3-6 min) + Pods
 
 # 4. Auth (one of the two — see §3)
-#    a) Add mjmobile://auth to the Auth0 dev tenant callback URLs, then "Continue with Auth0"
+#    a) Add memberjunction://auth to the Auth0 dev tenant callback URLs, then "Continue with Auth0"
 #    b) OR use login screen → "Developer options" → paste a JWT from Explorer DevTools
 ```
 
@@ -119,11 +119,11 @@ The app talks to **MJAPI on `http://localhost:4001/graphql`** (configured in `sr
 
 Sign in via **one** of:
 
-1. **Auth0 (primary).** Configure `EXPO_PUBLIC_AUTH0_DOMAIN` and `EXPO_PUBLIC_AUTH0_CLIENT_ID` in `packages/MobileApp/.env` (see `.env.example`) and add `mjmobile://auth` to **Allowed Callback URLs** (and Logout URLs) in your Auth0 Native application settings. Then on the login screen tap **Continue with Auth0**.
+1. **Auth0 (primary).** Configure `EXPO_PUBLIC_AUTH0_DOMAIN` and `EXPO_PUBLIC_AUTH0_CLIENT_ID` in `packages/MobileApp/.env` (see `.env.example`) and add `memberjunction://auth` to **Allowed Callback URLs** (and Logout URLs) in your Auth0 Native application settings. Then on the login screen tap **Continue with Auth0**.
 
 2. **Dev JWT paste (fastest, no Auth0 change).** On the login screen tap **Developer options → Dev JWT**, paste a JWT. Get one from MJ Explorer in a browser: sign in, open DevTools → Application → Local Storage → copy the MSAL/Auth0 idToken value. Stored in the iOS Keychain via `expo-secure-store`.
 
-3. **MSAL (Azure AD).** Configure `EXPO_PUBLIC_MSAL_TENANT_ID` and `EXPO_PUBLIC_MSAL_CLIENT_ID` in `.env`, register `mjmobile://auth` as a "Mobile and desktop applications" redirect URI on your Microsoft Entra ID app registration, and enable "Allow public client flows".
+3. **MSAL (Azure AD).** Configure `EXPO_PUBLIC_MSAL_TENANT_ID` and `EXPO_PUBLIC_MSAL_CLIENT_ID` in `.env`, register `memberjunction://auth` as a "Mobile and desktop applications" redirect URI on your Microsoft Entra ID app registration, and enable "Allow public client flows".
 
 If boot hangs on "Connecting…", a **6-second escape hatch** appears ("Clear tokens & sign in again") — tap it to wipe a stale stored token. Metro's terminal logs `[MJProvider]` lines showing exactly which boot path was taken.
 
@@ -137,7 +137,7 @@ Everything reads from MJAPI via the MJ object model (`Metadata`, `RunView`, `Run
 - **Chat read:** conversation list (recency groups, multi-agent avatar stacks); thread (agent attribution, markdown, @mention, pull-to-refresh).
 - **Chat write:** composer → creates user `Conversation Detail` + triggers agent via `RunAIAgentFromConversationDetail` with live progress; new-conversation flow.
 - **Artifacts:** per-conversation list + single-artifact detail rendered by classified kind (json-table / json / markdown / code / text).
-- **Data Explorer:** entities → records → read-only detail; queries → results; dashboards picker. "Ask Skip about this" bridge on each surface.
+- **Data Explorer:** entities → records → read-only detail; queries → results; dashboards picker. "Ask Agent about this" bridge on each surface.
 - **Profile:** identity from `Metadata.CurrentUser`.
 
 ### File map (under `packages/MobileApp/`)
@@ -154,7 +154,7 @@ Everything reads from MJAPI via the MJ object model (`Metadata`, `RunView`, `Run
 ```bash
 cd packages/MobileApp && npx tsc --noEmit    # should exit 0
 ```
-Then in the simulator: sign in → send a message to Skip → confirm the agent responds (exercises the most surface area), browse an entity, open an artifact.
+Then in the simulator: sign in → send a message to an agent → confirm the agent responds (exercises the most surface area), browse an entity, open an artifact.
 
 ---
 

@@ -140,7 +140,7 @@ export default function MarkdownPreviewScreen() {
                         Kind: 'pie',
                         title: 'Agent share',
                         Data: [
-                            { label: 'Skip', value: 40 },
+                            { label: 'Assistant', value: 40 },
                             { label: 'Research', value: 25 },
                             { label: 'Analyst', value: 20 },
                             { label: 'Other', value: 15 },
@@ -151,7 +151,7 @@ export default function MarkdownPreviewScreen() {
                     <HtmlRenderer html={SAMPLE_HTML} />
                 </View>
 
-                <Text style={styles.section}>Code highlighting (prismjs)</Text>
+                <Text style={styles.section}>Code highlighting</Text>
                 <MarkdownView value={CODE_SAMPLE} />
 
                 <Text style={styles.section}>Bar chart (react-native-svg)</Text>
@@ -191,7 +191,7 @@ export default function MarkdownPreviewScreen() {
                         Kind: 'pie',
                         title: 'Agent share',
                         Data: [
-                            { label: 'Skip', value: 40 },
+                            { label: 'Assistant', value: 40 },
                             { label: 'Research', value: 25 },
                             { label: 'Analyst', value: 20 },
                             { label: 'Other', value: 15 },

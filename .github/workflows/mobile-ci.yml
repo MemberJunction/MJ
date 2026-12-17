@@ -1,0 +1,276 @@
+name: Mobile CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    branches:
+      - next
+      - 'lts/**'
+    paths:
+      - 'packages/MobileApp/**'
+      - 'packages/UI/**'
+      - 'packages/LiveKitRoomCore/**'
+      - 'packages/MJLiveKitCore/**'
+      - 'packages/ThemeEngine/**'
+      - 'packages/ConversationsRuntime/**'
+      - 'packages/RealtimeRuntime/**'
+      - 'packages/MarkdownCore/**'
+      - 'packages/AI/RealtimeClient/**'
+      - 'packages/React/runtime/**'
+      - 'packages/MJCoreEntities/src/index.ts'
+      - '.github/workflows/mobile-ci.yml'
+  workflow_dispatch:
+    inputs:
+      run_ios_sim:
+        description: 'Run macOS Expo CNG prebuild + iOS Simulator build & boot smoke'
+        required: false
+        type: boolean
+        default: true
+      run_maestro:
+        description: 'Run Maestro boot smoke flow against the booted iOS Simulator (requires seeded auth)'
+        required: false
+        type: boolean
+        default: false
+  schedule:
+    # Nightly iOS Simulator build & boot smoke backstop (08:00 UTC).
+    - cron: '0 8 * * *'
+
+concurrency:
+  group: mobile-ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'labeled' && 'labeled' || 'default' }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  mobile-pr-gate:
+    name: Mobile PR Gate (typecheck, tests & Hermes <15 MB)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    if: github.event_name != 'pull_request' || github.event.action != 'labeled'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up pnpm, Node, and dependencies
+        uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+
+      - name: Build MobileApp workspace dependencies
+        env:
+          TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
+          TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+          TURBO_API: ${{ vars.TURBO_API }}
+          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
+        run: npx turbo run build --filter=@memberjunction/mobile-app^...
+
+      - name: Typecheck MobileApp
+        working-directory: packages/MobileApp
+        run: pnpm run typecheck
+
+      - name: Run MobileApp unit tests
+        working-directory: packages/MobileApp
+        run: pnpm test
+
+      - name: Export iOS and Android Hermes bundles
+        working-directory: packages/MobileApp
+        run: npx expo export --platform ios --platform android --clear
+
+      - name: Verify mobile preview and enforce <15 MB Hermes bundle budget
+        working-directory: packages/MobileApp
+        run: |
+          set -o pipefail
+          node scripts/verify-mobile-preview.mjs --json --require-bundle | tee /tmp/mobile-preview-report.json
+
+      - name: Publish Mobile CI summary
+        if: always()
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const reportPath = "/tmp/mobile-preview-report.json";
+            if (!fs.existsSync(reportPath)) {
+              console.log("## Mobile CI\n\nNo preview verification report was generated.");
+              process.exit(0);
+            }
+            const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+            const rows = (report.checks?.bundleSize?.platforms ?? []).map((p) => {
+              const mb = p.megabytes != null ? `${p.megabytes} MB (${p.bytes} B)` : "missing";
+              return `| ${p.platform} | ${p.status} | ${mb} | ${p.file ?? "-"} |`;
+            });
+            const lines = [
+              "## Mobile CI — Hermes Bundle & Config Gate",
+              "",
+              `- Overall status: **${report.ok ? "PASS" : "FAIL"}**`,
+              `- App: \`${report.checks?.expoConfig?.appName ?? "unknown"}\` (\`${report.checks?.expoConfig?.scheme ?? "unknown"}://\`)`,
+              `- Bundle budget: target < 12.0 MB, hard fail >= 15.0 MB`,
+              "",
+              "| Platform | Status | Size | Bundle |",
+              "|---|---|---|---|",
+              ...rows,
+            ];
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+          '
+
+      - name: Upload preview verification report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mobile-preview-report
+          path: /tmp/mobile-preview-report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  ios-simulator-smoke:
+    name: iOS Simulator Native Build & Boot Smoke
+    runs-on: macos-latest
+    timeout-minutes: 45
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_ios_sim != false) ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'mobile-ios-sim'))
+    env:
+      CI: 'true'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up pnpm, Node, and dependencies
+        uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+
+      - name: Build MobileApp workspace dependencies
+        env:
+          TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
+          TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+          TURBO_API: ${{ vars.TURBO_API }}
+          TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
+        run: npx turbo run build --filter=@memberjunction/mobile-app^...
+
+      - name: Expo CNG prebuild (iOS)
+        working-directory: packages/MobileApp
+        run: npx expo prebuild --platform ios --clean --no-install
+
+      - name: Install CocoaPods
+        working-directory: packages/MobileApp/ios
+        run: pod install
+
+      - name: Select available iPhone Simulator
+        id: sim
+        run: |
+          UDID=$(node -e '
+            const { execFileSync } = require("node:child_process");
+            const data = JSON.parse(execFileSync("xcrun", ["simctl", "list", "devices", "available", "-j"], { encoding: "utf8" }));
+            const runtimes = Object.keys(data.devices || {}).filter((k) => k.includes("iOS")).sort().reverse();
+            for (const rt of runtimes) {
+              const iphone = (data.devices[rt] || []).find((d) => d.isAvailable !== false && /^iPhone/.test(d.name));
+              if (iphone) {
+                console.log(iphone.udid);
+                process.exit(0);
+              }
+            }
+            process.exit(1);
+          ')
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          echo "Selected iOS Simulator UDID: $UDID"
+
+      - name: Build iOS Simulator app (Release, embedded Hermes bundle)
+        working-directory: packages/MobileApp/ios
+        env:
+          SIM_UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          WORKSPACE=$(find . -maxdepth 1 -name '*.xcworkspace' | head -n 1)
+          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+          echo "Building workspace=$WORKSPACE scheme=$SCHEME for simulator=$SIM_UDID"
+          set -o pipefail
+          xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -destination "id=$SIM_UDID" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build | tee /tmp/xcodebuild-ios-sim.log
+
+      - name: Boot simulator, install, launch, and capture smoke screenshot
+        working-directory: packages/MobileApp/ios
+        env:
+          SIM_UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          APP_PATH=$(find build/Build/Products/Release-iphonesimulator -maxdepth 1 -name '*.app' | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "Built .app bundle not found" >&2
+            exit 1
+          fi
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+          xcrun simctl install "$SIM_UDID" "$APP_PATH"
+          LAUNCH_START_MARKER="/tmp/ios-smoke-launch-start"
+          touch "$LAUNCH_START_MARKER"
+          LAUNCH_OUT=$(xcrun simctl launch "$SIM_UDID" org.memberjunction.mobile)
+          echo "$LAUNCH_OUT"
+          LAUNCH_PID=$(echo "$LAUNCH_OUT" | awk '{ print $NF }')
+          if ! [[ "$LAUNCH_PID" =~ ^[0-9]+$ ]] || [ "$LAUNCH_PID" -le 0 ]; then
+            echo "ERROR: Failed to parse launched app PID from: $LAUNCH_OUT" >&2
+            exit 1
+          fi
+          sleep 8
+          xcrun simctl io "$SIM_UDID" screenshot /tmp/ios-boot-smoke.png || true
+          # Verify org.memberjunction.mobile did not crash on Hermes JS startup (RCTFatal/abort)
+          RUNNING_PID=$(xcrun simctl spawn "$SIM_UDID" launchctl list | awk '$3 ~ /org\.memberjunction\.mobile/ && $1 ~ /^[0-9]+$/ && $1 > 0 { print $1; exit }')
+          if [ -z "$RUNNING_PID" ] || ! kill -0 "$LAUNCH_PID" 2>/dev/null; then
+            echo "ERROR: org.memberjunction.mobile (initial PID $LAUNCH_PID) exited within 8s of launch" >&2
+            xcrun simctl spawn "$SIM_UDID" launchctl list | grep -i memberjunction || true
+            exit 1
+          fi
+          echo "Verified org.memberjunction.mobile is still running (launch PID $LAUNCH_PID, launchctl PID $RUNNING_PID)"
+          # Fail if any MJMobile*.ips / .crash report was generated after launch
+          CRASH_REPORTS=$(find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 2 -type f \( -name 'MJMobile*.ips' -o -name 'MJMobile*.crash' \) -newer "$LAUNCH_START_MARKER" 2>/dev/null || true)
+          if [ -n "$CRASH_REPORTS" ]; then
+            echo "ERROR: Crash report(s) detected for MJMobile:" >&2
+            echo "$CRASH_REPORTS" >&2
+            while IFS= read -r report; do
+              [ -n "$report" ] && cp "$report" /tmp/ || true
+            done <<< "$CRASH_REPORTS"
+            exit 1
+          fi
+          if [ ! -s /tmp/ios-boot-smoke.png ]; then
+            echo "ERROR: Smoke screenshot /tmp/ios-boot-smoke.png was not captured" >&2
+            exit 1
+          fi
+
+      - name: Run Maestro boot smoke (opt-in)
+        if: github.event_name == 'workflow_dispatch' && inputs.run_maestro == true
+        working-directory: packages/MobileApp
+        run: |
+          MAESTRO_VERSION="cli-2.14.0"
+          MAESTRO_SHA256="8ec4d45b57d8fe1cabac5063fba93fe8badd1b0768a01918be2c192b28b96500"
+          curl -fsSL -o /tmp/maestro.zip \
+            "https://github.com/mobile-dev-inc/Maestro/releases/download/${MAESTRO_VERSION}/maestro.zip"
+          echo "${MAESTRO_SHA256}  /tmp/maestro.zip" | shasum -a 256 -c -
+          rm -rf /tmp/maestro-cli
+          unzip -q /tmp/maestro.zip -d /tmp/maestro-cli
+          export PATH="/tmp/maestro-cli/maestro/bin:$PATH"
+          maestro --version
+          maestro test .maestro/01-boot-smoke.yaml
+
+      - name: Shutdown simulator
+        if: always() && steps.sim.outputs.udid != ''
+        env:
+          SIM_UDID: ${{ steps.sim.outputs.udid }}
+        run: xcrun simctl shutdown "$SIM_UDID" || true
+
+      - name: Upload iOS Simulator screenshot and build log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-simulator-smoke
+          path: |
+            /tmp/ios-boot-smoke.png
+            /tmp/xcodebuild-ios-sim.log
+            /tmp/MJMobile*.ips
+            /tmp/MJMobile*.crash
+          if-no-files-found: ignore
+          retention-days: 14

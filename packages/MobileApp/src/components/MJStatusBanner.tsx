@@ -150,7 +150,7 @@ function SignInModal({ open, onClose }: { open: boolean; onClose: () => void }) 
                                 <View style={styles.kvBlock}>
                                     <KV k="Tenant" v={Env.msalTenantId || '(not configured)'} />
                                     <KV k="Client ID" v={Env.msalClientId || '(not configured)'} />
-                                    <KV k="Redirect" v="mjmobile://auth" />
+                                    <KV k="Redirect" v="memberjunction://auth" />
                                 </View>
                                 <Pressable
                                     style={[styles.primary, !msalReady && styles.primaryDisabled]}
@@ -169,7 +169,7 @@ function SignInModal({ open, onClose }: { open: boolean; onClose: () => void }) 
                                 ) : null}
                                 <Text style={styles.note}>
                                     One-time Azure AD setup: add a "Mobile and desktop applications" platform on the
-                                    app registration with redirect URI <Text style={styles.code}>mjmobile://auth</Text>,
+                                    app registration with redirect URI <Text style={styles.code}>memberjunction://auth</Text>,
                                     and enable "Allow public client flows" under Advanced settings.
                                 </Text>
                             </>

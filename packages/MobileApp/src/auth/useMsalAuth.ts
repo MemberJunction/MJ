@@ -9,7 +9,7 @@ import { GetDiscovery, GetRedirectUri, ExchangeCodeForTokens, type MJAuthTokens 
  *
  * Returns a `signIn()` that:
  *   1. Opens the in-app browser pointed at Azure AD
- *   2. Handles the `mjmobile://auth?code=…` callback
+ *   2. Handles the `memberjunction://auth?code=…` callback
  *   3. Exchanges the code for tokens (PKCE handled internally)
  *   4. Returns the persisted token bundle
  *

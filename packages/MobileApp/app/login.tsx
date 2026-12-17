@@ -178,15 +178,19 @@ function DevTokenSheet({ open, onClose }: { open: boolean; onClose: () => void }
     const { setDevToken, status } = useMJ();
     const [token, setToken] = useState('');
     const [submitting, setSubmitting] = useState(false);
+    const [submitError, setSubmitError] = useState<string | null>(null);
 
     const handleSubmit = async () => {
         const t = token.trim();
         if (!t) return;
+        setSubmitError(null);
         setSubmitting(true);
         try {
             await setDevToken(t);
             setToken('');
             onClose();
+        } catch (e) {
+            setSubmitError(e instanceof Error ? e.message : String(e));
         } finally {
             setSubmitting(false);
         }
@@ -230,6 +234,14 @@ function DevTokenSheet({ open, onClose }: { open: boolean; onClose: () => void }
                                 ? <ActivityIndicator color={Colors.inverse} />
                                 : <Text style={styles.primaryText}>Connect</Text>}
                         </Pressable>
+                        {submitError ? (
+                            <View style={styles.errorBox}>
+                                <Text style={styles.errorTitle}>Connection failed</Text>
+                                <Text style={styles.errorText} numberOfLines={6}>
+                                    {submitError}
+                                </Text>
+                            </View>
+                        ) : null}
                     </ScrollView>
                 </KeyboardAvoidingView>
             </SafeAreaView>

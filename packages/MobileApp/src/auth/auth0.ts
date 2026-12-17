@@ -6,8 +6,8 @@
  *
  * Required Auth0 setup (one-time, in Auth0 dashboard):
  *   1. Application type: Native
- *   2. Allowed Callback URLs: add `mjmobile://auth`
- *   3. Allowed Logout URLs (optional): add `mjmobile://auth`
+ *   2. Allowed Callback URLs: add `memberjunction://auth`
+ *   3. Allowed Logout URLs (optional): add `memberjunction://auth`
  *   4. Refresh Token Rotation: enabled (Token Settings)
  *
  * Note on the ID token: Auth0's default flow returns an idToken with

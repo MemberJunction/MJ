@@ -1,4 +1,5 @@
-# Explorer surfaces and profile — the read-heavy paths a field user actually reaches for.
+# Explorer surfaces, profile, and reactive dark-mode appearance toggle — the read-heavy
+# paths a field user reaches for, plus ThemeEngine light/dark switching.
 #
 # These assert on data loaded from a live MJAPI, so they also serve as a smoke test that the
 # provider booted, the token is valid, and entity permissions resolve.
@@ -12,16 +13,36 @@ appId: org.memberjunction.mobile
     visible: "Ask an agent anything, or pick up where you left off."
     timeout: 30000
 
-- openLink: "mjmobile://explorer"
+- openLink: "memberjunction://explorer"
+- runFlow:
+    when:
+      visible: "Open"
+    commands:
+      - tapOn: "Open"
 - extendedWaitUntil:
     visible: "Data Explorer"
     timeout: 20000
 
-- openLink: "mjmobile://profile"
+- openLink: "memberjunction://profile"
+- runFlow:
+    when:
+      visible: "Open"
+    commands:
+      - tapOn: "Open"
 - extendedWaitUntil:
     visible: "Profile & settings"
     timeout: 20000
-# Rows in this list carry accessibilityLabels that become their accessible name and shadow the
-# inner text, so assert on content that is not inside a labelled pressable.
 - assertVisible: "PREFERENCES"
+# SettingRow wraps label + subtitle + value inside one accessible Pressable, merging their text into
+# a composite accessibility label that shadows "Appearance". Target its explicit testID to exercise
+# the ThemeEngine light/dark palette cycle (System -> Light -> Dark -> System), then restore mode.
+- assertVisible:
+    id: "setting-appearance"
+- tapOn:
+    id: "setting-appearance"
+- tapOn:
+    id: "setting-appearance"
+- tapOn:
+    id: "setting-appearance"
+- assertVisible: "ACCOUNT"
 - assertVisible: "Sign out"

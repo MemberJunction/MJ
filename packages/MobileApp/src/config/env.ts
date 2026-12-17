@@ -10,14 +10,14 @@ import { Platform } from 'react-native';
  *
  * Auth0 native app setup (when using Auth0):
  *   - Application Type: Native
- *   - Allowed Callback URLs: `mjmobile://auth`
- *   - Allowed Logout URLs:   `mjmobile://auth`
+ *   - Allowed Callback URLs: `memberjunction://auth`
+ *   - Allowed Logout URLs:   `memberjunction://auth`
  *   - Refresh Token Rotation: enabled
  *   - Token Settings -> Refresh Token Behavior: Rotating
  *
  * Microsoft Entra ID / MSAL setup (when using Microsoft):
  *   - Platform: Mobile and desktop applications
- *   - Redirect URI: `mjmobile://auth`
+ *   - Redirect URI: `memberjunction://auth`
  *   - Advanced settings: enable "Allow public client flows"
  */
 

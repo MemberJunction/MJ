@@ -43,7 +43,7 @@ function seedValidMobileFixture(rootDir: string, expoOverrides: ExpoConfigInput 
     const baseExpo: ExpoConfigInput = {
         name: 'MJ Mobile Fixture',
         slug: 'mj-mobile-fixture',
-        scheme: 'mjmobile',
+        scheme: 'memberjunction',
         version: '0.1.0',
         ios: { bundleIdentifier: 'org.memberjunction.mobile.fixture' },
         android: { package: 'org.memberjunction.mobile.fixture' },
@@ -110,7 +110,7 @@ describe('verify-mobile-preview', () => {
             expect(result.passed).toBe(true);
             expect(result.appName).toBe('MJ Mobile Fixture');
             expect(result.slug).toBe('mj-mobile-fixture');
-            expect(result.scheme).toBe('mjmobile');
+            expect(result.scheme).toBe('memberjunction');
             expect(result.bundleIdentifier).toBe('org.memberjunction.mobile.fixture');
             expect(result.androidPackage).toBe('org.memberjunction.mobile.fixture');
             expect(result.hasExpoRouterPlugin).toBe(true);
