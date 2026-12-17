@@ -672,17 +672,33 @@ export class MJTourHostComponent
         if (!view || !step) {
           return null;
         }
+        const cfg = step.Configuration as { Options?: Array<{ Key?: string; Label?: string; Description?: string }> } | undefined;
+        const choices = Array.isArray(cfg?.Options)
+          ? cfg.Options
+              .filter((o): o is { Key: string; Label: string; Description?: string } => typeof o?.Key === 'string' && typeof o?.Label === 'string')
+              .map((o) => ({
+                ChoiceKey: o.Key,
+                Label: o.Label,
+                ...(o.Description ? { Description: o.Description } : {}),
+              }))
+          : undefined;
+        const outgoingSteps = this.activeSession?.GetOutgoingSteps() ?? [];
         return {
           TourKey: view.TourKey,
           TourName: view.TourName,
           StepKey: step.StepKey,
           StepTitle: step.Title,
+          StepType: step.StepType,
           StepIndex: step.StepIndex,
           StepCount: view.StepCount,
+          CanGoBack: view.CanGoBack,
+          IsLastStep: Boolean(step.IsLastStep),
           Mode: step.Mode,
           DirectorType: view.DirectorType,
           GuideNotes: step.GuideNotes,
           VoiceScript: step.VoiceScript,
+          ...(choices && choices.length > 0 ? { Choices: choices } : {}),
+          ...(outgoingSteps.length > 0 ? { OutgoingSteps: outgoingSteps } : {}),
         };
       },
       GetVisibleAnchors: () => AnchorRegistry.Instance.GetVisibleAnchors(),

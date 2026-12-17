@@ -228,9 +228,26 @@ describe('MJTourHostComponent', () => {
     const store = GetGlobalObjectStore();
     expect(store).not.toBeNull();
     const bridge = store?.['___MJ_TOUR_REALTIME_BRIDGE'] as
-      | { Highlight: (k: string) => Promise<{ Success: boolean; ErrorMessage?: string }> }
+      | {
+          GetActiveStep: () => {
+            StepKey: string;
+            StepType?: string;
+            CanGoBack?: boolean;
+            IsLastStep?: boolean;
+            OutgoingSteps?: Array<{ StepKey: string; Title: string }>;
+          } | null;
+          Highlight: (k: string) => Promise<{ Success: boolean; ErrorMessage?: string }>;
+        }
       | undefined;
     expect(bridge).toBeDefined();
+    const activeStep = bridge!.GetActiveStep();
+    expect(activeStep).toMatchObject({
+      StepKey: 'welcome',
+      StepType: 'Spotlight',
+      CanGoBack: false,
+      IsLastStep: false,
+      OutgoingSteps: [{ StepKey: 'finish', Title: 'Second Step' }],
+    });
     const missingRes = await bridge!.Highlight('nonexistent.anchor');
     expect(missingRes.Success).toBe(false);
 

@@ -294,6 +294,30 @@ export class TourSession {
         return this._pathTaken;
     }
 
+    /**
+     * Returns the authored outgoing target steps reachable from the current step
+     * (used by voice/agent directors so `goToStep` never has to guess `StepKey` values).
+     */
+    public GetOutgoingSteps(): Array<{ StepKey: string; Title: string }> {
+        if (!this._currentStepKey) {
+            return [];
+        }
+        const edges = this._compiled.Repository.GetOutgoingEdges(this._currentStepKey);
+        const seen = new Set<string>();
+        const result: Array<{ StepKey: string; Title: string }> = [];
+        for (const edge of edges) {
+            if (seen.has(edge.destinationNodeId)) {
+                continue;
+            }
+            const target = this._compiled.StepByKey.get(edge.destinationNodeId);
+            if (target) {
+                seen.add(edge.destinationNodeId);
+                result.push({ StepKey: target.StepKey, Title: target.Title });
+            }
+        }
+        return result;
+    }
+
     public get SessionView$(): Observable<TourSessionView> {
         return this._sessionViewSubject.asObservable();
     }
