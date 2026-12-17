@@ -1,4 +1,7 @@
 <mj-surface class="sh-widget" Level="base" Padding="md" Radius="surface">
+  @if (!IsAuthorized || ErrorMessage) {
+    <p class="sh-error">{{ ErrorMessage || 'You do not have permission to view this widget.' }}</p>
+  } @else {
   <div class="sh-header">
     <div class="sh-badges">
       <mj-badge
@@ -82,5 +85,6 @@
         </mj-row>
       }
     </mj-card>
+  }
   }
 </mj-surface>

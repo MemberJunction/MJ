@@ -3,11 +3,30 @@
         [Title]="ContainerTitle"
         [Icon]="ContainerIcon"
         [Subtitle]="ContainerSubtitle">
-        @if (ActiveSectionLabel) {
-            <div meta>
-                <mj-badge class="admin-active-section-badge" Tone="info" Variant="subtle" Size="sm" Pill>
-                    {{ ActiveSectionLabel }}
-                </mj-badge>
+        @if (ShowWindowControls) {
+            <div actions class="admin-header-actions">
+                <div class="admin-seg-group" role="group" aria-label="Reporting window">
+                    @for (d of WindowOptions; track d) {
+                        <button
+                            type="button"
+                            class="admin-seg-btn"
+                            [class.active]="WindowDays === d"
+                            [attr.aria-pressed]="WindowDays === d"
+                            (click)="OnHeaderWindowSelect(d)">
+                            {{ d }}d
+                        </button>
+                    }
+                </div>
+                @if (ActiveSection === 'users') {
+                    <button
+                        type="button"
+                        mjButton
+                        variant="secondary"
+                        size="sm"
+                        (click)="OnHeaderExportClick()">
+                        <i class="fa-solid fa-download" aria-hidden="true"></i> Export CSV
+                    </button>
+                }
             </div>
         }
     </mj-page-header>
@@ -15,8 +34,10 @@
     <mj-page-body [Flex]="true" [Padding]="false" Direction="row">
         <mj-left-nav
             MobileTitle="Administration"
+            TreeStyle="accordion"
             [Sections]="NavSections"
             [ActiveId]="ActiveSection"
+            [ExpandedIds]="ExpandedIds"
             [Collapsible]="true"
             [Collapsed]="RailCollapsed"
             [Resizable]="true"
@@ -27,6 +48,7 @@
             (CollapsedChange)="OnRailCollapsedChange($event)"
             (WidthChange)="OnRailWidthChange($event)"
             (WidthChangeEnd)="OnRailWidthChangeEnd($event)"
+            (ItemToggled)="OnNavItemToggled($event)"
             (ItemClicked)="OnNavItemClicked($event)">
         </mj-left-nav>
         <mj-left-nav-content [Loading]="IsLoading" [Error]="LoadError">
