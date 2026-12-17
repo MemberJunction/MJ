@@ -25,6 +25,7 @@ import {
     VideoSourceEndedNote,
     VideoSourceSeenNote,
     type Fmp4Init,
+    type RealtimeInputFrame,
     type RealtimeVideoFrame,
 } from '@memberjunction/ai';
 import {
@@ -40,6 +41,7 @@ import {
     BaseRealtimeBridge,
     BaseTelephonyBridge,
     BridgeAvatarFailure,
+    type BridgeConfiguration,
     BridgeMediaFrame,
     BridgeMediaTrackKind,
     BridgeParticipantInfo,
@@ -70,12 +72,15 @@ import { MultiAgentRoomCoordinator, RoomCoordinatorLimits, RoomFloorState } from
 import { FullDuplexTurnGate, HumanSpeechDetector, OutputGateResult, OutputVerdict } from './full-duplex-turn-gate';
 import { DtmfCoalescer } from './dtmf-coalescer';
 import { AppendTranscriptTurn, BridgeTranscriptTurn, BuildPriorTranscript } from './bridge-prior-transcript';
+import { BuildRoomRosterContextNote, DedupeRoomHumans, RoomRosterHuman } from './room-roster-context';
 
 /**
  * Entity names — centralised so the `MJ:`-prefix convention is applied in exactly one place.
  */
 const SESSION_BRIDGE_ENTITY = 'MJ: AI Agent Session Bridges';
 const SESSION_BRIDGE_PARTICIPANT_ENTITY = 'MJ: AI Agent Session Bridge Participants';
+/** {@link ActiveBridgeSession.LastRosterSignature} once a session has been told everyone else left. */
+const ROOM_EMPTY_SIGNATURE = '[room:empty]';
 
 /**
  * Grace window after the last human leaves a room before the bot auto-leaves. Long enough that a page
@@ -133,7 +138,26 @@ const SESSION_HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000;
 const ORPHAN_RECONCILE_INTERVAL_MS = 10 * 60 * 1000;
 
 /** How many times a dropped model session is re-opened before the call is ended. Never a loop. */
-const MAX_MODEL_RECOVERY_ATTEMPTS = 1;
+export const MAX_MODEL_RECOVERY_ATTEMPTS = 1;
+
+/**
+ * Hard-max failsafe timeout (ms) for inbound audio suppression during an initial greeting when
+ * `MaxDurationMs` is omitted — bounds suppression so a stalled or dropped greeting never leaves
+ * inbound audio muted indefinitely.
+ */
+export const DEFAULT_GREETING_SUPPRESSION_MAX_MS = 15_000;
+
+/**
+ * Default timeout (ms) spent waiting on `IRealtimeSession.WaitForReady` before triggering or
+ * re-triggering the initial greeting.
+ */
+export const DEFAULT_GREETING_READY_TIMEOUT_MS = 10_000;
+
+/**
+ * Default upper bound on queued inbound audio frames when `SuppressInboundAudioDuringGreeting`
+ * runs in `'buffer'` mode — protects memory against prolonged greeting stalls via FIFO eviction.
+ */
+export const DEFAULT_GREETING_BUFFER_MAX_FRAMES = 500;
 
 /** Said to the caller, at the carrier, when the model session is lost and cannot be recovered. */
 const MODEL_LOSS_CALLER_MESSAGE =
@@ -181,6 +205,16 @@ export interface BridgeTranscriptLine {
     SpeakerParticipantID?: string;
     /** The final transcript text for the turn. */
     Text: string;
+    /** When true, this final line refines/replaces the previous persisted row for this speaker role. */
+    ReplacesPrevious?: boolean;
+    /** When true, this represents model-authored internal thought and MUST NOT be persisted. */
+    IsThought?: boolean;
+    /** `'normal'` conversation speech or `'narration'` progress updates. */
+    Kind?: 'normal' | 'narration';
+    /** Epoch-ms start timestamp of the utterance. */
+    UtteranceStartMs?: number;
+    /** Epoch-ms end timestamp of the utterance. */
+    UtteranceEndMs?: number;
 }
 
 /**
@@ -415,7 +449,7 @@ export interface StartBridgeSessionParams {
     DisableAutoResponse?: boolean;
 
     /** Per-session bridge configuration (resolved credential refs, region, …) passed to the driver. */
-    Configuration?: Record<string, unknown>;
+    Configuration?: BridgeConfiguration;
 
     /**
      * Optional server-side channel-plane host (Part A — the generic channel wiring). When supplied,
@@ -516,6 +550,112 @@ export interface StartBridgeSessionParams {
      * capacity lease). Must not throw; a throw is logged and swallowed.
      */
     OnSessionEnded?: (reason: BridgeDisconnectReason) => void | Promise<void>;
+
+    /**
+     * Domain-neutral configuration for suppressing inbound audio while the session's initial greeting
+     * plays. Accepts `true` (shorthand for `{ Mode: 'drop' }` with {@link DEFAULT_GREETING_SUPPRESSION_MAX_MS})
+     * or a {@link GreetingInboundSuppressionOptions} object specifying explicit `'drop'` vs `'buffer'`
+     * semantics, hard-max failsafe duration, and optional greeting trigger / mid-window recovery re-trigger.
+     */
+    SuppressInboundAudioDuringGreeting?: boolean | GreetingInboundSuppressionOptions;
+}
+
+/** How inbound audio frames are handled while the initial greeting suppression window is active. */
+export type GreetingInboundAudioMode = 'drop' | 'buffer';
+
+/** Reason a greeting inbound audio suppression window ended. */
+export type GreetingSuppressionReleaseReason =
+    | 'greeting-completed'
+    | 'explicit'
+    | 'failsafe'
+    | 'ready-failed'
+    | 'teardown';
+
+/**
+ * Context passed to {@link GreetingInboundSuppressionOptions.OnTriggerGreeting} when the engine
+ * triggers the initial greeting or re-triggers it after a mid-window model recovery.
+ */
+export interface GreetingTriggerContext {
+    /** `true` when triggered after recovering a dropped model session mid-window; `false` at initial start. */
+    IsRecovery: boolean;
+    /** `0` at initial start, or the 1-based recovery attempt number (`<= MAX_MODEL_RECOVERY_ATTEMPTS`). */
+    Attempt: number;
+}
+
+/**
+ * Domain-neutral configuration for suppressing inbound audio while a session's initial greeting
+ * plays. Protects the greeting from premature VAD interruption or background noise, enforces an
+ * explicit `'drop'` vs `'buffer'` policy, bounds the window with a hard-max failsafe timer, and
+ * supports re-triggering the greeting on mid-window model recovery.
+ */
+export interface GreetingInboundSuppressionOptions {
+    /**
+     * Explicit inbound audio policy while the greeting suppression window is active:
+     * - `'drop'` (default): discard inbound `audio-in` frames until the window releases.
+     * - `'buffer'`: queue inbound `audio-in` frames (bounded by {@link MaxBufferedFrames}) and
+     *   flush them in FIFO order to `IRealtimeSession.SendInput` when the window releases.
+     */
+    Mode?: GreetingInboundAudioMode;
+
+    /**
+     * Hard-max failsafe timeout (ms) after which suppression releases unconditionally even if no
+     * greeting completion signal arrives. Defaults to {@link DEFAULT_GREETING_SUPPRESSION_MAX_MS}.
+     */
+    MaxDurationMs?: number;
+
+    /**
+     * Optional domain-neutral instructions used to trigger the greeting via
+     * `IRealtimeSession.RequestSpokenTurn` (falling back to `RequestSpokenUpdate` when absent),
+     * and to re-trigger it if the model session drops and recovers mid-window.
+     */
+    GreetingInstructions?: string;
+
+    /**
+     * Optional domain-neutral callback invoked once the `IRealtimeSession` is ready (`WaitForReady?`)
+     * to trigger the greeting at session start and on mid-window model recovery. Takes precedence
+     * over {@link GreetingInstructions} when both are provided.
+     */
+    OnTriggerGreeting?: (session: IRealtimeSession, context: GreetingTriggerContext) => void | Promise<void>;
+
+    /**
+     * Maximum time (ms) to await `IRealtimeSession.WaitForReady?` before triggering or re-triggering
+     * the greeting. Defaults to {@link DEFAULT_GREETING_READY_TIMEOUT_MS}.
+     */
+    ReadyTimeoutMs?: number;
+
+    /**
+     * Maximum number of inbound audio frames retained when `Mode === 'buffer'` before evicting the
+     * oldest buffered frame FIFO. Defaults to {@link DEFAULT_GREETING_BUFFER_MAX_FRAMES}.
+     */
+    MaxBufferedFrames?: number;
+}
+
+/** Live runtime state for {@link StartBridgeSessionParams.SuppressInboundAudioDuringGreeting}. */
+export interface GreetingSuppressionState {
+    /** `true` while inbound audio suppression is currently active. */
+    Active: boolean;
+    /** `true` once the greeting window has completed or timed out (prevents post-greeting recovery re-triggers). */
+    Completed: boolean;
+    /** Effective inbound audio policy (`'drop'` or `'buffer'`). */
+    Mode: GreetingInboundAudioMode;
+    /** Configured hard-max failsafe timeout in milliseconds. */
+    MaxDurationMs: number;
+    /** Configured readiness wait timeout in milliseconds. */
+    ReadyTimeoutMs: number;
+    /** Configured FIFO buffer cap when `Mode === 'buffer'`. */
+    MaxBufferedFrames: number;
+    /** Optional instructions used to trigger/re-trigger the greeting. */
+    GreetingInstructions?: string;
+    /** Optional callback used to trigger/re-trigger the greeting. */
+    OnTriggerGreeting?: (session: IRealtimeSession, context: GreetingTriggerContext) => void | Promise<void>;
+    /** Buffered inbound audio frames awaiting release (only populated when `Mode === 'buffer'`). */
+    BufferedFrames: RealtimeInputFrame[];
+    /** Failsafe timer handle; always cleared on release or teardown. */
+    FailsafeTimer?: ReturnType<typeof setTimeout>;
+    /** Cancels any pending `WaitForReady` greeting wait on release, recovery replacement, or teardown. */
+    ReadyAbortController?: AbortController;
+    /** Why the window was released, once {@link Active} transitions to `false`. */
+    ReleaseReason?: GreetingSuppressionReleaseReason;
 }
 
 /** What {@link StartBridgeSessionParams.RecoverRealtimeSession} is told about the loss it is recovering from. */
@@ -622,6 +762,18 @@ export interface ActiveBridgeSession {
     TurnTakingAnnounced?: boolean;
 
     /**
+     * The last room-roster context note sent to this session (model-native mode). A roster broadcast skips a session
+     * whose note would be identical, so a roster event that changes nothing this agent can see sends nothing.
+     */
+    LastRosterSignature?: string;
+
+    /**
+     * The humans this session's driver last reported in the room (from its participant roster). Feeds the room-roster
+     * context note; absent when the provider reports no roster.
+     */
+    KnownHumanParticipants?: Array<{ Identity: string; DisplayName: string }>;
+
+    /**
      * Whether the model's blind auto-response is OFF for this session (multi-agent meeting). When `true`
      * the bridge is the sole speech trigger — a `Speak` decision issues one `RequestSpokenUpdate`. When
      * `false` the model auto-responds and the engine stays hands-off (forcing would double-fire).
@@ -654,6 +806,12 @@ export interface ActiveBridgeSession {
      * copy, not N. Elected at connect (first session in the room); re-elected if the scribe leaves.
      */
     IsTranscriptScribe: boolean;
+
+    /** Most recent advertised agent state (`initializing` | `listening` | `thinking` | `speaking` | `idle`). */
+    CurrentAgentState?: 'idle' | 'initializing' | 'listening' | 'thinking' | 'speaking';
+
+    /** Epoch timestamp captured on the first partial transcript fragment of an active utterance. */
+    PendingUtteranceStartMs?: number;
 
     /**
      * Whether this session currently holds the room's speaking floor (multi-agent floor control). Set when
@@ -781,6 +939,9 @@ export interface ActiveBridgeSession {
 
     /** Epoch-ms of the last write of the agent session row's `LastActiveAt`. */
     LastSessionHeartbeatMs: number;
+
+    /** Live inbound-audio greeting suppression state when configured via {@link StartBridgeSessionParams.SuppressInboundAudioDuringGreeting}. */
+    GreetingSuppression?: GreetingSuppressionState;
 }
 
 /**
@@ -1132,6 +1293,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
      * @throws When the driver cannot be resolved or `Connect` fails (the row is stamped `Failed`).
      */
     public async StartBridgeSession(params: StartBridgeSessionParams): Promise<ActiveBridgeSession> {
+        const greetingConfig = this.normalizeGreetingSuppressionOptions(params.SuppressInboundAudioDuringGreeting);
         const fullDuplex = params.FullDuplex ?? params.RealtimeSession.Capabilities?.FullDuplex === true;
         const turn = this.buildTurnPolicy(params, fullDuplex);
         const bridgeRow = await this.createBridgeRow(params, turn.Mode);
@@ -1194,6 +1356,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 Ending: false,
                 LastSessionHeartbeatMs: Date.now(),
                 SeenVideoSources: new Map<string, string>(),
+                GreetingSuppression: greetingConfig ? this.createGreetingSuppressionState(greetingConfig) : undefined,
             };
 
             this.electTranscriptScribe(active);
@@ -1213,10 +1376,16 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
 
             this.activeSessions.set(bridgeRow.ID.toLowerCase(), active);
             this.announceTurnTaking(active.RoomKey); // after registration, so the newcomer is counted among the room's agents
+            this.broadcastRoomRosterContext(active.RoomKey);
+            if (active.GreetingSuppression?.Active) {
+                this.armGreetingFailsafeTimer(active);
+                await this.kickoffInitialGreeting(active);
+            }
             LogStatus(`[AIBridgeEngine] Bridge session ${bridgeRow.ID} connected via ${params.Provider.Name}`);
             return active;
         } catch (err) {
-            await this.failBridgeRow(bridgeRow, params, err);
+            const causeMessage = err instanceof Error ? err.message : String(err);
+            await this.failBridgeRow(bridgeRow, params, causeMessage);
             throw err;
         }
     }
@@ -1245,6 +1414,8 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             active.Ending = true; // ignore model-loss signals that race the teardown
             await this.disconnectDriver(active, reason);
             this.activeSessions.delete(key);
+            // The agents still in the room learn this one left (model-native mode).
+            this.broadcastRoomRosterContext(active.RoomKey);
             // Forget its first-frame diagnostics. A frame that arrives after this can't add the id back: an ending bridge
             // records none.
             this.diagInbound.delete(active.SessionBridgeID);
@@ -1261,6 +1432,23 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
 
         // Not held by this process — still reconcile the durable row (janitor / cross-host close).
         return this.markBridgeDisconnected(sessionBridgeID, reason, contextUser, provider);
+    }
+
+    /**
+     * Releases an active greeting inbound-audio suppression window early (for example, when a host
+     * confirms greeting playout completed via an out-of-band signal). Clears the hard-max failsafe
+     * timer and flushes any buffered frames in `'buffer'` mode. Idempotent.
+     *
+     * @param sessionBridgeID The live bridge session ID.
+     * @returns `true` if suppression was active and released; `false` otherwise.
+     */
+    public CompleteGreetingSuppression(sessionBridgeID: string): boolean {
+        const active = this.activeSessions.get(sessionBridgeID.toLowerCase());
+        if (!active?.GreetingSuppression?.Active) {
+            return false;
+        }
+        this.releaseGreetingSuppression(active, 'explicit');
+        return true;
     }
 
     /** Runs the host's end-of-session hook. A failure is logged — teardown bookkeeping must not be blocked by it. */
@@ -1329,6 +1517,9 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 return;
             }
             const chunk = this.frameToArrayBuffer(frame);
+            if (kind === 'audio' && this.handleSuppressedInboundAudio(active, frame, chunk)) {
+                return;
+            }
             this.observeInboundHumanSpeech(active, frame, chunk);
             if (chunk && !active.ModelRecovering) {
                 if (!active.Ending && !this.diagInbound.has(active.SessionBridgeID)) {
@@ -1443,6 +1634,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 return;
             }
             const track: BridgeMediaTrackKind = 'audio-out';
+            this.transitionAgentState(active, 'speaking');
             Bridge.SendMedia(track, this.arrayBufferToFrame(chunk, track));
         });
 
@@ -1526,6 +1718,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 this.releaseRoomFloor(active);
             }
         }
+        this.transitionAgentState(active, 'listening');
         this.notifyBargeIn(active);
     }
 
@@ -1610,6 +1803,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         try {
             active.Bridge.OnParticipantChange((participants: BridgeParticipantInfo[]) => {
                 void this.upsertParticipants(active, participants);
+                this.onRosterParticipantsChanged(active, participants);
                 // Auto-leave an emptied room: the dominant teardown path (the user just closes the tab never
                 // calls StopBridgeSession), so without this the bot lingers Connected and its co-agent run
                 // dangles in Running forever. Routed through the normal stop, so the run finalizes cleanly.
@@ -1692,6 +1886,12 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 Reason: why,
             });
             await this.adoptRecoveredSession(active, lost, fresh);
+            if (active.GreetingSuppression?.Active && !active.Ending && active.ModelRecoveryAttempts <= MAX_MODEL_RECOVERY_ATTEMPTS) {
+                void this.triggerGreetingWhenReady(active, fresh, {
+                    IsRecovery: true,
+                    Attempt: active.ModelRecoveryAttempts,
+                });
+            }
         } catch (err) {
             LogError(`[AIBridgeEngine] model session recovery failed for bridge ${active.SessionBridgeID}: ${err instanceof Error ? err.message : String(err)}`);
             active.ModelRecovering = false;
@@ -1710,6 +1910,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         this.wireModelSession(active);
         this.wireTurnTaking(active);
         active.ModelRecovering = false;
+        this.flushPendingGreetingBuffer(active);
         LogStatus(`[AIBridgeEngine] model session re-opened for bridge ${active.SessionBridgeID} (${note}).`);
         await this.closeQuietly(lost); // releases the dead socket and finalizes its observability run
     }
@@ -1787,6 +1988,17 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
      * @param participants The current roster from the driver.
      */
     private evaluateRoomOccupancy(active: ActiveBridgeSession, participants: BridgeParticipantInfo[]): void {
+        if (participants.length === 0 && active.Bridge.ReadinessState === 'failed') {
+            if (active.LeaveGraceTimer) {
+                clearTimeout(active.LeaveGraceTimer);
+                active.LeaveGraceTimer = undefined;
+            }
+            if (!active.Ending && this.activeSessions.has(active.SessionBridgeID.toLowerCase())) {
+                LogStatus(`[AIBridgeEngine] Bridge ${active.SessionBridgeID} disconnected from room; stopping session immediately.`);
+                void this.StopBridgeSession(active.SessionBridgeID, 'HostEnded', active.ContextUser, active.MetadataProvider);
+            }
+            return;
+        }
         const humanPresent = participants.some(p => !p.IsAgent);
         if (humanPresent) {
             active.HasSeenHuman = true;
@@ -1926,19 +2138,30 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             }
             active.LastActivityMs = Date.now(); // any transcript = the session is alive (drives the idle sweep)
             if (!t.IsFinal) {
+                if (active.PendingUtteranceStartMs === undefined) {
+                    active.PendingUtteranceStartMs = Date.now();
+                }
                 return; // partials fire per-word — act only on a completed turn (and don't flood the log)
+            }
+            const utteranceEndMs = Date.now();
+            const utteranceStartMs = active.PendingUtteranceStartMs ?? utteranceEndMs;
+            active.PendingUtteranceStartMs = undefined;
+            if (t.IsThought === true) {
+                return; // F12: internal model thoughts are never persisted or broadcast into room conversation
             }
             LogStatusEx({ message: `[AIBridgeEngine][diag] transcript(final): role=${t.Role} text="${(t.Text ?? '').slice(0, 80)}" (bridge ${active.SessionBridgeID})`, verboseOnly: true });
             if (t.Role === 'user') {
                 active.LastUserSpeechEndMs = performance.now();
             }
-            if (t.Role === 'user' || t.Role === 'assistant') {
+            if ((t.Role === 'user' || t.Role === 'assistant') && t.Kind !== 'narration') {
                 AppendTranscriptTurn(active.TranscriptTail, { Role: t.Role, Text: t.Text ?? '' });
             }
             // Persist the transcript: this session's own sink, or the unified room transcript (scribe only).
-            this.emitTranscriptLine(active, t);
-            // Record into the room's diarized lookback so the moderator (and observability) see the full thread.
-            this.recordRoomTurn(active, t);
+            this.emitTranscriptLine(active, t, utteranceStartMs, utteranceEndMs);
+            if (t.Kind !== 'narration') {
+                // Record into the room's diarized lookback so the moderator (and observability) see the full thread.
+                this.recordRoomTurn(active, t);
+            }
 
             if (t.Role === 'assistant') {
                 // Full-duplex gate: settle the turn first so a short acknowledgement is reclassified as a backchannel.
@@ -1948,6 +2171,10 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 // executes while the agent's audio is still playing out, hiding the moderator latency.
                 if (active.HoldsFloor) {
                     this.releaseRoomFloor(active);
+                }
+                this.transitionAgentState(active, 'listening');
+                if (active.GreetingSuppression?.Active) {
+                    this.releaseGreetingSuppression(active, 'greeting-completed');
                 }
                 this.onAgentTurnCompleted(active, t.Text ?? '');
                 return;
@@ -2034,9 +2261,12 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     /** Evaluates ONE agent's addressed-matcher against a user utterance and acts on the decision (fallback path). */
     private evaluateUserTurnForAgent(active: ActiveBridgeSession, text: string): void {
         const segment: TurnTranscriptSegment = { Text: text, IsAgent: false, EndMs: Date.now() };
-        const decision = active.TurnPolicy.EvaluateTurn({ Segment: segment });
+        const decision = active.TurnPolicy.EvaluateTurn({
+            Segment: segment,
+            ChatAvailable: this.isChatAvailable(active),
+        });
         LogStatusEx({ message: `[AIBridgeEngine][diag] turn decision=${decision.Action} for user turn "${(text ?? '').slice(0, 60)}" (bridge ${active.SessionBridgeID})`, verboseOnly: true });
-        this.applyTurnDecision(active, decision.Action);
+        this.applyTurnDecision(active, decision.Action, text, decision.Reason);
     }
 
     /** All active bridged sessions sharing a room (by external room key), case-insensitive. */
@@ -2049,6 +2279,67 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             }
         }
         return out;
+    }
+
+    // ── Model-native room awareness (default, MJ_REALTIME_MODERATOR_MODE !== 'on') ─────────────────────────
+
+    /**
+     * Records the humans a session's driver now reports and, when that changes who is in the room, re-broadcasts the
+     * room roster to its agents.
+     */
+    private onRosterParticipantsChanged(active: ActiveBridgeSession, participants: BridgeParticipantInfo[]): void {
+        const humans = DedupeRoomHumans(
+            participants
+                .filter((p) => !p.IsAgent && !IsAgentParticipantIdentity(p.ExternalId))
+                .map((p) => ({ Identity: p.ExternalId, DisplayName: p.DisplayName?.trim() || p.ExternalId })),
+        );
+        const before = (active.KnownHumanParticipants ?? []).map((h) => h.Identity.toLowerCase()).sort().join('|');
+        const after = humans.map((h) => h.Identity.toLowerCase()).sort().join('|');
+        active.KnownHumanParticipants = humans;
+        if (before !== after) {
+            this.broadcastRoomRosterContext(active.RoomKey);
+        }
+    }
+
+    /**
+     * Tells every agent in a room who is in it right now — its own name and specialty, the people present, the other
+     * AI agents with their specialties — plus natural conversational norms when the room is shared. This is how
+     * model-native turn-taking works: no moderator and no turn-taking tools, just a model that knows the room.
+     * Deduplicated per session ({@link ActiveBridgeSession.LastRosterSignature}). A no-op in moderator mode, whose
+     * agents are framed by the moderator path instead.
+     *
+     * @param roomKey The room to broadcast in (no-op when `undefined`).
+     */
+    private broadcastRoomRosterContext(roomKey: string | undefined): void {
+        if (!roomKey || process.env.MJ_REALTIME_MODERATOR_MODE === 'on') {
+            return;
+        }
+        const agents = this.roomAgents(roomKey).filter((a) => !a.Ending);
+        const humans = DedupeRoomHumans(agents.flatMap((a) => a.KnownHumanParticipants ?? []));
+        for (const agent of agents) {
+            this.sendRosterNote(agent, agents, humans);
+        }
+    }
+
+    /** Sends one session its roster note when it differs from the last one it got. */
+    private sendRosterNote(agent: ActiveBridgeSession, roomAgents: ActiveBridgeSession[], humans: RoomRosterHuman[]): void {
+        const others = roomAgents
+            .filter((a) => a.SessionBridgeID !== agent.SessionBridgeID)
+            .map((a) => ({ Name: this.speakerLabel(a, true), Role: a.AgentRole }));
+        const note = BuildRoomRosterContextNote({ Self: { Name: this.speakerLabel(agent, true), Role: agent.AgentRole }, OtherAgents: others, Humans: humans });
+        if (note === null) {
+            // Alone now: say so once, if this session was ever told about others.
+            if (agent.LastRosterSignature !== undefined && agent.LastRosterSignature !== ROOM_EMPTY_SIGNATURE) {
+                agent.RealtimeSession.SendContextNote?.('[room] Everyone else has left the room; you are now on your own.');
+                agent.LastRosterSignature = ROOM_EMPTY_SIGNATURE;
+            }
+            return;
+        }
+        if (note === agent.LastRosterSignature) {
+            return;
+        }
+        agent.RealtimeSession.SendContextNote?.(note);
+        agent.LastRosterSignature = note;
     }
 
     // ── Room turn moderator (LLM router) — the multi-agent path used when SetTurnModerator is wired ─────────
@@ -2288,9 +2579,15 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
      * @param active The live bridged session.
      * @param action The decided action (`Speak` / `PostToChat` / `Silent`).
      */
-    private applyTurnDecision(active: ActiveBridgeSession, action: 'Speak' | 'PostToChat' | 'Silent'): void {
+    private applyTurnDecision(
+        active: ActiveBridgeSession,
+        action: 'Speak' | 'PostToChat' | 'Silent',
+        triggerText?: string,
+        reason?: string,
+    ): void {
         switch (action) {
             case 'Speak':
+                this.transitionAgentState(active, 'thinking');
                 if (active.DisableAutoResponse) {
                     this.triggerMeetingSpeak(active);
                 } else {
@@ -2300,15 +2597,41 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                     // Rely on auto-response.
                 }
                 break;
-            case 'PostToChat':
-                // Bridge chat is a Phase 2 channel surface; the hook is here so the wiring is complete.
-                // A chat-capable driver/channel will consume this once the server-side channel plane lands.
-                LogStatus(`[AIBridgeEngine] Turn decision PostToChat for bridge ${active.SessionBridgeID} (chat hook).`);
+            case 'PostToChat': {
+                const chatText = buildPostToChatMessage(triggerText, reason);
+                if (chatText.length > 0) {
+                    void active.Bridge.SendChatMessage(chatText).catch((err) => {
+                        LogError(
+                            `[AIBridgeEngine] PostToChat SendChatMessage failed for bridge ${active.SessionBridgeID}: ${err instanceof Error ? err.message : String(err)}`,
+                        );
+                    });
+                }
+                LogStatus(`[AIBridgeEngine] Turn decision PostToChat published for bridge ${active.SessionBridgeID}.`);
                 break;
+            }
             case 'Silent':
             default:
                 break;
         }
+    }
+
+    private isChatAvailable(active: ActiveBridgeSession): boolean {
+        return active.Bridge.SendChatMessage !== BaseRealtimeBridge.prototype.SendChatMessage;
+    }
+
+    private transitionAgentState(
+        active: ActiveBridgeSession,
+        next: 'idle' | 'initializing' | 'listening' | 'thinking' | 'speaking',
+    ): void {
+        if (active.CurrentAgentState === next) {
+            return;
+        }
+        active.CurrentAgentState = next;
+        void active.Bridge.SetAgentState(next).catch((err) => {
+            LogError(
+                `[AIBridgeEngine] SetAgentState('${next}') failed for bridge ${active.SessionBridgeID}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+        });
     }
 
     // ──────────────────────────────────────────────────────────────────────────────
@@ -2438,7 +2761,9 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     private wireTurnTakingTools(active: ActiveBridgeSession): void {
         const moderatorMode = process.env.MJ_REALTIME_MODERATOR_MODE === 'on';
         const isFullDuplex = active.FullDuplex;
-        if (isFullDuplex && !moderatorMode) {
+        // Model-native mode (the default): no turn-taking tools, except for an explicit model-side opt-in on a
+        // turn-based model. The room roster note ({@link broadcastRoomRosterContext}) carries the turn-taking norms.
+        if (!moderatorMode && !(active.AddressingMode === 'ModelSide' && !isFullDuplex)) {
             return;
         }
         if (!active.RoomKey || !(active.AddressingMode === 'ModelSide' || active.TurnGate)) {
@@ -2757,7 +3082,15 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
      * @param active The scribe session.
      * @param t The final transcript line.
      */
-    private emitTranscriptLine(active: ActiveBridgeSession, t: RealtimeTranscript): void {
+    private emitTranscriptLine(
+        active: ActiveBridgeSession,
+        t: RealtimeTranscript,
+        utteranceStartMs: number,
+        utteranceEndMs: number,
+    ): void {
+        if (t.IsThought === true) {
+            return;
+        }
         const sink = active.TranscriptSink ?? (active.IsTranscriptScribe ? this.transcriptSink : undefined);
         if (!sink || !active.RoomKey) {
             return;
@@ -2779,6 +3112,11 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                     // "a user". Falls back to undefined when the provider doesn't diarize.
                     SpeakerParticipantID: isAgentSpeech ? active.BotParticipantID : active.LastInboundSpeaker,
                     Text: text,
+                    ReplacesPrevious: t.ReplacesPrevious,
+                    IsThought: t.IsThought,
+                    Kind: t.Kind,
+                    UtteranceStartMs: utteranceStartMs,
+                    UtteranceEndMs: utteranceEndMs,
                 },
                 active.ContextUser,
                 active.MetadataProvider,
@@ -3231,11 +3569,10 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     private async failBridgeRow(
         row: MJAIAgentSessionBridgeEntity,
         params: StartBridgeSessionParams,
-        cause: unknown,
+        causeMessage: string,
     ): Promise<void> {
         LogError(
-            `[AIBridgeEngine] Bridge ${row.ID} failed to connect via ${params.Provider.Name}: ` +
-                `${cause instanceof Error ? cause.message : String(cause)}`,
+            `[AIBridgeEngine] Bridge ${row.ID} failed to connect via ${params.Provider.Name}: ${causeMessage}`,
         );
         try {
             row.Status = 'Failed';
@@ -3249,7 +3586,8 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
 
     /** Disconnects the driver of a live session, tolerant of driver teardown errors, and closes its channels. */
     private async disconnectDriver(active: ActiveBridgeSession, reason: BridgeDisconnectReason): Promise<void> {
-        // Cancel any pending auto-leave timer so it can't fire against an already-torn-down session.
+        // Cancel any pending auto-leave timer or greeting suppression window so neither fires after teardown.
+        this.disposeGreetingSuppression(active);
         if (active.LeaveGraceTimer) {
             clearTimeout(active.LeaveGraceTimer);
             active.LeaveGraceTimer = undefined;
@@ -3349,6 +3687,261 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         }
         return saved;
     }
+
+    // ──────────────────────────────────────────────────────────────────────────────
+    // Greeting inbound-audio suppression & bounded mid-window recovery re-trigger.
+    // ──────────────────────────────────────────────────────────────────────────────
+
+    /** Validates and normalizes {@link StartBridgeSessionParams.SuppressInboundAudioDuringGreeting}. */
+    private normalizeGreetingSuppressionOptions(
+        option: StartBridgeSessionParams['SuppressInboundAudioDuringGreeting'],
+    ): Required<Pick<GreetingInboundSuppressionOptions, 'Mode' | 'MaxDurationMs' | 'ReadyTimeoutMs' | 'MaxBufferedFrames'>> &
+        Pick<GreetingInboundSuppressionOptions, 'GreetingInstructions' | 'OnTriggerGreeting'> |
+        null {
+        if (!option) {
+            return null;
+        }
+        const raw: GreetingInboundSuppressionOptions = option === true ? {} : option;
+        const maxDurationMs = raw.MaxDurationMs ?? DEFAULT_GREETING_SUPPRESSION_MAX_MS;
+        if (typeof maxDurationMs !== 'number' || !Number.isFinite(maxDurationMs) || maxDurationMs < 0) {
+            throw new RangeError('SuppressInboundAudioDuringGreeting.MaxDurationMs must be a finite non-negative number');
+        }
+        const readyTimeoutMs = raw.ReadyTimeoutMs ?? DEFAULT_GREETING_READY_TIMEOUT_MS;
+        if (typeof readyTimeoutMs !== 'number' || !Number.isFinite(readyTimeoutMs) || readyTimeoutMs <= 0) {
+            throw new RangeError('SuppressInboundAudioDuringGreeting.ReadyTimeoutMs must be a finite positive number');
+        }
+        const maxBufferedFrames = raw.MaxBufferedFrames ?? DEFAULT_GREETING_BUFFER_MAX_FRAMES;
+        if (typeof maxBufferedFrames !== 'number' || !Number.isFinite(maxBufferedFrames)) {
+            throw new RangeError('SuppressInboundAudioDuringGreeting.MaxBufferedFrames must be a finite integer >= 1');
+        }
+        const flooredMaxBufferedFrames = Math.floor(maxBufferedFrames);
+        if (flooredMaxBufferedFrames < 1) {
+            throw new RangeError('SuppressInboundAudioDuringGreeting.MaxBufferedFrames must be a finite integer >= 1');
+        }
+        return {
+            Mode: raw.Mode ?? 'drop',
+            MaxDurationMs: maxDurationMs,
+            ReadyTimeoutMs: readyTimeoutMs,
+            MaxBufferedFrames: flooredMaxBufferedFrames,
+            GreetingInstructions: raw.GreetingInstructions,
+            OnTriggerGreeting: raw.OnTriggerGreeting,
+        };
+    }
+
+    /** Creates the per-session runtime state for inbound-audio greeting suppression. */
+    private createGreetingSuppressionState(
+        config: NonNullable<ReturnType<AIBridgeEngine['normalizeGreetingSuppressionOptions']>>,
+    ): GreetingSuppressionState {
+        const active = config.MaxDurationMs > 0;
+        return {
+            Active: active,
+            Completed: !active,
+            Mode: config.Mode,
+            MaxDurationMs: config.MaxDurationMs,
+            ReadyTimeoutMs: config.ReadyTimeoutMs,
+            MaxBufferedFrames: config.MaxBufferedFrames,
+            GreetingInstructions: config.GreetingInstructions,
+            OnTriggerGreeting: config.OnTriggerGreeting,
+            BufferedFrames: [],
+            ReleaseReason: active ? undefined : 'failsafe',
+        };
+    }
+
+    /** Arms the hard-max failsafe timer so suppression always releases even if the greeting stalls. */
+    private armGreetingFailsafeTimer(active: ActiveBridgeSession): void {
+        const state = active.GreetingSuppression;
+        if (!state || !state.Active || state.FailsafeTimer) {
+            return;
+        }
+        state.FailsafeTimer = setTimeout(() => {
+            state.FailsafeTimer = undefined;
+            if (!active.Ending && state.Active) {
+                LogStatus(`[AIBridgeEngine] greeting suppression failsafe (${state.MaxDurationMs}ms) expired for bridge ${active.SessionBridgeID}; releasing inbound audio.`);
+                this.releaseGreetingSuppression(active, 'failsafe');
+            }
+        }, state.MaxDurationMs);
+        (state.FailsafeTimer as { unref?: () => void })?.unref?.();
+    }
+
+    /**
+     * Intercepts inbound audio frames while greeting suppression is active, applying explicit
+     * `'drop'` vs `'buffer'` handling. Returns `true` when the frame was consumed by suppression.
+     */
+    private handleSuppressedInboundAudio(
+        active: ActiveBridgeSession,
+        frame: BridgeMediaFrame,
+        chunk: ArrayBuffer | undefined,
+    ): boolean {
+        const state = active.GreetingSuppression;
+        if (!state?.Active) {
+            return false;
+        }
+        if (!chunk || active.Ending) {
+            return true;
+        }
+        if (state.Mode === 'buffer') {
+            while (state.BufferedFrames.length >= state.MaxBufferedFrames) {
+                state.BufferedFrames.shift();
+            }
+            state.BufferedFrames.push({
+                Data: chunk,
+                Kind: 'audio',
+                MimeType: frame.MimeType,
+                TimestampMs: frame.TimestampMs,
+            });
+        }
+        return true;
+    }
+
+    /** Triggers initial greeting on start, letting an already-ready `WaitForReady` fire before returning. */
+    private async kickoffInitialGreeting(active: ActiveBridgeSession): Promise<void> {
+        const promise = this.triggerGreetingWhenReady(active, active.RealtimeSession, { IsRecovery: false, Attempt: 0 });
+        if (typeof active.RealtimeSession.WaitForReady === 'function') {
+            await Promise.race([promise, Promise.resolve()]);
+        } else {
+            await promise;
+        }
+    }
+
+    /** Awaits optional `IRealtimeSession.WaitForReady` and invokes the greeting trigger if still valid. */
+    private async triggerGreetingWhenReady(
+        active: ActiveBridgeSession,
+        session: IRealtimeSession,
+        context: GreetingTriggerContext,
+    ): Promise<void> {
+        const state = active.GreetingSuppression;
+        if (!state || !state.Active) {
+            return;
+        }
+        if (!state.OnTriggerGreeting && state.GreetingInstructions === undefined) {
+            return;
+        }
+        state.ReadyAbortController?.abort('superseded by newer greeting trigger');
+        const controller = new AbortController();
+        state.ReadyAbortController = controller;
+        try {
+            if (typeof session.WaitForReady === 'function') {
+                await session.WaitForReady(state.ReadyTimeoutMs, controller.signal);
+            }
+        } catch (err) {
+            if (state.ReadyAbortController === controller) {
+                state.ReadyAbortController = undefined;
+            }
+            if (active.Ending || active.RealtimeSession !== session || !state.Active || controller.signal.aborted) {
+                return;
+            }
+            LogError(`[AIBridgeEngine] WaitForReady failed before greeting on bridge ${active.SessionBridgeID}: ${err instanceof Error ? err.message : String(err)}`);
+            this.releaseGreetingSuppression(active, 'ready-failed');
+            return;
+        }
+        if (state.ReadyAbortController === controller) {
+            state.ReadyAbortController = undefined;
+        }
+        if (active.Ending || active.RealtimeSession !== session || !state.Active || controller.signal.aborted) {
+            return;
+        }
+        await this.invokeGreetingTrigger(active, session, state, context);
+    }
+
+    /** Invokes the caller-supplied greeting hook or sends `GreetingInstructions` via `RequestSpokenTurn` / `RequestSpokenUpdate`. */
+    private async invokeGreetingTrigger(
+        active: ActiveBridgeSession,
+        session: IRealtimeSession,
+        state: GreetingSuppressionState,
+        context: GreetingTriggerContext,
+    ): Promise<void> {
+        try {
+            if (state.OnTriggerGreeting) {
+                await state.OnTriggerGreeting(session, context);
+            } else if (state.GreetingInstructions !== undefined) {
+                if (typeof session.RequestSpokenTurn === 'function') {
+                    session.RequestSpokenTurn(state.GreetingInstructions);
+                } else if (typeof session.RequestSpokenUpdate === 'function') {
+                    session.RequestSpokenUpdate(state.GreetingInstructions);
+                }
+            }
+        } catch (err) {
+            LogError(`[AIBridgeEngine] greeting trigger failed on bridge ${active.SessionBridgeID}: ${err instanceof Error ? err.message : String(err)}`);
+            if (!active.Ending && active.RealtimeSession === session && state.Active) {
+                this.releaseGreetingSuppression(active, 'ready-failed');
+            }
+        }
+    }
+
+    /** Releases greeting suppression, cancels timers/waits, and flushes buffered frames unless tearing down. */
+    private releaseGreetingSuppression(active: ActiveBridgeSession, reason: GreetingSuppressionReleaseReason): void {
+        const state = active.GreetingSuppression;
+        if (!state || !state.Active) {
+            return;
+        }
+        state.Active = false;
+        state.Completed = true;
+        state.ReleaseReason = reason;
+        if (state.FailsafeTimer) {
+            clearTimeout(state.FailsafeTimer);
+            state.FailsafeTimer = undefined;
+        }
+        if (state.ReadyAbortController) {
+            state.ReadyAbortController.abort(`greeting suppression released (${reason})`);
+            state.ReadyAbortController = undefined;
+        }
+        if (reason === 'teardown' || active.Ending || state.Mode !== 'buffer') {
+            state.BufferedFrames.length = 0;
+            return;
+        }
+        if (active.ModelRecovering) {
+            return;
+        }
+        this.flushPendingGreetingBuffer(active);
+    }
+
+    /** Flushes any buffered inbound audio frames to the active realtime session in FIFO order. */
+    private flushPendingGreetingBuffer(active: ActiveBridgeSession): void {
+        const state = active.GreetingSuppression;
+        if (!state || state.Active || active.Ending || active.ModelRecovering || state.Mode !== 'buffer' || state.BufferedFrames.length === 0) {
+            return;
+        }
+        const frames = state.BufferedFrames.splice(0, state.BufferedFrames.length);
+        for (const frame of frames) {
+            if (!active.Ending && !this.diagInbound.has(active.SessionBridgeID)) {
+                this.diagInbound.add(active.SessionBridgeID);
+                LogStatusEx({
+                    message: `[AIBridgeEngine][diag] FIRST inbound media frame reached the agent (bridge ${active.SessionBridgeID}, track=audio-in). ${firstInboundFrameMeaning('audio-in')}`,
+                    verboseOnly: true,
+                });
+            }
+            try {
+                active.RealtimeSession.SendInput(frame);
+            } catch (err) {
+                LogError(
+                    `[AIBridgeEngine] Failed to flush buffered inbound audio frame on bridge ${active.SessionBridgeID}: ` +
+                        `${err instanceof Error ? err.message : String(err)}`,
+                );
+                break;
+            }
+        }
+    }
+
+    /** Deterministically cleans up all greeting suppression timers, waits, and buffers during teardown. */
+    private disposeGreetingSuppression(active: ActiveBridgeSession): void {
+        const state = active.GreetingSuppression;
+        if (!state) {
+            return;
+        }
+        if (state.Active) {
+            this.releaseGreetingSuppression(active, 'teardown');
+            return;
+        }
+        if (state.FailsafeTimer) {
+            clearTimeout(state.FailsafeTimer);
+            state.FailsafeTimer = undefined;
+        }
+        if (state.ReadyAbortController) {
+            state.ReadyAbortController.abort('bridge session disposed');
+            state.ReadyAbortController = undefined;
+        }
+        state.BufferedFrames.length = 0;
+    }
 }
 
 /** The realtime media plane a bridge track feeds: cameras and shared screens are both video to the model. */
@@ -3408,4 +4001,13 @@ function frameVideoFacts(frame: RealtimeVideoFrame, streamInit: Fmp4Init | null 
     const video = streamInit?.Tracks.find((track) => track.Handler === 'vide');
     const streamSize = video?.Width && video.Height ? { Width: video.Width, Height: video.Height } : {};
     return { ...streamSize, KeyFrame: frame.KeyFrame };
+}
+
+function buildPostToChatMessage(triggerText?: string, reason?: string): string {
+    const cleanedReason = reason?.trim() ?? '';
+    const cleanedTrigger = triggerText?.trim() ?? '';
+    if (cleanedReason.length > 0 && cleanedTrigger.length > 0) {
+        return `${cleanedReason} ("${cleanedTrigger.slice(0, 120)}")`;
+    }
+    return cleanedReason || cleanedTrigger;
 }

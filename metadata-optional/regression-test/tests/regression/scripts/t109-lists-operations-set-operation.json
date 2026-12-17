@@ -1,0 +1,256 @@
+{
+  "TestId": "E5B0D8B0-1FD9-4F2F-98D8-8521D29CC888",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "eceb6f09",
+  "RecordedAt": "2026-12-02T00:34:19.984Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "I need to open the application switcher dropdown next to the logo to select the Lists application. Element [1] is 'Switch application — current: Home'.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher is open and 'Lists' is visible at index 11. I will click it to open the Lists application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Lists",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[7]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 217,
+            "YMin": 379,
+            "XMax": 492,
+            "YMax": 458
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+      }
+    },
+    {
+      "Instruction": "We are now in the Lists application. I need to click 'Operations' in the top navigation bar (index 5) to open the List Operations page.",
+      "UrlBefore": "http://localhost:4200/app/lists/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Operations",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 456,
+            "YMin": 13,
+            "XMax": 594,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/lists/Lists"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/lists/Operations"
+      }
+    },
+    {
+      "Instruction": "We are on the List Operations page. Now I will type 'Key' into the 'Search lists to add...' box (index 13) to open the dropdown and narrow it to 'Key Employees'.",
+      "UrlBefore": "http://localhost:4200/app/lists/Operations",
+      "Action": {
+        "Method": "type",
+        "Text": "Key",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search lists to add...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-operations-resource[1]/div[1]/div[2]/div[1]/div[3]/div[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 65,
+            "YMin": 315,
+            "XMax": 271,
+            "YMax": 332
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/lists/Operations"
+      }
+    },
+    {
+      "Instruction": "The dropdown shows 'Key Employees' at index 15. I will click it to add it as the first operand.",
+      "UrlBefore": "http://localhost:4200/app/lists/Operations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Key Employees\nMJ: Employees",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-operations-resource[1]/div[1]/div[2]/div[1]/div[3]/div[1]/div[2]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 29,
+            "YMin": 346,
+            "XMax": 283,
+            "YMax": 396
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/lists/Operations"
+      }
+    },
+    {
+      "Instruction": "Key Employees is added as the first operand. Now I will click the 'Search lists to add...' box (index 15) to open the dropdown and select 'New Hires'.",
+      "UrlBefore": "http://localhost:4200/app/lists/Operations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search lists to add...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-operations-resource[1]/div[1]/div[2]/div[1]/div[3]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 65,
+            "YMin": 379,
+            "XMax": 271,
+            "YMax": 396
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/lists/Operations"
+      }
+    },
+    {
+      "Instruction": "The dropdown is open and 'New Hires' is visible at index 17. I will click it to add it as the second operand.",
+      "UrlBefore": "http://localhost:4200/app/lists/Operations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "New Hires\nMJ: Employees",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-operations-resource[1]/div[1]/div[2]/div[1]/div[3]/div[2]/div[2]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 29,
+            "YMin": 410,
+            "XMax": 283,
+            "YMax": 460
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/lists/Operations"
+      }
+    },
+    {
+      "Instruction": "Both operands (Key Employees and New Hires) are added, showing 2/4 and two overlapping circles in the Venn diagram. Now I will click 'Union All' (index 18) to confirm the Results panel shows 'Union (A",
+      "UrlBefore": "http://localhost:4200/app/lists/Operations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Union All",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-operations-resource[1]/div[1]/div[2]/div[1]/div[6]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 28,
+            "YMin": 445,
+            "XMax": 284,
+            "YMax": 478
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/lists/Operations"
+      }
+    },
+    {
+      "Instruction": "Union All is selected and shows 'Expected output: 8 records (Union (All Records))'. Now I need to click 'Intersection' (index 19) to confirm it shows 'Intersection (Common Records)' with a count (expe",
+      "UrlBefore": "http://localhost:4200/app/lists/Operations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Intersection",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-operations-resource[1]/div[1]/div[2]/div[1]/div[6]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 28,
+            "YMin": 287,
+            "XMax": 284,
+            "YMax": 320
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/lists/Operations"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/lists/Operations",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

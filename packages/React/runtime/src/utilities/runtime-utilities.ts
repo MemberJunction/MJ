@@ -56,6 +56,7 @@ import {
   SimpleMLScoreResult,
   SimpleRunQuery,
   SimpleRunView,
+  SimpleViewingUtilities,
   SimpleExecutePromptParams,
   SimpleExecutePromptResult,
   SimpleEmbedTextParams,
@@ -63,6 +64,7 @@ import {
   SimpleDecideParams,
   SimpleDecideResult
 } from '@memberjunction/interactive-component-types';
+import { CreateInRealmViewingTransport, CreateViewingUtilities } from './viewing-utilities';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { SimpleVectorService } from '@memberjunction/ai-vectors-memory';
 import {
@@ -117,9 +119,15 @@ export class RuntimeUtilities {
       rq: this.createSimpleRunQuery(rq),
       ai: this.createSimpleAITools(),
       geoDataEngine: this.createSimpleGeoDataEngine(),
-      ml: this.createSimpleMLTools()
+      ml: this.createSimpleMLTools(),
+      views: this.createSimpleViewingUtilities(md, rv)
     };
     return u;
+  }
+
+  private createSimpleViewingUtilities(md: IMetadataProvider, rv: RunView): SimpleViewingUtilities {
+    const transport = CreateInRealmViewingTransport(md, rv);
+    return CreateViewingUtilities(transport, md.CurrentUser);
   }
 
   private createSimpleAITools(): SimpleAITools {

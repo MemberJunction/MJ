@@ -61,6 +61,18 @@
                                             <i class="fa-solid fa-mobile" aria-hidden="true"></i>
                                             <span>SMS</span>
                                         </label>
+
+                                        @if (ShowChatApps) {
+                                            <label class="channel-checkbox" [attr.title]="'A direct message from ' + ChatAppNames.join(', ')">
+                                                <input type="checkbox"
+                                                       [(ngModel)]="vm.messagingEnabled"
+                                                       (change)="onChannelChange(vm)"
+                                                       [disabled]="!getAllowUserPreference(vm.type)"
+                                                       [attr.aria-label]="'Enable chat app direct messages for ' + vm.type.Name">
+                                                <i class="fa-solid fa-comments" aria-hidden="true"></i>
+                                                <span>Chat Apps</span>
+                                            </label>
+                                        }
                                     </div>
 
                                     @if (!getAllowUserPreference(vm.type)) {
@@ -88,6 +100,8 @@
                 <div class="actions" role="group" aria-label="Save or cancel changes">
                     <button class="btn btn-secondary"
                             type="button"
+                            mjButton
+                            variant="outline"
                             (click)="cancel()"
                             [disabled]="saving"
                             [attr.aria-busy]="saving">
@@ -95,6 +109,8 @@
                     </button>
                     <button class="btn btn-primary"
                             type="button"
+                            mjButton
+                            variant="primary"
                             (click)="save()"
                             [disabled]="saving"
                             [attr.aria-busy]="saving">

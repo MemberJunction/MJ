@@ -210,5 +210,17 @@ When a saved `MJ: User Views` record has a `FilterState` containing any of these
 | `CompositeFilterSQLCompiler` (`Compile`, `CompileLiteral`, `AssertFieldsAllowed`) + `CanonicalCompositeFilterKey` | `@memberjunction/core` → `generic/filters/compositeFilterSQL.ts` |
 | `FilterOf<T>()` typed builder | `@memberjunction/core` → `generic/filters/filterBuilder.ts` |
 | UI | `@memberjunction/ng-filter-builder` |
+| View workspace filter pills, AI preview & dialog | `@memberjunction/ng-entity-viewer` (`<mj-filter-pill-bar>`, `<mj-ai-filter-bar>`, `<mj-filter-builder-dialog>`) + `@memberjunction/viewing-core` (`FilterPillAdapter`, `CollectListFilterIds`, `WorkspaceDraftState`) |
+| Ephemeral AI Smart Filter preview API | `@memberjunction/graphql-dataprovider` (`GraphQLDataProvider.PreviewSmartFilter`) → `@memberjunction/server` (`SmartFilterPreviewResolver`) |
 | View SQL | `MJUserViewEntityExtended.GenerateWhereClause` (delegates to `CompositeFilterSQLCompiler.CompileLiteral`) |
 | Authored JS expressions | `@memberjunction/global` `SafeExpressionEvaluator` — **not** this JSON |
+
+---
+
+## 8. Workspace filter pill bar, dialog host, and AI Smart Filter preview
+
+Within `@memberjunction/ng-entity-viewer`, `<mj-view-workspace>` pairs `CompositeFilterDescriptor` persistence with ephemeral exploration controls:
+
+- **`<mj-filter-pill-bar>` (`FilterPillBarComponent`)**: Uses `FilterPillAdapter` and `CollectListFilterIds` from `@memberjunction/viewing-core` to project structured filter trees into removable chips (resolving `MJ: Lists` names via metadata-scoped `RunView`), alongside non-removable indicator chips for Custom SQL or AI Smart Filter previews and `UserCanEdit`-gated `Save` / `Save as New` / `Discard` draft controls.
+- **`<mj-filter-builder-dialog>` (`FilterBuilderDialogComponent`)**: Wraps `<mj-filter-builder>` inside `<mj-dialog>` so viewers can open and edit structured filters modally without altering `@memberjunction/ng-filter-builder`, filtering out FLS-denied and binary/system fields automatically.
+- **`<mj-ai-filter-bar>` (`AiFilterBarComponent`)**: Submits natural-language queries to `GraphQLDataProvider.PreviewSmartFilter()` (`SmartFilterPreviewResolver`), applying the returned `WhereClause` as an ephemeral `OverrideWhereClause` preview without saving or mutating an `MJ: User Views` record.

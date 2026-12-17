@@ -833,6 +833,7 @@
       "Configuration": {
         "Clone": {
           "Enabled": true,
+          "RequiredUserType": "Owner",
           "MaxDepth": 4,
           "MaxRecords": 1000,
           "Hierarchy": "subtree",
@@ -923,8 +924,8 @@
       "ID": "@lookup:MJ: Entities.Name=MJ: Actions"
     },
     "sync": {
-      "lastModified": "2026-10-02T21:42:42.519Z",
-      "checksum": "8ff245f7bef69bc15d9ce3dd9765d0296000bab414e0970e136db8d7de1feab7"
+      "lastModified": "2026-12-14T19:03:41.551Z",
+      "checksum": "e0cba3d4cfa74667179588d5b760c8e588b5f2ca02ce1886820102999dcb425b"
     }
   },
   {
@@ -1562,6 +1563,7 @@
       "Configuration": {
         "Clone": {
           "Enabled": true,
+          "RequiredUserType": "Owner",
           "Naming": {
             "Template": "{Name} (copy)",
             "Strategy": "suffix"
@@ -1621,8 +1623,8 @@
       "ID": "@lookup:MJ: Entities.Name=MJ: Applications"
     },
     "sync": {
-      "lastModified": "2026-10-02T21:42:43.144Z",
-      "checksum": "36e52a7c486799b8c363be539935ccb77262f5dc0d7693dcda8d83fd5cb63bd9"
+      "lastModified": "2026-12-14T19:03:41.596Z",
+      "checksum": "eda2ce7ac118468790494108b18543a9be5efd2ed4a4492d5f852e918d0e19f0"
     }
   },
   {

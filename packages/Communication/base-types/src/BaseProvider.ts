@@ -3,6 +3,7 @@ import { RegisterClass } from "@memberjunction/global";
 import { MJCommunicationProviderEntity, MJCommunicationProviderMessageTypeEntity, MJCommunicationRunEntity, MJTemplateEntityExtended } from "@memberjunction/core-entities";
 import { ProviderCredentialsBase } from "./CredentialUtils";
 import type {
+    CommunicationJsonObject,
     CreateDomainAuthParams,
     CreateDomainAuthResult,
     DeleteDomainAuthParams,
@@ -10,7 +11,7 @@ import type {
     NormalizedActivityEvent,
     VerifyDomainAuthParams,
     VerifyDomainAuthResult,
-} from "./V2Types";
+} from "./DispatchTypes";
 import type {
     CalendarEventResult,
     CalendarTarget,
@@ -41,6 +42,11 @@ export class MessageRecipient {
      * When using templates, this is the context data that is used to render the template for this recipient
      */
     public ContextData: any;
+
+    /**
+     * Optional per-recipient correlation metadata persisted on `MJ: Communication Logs`.`CorrelationData`.
+     */
+    public CorrelationData?: CommunicationJsonObject;
 }
 
 
@@ -133,6 +139,11 @@ export class Message {
     public CorrelationLogID?: string;
 
     /**
+     * Optional caller correlation metadata persisted as JSON on `MJ: Communication Logs`.`CorrelationData`.
+     */
+    public CorrelationData?: CommunicationJsonObject;
+
+    /**
      * When true, disables provider-side open/click tracking because MJ first-party tracking is active.
      */
     public DisableProviderTracking?: boolean;
@@ -161,14 +172,16 @@ export class Message {
 
     /**
      * Optional compliance message class (`Transactional`, `Operational`, or `Marketing`).
-     * Used when V1 sends run through the compliance gate; defaults to `Transactional` on
+     * Used when direct sends (`SendSingleMessage` / `SendMessages`) run through the compliance gate; defaults to `Transactional` on
      * single sends and `Operational` on entity-communications bulk sends.
      */
     public MessageClass?: MessageClass;
 
     /**
-     * Optional opt-in flag to run the V2 compliance gate on V1 `SendSingleMessage` /
-     * `SendMessages` calls. Can also be enabled globally with `MJ_COMMS_V1_COMPLIANCE_GATE=true`.
+     * Optional boolean opt-in on a {@link Message} to run endpoint-status and active-suppression
+     * compliance checks during direct `SendSingleMessage` / `SendMessages` calls (invokes
+     * `CommunicationEngine.CheckComplianceGateBatch()`). Can also be enabled globally with
+     * `MJ_COMMS_COMPLIANCE_GATE=true`.
      */
     public CheckComplianceGate?: boolean;
 

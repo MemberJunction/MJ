@@ -35,6 +35,7 @@ import { EntityFieldInfo, ValidationErrorInfo, ValidationErrorType, ValidationRe
 import type { EntitySaveOptions, IEntityDataProvider, IMetadataProvider, IRunViewProvider } from './interfaces';
 import type { UserInfo } from './securityInfo';
 import { LogError } from './logging';
+import { ReadRelatedRecords } from './relatedRecordReader';
 import { AssertClientInputWritableForUser, OmitFieldsUnreadableByActiveUser } from './entityValueFieldSecurity';
 
 /**
@@ -577,30 +578,7 @@ export class RelatedRecordCollection<T extends BaseEntity = BaseEntity> extends 
             throw new Error(`RelatedRecordCollection '${this.Name}': owner has no provider; cannot load.`);
         }
 
-        const parentKey = this.Owner.FirstPrimaryKey?.Value; // first-pk-ok: RelatedEntityJoinField is one FK column, so the parent key it holds is single-column by design
-        const result = await provider.RunView<T>(
-            {
-                EntityName: this.RelatedEntityName,
-                ExtraFilter: `${this.options.RelatedEntityJoinField} = '${String(parentKey).replace(/'/g, "''")}'`,
-                OrderBy: this.options.OrderBy,
-                ResultType: 'entity_object',
-            },
-            this.Owner.ContextCurrentUser,
-        );
-
-        if (!result.Success) {
-            throw new Error(
-                `RelatedRecordCollection '${this.Name}': failed to load ${this.RelatedEntityName} for ` +
-                `${this.Owner.EntityInfo?.Name} ${String(parentKey)}: ${result.ErrorMessage ?? 'unknown error'}`,
-            );
-        }
-
-        // A copy: a RunView served from a cache slot can hand back a frozen array, and the
-        // collection appends to and removes from its own list.
-        this.items = [...(result.Results ?? [])];
-        this.removed = [];
-        this.loaded = true;
-        this.sharesEngineInstances = false;
+        await ReadRelatedRecords([this], provider, this.Owner.ContextCurrentUser);
     }
 
     /** @inheritdoc */
@@ -613,8 +591,10 @@ export class RelatedRecordCollection<T extends BaseEntity = BaseEntity> extends 
     /**
      * Replaces the collection's contents with rows already fetched elsewhere.
      *
-     * Used by `RunView`'s batched child loading, which issues one `WHERE fk IN (...)` for an entire
-     * result set and distributes the rows — turning what would be N+1 queries into 1 + K.
+     * Used by the related-record reader (`relatedRecordReader.ts`), which serves `Load()`,
+     * `BaseEntity.LoadRelatedRecords()` and `RunView`'s batched child loading: it issues one
+     * `WHERE fk IN (...)` per collection and hands each parent its own rows — turning what would be
+     * N+1 queries into 1 + K.
      *
      * @param items - The children belonging to this parent.
      */

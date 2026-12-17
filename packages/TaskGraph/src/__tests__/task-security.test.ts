@@ -5,6 +5,8 @@ import {
     CloneUserWithTenantContext,
     ComputeNodeInputTaint,
     EnvelopeConstrains,
+    EnvelopeWithCallerAPIKeyScope,
+    ExecutionUserForEnvelope,
     HumanReviewClearsTaint,
     RecordedOutputTaint,
     ResolveStoredNodeSecurity,
@@ -207,5 +209,53 @@ describe('ResolveStoredNodeSecurity / WithInputTaint / EnvelopeConstrains', () =
         expect(EnvelopeConstrains(env)).toBe(true);
         expect(WithInputTaint(undefined, false)).toBeUndefined();
         expect(EnvelopeConstrains({ Version: TASK_SECURITY_ENVELOPE_VERSION, IsRunTainted: false })).toBe(false);
+    });
+});
+
+describe('EnvelopeWithCallerAPIKeyScope / ExecutionUserForEnvelope — API-key scope across the durable boundary (H7)', () => {
+    const BINDING = { EntityID: 'eeeeeeee-0000-4000-8000-000000000001', PermissionType: 'Read' as const, FilterID: 'ffffffff-0000-4000-8000-000000000001' };
+    const SCOPE = { RowFilters: [BINDING], ActingContext: { ActingPersonID: 'P1' } };
+    const shared = () => new UserInfo(provider, { ID: RUN_USER, Name: 'Shared', Email: 'shared@example.org', IsActive: true });
+
+    it('adds the submitter\'s API-key scope to the envelope, and leaves an unscoped submitter\'s envelope alone', () => {
+        const scoped = shared();
+        scoped.APIKeyRowFilters = [BINDING];
+        scoped.APIKeyActingContext = { ActingPersonID: 'P1' };
+        const added = EnvelopeWithCallerAPIKeyScope(undefined, scoped);
+        expect('Envelope' in added && added.Envelope).toEqual({ Version: TASK_SECURITY_ENVELOPE_VERSION, IsRunTainted: false, CallerAPIKeyScope: SCOPE });
+        const tainted = { Version: TASK_SECURITY_ENVELOPE_VERSION, IsRunTainted: true } as const;
+        expect(EnvelopeWithCallerAPIKeyScope(tainted, shared())).toEqual({ Envelope: tainted });
+        expect(EnvelopeWithCallerAPIKeyScope(undefined, undefined)).toEqual({ Envelope: undefined });
+    });
+
+    it('refuses (fail closed) an envelope that already names a DIFFERENT API-key scope', () => {
+        const scoped = shared();
+        scoped.APIKeyActingContext = { ActingPersonID: 'P1' };
+        const conflicting = { Version: TASK_SECURITY_ENVELOPE_VERSION, IsRunTainted: false, CallerAPIKeyScope: { ActingContext: { ActingPersonID: 'P2' } } } as const;
+        expect('Refusal' in EnvelopeWithCallerAPIKeyScope(conflicting, scoped)).toBe(true);
+    });
+
+    it('stamps the scope on a per-task CLONE and never on the shared user; no caller context → the user itself', () => {
+        const user = shared();
+        const execution = ExecutionUserForEnvelope(user, { Version: TASK_SECURITY_ENVELOPE_VERSION, IsRunTainted: false, CallerAPIKeyScope: SCOPE }, provider);
+        expect(execution).not.toBe(user);
+        expect(execution.ID).toBe(user.ID);
+        expect(execution.APIKeyRowFilters).toEqual([BINDING]);
+        expect(execution.APIKeyActingContext).toEqual({ ActingPersonID: 'P1' });
+        expect(user.APIKeyRowFilters).toBeUndefined();
+        expect(user.APIKeyActingContext).toBeUndefined();
+        expect(ExecutionUserForEnvelope(user, { Version: TASK_SECURITY_ENVELOPE_VERSION, IsRunTainted: true }, provider)).toBe(user);
+        expect(ExecutionUserForEnvelope(user, undefined, provider)).toBe(user);
+        expect(EnvelopeConstrains({ Version: TASK_SECURITY_ENVELOPE_VERSION, IsRunTainted: false, CallerAPIKeyScope: SCOPE })).toBe(true);
+    });
+
+    it('stamps tenant AND API-key scope together', () => {
+        const execution = ExecutionUserForEnvelope(
+            shared(),
+            { Version: TASK_SECURITY_ENVELOPE_VERSION, IsRunTainted: false, CallerTenantContext: { TenantID: 'T1', Source: 'header' }, CallerAPIKeyScope: SCOPE },
+            provider,
+        );
+        expect(execution.TenantContext).toEqual({ TenantID: 'T1', Source: 'header' });
+        expect(execution.APIKeyRowFilters).toEqual([BINDING]);
     });
 });

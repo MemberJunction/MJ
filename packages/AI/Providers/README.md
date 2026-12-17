@@ -2,9 +2,16 @@
 
 This directory contains all provider-specific implementations of the MemberJunction AI framework interfaces. Each provider package implements the abstract base classes defined in `@memberjunction/ai` to integrate with a specific AI service, translating MJ's common interfaces into provider-specific API calls.
 
-There are 34 packages in this directory (33 providers plus the `Bundle` loader), grouped by category below. (The Pinecone vector database provider is listed for convenience but lives in `packages/AI/Vectors/Providers`.)
-
 ## Packages
+
+### Realtime event processors
+
+These browser-safe packages interpret provider events for both the server and client drivers. Each depends only on `@memberjunction/ai`. Each driver owns its transport, credentials, and media devices.
+
+| Package | npm | Speech boundaries |
+| --- | --- | --- |
+| [GeminiLiveProtocol](./GeminiLiveProtocol/README.md) | `@memberjunction/ai-gemini-live-protocol` | Independent transcript IDs and explicit stop events |
+| [OpenAILiveProtocol](./OpenAILiveProtocol/README.md) | `@memberjunction/ai-openai-live-protocol` | Speaker changes, response completion and local playback drain |
 
 ### LLM Providers
 
@@ -62,8 +69,8 @@ Providers focused on specific AI capabilities beyond general-purpose LLMs.
 | Package | npm | Description |
 |---------|-----|-------------|
 | [AssemblyAI](./AssemblyAI/readme.md) | `@memberjunction/ai-assemblyai` | Wrapper for AssemblyAI - Voice Agent API realtime driver |
-| [Betty](./Betty/readme.md) | `@memberjunction/ai-betty` | Provider for Betty, the MJ-native, organization-scoped assistant (Betty Public API v1) |
-| [BettyBot](./BettyBot/README.md) | `@memberjunction/ai-betty-bot` | Wrapper for Betty Bot conversational AI |
+| [Betty](./Betty/readme.md) | `@memberjunction/ai-betty` | *(Deprecated — removal in MJ 7.x)* Provider for Betty; use the standalone Betty Local Open App (`https://github.com/BlueCypress/betty-open-app`) |
+| [BettyBot](./BettyBot/README.md) | `@memberjunction/ai-betty-bot` | *(Deprecated — removal in MJ 7.x)* Legacy wrapper for Betty Bot; use the standalone Betty Local Open App (`https://github.com/BlueCypress/betty-open-app`) |
 | [BlackForestLabs](./BlackForestLabs/README.md) | `@memberjunction/ai-blackforestlabs` | Wrapper for Black Forest Labs FLUX Image Generation Models |
 | [Cerebras](./Cerebras/README.md) | `@memberjunction/ai-cerebras` | Wrapper for Cerebras AI inference engine |
 | [Cohere](./Cohere/README.md) | `@memberjunction/ai-cohere` | Cohere AI Provider - Semantic reranking using Cohere's Rerank API |

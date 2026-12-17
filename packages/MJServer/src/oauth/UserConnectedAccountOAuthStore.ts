@@ -1,5 +1,6 @@
 import {
     type IMetadataProvider,
+    IsUniqueViolation,
     LogError,
     Metadata,
     RunView,
@@ -47,6 +48,7 @@ import {
     OAUTH_REPLAY_STORE_KEY,
 } from './connectedAccountCatalog.js';
 import { ConnectedAccountOAuthError } from './UserConnectedAccountOAuthHelpers.js';
+import { IsUniqueConstraintError } from '../generic/uniqueConstraint.js';
 
 export * from './connectedAccountCatalog.js';
 
@@ -148,12 +150,6 @@ const RESERVED_TOKEN_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
     'id_token',
     'scope',
 ]);
-
-function isUniqueConstraintError(message: string): boolean {
-    return /unique key|unique constraint|duplicate key|cannot insert duplicate|duplicate entry|2627|2601|23505/i.test(
-        message
-    );
-}
 
 /**
  * Default database-backed store reading `MJ: User Connected Account Types` dynamically and
@@ -620,8 +616,8 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
                     IdentityChanged: initialMeta.IdentityChanged,
                 };
             }
-            const msg = initialAccount.LatestResult?.CompleteMessage ?? 'unknown error';
-            if (initialWasSaved || !isUniqueConstraintError(msg)) {
+            if (initialWasSaved || !IsUniqueViolation(initialAccount.LatestResult)) {
+                const msg = initialAccount.LatestResult?.CompleteMessage ?? 'unknown error';
                 throw new Error(`Failed to save MJ: User Connected Accounts: ${msg}`);
             }
         } catch (err) {
@@ -629,7 +625,7 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
                 throw err;
             }
             const msg = err instanceof Error ? err.message : String(err);
-            if (initialWasSaved || !isUniqueConstraintError(msg)) {
+            if (initialWasSaved || !IsUniqueConstraintError(msg)) {
                 throw err;
             }
         }
@@ -815,13 +811,13 @@ export class DefaultUserConnectedAccountOAuthStore implements IUserConnectedAcco
             if (saved) {
                 return;
             }
-            const msg = initial.entity.LatestResult?.CompleteMessage ?? 'unknown error';
-            if (initial.isExisting || !isUniqueConstraintError(msg)) {
+            if (initial.isExisting || !IsUniqueViolation(initial.entity.LatestResult)) {
+                const msg = initial.entity.LatestResult?.CompleteMessage ?? 'unknown error';
                 throw new Error(`Failed to save MJ: User Connected Account Tokens: ${msg}`);
             }
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            if (initial.isExisting || !isUniqueConstraintError(msg)) {
+            if (initial.isExisting || !IsUniqueConstraintError(msg)) {
                 throw err;
             }
         }

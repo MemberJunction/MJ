@@ -1,0 +1,483 @@
+{
+  "TestId": "9B9FB395-F603-4709-BD00-B9A39D6CB374",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "f86be039",
+  "RecordedAt": "2026-12-13T22:25:15.503Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "The Lists hub is loaded. I can see the header ('All Lists', '0 of 0 lists', '+ New List' button) and toolbar ('Search lists...', 'Filters', Table/Card/Category view toggle). Now I will click '+ New Li",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "New List",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/mj-page-header-interior[1]/div[1]/div[1]/div[3]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1140,
+            "YMin": 114,
+            "XMax": 1247,
+            "YMax": 147
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "The Create New List dialog is open. I'll fill in the name, then search for the entity MJ: AI Models.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Enter list name",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/div[3]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 410,
+            "YMin": 209,
+            "XMax": 870,
+            "YMax": 247
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "The Create New List dialog is open. I'll fill in the name, then search for the entity MJ: AI Models.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "type",
+        "Text": "Regression Demo AI Models",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Enter list name",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/div[3]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 410,
+            "YMin": 209,
+            "XMax": 870,
+            "YMax": 247
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Create New List dialog is open. I'll fill in the name, then search for the entity MJ: AI Models.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search and select an entity",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/div[3]/div[2]/div[3]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 410,
+            "YMin": 407,
+            "XMax": 870,
+            "YMax": 445
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Create New List dialog is open. I'll fill in the name, then search for the entity MJ: AI Models.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "type",
+        "Text": "AI Models",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search and select an entity",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/div[3]/div[2]/div[3]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 410,
+            "YMin": 407,
+            "XMax": 870,
+            "YMax": 445
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The entity dropdown option 'AI Models' (index 29) is visible. I will click it to select the entity, which should enable the Create button.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "AI Models",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/div[4]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 411,
+            "YMin": 446,
+            "XMax": 869,
+            "YMax": 484
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "The Entity 'AI Models' is selected and the 'Create' button [27] is now enabled. I will click 'Create' to save the new list.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/div[3]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 410,
+            "YMin": 560,
+            "XMax": 480,
+            "YMax": 593
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "The 'Regression Demo AI Models' list is created and visible in the Lists hub with 'MJ: AI Models' and '0 items'. Next, I will test searching for the list and opening the Filters popover.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "type",
+        "Text": "Regression",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search lists...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 810,
+            "YMin": 204,
+            "XMax": 1012,
+            "YMax": 227
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "The 'Regression Demo AI Models' list is created and visible in the Lists hub with 'MJ: AI Models' and '0 items'. Next, I will test searching for the list and opening the Filters popover.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1037,
+            "YMin": 199,
+            "XMax": 1139,
+            "YMax": 232
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Search 'Regression' filtered the list to the one result, and the Filters popover is open showing Owner, Entity, Favorites, and Refresh filters. Next I'll close the popover and toggle the Table view.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "keypress",
+        "Key": "Escape"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "Search 'Regression' filtered the list to the one result, and the Filters popover is open showing Owner, Entity, Favorites, and Refresh filters. Next I'll close the popover and toggle the Table view.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Table view",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-view-toggle[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1155,
+            "YMin": 201,
+            "XMax": 1183,
+            "YMax": 229
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "We are in Table view. Let's click Category view (index 20) to verify the Hierarchy/Category layout toggle as well.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Category view",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/mj-page-header-interior[1]/div[1]/div[2]/div[1]/mj-view-toggle[1]/div[1]/button[3]",
+          "BoundingBox": {
+            "XMin": 1215,
+            "YMin": 201,
+            "XMax": 1243,
+            "YMax": 229
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "Category/Hierarchy view is verified. Now I will click on 'Regression Demo AI Models' (index 22) to open its list detail surface.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "listitem",
+          "Name": "Regression Demo AI Models MJ: AI Models · 0 items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-lists-hub-resource[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/mj-lists-browse-resource[1]/div[1]/div[1]/div[1]/div[2]/div[1]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 270,
+            "YMin": 356,
+            "XMax": 1264,
+            "YMax": 416
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "We are on the list detail page for 'Regression Demo AI Models'. Next, I will click '+ Add to List' (index 13) to test adding a record.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Add to List",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-list-detail-resource[1]/mj-list-detail[1]/div[1]/div[1]/div[2]/button[1]",
+          "BoundingBox": {
+            "XMin": 1072,
+            "YMin": 89,
+            "XMax": 1260,
+            "YMax": 133
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "The '+ Add to List' dropdown is open. I will click 'Add Records' (index 16) to search and add a record to 'Regression Demo AI Models'.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Add Records\nSearch and add specific records to this list",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-list-detail-resource[1]/mj-list-detail[1]/div[1]/div[1]/div[2]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 1021,
+            "YMin": 138,
+            "XMax": 1259,
+            "YMax": 208
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "The 'Add MJ: AI Models to List' dialog is open. I will type 'GPT' into the search box (index 17) to find an AI Model record to add.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "type",
+        "Text": "GPT",
+        "PressEnter": true,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search MJ: AI Models...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-list-detail-resource[1]/mj-list-detail[1]/mj-dialog[1]/div[1]/div[1]/div[2]/div[1]/div[1]/div[1]/input[1]",
+          "Scope": "dialog:Add MJ: AI Models to List",
+          "BoundingBox": {
+            "XMin": 310,
+            "YMin": 129,
+            "XMax": 970,
+            "YMax": 168
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "The search for 'GPT' returned AI model results. I'll tick the first one (GPT 3.5) to add it to the list, then click Add Records.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "checkbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-list-detail-resource[1]/mj-list-detail[1]/mj-dialog[1]/div[1]/div[1]/div[2]/div[1]/div[2]/div[2]/div[1]/div[1]/input[1]",
+          "Scope": "dialog:Add MJ: AI Models to List",
+          "BoundingBox": {
+            "XMin": 326,
+            "YMin": 286,
+            "XMax": 339,
+            "YMax": 302
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    },
+    {
+      "Instruction": "The search for 'GPT' returned AI model results. I'll tick the first one (GPT 3.5) to add it to the list, then click Add Records.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "checkbox",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-list-detail-resource[1]/mj-list-detail[1]/mj-dialog[1]/div[1]/div[1]/div[2]/div[1]/div[2]/div[2]/div[2]/div[1]/input[1]",
+          "Scope": "dialog:Add MJ: AI Models to List",
+          "BoundingBox": {
+            "XMin": 326,
+            "YMin": 328,
+            "XMax": 339,
+            "YMax": 344
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "GPT 3.5 and GPT 4 are selected, and the 'Add 2 Records' button (index 48) is enabled. I will click it to add the records to the list.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Lists",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Add 2 Records",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-list-detail-resource[1]/mj-list-detail[1]/mj-dialog[1]/div[1]/div[1]/mj-dialog-actions[1]/div[1]/button[1]",
+          "Scope": "dialog:Add MJ: AI Models to List",
+          "BoundingBox": {
+            "XMin": 310,
+            "YMin": 624,
+            "XMax": 457,
+            "YMax": 668
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Lists"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/Lists",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

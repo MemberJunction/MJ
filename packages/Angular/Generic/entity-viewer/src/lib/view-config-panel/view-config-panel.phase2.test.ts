@@ -248,4 +248,74 @@ describe('ViewConfigPanelComponent — Phase 2 Related/List Metadata Discovery &
     expect(panel.FilterListOptions).toHaveLength(1);
     fromProviderSpy.mockRestore();
   });
+
+  it('OnSave() does not persist sharing permissions prematurely, syncs IsShared=true for pending grants, and attaches PersistSharingChanges (F8)', async () => {
+    const panel = Object.create(ViewConfigPanelComponent.prototype) as ViewConfigPanelComponent;
+    const emitted: Array<{ IsShared: boolean; PersistSharingChanges?: () => Promise<boolean> }> = [];
+    const savePermsSpy = vi.fn().mockResolvedValue(true);
+
+    Object.defineProperty(panel, 'IsSaving', { value: false, writable: true, configurable: true });
+    Object.defineProperty(panel, '_localSaving', { value: false, writable: true, configurable: true });
+    Object.defineProperty(panel, 'IsValid', { get: () => true, configurable: true });
+    Object.defineProperty(panel, 'ViewName', { value: 'Pipeline View', writable: true, configurable: true });
+    Object.defineProperty(panel, 'ViewDescription', { value: '', writable: true, configurable: true });
+    Object.defineProperty(panel, 'IsShared', { value: false, writable: true, configurable: true });
+    Object.defineProperty(panel, 'IsDefault', { value: false, writable: true, configurable: true });
+    Object.defineProperty(panel, 'CategoryID', { value: null, writable: true, configurable: true });
+    Object.defineProperty(panel, 'VisibleColumns', { get: () => [], configurable: true });
+    Object.defineProperty(panel, 'SortField', { value: null, writable: true, configurable: true });
+    Object.defineProperty(panel, 'SortDirection', { value: 'asc', writable: true, configurable: true });
+    Object.defineProperty(panel, 'SortItems', { value: [], writable: true, configurable: true });
+    Object.defineProperty(panel, 'FilterMode', { value: 'traditional', writable: true, configurable: true });
+    Object.defineProperty(panel, 'SmartFilterEnabled', { value: false, writable: true, configurable: true });
+    Object.defineProperty(panel, 'SmartFilterPrompt', { value: '', writable: true, configurable: true });
+    Object.defineProperty(panel, 'DraftSmartFilterWhereClause', { value: '', writable: true, configurable: true });
+    Object.defineProperty(panel, 'DraftSmartFilterPrompt', { value: '', writable: true, configurable: true });
+    Object.defineProperty(panel, 'DraftSmartFilterExplanation', { value: '', writable: true, configurable: true });
+    Object.defineProperty(panel, 'SmartFilterExplanation', { value: '', writable: true, configurable: true });
+    Object.defineProperty(panel, 'DraftFilterOverrideActive', { value: false, writable: true, configurable: true });
+    Object.defineProperty(panel, 'DraftCustomWhereCleared', { value: false, writable: true, configurable: true });
+    Object.defineProperty(panel, 'FilterState', { value: { logic: 'and', filters: [] }, writable: true, configurable: true });
+    Object.defineProperty(panel, 'AlternateBaseView', { value: null, writable: true, configurable: true });
+    Object.defineProperty(panel, 'CustomWhereClause', { value: false, writable: true, configurable: true });
+    Object.defineProperty(panel, 'WhereClause', { value: '', writable: true, configurable: true });
+    Object.defineProperty(panel, 'GridRowHeight', { value: 'normal', writable: true, configurable: true });
+    Object.defineProperty(panel, 'GridWrapText', { value: false, writable: true, configurable: true });
+    Object.defineProperty(panel, 'CardSize', { value: 'medium', writable: true, configurable: true });
+    Object.defineProperty(panel, 'TimelineDateField', { value: null, writable: true, configurable: true });
+    Object.defineProperty(panel, 'Properties', { value: [], writable: true, configurable: true });
+    Object.defineProperty(panel, 'PendingStagedGrants', { value: [], writable: true, configurable: true });
+    Object.defineProperty(panel, 'ViewEntity', {
+      value: { ID: 'view-f8-1', ParsedDisplayState: null },
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(panel, 'sharingPanelRef', {
+      value: {
+        HasPendingOrApprovedGrants: () => true,
+        SavePermissionsAndSync: savePermsSpy,
+      },
+      writable: true,
+      configurable: true,
+    });
+    Object.defineProperty(panel, 'hasActiveFilters', { value: () => false, configurable: true });
+    Object.defineProperty(panel, 'buildAggregatesConfig', { value: () => null, configurable: true });
+    Object.defineProperty(panel, 'Save', {
+      value: { emit: (ev: { IsShared: boolean; PersistSharingChanges?: () => Promise<boolean> }) => emitted.push(ev) },
+      configurable: true,
+    });
+
+    panel.OnSave();
+
+    // Must NOT persist permissions before BeforeViewSave / view.Save()
+    expect(savePermsSpy).not.toHaveBeenCalled();
+    expect(emitted).toHaveLength(1);
+    // Must sync IsShared=true synchronously so saved view row matches pending grants
+    expect(emitted[0].IsShared).toBe(true);
+    expect(typeof emitted[0].PersistSharingChanges).toBe('function');
+
+    // Invoking callback post-save persists permissions
+    await emitted[0].PersistSharingChanges!();
+    expect(savePermsSpy).toHaveBeenCalledTimes(1);
+  });
 });

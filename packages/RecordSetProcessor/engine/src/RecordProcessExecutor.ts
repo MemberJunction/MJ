@@ -19,17 +19,44 @@ import {
     ProgressInfo,
     RecordProcessorBuildContext,
     RecordProcessorRegistry,
+    RecordScopeResolution,
     TriggeredByValue,
     ViewSource,
 } from '@memberjunction/record-set-processor-base';
 // The Remote Operation base + its scope-override type are now CodeGen-emitted into @memberjunction/core-entities.
 import { type RecordProcessScopeOverride } from '@memberjunction/core-entities';
+import { GenericProcessRunTracker } from './trackers/GenericProcessRunTracker';
 import { RecordSetProcessor } from './RecordSetProcessor';
 import { ActionRecordProcessor } from './processors/ActionRecordProcessor';
 import { AgentRecordProcessor } from './processors/AgentRecordProcessor';
 import { FieldRulesProcessor } from './processors/FieldRulesProcessor';
 import { WriteBackProcessor } from './processors/WriteBackProcessor';
 import { OutputMappingConfig, RunProvenance } from './writeBack';
+
+/** Open runtime scope override dispatched through `RecordProcessorRegistry.ResolveScope`. */
+export interface RecordProcessCustomScopeOverride {
+    Kind: string;
+    [key: string]: unknown;
+}
+
+/** Runtime override that drains records from a Work Queue subscription instead of the stored scope. */
+export interface RecordProcessQueueScopeOverride extends RecordProcessCustomScopeOverride {
+    Kind: 'queue';
+    /** Subscription name to claim from (either `SubscriptionName` or `SubscriptionID` is required). */
+    SubscriptionName?: string;
+    /** Subscription ID to claim from. */
+    SubscriptionID?: string;
+    /** Optional long-poll wait seconds per claim call (default 0). */
+    MaxWaitSeconds?: number;
+    /** Optional hung-record no-progress threshold in ms (off when omitted). */
+    NoProgressTimeoutMs?: number;
+}
+
+/** Runtime scope override accepted by {@link RecordProcessExecutor}: built-in scopes plus any registered custom scope. */
+export type RecordProcessExecutionScope =
+    | RecordProcessScopeOverride
+    | RecordProcessQueueScopeOverride
+    | RecordProcessCustomScopeOverride;
 
 /** Rate-limit settings parsed from `MJ: Record Processes.Configuration.runtime.rateLimit`. */
 export interface RecordProcessRateLimitConfig {
@@ -133,10 +160,10 @@ export interface RunRecordProcessOptions {
     /** Process a single record (the on-change / on-demand single-record case) instead of the scope. */
     SingleRecordID?: string;
     /**
-     * Runtime scope override (selected rows / a view / a list / a filter), used instead of the stored
-     * Scope. This is how a grid/list UI runs a process against exactly what the user is looking at.
+     * Runtime scope override (selected rows / a view / a list / a filter / a queue subscription), used
+     * instead of the stored Scope.
      */
-    Scope?: RecordProcessScopeOverride;
+    Scope?: RecordProcessExecutionScope;
     /**
      * Compute-only: produce each record's result and the write-back preview WITHOUT writing (see
      * {@link RecordProcessExecutor.BuildProcessor} for what each work type does). Powers the preview step of the
@@ -145,6 +172,8 @@ export interface RunRecordProcessOptions {
     DryRun?: boolean;
     /** Dry runs preview at most this many records when no scope or single record is given and the processor declares a default sample size. */
     DryRunSampleSize?: number;
+    /** Explicit hard cap on records claimed/processed in this run (e.g. bounded queue drain per scheduled tick). */
+    MaxRecords?: number;
     /** FK to the owning `ScheduledJobRun` when launched by the scheduler (links the Process Run back). */
     ScheduledJobRunID?: string;
     /** Optional timestamp of the previous run, used for 'UpdatedAt' watermark strategy. */
@@ -203,20 +232,29 @@ export class RecordProcessExecutor {
         }
 
         // Resolved here, not at each call site, so scheduled and on-change runs get the same tracker as manual ones.
-        const tracker = options.Tracker ?? this.resolveTracker(rp, options.DryRun, provider);
-        const processor = this.BuildProcessor(rp, options.DryRun, provider, tracker, runtimeConfig.DefaultAgentData);
+        const scopeResolution = this.resolveScope(rp, provider, options.SingleRecordID, options.Scope, options.ContextUser);
+        if (options.DryRun && scopeResolution.Source.Describe().SourceType === 'Queue') {
+            throw new Error(
+                `Record Process '${rp.Name}': DryRun is not supported on Queue scopes because claiming queue deliveries mutates transport state (receive counts / leases).`,
+            );
+        }
+        const baseTracker = options.Tracker ?? this.resolveTracker(rp, options.DryRun, provider);
+        const tracker = scopeResolution.WrapTracker
+            ? scopeResolution.WrapTracker(baseTracker ?? new GenericProcessRunTracker())
+            : baseTracker;
+        const processor = this.BuildProcessor(rp, options.DryRun, provider, baseTracker ?? tracker, runtimeConfig.DefaultAgentData);
         // Spend ceiling stays active during DryRun because WorkType='Agent' still incurs live LLM spend.
         const spendGate = runtimeConfig.SpendCeiling
             ? this.buildSpendCeilingGate(runtimeConfig.SpendCeiling, rp, provider, options.ContextUser)
             : undefined;
         return RecordSetProcessor.Instance.Process({
-            Source: this.BuildSource(rp, provider, options.SingleRecordID, options.Scope),
+            Source: scopeResolution.Source,
             Processor: processor,
             Tracker: tracker,
             ContextUser: options.ContextUser,
             Provider: provider,
             DryRun: options.DryRun,
-            MaxRecords: this.DryRunMaxRecords(rp, options, processor),
+            MaxRecords: options.MaxRecords ?? this.DryRunMaxRecords(rp, options, processor),
             RecordProcessID: rp.ID,
             ScheduledJobRunID: options.ScheduledJobRunID,
             EntityID: rp.EntityID,
@@ -553,58 +591,117 @@ export class RecordProcessExecutor {
     }
 
     /** Builds the record-set source from a single-record override, a runtime scope override, or the process's stored Scope. */
-    public BuildSource(rp: MJRecordProcessEntity, provider: IMetadataProvider, singleRecordID?: string, scope?: RecordProcessScopeOverride): IRecordSetSource {
+    public BuildSource(
+        rp: MJRecordProcessEntity,
+        provider: IMetadataProvider,
+        singleRecordID?: string,
+        scope?: RecordProcessExecutionScope,
+    ): IRecordSetSource {
+        return this.resolveScope(rp, provider, singleRecordID, scope).Source;
+    }
+
+    /** @deprecated Use {@link BuildSource}. */
+    public buildSource(
+        rp: MJRecordProcessEntity,
+        provider: IMetadataProvider,
+        singleRecordID?: string,
+        scope?: RecordProcessExecutionScope,
+    ): IRecordSetSource {
+        return this.BuildSource(rp, provider, singleRecordID, scope);
+    }
+
+    /** Resolves both source and optional tracker wrapper (e.g. queue-aware settlement) for the run's scope. */
+    private resolveScope(
+        rp: MJRecordProcessEntity,
+        provider: IMetadataProvider,
+        singleRecordID?: string,
+        scope?: RecordProcessExecutionScope,
+        contextUser?: UserInfo,
+    ): RecordScopeResolution {
         if (singleRecordID) {
-            return new ArraySource([{ EntityID: rp.EntityID, RecordID: singleRecordID }], rp.EntityID, 'SingleRecord');
+            return { Source: new ArraySource([{ EntityID: rp.EntityID, RecordID: singleRecordID }], rp.EntityID, 'SingleRecord') };
         }
         if (scope) {
-            return this.buildSourceFromScope(rp, provider, scope);
+            return this.buildSourceFromScope(rp, provider, scope, contextUser);
         }
         switch (rp.ScopeType) {
             case 'View':
                 if (!rp.ScopeViewID) {
                     throw new Error(`Record Process '${rp.Name}': ScopeType=View requires ScopeViewID`);
                 }
-                return new ViewSource(rp.ScopeViewID);
+                return { Source: new ViewSource(rp.ScopeViewID) };
             case 'List':
                 if (!rp.ScopeListID) {
                     throw new Error(`Record Process '${rp.Name}': ScopeType=List requires ScopeListID`);
                 }
-                return new ListSource(rp.ScopeListID);
+                return { Source: new ListSource(rp.ScopeListID) };
             case 'Filter': {
                 const entity = provider.EntityByID(rp.EntityID);
                 if (!entity) {
                     throw new Error(`Record Process '${rp.Name}': entity '${rp.EntityID}' not found in metadata`);
                 }
-                return new FilterSource(entity.Name, rp.ScopeFilter ?? undefined);
+                return { Source: new FilterSource(entity.Name, rp.ScopeFilter ?? undefined) };
             }
             case 'SingleRecord':
                 throw new Error(`Record Process '${rp.Name}': ScopeType=SingleRecord requires a record ID (pass SingleRecordID)`);
-            default:
+            default: {
+                const registered = RecordProcessorRegistry.Instance.ResolveScope({
+                    ScopeType: rp.ScopeType,
+                    EntityID: rp.EntityID,
+                    RecordProcessID: rp.ID,
+                    RecordProcessName: rp.Name,
+                    Configuration: rp.Configuration,
+                    Provider: provider,
+                    ContextUser: contextUser,
+                    RecordProcess: rp,
+                });
+                if (registered) {
+                    return registered;
+                }
                 throw new Error(`Record Process '${rp.Name}': unsupported ScopeType '${rp.ScopeType}'`);
+            }
         }
     }
 
-    /** @deprecated Use {@link BuildSource}. */
-    public buildSource(rp: MJRecordProcessEntity, provider: IMetadataProvider, singleRecordID?: string, scope?: RecordProcessScopeOverride): IRecordSetSource {
-        return this.BuildSource(rp, provider, singleRecordID, scope);
-    }
-
-    /** Resolves a runtime scope override (UI invocation: selection / view / list / filter) to a source. */
-    private buildSourceFromScope(rp: MJRecordProcessEntity, provider: IMetadataProvider, scope: RecordProcessScopeOverride): IRecordSetSource {
+    /** Resolves a runtime scope override (selection / view / list / filter / registered custom scope) to a source. */
+    private buildSourceFromScope(
+        rp: MJRecordProcessEntity,
+        provider: IMetadataProvider,
+        scope: RecordProcessExecutionScope,
+        contextUser?: UserInfo,
+    ): RecordScopeResolution {
         switch (scope.Kind) {
-            case 'records':
-                return new ArraySource(scope.RecordIDs.map((id) => ({ EntityID: rp.EntityID, RecordID: id })), rp.EntityID, 'Array');
+            case 'records': {
+                const recordIDs = (scope as Extract<RecordProcessScopeOverride, { Kind: 'records' }>).RecordIDs;
+                return { Source: new ArraySource(recordIDs.map((id) => ({ EntityID: rp.EntityID, RecordID: id })), rp.EntityID, 'Array') };
+            }
             case 'view':
-                return new ViewSource(scope.ViewID);
+                return { Source: new ViewSource((scope as Extract<RecordProcessScopeOverride, { Kind: 'view' }>).ViewID) };
             case 'list':
-                return new ListSource(scope.ListID);
+                return { Source: new ListSource((scope as Extract<RecordProcessScopeOverride, { Kind: 'list' }>).ListID) };
             case 'filter': {
                 const entity = provider.EntityByID(rp.EntityID);
                 if (!entity) {
                     throw new Error(`Record Process '${rp.Name}': entity '${rp.EntityID}' not found in metadata`);
                 }
-                return new FilterSource(entity.Name, scope.Filter);
+                return { Source: new FilterSource(entity.Name, (scope as Extract<RecordProcessScopeOverride, { Kind: 'filter' }>).Filter) };
+            }
+            default: {
+                const registered = RecordProcessorRegistry.Instance.ResolveScope({
+                    ScopeType: scope.Kind,
+                    EntityID: rp.EntityID,
+                    RecordProcessID: rp.ID,
+                    RecordProcessName: rp.Name,
+                    Configuration: rp.Configuration,
+                    Provider: provider,
+                    ContextUser: contextUser,
+                    ScopeOverride: scope,
+                    RecordProcess: rp,
+                });
+                if (registered) {
+                    return registered;
+                }
+                throw new Error(`Record Process '${rp.Name}': unsupported runtime Scope Kind '${scope.Kind}'`);
             }
         }
     }

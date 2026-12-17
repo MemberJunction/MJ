@@ -2965,9 +2965,9 @@ $if_view_exists$;
     }
 
     /** @inheritdoc */
-    getFixVirtualFieldNullabilitySQL(mjCoreSchema: string): string {
+    getFixVirtualFieldNullabilitySQL(mjCoreSchema: string, excludeSchemas?: string[]): string {
         const qs = pgDialect.QuoteSchema.bind(pgDialect);
-        return this.buildFixVirtualFieldNullabilityUpdateSQL(mjCoreSchema, qs);
+        return this.buildFixVirtualFieldNullabilityUpdateSQL(mjCoreSchema, qs, excludeSchemas);
     }
 
     /** @inheritdoc */
@@ -3672,6 +3672,7 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
                 if (
                     !f.IsPrimaryKey &&
                     !f.IsVirtual &&
+                    !f.IsComputed &&
                     f.AllowUpdateAPI &&
                     !f.AutoIncrement &&
                     !f.IsSpecialDateField &&
@@ -4173,7 +4174,7 @@ ORDER BY "EntityID", "Sequence";
         // sf is the schema view (vwSQLColumnsAndEntityFields), whose "IsVirtual"
         // is an INTEGER 1/0 (not the EntityField table's BOOLEAN). Compare with
         // <> 0, not `= true`, or PG raises `operator does not exist: integer = boolean`.
-        return `CASE WHEN sf."IsVirtual" <> 0 THEN FALSE
+        return `CASE WHEN sf."IsVirtual" <> 0 OR sf."IsComputed" <> 0 THEN FALSE
            WHEN sf."FieldName" = '${EntityInfo.CreatedAtFieldName}' THEN FALSE
            WHEN sf."FieldName" = '${EntityInfo.UpdatedAtFieldName}' THEN FALSE
            WHEN sf."FieldName" = '${EntityInfo.DeletedAtFieldName}' THEN FALSE
@@ -4190,8 +4191,12 @@ ORDER BY "EntityID", "Sequence";
      */
     private buildFixVirtualFieldNullabilityUpdateSQL(
         mjCoreSchema: string,
-        qs: (schema: string, name: string) => string
+        qs: (schema: string, name: string) => string,
+        excludeSchemas?: string[]
     ): string {
+        const schemaFilter = excludeSchemas && excludeSchemas.length > 0
+            ? `\n  AND EXISTS (SELECT 1 FROM ${qs(mjCoreSchema, 'Entity')} e WHERE e."ID" = vf."EntityID" AND e."SchemaName" NOT IN (${excludeSchemas.map(s => `'${s.replace(/'/g, "''")}'`).join(',')}))`
+            : '';
         return `
 UPDATE ${qs(mjCoreSchema, 'EntityField')} vf
 SET "AllowsNull" = fk."AllowsNull"
@@ -4211,7 +4216,7 @@ WHERE vf."IsVirtual" = true
       AND fk."RelatedEntityNameFieldMap" != ''
       AND LOWER(vf."Name") = LOWER(fk."RelatedEntityNameFieldMap"))
   )
-  AND vf."AllowsNull" != fk."AllowsNull";
+  AND vf."AllowsNull" != fk."AllowsNull"${schemaFilter};
 `;
     }
 

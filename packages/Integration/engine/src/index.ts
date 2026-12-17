@@ -48,7 +48,7 @@ export type {
 } from './types.js';
 
 // Error classification helpers
-export { IsRetryableError, ClassifyError } from './types.js';
+export { IsRetryableError, ClassifyError, RecordWriteError } from './types.js';
 // Standard Retry-After extraction (ExtractRetryAfterFromError, ParseRetryAfterValue), WithRetry and RateLimiter
 // live in @memberjunction/network-utils (shared with the website crawl); a connector imports them from there.
 
@@ -121,7 +121,7 @@ export { IntegrationSchemaSync } from './IntegrationSchemaSync.js';
 export type { PersistSchemaOptions, PersistSchemaResult } from './IntegrationSchemaSync.js';
 
 // ── Restored module exports dropped by the origin/next index.ts merge (union) ──
-export { ComputeContentHash, computeContentHash, CONTENT_HASH_COLUMN } from './ContentHash.js';
+export { ComputeContentHash, computeContentHash, CONTENT_HASH_COLUMN, INSTANCE_CODE_COLUMN } from './ContentHash.js';
 export { CollapseDuplicateIdentities } from './BatchIdentity.js';
 export { CUSTOM_OVERFLOW_COLUMN, ComputeUnmappedFields, computeUnmappedFields, HasUnmappedFields, hasUnmappedFields, FoldCustomKeyStats, foldCustomKeyStats, CUSTOM_KEY_SAMPLE_CAP } from './CustomOverflow.js';
 export { SYNC_DIRECTIVE_CONFIG_KEY, ReadFieldSyncDirective, WriteFieldSyncDirective, ComputeExcludedSourceNames, StripExcludedFields } from './SyncDirectives.js';
@@ -189,6 +189,9 @@ export type { CatalogSource } from './CatalogSource.js';
 export { SharedCatalogWriter, PerConnectionCatalogWriter } from './CatalogWriter.js';
 export type { CatalogWriter } from './CatalogWriter.js';
 export * from './ResourcePressure.js';
+export * from './ConnectorRunRecorder.js';
+export * from './telemetry/ConnectorRunShareRows.js';
+export * from './telemetry/ConnectorRunsTelemetryProvider.js';
 
 // ── Three-Way Field Merge & Match Strategy (spec §10 / §11 / §19) ──
 export { ComputeThreeWayFieldMerge, ValuesEqual } from './ThreeWayMerge.js';

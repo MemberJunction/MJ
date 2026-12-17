@@ -4,12 +4,19 @@ import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { checkRegressionSuite, TESTS_DIR, SUITE_FILE, SCRIPTS_DIR, LEAK_DIR } from '../check-regression-suite.mjs';
+import { checkRegressionSuite, TESTS_DIR, SUITE_FILE, SCRIPTS_DIR, LEAK_DIR, APPS_FILE } from '../check-regression-suite.mjs';
 
 const SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'check-regression-suite.mjs');
 
 function uuid(n) {
     return `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+}
+
+/** An InputDefinition string for test `number`, with the login binding of its own user. */
+function inputOf(number, goal = 'Open the sample page.') {
+    const key = `cu-t${String(number).padStart(3, '0')}@regression.test`;
+    const auth = { bindings: [{ domains: ['localhost'], method: { Type: 'APIKey', HeaderName: 'X-MJ-Dev-User', Key: key } }] };
+    return JSON.stringify({ goal, startUrl: 'http://localhost:4200', auth });
 }
 
 function testRecord(number, overrides = {}) {
@@ -19,7 +26,7 @@ function testRecord(number, overrides = {}) {
             TypeID: '@lookup:MJ: Test Types.Name=Computer Use',
             Name: `${t} - Sample ${number}`,
             Description: 'Checks a sample page.',
-            InputDefinition: JSON.stringify({ goal: 'Open the sample page.', startUrl: 'http://localhost:4200' }),
+            InputDefinition: inputOf(number),
             ExpectedOutcomes: JSON.stringify({ judgeValidationCriteria: ['The sample page is visible'] }),
             Configuration: { maxSteps: 10 },
             Status: 'Active',
@@ -187,5 +194,38 @@ describe('check-regression-suite CLI', () => {
         const root = mkdtempSync(join(tmpdir(), 'regression-suite-'));
         roots.push(root);
         expect(run(root).status).toBe(2);
+    });
+});
+
+describe('app tags', () => {
+    const apps = JSON.stringify({ Apps: { 'mj-committees': { EntityPrefix: 'Committees' }, 'more-cheese-demo': { EntityPrefix: 'MoreCheese' } } });
+    const withApps = (tests) => makeRepo({ tests, files: { [APPS_FILE]: apps } });
+
+    it('accepts an app tag that names a known Open App', () => {
+        const root = withApps({ '.T001-sample-1.json': testRecord(1, { fields: { Tags: 'P1,regression,app:mj-committees' } }) });
+        expect(problemsOf(root)).toEqual([]);
+    });
+
+    it('reports an app tag that names no known Open App', () => {
+        const root = withApps({ '.T001-sample-1.json': testRecord(1, { fields: { Tags: 'P1,regression,app:committees' } }) });
+        expect(problemsOf(root).join('\n')).toContain('app:committees is not a known Open App (known: mj-committees, more-cheese-demo)');
+    });
+
+    it('reports a test whose goal names an app entity and has no tag for that app', () => {
+        const input = inputOf(1, "Open the 'Committees: Meetings' entity.");
+        const root = withApps({ '.T001-sample-1.json': testRecord(1, { fields: { InputDefinition: input } }) });
+        expect(problemsOf(root).join('\n')).toContain('names an entity of mj-committees ("Committees: ") but Tags has no app:mj-committees');
+    });
+
+    it('finds an app entity in a URL of the goal', () => {
+        const input = inputOf(1, 'Go to http://localhost:4200/app/data-explorer/Data?entity=MoreCheese:%20Certifications.');
+        const root = withApps({ '.T001-sample-1.json': testRecord(1, { fields: { InputDefinition: input } }) });
+        expect(problemsOf(root).join('\n')).toContain('Tags has no app:more-cheese-demo');
+    });
+
+    it('accepts a goal that names an app entity when the tag is present', () => {
+        const input = inputOf(1, "Open the 'Committees: Meetings' entity.");
+        const root = withApps({ '.T001-sample-1.json': testRecord(1, { fields: { InputDefinition: input, Tags: 'P1,regression,app:mj-committees' } }) });
+        expect(problemsOf(root)).toEqual([]);
     });
 });

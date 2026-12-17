@@ -568,6 +568,7 @@ export class AgentAuditService {
   ): Promise<StepDetail['promptRun'] | undefined> {
     try {
       const md = new Metadata(); // global-provider-ok: CLI tool, single-provider context
+      // prompt-run-writer-ok: read-only audit shown to the CLI user, so that user's read filter applies
       const promptRun = await md.GetEntityObject<MJAIPromptRunEntity>('MJ: AI Prompt Runs', this.contextUser);
       const loaded = await promptRun.Load(promptRunId);
       if (!loaded) {

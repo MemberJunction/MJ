@@ -1,6 +1,6 @@
 import { AfterViewInit, Component, OnDestroy, OnInit, ViewChild, inject } from '@angular/core';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, NavigationService, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { ResourceData } from '@memberjunction/core-entities';
 import { RecordProcessHistoryComponent } from '@memberjunction/ng-record-process-studio';
 import { AgentToolResult } from '../shared/agent-tool-validation';
@@ -28,18 +28,50 @@ import { BuildHistoryAgentContext, ResolveRowByIDOrName } from './bulk-operation
 @Component({
     standalone: false,
     selector: 'mj-bulk-operations-run-history',
-    template: `<div class="bo-host"><mj-record-process-history #history [Provider]="ProviderToUse"></mj-record-process-history></div>`,
+    template: `<div class="bo-host"><mj-record-process-history #history [Provider]="ProviderToUse" [SelectedRunID]="SelectedRunID" (OpenRunIDChange)="OnOpenRunIDChanged($event)"></mj-record-process-history></div>`,
     styles: [`.bo-host{padding:20px;height:100%;overflow:auto;box-sizing:border-box}`],
 })
 export class BulkOperationsRunHistoryComponent extends BaseResourceComponent implements OnInit, AfterViewInit, OnDestroy {
+    private static readonly PREFS_SETTING = 'mj.bulkOperations.history.prefs.v1';
+
     /** Reference to the hosted generic history component — the source of truth for context + tool target. */
     @ViewChild('history') private history?: RecordProcessHistoryComponent;
 
     protected override navigationService = inject(NavigationService);
+    public SelectedRunID: string | null = null;
 
     override async ngOnInit(): Promise<void> {
         super.ngOnInit();
+        const prefs = ReadUserJsonSetting<{ LastOpenRunId?: string | null }>(
+            BulkOperationsRunHistoryComponent.PREFS_SETTING,
+            {},
+            (raw) => {
+                const r = raw['LastOpenRunId'];
+                return typeof r === 'string' && r.length > 0 ? { LastOpenRunId: r } : {};
+            },
+        );
+        const params = this.GetQueryParams();
+        if (params['run']) {
+            this.SelectedRunID = params['run'];
+        } else if (prefs.LastOpenRunId) {
+            this.SelectedRunID = prefs.LastOpenRunId;
+        }
         this.NotifyLoadComplete();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        const nextRun = params['run'] || null;
+        if (nextRun !== this.SelectedRunID) {
+            this.SelectedRunID = nextRun;
+            void this.history?.OpenById(nextRun);
+        }
+    }
+
+    public OnOpenRunIDChanged(runId: string | null): void {
+        this.SelectedRunID = runId;
+        WriteUserJsonSettingDebounced(BulkOperationsRunHistoryComponent.PREFS_SETTING, { LastOpenRunId: runId });
+        this.UpdateQueryParams({ run: runId });
+        this.publishAgentContext();
     }
 
     /**
@@ -54,6 +86,7 @@ export class BulkOperationsRunHistoryComponent extends BaseResourceComponent imp
     }
 
     override ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(BulkOperationsRunHistoryComponent.PREFS_SETTING);
         super.ngOnDestroy();
     }
 

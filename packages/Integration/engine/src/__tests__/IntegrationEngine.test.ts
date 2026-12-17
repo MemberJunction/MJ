@@ -354,7 +354,15 @@ describe('IntegrationEngine', () => {
                 entity.Save = vi.fn().mockImplementation(async () => {
                     const name = entity._data['Name'] as string;
                     if (name === 'Contact 2') {
-                        return false; // poison record
+                        // poison record: refused on a unique key, reported the way the provider
+                        // reports it — a sentence for people plus the typed violation
+                        Object.assign(entity, {
+                            LatestResult: {
+                                CompleteMessage: 'A Contact with this Name already exists.',
+                                ConstraintViolation: { Kind: 'unique', EntityName: 'Contacts', FieldNames: ['Name'], RelatedEntityName: null },
+                            },
+                        });
+                        return false;
                     }
                     savedNames.push(name);
                     return true;
@@ -383,6 +391,9 @@ describe('IntegrationEngine', () => {
             expect(result.Errors[0].ChangeType).toBe('Create');
             expect(result.Errors[0].ErrorMessage).not.toContain('Batch rolled back');
             expect(result.Errors[0].ErrorMessage).toContain('Failed to create Contacts record');
+            // A duplicate stays a DUPLICATE_KEY (Warning) although the message has no driver wording.
+            expect(result.Errors[0].ErrorCode).toBe('DUPLICATE_KEY');
+            expect(result.Errors[0].Severity).toBe('Warning');
             // The good records were actually saved (committed) — exactly Contact 1 and Contact 3.
             expect(savedNames).toContain('Contact 1');
             expect(savedNames).toContain('Contact 3');

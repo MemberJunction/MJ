@@ -206,3 +206,34 @@
   background: var(--mj-status-error-bg);
   color: var(--mj-status-error-text);
 }
+
+@media (max-width: 768px) {
+  .tab-bar {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  #user-select,
+  #domain-select,
+  .mj-input.mono {
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .domain-body {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .perms-table th,
+  .perms-table td {
+    padding: 8px 10px;
+  }
+
+  .resource-name,
+  .resource-id {
+    word-break: break-word;
+  }
+}

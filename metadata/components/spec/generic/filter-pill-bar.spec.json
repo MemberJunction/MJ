@@ -1,0 +1,84 @@
+{
+  "name": "FilterPillBar",
+  "title": "Filter Pill Bar",
+  "description": "@file:../../descriptions/generic/filter-pill-bar.md",
+  "type": "navigation",
+  "language": "tsx",
+  "erasableSyntaxOnly": true,
+  "location": "embedded",
+  "functionalRequirements": "@file:../../functional-requirements/generic/filter-pill-bar.md",
+  "technicalDesign": "@file:../../technical-design/generic/filter-pill-bar.md",
+  "dataRequirements": {
+    "mode": "views",
+    "entities": [],
+    "queries": []
+  },
+  "properties": [
+    {
+      "name": "filter",
+      "type": "object",
+      "description": "Structured CompositeFilterDescriptor AST rendered as interactive removable pills",
+      "required": false
+    },
+    {
+      "name": "entityName",
+      "type": "string",
+      "description": "Optional entity name for display-label resolution via utilities.md",
+      "required": false
+    },
+    {
+      "name": "readOnly",
+      "type": "boolean",
+      "description": "When true, hides remove buttons and clear-all affordance",
+      "required": false,
+      "defaultValue": false
+    }
+  ],
+  "events": [
+    {
+      "name": "filterChanged",
+      "description": "Fired when a pill is removed or all pills are cleared",
+      "parameters": [
+        {
+          "name": "payload",
+          "type": "{ filter: object }",
+          "description": "Updated CompositeFilterDescriptor object"
+        }
+      ]
+    },
+    {
+      "name": "pillRemoved",
+      "description": "Fired when an individual filter pill is dismissed",
+      "parameters": [
+        {
+          "name": "payload",
+          "type": "{ pillId: string, path: Array<number>, nextFilter: object }",
+          "description": "Removed pill descriptor and updated AST"
+        }
+      ]
+    },
+    {
+      "name": "clearAll",
+      "description": "Fired when Clear all is clicked",
+      "parameters": [
+        {
+          "name": "payload",
+          "type": "{ previousCount: number }",
+          "description": "Count of cleared pills"
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "name": "ViewingFilterHelpers",
+      "namespace": "Generic/Viewing",
+      "location": "registry",
+      "language": "ts",
+      "type": "utility",
+      "description": "Pure-TS filter AST normalization and label formatting helpers"
+    }
+  ],
+  "code": "@file:../../code/generic/filter-pill-bar.tsx",
+  "exampleUsage": "<FilterPillBar filter={activeFilter} entityName=\"Invoices\" onFilterChanged={(e) => setActiveFilter(e.filter)} />"
+}

@@ -15,6 +15,14 @@
         "ResourceType": "Custom",
         "DriverClass": "NotetakerStudioResource",
         "isDefault": true
+      },
+      {
+        "Label": "Recordings",
+        "Description": "Review and replay recorded realtime sessions with synchronized audio and transcripts",
+        "Icon": "fa-solid fa-circle-play",
+        "ResourceType": "Custom",
+        "DriverClass": "RealtimeRecordingsDashboard",
+        "isDefault": false
       }
     ]
   },
@@ -25,7 +33,7 @@
     "ID": "45869FB3-9BB8-475A-803B-E9F4510CF150"
   },
   "sync": {
-    "lastModified": "2026-12-10T03:04:58.035Z",
-    "checksum": "5ab937020b3d2640eabd069fa716e110b868963e1a8575f3ed6cd39f12ab04a5"
+    "lastModified": "2026-12-14T19:04:24.734Z",
+    "checksum": "2f180bb38ed0ff8608d8d6f3a30c9d8f5cf7e5624fec3b560723d5b4e3d30091"
   }
 }

@@ -30,6 +30,8 @@ vi.mock('@memberjunction/core', () => {
 
   return {
     TransactionGroupBase: MockTransactionGroupBase,
+    // Stands in for core's wire-shape check: an object comes through, anything else is null.
+    ReadConstraintViolation: (value: unknown) => (typeof value === 'object' && value !== null ? value : null),
     BaseEntityResult: class {
       Success = false;
       Type = '';
@@ -318,6 +320,36 @@ describe('GraphQLTransactionGroup', () => {
 
     expect(registered).toHaveLength(1);
     expect(registered[0].ConcurrencyConflict).toEqual({ ConflictingFields: ['Name'] });
+  });
+
+  it("keeps the server's typed constraint violation on the refused item's result", async () => {
+    const violation = { Kind: 'unique', EntityName: 'Users', FieldNames: ['Email'], RelatedEntityName: null };
+    mockProvider.ExecuteGQL.mockResolvedValue({
+      ExecuteTransactionGroup: {
+        Success: false,
+        ErrorMessages: [JSON.stringify({ Success: false, Type: 'create', Message: 'A User with this Email already exists.', ConstraintViolation: violation })],
+        ResultsJSON: ['{"ID":"1"}'],
+      },
+    });
+    const registered: Array<{ ConstraintViolation?: unknown }> = [];
+    const group = new GraphQLTransactionGroup(mockProvider as never);
+    group.PendingTransactions = [
+      {
+        BaseEntity: {
+          EntityInfo: { Name: 'Users' },
+          IsSaved: false,
+          GetDataObjectJSON: vi.fn().mockResolvedValue('{}'),
+          RegisterResultHistoryEntry: (r: { ConstraintViolation?: unknown }) => registered.push(r),
+        },
+        OperationType: 'Create',
+      },
+    ] as never;
+
+    const handleSubmit = (group as Record<string, Function>)['HandleSubmit'].bind(group);
+    await handleSubmit();
+
+    expect(registered).toHaveLength(1);
+    expect(registered[0].ConstraintViolation).toEqual(violation);
   });
 
   it('registers nothing for an item the server did NOT refuse, so no phantom failure is invented', async () => {

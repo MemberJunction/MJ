@@ -277,6 +277,14 @@ const mcpServerInfoSchema = z.object({
    * demand, so an idle server sends no queries. Defaults to 60. Set to `0` to turn the check off.
    */
   userCacheMaxAgeSeconds: z.number().nonnegative().optional(),
+  /**
+   * How long (seconds) after its last full reload the user cache reloads every user, on the next
+   * authentication that runs the check above. It bounds how long a change the comparison cannot name
+   * (one committed after the comparison's lookback) stays cached. Runs on demand, so an idle server
+   * sends no queries. Defaults to 21600 (six hours), as MJAPI's `userCacheReconcileIntervalSeconds`.
+   * Set to `0` to turn it off.
+   */
+  userCacheReconcileIntervalSeconds: z.number().nonnegative().optional(),
 });
 
 const configInfoSchema = z.object({

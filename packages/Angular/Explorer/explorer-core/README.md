@@ -58,14 +58,15 @@ graph TD
 ## Features
 
 - **Shell Component**: App-centric header with app switcher, nav items, Golden Layout tab container, loading animations, and notification badges
-- **Resource Wrappers**: Specialized components for Records, Dashboards, Views, Queries, Lists, Search Results, Conversations, and Artifacts
+- **Resource Wrappers**: Specialized `BaseResourceComponent` wrappers for Records, Dashboards, Views (`UserViewResource`), Queries, Lists, Search Results, Conversations, Artifacts, Meetings (`MeetingsResource`, `HumanHandoffConsoleResource`, `LiveKitRoomResource`), `FileBrowserResource` (relocated from L2 `@memberjunction/ng-file-storage`), and `ConversationFeedbackResource` (`<mj-page-layout>`, agent context & client tools)
+- **Retired App & Moved Nav Redirects**: `MOVED_NAV_ITEM_REDIRECT_ROUTE` and `RETIRED_APP_REDIRECT_ROUTE` transparently forward legacy links from consolidated or retired applications while preserving query parameters and fragments
 - **Command Palette**: Global keyboard-driven command search (Ctrl+K / Cmd+K)
 - **User Menu Plugin System**: Extensible via `BaseUserMenu` with `@RegisterClass` overrides
 - **Generic User Impersonation**: Authorization-gated `"View As User..."` flow under the user avatar menu, responsive searchable dialog, active session banner, and per-app `MJImpersonationAppAdapter` extension hook
 - **Route Guards**: `AuthGuardService` for authentication, `EntitiesGuard` for entity route validation
 - **System Validation**: Startup validation services with visual banner for configuration issues
 - **OAuth Module**: OAuth callback handling for external service integrations
-- **Single-entity views**: `SingleRecordComponent`, `SingleDashboardComponent`, `SingleQueryComponent`, `SingleListDetailComponent`, `SingleSearchResultComponent`
+- **Single-entity views**: `SingleRecordComponent`, `SingleDashboardComponent`, `SingleQueryComponent`, `SingleListDetailComponent`, `SingleSearchResultComponent`, and `UserViewResource` (`mj-userview-resource` with `<mj-view-workspace>`, Pin-to-Home, and Add-to-Dashboard support)
 - **Dashboard management**: Add/edit/delete dashboard items, preferences dialog
 - **User profile**: Profile viewing and notification components
 
@@ -362,6 +363,9 @@ Key exports include:
 | `BaseShellChromePolicy` | Class | Host hook narrowing the shell chrome per user/tenant (`ShellChromeFlags`, `ApplyShellChromePolicy`) |
 | `BaseAppShellRegion` | Class | Base class for application-supplied shell regions (`AppShellContext`, `ResolveAppShellLayout`) |
 | `RecordsHubPillComponent` | Component | Standalone pill (`<mj-records-hub-pill>`) for resuming open records from custom shell regions |
+| `MeetFloatingPipComponent` | Component | Global Floating Picture-in-Picture mini-controller (`<mj-meet-floating-pip>`) with Document PiP popout |
+| `MeetingsResource` (`LoadMeetingsResource`) | Resource Component | Unified **Meet Home** hub composing L2 Meet widgets (`<mj-meet-quick-launch-widget>`, `<mj-meet-schedule-panel>`, `<mj-meet-embed-card>`, `<mj-meeting-replay>`), runtime zero-compile-dep BizApps Meetings merge & deduplication (`CoreMeetingID` / `VideoMeetingID`), 1-click **Open Business Meeting** / **Save to BizApps Meetings**, and `< 768px` responsive 44px touch targets |
+| `PublicMeetingGuestComponent` | Component | Standalone unauthenticated guest meeting entry component for `/meet/:code` and `/guest/meet` routes (preview, passcode/MagicLink admission, pre-JWT Waiting Room lobby, and post-admission room mount) |
 | `UserMenuItem`, `UserMenuContext` | Interfaces | User menu type definitions |
 | `DashboardPreferencesDialogComponent` | Component | Dashboard preferences editor |
 | `SingleRecordComponent` | Component | Single record viewer/editor |

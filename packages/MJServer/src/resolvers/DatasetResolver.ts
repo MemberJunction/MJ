@@ -1,9 +1,11 @@
 import { Arg, Ctx, Field, InputType, Int, ObjectType, Query, Resolver, AuthorizationError } from 'type-graphql';
 import { AppContext, UserPayload } from '../types.js';
-import { DatabaseProviderBase, DatasetItemFilterType, DatasetItemResultType, LogError, Metadata, UserInfo } from '@memberjunction/core';
+import { DatabaseProviderBase, DatasetItemFilterType, DatasetItemResultType, LogError, Metadata, UserInfo, type DatasetStatusResultType as ProviderDatasetStatus } from '@memberjunction/core';
 import { GetReadOnlyProvider } from '../util.js';
+import { PrepareDatasetItemJson } from '../generic/columnarWireFormat.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { GetImpersonationSession, IsEntityForbiddenDuringImpersonation } from '../auth/impersonationGuard.js';
+import { METADATA_DATASET_NAME, MetadataBackendIdentity, MetadataDatasetMemo, MetadataRequestShape, type MemoShape, type MetadataWireFormat } from './metadataDatasetMemo.js';
 
 @ObjectType()
 export class DatasetResultType {
@@ -65,9 +67,14 @@ export abstract class DatasetResolverBase extends ResolverBase {
     user: UserInfo,
   ): DatasetItemFilterType[] | undefined {
     if (!itemFilters) return undefined;
+    // MJ_Metadata excludes several items with the exact same predicate. This
+    // screen depends on the clause, provider and principal, all fixed for the call.
+    // Keep every item for the subsequent per-entity checks and SQL scopes.
+    const checked = new Set<string>();
     itemFilters.forEach((itemFilter, index) => {
-      if (itemFilter) {
+      if (itemFilter && !checked.has(itemFilter.Filter)) {
         this.assertClientClauseUsesEntityBaseViews(itemFilter.Filter, `ItemFilters[${index}].Filter`, provider, user);
+        checked.add(itemFilter.Filter);
       }
     });
     return itemFilters.filter((itemFilter) => itemFilter != null);
@@ -110,11 +117,17 @@ export abstract class DatasetResolverBase extends ResolverBase {
    * Serializes dataset items to JSON, caching the JSON representation of items whose Results
    * array is frozen and only contains standard fields.
    */
-  protected SerializeDatasetItems(items: DatasetItemResultType[]): string {
+  protected SerializeDatasetItems(items: DatasetItemResultType[], columnar = false): string {
     const standardKeys = new Set(['Code', 'EntityName', 'EntityID', 'LatestUpdateDate', 'Results']);
     const serializedItems: string[] = [];
 
     for (const item of items) {
+      // The database provider emits Success on every item. Reuse only the
+      // protected data array and rebind the envelope, including its current date.
+      if (Object.prototype.hasOwnProperty.call(item, 'Success')) {
+        serializedItems.push(PrepareDatasetItemJson(item, columnar) ?? JSON.stringify(item));
+        continue;
+      }
       const isArrayAndFrozen = Array.isArray(item.Results) && Object.isFrozen(item.Results);
       const hasOnlyStandardKeys = isArrayAndFrozen && Object.keys(item).every((k) => standardKeys.has(k));
 
@@ -161,7 +174,15 @@ export class DatasetResolverExtended extends DatasetResolverBase {
   async GetDatasetByName(
     @Arg('DatasetName', () => String) DatasetName: string,
     @Ctx() { providers, userPayload }: AppContext,
-    @Arg('ItemFilters', () => [DatasetItemFilterTypeGQL], { nullable: 'itemsAndList' }) ItemFilters?: DatasetItemFilterTypeGQL[]
+    @Arg('ItemFilters', () => [DatasetItemFilterTypeGQL], { nullable: 'itemsAndList' }) ItemFilters?: DatasetItemFilterTypeGQL[],
+    @Arg('WireFormat', () => String, { nullable: true }) WireFormat?: string,
+    /**
+     * A client's retry after the rows it got were older than a live status it read (on any server):
+     * the memoized `MJ_Metadata` copy and the provider's caches are skipped for this read. It applies
+     * only to the memoized `MJ_Metadata` shapes; any other read already re-verifies within the
+     * provider's `ServerCacheVerificationTTL`, so it is not offered as a way to force uncached reads.
+     */
+    @Arg('BypassCache', () => Boolean, { nullable: true }) BypassCache?: boolean
   ) {
     // Check API key scope authorization for dataset read
     await this.CheckAPIKeyScopeAuthorization('dataset:read', DatasetName, userPayload);
@@ -170,6 +191,22 @@ export class DatasetResolverExtended extends DatasetResolverBase {
     const itemFilters = this.ScreenItemFilters(ItemFilters, md, user);
 
     try {
+      // One serialized copy per request shape and wire format serves every caller of system metadata.
+      // An impersonating session's items are blanked per caller, so it neither reads nor fills it.
+      const shape = DatasetName === METADATA_DATASET_NAME ? MetadataRequestShape(itemFilters) : null;
+      if (shape !== null && GetImpersonationSession(user) === null) {
+        const format: MetadataWireFormat = WireFormat === 'columnar' ? 'columnar' : 'json';
+        return await MetadataDatasetMemo.Instance.Serve(
+          md,
+          user,
+          format,
+          shape,
+          (items) => this.ProtectEncryptedFields(items, md, user, DatasetName),
+          (items) => this.SerializeDatasetItems(items, format === 'columnar'),
+          shape === 'canonical' ? itemFilters : undefined,
+          BypassCache === true,
+        );
+      }
       const result = await md.GetDatasetByName(DatasetName, itemFilters, user);
       if (result) {
         return {
@@ -178,7 +215,7 @@ export class DatasetResolverExtended extends DatasetResolverBase {
           Success: result.Success,
           Status: result.Status,
           LatestUpdateDate: result.LatestUpdateDate,
-          Results: this.SerializeDatasetItems(await this.ProtectEncryptedFields(result.Results, md, user, DatasetName)),
+          Results: this.SerializeDatasetItems(await this.ProtectEncryptedFields(result.Results, md, user, DatasetName), WireFormat === 'columnar'),
         };
       } else {
         throw new Error('Error retrieving Dataset: ' + DatasetName);
@@ -199,7 +236,8 @@ export class DatasetResolverExtended extends DatasetResolverBase {
     @Arg('DatasetName', () => String) DatasetName: string,
     @Arg('ItemCodes', () => [String]) ItemCodes: string[],
     @Ctx() { providers, userPayload }: AppContext,
-    @Arg('ItemFilters', () => [DatasetItemFilterTypeGQL], { nullable: 'itemsAndList' }) ItemFilters?: DatasetItemFilterTypeGQL[]
+    @Arg('ItemFilters', () => [DatasetItemFilterTypeGQL], { nullable: 'itemsAndList' }) ItemFilters?: DatasetItemFilterTypeGQL[],
+    @Arg('WireFormat', () => String, { nullable: true }) WireFormat?: string
   ) {
     await this.CheckAPIKeyScopeAuthorization('dataset:read', DatasetName, userPayload);
     const md = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
@@ -215,7 +253,7 @@ export class DatasetResolverExtended extends DatasetResolverBase {
           Success: result.Success,
           Status: result.Status,
           LatestUpdateDate: result.LatestUpdateDate,
-          Results: this.SerializeDatasetItems(await this.ProtectEncryptedFields(result.Results, md, user, DatasetName)),
+          Results: this.SerializeDatasetItems(await this.ProtectEncryptedFields(result.Results, md, user, DatasetName), WireFormat === 'columnar'),
         };
       } else {
         throw new Error('Error retrieving Dataset items: ' + DatasetName);
@@ -265,6 +303,10 @@ export class DatasetStatusResolver extends DatasetResolverBase {
     try {
       const result = await md.GetDatasetStatusByName(DatasetName, itemFilters, user);
       if (result) {
+        const shape = DatasetName === METADATA_DATASET_NAME ? MetadataRequestShape(itemFilters) : null;
+        if (shape !== null) {
+          this.noteMetadataStatus(md, DatasetName, shape, result);
+        }
         return {
           DatasetID: result.DatasetID,
           DatasetName: result.DatasetName,
@@ -303,8 +345,9 @@ export class DatasetStatusResolver extends DatasetResolverBase {
 
     const statuses = await Promise.all(statusPromises);
 
-    for (const result of statuses) {
+    for (const [index, result] of statuses.entries()) {
       if (result) {
+        this.noteMetadataStatus(md, DatasetNames[index], 'unfiltered', result);
         results.push({
           DatasetID: result.DatasetID,
           DatasetName: result.DatasetName,
@@ -317,5 +360,15 @@ export class DatasetStatusResolver extends DatasetResolverBase {
     }
 
     return results;
+  }
+
+  /**
+   * A successful `MJ_Metadata` status read for a memoized shape tells the memo what the dataset looks like now,
+   * so a newer status supersedes its copy and any build already reading an older one.
+   */
+  private noteMetadataStatus(md: DatabaseProviderBase, datasetName: string, shape: MemoShape, result: ProviderDatasetStatus): void {
+    if (datasetName === METADATA_DATASET_NAME && result.Success === true) {
+      MetadataDatasetMemo.Instance.NoteLiveStatus(MetadataBackendIdentity(md), shape, JSON.stringify(result.EntityUpdateDates));
+    }
   }
 }

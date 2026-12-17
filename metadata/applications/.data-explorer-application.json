@@ -15,10 +15,24 @@
         "isDefault": true
       },
       {
+        "Label": "Views",
+        "Icon": "fa-solid fa-table-columns",
+        "ResourceType": "Custom",
+        "DriverClass": "UserViewsLibraryResource",
+        "isDefault": false
+      },
+      {
         "Label": "Queries",
-        "Icon": "fa-solid fa-database",
+        "Icon": "fa-solid fa-terminal",
         "ResourceType": "Custom",
         "DriverClass": "QueryBrowserResource",
+        "isDefault": false
+      },
+      {
+        "Label": "Lists",
+        "Icon": "fa-solid fa-list-check",
+        "ResourceType": "Custom",
+        "DriverClass": "ListsHubResource",
         "isDefault": false
       }
     ]
@@ -72,7 +86,7 @@
     "ID": "867CB743-50F2-4239-AEE1-97F147C77B8F"
   },
   "sync": {
-    "lastModified": "2026-12-10T03:04:57.648Z",
-    "checksum": "f9749d6a30eb590b39df14f3c18455f756e31404c1aeb30c6a70158039658648"
+    "lastModified": "2026-12-14T19:04:24.662Z",
+    "checksum": "e7926ecabaa27c40956bbfe886dc0d134fc2e06b796d98e1cb9a190cacc2b11e"
   }
 }

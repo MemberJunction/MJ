@@ -150,7 +150,7 @@ function runBash(script, { cwd, env = {}, pathPrefix } = {}) {
 // ── changes: the `migrations` and `vectors` path filters ─────────────────────────────────────
 
 /** Run the shipped "Check changed paths" step as a pull_request with `changed` as the PR diff. */
-function runChangesFilter(changed) {
+function runChangesFilter(changed, parents = 'merge base head', failDiff = false) {
     const step = stepBlock(jobBlock('changes'), 'Check changed paths');
     const script = runScript(step)
         .replaceAll('${{ github.event_name }}', 'pull_request')
@@ -161,12 +161,18 @@ function runChangesFilter(changed) {
     mkdirSync(bin);
     const changedFile = join(bin, 'changed.txt');
     writeFileSync(changedFile, changed.join('\n') + '\n');
-    // Stub git: `fetch` succeeds, `diff --name-only` prints the PR's changed files.
     writeExecutable(
         join(bin, 'git'),
-        `#!/usr/bin/env bash\ncase "$1" in\n  fetch) exit 0 ;;\n  diff) cat '${changedFile}' ;;\n  *) exit 2 ;;\nesac\n`,
+        `#!/usr/bin/env bash
+case "$*" in
+  'rev-list --parents -n 1 HEAD') echo '${parents}' ;;
+  'diff --name-only --no-renames HEAD^1 HEAD') ${failDiff ? 'exit 1' : `cat '${changedFile}'`} ;;
+  *) exit 2 ;;
+esac
+`,
     );
-    const res = runBash(script, { env: { PR_BASE_REF: 'next' }, pathPrefix: bin });
+    const env = { GITHUB_SHA: 'merge', PR_BASE_SHA: 'base', PR_HEAD_SHA: 'head' };
+    const res = runBash(script, { env, pathPrefix: bin });
     expect(res.status, res.stderr).toBe(0);
     return res.outputs;
 }
@@ -190,6 +196,36 @@ const VECTOR_WRITE_PATHS = [
 const fileUnder = (p) => (/\.[a-z]+$/.test(p) ? p : `${p}/x.ts`);
 
 describe('changes job — migrations and vectors path filters', () => {
+    it.each(['push', 'schedule', 'workflow_dispatch'])('decides %s without a checkout', (event) => {
+        const job = jobBlock('changes');
+        expect(stepIfLine(stepBlock(job, 'Checkout repo'))).toBe("github.event_name == 'pull_request'");
+        const run = (name) => runBash(runScript(stepBlock(job, name))
+            .replaceAll('${{ github.event_name }}', event)
+            .replaceAll('${{ inputs.release }}', '')
+            .replaceAll('${{ steps.filter.outputs.uncertain }}', ''));
+        expect(run('Check changed paths').outputs).toMatchObject({
+            codegen: 'true', cachestack: 'false', migrations: 'false', vectors: 'false',
+            pg: { push: 'skip', schedule: 'regressions', workflow_dispatch: 'gate' }[event],
+        });
+        expect(run('Select integration tier').outputs.integration).toBe('true');
+    });
+
+    it.each(['merge base', 'merge base other', 'merge other head', 'merge base head extra', 'diff failure'])(
+        'runs all gates without fingerprint reuse for %s', (shape) => {
+            const output = shape === 'diff failure' ? runChangesFilter([], undefined, true) : runChangesFilter([], shape);
+            expect(output).toEqual({
+                uncertain: 'true', exercise_shared: 'true', codegen: 'true', cachestack: 'true',
+                migrations: 'true', vectors: 'true', pg: 'gate',
+            });
+            const job = jobBlock('changes');
+            expect(stepIfLine(stepBlock(job, 'Fingerprint the PR changes'))).toContain("steps.filter.outputs.uncertain != 'true'");
+            const tier = runScript(stepBlock(job, 'Select integration tier'))
+                .replaceAll('${{ github.event_name }}', 'pull_request')
+                .replaceAll('${{ steps.filter.outputs.uncertain }}', output.uncertain);
+            expect(runBash(tier).outputs.integration).toBe('true');
+        },
+    );
+
     it('flips `migrations` for migrations/ and metadata/ changes only', () => {
         expect(runChangesFilter(['migrations/v6/V202611240000__v6.3.x__Add_Thing.sql']).migrations).toBe('true');
         expect(runChangesFilter(['metadata/scheduled-jobs/.entity-vector-sync-job.json']).migrations).toBe('true');
@@ -311,6 +347,88 @@ describe('restore-sqlserver-db-snapshot — restore lookup order', () => {
             '${{ steps.dbkey.outputs.key }}',
             '${{ steps.dbkey.outputs.prefix }}',
         ]);
+    });
+});
+
+// Run the real login script and the action's shell control flow. Only the container
+// transport and CLI are simulated. Keep passwords out of recorded arguments.
+function runMigration({ warm = true, failure = '', principal } = {}) {
+    const dir = mkdtempSync(join(work, 'migration-'));
+    const calls = join(dir, 'calls');
+    writeFileSync(calls, '');
+    writeExecutable(join(dir, 'docker'), `#!/usr/bin/env bash
+set -eu
+[[ " $* " == *" -b "* ]] || exit 4
+case "$*" in
+  *"DROP DATABASE"*) echo rebuild >> "$CALLS" ;;
+  *"CREATE LOGIN"*)
+    [[ "$*" == *"sid <> SUSER_SID("* && "$*" == *"ALTER USER [$EXPECTED] WITH LOGIN = [$EXPECTED]"* ]] || exit 5
+    if [[ "$EXPECTED" == mj_api_svc ]]; then
+      [[ "$*" != *"db_owner"* && "$*" != *"mj_rls_bypass"* && "$*" == *"cdp_UI"* ]] || exit 6
+    fi
+    echo provision >> "$CALLS"
+    if [[ "$FAILURE" == provision ]]; then exit 7; fi ;;
+  *"USER_NAME()"*)
+    [[ " $* " == *" -U $EXPECTED "* && " $* " == *" -d test "* ]] || exit 8
+    echo verify >> "$CALLS"
+    if [[ "$FAILURE" == login ]]; then exit 9; fi ;;
+  *) exit 10 ;;
+esac
+`);
+    writeExecutable(join(dir, 'node'), `#!/usr/bin/env bash
+set -eu
+[[ "$*" == 'packages/MJCLI/bin/run.js migrate' && "$DB_USERNAME" == "$EXPECTED" ]] || exit 11
+echo migrate >> "$CALLS"
+if [[ "$FAILURE" == migrate ]] && ! grep -q rebuild "$CALLS"; then exit 12; fi
+`);
+    const script = principal
+        ? 'bash "$GITHUB_ACTION_PATH/provision-login.sh" "$EXPECTED"'
+        : runScript(actionStep('Migrate — apply committed migrations to the fresh DB'));
+    const result = runBash(script, {
+        pathPrefix: dir,
+        env: {
+            WARM: warm ? '1' : '0', FAILURE: failure, CALLS: calls, EXPECTED: principal ?? 'mj_rls_codegen',
+            GITHUB_ACTION_PATH: resolve(GITHUB_DIR, 'actions', 'restore-sqlserver-db-snapshot'),
+        },
+    });
+    return { ...result, calls: readFileSync(calls, 'utf8').trim().split('\n') };
+}
+
+describe('SQL Server login checks and migration boundary', () => {
+    it.each([true, false])('migrates once and reapplies the post-migration role (warm=%s)', (warm) => {
+        const result = runMigration({ warm });
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.calls).toEqual(['provision', 'verify', 'migrate', 'provision', 'verify']);
+        expect(result.outputs.retried).toBe('0');
+    });
+
+    it.each(['provision', 'login'])('fails before migration without discarding the snapshot on %s failure', (failure) => {
+        const result = runMigration({ failure });
+        expect(result.status).not.toBe(0);
+        expect(result.calls).toEqual(failure === 'login' ? ['provision', 'verify'] : ['provision']);
+        expect(result.summary).toContain('mj_rls_codegen');
+    });
+
+    it('rebuilds once after a warm migration fails and never retries a cold failure', () => {
+        const warm = runMigration({ failure: 'migrate' });
+        expect(warm.status, warm.stderr).toBe(0);
+        expect(warm.outputs.retried).toBe('1');
+        expect(warm.calls).toEqual(['provision', 'verify', 'migrate', 'rebuild',
+            'provision', 'verify', 'migrate', 'provision', 'verify']);
+        const cold = runMigration({ warm: false, failure: 'migrate' });
+        expect(cold.status).not.toBe(0);
+        expect(cold.calls).toEqual(['provision', 'verify', 'migrate']);
+    });
+
+    it('requires a separate non-exempt service login in both snapshot consumers', () => {
+        for (const name of ['integration-sqlserver', 'cross-server-invalidation']) {
+            const step = stepBlock(jobBlock(name), 'Provision non-exempt MJAPI service login (SQL Server)');
+            expect(step).toContain('provision-login.sh mj_api_svc');
+        }
+        const service = runMigration({ principal: 'mj_api_svc' });
+        expect(service.status, service.stderr).toBe(0);
+        expect(service.calls).toEqual(['provision', 'verify']);
+        expect(runMigration({ principal: 'mj_api_svc', failure: 'login' }).status).not.toBe(0);
     });
 });
 
@@ -545,7 +663,7 @@ describe('integration.yml — snapshot wiring', () => {
         const saveStep = stepBlock(block, 'Save the provisioned-DB snapshot');
         const saveIf = stepIfLine(saveStep);
         expect(saveIf).toMatch(
-            /^\(github\.event_name == 'push' \|\| github\.event_name == 'schedule'\) && steps\.db\.outputs\.cache-hit != 'true' && steps\.dbsnapshot\.outcome == 'success'$/,
+            /^\(github\.event_name == 'push' \|\| github\.event_name == 'schedule'\) && steps\.db\.outputs\.cache-hit != 'true' && steps\.dbsnapshot\.outcome == 'success' && matrix\.worker == 'client'$/,
         );
         expect(saveIf).not.toMatch(/pull_request|workflow_dispatch/);
         expect(saveStep).toContain('key: ${{ steps.db.outputs.save-key }}');

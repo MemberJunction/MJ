@@ -16,35 +16,104 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     };
 });
 
-import { CreateBridgeRoomTranscriptSink, type BridgeTranscriptLineInput } from '../realtime/bridge-room-transcript-sink';
+import { Metadata, UserInfo, type IMetadataProvider } from '@memberjunction/core';
+import {
+    CreateBridgeRoomTranscriptSink,
+    ParseParticipantIdentity,
+    type BridgeTranscriptLineInput,
+} from '../realtime/bridge-room-transcript-sink';
+
+interface FakeTranscriptEntity {
+    ID: string;
+    ConversationID?: string;
+    Role?: string;
+    Message?: string;
+    AgentSessionID?: string;
+    AgentID?: string;
+    ExternalID?: string;
+    TypeID?: string;
+    ApplicationScope?: string;
+    ApplicationID?: string;
+    UserID?: string;
+    Name?: string;
+    HiddenToUser?: boolean;
+    UtteranceStartMs?: number;
+    UtteranceEndMs?: number;
+    NewRecord: ReturnType<typeof vi.fn>;
+    Load: ReturnType<typeof vi.fn>;
+    MarkServerAuthoredReply: ReturnType<typeof vi.fn>;
+    Save: ReturnType<typeof vi.fn>;
+    LatestResult: { CompleteMessage: string };
+}
 
 /** A minimal fake BaseEntity that records assigned fields as own properties + a settable id. */
-function makeFakeEntity(id: string) {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    return { ID: id, NewRecord: vi.fn(), MarkServerAuthoredReply: vi.fn(), Save: vi.fn(async () => true), LatestResult: { CompleteMessage: '' } } as any;
+function makeFakeEntity(
+    id: string,
+    savedStore?: Map<string, Partial<FakeTranscriptEntity>>,
+): FakeTranscriptEntity {
+    const entity: FakeTranscriptEntity = {
+        ID: id,
+        NewRecord: vi.fn(),
+        Load: vi.fn(async (targetId: string) => {
+            const existing = savedStore?.get(targetId);
+            if (!existing) {
+                return false;
+            }
+            Object.assign(entity, existing);
+            return true;
+        }),
+        MarkServerAuthoredReply: vi.fn(),
+        Save: vi.fn(async () => {
+            if (savedStore) {
+                savedStore.set(entity.ID, {
+                    ID: entity.ID,
+                    ConversationID: entity.ConversationID,
+                    Role: entity.Role,
+                    Message: entity.Message,
+                    AgentSessionID: entity.AgentSessionID,
+                    AgentID: entity.AgentID,
+                    ExternalID: entity.ExternalID,
+                    TypeID: entity.TypeID,
+                    ApplicationScope: entity.ApplicationScope,
+                    ApplicationID: entity.ApplicationID,
+                    UserID: entity.UserID,
+                    Name: entity.Name,
+                    HiddenToUser: entity.HiddenToUser,
+                    UtteranceStartMs: entity.UtteranceStartMs,
+                    UtteranceEndMs: entity.UtteranceEndMs,
+                });
+            }
+            return true;
+        }),
+        LatestResult: { CompleteMessage: '' },
+    };
+    return entity;
 }
 
 /** Provider that returns the same Conversation entity but a FRESH detail per GetEntityObject (no cross-test bleed). */
-function makeProvider(conv: ReturnType<typeof makeFakeEntity>) {
-    const details: ReturnType<typeof makeFakeEntity>[] = [];
-    const provider = {
+function makeProvider(conv: FakeTranscriptEntity): {
+    provider: IMetadataProvider;
+    details: FakeTranscriptEntity[];
+    savedDetails: Map<string, Partial<FakeTranscriptEntity>>;
+} {
+    const details: FakeTranscriptEntity[] = [];
+    const savedDetails = new Map<string, Partial<FakeTranscriptEntity>>();
+    const provider: IMetadataProvider = Object.assign(new Metadata(), {
         GetEntityObject: vi.fn(async (name: string) => {
             if (name === 'MJ: Conversations') {
                 return conv;
             }
-            const d = makeFakeEntity(`detail-${details.length}`);
+            const d = makeFakeEntity(`detail-${details.length}`, savedDetails);
             details.push(d);
             return d;
         }),
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    } as any;
-    return { provider, details };
+    });
+    return { provider, details, savedDetails };
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const user = { ID: 'user-1' } as any;
+const user: UserInfo = Object.assign(new UserInfo(), { ID: 'user-1' });
 
-describe('CreateBridgeRoomTranscriptSink', () => {
+describe('CreateBridgeRoomTranscriptSink (bridge-room-transcript-sink)', () => {
     beforeEach(() => {
         runViewMock.mockReset();
     });
@@ -151,4 +220,124 @@ describe('CreateBridgeRoomTranscriptSink', () => {
         await sink({ RoomKey: recentRoom, AgentSessionID: 's1', IsAgentSpeech: true, Text: 'z' }, user, provider);
         expect(runViewMock.mock.calls.length).toBe(queriesAfterFill + 1);
     }, 20_000);
+
+    it('F11: updates previous row in-place when ReplacesPrevious is true', async () => {
+        runViewMock.mockResolvedValue({ Success: true, Results: [{ ID: 'conv-f11' }] });
+        const conv = makeFakeEntity('conv-f11');
+        const { provider, savedDetails } = makeProvider(conv);
+
+        const sink = CreateBridgeRoomTranscriptSink({ ConversationType: 'Meeting Room' });
+        await sink(
+            {
+                RoomKey: 'room-f11',
+                AgentSessionID: 's1',
+                IsAgentSpeech: false,
+                SpeakerParticipantID: 'user-abc',
+                Text: 'Let us schedule',
+                UtteranceStartMs: 1000,
+                UtteranceEndMs: 1300,
+            },
+            user,
+            provider,
+        );
+        await sink(
+            {
+                RoomKey: 'room-f11',
+                AgentSessionID: 's1',
+                IsAgentSpeech: false,
+                SpeakerParticipantID: 'user-abc',
+                Text: 'Let us schedule tomorrow morning',
+                ReplacesPrevious: true,
+                UtteranceStartMs: 1000,
+                UtteranceEndMs: 1850,
+            },
+            user,
+            provider,
+        );
+
+        const rows = Array.from(savedDetails.values());
+        expect(rows).toHaveLength(1);
+        expect(rows[0].Message).toBe('Let us schedule tomorrow morning');
+        expect(rows[0].UtteranceEndMs).toBe(1850);
+    });
+
+    it('F12: never persists IsThought rows', async () => {
+        runViewMock.mockResolvedValue({ Success: true, Results: [{ ID: 'conv-f12' }] });
+        const conv = makeFakeEntity('conv-f12');
+        const { provider, details } = makeProvider(conv);
+        const sink = CreateBridgeRoomTranscriptSink({ ConversationType: 'Meeting Room' });
+
+        await sink(
+            {
+                RoomKey: 'room-f12',
+                AgentSessionID: 's1',
+                IsAgentSpeech: true,
+                IsThought: true,
+                Text: 'Internal chain of thought',
+            },
+            user,
+            provider,
+        );
+        expect(details).toHaveLength(0);
+        expect(runViewMock).not.toHaveBeenCalled();
+    });
+
+    it('F13 & F14: preserves Kind narration via HiddenToUser, populates UtteranceStartMs/UtteranceEndMs, and extracts UserID via ParseParticipantIdentity', async () => {
+        runViewMock.mockResolvedValue({ Success: true, Results: [{ ID: 'conv-f14' }] });
+        const conv = makeFakeEntity('conv-f14');
+        const { provider, details } = makeProvider(conv);
+        const sink = CreateBridgeRoomTranscriptSink({ ConversationType: 'Meeting Room' });
+
+        expect(ParseParticipantIdentity('user-9a8b7c6d-1234-4abc-9def-0123456789ab')).toEqual({
+            Kind: 'user',
+            UserID: '9a8b7c6d-1234-4abc-9def-0123456789ab',
+        });
+        expect(ParseParticipantIdentity('agent-sess-99')).toEqual({
+            Kind: 'agent',
+            AgentSessionID: 'sess-99',
+        });
+        expect(ParseParticipantIdentity(undefined)).toEqual({ Kind: 'unknown' });
+
+        await sink(
+            {
+                RoomKey: 'room-f14',
+                AgentSessionID: 's1',
+                IsAgentSpeech: false,
+                SpeakerParticipantID: 'user-9a8b7c6d-1234-4abc-9def-0123456789ab',
+                Text: 'Please pull Q3 figures.',
+                Kind: 'normal',
+                UtteranceStartMs: 2500,
+                UtteranceEndMs: 3900,
+            },
+            user,
+            provider,
+        );
+
+        await sink(
+            {
+                RoomKey: 'room-f14',
+                AgentSessionID: 's1',
+                AgentID: 'agent-1',
+                IsAgentSpeech: true,
+                SpeakerParticipantID: 'agent-s1',
+                Text: 'Checking the analytics cube now.',
+                Kind: 'narration',
+                UtteranceStartMs: 4000,
+                UtteranceEndMs: 5200,
+            },
+            user,
+            provider,
+        );
+
+        expect(details).toHaveLength(2);
+        expect(details[0].UserID).toBe('9a8b7c6d-1234-4abc-9def-0123456789ab');
+        expect(details[0].UtteranceStartMs).toBe(2500);
+        expect(details[0].UtteranceEndMs).toBe(3900);
+        expect(details[0].HiddenToUser).toBe(false);
+
+        expect(details[1].HiddenToUser).toBe(true);
+        expect(details[1].UtteranceStartMs).toBe(4000);
+        expect(details[1].UtteranceEndMs).toBe(5200);
+        expect(details[1].UserID).toBeUndefined();
+    });
 });

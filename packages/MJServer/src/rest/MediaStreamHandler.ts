@@ -319,6 +319,17 @@ async function serveViaStream(res: Response, source: FileBytesSource, rangeHeade
 
   const result = await source.driver.GetObjectStream({ fullPath: source.providerKey, Range: streamRange });
 
+  // A seek or closed tab can end the response while the storage request is opening.
+  if (res.destroyed) {
+    result.Stream.destroy();
+    return;
+  }
+  res.once('close', () => result.Stream.destroy());
+  result.Stream.on('error', (err) => {
+    LogError(`[MediaStream] Source stream error: ${err instanceof Error ? err.message : String(err)}`);
+    res.destroy();
+  });
+
   const streamContentType = result.ContentType ?? source.contentType;
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader('Content-Type', streamContentType);
@@ -335,17 +346,9 @@ async function serveViaStream(res: Response, source: FileBytesSource, rangeHeade
     res.status(200);
   }
 
-  // Tear down the source stream if the client aborts (closed tab, seek, etc.).
-  res.on('close', () => result.Stream.destroy());
-  result.Stream.on('error', (err) => {
-    LogError(`[MediaStream] Source stream error: ${err instanceof Error ? err.message : String(err)}`);
-    if (!res.headersSent) {
-      res.status(500).end();
-    } else {
-      res.destroy();
-    }
-  });
-
+  // Commit only after a successful open. This also tells response middleware to
+  // pass every file type straight to the socket with native backpressure.
+  res.flushHeaders();
   result.Stream.pipe(res);
 }
 

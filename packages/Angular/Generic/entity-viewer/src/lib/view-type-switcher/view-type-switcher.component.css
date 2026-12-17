@@ -53,15 +53,15 @@
 }
 
 .view-type-dropdown-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
-  z-index: 20;
-  min-width: 180px;
+  position: fixed;
+  z-index: 10000;
+  min-width: 184px;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
   background: var(--mj-bg-surface-elevated);
   border: 1px solid var(--mj-border-default);
   border-radius: 8px;
-  box-shadow: 0 8px 24px color-mix(in srgb, var(--mj-text-primary) 14%, transparent);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--mj-text-primary) 16%, transparent);
   padding: 4px;
   display: flex;
   flex-direction: column;

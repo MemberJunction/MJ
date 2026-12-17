@@ -443,6 +443,23 @@ package must therefore be **built** (`pnpm run build` covers it) — the path is
 time, so an unbuilt suite fails the same way a missing one does. If `mj test` reports an unknown
 bundle, check — in order — metadata seeded, suite package built, `checkModules` configured.
 
+**SQL Server fixture setup for IT217, IT218, IT219 and IT233.** These bundles create and
+remove temporary logins, which are scoped to the SQL Server instance. Use an isolated test
+instance and its designated fixture account for the CLI. Keep MJAPI on its separate service
+account. Check the CLI's effective `databaseSettings` if the preflight reports missing
+`ALTER ANY LOGIN` capability. A separate database on a shared instance does not isolate
+logins. The preflight fails before fixture writes and leaves the tests enabled.
+
+**Scripted agent responses in IT56–59 and IT61.** These fixtures request the JSON
+envelope explicitly with `PromptConfiguration.LLM.UseNativeToolCalling: false` in
+`metadata-optional/integration-test/ai-prompts/.it-agent-prompts.json`. Their scripts
+exercise fields such as `payloadChangeRequest`, `nextStep` and `memoryWrites`. A model
+that defaults to native tools can complete a call with an empty text result. If a
+scripted check reports repeated noncompliance, check the prompt run's `ToolCallingMode`
+and whether `Result` contains JSON before changing the prompt or increasing retries.
+Keep the native tool tests on their own configuration. After changing the optional
+fixtures, sync them once before running the suite.
+
 ### 3.2 The whole tier
 
 ```bash
@@ -890,6 +907,7 @@ coverage loss):
 | `permission-engine` | 14 | client | — | IT28 | Unified PermissionEngine + scope enforcement, live |
 | `cache-gauntlet` | 8 | server | — | IT29 | The subset-slot × mutation cell that shipped two production cache bugs |
 | `conversation-compaction` | CC1–CC12 (12) | server | — | IT30 | Compaction assembly layer (graduated from PR #2732) |
+| `document-structure` | DS1–DS6 (6, all mutation-gated) | server | CWRS handbook PDF content source (`canon-eval-demo`), torn down after | IT240 | Deterministic, no model calls (the section summarizer is stubbed). PDF pages and bookmarks kept through Extract and Segment, `Get Document Outline` / `Read Document Section`, per-source Document Structure graph `Contains` edges & isolation, the Section Summary record process, the CWRS question set and retrieval benchmark. Needs `RUN_MUTATION_TESTS=1` |
 | `self-test` | cache-warm (1) | server | — | smoke script | Proves the instrumented cache observes RunView traffic (lives in the framework package) |
 
 **Predictive Studio gate suite.** `Predictive Studio Gates — Feature Pipelines` holds the four Feature Pipeline gate

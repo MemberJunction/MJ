@@ -13,11 +13,13 @@ import {
   WorkspaceTab,
   AppAccessResult,
   NavItem,
-  NOTETAKER_APPLICATION_ID
+  NOTETAKER_APPLICATION_ID,
+  MEET_APPLICATION_ID,
+  MeetActiveSessionService
 } from '@memberjunction/ng-base-application';
 import { Metadata, EntityInfo, LogStatus, LogError, StartupManager, CompositeKey, EncodeNewRecordValuesForURL, IsNewEntityRecordUrlId, NEW_ENTITY_RECORD_URL_ID, NEW_RECORD_VALUES_QUERY_PARAM, RecordUrlMatchesTab, ResourceUrlsEquivalent } from '@memberjunction/core';
 import { MJEventType, MJGlobal, uuidv4 , UUIDsEqual } from '@memberjunction/global';
-import { EventCodes, NavigationService, SharedService, SYSTEM_APP_ID, TitleService, DeveloperModeService, ThemeService, HomeAppPinService, ActivityService, ActivityItem, SetRecordOpenStyle, RecordOpenStyle, IsRecordsRegionTab, IsRecordsTabConfiguration, NormalizeRecordIdForMatch, FormatEntityRecordDisplayTitle, ResolveRecordTabDisplayTitle, FORM_MODE_QUERY_PARAM, ReadStandardFormQuery, FindMovedNavItem, FindMovedNavItemApp, ResolveMovedNavItem } from '@memberjunction/ng-shared';
+import { EventCodes, NavigationService, SharedService, SYSTEM_APP_ID, TitleService, DeveloperModeService, ThemeService, HomeAppPinService, ActivityService, ActivityItem, SetRecordOpenStyle, RecordOpenStyle, IsRecordsRegionTab, IsRecordsTabConfiguration, NormalizeRecordIdForMatch, FormatEntityRecordDisplayTitle, ResolveRecordTabDisplayTitle, FORM_MODE_QUERY_PARAM, ReadStandardFormQuery, FindMovedNavItem, FindMovedNavItemApp, ResolveMovedNavItem, ResolveRetiredApplication } from '@memberjunction/ng-shared';
 import { StartupValidationService } from '../services/startup-validation.service';
 import { LazyModuleRegistry } from '../services/lazy-module-registry';
 import { CONVERSATIONS_LAZY_CHUNK_ID } from '../resource-wrappers/conversations-lazy-config';
@@ -112,6 +114,121 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       return;
     }
     await this.OnAppSwitch(NOTETAKER_APPLICATION_ID);
+  }
+
+  /** Optional singleton tracking an active live Meet LiveKit call across Explorer navigation. */
+  private readonly meetActiveSession = inject(MeetActiveSessionService, { optional: true });
+
+  /** True when the user is currently viewing the active MJ Meet call workspace tab. */
+  public get IsViewingMeetCallTab(): boolean {
+    if (this.IsViewingSystemTab) {
+      return false;
+    }
+    const activeCall = this.meetActiveSession?.Current;
+    const targetAppId = MEET_APPLICATION_ID;
+    const config = this.workspaceManager?.GetConfiguration?.();
+    if (config?.activeTabId && Array.isArray(config.tabs)) {
+      const activeTab = config.tabs.find((t) => t.id === config.activeTabId);
+      if (activeTab && activeCall) {
+        const driverMatches = activeTab.configuration?.['driverClass'] === activeCall.SourceDriverClass;
+        if (driverMatches) {
+          return true;
+        }
+        return UUIDsEqual(activeTab.applicationId, targetAppId) && !IsRecordsRegionTab(activeTab.configuration);
+      }
+      if (activeTab) {
+        return UUIDsEqual(activeTab.applicationId, targetAppId) && !IsRecordsRegionTab(activeTab.configuration);
+      }
+    }
+    return Boolean(this.ActiveApp && UUIDsEqual(this.ActiveApp.ID, targetAppId));
+  }
+
+  /** Latest value of {@link MeetActiveSessionService.ImmersiveModeActive$}. */
+  private meetImmersiveModeActive = false;
+  /** Memo for {@link ChromeFlags} while immersive: the narrowed copy of one base flags object. */
+  private immersiveChromeFlagsMemo: { Base: ShellChromeFlags; Narrowed: ShellChromeFlags } | null = null;
+
+  /**
+   * True while a live MJ Meet call is on screen in immersive mode: the call host asked for it AND the user is viewing the
+   * call's tab. The shell then collapses its header and workspace tab strip and narrows `ChromeFlags.chatOverlay` so the
+   * floating chat FAB stays out of the call. Minimizing to the picture-in-picture or switching tabs restores all three
+   * while the call itself stays alive.
+   */
+  public get IsMeetImmersiveMode(): boolean {
+    return Boolean(this.meetImmersiveModeActive && this.IsViewingMeetCallTab && this.IsViewingMeetCallSourceTab);
+  }
+
+  /**
+   * True when the active tab is the very tab hosting the call: same driver class and, when the call names one, the same
+   * nav item, or exactly the tab the call registered (`SourceTabId`) — so the Meet app's Library tab never collapses
+   * the chrome for a call running in the Meetings tab.
+   */
+  public get IsViewingMeetCallSourceTab(): boolean {
+    const activeCall = this.meetActiveSession?.Current;
+    const config = this.workspaceManager?.GetConfiguration?.();
+    if (!activeCall || !config?.activeTabId || !Array.isArray(config.tabs)) {
+      return false;
+    }
+    if (activeCall.SourceTabId) {
+      return config.activeTabId === activeCall.SourceTabId;
+    }
+    const activeTab = config.tabs.find((t) => t.id === config.activeTabId);
+    if (!activeTab || activeTab.configuration?.['driverClass'] !== activeCall.SourceDriverClass) {
+      return false;
+    }
+    const navItem = activeTab.configuration?.['navItemName'];
+    return !activeCall.SourceNavItemName || !navItem || navItem === activeCall.SourceNavItemName;
+  }
+
+  /** Follows the Meet call host's immersive-mode flag and repaints the shell (and explorer-app above it) on change. */
+  private subscribeMeetImmersiveMode(): void {
+    const session = this.meetActiveSession;
+    if (!session) {
+      return;
+    }
+    this.subscriptions.push(
+      session.ImmersiveModeActive$.subscribe((active) => {
+        this.meetImmersiveModeActive = active;
+        this.cdr.markForCheck();
+      }),
+    );
+  }
+
+  /**
+   * The tab hosting the active call, most specific match first: the exact tab the call registered (`SourceTabId`),
+   * then a tab with the call's driver class (and nav item, when both carry one), then any non-record Meet tab.
+   */
+  private findMeetCallTab(): WorkspaceTab | undefined {
+    const activeCall = this.meetActiveSession?.Current;
+    const tabs = (this.workspaceManager?.GetConfiguration?.()?.tabs ?? []).filter((t) => !IsRecordsRegionTab(t.configuration));
+    const byId = activeCall?.SourceTabId ? tabs.find((t) => t.id === activeCall.SourceTabId) : undefined;
+    if (byId) {
+      return byId;
+    }
+    const byDriver = activeCall?.SourceDriverClass
+      ? tabs.filter((t) => t.configuration?.['driverClass'] === activeCall.SourceDriverClass)
+      : [];
+    const navItem = activeCall?.SourceNavItemName;
+    return (
+      byDriver.find((t) => !navItem || t.configuration?.['navItemName'] === navItem) ??
+      byDriver[0] ??
+      tabs.find((t) => UUIDsEqual(t.applicationId, MEET_APPLICATION_ID))
+    );
+  }
+
+  /** Switches directly back to the tab hosting the currently active MJ Meet call. */
+  public async OnReturnToMeetCall(): Promise<void> {
+    const existingTab = this.findMeetCallTab();
+    if (existingTab) {
+      if (!this.ActiveApp || !UUIDsEqual(this.ActiveApp.ID, existingTab.applicationId)) {
+        await this.appManager.SetActiveApp(existingTab.applicationId);
+      }
+      this.workspaceManager.SetActiveTab(existingTab.id);
+      // A call minimized to the PiP from its own tab comes back on screen (immersive) too.
+      await this.meetActiveSession?.ReturnToCall();
+      return;
+    }
+    await this.OnAppSwitch(MEET_APPLICATION_ID);
   }
 
   /** @deprecated Use {@link ActiveApp}. */
@@ -566,7 +683,22 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    * memo, and a consumer writing to it would poison the shell's own chrome.
    */
   public get ChromeFlags(): Readonly<ShellChromeFlags> {
-      return this.chromeFlags;
+      const base = this.chromeFlags;
+      return this.IsMeetImmersiveMode ? this.narrowChromeForMeetImmersive(base) : base;
+  }
+
+  /**
+   * The chrome for an on-screen immersive Meet call: the floating chat FAB (`chatOverlay`) is suppressed. Memoized per
+   * base flags object so repeated change-detection reads return the same reference.
+   */
+  private narrowChromeForMeetImmersive(base: ShellChromeFlags): ShellChromeFlags {
+      if (!base.chatOverlay) {
+          return base;
+      }
+      if (this.immersiveChromeFlagsMemo?.Base !== base) {
+          this.immersiveChromeFlagsMemo = { Base: base, Narrowed: { ...base, chatOverlay: false } };
+      }
+      return this.immersiveChromeFlagsMemo.Narrowed;
   }
 
   /** The policy's answer may have changed: forget the cached flags and repaint. */
@@ -1001,6 +1133,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   }
 
   async ngOnInit(): Promise<void> {
+    this.subscribeMeetImmersiveMode();
     try {
       this.diagnosticsService?.Initialize();
       this.subscribeRouteBreadcrumbs();
@@ -1971,6 +2104,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       if (appNavItemMatch) {
         const appPath = decodeURIComponent(appNavItemMatch[1]);
         const navItemName = decodeURIComponent(appNavItemMatch[2]);
+        const apps = this.appManager.GetAllApps();
         const app = this.appManager.GetAppByPath(appPath) || this.appManager.GetAppByName(appPath);
 
         if (app) {
@@ -1979,9 +2113,10 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           let navItem = navItems.find(
             item => item.Label?.trim().toLowerCase() === navItemName.trim().toLowerCase()
           );
+          let extraParams: Record<string, string> | undefined;
 
           if (!navItem) {
-            const resolvedMove = await ResolveMovedNavItem(app.Name, navItemName, this.appManager.GetAllApps());
+            const resolvedMove = await ResolveMovedNavItem(app.Name, navItemName, apps);
             if (resolvedMove) {
               const movedNavItems = await resolvedMove.App.GetNavItems();
               const movedCandidate = movedNavItems.find(
@@ -1990,6 +2125,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
               if (movedCandidate) {
                 targetApp = resolvedMove.App;
                 navItem = movedCandidate;
+                extraParams = resolvedMove.Move.ToQueryParams;
               }
             }
           }
@@ -1997,7 +2133,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           if (navItem) {
             await this.appManager.SetActiveApp(targetApp.ID);
             // Parse query params to pass as configuration
-            const qpObj = this.urlSearchParamsToRecord(queryParams);
+            const qpObj = { ...(extraParams ?? {}), ...this.urlSearchParamsToRecord(queryParams) };
             this.navigationService.OpenNavItem(
               targetApp.ID,
               navItem,
@@ -2020,6 +2156,30 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
               return true;
             }
           }
+        } else {
+          const resolvedMove =
+            (await ResolveMovedNavItem(appPath, navItemName, apps)) ??
+            ResolveRetiredApplication(appPath, apps);
+          if (resolvedMove) {
+            const movedNavItems = await resolvedMove.App.GetNavItems();
+            const movedCandidate = movedNavItems.find(
+              item => item.Label?.trim().toLowerCase() === resolvedMove.Move.ToNavItem.trim().toLowerCase()
+            );
+            if (movedCandidate) {
+              await this.appManager.SetActiveApp(resolvedMove.App.ID);
+              const qpObj = {
+                ...(resolvedMove.Move.ToQueryParams ?? {}),
+                ...this.urlSearchParamsToRecord(queryParams),
+              };
+              this.navigationService.OpenNavItem(
+                resolvedMove.App.ID,
+                movedCandidate,
+                resolvedMove.App.GetColor(),
+                Object.keys(qpObj).length > 0 ? { queryParams: qpObj } : undefined
+              );
+              return true;
+            }
+          }
         }
         return false;
       }
@@ -2028,6 +2188,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       const appOnlyMatch = urlPath.match(/^\/app\/([^\/]+)$/);
       if (appOnlyMatch) {
         const appPath = decodeURIComponent(appOnlyMatch[1]);
+        const apps = this.appManager.GetAllApps();
         const app = this.appManager.GetAppByPath(appPath) || this.appManager.GetAppByName(appPath);
 
         if (app) {
@@ -2058,6 +2219,28 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
                 app.ID,
                 defaultNavItem,
                 app.GetColor(),
+                Object.keys(qpObj).length > 0 ? { queryParams: qpObj } : undefined
+              );
+              return true;
+            }
+          }
+        } else {
+          const resolved = ResolveRetiredApplication(appPath, apps);
+          if (resolved) {
+            const movedNavItems = await resolved.App.GetNavItems();
+            const movedCandidate = movedNavItems.find(
+              item => item.Label?.trim().toLowerCase() === resolved.Move.ToNavItem.trim().toLowerCase()
+            );
+            if (movedCandidate) {
+              await this.appManager.SetActiveApp(resolved.App.ID);
+              const qpObj = {
+                ...(resolved.Move.ToQueryParams ?? {}),
+                ...this.urlSearchParamsToRecord(queryParams),
+              };
+              this.navigationService.OpenNavItem(
+                resolved.App.ID,
+                movedCandidate,
+                resolved.App.GetColor(),
                 Object.keys(qpObj).length > 0 ? { queryParams: qpObj } : undefined
               );
               return true;
@@ -2209,12 +2392,23 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
         if (!tabAppName || !tabNavItemName) return false;
 
-        // Match by app path/name and nav item name (case-insensitive), including moved nav items
+        // Match by app path/name and nav item name (case-insensitive), including moved & retired-app nav items
+        const apps = this.appManager.GetAllApps();
         const app = this.appManager.GetAppByPath(appPath) || this.appManager.GetAppByName(appPath);
-        if (!app) return false;
+        if (!app) {
+          const movedRetired = FindMovedNavItem(appPath, navItemName);
+          const movedRetiredApp = movedRetired?.FromApplicationRetired
+            ? FindMovedNavItemApp(movedRetired, apps)
+            : undefined;
+          if (!movedRetired || !movedRetiredApp) return false;
+          const matchesTargetApp =
+            tabAppName.toLowerCase() === movedRetiredApp.Name.toLowerCase() ||
+            UUIDsEqual(tab.applicationId, movedRetiredApp.ID);
+          return matchesTargetApp && tabNavItemName.toLowerCase() === movedRetired.ToNavItem.toLowerCase();
+        }
 
         const moved = FindMovedNavItem(app.Name, navItemName);
-        const movedApp = moved ? FindMovedNavItemApp(moved, this.appManager.GetAllApps()) : undefined;
+        const movedApp = moved ? FindMovedNavItemApp(moved, apps) : undefined;
 
         const appMatches =
           tabAppName.toLowerCase() === app.Name.toLowerCase() ||
@@ -4034,6 +4228,8 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
    */
   async OnLogout(): Promise<void> {
     this.UserMenuVisible = false;
+    // Global sign-out: the only place a Meet session is cleared without its owner's token.
+    this.meetActiveSession?.ForceClearSession();
     this.authBase.logout();
     localStorage.removeItem('auth');
     localStorage.removeItem('claims');
