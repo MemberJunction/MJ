@@ -11,6 +11,119 @@ import type {
 } from '@memberjunction/core-entities';
 import type { SplitTestJsonObject, SplitTestSubjectRef } from '@memberjunction/split-tests-client';
 
+import type { GoalDecisionMetrics } from './StatisticsEngine';
+
+/**
+ * Bandit allocation algorithm. `'Thompson Sampling'` and `'Upper Confidence Bound'` map 1:1 to the
+ * `SplitTest.PartitionStrategy` values of the same name; the remaining algorithms are selected via
+ * `SplitTest.Configuration.BanditAlgorithm` on a bandit-strategy test (no schema change required).
+ */
+export type BanditAlgorithm =
+  | 'Thompson Sampling'
+  | 'Top-Two Thompson Sampling'
+  | 'Upper Confidence Bound'
+  | 'Epsilon-Greedy'
+  | 'Softmax';
+
+/**
+ * Typed bandit, elimination, and Bayesian decision settings read from `SplitTest.Configuration`
+ * (top-level keys, falling back to `Configuration.Custom[key]`). Every field is optional; absent
+ * or invalid values are omitted so callers can apply their own defaults with `??`.
+ */
+export interface SplitTestBanditConfig {
+  /** Per-arm auto-elimination threshold ε in (0, 1): arms with `P(best) < ε` are dropped. Unset disables auto-elimination. */
+  AutoEliminateThreshold?: number;
+  /** Minimum exposed sample size an arm needs before it can be auto-eliminated (>= 0). */
+  MinSampleSizeBeforeElimination?: number;
+  /** When true (the default when consumed), the control arm is never auto-eliminated. */
+  ProtectControlFromElimination?: boolean;
+  /** Minimum exploration share per active arm in [0, 1] (falls back to legacy `BanditMinWeightFloor`; `0` is honored). */
+  MinWeightFloor?: number;
+  /** Expected-loss stopping rule: promote/recommend an arm whose expected loss is <= this value (>= 0). */
+  ExpectedLossThreshold?: number;
+  /** Half-width (> 0) of the Region of Practical Equivalence on the conversion-rate scale. */
+  RopeHalfWidth?: number;
+  /** Bandit allocation algorithm override for bandit-strategy tests. */
+  BanditAlgorithm?: BanditAlgorithm;
+  /** Epsilon-Greedy exploration probability in [0, 1]. */
+  Epsilon?: number;
+  /** Epsilon-Greedy decay rate (>= 0): `ε_eff = ε / sqrt(1 + decay · totalExposures)`. */
+  EpsilonDecay?: number;
+  /** Softmax (Boltzmann) temperature (> 0) on the conversion-rate scale. */
+  SoftmaxTemperature?: number;
+  /** Top-Two Thompson Sampling probability in (0, 1) of serving the top Thompson draw. */
+  TopTwoBeta?: number;
+}
+
+/**
+ * Test-level configuration accepted on creation: the generated `ISplitTestConfiguration` shape plus
+ * the typed {@link SplitTestBanditConfig} settings, all persisted as top-level keys.
+ */
+export type SplitTestConfigurationInput = MJSplitTestEntity_ISplitTestConfiguration & SplitTestBanditConfig;
+
+/** Why a variant was removed from active traffic. */
+export type VariantEliminationReason = 'bayesian_prob_below_threshold' | 'manual';
+
+/** Elimination state stored as top-level keys on `SplitTestVariant.Configuration` JSON. */
+export interface VariantEliminationInfo {
+  /** True when the arm no longer receives new traffic. */
+  Eliminated: boolean;
+  /** ISO-8601 timestamp of elimination. */
+  EliminatedAt: string | null;
+  /** Why the arm was eliminated. */
+  EliminationReason: VariantEliminationReason | null;
+  /** The arm's `P(best)` at the moment it was eliminated, when known. */
+  EliminationProbBeatBest: number | null;
+  /** Traffic weight the arm held before elimination (used by restore). */
+  PreviousTrafficWeight: number | null;
+}
+
+/** A variant eliminated (automatically or manually) during an engine operation. */
+export interface EliminatedVariantInfo {
+  /** Variant ID. */
+  VariantID: string;
+  /** Variant key. */
+  VariantKey: string;
+  /** ISO-8601 elimination timestamp. */
+  EliminatedAt: string;
+  /** Why the arm was eliminated. */
+  EliminationReason: VariantEliminationReason;
+  /** The arm's `P(best)` at elimination, when known. */
+  EliminationProbBeatBest: number | null;
+  /** Traffic weight held before elimination. */
+  PreviousTrafficWeight: number;
+}
+
+/** Input for {@link SplitTestEngine.DropSplitTestVariant}. */
+export interface DropSplitTestVariantInput {
+  /** Split test ID. */
+  SplitTestID: string;
+  /** Variant to drop from active traffic. */
+  VariantID: string;
+}
+
+/** Input for {@link SplitTestEngine.RestoreSplitTestVariant}. */
+export interface RestoreSplitTestVariantInput {
+  /** Split test ID. */
+  SplitTestID: string;
+  /** Previously eliminated variant to restore to active traffic. */
+  VariantID: string;
+}
+
+/** Result of a manual drop/restore operation. */
+export interface VariantLifecycleResult {
+  /** Split test ID. */
+  SplitTestID: string;
+  /** Target variant ID. */
+  VariantID: string;
+  /** Target variant key. */
+  VariantKey: string;
+  /** Elimination state of the target after the operation. */
+  Eliminated: boolean;
+  /** Every traffic-weight change persisted by the operation (target included). */
+  UpdatedWeights: BanditWeightUpdateInfo[];
+}
+
 /**
  * Predictive Studio scoring input passed to an {@link IPredictiveStudioVariantScorer}.
  */
@@ -145,8 +258,8 @@ export interface CreateAndPartitionInput {
   MinSampleSizePerVariant?: number;
   /** Statistical confidence threshold (default 0.95). */
   ConfidenceThreshold?: number;
-  /** Test-level configuration (bandit floor, hash salt, PredictiveModelID, auto-kill, auto-promote). */
-  Configuration?: MJSplitTestEntity_ISplitTestConfiguration | null;
+  /** Test-level configuration (bandit floor, hash salt, PredictiveModelID, auto-kill, auto-promote, bandit/pruning settings). */
+  Configuration?: SplitTestConfigurationInput | null;
   /** Initial lifecycle status (defaults to `'Running'`). */
   Status?: MJSplitTestEntity['Status'];
   /** Optional `MJ: List Categories` ID for materialized variant and holdout lists. */
@@ -390,6 +503,8 @@ export interface VariantGoalSnapshotDTO {
   CredibleIntervalLow: number | null;
   /** Upper bound of the 95% Bayesian credible interval. */
   CredibleIntervalHigh: number | null;
+  /** Bayesian expected loss of choosing this arm (null for holdout/eliminated arms; not persisted). */
+  ExpectedLoss?: number | null;
   /** Snapshot timestamp. */
   SnapshotAt: Date;
 }
@@ -452,6 +567,10 @@ export interface ComputeSnapshotsResult {
   ExcludedMachineEventCount: number;
   /** Persisted snapshots across all `(Variant, Goal)` pairs. */
   Snapshots: VariantGoalSnapshotDTO[];
+  /** Variants auto-eliminated (`P(best) < AutoEliminateThreshold`) during this snapshot pass. */
+  EliminatedVariants?: EliminatedVariantInfo[];
+  /** Bayesian decision metrics (value remaining, ROPE) for the primary goal, when one exists. */
+  PrimaryDecision?: GoalDecisionMetrics | null;
 }
 
 /** Input contract for {@link SplitTestEngine.GetResults}. */
@@ -502,6 +621,16 @@ export interface VariantResultsSummary {
   CredibleIntervalLow: number | null;
   /** Upper bound of 95% Bayesian credible interval. */
   CredibleIntervalHigh: number | null;
+  /** Bayesian expected loss of choosing this arm, recomputed from the latest snapshot counts. */
+  ExpectedLoss?: number | null;
+  /** True when the arm was auto-eliminated or manually dropped. */
+  Eliminated?: boolean;
+  /** Why the arm was eliminated, when it was. */
+  EliminationReason?: VariantEliminationReason | null;
+  /** ISO-8601 elimination timestamp, when eliminated. */
+  EliminatedAt?: string | null;
+  /** `P(best)` recorded at elimination, when known. */
+  EliminationProbBeatBest?: number | null;
 }
 
 /** Per-goal results rollup returned by {@link SplitTestEngine.GetResults}. */
@@ -522,6 +651,8 @@ export interface GoalResultsSummary {
   LatestSnapshotAt: Date | null;
   /** Per-variant metrics for this goal. */
   Variants: VariantResultsSummary[];
+  /** Bayesian decision metrics (value remaining, ROPE) recomputed from the latest snapshot counts. */
+  Decision?: GoalDecisionMetrics | null;
 }
 
 /** Full statistical and operational results returned by {@link SplitTestEngine.GetResults}. */
