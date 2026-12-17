@@ -74,7 +74,7 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
             (click)="ApplyUpdateClicked.emit()"
           >
             <i class="fa-solid fa-arrow-up-from-bracket" aria-hidden="true"></i>
-            <span>Restart to Update</span>
+            <span>Update ready — Restart</span>
           </button>
         }
 

@@ -104,6 +104,60 @@ export type DesktopWindowSurfaceMode =
               (CloseClicked)="OnClose()"
             ></mj-desktop-titlebar>
 
+            @if (state.UpdateSnapshot && state.UpdateSnapshot.status === 'ready-to-apply' && !UpdateBannerDismissed) {
+              <div class="mj-desk-update-banner" role="status" aria-live="polite" data-testid="desktop-update-banner">
+                <i class="fa-solid fa-circle-arrow-up" aria-hidden="true"></i>
+                <span class="mj-desk-update-banner-text">
+                  Update ready
+                  @if (state.UpdateSnapshot.targetVersion) {
+                    <span> (v{{ state.UpdateSnapshot.targetVersion }})</span>
+                  }
+                  — Restart to apply and restore your open workspace.
+                </span>
+                <div class="mj-desk-update-banner-actions">
+                  <button
+                    type="button"
+                    class="mj-desk-update-restart-btn"
+                    data-testid="desktop-update-banner-restart"
+                    (click)="OnApplyUpdate()"
+                  >
+                    Update ready — Restart
+                  </button>
+                  <button
+                    type="button"
+                    class="mj-desk-update-dismiss-btn"
+                    title="Dismiss banner"
+                    aria-label="Dismiss update ready banner"
+                    data-testid="desktop-update-banner-dismiss"
+                    (click)="OnDismissUpdateBanner()"
+                  >
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                  </button>
+                </div>
+              </div>
+            } @else if (state.UpdateSnapshot && state.UpdateSnapshot.status === 'store-upgrade-required') {
+              <div class="mj-desk-offline-banner" role="alert" data-testid="desktop-upgrade-required-banner">
+                <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                <span>
+                  Update required
+                  @if (state.UpdateSnapshot.minSupportedClientVersion) {
+                    <span> (minimum v{{ state.UpdateSnapshot.minSupportedClientVersion }})</span>
+                  }
+                  — Please download the latest desktop release.
+                </span>
+                @if (state.UpdateSnapshot.releaseNotesUrl) {
+                  <button
+                    type="button"
+                    class="mj-desk-banner-btn"
+                    data-testid="desktop-upgrade-download-btn"
+                    (click)="OnOpenUpdateReleaseNotes(state.UpdateSnapshot.releaseNotesUrl)"
+                  >
+                    Download Update
+                  </button>
+                }
+              </div>
+            }
+
             @if (state.IsOffline) {
               <div class="mj-desk-offline-banner" role="alert" data-testid="desktop-offline-banner">
                 <i class="fa-solid fa-wifi" aria-hidden="true"></i>
@@ -199,6 +253,65 @@ export type DesktopWindowSurfaceMode =
       overflow: hidden;
     }
 
+    .mj-desk-update-banner {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 7px 14px;
+      font-size: 12px;
+      background: var(--mj-status-info-bg);
+      border-bottom: 1px solid var(--mj-status-info-border);
+      color: var(--mj-status-info-text);
+      flex-shrink: 0;
+    }
+
+    .mj-desk-update-banner-text {
+      min-width: 0;
+      flex: 1;
+      font-weight: 500;
+    }
+
+    .mj-desk-update-banner-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .mj-desk-update-restart-btn {
+      height: 26px;
+      padding: 0 11px;
+      border-radius: 6px;
+      border: 1px solid var(--mj-brand-primary);
+      background: var(--mj-brand-primary);
+      color: var(--mj-brand-on-primary);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .mj-desk-update-restart-btn:hover {
+      background: var(--mj-brand-primary-hover);
+      border-color: var(--mj-brand-primary-hover);
+    }
+
+    .mj-desk-update-dismiss-btn {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--mj-status-info-text);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .mj-desk-update-dismiss-btn:hover {
+      background: var(--mj-bg-surface-hover);
+    }
+
     .mj-desk-offline-banner {
       display: flex;
       align-items: center;
@@ -244,6 +357,8 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
 
   private readonly subscriptions = new Subscription();
   private lastConnectionStatus: DesktopShellViewState['ConnectionStatus'] | null = null;
+  private lastReadyUpdateVersion: string | null = null;
+  public UpdateBannerDismissed = false;
   public LastControlAuditId: string | null = null;
 
   public ngOnInit(): void {
@@ -253,6 +368,13 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
       this.subscriptions.add(
         this.State$.subscribe((state) => {
           this.syncCompanionSummary(state);
+          if (state.UpdateSnapshot?.status === 'ready-to-apply') {
+            const targetVersion = state.UpdateSnapshot.targetVersion ?? '__ready__';
+            if (targetVersion !== this.lastReadyUpdateVersion) {
+              this.lastReadyUpdateVersion = targetVersion;
+              this.UpdateBannerDismissed = false;
+            }
+          }
           if (state.ConnectionStatus === 'connected' && this.lastConnectionStatus !== 'connected') {
             void this.ControlBridge.FlushAuditBuffer();
           }
@@ -293,6 +415,14 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
 
   public OnApplyUpdate(): void {
     void this.StateService.ApplyDesktopUpdate();
+  }
+
+  public OnDismissUpdateBanner(): void {
+    this.UpdateBannerDismissed = true;
+  }
+
+  public OnOpenUpdateReleaseNotes(url: string): void {
+    void this.StateService.OpenExternalUrl(url);
   }
 
   public OnStartVoiceCall(): void {

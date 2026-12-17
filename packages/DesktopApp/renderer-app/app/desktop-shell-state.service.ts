@@ -38,6 +38,7 @@ import {
   type DesktopBridgeAuthSessionChangedEvent,
   type DesktopBridgePkceStartRequest,
   type DesktopBridgePlatform,
+  type DesktopBridgePrimaryRoute,
   type DesktopBridgeUpdateSnapshot,
   type DesktopShellNavigateEvent,
 } from '@memberjunction/ng-auth-services';
@@ -136,6 +137,7 @@ export class DesktopShellStateService implements OnDestroy {
 
   private readonly stateSubject: BehaviorSubject<DesktopShellViewState>;
   private graphqlProvider: GraphQLDataProvider | null = null;
+  private suppressMainRouteSync = false;
   private readonly onlineHandler = (): void => this.handleOnlineStateChanged(true);
   private readonly offlineHandler = (): void => this.handleOnlineStateChanged(false);
   private readonly hashChangeHandler = (): void => this.applyHashRoute(window.location.hash);
@@ -257,6 +259,7 @@ export class DesktopShellStateService implements OnDestroy {
       ActiveSection: section,
       ActiveAppSlug: section === 'app' ? (appSlug ?? this.Snapshot.ActiveAppSlug) : null,
     });
+    void this.syncCurrentRouteToMain();
   }
 
   /** Selects a dashboard in the Dashboards workspace. */
@@ -266,6 +269,7 @@ export class DesktopShellStateService implements OnDestroy {
       SelectedDashboardId: dashboardId,
       SelectedDashboardCanEdit: this.computeCanEditDashboard(dashboardId, this.graphqlProvider, this.Snapshot.CurrentUser),
     });
+    void this.syncCurrentRouteToMain();
   }
 
   /** Selects an entity in the Data Explorer workspace, normalizing `recordId` via `CompositeKey`. */
@@ -276,16 +280,19 @@ export class DesktopShellStateService implements OnDestroy {
       SelectedEntityName: entityName,
       SelectedRecordId: normalizedRecordId,
     });
+    void this.syncCurrentRouteToMain();
   }
 
   /** Selects an artifact in the Artifacts workspace. */
   public SelectArtifact(artifactId: string | null): void {
     this.patchState({ ActiveSection: 'artifacts', SelectedArtifactId: artifactId });
+    void this.syncCurrentRouteToMain();
   }
 
   /** Selects a conversation in the Chat workspace. */
   public SelectConversation(conversationId: string | null): void {
     this.patchState({ ActiveSection: 'chat', SelectedConversationId: conversationId });
+    void this.syncCurrentRouteToMain();
   }
 
   /** Clears a staged Quick Summon composer draft once applied by `<mj-conversation-chat-area>`. */
@@ -506,7 +513,23 @@ export class DesktopShellStateService implements OnDestroy {
   }
 
   public async ApplyDesktopUpdate(): Promise<void> {
+    await this.syncCurrentRouteToMain(true);
     await this.bridge.ApplyUpdate();
+  }
+
+  public async CheckForDesktopUpdates(): Promise<DesktopBridgeUpdateSnapshot | null> {
+    const snap = await this.bridge.CheckForUpdates();
+    if (snap) {
+      this.patchState({ UpdateSnapshot: snap });
+    }
+    return snap;
+  }
+
+  public async OpenExternalUrl(url: string): Promise<boolean> {
+    if (!isSafeExternalBrowserUrl(url)) {
+      return false;
+    }
+    return this.desktopIntegration.OpenExternalUrl(url.trim());
   }
 
   public ngOnDestroy(): void {
@@ -840,26 +863,44 @@ export class DesktopShellStateService implements OnDestroy {
   }
 
   private applyDeepLinkIntent(intent: ParsedExplorerDesktopDeepLink): void {
-    switch (intent.Kind) {
-      case 'chat':
-        this.SelectConversation(intent.ConversationId);
-        return;
-      case 'dashboard':
-        if (intent.TearOff) {
-          // Tear-off deep links spawn an independent secondary window; keep main window navigation intact.
+    const prevSuppress = this.suppressMainRouteSync;
+    this.suppressMainRouteSync = true;
+    try {
+      switch (intent.Kind) {
+        case 'chat':
+          this.SelectConversation(intent.ConversationId);
           return;
-        }
-        this.SelectDashboard(intent.DashboardId);
-        return;
-      case 'record':
-        this.SelectEntity(intent.EntityName, intent.RecordId);
-        return;
-      case 'app':
-        this.SelectSection('app', intent.AppSlug);
-        return;
-      case 'approval':
-        this.SelectEntity('MJ: Approvals', intent.ApprovalId);
-        return;
+        case 'dashboard':
+          if (intent.TearOff) {
+            // Tear-off deep links spawn an independent secondary window; keep main window navigation intact.
+            return;
+          }
+          this.SelectDashboard(intent.DashboardId);
+          return;
+        case 'record':
+          this.SelectEntity(intent.EntityName, intent.RecordId);
+          return;
+        case 'app':
+          this.SelectSection('app', intent.AppSlug);
+          return;
+        case 'approval':
+          this.SelectEntity('MJ: Approvals', intent.ApprovalId);
+          return;
+      }
+    } finally {
+      this.suppressMainRouteSync = prevSuppress;
+    }
+  }
+
+  private async syncCurrentRouteToMain(force = false): Promise<void> {
+    if ((!force && this.suppressMainRouteSync) || !this.bridge.IsElectron || this.Snapshot.IsTearOffWindow) {
+      return;
+    }
+    const { Route, Params } = buildMainRouteSyncDescriptor(this.Snapshot);
+    try {
+      await this.desktopIntegration.NotifyRouteChanged(Route, Params);
+    } catch {
+      // Non-fatal: never block user navigation or update application if IPC sync fails.
     }
   }
 
@@ -1086,6 +1127,68 @@ async function deleteMetadataIndexedDb(): Promise<void> {
 function isLoopbackHost(hostname: string): boolean {
   const lower = hostname.toLowerCase();
   return lower === 'localhost' || lower === '127.0.0.1' || lower === '[::1]';
+}
+
+function isSafeExternalBrowserUrl(rawUrl: string): boolean {
+  if (typeof rawUrl !== 'string') {
+    return false;
+  }
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return false;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol === 'https:') {
+    return true;
+  }
+  return parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname);
+}
+
+function buildMainRouteSyncDescriptor(state: DesktopShellViewState): {
+  readonly Route: DesktopBridgePrimaryRoute;
+  readonly Params?: Record<string, string | number | boolean | null>;
+} {
+  if (state.ActiveSection === 'dashboards') {
+    return {
+      Route: 'dashboards',
+      ...(state.SelectedDashboardId ? { Params: { DashboardId: state.SelectedDashboardId } } : {}),
+    };
+  }
+  if (state.ActiveSection === 'app') {
+    return {
+      Route: 'explorer',
+      ...(state.ActiveAppSlug ? { Params: { AppSlug: state.ActiveAppSlug } } : {}),
+    };
+  }
+  if (state.ActiveSection === 'explorer' || state.ActiveSection === 'artifacts') {
+    const params: Record<string, string | number | boolean | null> = {};
+    if (state.SelectedEntityName) {
+      params.EntityName = state.SelectedEntityName;
+    }
+    if (state.SelectedRecordId) {
+      params.RecordKey = state.SelectedRecordId;
+    }
+    return {
+      Route: 'explorer',
+      ...(Object.keys(params).length > 0 ? { Params: params } : {}),
+    };
+  }
+  if (state.ActiveSection === 'livekit') {
+    const params: Record<string, string | number | boolean | null> = { VoiceSessionActive: true };
+    if (state.SelectedConversationId) {
+      params.ChatConversationId = state.SelectedConversationId;
+    }
+    return { Route: 'chat', Params: params };
+  }
+  return {
+    Route: 'chat',
+    ...(state.SelectedConversationId ? { Params: { ChatConversationId: state.SelectedConversationId } } : {}),
+  };
 }
 
 function validateRestoredTokenTransport(targetUrl: string, sessionOriginServerUrl?: string): string | null {
