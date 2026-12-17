@@ -585,7 +585,7 @@ export function CollapseTimedMediaChunks(chunks: readonly ContentChunkSeedInput[
             StartMs: c.StartMs ?? null,
             EndMs: c.EndMs ?? null,
             ...(c.HeadingPath != null ? { HeadingPath: c.HeadingPath } : {}),
-            ...(c.Text.trim().length > 0 ? { Text: c.Text.trim() } : {}),
+            ...(c.Text.trim().length > 0 ? { Text: c.Text } : {}),
         }));
 
         const startValues = members

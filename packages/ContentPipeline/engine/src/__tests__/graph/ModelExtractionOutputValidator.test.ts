@@ -837,6 +837,73 @@ describe('ValidateModelExtractionOutput — evidence grounding', () => {
         expect(second.Concepts[0].Citations[0].Evidence).toBe(sentinel);
     });
 
+    it('resolves chunk-relative StartOffset/EndOffset for combined timed-media transcripts via MediaChunkRanges.Text', () => {
+        const chunk0Text = 'Welcome to the quarterly town hall.';
+        const chunk1Text = 'All enterprise renewal discounts require VP Finance approval before signature.';
+        const combinedTranscript = `[0ms-30000ms] ${chunk0Text}\n[30000ms-60000ms] ${chunk1Text}`;
+        const quote = 'enterprise renewal discounts require VP Finance approval';
+
+        const result = ValidateModelExtractionOutput(
+            {
+                concepts: [
+                    {
+                        name: 'Enterprise Renewal Discount Policy',
+                        conceptType: 'Policy',
+                        description: 'VP Finance signs off on enterprise renewal discounts.',
+                        evidenceQuote: quote,
+                    },
+                ],
+                edges: [
+                    {
+                        sourceName: 'Enterprise Renewal Discount Policy',
+                        sourceEntityName: GRAPH_CONCEPTS_ENTITY_NAME,
+                        edgeTypeName: 'SourcedFrom',
+                        targetName: 'chunk-1',
+                        targetEntityName: 'MJ: Content Item Chunks',
+                        targetRecordId: 'chunk-1',
+                    },
+                ],
+            },
+            baseContext({
+                SectionText: combinedTranscript,
+                SectionTextIsChunkText: false,
+                AllowedChunkIDs: ['chunk-media-0', 'chunk-media-1'],
+                MediaChunkRanges: [
+                    { ChunkID: 'chunk-media-0', StartMs: 0, EndMs: 30_000, Text: chunk0Text },
+                    { ChunkID: 'chunk-media-1', StartMs: 30_000, EndMs: 60_000, Text: chunk1Text },
+                ],
+                EdgeTypeRules: [
+                    {
+                        EdgeTypeName: 'SourcedFrom',
+                        IsDirected: true,
+                        AllowedSources: [GRAPH_CONCEPTS_ENTITY_NAME],
+                        AllowedTargets: ['MJ: Content Item Chunks'],
+                    },
+                ],
+            }),
+        );
+
+        expect(result.Edges).toHaveLength(1);
+        expect(result.Edges[0].TargetRecordID).toBe('chunk-media-1');
+        const edgeEvidence = result.Edges[0].Attributes?.[EDGE_EVIDENCE_ATTRIBUTE_KEY] as {
+            Status: string;
+            StartOffset: number | null;
+            EndOffset: number | null;
+        };
+        expect(edgeEvidence.Status).toBe('Exact');
+        expect(chunk1Text.slice(edgeEvidence.StartOffset!, edgeEvidence.EndOffset!)).toBe(quote);
+        expect('SourceText' in edgeEvidence).toBe(false);
+        expect('Quote' in edgeEvidence).toBe(false);
+        // Concept citation also resolves to chunk-media-1 with chunk-relative offsets.
+        expect(result.Concepts[0].Citations[0].ChunkID).toBe('chunk-media-1');
+        expect(
+            chunk1Text.slice(
+                result.Concepts[0].Citations[0].Evidence!.StartOffset!,
+                result.Concepts[0].Citations[0].Evidence!.EndOffset!,
+            ),
+        ).toBe(quote);
+    });
+
     it('is stable when its own output is validated again (the persister re-validates)', () => {
         const context = baseContext({ SectionText: SECTION_TEXT });
         const first = ValidateModelExtractionOutput(conceptPayload('Expansion invoices are billed quarterly in arrears', 0.95), context);

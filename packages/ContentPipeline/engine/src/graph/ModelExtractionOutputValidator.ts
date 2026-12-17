@@ -113,9 +113,10 @@ export interface ModelExtractionValidationContext {
     readonly ChunkAliasToID?: Readonly<Record<string, string>>;
     /**
      * Optional timed chunk ranges for this section so edges targeting `chunk-N` or `section:current`
-     * with an explicit `startMs`/`endMs` range resolve to the matching timed chunk (Findings 153, 167).
+     * with an explicit `startMs`/`endMs` range resolve to the matching timed chunk (Findings 153, 167)
+     * and evidence quotes can resolve chunk-relative offsets into each timed chunk's `Text`.
      */
-    readonly MediaChunkRanges?: readonly Pick<MediaChunkRange, 'ChunkID' | 'StartMs' | 'EndMs'>[];
+    readonly MediaChunkRanges?: readonly Pick<MediaChunkRange, 'ChunkID' | 'StartMs' | 'EndMs' | 'Text'>[];
     readonly HeadingPath: string | null;
     readonly AuthorityTier: SynthesizedGraphConcept['AuthorityTier'];
     readonly AuthorityTierID: string | null;
@@ -320,27 +321,42 @@ export function ValidateModelExtractionOutput(
             }
         }
     }
-    const edgesWithEvidence = inheritConceptEvidence(validatedEdges, conceptsWithBoundParents);
-    const conceptsWithResolvedCitations =
-        sourcedChunkByConceptKey.size === 0
-            ? conceptsWithBoundParents
-            : conceptsWithBoundParents.map((concept) => {
-                  const targetChunkID =
-                      sourcedChunkByConceptKey.get(normalizeLabel(concept.Name)) ??
-                      (concept.ExistingConceptID
-                          ? sourcedChunkByConceptKey.get(normalizeLabel(concept.ExistingConceptID))
-                          : undefined);
-                  if (!targetChunkID || concept.Citations.length === 0 || concept.Citations[0].ChunkID === targetChunkID) {
-                      return concept;
-                  }
-                  return {
-                      ...concept,
-                      Citations: [
-                          { ...concept.Citations[0], ChunkID: targetChunkID },
-                          ...concept.Citations.slice(1),
-                      ],
-                  };
-              });
+    const conceptsWithResolvedCitations = conceptsWithBoundParents.map((concept) => {
+        if (concept.Citations.length === 0) {
+            return concept;
+        }
+        const targetChunkID =
+            sourcedChunkByConceptKey.get(normalizeLabel(concept.Name)) ??
+            (concept.ExistingConceptID ? sourcedChunkByConceptKey.get(normalizeLabel(concept.ExistingConceptID)) : undefined) ??
+            concept.Citations[0].ChunkID;
+        const resolvedEvidence = concept.Citations[0].Evidence
+            ? resolveChunkRelativeEvidence(
+                  concept.Citations[0].Evidence,
+                  'MJ: Content Item Chunks',
+                  targetChunkID,
+                  context.MediaChunkRanges,
+              )
+            : undefined;
+        if (targetChunkID === concept.Citations[0].ChunkID && resolvedEvidence === concept.Citations[0].Evidence) {
+            return concept;
+        }
+        return {
+            ...concept,
+            Citations: [
+                {
+                    ...concept.Citations[0],
+                    ChunkID: targetChunkID,
+                    ...(resolvedEvidence ? { Evidence: resolvedEvidence } : {}),
+                },
+                ...concept.Citations.slice(1),
+            ],
+        };
+    });
+    const edgesWithEvidence = inheritConceptEvidence(
+        validatedEdges,
+        conceptsWithResolvedCitations,
+        context.MediaChunkRanges,
+    );
 
     return {
         Concepts: conceptsWithResolvedCitations,
@@ -360,6 +376,7 @@ export function ValidateModelExtractionOutput(
 function inheritConceptEvidence(
     edges: readonly SynthesizedGraphEdge[],
     concepts: readonly SynthesizedGraphConcept[],
+    mediaChunkRanges?: readonly Pick<MediaChunkRange, 'ChunkID' | 'StartMs' | 'EndMs' | 'Text'>[],
 ): SynthesizedGraphEdge[] {
     const evidenceByConcept = new Map<string, ExtractionEvidence>();
     for (const concept of concepts) {
@@ -380,8 +397,45 @@ function inheritConceptEvidence(
         }
         const conceptName = stripConceptPrefix(edge.SourceRecordID) ?? edge.SourceRecordID;
         const evidence = evidenceByConcept.get(normalizeLabel(conceptName));
-        return evidence ? { ...edge, Attributes: EvidenceEdgeAttributes(evidence) } : edge;
+        if (!evidence) {
+            return edge;
+        }
+        const resolved = resolveChunkRelativeEvidence(evidence, edge.TargetEntityName, edge.TargetRecordID, mediaChunkRanges);
+        return { ...edge, Attributes: EvidenceEdgeAttributes(resolved) };
     });
+}
+
+/**
+ * When a combined multi-chunk audio/video transcript (`SectionTextIsChunkText: false`) produced
+ * null offsets against the combined transcript, re-aligns the quote against the specific target
+ * timed chunk's own `Text` (from `MediaChunkRanges`) so timed-media edges still carry permission-safe
+ * chunk-relative `[StartOffset, EndOffset)` highlights.
+ */
+function resolveChunkRelativeEvidence(
+    evidence: ExtractionEvidence,
+    targetEntityName: string,
+    targetRecordID: string | null | undefined,
+    mediaChunkRanges?: readonly Pick<MediaChunkRange, 'ChunkID' | 'StartMs' | 'EndMs' | 'Text'>[],
+): ExtractionEvidence {
+    if (
+        (evidence.StartOffset != null && evidence.EndOffset != null) ||
+        evidence.Status === 'NotFound' ||
+        evidence.Status === 'NotProvided' ||
+        !evidence.Quote ||
+        !targetRecordID ||
+        !mediaChunkRanges ||
+        mediaChunkRanges.length === 0 ||
+        normalizeLabel(targetEntityName) !== 'mj: content item chunks'
+    ) {
+        return evidence;
+    }
+    const targetNorm = normalizeLabel(targetRecordID);
+    const range = mediaChunkRanges.find((r) => normalizeLabel(r.ChunkID) === targetNorm && typeof r.Text === 'string' && r.Text.length > 0);
+    if (!range?.Text) {
+        return evidence;
+    }
+    const aligned = AlignEvidenceQuote(evidence.Quote, range.Text, true);
+    return aligned.StartOffset != null && aligned.EndOffset != null ? aligned : evidence;
 }
 
 function hasOwnQuote(edge: SynthesizedGraphEdge): boolean {
@@ -760,10 +814,13 @@ function validateSingleEdge(
         }
     }
 
-    const evidence = checkEvidence(item.evidenceQuote ?? item.EvidenceQuote, context, `Edge '${edgeTypeName}'`, notices);
-    if (evidence && evidence.Status === 'NotFound' && context.RejectUngroundedEvidence) {
-        return ungroundedRejectionReason(evidence);
+    const rawEvidence = checkEvidence(item.evidenceQuote ?? item.EvidenceQuote, context, `Edge '${edgeTypeName}'`, notices);
+    if (rawEvidence && rawEvidence.Status === 'NotFound' && context.RejectUngroundedEvidence) {
+        return ungroundedRejectionReason(rawEvidence);
     }
+    const evidence = rawEvidence
+        ? resolveChunkRelativeEvidence(rawEvidence, targetEndpoint.EntityName, targetEndpoint.RecordID, context.MediaChunkRanges)
+        : undefined;
 
     return {
         EdgeTypeName: rule ? rule.EdgeTypeName : edgeTypeName,
@@ -785,9 +842,9 @@ function validateSingleEdge(
  * Deliberately omits verbatim `SourceText` and `Quote` so source text retains the exact read
  * permissions of `MJ: Content Item Chunks`: readers resolve the passage by loading the cited
  * chunk under their own permissions and slicing `[StartOffset, EndOffset)`.
- * Note: for combined multi-chunk audio/video transcripts (`SectionTextIsChunkText: false`),
- * offsets are intentionally `null`, so those edges omit verbatim highlights until chunk-relative
- * media offsets are recorded.
+ * For combined multi-chunk audio/video transcripts (`SectionTextIsChunkText: false`), chunk-relative
+ * offsets are resolved against each target timed chunk's `MediaChunkRanges[].Text` when available;
+ * offsets stay `null` only if the quote spans across chunk boundaries or has no per-chunk text.
  */
 export interface StoredEdgeEvidenceAttributes {
     readonly Status: ExtractionEvidence['Status'];

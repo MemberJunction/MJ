@@ -97,29 +97,34 @@ export class SectionSummaryStage extends BasePipelineStage {
         if ('Outcome' in gate) {
             return gate.Outcome;
         }
-
         const item = await this.loadItemOutline(gate.ItemID, context);
         const sectionCheck = this.resolveFirstChunkSection(item, gate.ChunkID);
         if ('Outcome' in sectionCheck) {
             return sectionCheck.Outcome;
         }
+        return this.summarizeResolvedSection(record, item, sectionCheck.Section, context);
+    }
 
+    /** Resolve config, validate length, invoke the configured summarizer, and record columns/extensions. */
+    private async summarizeResolvedSection(
+        record: WorkingRecord,
+        item: ItemOutline,
+        section: DocumentOutlineSection,
+        context: StageContext,
+    ): Promise<StageOutcome> {
         const contentSourceID = item.ContentSourceID ?? record.GetExtension<string>('Pipeline', 'contentSourceID') ?? null;
         const settings = await this.resolveConfig(record, contentSourceID, context);
-        const sectionText = sectionCheck.Section.ChunkIDs.map((id) => item.Rows.Get(id)?.Text ?? '').join('\n\n').trim();
+        const sectionText = section.ChunkIDs.map((id) => item.Rows.Get(id)?.Text ?? '').join('\n\n').trim();
         const readyCheck = this.checkSectionReadyForModel(sectionText, settings, context);
         if (readyCheck) {
             return readyCheck;
         }
-
         const summarizer = this.resolveSummarizer(settings.SummarizerKey);
-        const request = this.buildSummaryRequest(item, sectionCheck.Section, sectionText, settings, contentSourceID, context);
+        const request = this.buildSummaryRequest(item, section, sectionText, settings, contentSourceID, context);
         const invoked = await this.invokeSummarizer(summarizer, request, context);
-        if ('Outcome' in invoked) {
-            return invoked.Outcome;
-        }
-
-        return this.recordSummaryResult(record, sectionCheck.Section, summarizer, invoked.Result, context);
+        return 'Outcome' in invoked
+            ? invoked.Outcome
+            : this.recordSummaryResult(record, section, summarizer, invoked.Result, context);
     }
 
     /** Gate aborted runs, already-summarized chunks, and unsaved records before touching the DB. */

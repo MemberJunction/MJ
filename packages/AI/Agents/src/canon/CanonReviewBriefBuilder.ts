@@ -307,38 +307,57 @@ function escapeHighlightMarkdown(text: string): string {
 }
 
 /**
+ * Clips `Before`, `Match`, and `After` to fit within `maxExcerptChars` while preserving as much
+ * balanced surrounding context around `Match` as the budget allows.
+ */
+function budgetHighlightWindow(
+    before: string,
+    match: string,
+    after: string,
+    maxExcerptChars: number,
+): { Before: string; Match: string; After: string } {
+    if (maxExcerptChars <= 0) {
+        return { Before: before, Match: match, After: after };
+    }
+    if (match.length > maxExcerptChars) {
+        return { Before: '', Match: `${match.slice(0, Math.max(1, maxExcerptChars - 1)).trimEnd()}…`, After: '' };
+    }
+    const remaining = maxExcerptChars - match.length;
+    if (before.length + after.length <= remaining) {
+        return { Before: before, Match: match, After: after };
+    }
+    const half = Math.floor(remaining / 2);
+    const beforeBudget = Math.min(before.length, Math.max(half, remaining - after.length));
+    const afterBudget = Math.min(after.length, remaining - beforeBudget);
+    const clippedBefore =
+        before.length > beforeBudget
+            ? beforeBudget <= 1
+                ? ''
+                : `…${before.slice(before.length - (beforeBudget - 1)).trimStart()}`
+            : before;
+    const clippedAfter =
+        after.length > afterBudget
+            ? afterBudget <= 1
+                ? ''
+                : `${after.slice(0, afterBudget - 1).trimEnd()}…`
+            : after;
+    return { Before: clippedBefore, Match: match, After: clippedAfter };
+}
+
+/**
  * Renders a located evidence passage on one line with the supporting quote in bold, honoring
  * `maxExcerptChars` across the combined `Before + Match + After` text and escaping Markdown
  * asterisks in all three segments.
  */
 function renderHighlightMarkdown(highlight: CanonReviewBriefEvidenceHighlight, maxExcerptChars: number): string {
     const oneLine = (text: string) => text.replace(/\s+/g, ' ');
-    let before = oneLine(highlight.Before).trimStart();
-    let match = oneLine(highlight.Match).trim();
-    let after = oneLine(highlight.After).trimEnd();
-
-    if (maxExcerptChars > 0) {
-        if (match.length > maxExcerptChars) {
-            match = `${match.slice(0, Math.max(1, maxExcerptChars - 1)).trimEnd()}…`;
-            before = '';
-            after = '';
-        } else {
-            const remaining = maxExcerptChars - match.length;
-            if (before.length + after.length > remaining) {
-                const half = Math.floor(remaining / 2);
-                const beforeBudget = Math.min(before.length, Math.max(half, remaining - after.length));
-                const afterBudget = Math.min(after.length, remaining - beforeBudget);
-                if (before.length > beforeBudget) {
-                    before = beforeBudget <= 1 ? '' : `…${before.slice(before.length - (beforeBudget - 1)).trimStart()}`;
-                }
-                if (after.length > afterBudget) {
-                    after = afterBudget <= 1 ? '' : `${after.slice(0, afterBudget - 1).trimEnd()}…`;
-                }
-            }
-        }
-    }
-
-    return `${escapeHighlightMarkdown(before)}**${escapeHighlightMarkdown(match)}**${escapeHighlightMarkdown(after)} _(evidence ${highlight.Status.toLowerCase()} match)_`;
+    const windowed = budgetHighlightWindow(
+        oneLine(highlight.Before).trimStart(),
+        oneLine(highlight.Match).trim(),
+        oneLine(highlight.After).trimEnd(),
+        maxExcerptChars,
+    );
+    return `${escapeHighlightMarkdown(windowed.Before)}**${escapeHighlightMarkdown(windowed.Match)}**${escapeHighlightMarkdown(windowed.After)} _(evidence ${highlight.Status.toLowerCase()} match)_`;
 }
 
 function truncateExcerpt(excerpt: string, maxChars: number): string {
