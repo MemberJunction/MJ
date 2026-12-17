@@ -341,6 +341,15 @@ describe('Admin redesign metadata & zero-loss structural guards', () => {
         // UI test labs removed from production System & Dev
         expect(sysSrc).not.toContain('GridWidthLabInspector');
         expect(sysSrc).not.toContain('TabStripLabInspector');
+
+        // Every Admin container enforces its nav item authorization before rendering.
+        expect(readFileSync(resolve(ADMIN_DIR, 'admin-overview-resource.component.ts'), 'utf8')).toContain("RequiredAuthorizationName = 'Admin: Overview'");
+        expect(readFileSync(resolve(ADMIN_DIR, 'admin-analytics-audit.component.ts'), 'utf8')).toContain("RequiredAuthorizationName = 'Admin: Analytics'");
+        expect(idSrc).toContain("RequiredAuthorizationName = 'Admin: Identity & Access'");
+        expect(sysSrc).toContain("RequiredAuthorizationName = 'Admin: System & Dev'");
+        expect(readFileSync(resolve(ADMIN_DIR, 'admin-monitoring.component.ts'), 'utf8')).toContain("RequiredAuthorizationName = 'Admin: System & Dev'");
+        expect(readFileSync(resolve(ADMIN_DIR, 'admin-dev-tools-resource.component.ts'), 'utf8')).toContain("RequiredAuthorizationName = 'Admin: System & Dev'");
+        expect(readFileSync(resolve(ADMIN_DIR, 'admin-data-schema.component.ts'), 'utf8')).toContain("RequiredAuthorizationName = 'Admin: System & Dev'");
     });
 
     it('uses Users terminology (never Members), fluid wide viewports, and UserInfoEngine persistence', () => {

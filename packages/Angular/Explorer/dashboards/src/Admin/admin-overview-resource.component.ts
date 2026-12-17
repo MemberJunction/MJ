@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnDestroy, OnIni
 import { CompositeKey, Metadata } from '@memberjunction/core';
 import { DashboardEngine, MJDashboardEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { UserHasNavItemAuthorization } from '@memberjunction/ng-base-application';
 import { DashboardNavRequestEvent } from '@memberjunction/ng-dashboard-viewer';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { Subscription } from 'rxjs';
@@ -28,12 +29,17 @@ import {
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class AdminOverviewResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
+    public readonly RequiredAuthorizationName = 'Admin: Overview';
     public DashboardId: string | null = null;
     public IsLoading = true;
     public IsRefreshingMetrics = false;
     public LoadError: string | null = null;
     public WindowDays: UsageWindowDays = 30;
     public readonly WindowOptions: ReadonlyArray<UsageWindowDays> = [7, 30, 90];
+
+    public get IsAuthorized(): boolean {
+        return UserHasNavItemAuthorization(this.RequiredAuthorizationName, this.ProviderToUse);
+    }
 
     public Snapshot: AdminUsageSnapshot | null = null;
     public HealthReport: InstanceHealthReportModel | null = null;
@@ -88,6 +94,14 @@ export class AdminOverviewResourceComponent extends BaseResourceComponent implem
 
     public override ngOnInit(): void {
         super.ngOnInit();
+        if (!this.IsAuthorized) {
+            this.DashboardId = null;
+            this.IsLoading = false;
+            this.LoadError = 'You do not have permission to view Admin Overview.';
+            this.NotifyLoadComplete();
+            this.cdr.markForCheck();
+            return;
+        }
         const paramWindow = this.parseWindowParam(this.GetQueryParams()['window']);
         const savedWindow = this.loadSavedWindow();
         const initialWindow = paramWindow ?? savedWindow ?? this.analytics.WindowDays$.value;
@@ -117,6 +131,7 @@ export class AdminOverviewResourceComponent extends BaseResourceComponent implem
     }
 
     protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        if (!this.IsAuthorized) return;
         const paramWindow = this.parseWindowParam(params['window']);
         if (paramWindow && paramWindow !== this.WindowDays) {
             this.WindowDays = paramWindow;
@@ -133,6 +148,7 @@ export class AdminOverviewResourceComponent extends BaseResourceComponent implem
     }
 
     public SetWindow(days: UsageWindowDays): void {
+        if (!this.IsAuthorized) return;
         this.WindowDays = days;
         this.analytics.SetWindowDays(days);
         this.persistWindow(days);
@@ -211,6 +227,7 @@ export class AdminOverviewResourceComponent extends BaseResourceComponent implem
     }
 
     public async Refresh(): Promise<void> {
+        if (!this.IsAuthorized) return;
         await Promise.all([this.resolveDashboard(true), this.loadMetrics(true)]);
     }
 

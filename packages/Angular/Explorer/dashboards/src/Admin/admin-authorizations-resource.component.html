@@ -211,7 +211,7 @@
                                                     </button>
                                                 </td>
                                                 <td class="admin-authz__rule-desc">
-                                                    {{ grant.Type === 'Allow' ? 'Grants access to this authorization and children' : 'Explicitly blocks access (overrides inherited Allow)' }}
+                                                    {{ grant.Type === 'Allow' ? 'Grants access to this authorization and children' : 'Denies access at this authorization (inherited parent Allow may still apply for server checks)' }}
                                                 </td>
                                                 <td class="admin-authz__col-actions">
                                                     @if (CanDeleteRoleGrant) {

@@ -25,6 +25,7 @@ export class AdminAnalyticsAuditComponent extends BaseAdminContainerComponent im
     public readonly ContainerTitle = 'Analytics & Audit';
     public readonly ContainerIcon = 'fa-solid fa-chart-column';
     public readonly ContainerSubtitle = 'Persistent user adoption, content access, AI spend attribution, and audit logs';
+    public override readonly RequiredAuthorizationName = 'Admin: Analytics';
 
     public override ShowWindowControls = true;
 
@@ -72,6 +73,10 @@ export class AdminAnalyticsAuditComponent extends BaseAdminContainerComponent im
     private readonly subs = new Subscription();
 
     public override async ngOnInit(): Promise<void> {
+        if (!this.IsAuthorized) {
+            await super.ngOnInit();
+            return;
+        }
         const paramWindow = this.parseWindowParam(this.GetQueryParams()['window']);
         const savedWindow = this.loadSavedWindow();
         const initialWindow = paramWindow ?? savedWindow ?? this.analytics.WindowDays$.value;

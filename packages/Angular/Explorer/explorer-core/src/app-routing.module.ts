@@ -21,7 +21,7 @@ import {
 import { LogError, Metadata, StartupManager, IMetadataProvider, IsNewEntityRecordUrlId, NEW_RECORD_VALUES_QUERY_PARAM, CompositeKey } from '@memberjunction/core';
 import { SharedService, SYSTEM_APP_ID, RECORDS_RESOURCE_TYPE, RecordTabQueryParams, FindMovedNavItem } from '@memberjunction/ng-shared';
 import { DetachedRouteHandle, RouteReuseStrategy } from '@angular/router';
-import { ApplicationManager, TabService } from '@memberjunction/ng-base-application';
+import { ApplicationManager, TabService, UserHasNavItemAuthorization } from '@memberjunction/ng-base-application';
 import { MJGlobal, MJEventType } from '@memberjunction/global';
 import { firstValueFrom, filter, take } from 'rxjs';
 
@@ -521,11 +521,18 @@ export class ResourceResolver implements Resolve<void> {
       // Find the nav item by label (case-insensitive), consulting MOVED_NAV_ITEMS if renamed/moved
       let targetApp = app;
       let targetAppName = appName;
-      let navItem = navItems.find(item =>
+      let movedQueryParams: Record<string, string> | undefined;
+      const directMatch = navItems.find(item =>
         item.Label?.trim().toLowerCase() === navItemName.trim().toLowerCase()
       );
+      let navItem = directMatch;
 
-      if (!navItem) {
+      if (directMatch) {
+        if (!UserHasNavItemAuthorization(directMatch.AuthorizationName, md)) {
+          LogError(`User is not authorized to open nav item ${navItemName} in app ${appName}`);
+          return;
+        }
+      } else {
         const incomingSection = typeof route.queryParams?.['section'] === 'string' ? route.queryParams['section'] : undefined;
         const moved = FindMovedNavItem(app.Name, navItemName, undefined, incomingSection);
         if (moved) {
@@ -546,9 +553,14 @@ export class ResourceResolver implements Resolve<void> {
               item.Label?.trim().toLowerCase() === moved.ToNavItem.trim().toLowerCase()
             );
             if (movedCandidate) {
+              if (!UserHasNavItemAuthorization(movedCandidate.AuthorizationName, md)) {
+                LogError(`User is not authorized to open moved nav item ${moved.ToNavItem} in app ${movedApp.Name}`);
+                return;
+              }
               targetApp = movedApp;
               targetAppName = movedApp.Name;
               navItem = movedCandidate;
+              movedQueryParams = moved.ToQueryParams;
             }
           }
         }
@@ -570,6 +582,9 @@ export class ResourceResolver implements Resolve<void> {
 
       // Queue tab request via TabService
       // Build configuration - include DriverClass for Custom resource types
+      const effectiveQueryParams = movedQueryParams
+        ? { ...movedQueryParams, ...(route.queryParams || {}) }
+        : route.queryParams;
       const config: any = {
         route: navItem.Route,
         resourceType: navItem.ResourceType,
@@ -578,7 +593,7 @@ export class ResourceResolver implements Resolve<void> {
         appId: targetApp.ID,
         navItemName: navItem.Label,
         ...(navItem.Configuration || {}),
-        queryParams: route.queryParams
+        queryParams: effectiveQueryParams
       };
 
       // For Custom resource types, include the DriverClass

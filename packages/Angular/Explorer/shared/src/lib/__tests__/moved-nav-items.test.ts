@@ -660,4 +660,44 @@ describe('Admin redesign moved nav items and retargetTab resource updates', () =
     expect(queryBrowser?.Move.ToApplication).toBe('Data Explorer');
     expect(queryBrowser?.Move.ToNavItem).toBe('Queries');
   });
+
+  it('drops a saved legacy tab instead of keeping its old driverClass when the user lacks access to the moved destination', async () => {
+    // Admin app where System & Dev is hidden from this user (filtered out by GetNavItems).
+    const adminWithoutSystemDev = application(ADMIN_ID, 'Admin', [
+      { Label: 'Overview', Icon: 'fa-solid fa-gauge', ResourceType: 'Custom', DriverClass: 'AdminOverviewResource', isDefault: true },
+    ]);
+    const { service, manager } = createService([adminWithoutSystemDev]);
+    loadWorkspace(manager, [{
+      id: 'tab-monitoring',
+      applicationId: ADMIN_ID,
+      title: 'Monitoring',
+      resourceTypeId: '',
+      resourceRecordId: '',
+      isPinned: false,
+      sequence: 0,
+      configuration: {
+        resourceType: 'Custom',
+        driverClass: 'AdminMonitoring',
+        appName: 'Admin',
+        appId: ADMIN_ID,
+        navItemName: 'Monitoring',
+      },
+    }]);
+
+    expect(await service.RetargetMovedNavItemTabs()).toBe(1);
+    expect(manager.GetTab('tab-monitoring')).toBeUndefined();
+    expect(manager.GetConfiguration()?.tabs).toEqual([]);
+  });
+
+  it('does not open a moved nav item via SwitchToApp when the destination nav item is hidden from the user', async () => {
+    const adminWithoutSystemDev = application(ADMIN_ID, 'Admin', [
+      { Label: 'Overview', Icon: 'fa-solid fa-gauge', ResourceType: 'Custom', DriverClass: 'AdminOverviewResource', isDefault: true },
+    ]);
+    const { service, manager, setActiveApp } = createService([adminWithoutSystemDev]);
+
+    await service.SwitchToApp(ADMIN_ID, 'Monitoring');
+
+    expect(setActiveApp).not.toHaveBeenCalled();
+    expect(manager.GetConfiguration()?.tabs).toEqual([]);
+  });
 });

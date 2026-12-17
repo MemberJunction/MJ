@@ -20,11 +20,14 @@ export class AdminSystemDevComponent extends BaseAdminContainerComponent impleme
     public readonly ContainerTitle = 'System & Dev';
     public readonly ContainerIcon = 'fa-solid fa-heart-pulse';
     public readonly ContainerSubtitle = 'Health probes, telemetry, governance limits, metadata overrides, and developer tools';
+    public override readonly RequiredAuthorizationName = 'Admin: System & Dev';
 
     private readonly healthService = inject(HealthObservatoryService);
 
     public override async ngOnInit(): Promise<void> {
-        void this.loadProbeBadge();
+        if (this.IsAuthorized) {
+            void this.loadProbeBadge();
+        }
         await super.ngOnInit();
     }
 

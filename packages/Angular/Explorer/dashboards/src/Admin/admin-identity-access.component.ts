@@ -18,6 +18,7 @@ export class AdminIdentityAccessComponent extends BaseAdminContainerComponent {
     public readonly ContainerTitle = 'Identity & Access';
     public readonly ContainerIcon = 'fa-solid fa-shield-halved';
     public readonly ContainerSubtitle = 'Users, roles, authorizations, security center, credentials, and API keys';
+    public override readonly RequiredAuthorizationName = 'Admin: Identity & Access';
 
     public readonly Sections: AdminSection[] = [
         {

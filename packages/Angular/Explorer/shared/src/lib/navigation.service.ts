@@ -1437,6 +1437,9 @@ export class NavigationService implements OnDestroy {
     const incomingSection = typeof queryParams?.['section'] === 'string' ? queryParams['section'] : undefined;
     const moved = await this.resolveMovedNavItem(appId, navItemName, undefined, incomingSection);
     if (moved) {
+      if (!moved.TargetNavItem) {
+        return;
+      }
       const mergedParams = moved.ToQueryParams
         ? { ...moved.ToQueryParams, ...(queryParams ?? {}) }
         : queryParams;
@@ -1677,6 +1680,16 @@ export class NavigationService implements OnDestroy {
     for (const [tabId, moved] of movedTabs) {
       const tab = tabs.find(t => t.id === tabId);
       if (!tab || !this.isTabOfNavItem(tab, moved.ApplicationId, moved.NavItemName)) {
+        continue;
+      }
+      if (!moved.Target.TargetNavItem) {
+        // Destination nav item is unavailable to this user (e.g., filtered out by authorization):
+        // drop the stale saved tab instead of keeping its former driver class.
+        tabs = tabs.filter(t => t.id !== tabId);
+        if (activeTabId === tabId) {
+          activeTabId = tabs[0]?.id ?? null;
+        }
+        changed++;
         continue;
       }
       const existing = tabs.find(t => t.id !== tabId && this.isTabOfNavItem(t, moved.Target.AppId, moved.Target.NavItemName));

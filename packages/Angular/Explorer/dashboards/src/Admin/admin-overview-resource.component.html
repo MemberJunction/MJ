@@ -2,9 +2,11 @@
     @if (LoadError) {
         <div class="admin-overview__fallback">
             <mj-alert Variant="warning">{{ LoadError }}</mj-alert>
-            <button type="button" mjButton variant="secondary" size="sm" (click)="Refresh()">
-                <i class="fa-solid fa-rotate-right" aria-hidden="true"></i> Retry
-            </button>
+            @if (IsAuthorized) {
+                <button type="button" mjButton variant="secondary" size="sm" (click)="Refresh()">
+                    <i class="fa-solid fa-rotate-right" aria-hidden="true"></i> Retry
+                </button>
+            }
         </div>
     } @else if (DashboardId) {
         <ng-template #overviewTitle>

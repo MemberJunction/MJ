@@ -87,6 +87,16 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
     public abstract readonly ContainerIcon: string;
     public abstract readonly ContainerSubtitle: string;
     public abstract readonly Sections: AdminSection[];
+    /**
+     * Optional `MJ: Authorizations` name required to render this container.
+     * Checked before any child section is instantiated.
+     */
+    public readonly RequiredAuthorizationName?: string;
+
+    /** True when the signed-in user holds `RequiredAuthorizationName` (or none is required). */
+    public get IsAuthorized(): boolean {
+        return UserHasNavItemAuthorization(this.RequiredAuthorizationName, this.ProviderToUse);
+    }
 
     @ViewChild('contentHost', { read: ViewContainerRef, static: true })
     protected contentHost!: ViewContainerRef;
@@ -169,6 +179,13 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
 
     public override async ngOnInit(): Promise<void> {
         super.ngOnInit();
+        if (!this.IsAuthorized) {
+            this.LoadError = 'You do not have permission to access this area.';
+            this.IsLoading = false;
+            this.NotifyLoadComplete();
+            this.cdr.markForCheck();
+            return;
+        }
         this.loadRailPreferences();
 
         // super.ngOnInit() delivers a deep link's params through OnQueryParamsChanged before they
@@ -210,6 +227,9 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
 
     /** Sections the signed-in user is authorized to see and navigate to (preserving tree children). */
     public get VisibleSections(): AdminSection[] {
+        if (!this.IsAuthorized) {
+            return [];
+        }
         return this.filterAuthorizedSections(this.Sections);
     }
 
@@ -344,6 +364,7 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
 
     /** Called by the framework on browser back/forward + deep-link entry. */
     protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        if (!this.IsAuthorized) return;
         const section = params['section'];
         if (!section) return;
         const target = this.findSection(section);
@@ -392,6 +413,9 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
     // ---------- protected ----------
 
     private async selectSection(section: AdminSection, syncUrl: boolean): Promise<void> {
+        if (!this.IsAuthorized || !UserHasNavItemAuthorization(section.authorizationName, this.ProviderToUse)) {
+            return;
+        }
         // If a parent branch without its own direct source was resolved (e.g. via deep link),
         // redirect cleanly to its first child and expand the branch.
         if (!section.source && section.children?.length) {
