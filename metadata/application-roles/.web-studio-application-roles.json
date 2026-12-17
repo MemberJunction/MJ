@@ -1,0 +1,35 @@
+[
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Web Studio",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "CanAccess": true,
+      "CanAdmin": true
+    },
+    "primaryKey": {
+      "ID": "CBE8CF2A-7C87-4F01-95E5-CCEE474EE1C2"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Web Studio",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "CanAccess": true,
+      "CanAdmin": true
+    },
+    "primaryKey": {
+      "ID": "7C1E4FBE-7C96-403A-B0E4-C293731926A5"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Web Studio",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "CanAccess": true,
+      "CanAdmin": false
+    },
+    "primaryKey": {
+      "ID": "892A25CD-B83C-42A7-88CC-E4EDBA659A29"
+    }
+  }
+]

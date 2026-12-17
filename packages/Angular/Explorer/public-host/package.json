@@ -27,6 +27,7 @@
   "author": "",
   "license": "BUSL-1.1",
   "dependencies": {
+    "@memberjunction/public-pages-core": "6.3.0-edge.5",
     "@memberjunction/theme-engine": "6.3.0-edge.5",
     "tslib": "^2.8.1"
   },

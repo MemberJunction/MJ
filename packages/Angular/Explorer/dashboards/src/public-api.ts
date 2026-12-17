@@ -300,6 +300,25 @@ export { UserRoutinesResourceComponent, LoadUserRoutinesResource } from './UserR
 export * from './video-studio-dashboards.module';
 export * from './VideoStudio';
 
+// Pages app — compose, preview, version and publish public pages (MJ Pages)
+export * from './pages-dashboards.module';
+export { PagesResourceComponent, LoadPagesResource, PAGES_PUBLISH_ACTION_NAME } from './Pages/pages-resource.component';
+export * from './Pages/pages-agent-context';
+
+// Web Studio app — Brand Kits, Split Tests and Visitors (its Pages tab is PagesResourceComponent above)
+export * from './web-studio-dashboards.module';
+export { BrandKitsResourceComponent } from './WebStudio/brand-kits-resource.component';
+export { SplitTestsResourceComponent } from './WebStudio/split-tests-resource.component';
+export { VisitorsResourceComponent, type InspectedVisitor } from './WebStudio/visitors-resource.component';
+// NOTE: the Brand Kit view model (BrandKitAssetCard, PolicyCell, BuildPaletteAudit, …), the split-test
+// analytics / charts / data loader, and the <mj-brand-kit-overview> / <mj-split-test-analytics> widgets
+// moved to @memberjunction/ng-pages — import them from there (no cross-package re-exports).
+export * from './WebStudio/brand-kits-agent-context';
+export * from './WebStudio/split-tests-agent-context';
+export * from './WebStudio/visitors-agent-context';
+export * from './WebStudio/visitors-view-model';
+export * from './WebStudio/web-studio-agent-helpers';
+
 // Chief of Staff app: one resource component per nav item
 export { BaseChiefOfStaffPage, type ChiefOfStaffClientTool } from './ChiefOfStaff/chief-of-staff-page-base';
 export { ChiefOfStaffOverviewComponent, LoadChiefOfStaffOverview } from './ChiefOfStaff/chief-of-staff-overview.component';

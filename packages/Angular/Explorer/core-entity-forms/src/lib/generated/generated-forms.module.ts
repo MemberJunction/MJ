@@ -412,6 +412,7 @@ import { MJOutputFormatTypeFormComponent } from "./Entities/MJOutputFormatType/m
 import { MJPageDomainFormComponent } from "./Entities/MJPageDomain/mjpagedomain.form.component";
 import { MJPageFormComponent } from "./Entities/MJPage/mjpage.form.component";
 import { MJPageVersionFormComponent } from "./Entities/MJPageVersion/mjpageversion.form.component";
+import { MJPageWidgetTypeFormComponent } from "./Entities/MJPageWidgetType/mjpagewidgettype.form.component";
 import { MJPermissionDomainFormComponent } from "./Entities/MJPermissionDomain/mjpermissiondomain.form.component";
 import { MJPhoneNumberFormComponent } from "./Entities/MJPhoneNumber/mjphonenumber.form.component";
 import { MJPrincipalGroupMemberFormComponent } from "./Entities/MJPrincipalGroupMember/mjprincipalgroupmember.form.component";
@@ -675,6 +676,7 @@ declarations: [
     MJEntityFormComponent,
     MJIntegrationSourceTypeFormComponent,
     MJMLEvaluationProtocolFormComponent,
+    MJPageWidgetTypeFormComponent,
     MJScopedPromptPartFormComponent,
     MJSearchScopePermissionFormComponent,
     MJSignatureRequestFormComponent,

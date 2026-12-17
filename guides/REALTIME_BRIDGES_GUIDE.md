@@ -24,9 +24,9 @@ not build a second realtime stack; a bridge is just a driver that supplies the m
 - [`/guides/REALTIME_CO_AGENTS_GUIDE.md`](REALTIME_CO_AGENTS_GUIDE.md) — the realtime engine the bridge
   plugs into (the `Realtime` agent type, `IRealtimeSession`, channels, sessions, the janitor pattern
   bridges copy).
-- [`packages/AI/BridgeBase/README.md`](../packages/AI/BridgeBase/README.md) — the base package
+- [`packages/AI/RealtimeBridge/Base/README.md`](../packages/AI/RealtimeBridge/Base/README.md) — the base package
   (`@memberjunction/ai-bridge-base`).
-- [`packages/AI/Bridge/README.md`](../packages/AI/Bridge/README.md) — the server package
+- [`packages/AI/RealtimeBridge/Server/README.md`](../packages/AI/RealtimeBridge/Server/README.md) — the server package
   (`@memberjunction/ai-bridge-server`).
 
 ---
@@ -40,21 +40,23 @@ not build a second realtime stack; a bridge is just a driver that supplies the m
 5. [The Transport Seam](#5-the-transport-seam)
 6. [Turn-Taking](#6-turn-taking)
 7. [Entity Invariants](#7-entity-invariants)
-8. [Join Methods & Agent Identity (Planned)](#8-join-methods--agent-identity-planned)
+8. [Join Methods & Agent Identity](#8-join-methods--agent-identity)
 9. [Multi-party (LiveKit + multiple agents)](#9-multi-party-livekit--multiple-agents)
-10. [Roadmap / Phase Status](#10-roadmap--phase-status)
+10. [Room Observation, Intervention & Interaction Lifecycle Audit](#10-room-observation-intervention--interaction-lifecycle-audit)
+11. [Human Handoff & Structured `HandoffContext`](#11-human-handoff--structured-handoffcontext)
+12. [Platform Coverage & Implementation Status](#12-platform-coverage--implementation-status)
 
 ---
 
 ## 1. What a Bridge Is
 
-A bridge is a **media transport + (planned) channel contributor** that connects the realtime agent
-engine to an external endpoint. Concretely it is a driver class (`LoopbackBridge` today; `ZoomBridge`,
-`TwilioBridge`, … as drivers land) that:
+A bridge is a **media transport + channel contributor** that connects the realtime agent
+engine to an external endpoint. Concretely it is a driver class (`LoopbackBridge`, `LiveKitBridge`, `ZoomBridge`,
+`TeamsBridge`, `TwilioBridge`, …) that:
 
 - **carries bidirectional media** — audio, video, screen, full duplex; nothing is audio-specific; and
-- (planned, Phase 2) **contributes channels** — the platform's native surfaces (hand-raise, roster,
-  whiteboard) routed through MJ's existing channel plane.
+- **contributes channels** — platform surfaces (such as Meeting Controls: hand-raise, roster, speaking timer)
+  routed through MJ's existing server channel plane.
 
 The single biggest design win is **reuse**. The realtime session contract `IRealtimeSession` (in
 `@memberjunction/ai`) is already media-agnostic — its `SendInput(chunk)` is *what the agent hears* and
@@ -66,7 +68,7 @@ that pipe.
 > `invoke-target-agent` delegation, and session/run tracking all come from the **one** core producer,
 > `RealtimeClientSessionService.PrepareRealtimeSessionParams`, which the bridge *consumes* (see
 > `BaseAgent.StartBridgeRealtimeSession`). A bridge that re-implements any of that is drift — exactly what
-> the convergence in [`plans/realtime/realtime-core-host-convergence.md`](../plans/realtime/realtime-core-host-convergence.md)
+> the convergence in [`plans/complete/realtime/realtime-core-host-convergence.md`](../plans/complete/realtime/realtime-core-host-convergence.md)
 > removed (and what `ai-agents/src/__tests__/realtime-convergence-drift.test.ts` guards). What a bridge DOES
 > own: media transport (audio/video/screen) and any **host-specific** UX tools, injected via
 > `RealtimeSessionRunnerDeps.ExtraTools`/`ExecuteTool` — never baked into core. So the agent is the *same
@@ -94,13 +96,13 @@ The session is the existing `AIAgentSession`. A bridge is an **attachment** to i
 record, one lifecycle, one transcript path — whether the media plane is a browser, a Zoom room, or a
 phone line.
 
-### A bridge is also a channel contributor (forward reference)
+### A bridge is also a channel contributor
 
-Beyond media, a bridge is *also* a contributor of **channels** — the platform's native tool +
-signaling vocabulary (hand-raise, roster, native whiteboard) routed through MJ's existing channel
-plane. That server-side channel plane is **planned (Phase 2)** and is not in the shipped code; see
-[§10](#10-roadmap--phase-status). This guide documents the media transport + capability + turn-taking +
-entity layers that **have** shipped (Phase 0/1).
+Beyond media, a bridge also contributes **channels** — the platform's native tool +
+signaling vocabulary (hand-raise, roster, speaking/mute controls) routed through MJ's existing channel
+plane (`IBridgeChannelHost` / `RealtimeChannelServerHost`). This guide documents the shipped media
+transport, capability gating, greeting suppression, turn-taking, observation/intervention, human handoff,
+and entity layers.
 
 ---
 
@@ -213,7 +215,7 @@ erDiagram
 |---|---|---|
 | `MJ: AI Bridge Providers` | `MJAIBridgeProviderEntity` | The platform registry. Holds `Name`, `DriverClass` (the `ClassFactory` key), `Status`, and `SupportedFeatures` (the typed JSON capability blob, accessed via `SupportedFeaturesObject`). |
 | `MJ: AI Bridge Agent Identities` | `MJAIBridgeAgentIdentityEntity` | Which agents are reachable where — `IdentityType` (`Email` / `PhoneNumber` / `AccountID`) + `IdentityValue`, per agent, per provider. |
-| `MJ: AI Bridge Provider Channels` | `MJAIBridgeProviderChannelEntity` | The provider→`AIAgentChannel` junction (`IsDefault`, `Sequence`) — which channels a provider contributes (consumed by the planned Phase 2 channel plane). |
+| `MJ: AI Bridge Provider Channels` | `MJAIBridgeProviderChannelEntity` | The provider→`AIAgentChannel` junction (`IsDefault`, `Sequence`) — which channels a provider contributes to the server channel plane. |
 | `MJ: AI Agent Session Bridges` | `MJAIAgentSessionBridgeEntity` | The transport attachment to an `AIAgentSession`. The lifecycle state machine (`Status`), direction, join method, turn mode, platform handles, `HostInstanceID`. |
 | `MJ: AI Agent Session Bridge Participants` | `MJAIAgentSessionBridgeParticipantEntity` | One row per participant on the call (the diarization map), including the agent bot itself (`IsAgent = 1`). |
 
@@ -251,7 +253,7 @@ export interface IBridgeProviderFeatures {
 ```
 
 > Interactive surfaces (hand-raise, in-meeting chat, native whiteboard) are deliberately **not**
-> features here — they are **channels** the bridge contributes (planned Phase 2). This interface is
+> features here — they are **channels** the bridge contributes through `IBridgeChannelHost`. This interface is
 > transport/media capabilities only.
 
 In bridge code, `IBridgeProviderFeatures` is available as a documented type alias from
@@ -347,6 +349,36 @@ public OnMedia(handler: (frame: BridgeMediaFrame) => void): void {
 `applyContext(ctx)` (a protected helper) captures the provider's `SupportedFeatures` and name onto the
 instance so `RequireFeature` and capability-error messages work. **Call it first in `Connect`.**
 
+For asynchronous connection readiness, `BaseRealtimeBridge` exposes `IsReady`, `ReadinessState` (`'pending' | 'ready' | 'failed'`), and
+`WaitForReady(timeoutMs?: number, signal?: AbortSignal): Promise<void>` backed by `BridgeReadinessGate`
+(`packages/AI/RealtimeBridge/Base/src/readiness-gate.ts`). **Driver lifecycle obligation (backward-compatible
+with existing custom subclasses):** `BaseRealtimeBridge` starts in `'pending'` readiness (`IsReady === false`),
+and `AIBridgeEngine.evaluateRoomOccupancy` only triggers immediate empty-room teardown when
+`ReadinessState === 'failed'` (so legacy custom subclasses that do not yet call the readiness helpers stay
+`'pending'` and retain the normal 15 s empty-room grace behavior). Concrete drivers should still bracket
+`Connect`, `Disconnect`, and endpoint-ended handlers with the protected generation-guarded helpers
+`beginConnectAttempt()`, `completeConnectAttempt(generation)`, and `endConnectAttempt(reason?, generation?)`
+(or `markReady()`, `failReady(error)`):
+
+- Call `const generation = this.beginConnectAttempt()` at the top of `Connect` (the **only** lifecycle
+  hook that resets readiness back to `'pending'`).
+- Call `this.completeConnectAttempt(generation)` when `Connect` finishes; if it returns `false`
+  (because `Disconnect` or an endpoint-ended signal intervened), throw a `'superseded by disconnect'`
+  error from `Connect` rather than returning success.
+- Call `this.endConnectAttempt(error, generation)` in `Connect`'s `catch` block so a superseded
+  attempt cannot clobber a newer `Connect` attempt.
+- Call `this.endConnectAttempt(reason)` in `Disconnect` and endpoint-ended callbacks; it moves both
+  `'pending'` and `'ready'` gates to `'failed'` (with a `'disconnected'` error on post-ready teardown)
+  so any pending or subsequent `WaitForReady()` call rejects deterministically until a new `Connect`
+  starts.
+
+Callers awaiting `WaitForReady(timeoutMs, signal)` resolve immediately once ready, wait asynchronously
+while `Connect` is in flight, and reject cleanly with timer and `AbortSignal` listener cleanup on
+timeout expiration, abort cancellation, connect failure, or pre/post-ready disconnect. Every shipping
+bridge family (`BaseTelephonyBridge`, `BaseDetachedMediaBridge` / `OpenAISipBridge`, `LoopbackBridge`,
+`LiveKitBridge`, and the meeting bridges `ZoomBridge`, `TeamsBridge`, `SlackBridge`,
+`DiscordBridge`, `GoogleMeetBridge`, and `WebexBridge`) wires this readiness lifecycle consistently.
+
 ### Step 3 — Override only the capability-gated virtuals your platform supports
 
 Each optional method throws `BridgeCapabilityNotSupportedError` by default. Override the ones your
@@ -379,10 +411,19 @@ methods to return a single synthetic agent participant.
 @RegisterClass(BaseRealtimeBridge, LOOPBACK_BRIDGE_DRIVER_CLASS)   // 'LoopbackBridge'
 export class LoopbackBridge extends BaseRealtimeBridge {
     public async Connect(ctx: RealtimeBridgeContext): Promise<BridgeConnectResult> {
-        this.applyContext(ctx);
-        this.connected = true;
-        this.participantHandler?.([LoopbackBridge.AGENT_PARTICIPANT]);   // emit initial roster
-        return { BotParticipantId: 'loopback-agent', ExternalConnectionId: `loopback:${ctx.Address || 'in-memory'}` };
+        const generation = this.beginConnectAttempt();
+        try {
+            this.applyContext(ctx);
+            this.connected = true;
+            this.participantHandler?.([LoopbackBridge.AGENT_PARTICIPANT]);   // emit initial roster
+            if (!this.completeConnectAttempt(generation)) {
+                throw new Error('LoopbackBridge connection attempt was superseded by disconnect');
+            }
+            return { BotParticipantId: 'loopback-agent', ExternalConnectionId: `loopback:${ctx.Address || 'in-memory'}` };
+        } catch (err) {
+            this.endConnectAttempt(err instanceof Error ? err : new Error(String(err)), generation);
+            throw err;
+        }
     }
 
     public SendMedia(track: BridgeMediaTrackKind, frame: BridgeMediaFrame): void {
@@ -407,10 +448,14 @@ export class LoopbackBridge extends BaseRealtimeBridge {
 ```
 
 Telephony/recording features stay off, so those virtual base methods keep throwing — the loopback
-driver documents the capability-gating contract by example. A real driver (e.g. `ZoomBridge`, **planned
-Phase 3**) lives in its own package or the server package and overrides the diarization + (for
-telephony, planned Phase 6) DTMF/transfer methods, translating between the platform's media SDK and
-`BridgeMediaFrame`.
+driver documents the capability-gating contract by example. Concrete meeting drivers (`ZoomBridge`,
+`TeamsBridge`, `GoogleMeetBridge`, `WebexBridge`, `SlackBridge`, `DiscordBridge`) and telephony drivers
+(`BaseTelephonyBridge`, `TwilioBridge`, `VonageBridge`, `RingCentralBridge`, `OpenAISipBridge`) live under
+`packages/AI/RealtimeBridge/Providers/` and `packages/AI/RealtimeBridge/Server/`, overriding the diarization
+and telephony methods their platforms support while translating between platform SDK frames and
+`BridgeMediaFrame`. Bridge configuration bags across `@memberjunction/ai-bridge-base` and
+`@memberjunction/telephony-adapters` (`BuildTelephonyCallConfiguration`, `CallEndObserverSdk`,
+`TeamsMeetingsService`) use the closed JSON types `BridgeConfigurationValue` / `BridgeConfigurationRecord`.
 
 ### Media-track translation & diarization
 
@@ -513,6 +558,27 @@ the row to `Disconnected` with the `CloseReason`. Both start and stop are **idem
 session this process no longer holds still reconciles the durable row (`markBridgeDisconnected` treats
 an already-terminal row as success).
 
+### Greeting inbound audio suppression (`SuppressInboundAudioDuringGreeting`)
+
+When an outbound call or room greeting plays at session start, early caller speech or line noise can trigger
+spurious turn-taking or interrupt the model before it finishes introducing itself. `StartBridgeSessionParams.SuppressInboundAudioDuringGreeting`
+(`GreetingInboundSuppressionOptions`) lets hosts shield the greeting window generically in `AIBridgeEngine`:
+
+- **`Mode: 'drop' | 'buffer'`** — `'drop'` (default) discards inbound `audio-in` frames while the window is
+  active; `'buffer'` queues inbound `audio-in` frames in FIFO order (capped at `MaxBufferedFrames`, default
+  `DEFAULT_GREETING_BUFFER_MAX_FRAMES = 500`) and flushes them in order to `IRealtimeSession.SendInput` when
+  suppression releases.
+- **Deterministic release & failsafe** — Suppression releases on the model's final assistant transcript, on
+  explicit `AIBridgeEngine.CompleteGreetingSuppression(sessionBridgeID)`, on session teardown, or
+  unconditionally when the hard-max failsafe timer (`MaxDurationMs`, default
+  `DEFAULT_GREETING_SUPPRESSION_MAX_MS = 15_000`) fires.
+- **Readiness sequencing & recovery** — When `GreetingInstructions` or `OnTriggerGreeting` is supplied, the
+  engine awaits optional `IRealtimeSession.WaitForReady?(ReadyTimeoutMs, signal)` (default
+  `DEFAULT_GREETING_READY_TIMEOUT_MS = 10_000`) before triggering the greeting. If the underlying model
+  session drops and recovers while the greeting window is still active, the engine awaits the replacement
+  session's `WaitForReady?` and re-triggers the greeting (bounded by `MAX_MODEL_RECOVERY_ATTEMPTS = 1`). Once
+  the greeting window closes or times out, subsequent model recoveries never re-trigger the greeting.
+
 ### `HostInstanceID` + the janitor
 
 Every bridge row is stamped with `HostInstanceID` (from an **injected** `IHostInstanceIdentity` — the
@@ -528,8 +594,8 @@ its own; the host's janitor calls `ReconcileOrphans`.
 
 ## 5b. The Channel Plane — a bridge contributes channels
 
-A bridge is not only a media pipe; it is also a **channel contributor** (§4b of the architecture).
-`AIBridgeEngine` wires the Phase 2 server-side channel plane (`RealtimeChannelServerHost` +
+A bridge is not only a media pipe; it is also a **channel contributor**.
+`AIBridgeEngine` wires the server-side channel plane (`RealtimeChannelServerHost` +
 `MeetingControlsChannelServer`, both in `@memberjunction/ai-agents`) to a bridged session **generically**
 — without the bridge-server engine depending on the heavy agents package.
 
@@ -635,9 +701,7 @@ private wireTurnTaking(active: ActiveBridgeSession): void {
 
 `applyTurnDecision` acts behind the injected `IRealtimeSession`: `Speak` requests a spoken update (via
 `RequestSpokenUpdate` when the provider supports it; otherwise the inbound media already reached the
-model and it responds on its own turn). `PostToChat` is a documented hook for the **Phase 2** bridge-chat
-channel (the wiring is complete; a chat-capable channel consumes it once the server-side channel plane
-lands). `Silent` does nothing.
+model and it responds on its own turn). `PostToChat` is a documented hook for bridge-chat channels. `Silent` does nothing.
 
 ---
 
@@ -655,7 +719,7 @@ resurface a pre-existing quirk on an untouched field).
 | `MJAIBridgeAgentIdentityEntityServer` | (1) **`(ProviderID, IdentityValue)` is unique** (case-insensitive, cross-record `RunView` self-excluded on update) — two agents reachable at the same address on the same provider would make inbound routing ambiguous. (2) **`IdentityValue` shape matches `IdentityType`** — `Email` looks like an email, `PhoneNumber` is E.164-ish digits; `AccountID` is opaque (`ValidateIdentityValueFormat`). |
 | `MJAIBridgeProviderChannelEntityServer` | **`(ProviderID, ChannelID)` is unique** — defense-in-depth + friendly message over the DB `UQ_AIBridgeProviderChannel` constraint (turns a raw SQL unique violation into a clear, field-attributed validation message). |
 | `MJAIAgentSessionBridgeEntityServer` | Cross-field coherence the DB CHECKs can't express: (1) **Outbound needs a target** — `Direction='Outbound'` requires an `Address` or `ExternalConnectionID`. (2) **`Connected` ⇒ `ConnectedAt` set; terminal ⇒ `DisconnectedAt` set.** (3) **`CloseReason` only on terminal status** (a reason on an active bridge is a hard failure; a terminal bridge *missing* a reason is a **warning**, so the janitor/error paths aren't blocked from persisting). All intra-row → no DB round trips. |
-| `MJAIAgentSessionBridgeParticipantEntityServer` | **At most one `IsAgent = 1` participant per bridge** — a bridge is one agent's connection into one room (multiple agents = multiple bridges, [§9](#9-multi-party-planned)); two bot participants would confuse diarization and the self-echo gate. The DB can't express a filtered-unique index, so a cross-record `RunView` (gated on dirty, self-excluded) enforces it. |
+| `MJAIAgentSessionBridgeParticipantEntityServer` | **At most one `IsAgent = 1` participant per bridge** — a bridge is one agent's connection into one room (multiple agents = multiple bridges, [§9](#9-multi-party-livekit--multiple-agents)); two bot participants would confuse diarization and the self-echo gate. The DB can't express a filtered-unique index, so a cross-record `RunView` (gated on dirty, self-excluded) enforces it. |
 
 ---
 
@@ -668,7 +732,7 @@ recorded in `AIAgentSessionBridge.JoinMethod`:
   `JoinMethod` is `'OnDemand'`.
 - **Scheduled** (`ScheduledJoin`) — a `Scheduled` bridge fires at the meeting start time (see the
   `ScheduledBridgeRunner` below).
-- **Invite / Calendar** (`InviteJoin`) — *the headline UX, now built (Phase 4).* The agent gets a real
+- **Invite / Calendar** (`InviteJoin`) — *the headline UX.* The agent gets a real
   mailbox/calendar identity **in the customer's own tenant** (`AIBridgeAgentIdentity` with
   `IdentityType = 'Email'`). Organizers invite `sage@customer.com` like a person; the `CalendarWatcher`
   matches the invite to the identity and creates a `Scheduled` bridge that joins at start. The same
@@ -746,7 +810,7 @@ bridge. Everything below the host is platform-free and tested with mocks.
 
 ## 9. Multi-party (LiveKit + multiple agents)
 
-*Emergent property of the bridge — **shipped (Phase 7 core)**.* Multi-party is **not** a separate build.
+*Emergent property of the bridge.* Multi-party is **not** a separate build.
 The conferencing platform (or the MJ-native LiveKit room) *is* the shared room — it already does the SFU,
 the mixing, the multi-party media plane.
 
@@ -765,7 +829,19 @@ are multi-party media transports — so LiveKit is "*another bridge, not a speci
 
 - `LiveKitBridge` (`@RegisterClass(BaseRealtimeBridge, 'LiveKitBridge')`) is an ordinary
   `BaseRealtimeBridge` driver behind an injectable `ILiveKitRoomSdk` seam (production binds
-  `livekit-server-sdk` + a room client; tests inject `FakeLiveKitRoomSdk` — **24 tests, no network**).
+  `livekit-server-sdk` + a room client; tests inject `FakeLiveKitRoomSdk` — no network). It implements
+  `WaitForReady(timeoutMs?, signal?)` + `IsReady` across room join and initial roster refresh, failing
+  pending waiters cleanly on `Connect` rejection, `Disconnect`, or pre-ready `onDisconnected`.
+- **Greeting suppression & room-close self-termination (`LiveKitAgentRoomCoordinator`)**:
+  - `StartAgentRoomSessionParams.SuppressInboundAudioDuringGreeting` (overriding
+    `Host.SuppressInboundAudioDuringGreeting` when both are set) propagates the greeting suppression policy
+    into `AIBridgeEngine.StartBridgeSession`.
+  - When a LiveKit room ends — via `LiveKitBridge` disconnect (`onDisconnected` → immediate
+    `AIBridgeEngine.StopBridgeSession` with `BridgeDisconnectReason = 'HostEnded'`), a verified
+    `room_finished` webhook (`LiveKitWebhookParser.Parse`), or
+    `LiveKitAgentRoomCoordinator.Instance.HandleRoomClosed(roomName, reason)` — the coordinator cancels any
+    in-flight `StartAgentRoomSession` attempts, stops all active agent bridges for that room (deduplicating
+    concurrent stop calls), and clears tracked rosters and timers with no leaked handles.
 - `connect(roomUrl, token)` joins the room as a bot participant with an MJ-minted token. LiveKit does the
   **full** media set — audio/video/screen in+out — and **per-participant audio tracks**, so diarization
   is native (no extra mixer). Chat rides the LiveKit **data channel** (`sendDataMessage`). It contributes
@@ -921,44 +997,101 @@ also lets multi-agent turn-taking exclude agents from "a human addressed me" det
 
 ---
 
-## 10. Roadmap / Phase Status
+## 10. Room Observation, Intervention & Interaction Lifecycle Audit
 
-This guide documents **shipped** code (Phase 0 and Phase 1 core). Everything else is planned — honestly
-marked here and in the architecture plan.
+`@memberjunction/livekit-room-server` and `@memberjunction/telephony-adapters` provide domain-neutral
+primitives so authorized operators or supervisors can silently observe an active LiveKit room and optionally
+intervene (**whisper** or **barge**) without coupling core packages to contact-center role names:
 
-| Phase | Deliverable | Status |
+1. **Hidden observer tokens (`LiveKitTokenService`)** — `LiveKitTokenRole` includes `'observer'`.
+   `MintObserverToken(roomName, identity, name, options?: MintObserverTokenOptions)` (and
+   `MintTokenParams.Hidden`) maps `Hidden` onto LiveKit `VideoGrant.hidden` and defaults observer tokens to
+   `CanPublish: false` and `CanPublishData: false` unless explicitly promoted. Token metadata uses typed
+   `TokenMetadataMap` / `TokenMetadataValue` records.
+2. **Fail-closed observer authorization (`RoomAuthorizationService`)** — Downstream applications register an
+   authorization policy with `RegisterObserverAuthorizer(fn)` and evaluate `'observe' | 'whisper' | 'barge'`
+   requests via `AuthorizeRoomObservation(roomName, user, options?: AuthorizeRoomObservationOptions)`
+   (`RoomObservationAuthContext`, `RoomObservationAuthorizationResult`, `RoomObservationGrantedPermissions`).
+   When no authorizer is registered, `AuthorizeRoomObservation` **fails closed**.
+3. **Permission elevation & feature-gated track subscriptions (`LiveKitParticipantService`)**:
+   - `UpdateParticipantPermissions(UpdateParticipantPermissionsParams)` performs a read-merge-write
+     (`getParticipant`, falling back to `listParticipants`; failing closed if current permissions cannot
+     be read) and sends the full merged `ParticipantPermission` set to LiveKit's atomic
+     `updateParticipant` API so omitted flags (`canSubscribe`, `hidden`, etc.) are never zeroed — for
+     example promoting a silent observer to barge (`CanPublish: true, Hidden: false`) or demoting back
+     to silent observation (`CanPublish: false, Hidden: true`).
+   - `UpdateTrackSubscriptions(UpdateTrackSubscriptionsParams)` wraps `RoomServiceClient.updateSubscriptions`
+     to control per-track delivery (`Subscribe: true | false`) and **fails closed by default**
+     (`EnableSipWhisper: false`, opt-in only via `LIVEKIT_ENABLE_SIP_WHISPER === 'true'`) for SIP
+     participants (`TargetParticipantKind === 'sip'` or `LIVEKIT_PARTICIPANT_KIND_SIP`) and unverified
+     targets. Identity lookup via `listParticipants` uses strict case-sensitive matching and denies if any
+     case-colliding participant in the room is a SIP participant. **Whisper publish warning:** the
+     `LIVEKIT_ENABLE_SIP_WHISPER` gate only blocks `UpdateTrackSubscriptions` (unsubscribing a SIP caller);
+     granting `CanPublish: true` via `UpdateParticipantPermissions` immediately delivers the observer's
+     audio to **all** participants in the room (including SIP callers). When the gate is off, applications
+     MUST NOT grant publish permission for a whisper while a SIP caller is in the room. See
+     [`plans/complete/contact-center-core-voice-primitives/livekit-sip-whisper-spike.md`](../plans/complete/contact-center-core-voice-primitives/livekit-sip-whisper-spike.md)
+     for the live SIP verification checklist required before enabling `LIVEKIT_ENABLE_SIP_WHISPER`.
+4. **Structured interaction audit & operations metrics exclusion (`@memberjunction/telephony-adapters` &
+   `@memberjunction/ng-dashboards`)**:
+   - `InteractionLifecycleService.RecordObservationTransition` and `RecordRoomObservationTransition` audit
+     every observation, whisper, and barge transition (both permitted and denied) onto `MJ: Interaction Events`
+     with `Details.AuditCategory = 'RoomObservation'` (`ROOM_OBSERVATION_AUDIT_CATEGORY`) and
+     `Details.Transition`. To satisfy `CK_InteractionEvent_EventType`, transitions map onto `'Escalated'`
+     (`*Started`), `'Declined'` (`*Denied`), and `'Resumed'` (`ObservationEnded`, `WhisperEnded`,
+     `BargeEnded`). Consumers querying observation audit trails MUST filter on `Details.AuditCategory ===
+     'RoomObservation'` rather than `EventType` alone. Both helpers log via `LogError` and return `null` on
+     unresolved room or persistence failure.
+   - `CalculateOperationsMetrics` (`packages/Angular/Explorer/dashboards/src/TelephonyOperations/telephony-operations-agent-context.ts`)
+     filters out `AuditCategory === 'RoomObservation'` events so observer audit rows do not inflate transfer
+     or escalation counts.
+
+---
+
+## 11. Human Handoff & Structured `HandoffContext`
+
+`RoomHandoffEngine` (`@memberjunction/livekit-room-server`) moves an active conversation in a LiveKit room
+from an AI agent to a human console user, phone number, or another agent without tearing down the caller's
+room connection:
+
+- **Additive `HandoffContext`**: `HandoffRequest`, `HandoffOfferView`, `HandoffOfferRecord`,
+  `CreateOfferInput`, `StartRoomAgentRequest`, and `RoomHandoffEventDetails` accept an optional
+  `Context?: HandoffContext` containing only non-duplicative fields: `EscalationTrigger?`, `Verified?`,
+  `PersonID?`, `OrganizationID?`, and `ConversationID?`. Top-level `Summary` and `InteractionID` remain
+  directly on `HandoffRequest` and `HandoffOfferView` so they are never duplicated.
+- **Runtime transcript guard (`ValidateHandoffContext`)**: `RoomHandoffEngine.RequestHandoff`,
+  `HandoffOfferRegistry.Create`, `HumanHandoffResolver`, and `ParseReplicatedHandoffOfferUpdate` enforce
+  `ValidateHandoffContext`, which throws `HandoffContextValidationError` if `Context` contains raw
+  transcript arrays (top-level arrays or any array-valued field), duplicated `Summary`/`InteractionID`
+  keys, unsupported fields, or mismatched field types.
+- **GraphQL wire & client parity**: `HumanHandoffResolver` (`@memberjunction/server`) exposes optional
+  `Context?: HandoffContext` across `MyHandoffOffers`, `AcceptHandoffOffer`, `DeclineHandoffOffer`, and
+  the `HandoffOfferChanges` subscription. `GraphQLHandoffClient` (`@memberjunction/graphql-dataprovider`)
+  surfaces `Context` on `HandoffOfferInfo` and normalizes omitted or GraphQL-`null` `Context` payloads
+  backward-compatibly.
+- **Replication & persistence scope**: `RoomHandoffEngine.OnRemoteOfferChange` seeds
+  `HandoffOfferRegistry.RememberContext` on peer server instances (case-insensitive by offer ID, cleaned up
+  on `HANDOFF_OFFER_RETENTION_MS` during `Sweep`). Because `MJ: Interaction Offers` does not currently store
+  `Context` in a dedicated database column, `Context` is preserved across live DB reads and cross-instance
+  replication during an offer's lifetime, but is not recovered after a full process restart if a peer missed
+  the replication broadcast.
+
+---
+
+## 12. Platform Coverage & Implementation Status
+
+Summary of the shipped realtime bridge architecture and remaining deployment adapter bindings:
+
+| Capability Area | Deliverable | Status |
 |---|---|---|
-| **0 — Transport seam** | `BaseRealtimeBridge` media contract wired to `IRealtimeSession` (`OnMedia → SendInput`, `OnOutput → SendMedia`); `AIBridgeEngine` ↔ injected `IRealtimeSession`; `LoopbackBridge` proving an in-memory round-trip. | ✅ **Shipped** |
-| **1 — Schema + engines** | The 5-entity migration → CodeGen; `AIBridgeEngineBase` (cache) + `AIBridgeEngine` (composition, lifecycle, host registry, janitor `ReconcileOrphans`); capability-gated `BaseRealtimeBridge` + `BridgeCapabilityNotSupportedError`; `TurnTakingPolicy`; the `*EntityServer` invariants. | ✅ **Shipped** (provider seed metadata + the `Realtime: Advanced Bridge Controls` authorization pending) |
-| **2 — Server-side channel plane** | Dynamic tool-definition contribution into the runner's `ServerChannelTools` / `ExecuteServerChannelTool`, optional client surface, the `Meeting Controls` channel (roster / hand-raise queue / who's-speaking / timer → facilitator). The bridge ↔ channel-plane integration (`AIBridgeEngine` wires a session's channels generically via the optional `IBridgeChannelHost` + `BaseRealtimeBridge.GetMeetingControlsEventSource`) is shipped. | ✅ **Shipped** |
-| **3 — Zoom meeting bridge** | `ZoomBridge` (`@memberjunction/ai-bridge-zoom`): on-demand + scheduled join, audio in/out, diarized participants, participant mute + chat, and a Meeting Controls facilitator surface — all behind an injectable `IZoomMeetingSdk` seam (real-SDK binding is a deployment TODO via `SetSdkFactory`). First real platform, built + unit-tested with no network. | ✅ **Shipped** (real Zoom SDK adapter binding pending) |
-| **4 — Invite/calendar joins + agent identity** | `CalendarWatcher` ("invite the agent like a person") over an injectable `ICalendarSource` (Graph/Google stubs), `ResolveProviderFromJoinUrl`, `ScheduledBridgeRunner` (a janitor-style host hook starting due `Scheduled` bridges), and the `IAgentIdentityProvisioner` seam — all platform-free + unit-tested. Shared with inbound telephony. | ✅ **Shipped** (real calendar-API + provisioning admin-API binding pending — documented `TODO(production)` seams) |
-| **5 — Teams → Meet → Webex → Slack → Discord** | One minimal subclass per platform on the proven base. | 🔜 Planned |
-| **6 — Telephony: RingCentral → Twilio → Vonage** | `BaseTelephonyBridge` — outbound dial + inbound DID routing, DTMF, transfer. Same engine/session/turn-taking. | 🔜 Planned |
-| **7 — Multi-party** | `LiveKitBridge` (`@memberjunction/ai-bridge-livekit`) — the self-hosted MJ-native room (full A/V/screen, native per-participant diarization, data-channel chat) behind an injectable `ILiveKitRoomSdk` seam; `MultiAgentRoomCoordinator` (`@memberjunction/ai-bridge-server`) — floor arbitration (one agent speaks at a time) + facilitator override, loop-safe with passive turn-taking; additive `AIBridgeEngine.RegisterRoomParticipant`/`UnregisterRoomParticipant` hooks. Built + unit-tested with no network. | ✅ **Shipped (core)** (real LiveKit SDK adapter binding pending; runner-layer floor wiring around generation pending) |
-| **8 — Remote Browser channel** | `RemoteBrowserChannel` + `ContainerRunner` (any Playwright Docker image), screen-track out, control arbiter. | 🔜 Planned |
-| **9 — Native marketplace inclusion** | Per-platform "add the agent" apps. | 🔜 Planned |
-| **UI — Realtime dashboard + forms** | A `Realtime` section in the AI dashboard + custom `*Extended` forms + an AIAgent Realtime panel. | 🔜 Planned |
-
-```mermaid
-graph LR
-    P0["0 · Transport seam ✅"] --> P1["1 · Schema + engines ✅"]
-    P1 --> P2["2 · Channel plane"]
-    P2 --> P3["3 · Zoom ✅"]
-    P3 --> P4["4 · Invite/identity ✅"]
-    P3 --> P5["5 · Teams·Meet·Webex·Slack·Discord"]
-    P4 --> P6["6 · Telephony"]
-    P5 --> P7["7 · Multi-party + LiveKit ✅"]
-    P6 --> P7
-    P3 --> P8["8 · Remote Browser"]
-
-    style P0 fill:#2d5016,stroke:#1a5c3a,color:#fff
-    style P1 fill:#2d5016,stroke:#1a5c3a,color:#fff
-    style P2 fill:#2d5016,stroke:#1a5c3a,color:#fff
-    style P3 fill:#2d5016,stroke:#1a5c3a,color:#fff
-    style P4 fill:#2d5016,stroke:#1a5c3a,color:#fff
-    style P7 fill:#2d5016,stroke:#1a5c3a,color:#fff
-```
+| **Transport seam** | `BaseRealtimeBridge` media contract wired to `IRealtimeSession` (`OnMedia → SendInput`, `OnOutput → SendMedia`), `WaitForReady` / `BridgeReadinessGate`, `SuppressInboundAudioDuringGreeting`, `AIBridgeEngine` ↔ injected `IRealtimeSession`, `LoopbackBridge`. | ✅ **Shipped** |
+| **Schema + engines** | The 5-entity schema + CodeGen, `AIBridgeEngineBase` (cache) + `AIBridgeEngine` (composition, lifecycle, host registry, janitor `ReconcileOrphans`), capability-gated `BaseRealtimeBridge` + `BridgeCapabilityNotSupportedError`, `TurnTakingPolicy`, `*EntityServer` invariants. | ✅ **Shipped** |
+| **Server-side channel plane** | Dynamic tool-definition contribution into `RealtimeSessionRunner` (`ServerChannelTools` / `ExecuteServerChannelTool`), optional client surface, `MeetingControlsChannelServer` (roster / hand-raise / speaking / timer). | ✅ **Shipped** |
+| **Meeting bridge drivers** | `ZoomBridge`, `TeamsBridge`, `GoogleMeetBridge`, `WebexBridge`, `SlackBridge`, and `DiscordBridge` (`packages/AI/RealtimeBridge/Providers/*`) behind injectable SDK seams with `WaitForReady` readiness gating. | ✅ **Shipped** (production platform SDK adapters configured per deployment) |
+| **Telephony bridge drivers** | `BaseTelephonyBridge`, `BaseDetachedMediaBridge`, `OpenAISipBridge`, `TwilioBridge`, `VonageBridge`, `RingCentralBridge`, and `@memberjunction/telephony-adapters` (`TelephonyCallSessionStarter`, `LiveKitSipExtension`, `TeamsMeetingsExtension`, `InteractionLifecycleService`). | ✅ **Shipped** |
+| **Invite/calendar joins + identity** | `CalendarWatcher`, `ICalendarSource` (Graph/Google seams), `ResolveProviderFromJoinUrl`, `ScheduledBridgeRunner`, and `IAgentIdentityProvisioner`. | ✅ **Shipped** (real calendar/provisioning bindings supplied by host) |
+| **Multi-party, observation & handoff (LiveKit)** | `LiveKitBridge`, `MultiAgentRoomCoordinator`, `LiveKitAgentRoomCoordinator` (incl. room-close self-termination), `LiveKitTokenService` (incl. hidden observer tokens), `LiveKitParticipantService` (incl. fail-closed SIP whisper gate), `RoomAuthorizationService`, `RoomHandoffEngine` (`HandoffContext` + `ValidateHandoffContext`), `LiveKitEgressService` (composite, audio-only, per-track). | ✅ **Shipped** |
+| **Remote Browser channel** | `RemoteBrowserChannel` (`@memberjunction/remote-browser-server`, `@memberjunction/remote-browser-*`), screen-track out, control arbiter. | ✅ **Shipped** |
 
 ---
 
@@ -966,26 +1099,28 @@ graph LR
 
 | Concern | Where |
 |---|---|
-| Abstract driver, capability gating | `packages/AI/BridgeBase/src/base-realtime-bridge.ts` |
-| Metadata cache engine | `packages/AI/BridgeBase/src/ai-bridge-engine-base.ts` |
-| Media-track types | `packages/AI/BridgeBase/src/media-tracks.ts` |
-| Turn-taking policy | `packages/AI/BridgeBase/src/turn-taking-policy.ts` |
-| Capability error | `packages/AI/BridgeBase/src/capability-errors.ts` |
-| Server engine + transport seam + channel-plane wiring + janitor | `packages/AI/Bridge/src/ai-bridge-engine.ts` |
-| Bridge ↔ channel-plane seam (`IBridgeChannelHost`, `IBridgeMeetingControlsEventSource`) | `packages/AI/BridgeBase/src/channel-plane.ts` |
-| Worked minimal driver example | `packages/AI/Bridge/src/loopback-bridge.ts` |
-| Calendar watcher (invite → scheduled bridge) | `packages/AI/Bridge/src/calendar-watcher.ts` |
-| Calendar-API seam + Graph/Google stubs | `packages/AI/Bridge/src/calendar-source.ts` |
-| Join-URL → provider resolution (pure) | `packages/AI/Bridge/src/join-url-resolver.ts` |
-| Scheduled-bridge runner (host hook) | `packages/AI/Bridge/src/scheduled-bridge-runner.ts` |
-| Agent identity provisioning seam | `packages/AI/Bridge/src/identity-provisioner.ts` |
-| Zoom driver (first real platform) | `packages/AI/Providers/BridgeZoom/src/zoom-bridge.ts`, `zoom-sdk.ts`, `zoom-meeting-controls.ts` |
+| Abstract driver, capability gating | `packages/AI/RealtimeBridge/Base/src/base-realtime-bridge.ts` |
+| Readiness gate (timeout + `AbortSignal` cleanup) | `packages/AI/RealtimeBridge/Base/src/readiness-gate.ts` |
+| Metadata cache engine | `packages/AI/RealtimeBridge/Base/src/ai-bridge-engine-base.ts` |
+| Media-track types | `packages/AI/RealtimeBridge/Base/src/media-tracks.ts` |
+| Turn-taking policy | `packages/AI/RealtimeBridge/Base/src/turn-taking-policy.ts` |
+| Capability error | `packages/AI/RealtimeBridge/Base/src/capability-errors.ts` |
+| Server engine, transport seam, greeting suppression, channel-plane wiring & janitor | `packages/AI/RealtimeBridge/Server/src/ai-bridge-engine.ts` |
+| Bridge ↔ channel-plane seam (`IBridgeChannelHost`, `IBridgeMeetingControlsEventSource`) | `packages/AI/RealtimeBridge/Base/src/channel-plane.ts` |
+| Worked minimal driver & SIP bridge | `packages/AI/RealtimeBridge/Server/src/loopback-bridge.ts`, `openai-sip-bridge.ts` |
+| Calendar watcher, source seam, join-URL resolver, scheduled runner, identity seam | `packages/AI/RealtimeBridge/Server/src/calendar-watcher.ts`, `calendar-source.ts`, `join-url-resolver.ts`, `scheduled-bridge-runner.ts`, `identity-provisioner.ts` |
+| Meeting bridge drivers | `packages/AI/RealtimeBridge/Providers/{Zoom,Teams,GoogleMeet,Webex,Slack,Discord}/src/` |
+| Telephony bridge drivers & adapters | `packages/AI/RealtimeBridge/Base/src/base-telephony-bridge.ts`, `packages/AI/RealtimeBridge/Providers/{Twilio,Vonage,RingCentral}/src/`, `packages/TelephonyAdapters/src/telephony/` |
 | LiveKit driver (MJ-native room) | `packages/AI/RealtimeBridge/Providers/LiveKit/src/livekit-bridge.ts`, `livekit-sdk.ts`, `livekit-meeting-controls.ts` |
-| Multi-agent floor arbitration (one speaker at a time + facilitator) | `packages/AI/Bridge/src/multi-agent-room-coordinator.ts` (engine hooks: `AIBridgeEngine.RegisterRoomParticipant` / `UnregisterRoomParticipant` / `RoomCoordinator`) |
-| Turn-moderator engine seam (`SetTurnModerator`, lookback, serialized queue, pre-stage, barge-in invalidation) | `packages/AI/RealtimeBridge/Server/src/ai-bridge-engine.ts` |
-| Turn-moderator LLM plugin (prompt-not-agent, config cascade, name→session mapping) | `packages/AI/Agents/src/realtime/realtime-turn-moderator.ts`, `realtime-coagent-config.ts` |
+| LiveKit room coordinator, tokens, participant permissions, auth, egress | `packages/LiveKitRoomServer/src/livekit-agent-room-coordinator.ts`, `livekit-token-service.ts`, `livekit-participant-service.ts`, `room-authorization.ts`, `livekit-egress-service.ts` |
+| LiveKit SIP whisper spike & fail-closed gate policy | `plans/complete/contact-center-core-voice-primitives/livekit-sip-whisper-spike.md` |
+| Human handoff engine, offer registry & `ValidateHandoffContext` | `packages/LiveKitRoomServer/src/room-handoff/room-handoff-engine.ts`, `handoff-offer-registry.ts`, `handoff-types.ts` |
+| Human handoff GraphQL resolver & client | `packages/MJServer/src/resolvers/HumanHandoffResolver.ts`, `packages/GraphQLDataProvider/src/graphQLHandoffClient.ts` |
+| Observation audit & dashboard metrics exclusion | `packages/TelephonyAdapters/src/telephony/interactionLifecycle.ts`, `packages/Angular/Explorer/dashboards/src/TelephonyOperations/telephony-operations-agent-context.ts` |
+| Multi-agent floor arbitration | `packages/AI/RealtimeBridge/Server/src/multi-agent-room-coordinator.ts` |
+| Turn-moderator LLM plugin | `packages/AI/Agents/src/realtime/realtime-turn-moderator.ts`, `realtime-coagent-config.ts` |
 | Server channel host + Meeting Controls channel | `packages/AI/Agents/src/realtime/realtime-channel-server-host.ts`, `meeting-controls-channel-server.ts` |
 | Capability interface | `metadata/entities/JSONType-interfaces/IBridgeProviderFeatures.ts` |
 | Entity invariants | `packages/MJCoreEntitiesServer/src/custom/MJAIBridge*EntityServer.server.ts`, `MJAIAgentSessionBridge*EntityServer.server.ts` |
 | Generated entities | `@memberjunction/core-entities` (`MJAIBridgeProviderEntity`, …) |
-| Full architecture + roadmap | `plans/realtime/realtime-bridges-architecture.md` |
+| Full architecture + design rationale | `plans/realtime/realtime-bridges-architecture.md` |

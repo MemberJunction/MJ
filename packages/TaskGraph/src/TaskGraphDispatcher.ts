@@ -143,7 +143,7 @@ import {
     type TaskCompensationStepMetadata,
 } from './saga-compensation';
 import {
-    CloneUserWithTenantContext,
+    ExecutionUserForEnvelope,
     ComputeNodeInputTaint,
     EnvelopeConstrains,
     ResolveStoredNodeSecurity,
@@ -214,7 +214,17 @@ type SubmittingRunReadiness = {
  * place to record a fact that must survive a restart. Reconciliation already exempts human tasks
  * from reclamation, so this value is never mistaken for a live claim.
  */
-const HUMAN_TASK_NOTIFIED_MARKER = '__human-notified__';
+export const HUMAN_TASK_NOTIFIED_MARKER = '__human-notified__';
+
+/**
+ * Whether `WaitingStepRunner.Reach` actually PARKED the step — the only case a `TaskWaiting` frame
+ * may announce. `Reach` returns `true` when the step's status changed at once (it failed, or a held
+ * signal completed it: not a wait), and returns `false` WITHOUT setting the marker when another
+ * instance won the claim (that instance announces it). Exported for tests.
+ */
+export function IsConfirmedWaitingPark(reachChangedStatus: boolean, claimedByAfterReach: string | null | undefined): boolean {
+    return !reachChangedStatus && claimedByAfterReach === WAITING_STEP_MARKER;
+}
 
 /**
  * The run-query capability of a provider, when it has one.
@@ -2485,10 +2495,10 @@ export class TaskGraphDispatcher implements IShutdownable {
         const security = ResolveStoredNodeSecurity(parentEnvelopeColumn, task.SecurityEnvelope);
         const submitter = await this.resolveGraphExecutionUser(submittedByUserID, task.ParentID ?? task.ID);
         // The submitter resolves to the process-wide UserCache instance (or this dispatcher's own
-        // user), which every other task shares: the caller's tenant goes on a per-task clone, never
-        // on that instance (see CloneUserWithTenantContext).
-        const tenant = 'Envelope' in security ? security.Envelope?.CallerTenantContext : undefined;
-        const executionUser = tenant ? CloneUserWithTenantContext(submitter, tenant, provider) : submitter;
+        // user), which every other task shares, and which carries NONE of the caller's request-level
+        // restrictions: the caller's tenant and API-key scope go on a per-task clone, never on that
+        // instance (see ExecutionUserForEnvelope).
+        const executionUser = ExecutionUserForEnvelope(submitter, 'Envelope' in security ? security.Envelope : undefined, provider);
         return {
             Depth: depth,
             SubmittingAgentRunID: submittingAgentRunID,
@@ -3440,10 +3450,25 @@ export class TaskGraphDispatcher implements IShutdownable {
             upstreamTasks: this.upstreamTasksInGraph(entity.ID, graph),
             upstreamOf: this.upstreamLookupInGraph(graph),
         });
-        await this.waitingSteps.Reach(
+        const statusChanged = await this.waitingSteps.Reach(
             { Task: entity, Payload: payload, OwnerUserID: owner, InputTainted: this.inputTaintOf(envelope) },
             provider,
         );
+        // Announced only when THIS reach actually parked the step: `Reach` returns false without
+        // setting the marker when another instance won the claim (that instance announces it), and
+        // returns true when the step failed or a held signal completed it at once — neither is a
+        // wait. Emitting unconditionally showed enrollments Waiting on steps that never parked.
+        if (!IsConfirmedWaitingPark(statusChanged, entity.ClaimedBy)) return;
+        // Announced once per reach (the marker guard above stops repeats), so a viewer — and an
+        // enrollment funnel — sees the run park on a clock or a system instead of appearing to stall.
+        this.emit({
+            Kind: 'TaskWaiting',
+            ParentTaskID: entity.ParentID ?? entity.ID,
+            OwnerUserID: owner,
+            TaskID: entity.ID,
+            TaskName: entity.Name,
+            Status: entity.Status,
+        });
     }
 
     /**

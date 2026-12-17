@@ -9,6 +9,7 @@
  * @module @memberjunction/task-graph
  */
 import {
+    CallerAPIKeyScopeOf,
     MergeTaskSecurityEnvelopes,
     ParseTaskSecurityEnvelope,
     TASK_SECURITY_ENVELOPE_VERSION,
@@ -214,6 +215,7 @@ export function EnvelopeConstrains(envelope: TaskSecurityEnvelope | undefined): 
         || envelope.Audience !== undefined
         || envelope.RunScope !== undefined
         || envelope.CallerTenantContext !== undefined
+        || envelope.CallerAPIKeyScope !== undefined
         || (envelope.BoundActionParams !== undefined && Object.keys(envelope.BoundActionParams).length > 0);
 }
 
@@ -225,6 +227,54 @@ export function EnvelopeConstrains(envelope: TaskSecurityEnvelope | undefined): 
  * (spread the backing fields, hand the roles over explicitly, then stamp the clone).
  */
 export function CloneUserWithTenantContext(user: UserInfo, tenant: TenantContext, provider: IMetadataProvider): UserInfo {
+    const clone = cloneUser(user, provider);
+    clone.TenantContext = { ...tenant };
+    return clone;
+}
+
+/**
+ * The user a node runs as under `envelope`: `user` itself when the envelope carries no caller context,
+ * otherwise a PER-TASK clone stamped with the caller's tenant ({@link CloneUserWithTenantContext}) and
+ * the caller's API-key restrictions (`APIKeyRowFilters` / `APIKeyActingContext`) — never the shared
+ * `UserCache` instance. Without the API-key stamp a graph submitted under a narrowly scoped key would
+ * run every node with the user's FULL access (the submitter resolves from its ID alone).
+ */
+export function ExecutionUserForEnvelope(user: UserInfo, envelope: TaskSecurityEnvelope | undefined, provider: IMetadataProvider): UserInfo {
+    const tenant = envelope?.CallerTenantContext;
+    const apiKeyScope = envelope?.CallerAPIKeyScope;
+    if (!tenant && !apiKeyScope) return user;
+    const clone = tenant ? CloneUserWithTenantContext(user, tenant, provider) : cloneUser(user, provider);
+    if (apiKeyScope) {
+        clone.APIKeyRowFilters = apiKeyScope.RowFilters ? apiKeyScope.RowFilters.map((b) => ({ ...b })) : undefined;
+        clone.APIKeyActingContext = apiKeyScope.ActingContext
+            ? { ...apiKeyScope.ActingContext, ...(apiKeyScope.ActingContext.ActingCompanyIDs ? { ActingCompanyIDs: [...apiKeyScope.ActingContext.ActingCompanyIDs] } : {}) }
+            : undefined;
+    }
+    return clone;
+}
+
+/**
+ * The envelope a graph must be stored with when `submitter` submits it under `envelope`: the given
+ * envelope plus the submitter's request-level API-key scope (`APIKeyRowFilters` /
+ * `APIKeyActingContext`), which only lives on the request's `UserInfo` clone and would otherwise be
+ * lost at the durable boundary — the dispatcher resolves the submitter from its ID alone. Refuses when
+ * the given envelope already names a DIFFERENT API-key scope.
+ */
+export function EnvelopeWithCallerAPIKeyScope(
+    envelope: TaskSecurityEnvelope | undefined,
+    submitter: UserInfo | null | undefined,
+): { Envelope: TaskSecurityEnvelope | undefined } | { Refusal: string } {
+    const scope = CallerAPIKeyScopeOf(submitter);
+    if (!scope) return { Envelope: envelope };
+    const merged = MergeTaskSecurityEnvelopes(envelope, { Version: TASK_SECURITY_ENVELOPE_VERSION, CallerAPIKeyScope: scope, IsRunTainted: false });
+    // `in` narrowing — a boolean discriminant does not narrow both ways under this package's tsconfig.
+    return 'Reason' in merged
+        ? { Refusal: `The submitting request's API-key scope cannot be carried into the graph: ${merged.Reason}.` }
+        : { Envelope: merged.Envelope };
+}
+
+/** A per-task copy of `user` carrying every request-level context it had (see {@link CloneUserWithTenantContext}). */
+function cloneUser(user: UserInfo, provider: IMetadataProvider): UserInfo {
     const clone = new UserInfo(provider, { ...user, _UserRoles: undefined, UserRoles: user.UserRoles });
     clone.MagicLinkScope = user.MagicLinkScope;
     clone.ReturningVisitorContext = user.ReturningVisitorContext;
@@ -233,7 +283,7 @@ export function CloneUserWithTenantContext(user: UserInfo, tenant: TenantContext
     clone.AnonymousVisitorID = user.AnonymousVisitorID;
     clone.APIKeyActingContext = user.APIKeyActingContext;
     clone.APIKeyRowFilters = user.APIKeyRowFilters;
-    clone.TenantContext = { ...tenant };
+    clone.TenantContext = user.TenantContext;
     return clone;
 }
 

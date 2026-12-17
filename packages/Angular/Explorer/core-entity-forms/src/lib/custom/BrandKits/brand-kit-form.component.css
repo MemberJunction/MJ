@@ -1,0 +1,5 @@
+/* Lead "Brand Kit Preview" panel: the <mj-brand-kit-overview> widget owns its own styling. */
+.bk-form-preview {
+  padding: var(--mj-space-2) 0;
+  min-width: 0;
+}

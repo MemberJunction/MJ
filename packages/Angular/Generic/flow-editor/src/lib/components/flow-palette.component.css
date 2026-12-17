@@ -113,3 +113,20 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Domain step presets (FlowStepDomainPreset) — same furniture as a built-in entry, plus a quiet
+   marker so an author can tell a ready-made domain step from a raw step type. Tokens only. */
+.mj-flow-palette-item--preset .mj-flow-palette-item-label {
+  color: var(--mj-text-primary);
+}
+
+.mj-flow-palette-item-preset-mark {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: var(--mj-text-xs);
+  color: var(--mj-text-muted);
+}
+
+.mj-flow-palette-item--preset:hover .mj-flow-palette-item-preset-mark {
+  color: var(--mj-brand-primary);
+}
