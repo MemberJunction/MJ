@@ -1,6 +1,7 @@
 import {
   ChangeDetectorRef,
   Component,
+  DestroyRef,
   EventEmitter,
   Input,
   OnDestroy,
@@ -302,6 +303,11 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   private readonly confirmService = inject(MJConfirmService);
   private readonly creationService = inject(LibraryCreationService);
   private readonly prefetch = inject(LibraryPrefetchService);
+
+  public constructor() {
+    super();
+    this.prefetch.RegisterWorkspace(inject(DestroyRef));
+  }
 
   public ngOnInit(): void {
     this.restoreUserPreferences();

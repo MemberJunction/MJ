@@ -1,4 +1,4 @@
-import { Injectable, OnDestroy } from '@angular/core';
+import { DestroyRef, Injectable, OnDestroy } from '@angular/core';
 import { BaseEntity, BaseEntityEvent, IMetadataProvider, RunView, UserInfo } from '@memberjunction/core';
 import { MJEventType, MJGlobal, NormalizeUUID } from '@memberjunction/global';
 import { Subscription } from 'rxjs';
@@ -30,8 +30,16 @@ interface PendingPage {
 @Injectable({ providedIn: 'root' })
 export class LibraryPrefetchService implements OnDestroy {
   private pending?: PendingPage;
+  private openWorkspaces = 0;
+
+  /** A restored tab already owns its page, even when Explorer has detached it behind Chat. */
+  public RegisterWorkspace(lifetime: DestroyRef): void {
+    this.openWorkspaces++;
+    lifetime.onDestroy(() => this.openWorkspaces--);
+  }
 
   public Prewarm(provider: IMetadataProvider, environmentId: string): void {
+    if (this.openWorkspaces > 0) return;
     const user = provider.CurrentUser;
     const scope = this.scope(user, environmentId);
     if (!scope) {

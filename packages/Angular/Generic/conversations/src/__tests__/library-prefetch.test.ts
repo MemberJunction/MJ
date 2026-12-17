@@ -58,6 +58,26 @@ describe('LibraryPrefetchService', () => {
     vi.useRealTimers();
   });
 
+  it('skips a redundant idle read while any restored Library is mounted', () => {
+    const destroy: Array<() => void> = [];
+    const register = () => service.RegisterWorkspace({
+      destroyed: false,
+      onDestroy: callback => {
+        destroy.push(callback);
+        return () => destroy.splice(destroy.indexOf(callback), 1);
+      },
+    });
+    register();
+    register();
+    warm();
+    destroy[0]();
+    warm();
+    expect(data.LoadLibraryFirstPage).not.toHaveBeenCalled();
+    destroy[1]();
+    warm();
+    expect(data.LoadLibraryFirstPage).toHaveBeenCalledOnce();
+  });
+
   it('shares a pending read and allows only one concurrent consumer to claim it', async () => {
     const release = holdRead();
     warm();

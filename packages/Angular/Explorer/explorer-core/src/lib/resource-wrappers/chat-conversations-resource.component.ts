@@ -611,7 +611,8 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
 
     // Defer the first Library page until Conversations is usable. Never stall this tab on Library I/O.
     const idle = ScheduleLibraryWarmup(md, () => {
-      if (this.ProviderToUse !== md || this.auth.GetSessionScope()?.restrictedToApplicationId) return null;
+      if (this.ProviderToUse !== md || this.navigationService.IsResourceDetached(this)
+          || this.auth.GetSessionScope()?.restrictedToApplicationId) return null;
       return this.navigationService.AppManager.GetActiveApp();
     }, environmentId => this.libraryPrefetch.Prewarm(md, environmentId));
     this.destroy$.pipe(take(1)).subscribe(() => idle.unsubscribe());
