@@ -72,7 +72,10 @@ describe('Chat overlay live call control', () => {
         expect(voice.SetMinimized).toHaveBeenCalledWith(false);
         expect(pill()).toBeNull();
         expect(root.querySelector('mj-conversation-chat-area')).toHaveProperty('conversationId', 'call-conversation');
-        overlay.Collapse();
+        const minimize = root.querySelector<HTMLButtonElement>('button[aria-label="Minimize"]');
+        expect(minimize).not.toBeNull();
+        minimize?.click();
+        fixture.detectChanges();
         expect(pill()).not.toBeNull();
         active.next(false);
         fixture.detectChanges();
