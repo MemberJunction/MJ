@@ -1068,7 +1068,11 @@ END`;
 });
 
 describe('ProcedureToFunctionRule — ReDoS resistance (#6479)', () => {
-  it('handles 55 KB+ crafted non-matching procedure inputs in under 50ms each', () => {
+  // Catastrophic backtracking on a 55 KB input takes seconds, so 200 ms still catches it while
+  // leaving room for shared CI runners, where a linear conversion has measured just over 50 ms.
+  const MAX_CONVERT_MS = 200;
+
+  it(`handles 55 KB+ crafted non-matching procedure inputs in under ${MAX_CONVERT_MS}ms each`, () => {
     const pad = ' '.repeat(55000);
     const wrap = (body: string, params = ''): string =>
       `CREATE PROCEDURE [__mj].[spAdversarial]${params ? `\n    ${params}` : ''}\nAS\nBEGIN\n${body}\nEND`;
@@ -1102,7 +1106,7 @@ describe('ProcedureToFunctionRule — ReDoS resistance (#6479)', () => {
       const start = performance.now();
       convert(input);
       const elapsed = performance.now() - start;
-      expect(elapsed).toBeLessThan(50);
+      expect(elapsed).toBeLessThan(MAX_CONVERT_MS);
     }
   });
 });
