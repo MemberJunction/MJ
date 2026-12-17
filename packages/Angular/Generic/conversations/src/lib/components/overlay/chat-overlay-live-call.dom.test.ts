@@ -1,0 +1,214 @@
+import { CommonModule } from '@angular/common';
+import { Component } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
+import { AgentClientService } from '@memberjunction/ng-agent-client';
+import type { SharedSurfaceControlState } from '@memberjunction/realtime-runtime';
+import { BehaviorSubject, EMPTY, Subject } from 'rxjs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ConversationBridgeService, type ConversationSwitchEvent } from '../../services/conversation-bridge.service';
+import { RealtimeSessionService } from '../../services/realtime-session.service';
+import { RealtimeTabControlService } from '../../services/realtime-tab-control.service';
+import type { ConversationChatAreaComponent } from '../conversation/conversation-chat-area.component';
+import { ChatAgentsOverlayComponent } from './chat-overlay.component';
+
+@Component({
+    selector: 'mj-conversation-chat-area',
+    standalone: true,
+    template: '',
+    inputs: [
+        'Provider', 'environmentId', 'currentUser', 'conversationId', 'conversation', 'isNewConversation',
+        'pendingMessage', 'pendingAttachments', 'pendingMessageConversationId', 'composerDraft',
+        'linkedEntityId', 'linkedRecordId', 'overlayMode', 'showExportButton', 'showShareButton',
+        'showArtifactIndicator', 'appContext', 'emptyStateGreeting',
+    ] satisfies (keyof ConversationChatAreaComponent)[],
+})
+class StubChatAreaComponent {
+    conversationId: string | null = null;
+    overlayMode = false;
+}
+
+function render(hidden: boolean) {
+    const active = new BehaviorSubject(false);
+    const handoff = new Subject<ConversationSwitchEvent>();
+    const control = {
+        State$: new BehaviorSubject<SharedSurfaceControlState>({ Available: false, Enabled: false, Message: '' }),
+        Revoke: vi.fn(),
+        SetEnabled: vi.fn(),
+    };
+    const voice = {
+        Active$: active.asObservable(),
+        get IsActive() { return active.value; },
+        get ActiveConversationId() { return active.value ? 'call-conversation' : null; },
+        ActiveSessionElapsedMs: 65000,
+        SetMinimized: vi.fn(),
+    };
+    const bridge = {
+        SwitchEvent$: handoff,
+        ExpandOverlayRequested$: EMPTY,
+        ActiveConversationID$: EMPTY,
+        NotifyOverlayActive: vi.fn(),
+    };
+    TestBed.configureTestingModule({
+        imports: [CommonModule, StubChatAreaComponent],
+        declarations: [ChatAgentsOverlayComponent],
+        errorOnUnknownElements: true,
+        errorOnUnknownProperties: true,
+        providers: [
+            { provide: RealtimeTabControlService, useValue: control },
+            { provide: RealtimeSessionService, useValue: voice },
+            { provide: ConversationBridgeService, useValue: bridge },
+            { provide: AgentClientService, useValue: { ToolExecuted$: EMPTY } },
+        ],
+    });
+    const fixture = TestBed.createComponent(ChatAgentsOverlayComponent);
+    fixture.componentRef.setInput('CurrentUser', {});
+    fixture.componentRef.setInput('EnvironmentId', 'test');
+    fixture.componentRef.setInput('TopBoundaryPx', 62);
+    fixture.detectChanges();
+    const overlay = fixture.componentInstance;
+    overlay.IsHidden = hidden;
+    overlay.BubbleOffsetY = 85;
+    fixture.changeDetectorRef.markForCheck();
+    fixture.detectChanges();
+    const root: HTMLElement = fixture.nativeElement;
+    const pill = () => root.querySelector<HTMLElement>('.chat-overlay-live-call');
+    const expand = () => root.querySelector<HTMLButtonElement>('.chat-overlay-live-call-expand');
+    const grip = () => root.querySelector<HTMLButtonElement>('.chat-overlay-live-call-grip');
+    const launcher = () => root.querySelector<HTMLElement>(hidden ? '.chat-overlay-sliver' : '.chat-overlay-bubble');
+    return { fixture, root, overlay, active, handoff, voice, control, pill, expand, grip, launcher };
+}
+
+describe('Chat overlay live call control', () => {
+    afterEach(() => {
+        TestBed.resetTestingModule();
+        vi.useRealTimers();
+    });
+
+    it('revokes tab control from the timer without expanding or ending the live call', () => {
+        const { fixture, active, voice, control, pill } = render(true);
+        active.next(true);
+        fixture.detectChanges();
+        expect(pill()?.querySelector('.chat-overlay-stop-control')).toBeNull();
+        control.State$.next({ Available: true, Enabled: true, Message: 'Agent control is on.' });
+        fixture.detectChanges();
+        const stop = pill()?.querySelector<HTMLButtonElement>('.chat-overlay-stop-control');
+        expect(stop?.textContent).toContain('Stop control');
+        stop?.click();
+        expect(control.Revoke).toHaveBeenCalledOnce();
+        expect(voice.SetMinimized).not.toHaveBeenCalled();
+        control.State$.next({ Available: true, Enabled: false, Message: '' });
+        fixture.detectChanges();
+        expect(pill()).not.toBeNull();
+        expect(pill()?.querySelector('.chat-overlay-stop-control')).toBeNull();
+    });
+
+    it.each([true, false])('temporarily replaces the launcher and reopens the same call (hidden=%s)', hidden => {
+        const { fixture, root, overlay, active, handoff, voice, pill, expand, launcher } = render(hidden);
+        const bottom = launcher()?.style.bottom;
+        expect(bottom).toBe('109px');
+        active.next(true);
+        handoff.next({ Source: 'workspace', Target: 'overlay', ConversationID: 'other-conversation' });
+        fixture.detectChanges();
+        expect(root.querySelector('.chat-overlay-bubble, .chat-overlay-sliver')).toBeNull();
+        expect(pill()?.style.getPropertyValue('--call-top')).toBe('138px');
+        expect(expand()?.getAttribute('aria-label')).toBe('Expand live call');
+        expect(pill()?.textContent).toContain('01:05');
+        expand()?.click();
+        fixture.detectChanges();
+        expect(voice.SetMinimized).toHaveBeenCalledWith(false);
+        expect(pill()).toBeNull();
+        const chat = fixture.debugElement.query(By.directive(StubChatAreaComponent)).injector.get(StubChatAreaComponent);
+        expect(chat.conversationId).toBe('call-conversation');
+        expect(chat.overlayMode).toBe(true);
+        const minimize = root.querySelector<HTMLButtonElement>('button[aria-label="Minimize"]');
+        expect(minimize).not.toBeNull();
+        minimize?.click();
+        fixture.detectChanges();
+        expect(fixture.debugElement.query(By.directive(StubChatAreaComponent))).toBeNull();
+        expect(pill()).not.toBeNull();
+        active.next(false);
+        fixture.detectChanges();
+        expect(pill()).toBeNull();
+        expect(launcher()?.style.bottom).toBe(bottom);
+        expect(overlay.IsHidden).toBe(hidden);
+    });
+
+    it('moves by the grip, keeps the position through minimize, and forgets it at hangup', () => {
+        const { fixture, root, active, voice, pill, expand, grip, overlay } = render(true);
+        active.next(true);
+        fixture.detectChanges();
+        const control = pill()!;
+        const handle = grip()!;
+        const capture = vi.fn();
+        handle.setPointerCapture = capture;
+        vi.spyOn(control, 'getBoundingClientRect').mockReturnValue(new DOMRect(500, 138, 240, 46));
+        const pointer = (type: string, x: number, y: number, id = 1) => {
+            const event = new MouseEvent(type, { clientX: x, clientY: y });
+            handle.dispatchEvent(Object.assign(event, { pointerId: id }));
+            fixture.detectChanges();
+        };
+        pointer('pointerdown', 518, 150);
+        expect(capture).toHaveBeenCalledWith(1);
+        pointer('pointermove', 120, 300, 2);
+        expect(overlay.CallPosition).toBeNull();
+        pointer('pointermove', 218, 312);
+        pointer('pointerup', 218, 312);
+        handle.click();
+        pointer('pointermove', 500, 500);
+        expect(voice.SetMinimized).not.toHaveBeenCalled();
+        expect(overlay.CallPosition).toEqual({ Left: 200, Top: 300 });
+        expect(overlay.State).toBe('collapsed');
+        expand()?.click();
+        fixture.detectChanges();
+        root.querySelector<HTMLButtonElement>('button[aria-label="Minimize"]')?.click();
+        fixture.detectChanges();
+        expect(pill()?.style.getPropertyValue('--call-left')).toBe('200px');
+        expect(pill()?.style.getPropertyValue('--call-top')).toBe('300px');
+        active.next(false);
+        fixture.detectChanges();
+        expect(overlay.IsHidden).toBe(true);
+        expect(overlay.BubbleOffsetY).toBe(85);
+        active.next(true);
+        fixture.detectChanges();
+        expect(pill()?.style.getPropertyValue('--call-top')).toBe('138px');
+        expect(pill()?.style.getPropertyValue('--call-left')).toBe('');
+    });
+
+    it('moves by keyboard without crossing the header or viewport edges', () => {
+        const { fixture, active, pill, grip, overlay } = render(false);
+        active.next(true);
+        fixture.detectChanges();
+        const bounds = vi.spyOn(pill()!, 'getBoundingClientRect');
+        const key = (name: string) => grip()?.dispatchEvent(new KeyboardEvent('keydown', { key: name, cancelable: true }));
+        bounds.mockReturnValue(new DOMRect(12, 75, 240, 46));
+        expect(key('ArrowLeft')).toBe(false);
+        expect(overlay.CallPosition).toEqual({ Left: 8, Top: 75 });
+        key('ArrowUp');
+        expect(overlay.CallPosition).toEqual({ Left: 12, Top: 70 });
+        bounds.mockReturnValue(new DOMRect(window.innerWidth - 250, window.innerHeight - 56, 240, 46));
+        key('ArrowRight');
+        expect(overlay.CallPosition?.Left).toBe(window.innerWidth - 248);
+        key('ArrowDown');
+        expect(overlay.CallPosition?.Top).toBe(window.innerHeight - 54);
+        expect(overlay.State).toBe('collapsed');
+    });
+
+    it('honors host suppression and resumes the runtime clock without counting hidden ticks', () => {
+        vi.useFakeTimers();
+        const { fixture, active, voice, pill } = render(true);
+        active.next(true);
+        fixture.detectChanges();
+        voice.ActiveSessionElapsedMs += 1000;
+        vi.advanceTimersByTime(1000);
+        fixture.detectChanges();
+        expect(pill()?.textContent).toContain('01:06');
+        fixture.componentRef.setInput('IsVisible', false);
+        fixture.detectChanges();
+        expect(pill()).toBeNull();
+        voice.ActiveSessionElapsedMs += 59000;
+        fixture.componentRef.setInput('IsVisible', true);
+        fixture.detectChanges();
+        expect(pill()?.textContent).toContain('02:05');
+    });
+});

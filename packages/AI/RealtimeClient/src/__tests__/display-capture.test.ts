@@ -85,6 +85,14 @@ describe('display capture', () => {
             });
         });
 
+        it('includes this tab and disables source switching only when the host opts in', async () => {
+            await RequestDisplayCapture({ PreferCurrentTab: true });
+            expect(media.Requests[0]).toMatchObject({
+                video: { displaySurface: 'browser' }, audio: false, preferCurrentTab: true,
+                selfBrowserSurface: 'include', surfaceSwitching: 'exclude',
+            });
+        });
+
         it('offers the preferred kind of surface first, at its native frame rate', async () => {
             await RequestDisplayCapture({ PreferredSurface: 'window' });
             await RequestDisplayCapture({ PreferredSurface: 'tab' });

@@ -2704,6 +2704,17 @@
         "primaryKey": {
           "ID": "EC67DAF2-CF99-437A-97C1-83EC6C2B42F5"
         }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T187 - Chat Floater Collapse and Restore",
+          "Sequence": 187,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "2569E9A7-A225-4B27-B6AD-7DF6D565055C"
+        }
       }
     ]
   },
