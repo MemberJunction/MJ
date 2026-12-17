@@ -187,8 +187,17 @@ describe('ElevenRealtime WaitForReady against real local WebSockets', () => {
             SystemPrompt: 'Be concise.',
         });
         session.OnError(() => { /* swallow expected connection-refused event */ });
+        const t0 = Date.now();
         try {
-            await expect(session.WaitForReady!(3_000)).rejects.toThrow();
+            let caught: Error | null = null;
+            try {
+                await session.WaitForReady!(3_000);
+            } catch (err) {
+                caught = err instanceof Error ? err : new Error(String(err));
+            }
+            expect(caught).not.toBeNull();
+            expect(caught!.message).not.toMatch(/timed?\s*out/i);
+            expect(Date.now() - t0).toBeLessThan(1_500);
         } finally {
             await session.Close();
         }
