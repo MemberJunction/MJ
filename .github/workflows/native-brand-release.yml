@@ -1,0 +1,1204 @@
+name: Native Brand Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      brand_config_path:
+        description: 'Path to brand-app.config.json (relative to repository root)'
+        required: true
+        type: string
+        default: 'packages/NativeBrandBuilder/examples/acme-member-hub/brand-app.config.json'
+      platforms:
+        description: 'Comma-separated target platforms (subset of ios,android,macos,windows,linux)'
+        required: false
+        type: string
+        default: 'ios,android,macos,windows,linux'
+      release_mode:
+        description: 'Release mode: ota-only (Expo OTA), native-binary (store/desktop binaries), or both'
+        required: false
+        type: choice
+        options:
+          - ota-only
+          - native-binary
+          - both
+        default: 'both'
+      channel:
+        description: 'Isolated update channel override (defaults to brand updates.mobileChannel or <slug>-prod)'
+        required: false
+        type: string
+        default: ''
+      distribution_tier:
+        description: '3-tier distribution mode (ADR-5): container | abm-private | client-store'
+        required: false
+        type: choice
+        options:
+          - container
+          - abm-private
+          - client-store
+        default: 'client-store'
+      dry_run:
+        description: 'Validate, stamp, expo config/export (<15 MB gate), and unsigned electron-builder --dir without publishing'
+        required: false
+        type: boolean
+        default: true
+      desktop_version:
+        description: 'Optional SemVer override for desktop installers (defaults to packages/DesktopApp/package.json)'
+        required: false
+        type: string
+        default: ''
+      mac_arch:
+        description: 'macOS target architecture list (universal, arm64, x64, or arm64,x64)'
+        required: false
+        type: string
+        default: 'universal'
+      sync_brand_kit:
+        description: 'Sync palette, typography, and logos from MJAPI before stamping (mj-native-brand sync-brand-kit)'
+        required: false
+        type: boolean
+        default: false
+
+  workflow_call:
+    inputs:
+      brand_config_path:
+        description: 'Path to brand-app.config.json (relative to the caller repository root)'
+        required: true
+        type: string
+      platforms:
+        description: 'Comma-separated target platforms (subset of ios,android,macos,windows,linux)'
+        required: false
+        type: string
+        default: 'ios,android,macos,windows,linux'
+      release_mode:
+        description: 'Release mode: ota-only | native-binary | both'
+        required: false
+        type: string
+        default: 'both'
+      channel:
+        description: 'Isolated update channel override (defaults to brand updates.mobileChannel or <slug>-prod)'
+        required: false
+        type: string
+        default: ''
+      distribution_tier:
+        description: '3-tier distribution mode (ADR-5): container | abm-private | client-store (defaults to brand config)'
+        required: false
+        type: string
+        default: ''
+      dry_run:
+        description: 'Validate, stamp, expo config/export (<15 MB gate), and unsigned electron-builder --dir without publishing'
+        required: false
+        type: boolean
+        default: true
+      mj_repository:
+        description: 'MemberJunction core repository checked out when invoked from a private downstream brand repo'
+        required: false
+        type: string
+        default: 'MemberJunction/MJ'
+      mj_ref:
+        description: 'MemberJunction core tag, branch, or SHA to build against when invoked from a private brand repo'
+        required: false
+        type: string
+        default: ''
+      desktop_version:
+        description: 'Optional SemVer override for desktop installers'
+        required: false
+        type: string
+        default: ''
+      mac_arch:
+        description: 'macOS target architecture list (universal, arm64, x64, or arm64,x64)'
+        required: false
+        type: string
+        default: 'universal'
+      eas_profile:
+        description: 'EAS build/submit profile name (e.g. production, preview)'
+        required: false
+        type: string
+        default: 'production'
+      google_play_track:
+        description: 'Optional Google Play track override (defaults to internal for abm-private, production for client-store)'
+        required: false
+        type: string
+        default: ''
+      self_hosted_updates_url:
+        description: 'Optional ADR-4 self-hosted Expo Updates manifest URL override (EXPO_UPDATES_SELF_HOSTED_URL)'
+        required: false
+        type: string
+        default: ''
+      sync_brand_kit:
+        description: 'Sync palette, typography, and logos from MJAPI before stamping'
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      EXPO_TOKEN:
+        description: 'Expo / EAS CLI authentication token (scoped to the brand or org Expo account)'
+        required: false
+      EXPO_UPDATES_SELF_HOSTED_URL:
+        description: 'Optional secret override for ADR-4 self-hosted Expo Updates manifest URL'
+        required: false
+      EXPO_UPDATES_S3_URI:
+        description: 'Optional S3/R2 URI (e.g. s3://brand-ota/updates) for self-hosted Expo Updates static export upload'
+        required: false
+      EXPO_UPDATES_S3_ENDPOINT:
+        description: 'Optional S3-compatible endpoint URL (e.g. Cloudflare R2) for self-hosted Expo Updates upload'
+        required: false
+      EXPO_UPDATES_AWS_ACCESS_KEY_ID:
+        description: 'AWS/R2 access key ID for self-hosted Expo Updates bucket'
+        required: false
+      EXPO_UPDATES_AWS_SECRET_ACCESS_KEY:
+        description: 'AWS/R2 secret access key for self-hosted Expo Updates bucket'
+        required: false
+      EXPO_UPDATES_AWS_REGION:
+        description: 'AWS/R2 region for self-hosted Expo Updates bucket (default auto/us-east-1)'
+        required: false
+      ASC_API_KEY_ID:
+        description: 'App Store Connect API Key ID (Tier 2 ABM Custom Apps or Tier 3 client-owned Apple Developer account)'
+        required: false
+      ASC_API_KEY_ISSUER_ID:
+        description: 'App Store Connect API Issuer UUID'
+        required: false
+      ASC_API_KEY_P8_B64:
+        description: 'Base64-encoded App Store Connect .p8 private key'
+        required: false
+      ASC_APP_ID:
+        description: 'Optional numeric App Store Connect App ID override (defaults to identity.ios.appStoreId)'
+        required: false
+      APPLE_TEAM_ID:
+        description: '10-character Apple Developer Team ID (iOS submit & macOS notarization)'
+        required: false
+      GOOGLE_PLAY_SERVICE_ACCOUNT_JSON_B64:
+        description: 'Base64-encoded Google Play Developer API service account JSON (Tier 2 Managed Play Private or Tier 3 client Play)'
+        required: false
+      MAC_CSC_LINK:
+        description: 'Base64-encoded macOS Developer ID Application .p12 certificate for electron-builder'
+        required: false
+      MAC_CSC_KEY_PASSWORD:
+        description: 'Password for MAC_CSC_LINK .p12 certificate'
+        required: false
+      APPLE_ID:
+        description: 'Apple ID email for macOS notarization (@electron/notarize)'
+        required: false
+      APPLE_APP_SPECIFIC_PASSWORD:
+        description: 'App-specific password for macOS notarization (@electron/notarize)'
+        required: false
+      AZURE_TRUSTED_SIGNING_ENDPOINT:
+        description: 'Azure Trusted Signing endpoint URL for Windows code signing'
+        required: false
+      AZURE_TRUSTED_SIGNING_ACCOUNT:
+        description: 'Azure Trusted Signing account name'
+        required: false
+      AZURE_TRUSTED_SIGNING_CERT_PROFILE:
+        description: 'Azure Trusted Signing certificate profile name'
+        required: false
+      AZURE_TRUSTED_SIGNING_PUBLISHER:
+        description: 'Azure Trusted Signing publisher subject name'
+        required: false
+      AZURE_TENANT_ID:
+        description: 'Microsoft Entra tenant ID for Windows Azure Trusted Signing'
+        required: false
+      AZURE_CLIENT_ID:
+        description: 'Microsoft Entra client/application ID for Windows Azure Trusted Signing'
+        required: false
+      AZURE_CLIENT_SECRET:
+        description: 'Microsoft Entra client secret for Windows Azure Trusted Signing'
+        required: false
+      DESKTOP_FEED_S3_URI:
+        description: 'Isolated S3/R2 destination URI backing desktopFeedUrl (e.g. s3://brand-updates/desktop)'
+        required: false
+      DESKTOP_FEED_S3_ENDPOINT:
+        description: 'Optional S3-compatible endpoint URL (e.g. Cloudflare R2) for desktop update feed'
+        required: false
+      DESKTOP_FEED_AWS_ACCESS_KEY_ID:
+        description: 'AWS/R2 access key ID for desktop update feed bucket'
+        required: false
+      DESKTOP_FEED_AWS_SECRET_ACCESS_KEY:
+        description: 'AWS/R2 secret access key for desktop update feed bucket'
+        required: false
+      DESKTOP_FEED_AWS_REGION:
+        description: 'AWS/R2 region for desktop update feed bucket (default us-east-1)'
+        required: false
+      RELEASE_GH_TOKEN:
+        description: 'Optional GitHub token when publishing desktop binaries to GitHub Releases instead of desktopFeedUrl'
+        required: false
+      MJ_API_TOKEN:
+        description: 'Optional MJAPI bearer token for mj-native-brand sync-brand-kit'
+        required: false
+    outputs:
+      brand_slug:
+        description: 'Validated brand slug from brand-app.config.json'
+        value: ${{ jobs.validate-and-plan.outputs.slug }}
+      effective_channel:
+        description: 'Resolved isolated mobile update channel'
+        value: ${{ jobs.validate-and-plan.outputs.effective_channel }}
+      distribution_tier:
+        description: 'Resolved 3-tier distribution mode'
+        value: ${{ jobs.validate-and-plan.outputs.effective_tier }}
+      dry_run:
+        description: 'Whether the workflow executed in dry-run mode'
+        value: ${{ jobs.validate-and-plan.outputs.effective_dry_run }}
+
+concurrency:
+  group: native-brand-release-${{ inputs.brand_config_path }}-${{ inputs.channel || 'default' }}-${{ inputs.dry_run }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate-and-plan:
+    name: Validate Brand Config & Plan Matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      is_external_brand_repo: ${{ steps.source.outputs.is_external }}
+      brand_config_resolved: ${{ steps.plan.outputs.brand_config_resolved }}
+      slug: ${{ steps.plan.outputs.slug }}
+      display_name: ${{ steps.plan.outputs.display_name }}
+      effective_channel: ${{ steps.plan.outputs.effective_channel }}
+      effective_tier: ${{ steps.plan.outputs.effective_tier }}
+      effective_dry_run: ${{ steps.plan.outputs.effective_dry_run }}
+      effective_release_mode: ${{ steps.plan.outputs.effective_release_mode }}
+      desktop_feed_url: ${{ steps.plan.outputs.desktop_feed_url }}
+      desktop_channel: ${{ steps.plan.outputs.desktop_channel }}
+      ios_bundle_id: ${{ steps.plan.outputs.ios_bundle_id }}
+      ios_app_store_id: ${{ steps.plan.outputs.ios_app_store_id }}
+      apple_team_id: ${{ steps.plan.outputs.apple_team_id }}
+      android_package: ${{ steps.plan.outputs.android_package }}
+      default_server_url: ${{ steps.plan.outputs.default_server_url }}
+      run_mobile: ${{ steps.plan.outputs.run_mobile }}
+      mobile_platforms: ${{ steps.plan.outputs.mobile_platforms }}
+      run_desktop: ${{ steps.plan.outputs.run_desktop }}
+      desktop_matrix: ${{ steps.plan.outputs.desktop_matrix }}
+      desktop_version: ${{ steps.plan.outputs.desktop_version }}
+      mac_arch: ${{ steps.plan.outputs.mac_arch }}
+
+    steps:
+      - name: Determine checkout topology (MJ core vs private downstream brand repo)
+        id: source
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CURRENT_REPO: ${{ github.repository }}
+          MJ_REPO: ${{ inputs.mj_repository || 'MemberJunction/MJ' }}
+          MJ_REF: ${{ inputs.mj_ref || '' }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_call" ] && { [ "$CURRENT_REPO" != "$MJ_REPO" ] || [ -n "$MJ_REF" ]; }; then
+            echo "is_external=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_external=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository (in-repo mode)
+        if: steps.source.outputs.is_external == 'false'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout MemberJunction core (downstream brand repo mode)
+        if: steps.source.outputs.is_external == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.mj_repository || 'MemberJunction/MJ' }}
+          ref: ${{ inputs.mj_ref || 'main' }}
+          persist-credentials: false
+
+      - name: Checkout caller brand repository (downstream brand repo mode)
+        if: steps.source.outputs.is_external == 'true'
+        uses: actions/checkout@v7
+        with:
+          path: _brand-source
+          persist-credentials: false
+
+      - name: Set up pnpm, Node, and dependencies
+        uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+
+      - name: Build @memberjunction/native-brand-builder
+        run: pnpm --filter @memberjunction/native-brand-builder... --if-present run build
+
+      - name: Validate inputs, brand-app.config.json, and plan release matrix
+        id: plan
+        shell: bash
+        env:
+          IS_EXTERNAL: ${{ steps.source.outputs.is_external }}
+          INPUT_BRAND_CONFIG_PATH: ${{ inputs.brand_config_path }}
+          INPUT_PLATFORMS: ${{ inputs.platforms || 'ios,android,macos,windows,linux' }}
+          INPUT_RELEASE_MODE: ${{ inputs.release_mode || 'both' }}
+          INPUT_CHANNEL: ${{ inputs.channel || '' }}
+          INPUT_DISTRIBUTION_TIER: ${{ inputs.distribution_tier || '' }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_DESKTOP_VERSION: ${{ inputs.desktop_version || '' }}
+          INPUT_MAC_ARCH: ${{ inputs.mac_arch || 'universal' }}
+        run: |
+          set -euo pipefail
+          node - <<'NODE'
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const { execFileSync } = require('node:child_process');
+
+            const isExternal = process.env.IS_EXTERNAL === 'true';
+            const brandRoot = path.resolve(isExternal ? '_brand-source' : '.');
+            const rawConfigPath = (process.env.INPUT_BRAND_CONFIG_PATH || '').trim();
+            if (!rawConfigPath) {
+              throw new Error('Input brand_config_path is required.');
+            }
+            if (path.isAbsolute(rawConfigPath)) {
+              throw new Error('Input brand_config_path must be a relative path inside the repository.');
+            }
+            const resolvedConfig = path.resolve(brandRoot, rawConfigPath);
+            const relCheck = path.relative(brandRoot, resolvedConfig);
+            if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+              throw new Error(`brand_config_path "${rawConfigPath}" escapes repository root.`);
+            }
+            if (!fs.existsSync(resolvedConfig)) {
+              throw new Error(`Brand config file not found at "${resolvedConfig}".`);
+            }
+
+            // Validate release_mode
+            const releaseMode = (process.env.INPUT_RELEASE_MODE || 'both').trim().toLowerCase();
+            if (!['ota-only', 'native-binary', 'both'].includes(releaseMode)) {
+              throw new Error(`Invalid release_mode "${releaseMode}". Expected ota-only, native-binary, or both.`);
+            }
+
+            // Validate dry_run (defaults safely to true)
+            const rawDryRun = (process.env.INPUT_DRY_RUN || 'true').trim().toLowerCase();
+            const dryRun = rawDryRun !== 'false';
+
+            // Validate platforms
+            const validPlatforms = new Set(['ios', 'android', 'macos', 'windows', 'linux']);
+            const requestedPlatforms = Array.from(
+              new Set(
+                (process.env.INPUT_PLATFORMS || '')
+                  .split(',')
+                  .map((p) => p.trim().toLowerCase())
+                  .filter(Boolean)
+              )
+            );
+            if (requestedPlatforms.length === 0) {
+              throw new Error('Input platforms must include at least one of: ios, android, macos, windows, linux.');
+            }
+            for (const p of requestedPlatforms) {
+              if (!validPlatforms.has(p)) {
+                throw new Error(`Unknown platform "${p}" in platforms input.`);
+              }
+            }
+
+            // Validate optional desktop_version
+            const desktopVersion = (process.env.INPUT_DESKTOP_VERSION || '').trim();
+            if (desktopVersion && !/^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.test(desktopVersion)) {
+              throw new Error(`Invalid desktop_version "${desktopVersion}": must be valid SemVer.`);
+            }
+
+            // Validate mac_arch
+            const validMacArches = new Set(['universal', 'arm64', 'x64']);
+            const macArches = (process.env.INPUT_MAC_ARCH || 'universal')
+              .split(',')
+              .map((a) => a.trim().toLowerCase())
+              .filter(Boolean);
+            if (macArches.length === 0 || macArches.some((a) => !validMacArches.has(a))) {
+              throw new Error(`Invalid mac_arch "${process.env.INPUT_MAC_ARCH}". Expected subset of universal, arm64, x64.`);
+            }
+
+            // Run mj-native-brand validate
+            const cliPath = path.resolve('packages/NativeBrandBuilder/dist/cli.js');
+            const validateOut = execFileSync('node', [cliPath, 'validate', resolvedConfig, '--json'], {
+              encoding: 'utf8',
+            });
+            const validated = JSON.parse(validateOut);
+            if (!validated.valid) {
+              throw new Error(`mj-native-brand validate failed for ${resolvedConfig}`);
+            }
+
+            const config = JSON.parse(fs.readFileSync(resolvedConfig, 'utf8'));
+            const slug = config.slug;
+            const displayName = config.displayName;
+            const configTier = config.distributionTier || 'client-store';
+            const rawInputTier = (process.env.INPUT_DISTRIBUTION_TIER || '').trim().toLowerCase();
+            if (rawInputTier && !['container', 'abm-private', 'client-store'].includes(rawInputTier)) {
+              throw new Error(`Invalid distribution_tier "${rawInputTier}". Expected container, abm-private, or client-store.`);
+            }
+            const effectiveTier = rawInputTier || configTier;
+            if (!dryRun && rawInputTier && rawInputTier !== configTier) {
+              throw new Error(
+                `Distribution tier mismatch on live release: input distribution_tier="${rawInputTier}" does not match brand-app.config.json distributionTier="${configTier}". Update the config or align the dispatch input to prevent accidental mis-distribution.`
+              );
+            }
+
+            const rawChannel = (process.env.INPUT_CHANNEL || '').trim();
+            const effectiveChannel = rawChannel || (config.updates && config.updates.mobileChannel) || `${slug}-prod`;
+            if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(effectiveChannel)) {
+              throw new Error(`Invalid update channel "${effectiveChannel}". Must match ^[a-z0-9][a-z0-9._-]{0,63}$.`);
+            }
+
+            const mobilePlatforms = requestedPlatforms.filter((p) => p === 'ios' || p === 'android');
+            const desktopMap = {
+              macos: { id: 'macos', label: 'macOS', os: 'macos-latest', platform: 'mac', dist_script: 'dist:mac' },
+              windows: { id: 'windows', label: 'Windows', os: 'windows-latest', platform: 'win', dist_script: 'dist:win' },
+              linux: { id: 'linux', label: 'Linux', os: 'ubuntu-latest', platform: 'linux', dist_script: 'dist:linux' },
+            };
+            const desktopEntries =
+              releaseMode === 'ota-only'
+                ? []
+                : requestedPlatforms.filter((p) => desktopMap[p]).map((p) => desktopMap[p]);
+
+            const relFromWorkspace = path.relative(process.cwd(), resolvedConfig).split(path.sep).join('/');
+
+            const outputs = {
+              brand_config_resolved: relFromWorkspace,
+              slug,
+              display_name: displayName,
+              effective_channel: effectiveChannel,
+              effective_tier: effectiveTier,
+              effective_dry_run: String(dryRun),
+              effective_release_mode: releaseMode,
+              desktop_feed_url: (config.updates && config.updates.desktopFeedUrl) || '',
+              desktop_channel: (config.updates && config.updates.desktopChannel) || 'latest',
+              ios_bundle_id: (config.identity && config.identity.ios && config.identity.ios.bundleIdentifier) || '',
+              ios_app_store_id: (config.identity && config.identity.ios && config.identity.ios.appStoreId) || '',
+              apple_team_id: (config.identity && config.identity.ios && config.identity.ios.appleTeamId) || '',
+              android_package: (config.identity && config.identity.android && config.identity.android.package) || '',
+              default_server_url: (config.api && config.api.defaultServerUrl) || '',
+              run_mobile: String(mobilePlatforms.length > 0),
+              mobile_platforms: mobilePlatforms.join(','),
+              run_desktop: String(desktopEntries.length > 0),
+              desktop_matrix: JSON.stringify(desktopEntries),
+              desktop_version: desktopVersion,
+              mac_arch: macArches.join(','),
+            };
+
+            const ghOut = process.env.GITHUB_OUTPUT;
+            for (const [k, v] of Object.entries(outputs)) {
+              fs.appendFileSync(ghOut, `${k}<<__MJ_EOF__\n${v}\n__MJ_EOF__\n`);
+            }
+
+            const summaryLines = [
+              `## Native Brand Release Plan — ${displayName} (\`${slug}\`)`,
+              '',
+              '| Setting | Value |',
+              '|---|---|',
+              `| Brand Config | \`${relFromWorkspace}\` |`,
+              `| Release Mode | \`${releaseMode}\` |`,
+              `| Dry Run | **${dryRun ? 'YES (no publish)' : 'NO (LIVE RELEASE)'}** |`,
+              `| Distribution Tier | \`${effectiveTier}\` |`,
+              `| Mobile Update Channel | \`${effectiveChannel}\` |`,
+              `| Mobile Platforms | \`${mobilePlatforms.join(', ') || 'none'}\` |`,
+              `| Desktop Platforms | \`${desktopEntries.map((d) => d.id).join(', ') || (releaseMode === 'ota-only' ? 'skipped (ota-only)' : 'none')}\` |`,
+              `| Desktop Update Feed | \`${outputs.desktop_feed_url || 'GitHub Releases (default)'}\` |`,
+              '',
+            ];
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summaryLines.join('\n') + '\n');
+          NODE
+
+      - name: Stamp brand assets preflight (all targets)
+        shell: bash
+        env:
+          BRAND_CONFIG_PATH: ${{ steps.plan.outputs.brand_config_resolved }}
+          SYNC_BRAND_KIT: ${{ inputs.sync_brand_kit }}
+          DEFAULT_SERVER_URL: ${{ steps.plan.outputs.default_server_url }}
+          BRAND_SLUG: ${{ steps.plan.outputs.slug }}
+          MJ_API_TOKEN: ${{ secrets.MJ_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          TARGET_CFG="$BRAND_CONFIG_PATH"
+          if [ "$SYNC_BRAND_KIT" = "true" ]; then
+            echo "Running dry-run brand-kit sync preflight against $DEFAULT_SERVER_URL..."
+            node packages/NativeBrandBuilder/dist/cli.js sync-brand-kit "$BRAND_CONFIG_PATH" \
+              --api "$DEFAULT_SERVER_URL" \
+              --app-slug "$BRAND_SLUG" \
+              --dry-run \
+              --json
+          fi
+          node packages/NativeBrandBuilder/dist/cli.js stamp "$TARGET_CFG" \
+            --target all \
+            --out "$RUNNER_TEMP/mj-brand-preflight-stamp" \
+            --json
+
+  mobile-release:
+    name: Mobile Brand Build & OTA (${{ needs.validate-and-plan.outputs.slug }})
+    needs: [validate-and-plan]
+    if: needs.validate-and-plan.outputs.run_mobile == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository (in-repo mode)
+        if: needs.validate-and-plan.outputs.is_external_brand_repo == 'false'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout MemberJunction core (downstream brand repo mode)
+        if: needs.validate-and-plan.outputs.is_external_brand_repo == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.mj_repository || 'MemberJunction/MJ' }}
+          ref: ${{ inputs.mj_ref || 'main' }}
+          persist-credentials: false
+
+      - name: Checkout caller brand repository (downstream brand repo mode)
+        if: needs.validate-and-plan.outputs.is_external_brand_repo == 'true'
+        uses: actions/checkout@v7
+        with:
+          path: _brand-source
+          persist-credentials: false
+
+      - name: Set up pnpm, Node, and dependencies
+        uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+
+      - name: Build NativeBrandBuilder and MobileApp workspace dependencies
+        run: |
+          pnpm --filter @memberjunction/native-brand-builder... --if-present run build
+          pnpm --filter @memberjunction/mobile-app^... --if-present run build
+
+      - name: Stamp mobile brand assets and resolved config
+        id: stamp
+        shell: bash
+        env:
+          BRAND_CONFIG_PATH: ${{ needs.validate-and-plan.outputs.brand_config_resolved }}
+          SYNC_BRAND_KIT: ${{ inputs.sync_brand_kit }}
+          DEFAULT_SERVER_URL: ${{ needs.validate-and-plan.outputs.default_server_url }}
+          BRAND_SLUG: ${{ needs.validate-and-plan.outputs.slug }}
+          MJ_API_TOKEN: ${{ secrets.MJ_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          CONFIG_TO_STAMP="$BRAND_CONFIG_PATH"
+          if [ "$SYNC_BRAND_KIT" = "true" ]; then
+            SYNCED_PATH="$RUNNER_TEMP/brand-app.synced.json"
+            node packages/NativeBrandBuilder/dist/cli.js sync-brand-kit "$BRAND_CONFIG_PATH" \
+              --api "$DEFAULT_SERVER_URL" \
+              --app-slug "$BRAND_SLUG" \
+              --out "$SYNCED_PATH" \
+              --json
+            CONFIG_TO_STAMP="$SYNCED_PATH"
+          fi
+          STAMP_DIR="$RUNNER_TEMP/mj-brand-stamp-mobile"
+          node packages/NativeBrandBuilder/dist/cli.js stamp "$CONFIG_TO_STAMP" \
+            --target mobile \
+            --out "$STAMP_DIR" \
+            --json
+          echo "stamped_config=$STAMP_DIR/brand-stamped.json" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve and validate Expo config (expo config --json)
+        working-directory: packages/MobileApp
+        shell: bash
+        env:
+          MJ_BRAND_CONFIG: ${{ steps.stamp.outputs.stamped_config }}
+          MJ_MOBILE_UPDATE_CHANNEL: ${{ needs.validate-and-plan.outputs.effective_channel }}
+          EXPO_UPDATES_SELF_HOSTED_URL: ${{ inputs.self_hosted_updates_url || secrets.EXPO_UPDATES_SELF_HOSTED_URL || '' }}
+          EXPECTED_SLUG: ${{ needs.validate-and-plan.outputs.slug }}
+          EXPECTED_IOS_BUNDLE: ${{ needs.validate-and-plan.outputs.ios_bundle_id }}
+          EXPECTED_ANDROID_PKG: ${{ needs.validate-and-plan.outputs.android_package }}
+        run: |
+          set -euo pipefail
+          if [ -n "$EXPO_UPDATES_SELF_HOSTED_URL" ]; then
+            export MJ_MOBILE_UPDATES_URL="$EXPO_UPDATES_SELF_HOSTED_URL"
+          fi
+          npx expo config --json > "$RUNNER_TEMP/expo-config-resolved.json"
+          node - <<'NODE'
+            const fs = require('node:fs');
+            const cfg = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/expo-config-resolved.json`, 'utf8'));
+            const checks = [
+              ['slug', cfg.slug, process.env.EXPECTED_SLUG],
+              ['ios.bundleIdentifier', cfg.ios?.bundleIdentifier, process.env.EXPECTED_IOS_BUNDLE],
+              ['android.package', cfg.android?.package, process.env.EXPECTED_ANDROID_PKG],
+              ['runtimeVersion.policy', cfg.runtimeVersion?.policy, 'fingerprint'],
+              ['updates.requestHeaders.expo-channel-name', cfg.updates?.requestHeaders?.['expo-channel-name'], process.env.MJ_MOBILE_UPDATE_CHANNEL],
+            ];
+            for (const [label, actual, expected] of checks) {
+              if (actual !== expected) {
+                throw new Error(`Resolved Expo config mismatch for ${label}: expected "${expected}", got "${actual}"`);
+              }
+            }
+            console.log(`Verified Expo config: name="${cfg.name}", slug="${cfg.slug}", channel="${cfg.updates.requestHeaders['expo-channel-name']}", updatesUrl="${cfg.updates.url}"`);
+          NODE
+
+      - name: Typecheck and unit-test MobileApp
+        working-directory: packages/MobileApp
+        run: |
+          pnpm run typecheck
+          pnpm test
+
+      - name: Export Hermes bundles and enforce <15 MB ADR-3 budget gate
+        working-directory: packages/MobileApp
+        shell: bash
+        env:
+          MJ_BRAND_CONFIG: ${{ steps.stamp.outputs.stamped_config }}
+          MJ_MOBILE_UPDATE_CHANNEL: ${{ needs.validate-and-plan.outputs.effective_channel }}
+          EXPO_UPDATES_SELF_HOSTED_URL: ${{ inputs.self_hosted_updates_url || secrets.EXPO_UPDATES_SELF_HOSTED_URL || '' }}
+          MOBILE_PLATFORMS: ${{ needs.validate-and-plan.outputs.mobile_platforms }}
+        run: |
+          set -euo pipefail
+          if [ -n "$EXPO_UPDATES_SELF_HOSTED_URL" ]; then
+            export MJ_MOBILE_UPDATES_URL="$EXPO_UPDATES_SELF_HOSTED_URL"
+          fi
+          EXPORT_ARGS=()
+          IFS=',' read -ra PLATS <<< "$MOBILE_PLATFORMS"
+          for plat in "${PLATS[@]}"; do
+            EXPORT_ARGS+=(--platform "$plat")
+          done
+          npx expo export "${EXPORT_ARGS[@]}" --output-dir "$RUNNER_TEMP/mobile-expo-export" --clear
+
+          if [ "${#PLATS[@]}" -eq 2 ]; then
+            node scripts/verify-mobile-preview.mjs --json --require-bundle --bundle-dir "$RUNNER_TEMP/mobile-expo-export" | tee "$RUNNER_TEMP/mobile-preview-report.json"
+          else
+            node scripts/verify-mobile-preview.mjs --json --bundle-dir "$RUNNER_TEMP/mobile-expo-export" | tee "$RUNNER_TEMP/mobile-preview-report.json"
+            # Verify the single selected platform bundle exists and stays strictly under 15 MB
+            node - <<'NODE'
+              const fs = require('node:fs');
+              const report = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/mobile-preview-report.json`, 'utf8'));
+              const selected = process.env.MOBILE_PLATFORMS.split(',').filter(Boolean);
+              for (const plat of selected) {
+                const entry = (report.checks?.bundleSize?.platforms || []).find((p) => p.platform === plat);
+                if (!entry || entry.bytes == null) {
+                  throw new Error(`Missing exported Hermes .hbc bundle for selected platform "${plat}".`);
+                }
+                if (entry.bytes >= 15_000_000) {
+                  throw new Error(`Platform "${plat}" Hermes bundle (${entry.megabytes} MB) exceeds 15.0 MB budget.`);
+                }
+                console.log(`Verified ${plat} Hermes bundle: ${entry.megabytes} MB (${entry.bytes} bytes) < 15.0 MB.`);
+              }
+          NODE
+          fi
+
+      - name: Publish Mobile OTA update (EAS Update or self-hosted Expo Updates hook)
+        id: mobile_ota
+        if: >-
+          needs.validate-and-plan.outputs.effective_dry_run == 'false' &&
+          (needs.validate-and-plan.outputs.effective_release_mode == 'ota-only' || needs.validate-and-plan.outputs.effective_release_mode == 'both')
+        working-directory: packages/MobileApp
+        shell: bash
+        env:
+          MJ_BRAND_CONFIG: ${{ steps.stamp.outputs.stamped_config }}
+          MJ_MOBILE_UPDATE_CHANNEL: ${{ needs.validate-and-plan.outputs.effective_channel }}
+          BRAND_SLUG: ${{ needs.validate-and-plan.outputs.slug }}
+          MOBILE_PLATFORMS: ${{ needs.validate-and-plan.outputs.mobile_platforms }}
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_UPDATES_SELF_HOSTED_URL: ${{ inputs.self_hosted_updates_url || secrets.EXPO_UPDATES_SELF_HOSTED_URL || '' }}
+          EXPO_UPDATES_S3_URI: ${{ secrets.EXPO_UPDATES_S3_URI }}
+          EXPO_UPDATES_S3_ENDPOINT: ${{ secrets.EXPO_UPDATES_S3_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.EXPO_UPDATES_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.EXPO_UPDATES_AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ secrets.EXPO_UPDATES_AWS_REGION || 'us-east-1' }}
+          GITHUB_SHA_SHORT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA_SHORT:0:12}"
+          if [ -n "$EXPO_UPDATES_SELF_HOSTED_URL" ]; then
+            echo "Self-hosted Expo Updates hook active (EXPO_UPDATES_SELF_HOSTED_URL configured)."
+            echo "self_hosted_exported=true" >> "$GITHUB_OUTPUT"
+            export MJ_MOBILE_UPDATES_URL="$EXPO_UPDATES_SELF_HOSTED_URL"
+            OTA_DIR="$RUNNER_TEMP/mobile-expo-export"
+            node - <<'NODE'
+              const fs = require('node:fs');
+              const path = require('node:path');
+              const descriptor = {
+                schemaVersion: '1.0',
+                slug: process.env.BRAND_SLUG,
+                channel: process.env.MJ_MOBILE_UPDATE_CHANNEL,
+                updatesUrl: process.env.EXPO_UPDATES_SELF_HOSTED_URL,
+                platforms: process.env.MOBILE_PLATFORMS.split(',').filter(Boolean),
+                runtimeVersionPolicy: 'fingerprint',
+                commitSha: process.env.GITHUB_SHA_SHORT,
+                exportedAt: new Date().toISOString(),
+              };
+              fs.writeFileSync(
+                path.join(process.env.RUNNER_TEMP, 'mobile-expo-export', 'ota-release-manifest.json'),
+                JSON.stringify(descriptor, null, 2) + '\n'
+              );
+          NODE
+            if [ -n "$EXPO_UPDATES_S3_URI" ]; then
+              S3_TARGET="${EXPO_UPDATES_S3_URI%/}/${BRAND_SLUG}/${MJ_MOBILE_UPDATE_CHANNEL}/${SHORT_SHA}"
+              ENDPOINT_ARGS=()
+              if [ -n "$EXPO_UPDATES_S3_ENDPOINT" ]; then
+                ENDPOINT_ARGS=(--endpoint-url "$EXPO_UPDATES_S3_ENDPOINT")
+              fi
+              aws s3 sync "$OTA_DIR" "$S3_TARGET" "${ENDPOINT_ARGS[@]}" --delete
+              echo "Uploaded self-hosted Expo Updates bundle to $S3_TARGET"
+            else
+              echo "EXPO_UPDATES_S3_URI not set; self-hosted Expo Updates export bundle will be uploaded as a workflow artifact."
+            fi
+          else
+            echo "self_hosted_exported=false" >> "$GITHUB_OUTPUT"
+            if [ -z "$EXPO_TOKEN" ]; then
+              echo "ERROR: EXPO_TOKEN secret is required for EAS Update publishing." >&2
+              exit 1
+            fi
+            UPDATE_MSG="Release ${BRAND_SLUG} (${MJ_MOBILE_UPDATE_CHANNEL}) @ ${SHORT_SHA}"
+            if [ "$MOBILE_PLATFORMS" = "ios" ] || [ "$MOBILE_PLATFORMS" = "android" ]; then
+              npx --yes eas-cli@latest update \
+                --channel "$MJ_MOBILE_UPDATE_CHANNEL" \
+                --platform "$MOBILE_PLATFORMS" \
+                --message "$UPDATE_MSG" \
+                --non-interactive
+            else
+              npx --yes eas-cli@latest update \
+                --channel "$MJ_MOBILE_UPDATE_CHANNEL" \
+                --message "$UPDATE_MSG" \
+                --non-interactive
+            fi
+          fi
+
+      - name: Build and submit native mobile binaries (Tier 2 ABM / Managed Play or Tier 3 Client Store)
+        if: >-
+          needs.validate-and-plan.outputs.effective_dry_run == 'false' &&
+          (needs.validate-and-plan.outputs.effective_release_mode == 'native-binary' || needs.validate-and-plan.outputs.effective_release_mode == 'both')
+        working-directory: packages/MobileApp
+        shell: bash
+        env:
+          MJ_BRAND_CONFIG: ${{ steps.stamp.outputs.stamped_config }}
+          MJ_MOBILE_UPDATE_CHANNEL: ${{ needs.validate-and-plan.outputs.effective_channel }}
+          DISTRIBUTION_TIER: ${{ needs.validate-and-plan.outputs.effective_tier }}
+          IOS_BUNDLE_ID: ${{ needs.validate-and-plan.outputs.ios_bundle_id }}
+          IOS_APP_STORE_ID: ${{ secrets.ASC_APP_ID || needs.validate-and-plan.outputs.ios_app_store_id }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID || needs.validate-and-plan.outputs.apple_team_id }}
+          MOBILE_PLATFORMS: ${{ needs.validate-and-plan.outputs.mobile_platforms }}
+          EAS_PROFILE: ${{ inputs.eas_profile || 'production' }}
+          GOOGLE_PLAY_TRACK_OVERRIDE: ${{ inputs.google_play_track || '' }}
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_UPDATES_SELF_HOSTED_URL: ${{ inputs.self_hosted_updates_url || secrets.EXPO_UPDATES_SELF_HOSTED_URL || '' }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_KEY_ISSUER_ID: ${{ secrets.ASC_API_KEY_ISSUER_ID }}
+          ASC_API_KEY_P8_B64: ${{ secrets.ASC_API_KEY_P8_B64 }}
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON_B64: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON_B64 }}
+        run: |
+          set -euo pipefail
+          if [ "$DISTRIBUTION_TIER" = "container" ] && [ "$IOS_BUNDLE_ID" != "org.memberjunction.mobile" ]; then
+            echo "Tier 1 (container) brand detected: end users install the shared MemberJunction container app and hydrate brand styling via GET /auth/login-screen. Skipping dedicated store binary build/submit per ADR-5."
+            exit 0
+          fi
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "ERROR: EXPO_TOKEN secret is required for EAS native binary builds and store submission." >&2
+            exit 1
+          fi
+          if [ -n "$EXPO_UPDATES_SELF_HOSTED_URL" ]; then
+            export MJ_MOBILE_UPDATES_URL="$EXPO_UPDATES_SELF_HOSTED_URL"
+          fi
+
+          # Back up tracked eas.json and synthesize a CI-ephemeral brand overlay with isolated
+          # channel + Tier 2/Tier 3 store submission credentials (restored in always() cleanup).
+          cp eas.json "$RUNNER_TEMP/eas.json.orig"
+          ASC_KEY_PATH=""
+          GP_SA_PATH=""
+          PLAY_TRACK="$GOOGLE_PLAY_TRACK_OVERRIDE"
+          if [ -z "$PLAY_TRACK" ]; then
+            if [ "$DISTRIBUTION_TIER" = "abm-private" ]; then
+              PLAY_TRACK="internal"
+            else
+              PLAY_TRACK="production"
+            fi
+          fi
+
+          IFS=',' read -ra PLATS <<< "$MOBILE_PLATFORMS"
+          for plat in "${PLATS[@]}"; do
+            if [ "$plat" = "ios" ]; then
+              if [ -z "$ASC_API_KEY_ID" ] || [ -z "$ASC_API_KEY_ISSUER_ID" ] || [ -z "$ASC_API_KEY_P8_B64" ]; then
+                echo "ERROR: iOS submission for tier '$DISTRIBUTION_TIER' requires ASC_API_KEY_ID, ASC_API_KEY_ISSUER_ID, and ASC_API_KEY_P8_B64 secrets." >&2
+                exit 1
+              fi
+              if [ -z "$IOS_APP_STORE_ID" ]; then
+                echo "ERROR: iOS submission requires ASC_APP_ID secret or identity.ios.appStoreId in brand-app.config.json." >&2
+                exit 1
+              fi
+              ASC_KEY_PATH="$RUNNER_TEMP/asc-api-key.p8"
+              printf '%s' "$ASC_API_KEY_P8_B64" | base64 --decode > "$ASC_KEY_PATH"
+              chmod 600 "$ASC_KEY_PATH"
+            fi
+            if [ "$plat" = "android" ]; then
+              if [ -z "$GOOGLE_PLAY_SERVICE_ACCOUNT_JSON_B64" ]; then
+                echo "ERROR: Android submission for tier '$DISTRIBUTION_TIER' requires GOOGLE_PLAY_SERVICE_ACCOUNT_JSON_B64 secret." >&2
+                exit 1
+              fi
+              GP_SA_PATH="$RUNNER_TEMP/google-play-sa.json"
+              printf '%s' "$GOOGLE_PLAY_SERVICE_ACCOUNT_JSON_B64" | base64 --decode > "$GP_SA_PATH"
+              chmod 600 "$GP_SA_PATH"
+            fi
+          done
+
+          ASC_KEY_PATH="$ASC_KEY_PATH" GP_SA_PATH="$GP_SA_PATH" PLAY_TRACK="$PLAY_TRACK" node - <<'NODE'
+            const fs = require('node:fs');
+            const eas = JSON.parse(fs.readFileSync('eas.json', 'utf8'));
+            const profile = process.env.EAS_PROFILE || 'production';
+            eas.build = eas.build || {};
+            eas.build[profile] = {
+              ...(eas.build[profile] || {}),
+              channel: process.env.MJ_MOBILE_UPDATE_CHANNEL,
+            };
+            eas.submit = eas.submit || {};
+            eas.submit[profile] = { ...(eas.submit[profile] || {}) };
+            if (process.env.ASC_KEY_PATH) {
+              eas.submit[profile].ios = {
+                ...(eas.submit[profile].ios || {}),
+                ascAppId: process.env.IOS_APP_STORE_ID,
+                ascApiKeyPath: process.env.ASC_KEY_PATH,
+                ascApiKeyId: process.env.ASC_API_KEY_ID,
+                ascApiKeyIssuerId: process.env.ASC_API_KEY_ISSUER_ID,
+              };
+            }
+            if (process.env.GP_SA_PATH) {
+              eas.submit[profile].android = {
+                ...(eas.submit[profile].android || {}),
+                serviceAccountKeyPath: process.env.GP_SA_PATH,
+                track: process.env.PLAY_TRACK,
+              };
+            }
+            fs.writeFileSync('eas.json', JSON.stringify(eas, null, 2) + '\n');
+          NODE
+
+          for plat in "${PLATS[@]}"; do
+            echo "=== EAS build ($plat, profile=$EAS_PROFILE, channel=$MJ_MOBILE_UPDATE_CHANNEL, tier=$DISTRIBUTION_TIER) ==="
+            npx --yes eas-cli@latest build \
+              --platform "$plat" \
+              --profile "$EAS_PROFILE" \
+              --non-interactive \
+              --wait
+
+            echo "=== EAS submit ($plat, profile=$EAS_PROFILE, tier=$DISTRIBUTION_TIER) ==="
+            npx --yes eas-cli@latest submit \
+              --platform "$plat" \
+              --profile "$EAS_PROFILE" \
+              --latest \
+              --non-interactive
+          done
+
+      - name: Scrub ephemeral store credentials and restore eas.json
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/eas.json.orig" ]; then
+            mv "$RUNNER_TEMP/eas.json.orig" packages/MobileApp/eas.json
+          fi
+          rm -f "$RUNNER_TEMP/asc-api-key.p8" "$RUNNER_TEMP/google-play-sa.json"
+
+      - name: Upload mobile verification and export artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mobile-brand-${{ needs.validate-and-plan.outputs.slug }}-${{ needs.validate-and-plan.outputs.effective_dry_run == 'true' && 'dry-run' || 'release' }}
+          path: |
+            ${{ runner.temp }}/expo-config-resolved.json
+            ${{ runner.temp }}/mobile-preview-report.json
+            ${{ runner.temp }}/mobile-expo-export/ota-release-manifest.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload self-hosted Expo Updates export bundle (when self-hosted hook active)
+        if: success() && steps.mobile_ota.outputs.self_hosted_exported == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: mobile-ota-export-${{ needs.validate-and-plan.outputs.slug }}-${{ needs.validate-and-plan.outputs.effective_channel }}
+          path: ${{ runner.temp }}/mobile-expo-export
+          if-no-files-found: error
+          retention-days: 30
+
+  desktop-release:
+    name: Desktop Brand Build (${{ matrix.label }} · ${{ needs.validate-and-plan.outputs.slug }})
+    needs: [validate-and-plan]
+    if: needs.validate-and-plan.outputs.run_desktop == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.validate-and-plan.outputs.desktop_matrix) }}
+
+    steps:
+      - name: Checkout repository (in-repo mode)
+        if: needs.validate-and-plan.outputs.is_external_brand_repo == 'false'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout MemberJunction core (downstream brand repo mode)
+        if: needs.validate-and-plan.outputs.is_external_brand_repo == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.mj_repository || 'MemberJunction/MJ' }}
+          ref: ${{ inputs.mj_ref || 'main' }}
+          persist-credentials: false
+
+      - name: Checkout caller brand repository (downstream brand repo mode)
+        if: needs.validate-and-plan.outputs.is_external_brand_repo == 'true'
+        uses: actions/checkout@v7
+        with:
+          path: _brand-source
+          persist-credentials: false
+
+      - name: Set up pnpm, Node, and dependencies
+        uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+
+      - name: Build NativeBrandBuilder and DesktopApp workspace dependencies
+        shell: bash
+        run: |
+          pnpm --filter @memberjunction/native-brand-builder... --if-present run build
+          pnpm --filter @memberjunction/desktop-app^... --if-present run build
+
+      - name: Build, typecheck, and unit-test DesktopApp
+        working-directory: packages/DesktopApp
+        shell: bash
+        run: |
+          pnpm run build
+          pnpm run typecheck
+          pnpm test
+
+      - name: Stamp desktop brand assets and runtime config
+        id: stamp
+        shell: bash
+        env:
+          BRAND_CONFIG_PATH: ${{ needs.validate-and-plan.outputs.brand_config_resolved }}
+          SYNC_BRAND_KIT: ${{ inputs.sync_brand_kit }}
+          DEFAULT_SERVER_URL: ${{ needs.validate-and-plan.outputs.default_server_url }}
+          BRAND_SLUG: ${{ needs.validate-and-plan.outputs.slug }}
+          MJ_API_TOKEN: ${{ secrets.MJ_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          CONFIG_TO_STAMP="$BRAND_CONFIG_PATH"
+          if [ "$SYNC_BRAND_KIT" = "true" ]; then
+            SYNCED_PATH="$RUNNER_TEMP/brand-app.synced.json"
+            node packages/NativeBrandBuilder/dist/cli.js sync-brand-kit "$BRAND_CONFIG_PATH" \
+              --api "$DEFAULT_SERVER_URL" \
+              --app-slug "$BRAND_SLUG" \
+              --out "$SYNCED_PATH" \
+              --json
+            CONFIG_TO_STAMP="$SYNCED_PATH"
+          fi
+          STAMP_DIR="$RUNNER_TEMP/mj-brand-stamp-desktop"
+          node packages/NativeBrandBuilder/dist/cli.js stamp "$CONFIG_TO_STAMP" \
+            --target desktop \
+            --out "$STAMP_DIR" \
+            --json
+          echo "stamped_config=$STAMP_DIR/brand-stamped.json" >> "$GITHUB_OUTPUT"
+
+      - name: Package desktop app (unsigned --dir in dry_run)
+        if: needs.validate-and-plan.outputs.effective_dry_run == 'true'
+        working-directory: packages/DesktopApp
+        shell: bash
+        env:
+          MJ_BRAND_CONFIG: ${{ steps.stamp.outputs.stamped_config }}
+          MJ_DESKTOP_FEED_URL: ${{ needs.validate-and-plan.outputs.desktop_feed_url }}
+          MJ_DESKTOP_UPDATE_CHANNEL: ${{ needs.validate-and-plan.outputs.desktop_channel }}
+          MJ_DESKTOP_VERSION: ${{ needs.validate-and-plan.outputs.desktop_version }}
+          MJ_DESKTOP_MAC_ARCH: ${{ needs.validate-and-plan.outputs.mac_arch }}
+          MJ_DESKTOP_SKIP_NOTARIZE: '1'
+          MATRIX_PLATFORM: ${{ matrix.platform }}
+          DIST_SCRIPT: ${{ matrix.dist_script }}
+          BRAND_SLUG: ${{ needs.validate-and-plan.outputs.slug }}
+        run: |
+          set -euo pipefail
+          if [ "$MATRIX_PLATFORM" = "mac" ]; then
+            pnpm run "$DIST_SCRIPT" -- --dir --config.mac.identity=null --publish never
+          else
+            pnpm run "$DIST_SCRIPT" -- --dir --publish never
+          fi
+          ls -lh release/
+          node - <<'NODE'
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const stagedBrand = JSON.parse(fs.readFileSync(path.resolve('.package-stage/assets/brand-config.json'), 'utf8'));
+            if (stagedBrand.slug !== process.env.BRAND_SLUG) {
+              throw new Error(`Expected staged brand-config.json slug "${process.env.BRAND_SLUG}", got "${stagedBrand.slug}"`);
+            }
+            console.log(`Verified unsigned --dir desktop dry-run for "${stagedBrand.displayName}" (${stagedBrand.slug}).`);
+          NODE
+
+      - name: Package & sign macOS branded installers (.dmg & .zip)
+        if: needs.validate-and-plan.outputs.effective_dry_run == 'false' && matrix.platform == 'mac'
+        working-directory: packages/DesktopApp
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN || secrets.GITHUB_TOKEN }}
+          MJ_BRAND_CONFIG: ${{ steps.stamp.outputs.stamped_config }}
+          MJ_DESKTOP_FEED_URL: ${{ needs.validate-and-plan.outputs.desktop_feed_url }}
+          MJ_DESKTOP_UPDATE_CHANNEL: ${{ needs.validate-and-plan.outputs.desktop_channel }}
+          MJ_DESKTOP_VERSION: ${{ needs.validate-and-plan.outputs.desktop_version }}
+          MJ_DESKTOP_MAC_ARCH: ${{ needs.validate-and-plan.outputs.mac_arch }}
+          MJ_DESKTOP_GITHUB_OWNER: ${{ github.repository_owner }}
+          MJ_DESKTOP_GITHUB_REPO: ${{ github.event.repository.name }}
+          MJ_DESKTOP_GITHUB_TAG_PREFIX: ${{ needs.validate-and-plan.outputs.slug }}-desktop-v
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID || needs.validate-and-plan.outputs.apple_team_id }}
+        run: |
+          set -euo pipefail
+          PUBLISH_MODE="always"
+          if [ -n "$MJ_DESKTOP_FEED_URL" ]; then
+            # Generic HTTPS/CDN feeds are uploaded atomically in the dedicated feed publish step.
+            PUBLISH_MODE="never"
+          fi
+          if [ -n "$CSC_LINK" ]; then
+            export MJ_DESKTOP_SKIP_NOTARIZE="0"
+            pnpm run dist:mac -- --publish "$PUBLISH_MODE"
+          else
+            export MJ_DESKTOP_SKIP_NOTARIZE="1"
+            echo "WARNING: MAC_CSC_LINK secret not provided; building unsigned macOS branded installers."
+            pnpm run dist:mac -- --config.mac.identity=null --publish "$PUBLISH_MODE"
+          fi
+
+      - name: Package & sign Windows branded installers (NSIS .exe & .blockmap)
+        if: needs.validate-and-plan.outputs.effective_dry_run == 'false' && matrix.platform == 'win'
+        working-directory: packages/DesktopApp
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN || secrets.GITHUB_TOKEN }}
+          MJ_BRAND_CONFIG: ${{ steps.stamp.outputs.stamped_config }}
+          MJ_DESKTOP_FEED_URL: ${{ needs.validate-and-plan.outputs.desktop_feed_url }}
+          MJ_DESKTOP_UPDATE_CHANNEL: ${{ needs.validate-and-plan.outputs.desktop_channel }}
+          MJ_DESKTOP_VERSION: ${{ needs.validate-and-plan.outputs.desktop_version }}
+          MJ_DESKTOP_GITHUB_OWNER: ${{ github.repository_owner }}
+          MJ_DESKTOP_GITHUB_REPO: ${{ github.event.repository.name }}
+          MJ_DESKTOP_GITHUB_TAG_PREFIX: ${{ needs.validate-and-plan.outputs.slug }}-desktop-v
+          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          AZURE_TRUSTED_SIGNING_ACCOUNT: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          AZURE_TRUSTED_SIGNING_CERT_PROFILE: ${{ secrets.AZURE_TRUSTED_SIGNING_CERT_PROFILE }}
+          AZURE_TRUSTED_SIGNING_PUBLISHER: ${{ secrets.AZURE_TRUSTED_SIGNING_PUBLISHER }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          PUBLISH_MODE="always"
+          if [ -n "$MJ_DESKTOP_FEED_URL" ]; then
+            PUBLISH_MODE="never"
+          fi
+          pnpm run dist:win -- --publish "$PUBLISH_MODE"
+
+      - name: Package Linux branded installers (AppImage & .deb)
+        if: needs.validate-and-plan.outputs.effective_dry_run == 'false' && matrix.platform == 'linux'
+        working-directory: packages/DesktopApp
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN || secrets.GITHUB_TOKEN }}
+          MJ_BRAND_CONFIG: ${{ steps.stamp.outputs.stamped_config }}
+          MJ_DESKTOP_FEED_URL: ${{ needs.validate-and-plan.outputs.desktop_feed_url }}
+          MJ_DESKTOP_UPDATE_CHANNEL: ${{ needs.validate-and-plan.outputs.desktop_channel }}
+          MJ_DESKTOP_VERSION: ${{ needs.validate-and-plan.outputs.desktop_version }}
+          MJ_DESKTOP_GITHUB_OWNER: ${{ github.repository_owner }}
+          MJ_DESKTOP_GITHUB_REPO: ${{ github.event.repository.name }}
+          MJ_DESKTOP_GITHUB_TAG_PREFIX: ${{ needs.validate-and-plan.outputs.slug }}-desktop-v
+        run: |
+          set -euo pipefail
+          PUBLISH_MODE="always"
+          if [ -n "$MJ_DESKTOP_FEED_URL" ]; then
+            PUBLISH_MODE="never"
+          fi
+          pnpm run dist:linux -- --publish "$PUBLISH_MODE"
+
+      - name: Publish desktop binaries & update manifests to isolated brand feed (desktopFeedUrl)
+        if: needs.validate-and-plan.outputs.effective_dry_run == 'false' && needs.validate-and-plan.outputs.desktop_feed_url != ''
+        working-directory: packages/DesktopApp/release
+        shell: bash
+        env:
+          DESKTOP_FEED_URL: ${{ needs.validate-and-plan.outputs.desktop_feed_url }}
+          DESKTOP_FEED_S3_URI: ${{ secrets.DESKTOP_FEED_S3_URI }}
+          DESKTOP_FEED_S3_ENDPOINT: ${{ secrets.DESKTOP_FEED_S3_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.DESKTOP_FEED_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DESKTOP_FEED_AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ secrets.DESKTOP_FEED_AWS_REGION || 'us-east-1' }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DESKTOP_FEED_S3_URI" ]; then
+            echo "ERROR: brand-app.config.json defines updates.desktopFeedUrl ($DESKTOP_FEED_URL), but DESKTOP_FEED_S3_URI secret is not configured for live publishing." >&2
+            exit 1
+          fi
+          S3_DEST="${DESKTOP_FEED_S3_URI%/}"
+          ENDPOINT_ARGS=()
+          if [ -n "$DESKTOP_FEED_S3_ENDPOINT" ]; then
+            ENDPOINT_ARGS=(--endpoint-url "$DESKTOP_FEED_S3_ENDPOINT")
+          fi
+
+          shopt -s nullglob
+          # 1. Upload immutable installer binaries and blockmaps FIRST
+          BINARIES=(*.dmg *.zip *.exe *.blockmap *.AppImage *.deb)
+          if [ "${#BINARIES[@]}" -eq 0 ]; then
+            echo "ERROR: No packaged desktop installers found to publish." >&2
+            exit 1
+          fi
+          for file in "${BINARIES[@]}"; do
+            aws s3 cp "$file" "$S3_DEST/$file" "${ENDPOINT_ARGS[@]}" \
+              --cache-control "public, max-age=31536000, immutable"
+          done
+
+          # 2. Upload mutable update manifests LAST (short cache TTL) so clients never read a manifest before binaries exist
+          MANIFESTS=(*.yml)
+          if [ "${#MANIFESTS[@]}" -eq 0 ]; then
+            echo "ERROR: No electron-updater *.yml manifest files found to publish." >&2
+            exit 1
+          fi
+          for manifest in "${MANIFESTS[@]}"; do
+            aws s3 cp "$manifest" "$S3_DEST/$manifest" "${ENDPOINT_ARGS[@]}" \
+              --cache-control "no-cache, max-age=60"
+          done
+          echo "Published ${#BINARIES[@]} binary artifact(s) and ${#MANIFESTS[@]} update manifest(s) to $S3_DEST (feed: $DESKTOP_FEED_URL)."
+
+      - name: Upload desktop release artifacts
+        if: needs.validate-and-plan.outputs.effective_dry_run == 'false'
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-brand-${{ needs.validate-and-plan.outputs.slug }}-${{ matrix.platform }}
+          path: |
+            packages/DesktopApp/release/*.dmg
+            packages/DesktopApp/release/*.zip
+            packages/DesktopApp/release/*.exe
+            packages/DesktopApp/release/*.blockmap
+            packages/DesktopApp/release/*.AppImage
+            packages/DesktopApp/release/*.deb
+            packages/DesktopApp/release/*.yml
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload desktop dry-run brand config verification
+        if: needs.validate-and-plan.outputs.effective_dry_run == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-brand-${{ needs.validate-and-plan.outputs.slug }}-${{ matrix.platform }}-dry-run
+          path: |
+            packages/DesktopApp/.package-stage/assets/brand-config.json
+            packages/DesktopApp/.package-stage/assets/open-apps-manifest.json
+          if-no-files-found: error
+          retention-days: 7
+
+  release-summary:
+    name: Release Summary & Verdict
+    needs: [validate-and-plan, mobile-release, desktop-release]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Publish final verdict summary
+        shell: bash
+        env:
+          SLUG: ${{ needs.validate-and-plan.outputs.slug || 'unknown' }}
+          DRY_RUN: ${{ needs.validate-and-plan.outputs.effective_dry_run || 'true' }}
+          CHANNEL: ${{ needs.validate-and-plan.outputs.effective_channel || 'unknown' }}
+          TIER: ${{ needs.validate-and-plan.outputs.effective_tier || 'unknown' }}
+          PLAN_RESULT: ${{ needs.validate-and-plan.result }}
+          MOBILE_RESULT: ${{ needs.mobile-release.result }}
+          DESKTOP_RESULT: ${{ needs.desktop-release.result }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Native Brand Release Verdict — \`$SLUG\`"
+            echo ""
+            echo "| Job | Result |"
+            echo "|---|---|"
+            echo "| validate-and-plan | \`$PLAN_RESULT\` |"
+            echo "| mobile-release | \`$MOBILE_RESULT\` |"
+            echo "| desktop-release | \`$DESKTOP_RESULT\` |"
+            echo ""
+            echo "- Mode: \`dry_run=$DRY_RUN\` · Channel: \`$CHANNEL\` · Tier: \`$TIER\`"
+            echo "- Rollback runbook: \`guides/NATIVE_WHITE_LABEL_RELEASE_GUIDE.md\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          for res in "$PLAN_RESULT" "$MOBILE_RESULT" "$DESKTOP_RESULT"; do
+            if [ "$res" = "failure" ] || [ "$res" = "cancelled" ]; then
+              echo "ERROR: One or more release jobs failed (plan=$PLAN_RESULT, mobile=$MOBILE_RESULT, desktop=$DESKTOP_RESULT)." >&2
+              exit 1
+            fi
+          done
