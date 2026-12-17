@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as zlib from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
     EncodeIcnsFromPngMap,
@@ -140,5 +141,115 @@ describe('AssetGenerator (PNG, ICO, ICNS, adaptive, splash, tray)', () => {
         });
         expect(VerifyIcoBuffer(fs.readFileSync(result.Desktop!.icoPath)).FrameCount).toBe(7);
         expect(VerifyIcnsBuffer(fs.readFileSync(result.Desktop!.icnsPath)).ByteLength).toBeGreaterThan(100);
+    });
+
+    it('preserves alpha transparency when rasterizing monochrome tray and adaptive SVG assets', () => {
+        const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'repro-svg-alpha-'));
+        tempDirs.push(outDir);
+        const loaded = LoadNativeBrandConfigFromFile(exampleConfigPath);
+        const res = GenerateNativeBrandAssets({
+            Config: loaded.Config,
+            ConfigDir: loaded.ConfigDir,
+            OutputDir: outDir,
+            Target: 'all',
+        });
+
+        const inspectAlphaStats = (pngPath: string): { cornerAlpha: number; transparentPixels: number; opaquePixels: number } => {
+            const buf = fs.readFileSync(pngPath);
+            const { Width, Height } = ParsePngDimensions(buf);
+            let off = 8;
+            const idats: Buffer[] = [];
+            while (off + 12 <= buf.length) {
+                const len = buf.readUInt32BE(off);
+                if (buf.subarray(off + 4, off + 8).toString('ascii') === 'IDAT') {
+                    idats.push(buf.subarray(off + 8, off + 8 + len));
+                }
+                off += 12 + len;
+            }
+            const raw = zlib.inflateSync(Buffer.concat(idats));
+            // For RGBA filter=0 scanlines, row 0 byte 0 is filter byte, pixel (0,0) alpha is raw[4]
+            const stride = 1 + Width * 4;
+            let transparentPixels = 0;
+            let opaquePixels = 0;
+            for (let y = 0; y < Height; y++) {
+                for (let x = 0; x < Width; x++) {
+                    const alpha = raw[y * stride + 1 + x * 4 + 3];
+                    if (alpha === 0) transparentPixels++;
+                    else if (alpha > 0) opaquePixels++;
+                }
+            }
+            return { cornerAlpha: raw[4], transparentPixels, opaquePixels };
+        };
+
+        // Corner pixel (0,0) of trayTemplate.svg (viewBox 0 0 64 64, polygon inside 12..52) MUST be transparent (alpha === 0)
+        const tray2x = inspectAlphaStats(res.Desktop!.trayTemplate2xPath);
+        expect(tray2x.cornerAlpha).toBe(0);
+        expect(tray2x.transparentPixels).toBeGreaterThan(0);
+        expect(tray2x.opaquePixels).toBeGreaterThan(0);
+
+        const tray1x = inspectAlphaStats(res.Desktop!.trayTemplatePath);
+        expect(tray1x.cornerAlpha).toBe(0);
+        expect(tray1x.transparentPixels).toBeGreaterThan(0);
+        expect(tray1x.opaquePixels).toBeGreaterThan(0);
+
+        const mobileNotif = inspectAlphaStats(res.Mobile!.notificationIconPath);
+        expect(mobileNotif.cornerAlpha).toBe(0);
+        expect(mobileNotif.transparentPixels).toBeGreaterThan(0);
+        expect(mobileNotif.opaquePixels).toBeGreaterThan(0);
+
+        const adaptiveFg = inspectAlphaStats(res.Mobile!.adaptiveIconPath);
+        expect(adaptiveFg.cornerAlpha).toBe(0);
+        expect(adaptiveFg.transparentPixels).toBeGreaterThan(0);
+        expect(adaptiveFg.opaquePixels).toBeGreaterThan(0);
+    });
+
+    it('fails closed when a configured SVG source is corrupt instead of silently substituting fallback badges', () => {
+        const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-native-brand-bad-svg-'));
+        const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-native-brand-bad-svg-out-'));
+        tempDirs.push(fixtureDir, outDir);
+
+        fs.writeFileSync(path.join(fixtureDir, 'broken.svg'), '<<<NOT VALID SVG>>>', 'utf8');
+        const loaded = LoadNativeBrandConfigFromFile(exampleConfigPath);
+        expect(() =>
+            GenerateNativeBrandAssets({
+                Config: {
+                    ...loaded.Config,
+                    assets: {
+                        iconSourceSvgOrPng: './broken.svg',
+                        splashBackgroundColor: '#0F2A44',
+                    },
+                },
+                ConfigDir: fixtureDir,
+                OutputDir: outDir,
+                Target: 'desktop',
+            })
+        ).toThrow(/Failed to rasterize brand SVG/);
+    });
+
+    it('blocks symlink escape outside ConfigDir via realpath containment', () => {
+        const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-native-brand-outside-'));
+        const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-native-brand-inside-'));
+        const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-native-brand-symlink-out-'));
+        tempDirs.push(outsideDir, fixtureDir, outDir);
+
+        const outsidePng = path.join(outsideDir, 'secret.png');
+        fs.writeFileSync(outsidePng, RasterizeBadgePng(64, '#0F2A44'));
+        fs.symlinkSync(outsidePng, path.join(fixtureDir, 'escaped.png'));
+
+        const loaded = LoadNativeBrandConfigFromFile(exampleConfigPath);
+        expect(() =>
+            GenerateNativeBrandAssets({
+                Config: {
+                    ...loaded.Config,
+                    assets: {
+                        iconSourceSvgOrPng: './escaped.png',
+                        splashBackgroundColor: '#0F2A44',
+                    },
+                },
+                ConfigDir: fixtureDir,
+                OutputDir: outDir,
+                Target: 'desktop',
+            })
+        ).toThrow(/resolves outside the brand config directory/);
     });
 });

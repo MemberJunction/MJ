@@ -60,11 +60,14 @@ describe('BrandAppSchema (native-brand-app.v1.schema.json)', () => {
         expect(() => NormalizeAssociatedDomain('localhost')).toThrow(/Invalid associated domain/);
     });
 
-    it('validates asset paths for .svg/.png extensions and rejects unsupported or null-byte paths', () => {
+    it('validates asset paths for .svg/.png extensions and rejects traversal, absolute, unsupported, or null-byte paths', () => {
         expect(ValidateBrandAssetPath('./icon.svg', 'assets.iconSourceSvgOrPng')).toBe('./icon.svg');
         expect(ValidateBrandAssetPath('./icon-1024.png', 'assets.iconSourceSvgOrPng')).toBe('./icon-1024.png');
         expect(() => ValidateBrandAssetPath('./icon.jpg', 'assets.iconSourceSvgOrPng')).toThrow(/\.svg or \.png/);
         expect(() => ValidateBrandAssetPath('./icon.png\0.svg', 'assets.iconSourceSvgOrPng')).toThrow(/null bytes/);
+        expect(() => ValidateBrandAssetPath('../../outside.png', 'assets.iconSourceSvgOrPng')).toThrow(/path traversal/);
+        expect(() => ValidateBrandAssetPath('/abs/path/icon.png', 'assets.iconSourceSvgOrPng')).toThrow(/path traversal/);
+        expect(() => ValidateBrandAssetPath('assets\\icon.png', 'assets.iconSourceSvgOrPng')).toThrow(/path traversal/);
     });
 
     it('defaults distributionTier to client-store and supports openApps and self-hosted mobileUpdateUrl', () => {

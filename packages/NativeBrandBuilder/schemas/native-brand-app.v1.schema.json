@@ -159,11 +159,13 @@
         "iconSourceSvgOrPng": {
           "type": "string",
           "minLength": 1,
+          "pattern": "^(?:\\./)?(?:[^/\\\\.\\u0000-\\u001f][^/\\\\\\u0000-\\u001f]*/)*[^/\\\\.\\u0000-\\u001f][^/\\\\\\u0000-\\u001f]*\\.(?:svg|png)$",
           "description": "Relative path to a square SVG or PNG source icon (recommended >= 1024x1024)."
         },
         "adaptiveForeground": {
           "type": "string",
           "minLength": 1,
+          "pattern": "^(?:\\./)?(?:[^/\\\\.\\u0000-\\u001f][^/\\\\\\u0000-\\u001f]*/)*[^/\\\\.\\u0000-\\u001f][^/\\\\\\u0000-\\u001f]*\\.(?:svg|png)$",
           "description": "Optional relative path to an SVG or PNG foreground layer for Android adaptive icons."
         },
         "splashBackgroundColor": {
@@ -174,6 +176,7 @@
         "trayTemplateIcon": {
           "type": "string",
           "minLength": 1,
+          "pattern": "^(?:\\./)?(?:[^/\\\\.\\u0000-\\u001f][^/\\\\\\u0000-\\u001f]*/)*[^/\\\\.\\u0000-\\u001f][^/\\\\\\u0000-\\u001f]*\\.(?:svg|png)$",
           "description": "Optional relative path to a monochrome SVG or PNG macOS/desktop tray template icon."
         },
         "logos": {
@@ -225,12 +228,14 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 200,
+          "pattern": "^[A-Za-z0-9 ,'\\\"._-]{1,200}$",
           "description": "Optional body font stack fallback."
         },
         "fontFamilyMono": {
           "type": "string",
           "minLength": 1,
           "maxLength": 200,
+          "pattern": "^[A-Za-z0-9 ,'\\\"._-]{1,200}$",
           "description": "Optional monospace font stack fallback."
         }
       }
@@ -321,6 +326,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 120,
+            "pattern": "^[A-Za-z_$][A-Za-z0-9_$]*$",
             "description": "Optional exported Angular module or bootstrap symbol name."
           },
           "displayName": {

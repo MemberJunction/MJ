@@ -3,10 +3,9 @@
  * tray template, `.ico`, and `.icns` generator for `@memberjunction/native-brand-builder`.
  *
  * Supports both `.svg` and `.png` sources:
- * - Uses macOS `qlmanage`/`sips`/`iconutil` when available for crisp vector SVG rasterization
+ * - Uses `@resvg/resvg-js` for deterministic, cross-platform, alpha-preserving SVG rasterization
  * - Includes a self-contained pure-Node RGBA PNG decoder/resizer/encoder, multi-size `.ico`
- *   encoder, `.icns` encoder, and deterministic brand-badge fallback rasterizer so builds
- *   succeed on macOS, Linux, and Windows without requiring native binary toolchains.
+ *   encoder, `.icns` encoder, and deterministic brand-badge rasterizer for omitted optional assets.
  *
  * @module @memberjunction/native-brand-builder
  */
@@ -16,11 +15,13 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as zlib from 'node:zlib';
-import type {
-    BrandStampTarget,
-    NativeBrandAppConfig,
-    StampedDesktopAssets,
-    StampedMobileAssets,
+import { Resvg } from '@resvg/resvg-js';
+import {
+    ResolveContainedBrandAssetPath,
+    type BrandStampTarget,
+    type NativeBrandAppConfig,
+    type StampedDesktopAssets,
+    type StampedMobileAssets,
 } from './BrandAppSchema.js';
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -524,26 +525,59 @@ export function VerifyIcnsBuffer(icnsBuffer: Buffer): { readonly ByteLength: num
     return { ByteLength: declaredLength };
 }
 
-function tryRasterizeSvgWithMacOs(svgPath: string, sizes: readonly number[]): Map<number, Buffer> | null {
-    if (process.platform !== 'darwin') {
-        return null;
+function fitRgbaOntoSquareCanvas(src: RgbaImage, size: number): RgbaImage {
+    if (src.Width === size && src.Height === size) {
+        return src;
     }
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-native-brand-svg-'));
-    try {
-        const localSvg = path.join(tempDir, 'source.svg');
-        fs.copyFileSync(svgPath, localSvg);
-        execFileSync('qlmanage', ['-t', '-s', '1024', '-o', tempDir, localSvg], { stdio: 'pipe' });
-        const masterPngPath = path.join(tempDir, 'source.svg.png');
-        if (!fs.existsSync(masterPngPath)) {
-            return null;
+    const scale = Math.min(size / src.Width, size / src.Height);
+    const scaledW = Math.max(1, Math.min(size, Math.round(src.Width * scale)));
+    const scaledH = Math.max(1, Math.min(size, Math.round(src.Height * scale)));
+    const resized = resizeRgbaBilinear(src, scaledW, scaledH);
+    const canvas = new Uint8Array(size * size * 4);
+    const offsetX = Math.floor((size - scaledW) / 2);
+    const offsetY = Math.floor((size - scaledH) / 2);
+    for (let y = 0; y < scaledH; y++) {
+        const srcStart = y * scaledW * 4;
+        const dstStart = ((y + offsetY) * size + offsetX) * 4;
+        canvas.set(resized.Data.subarray(srcStart, srcStart + scaledW * 4), dstStart);
+    }
+    return { Width: size, Height: size, Data: canvas };
+}
+
+function rasterizeSvgToSizes(svgPath: string, sizes: readonly number[]): Map<number, Buffer> {
+    const svgContent = fs.readFileSync(svgPath, 'utf8');
+    if (svgContent.trim().length === 0) {
+        throw new Error(`Brand SVG source "${svgPath}" is empty.`);
+    }
+
+    const results = new Map<number, Buffer>();
+    for (const size of sizes) {
+        assertValidPixelSize(size);
+        try {
+            const resvg = new Resvg(svgContent, {
+                fitTo: { mode: 'width', value: size },
+                font: { loadSystemFonts: false },
+            });
+            const rendered = resvg.render();
+            if (rendered.width <= 0 || rendered.height <= 0) {
+                throw new Error(`SVG rendered empty dimensions (${rendered.width}x${rendered.height}).`);
+            }
+            const pngBuffer = Buffer.from(rendered.asPng());
+            if (rendered.width === size && rendered.height === size) {
+                results.set(size, pngBuffer);
+            } else {
+                const decoded = decodePngToRgba(pngBuffer);
+                if (!decoded) {
+                    throw new Error('Could not decode rasterized SVG PNG buffer to RGBA.');
+                }
+                results.set(size, encodeRgbaToPng(fitRgbaOntoSquareCanvas(decoded, size)));
+            }
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            throw new Error(`Failed to rasterize brand SVG "${svgPath}" at ${size}x${size}: ${msg}`);
         }
-        const masterBuf = fs.readFileSync(masterPngPath);
-        return resizePngBufferToSizes(masterBuf, sizes, tempDir);
-    } catch {
-        return null;
-    } finally {
-        fs.rmSync(tempDir, { recursive: true, force: true });
     }
+    return results;
 }
 
 function resizePngBufferToSizes(
@@ -600,24 +634,27 @@ function rasterizeSourceToSizes(
             throw new Error(`Brand source asset not found: ${sourcePath}`);
         }
         const ext = path.extname(sourcePath).toLowerCase();
-        let rendered: Map<number, Buffer> | null = null;
+        let rendered: Map<number, Buffer>;
         if (ext === '.png') {
             rendered = resizePngBufferToSizes(fs.readFileSync(sourcePath), uniqueSizes);
         } else if (ext === '.svg') {
-            rendered = tryRasterizeSvgWithMacOs(sourcePath, uniqueSizes);
+            rendered = rasterizeSvgToSizes(sourcePath, uniqueSizes);
+        } else {
+            throw new Error(`Unsupported brand source asset extension "${ext}" for "${sourcePath}".`);
         }
 
-        if (rendered) {
-            if (!monochromeTemplate) {
-                return rendered;
-            }
-            const mono = new Map<number, Buffer>();
-            for (const [size, buf] of rendered.entries()) {
-                const decoded = decodePngToRgba(buf);
-                mono.set(size, decoded ? encodeRgbaToPng(convertRgbaToMonochromeTemplate(decoded)) : buf);
-            }
-            return mono;
+        if (!monochromeTemplate) {
+            return rendered;
         }
+        const mono = new Map<number, Buffer>();
+        for (const [size, buf] of rendered.entries()) {
+            const decoded = decodePngToRgba(buf);
+            if (!decoded) {
+                throw new Error(`Failed to decode rasterized monochrome template image for "${sourcePath}" (${size}x${size}).`);
+            }
+            mono.set(size, encodeRgbaToPng(convertRgbaToMonochromeTemplate(decoded)));
+        }
+        return mono;
     }
 
     const fallbackMap = new Map<number, Buffer>();
@@ -655,11 +692,11 @@ function writeIcnsFile(icnsPath: string, pngBySize: ReadonlyMap<number, Buffer>)
     fs.writeFileSync(icnsPath, EncodeIcnsFromPngMap(pngBySize));
 }
 
-function resolveOptionalAssetPath(configDir: string, relativeOrAbs?: string): string | null {
-    if (!relativeOrAbs || relativeOrAbs.trim().length === 0) {
+function resolveOptionalAssetPath(configDir: string, relativePath: string | undefined, fieldName: string): string | null {
+    if (!relativePath || relativePath.trim().length === 0) {
         return null;
     }
-    return path.resolve(configDir, relativeOrAbs);
+    return ResolveContainedBrandAssetPath(configDir, relativePath, fieldName);
 }
 
 /**
@@ -672,9 +709,13 @@ export function GenerateNativeBrandAssets(
     const { Config, ConfigDir, OutputDir, Target } = options;
     const generatedFiles: string[] = [];
 
-    const mainIconSrc = path.resolve(ConfigDir, Config.assets.iconSourceSvgOrPng);
-    const adaptiveSrc = resolveOptionalAssetPath(ConfigDir, Config.assets.adaptiveForeground);
-    const traySrc = resolveOptionalAssetPath(ConfigDir, Config.assets.trayTemplateIcon);
+    const mainIconSrc = ResolveContainedBrandAssetPath(
+        ConfigDir,
+        Config.assets.iconSourceSvgOrPng,
+        'assets.iconSourceSvgOrPng'
+    );
+    const adaptiveSrc = resolveOptionalAssetPath(ConfigDir, Config.assets.adaptiveForeground, 'assets.adaptiveForeground');
+    const traySrc = resolveOptionalAssetPath(ConfigDir, Config.assets.trayTemplateIcon, 'assets.trayTemplateIcon');
 
     const includeMobile = Target === 'mobile' || Target === 'all';
     const includeDesktop = Target === 'desktop' || Target === 'all';

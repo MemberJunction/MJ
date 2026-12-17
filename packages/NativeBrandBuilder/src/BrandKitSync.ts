@@ -7,9 +7,17 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { ThemeEngine, type BrandKitResolvedSnapshot } from '@memberjunction/theme-engine';
+import {
+    ThemeEngine,
+    type BrandKitAssetSnapshotEntry,
+    type BrandKitResolvedSnapshot,
+    type BrandKitStyleSnapshot,
+    type BrandKitWebTokensSnapshot,
+} from '@memberjunction/theme-engine';
 import {
     LoadNativeBrandConfigFromFile,
+    SAFE_CSS_FONT_STACK_REGEX,
+    SAFE_LOGO_URL_REGEX,
     ValidateNativeBrandConfig,
     type NativeBrandAppConfig,
     type NativeBrandLogoUrls,
@@ -76,6 +84,24 @@ export interface SyncBrandKitResult {
     readonly SourceEndpoint: string;
     readonly UpdatedFields: readonly string[];
     readonly WrittenPath: string | null;
+}
+
+function isLoopbackHost(hostname: string): boolean {
+    const lower = hostname.toLowerCase();
+    return lower === 'localhost' || lower === '127.0.0.1' || lower === '[::1]' || lower === '::1';
+}
+
+/**
+ * Enforces HTTPS (or loopback `http://localhost` / `127.0.0.1` / `[::1]`) before transmitting
+ * bearer credentials so JWTs are never sent in cleartext across non-loopback networks.
+ */
+export function AssertSafeAuthTokenTransportUrl(apiBaseUrl: string): void {
+    const parsed = new URL(apiBaseUrl);
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname))) {
+        throw new Error(
+            `Refusing to send bearer AuthToken over cleartext "${parsed.protocol}//${parsed.host}". Use https:// or loopback http://localhost.`
+        );
+    }
 }
 
 /**
@@ -172,14 +198,14 @@ function applySeedsPatch(
             updatedFields.push('themeFallback.radius');
         }
     }
-    if (typeof patch.fontFamily === 'string' && patch.fontFamily.trim().length > 0) {
+    if (typeof patch.fontFamily === 'string' && SAFE_CSS_FONT_STACK_REGEX.test(patch.fontFamily.trim())) {
         const font = patch.fontFamily.trim();
         if (target.fontFamily !== font) {
             target.fontFamily = font;
             updatedFields.push('themeFallback.fontFamily');
         }
     }
-    if (typeof patch.fontFamilyMono === 'string' && patch.fontFamilyMono.trim().length > 0) {
+    if (typeof patch.fontFamilyMono === 'string' && SAFE_CSS_FONT_STACK_REGEX.test(patch.fontFamilyMono.trim())) {
         const font = patch.fontFamilyMono.trim();
         if (target.fontFamilyMono !== font) {
             target.fontFamilyMono = font;
@@ -201,8 +227,9 @@ function applyLogosPatch(
     ];
     for (const key of keys) {
         const candidate = patch[key];
-        if (typeof candidate === 'string' && candidate.trim().length > 0 && target[key] !== candidate.trim()) {
-            target[key] = candidate.trim();
+        const trimmed = typeof candidate === 'string' ? candidate.trim() : '';
+        if (trimmed.length > 0 && SAFE_LOGO_URL_REGEX.test(trimmed) && target[key] !== trimmed) {
+            target[key] = trimmed;
             updatedFields.push(`assets.logos.${key}`);
         }
     }
@@ -227,74 +254,203 @@ async function fetchJsonWithTimeout<T>(
     }
 }
 
-interface GraphQlBrandKitResponse {
-    data?: {
-        MJBrandKit?: {
-            ID: string;
-            Name?: string;
-            Configuration?: string | BrandKitResolvedSnapshot['Configuration'];
-        } | null;
-    };
+interface GraphQlErrorEntry {
+    readonly message?: string;
 }
 
-async function tryFetchBrandKitSnapshotViaGraphQl(
+interface GetEntityRecordGraphQlResponse {
+    readonly data?: {
+        readonly GetEntityRecord?: {
+            readonly EntityID?: string;
+            readonly EntityName?: string;
+            readonly Data?: string | Record<string, unknown> | null;
+            readonly Record?: string | Record<string, unknown> | null;
+        } | null;
+    };
+    readonly errors?: readonly GraphQlErrorEntry[];
+}
+
+const GET_ENTITY_RECORD_QUERY = `
+query GetEntityRecord($EntityName: String!, $PrimaryKey: [KeyValuePairInputType!]!) {
+  GetEntityRecord(EntityName: $EntityName, PrimaryKey: $PrimaryKey) {
+    EntityID
+    EntityName
+    Data
+  }
+}
+`.trim();
+
+function parseJsonValue<T>(raw: unknown): T | null {
+    if (raw === null || raw === undefined) {
+        return null;
+    }
+    if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        if (trimmed.length === 0) {
+            return null;
+        }
+        return JSON.parse(trimmed) as T;
+    }
+    if (typeof raw === 'object') {
+        return raw as T;
+    }
+    return null;
+}
+
+function parseRecordObject(raw: unknown): Record<string, unknown> | null {
+    const parsed = parseJsonValue<unknown>(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+    }
+    return null;
+}
+
+function formatGraphQlErrors(errors: readonly GraphQlErrorEntry[] | undefined): string {
+    if (!errors || errors.length === 0) {
+        return '';
+    }
+    return errors
+        .map((e) => (typeof e?.message === 'string' && e.message.trim().length > 0 ? e.message.trim() : 'Unknown GraphQL error'))
+        .join('; ');
+}
+
+async function fetchEntityRecordById(
+    graphqlUrl: string,
+    entityName: string,
+    recordId: string,
+    authToken: string,
+    fetchFn: SyncFetchFn,
+    timeoutMs: number
+): Promise<Record<string, unknown> | null> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let response: Response;
+    try {
+        response = await fetchFn(graphqlUrl, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify({
+                query: GET_ENTITY_RECORD_QUERY,
+                variables: {
+                    EntityName: entityName,
+                    PrimaryKey: [{ FieldName: 'ID', Value: recordId }], // pk-literal-ok: MJ: Brand Kits and MJ: Brand Kit Versions are fixed core MJ entities keyed by ID
+                },
+            }),
+            signal: controller.signal,
+        });
+    } finally {
+        clearTimeout(timer);
+    }
+
+    let payload: GetEntityRecordGraphQlResponse | null = null;
+    try {
+        payload = (await response.json()) as GetEntityRecordGraphQlResponse;
+    } catch {
+        payload = null;
+    }
+
+    const gqlErrorSummary = formatGraphQlErrors(payload?.errors);
+    if (!response.ok) {
+        const detail = gqlErrorSummary ? `: ${gqlErrorSummary}` : '';
+        throw new Error(`GraphQL GetEntityRecord("${entityName}") failed with HTTP ${response.status}${detail}`);
+    }
+    if (gqlErrorSummary) {
+        throw new Error(`GraphQL GetEntityRecord("${entityName}") returned errors: ${gqlErrorSummary}`);
+    }
+
+    const recordEnvelope = payload?.data?.GetEntityRecord;
+    if (!recordEnvelope) {
+        return null;
+    }
+    const rawRow = recordEnvelope.Data !== undefined ? recordEnvelope.Data : recordEnvelope.Record;
+    return parseRecordObject(rawRow);
+}
+
+async function fetchBrandKitSnapshotViaGraphQl(
     apiBaseUrl: string,
     brandKitId: string,
     authToken: string,
     fetchFn: SyncFetchFn,
     timeoutMs: number
-): Promise<BrandKitResolvedSnapshot | null> {
+): Promise<BrandKitResolvedSnapshot> {
+    AssertSafeAuthTokenTransportUrl(apiBaseUrl);
     const graphqlUrl = `${apiBaseUrl}/graphql`;
-    const query = `
-      query GetNativeBrandKit($id: String!) {
-        MJBrandKit(ID: $id) {
-          ID
-          Name
-          Configuration
-        }
-      }
-    `;
-    try {
-        const payload = await fetchJsonWithTimeout<GraphQlBrandKitResponse>(
-            graphqlUrl,
-            {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${authToken}`,
-                },
-                body: JSON.stringify({ query, variables: { id: brandKitId } }),
-            },
-            fetchFn,
-            timeoutMs
-        );
-        const kit = payload.data?.MJBrandKit;
-        if (!kit) {
-            return null;
-        }
-        const parsedConfig =
-            typeof kit.Configuration === 'string'
-                ? (JSON.parse(kit.Configuration) as BrandKitResolvedSnapshot['Configuration'])
-                : kit.Configuration;
-        return {
-            BrandKit: { ID: kit.ID, Name: kit.Name },
-            Configuration: parsedConfig,
-        };
-    } catch {
-        return null;
+    const kitRow = await fetchEntityRecordById(
+        graphqlUrl,
+        'MJ: Brand Kits',
+        brandKitId,
+        authToken,
+        fetchFn,
+        timeoutMs
+    );
+    if (!kitRow) {
+        throw new Error(`Brand Kit "${brandKitId}" was not found via GetEntityRecord("MJ: Brand Kits").`);
     }
+
+    const publishedVersionId =
+        typeof kitRow['CurrentPublishedVersionID'] === 'string' && kitRow['CurrentPublishedVersionID'].trim().length > 0
+            ? kitRow['CurrentPublishedVersionID'].trim()
+            : null;
+    const versionRow = publishedVersionId
+        ? await fetchEntityRecordById(
+              graphqlUrl,
+              'MJ: Brand Kit Versions',
+              publishedVersionId,
+              authToken,
+              fetchFn,
+              timeoutMs
+          )
+        : null;
+
+    const kitStyle = parseJsonValue<BrandKitStyleSnapshot>(kitRow['Style']);
+    const kitConfig = parseRecordObject(kitRow['Configuration']);
+    const versionConfig = parseRecordObject(versionRow?.['Configuration']);
+    const versionAssets = parseJsonValue<BrandKitAssetSnapshotEntry[]>(versionRow?.['AssetSnapshot']);
+
+    const resolvedStyle =
+        parseJsonValue<BrandKitStyleSnapshot>(versionConfig?.['Style']) ??
+        kitStyle ??
+        parseJsonValue<BrandKitStyleSnapshot>(kitConfig?.['Style']);
+    const resolvedWebTokens =
+        parseJsonValue<BrandKitWebTokensSnapshot>(versionConfig?.['WebTokens']) ??
+        parseJsonValue<BrandKitWebTokensSnapshot>(kitConfig?.['WebTokens']);
+    const kitName = typeof kitRow['Name'] === 'string' ? kitRow['Name'] : undefined;
+    const versionNumber = typeof versionRow?.['VersionNumber'] === 'number' ? versionRow['VersionNumber'] : undefined;
+
+    return {
+        BrandKit: { ID: String(kitRow['ID'] ?? brandKitId), ...(kitName ? { Name: kitName } : {}) },
+        ...(versionRow && publishedVersionId
+            ? {
+                  BrandKitVersion: {
+                      ID: String(versionRow['ID'] ?? publishedVersionId),
+                      ...(versionNumber !== undefined ? { VersionNumber: versionNumber } : {}),
+                  },
+              }
+            : {}),
+        Style: resolvedStyle,
+        WebTokens: resolvedWebTokens,
+        ...(Array.isArray(versionAssets) ? { AssetSnapshot: versionAssets } : {}),
+    };
 }
 
 /**
  * Fetches pre-auth branding from `GET <api>/auth/login-screen?appSlug=<slug>` (and optionally
- * `MJ: Brand Kits` via GraphQL when `BrandKitId` + `AuthToken` are provided), merges the
- * resolved palette/radius/typography/logos into `brand-app.config.json`, and writes it cleanly.
+ * `MJ: Brand Kits` + `MJ: Brand Kit Versions` via `GetEntityRecord` when `BrandKitId` + `AuthToken`
+ * are provided), merges the resolved palette/radius/typography/logos into `brand-app.config.json`,
+ * and writes it cleanly.
  */
 export async function SyncBrandKitFromApi(
     options: SyncBrandKitFromApiOptions
 ): Promise<SyncBrandKitResult> {
     const loaded = LoadNativeBrandConfigFromFile(options.ConfigPath);
     const apiBaseUrl = NormalizeApiBaseUrl(options.ApiUrl);
+    const authToken = options.AuthToken?.trim();
+    if (authToken) {
+        AssertSafeAuthTokenTransportUrl(apiBaseUrl);
+    }
     const slug = (options.AppSlug ?? loaded.Config.slug).trim().toLowerCase();
     const loginScreenUrl = `${apiBaseUrl}/auth/login-screen?appSlug=${encodeURIComponent(slug)}`;
     const fetchFn: SyncFetchFn = options.FetchFn ?? fetch;
@@ -309,11 +465,11 @@ export async function SyncBrandKitFromApi(
 
     const targetBrandKitId = (options.BrandKitId ?? loaded.Config.brandKitId ?? '').trim();
     const brandKitSnapshot =
-        targetBrandKitId.length > 0 && options.AuthToken
-            ? await tryFetchBrandKitSnapshotViaGraphQl(
+        targetBrandKitId.length > 0 && authToken
+            ? await fetchBrandKitSnapshotViaGraphQl(
                   apiBaseUrl,
                   targetBrandKitId,
-                  options.AuthToken,
+                  authToken,
                   fetchFn,
                   timeoutMs
               )

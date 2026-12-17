@@ -87,7 +87,10 @@ import {
     DESKTOP_ASSET_BASE_URL,
     LocalAssetProtocolHandler,
 } from './local-asset-protocol.js';
-import { ResolveDesktopRuntimeBrandBundle } from './desktop-brand-config.js';
+import {
+    ResolveDesktopRuntimeBrandBundle,
+    type ResolvedDesktopBrandBundle,
+} from './desktop-brand-config.js';
 import {
     DesktopDeepLinkRouter,
     DesktopNotificationManager,
@@ -1466,7 +1469,7 @@ export async function StartDesktopElectronApp(
             : true;
         if (!gotLock) {
             adapters.AppHost.Quit();
-            return createSecondaryInstanceExitResult(launchOptions, adapters, options, allowedIpcOrigins);
+            return createSecondaryInstanceExitResult(launchOptions, adapters, options, allowedIpcOrigins, brandBundle);
         }
     }
 
@@ -1489,7 +1492,8 @@ export async function StartDesktopElectronApp(
         stateStore,
         preloadPath,
         launchOptions.TargetUrl,
-        allowedIpcOrigins
+        allowedIpcOrigins,
+        brandBundle
     );
 
     // Register IPC handlers BEFORE AppShell.Start() creates & loads BrowserWindows so renderer
@@ -1506,12 +1510,14 @@ export async function StartDesktopElectronApp(
         MiniBarController: shell.MiniBarController,
         MediaPermissionsManager: shell.MediaPermissionsManager,
         ControlManager: shell.ControlManager,
+        DesktopControlEnabled: brandBundle.RuntimeConfig.capabilities.desktopControlEnabled,
     });
     shell.SetRouterHandle(ipcRouter);
     await shell.AppShell.Start();
 
-    // Route any cold-start `mj://` deep link passed via OS argv (Windows / Linux protocol launches).
-    const startupDeepLink = ExtractMjDeepLinkFromArgv(rawArgv);
+    // Route any cold-start branded deep link passed via OS argv (Windows / Linux protocol launches).
+    const activeProtocolScheme = brandBundle.RuntimeConfig.identity.urlScheme;
+    const startupDeepLink = ExtractMjDeepLinkFromArgv(rawArgv, [activeProtocolScheme]);
     if (startupDeepLink) {
         await shell.DeepLinkRouter.HandleIncomingUrl(startupDeepLink);
     }
@@ -1573,7 +1579,8 @@ function createSecondaryInstanceExitResult(
     launchOptions: DesktopLaunchOptions,
     adapters: ElectronHostAdapterBundle,
     options: DesktopElectronBootstrapOptions,
-    allowedIpcOrigins: ReadonlySet<string>
+    allowedIpcOrigins: ReadonlySet<string>,
+    brandBundle: ResolvedDesktopBrandBundle
 ): DesktopElectronBootstrapResult {
     const assetProtocol = new LocalAssetProtocolHandler({ AssetBaseUrl: DESKTOP_ASSET_BASE_URL });
     const userDataDir = options.UserDataDir ?? adapters.AppHost.GetPath('userData');
@@ -1585,7 +1592,8 @@ function createSecondaryInstanceExitResult(
         stateStore,
         preloadPath,
         launchOptions.TargetUrl,
-        allowedIpcOrigins
+        allowedIpcOrigins,
+        brandBundle
     );
     const noopRouter = createNoopIpcRouterHandle();
     return {
@@ -1635,7 +1643,8 @@ function wireDesktopShell(
     stateStore: NodeFsDesktopStateStore,
     preloadPath: string,
     targetUrl: string,
-    allowedOrigins: ReadonlySet<string>
+    allowedOrigins: ReadonlySet<string>,
+    brandBundle: ResolvedDesktopBrandBundle
 ): {
     AppShell: DesktopAppShell;
     AuthAdapter: KeychainAuthAdapter;
@@ -1650,7 +1659,13 @@ function wireDesktopShell(
     ControlBackend: DesktopHostControlBackend;
     SetRouterHandle: (handle: DesktopIpcRouterHandle) => void;
 } {
-    const authAdapter = new KeychainAuthAdapter({ SafeStorage: adapters.SafeStorageHost, StateStore: stateStore });
+    const protocolScheme = brandBundle.RuntimeConfig.identity.urlScheme;
+    const desktopControlEnabled = brandBundle.RuntimeConfig.capabilities.desktopControlEnabled;
+    const authAdapter = new KeychainAuthAdapter({
+        SafeStorage: adapters.SafeStorageHost,
+        StateStore: stateStore,
+        ProtocolScheme: protocolScheme,
+    });
     let shellRef: DesktopAppShell | null = null;
     let routerRef: DesktopIpcRouterHandle | null = null;
     let lastMiniBarScreenShare = false;
@@ -1672,12 +1687,18 @@ function wireDesktopShell(
         GlobalShortcutHost: adapters.GlobalShortcutHost,
         StateStore: stateStore,
         AuditSink: controlAuditSink,
+        ManagedPolicy: desktopControlEnabled
+            ? null
+            : {
+                  AllowDesktopControl: false,
+                  LockedSupportPermissionCeiling: 'Disabled',
+              },
         PreloadScriptPath: preloadPath,
         OnStateChanged: (snapshot) => {
             routerRef?.EmitControlStateChanged(snapshot);
             if (miniBarController.CurrentState.Active) {
                 void miniBarController.UpdateState({
-                    DesktopControlActive: snapshot.ActiveLease?.Status === 'active',
+                    DesktopControlActive: desktopControlEnabled && snapshot.ActiveLease?.Status === 'active',
                 });
             }
         },
@@ -1704,6 +1725,7 @@ function wireDesktopShell(
         WindowFactory: adapters.WindowFactory,
         ScreenHost: adapters.ScreenHost,
         PreloadScriptPath: preloadPath,
+        DesktopControlEnabled: desktopControlEnabled,
         OnStateChanged: (state) => {
             routerRef?.EmitMiniBarStateChanged(state);
             const nextScreenShare = state.Active && state.ScreenShareEnabled;
@@ -1716,6 +1738,9 @@ function wireDesktopShell(
             if (action === 'toggle-screen-share') {
                 await shellRef?.EnsureMainWindow();
             } else if (action === 'toggle-desktop-control') {
+                if (!desktopControlEnabled) {
+                    return;
+                }
                 const snap = controlManager.GetStateSnapshot();
                 if (snap.ActiveLease) {
                     await controlManager.EmergencyStop('user-stop');
@@ -1753,6 +1778,7 @@ function wireDesktopShell(
     const deepLinkRouter = new DesktopDeepLinkRouter({
         AppHost: adapters.AppHost,
         ShellExternalHost: adapters.ShellExternalHost,
+        ProtocolScheme: protocolScheme,
         OnRoute: async (link) => {
             if (link.Kind === 'auth') {
                 await handleAuthCallbackDeepLink(authAdapter, link, routerRef, controlManager);

@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { LoadNativeBrandConfigFromFile } from '../BrandAppSchema.js';
+import { LoadNativeBrandConfigFromFile, ValidateNativeBrandConfig } from '../BrandAppSchema.js';
 import {
     BuildSafeDesktopRuntimeConfig,
     GenerateOpenAppsRegistrationsSource,
@@ -158,5 +158,54 @@ describe('NativeBrandStamper & mj-native-brand CLI', () => {
         const syncJson = JSON.parse(syncOk.Output) as { synced: boolean; updatedFields: string[] };
         expect(syncJson.synced).toBe(true);
         expect(syncJson.updatedFields).toContain('themeFallback.primary');
+    });
+
+    it('rejects non-identifier openApps[].moduleName, CSS-breaking fontFamily, and path-traversal assets', () => {
+        const base = LoadNativeBrandConfigFromFile(exampleConfigPath).Config;
+        expect(() =>
+            ValidateNativeBrandConfig({
+                ...base,
+                openApps: [{ packageName: '@acme/pkg', moduleName: "Foo } from '@acme/pkg'; console.log(1); /*" }],
+            })
+        ).toThrow();
+        expect(() =>
+            ValidateNativeBrandConfig({
+                ...base,
+                themeFallback: { ...base.themeFallback, fontFamily: 'Inter; } body { display: none' },
+            })
+        ).toThrow();
+        expect(() =>
+            ValidateNativeBrandConfig({
+                ...base,
+                themeFallback: { ...base.themeFallback, fontFamilyMono: 'JetBrains Mono; color: red' },
+            })
+        ).toThrow();
+        expect(() =>
+            ValidateNativeBrandConfig({
+                ...base,
+                assets: { ...base.assets, iconSourceSvgOrPng: '../../outside.png' },
+            })
+        ).toThrow();
+        expect(() =>
+            ValidateNativeBrandConfig({
+                ...base,
+                assets: { ...base.assets, iconSourceSvgOrPng: '/etc/passwd.png' },
+            })
+        ).toThrow();
+        expect(() =>
+            GenerateOpenAppsRegistrationsSource({
+                schemaVersion: '1.0',
+                brandSlug: 'acme-member-hub',
+                openApps: [
+                    {
+                        packageName: '@acme/pkg',
+                        moduleName: "Foo } from '@acme/pkg'; process.exit(1); //",
+                        displayName: 'Injected',
+                        routePath: 'injected',
+                        enabled: true,
+                    },
+                ],
+            })
+        ).toThrow(/valid TypeScript identifier/);
     });
 });

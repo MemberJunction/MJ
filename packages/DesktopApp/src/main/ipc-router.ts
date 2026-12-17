@@ -85,6 +85,7 @@ import type {
 } from './desktop-media-permissions.js';
 import type { DesktopNotetakerController, DesktopNotetakerStateSnapshot } from './notetaker-capture-controller.js';
 import {
+    MJ_DEEP_LINK_SCHEME,
     ParseMjDeepLink,
     type DesktopDeepLinkRouter,
     type DesktopNotificationActionEvent,
@@ -207,6 +208,8 @@ export interface DesktopIpcRouterOptions {
     readonly MiniBarController?: DesktopRealtimeMiniBarController;
     readonly MediaPermissionsManager?: DesktopMediaPermissionsManager;
     readonly ControlManager?: DesktopControlHostManager;
+    /** Whether opt-in OS desktop control is enabled for this brand build (default `true`). */
+    readonly DesktopControlEnabled?: boolean;
     readonly NotetakerController?: DesktopNotetakerController;
     readonly OnWidgetIntent?: (intentName: string, payload: JsonObject) => Promise<JsonValue | void> | JsonValue | void;
     readonly BroadcastToWindows?: (channel: DesktopIpcChannel, payload: JsonValue) => void;
@@ -278,17 +281,18 @@ export function RegisterDesktopIpcHandlers(options: DesktopIpcRouterOptions): De
         broadcast(DESKTOP_IPC_CHANNELS.AuthSessionChanged, payload);
     };
 
+    const activeDeepLinkScheme = options.DeepLinkRouter.ProtocolScheme || MJ_DEEP_LINK_SCHEME;
     const emitDeepLinkReceived = (url: string): void => {
         if (disposed) {
             return;
         }
-        const parsed = ParseMjDeepLink(url);
+        const parsed = ParseMjDeepLink(url, [activeDeepLinkScheme]);
         if (!parsed) {
-            throw new DesktopSecurityError(`Rejected invalid mj:// deep link broadcast "${url}".`);
+            throw new DesktopSecurityError(`Rejected invalid ${activeDeepLinkScheme}:// deep link broadcast "${url}".`);
         }
         if (parsed.Kind === 'auth') {
             throw new DesktopSecurityError(
-                'Refused to broadcast sensitive mj://auth/callback URL containing OAuth credentials to renderer windows.'
+                `Refused to broadcast sensitive ${activeDeepLinkScheme}://auth/callback URL containing OAuth credentials to renderer windows.`
             );
         }
         broadcast(DESKTOP_IPC_CHANNELS.DeepLinkReceived, parsed.RawUrl);
@@ -477,7 +481,8 @@ function buildInvokeHandlerMap(options: DesktopIpcRouterOptions): Map<DesktopIpc
     });
 
     handlers.set(DESKTOP_IPC_CHANNELS.NotifyShow, (payload) => {
-        const res = options.NotificationManager.ShowNotification(parseNotificationInput(payload));
+        const scheme = options.DeepLinkRouter.ProtocolScheme || MJ_DEEP_LINK_SCHEME;
+        const res = options.NotificationManager.ShowNotification(parseNotificationInput(payload, scheme));
         return serializeNotificationDispatchResult(res);
     });
     handlers.set(DESKTOP_IPC_CHANNELS.NotifySetBadge, (payload) => {
@@ -729,6 +734,14 @@ function registerCompanionIpcHandlers(
     });
 }
 
+function assertDesktopControlEnabled(options: DesktopIpcRouterOptions, channel: DesktopIpcChannel): void {
+    if (options.DesktopControlEnabled === false) {
+        throw new DesktopSecurityError(
+            `IPC channel "${channel}" is disabled because desktopControlEnabled is false in brand configuration.`
+        );
+    }
+}
+
 function registerControlIpcHandlers(
     handlers: Map<DesktopIpcChannel, DesktopIpcInvokeHandler>,
     options: DesktopIpcRouterOptions
@@ -754,6 +767,7 @@ function registerControlIpcHandlers(
         return SerializeDesktopControlState(options.ControlManager.GetStateSnapshot());
     });
     handlers.set(DESKTOP_IPC_CHANNELS.ControlRequestLease, async (payload) => {
+        assertDesktopControlEnabled(options, DESKTOP_IPC_CHANNELS.ControlRequestLease);
         if (!options.ControlManager) {
             throw new DesktopSecurityError('DesktopControlHostManager is not configured on this desktop shell.');
         }
@@ -762,6 +776,7 @@ function registerControlIpcHandlers(
         return SerializeControlLease(lease);
     });
     handlers.set(DESKTOP_IPC_CHANNELS.ControlRespondConsent, async (payload, context) => {
+        assertDesktopControlEnabled(options, DESKTOP_IPC_CHANNELS.ControlRespondConsent);
         if (!options.ControlManager) {
             throw new DesktopSecurityError('DesktopControlHostManager is not configured on this desktop shell.');
         }
@@ -775,6 +790,7 @@ function registerControlIpcHandlers(
         return result ? SerializeControlLease(result) : null;
     });
     handlers.set(DESKTOP_IPC_CHANNELS.ControlPause, async (payload) => {
+        assertDesktopControlEnabled(options, DESKTOP_IPC_CHANNELS.ControlPause);
         if (!options.ControlManager) {
             throw new DesktopSecurityError('DesktopControlHostManager is not configured on this desktop shell.');
         }
@@ -784,6 +800,7 @@ function registerControlIpcHandlers(
     });
     handlers.set(DESKTOP_IPC_CHANNELS.ControlResume, async (payload) => {
         assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.ControlResume);
+        assertDesktopControlEnabled(options, DESKTOP_IPC_CHANNELS.ControlResume);
         if (!options.ControlManager) {
             throw new DesktopSecurityError('DesktopControlHostManager is not configured on this desktop shell.');
         }
@@ -800,10 +817,14 @@ function registerControlIpcHandlers(
     });
     handlers.set(DESKTOP_IPC_CHANNELS.ControlCheckAccessibility, async (payload) => {
         assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.ControlCheckAccessibility);
+        if (options.DesktopControlEnabled === false) {
+            return false;
+        }
         return options.ControlManager ? options.ControlManager.CheckAccessibilityPermission() : false;
     });
     handlers.set(DESKTOP_IPC_CHANNELS.ControlRequestAccessibility, async (payload) => {
         assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.ControlRequestAccessibility);
+        assertDesktopControlEnabled(options, DESKTOP_IPC_CHANNELS.ControlRequestAccessibility);
         return options.ControlManager ? options.ControlManager.RequestAccessibilityPermission() : false;
     });
     handlers.set(DESKTOP_IPC_CHANNELS.ControlGetAuditLog, (payload) => {
@@ -821,6 +842,7 @@ function registerControlIpcHandlers(
         return options.ControlManager.FlushPendingAuditEntries();
     });
     handlers.set(DESKTOP_IPC_CHANNELS.ControlExecuteAction, async (payload, context) => {
+        assertDesktopControlEnabled(options, DESKTOP_IPC_CHANNELS.ControlExecuteAction);
         if (!options.ControlManager) {
             throw new DesktopSecurityError('DesktopControlHostManager is not configured on this desktop shell.');
         }
@@ -1054,7 +1076,7 @@ function parseValidatedServerUrl(rawUrl: string, label: string): string {
     }
 }
 
-function parseNotificationInput(payload: RuntimeValue): DesktopNotificationInput {
+function parseNotificationInput(payload: RuntimeValue, deepLinkScheme: string): DesktopNotificationInput {
     if (!IsPlainObject(payload)) {
         throw new DesktopSecurityError('Invalid IPC payload: NotifyShow requires an object.');
     }
@@ -1064,11 +1086,13 @@ function parseNotificationInput(payload: RuntimeValue): DesktopNotificationInput
         throw new DesktopSecurityError('Invalid IPC payload: "Body" must be a string.');
     }
     const clickUrl = expectOptionalString(payload, 'ClickDeepLinkUrl', 'ClickDeepLinkUrl');
-    if (clickUrl !== undefined && !ParseMjDeepLink(clickUrl)) {
-        throw new DesktopSecurityError('Invalid IPC payload: "ClickDeepLinkUrl" must be a valid mj:// deep link.');
+    if (clickUrl !== undefined && !ParseMjDeepLink(clickUrl, [deepLinkScheme])) {
+        throw new DesktopSecurityError(
+            `Invalid IPC payload: "ClickDeepLinkUrl" must be a valid ${deepLinkScheme}:// deep link.`
+        );
     }
     const actionsRaw = Reflect.get(payload, 'Actions');
-    const actions = actionsRaw === undefined ? undefined : parseNotificationActions(actionsRaw);
+    const actions = actionsRaw === undefined ? undefined : parseNotificationActions(actionsRaw, deepLinkScheme);
     return {
         Title: title,
         Body: body,
@@ -1081,7 +1105,10 @@ function parseNotificationInput(payload: RuntimeValue): DesktopNotificationInput
     };
 }
 
-function parseNotificationActions(raw: RuntimeValue): readonly DesktopNotificationActionItem[] {
+function parseNotificationActions(
+    raw: RuntimeValue,
+    deepLinkScheme: string
+): readonly DesktopNotificationActionItem[] {
     if (!Array.isArray(raw)) {
         throw new DesktopSecurityError('Invalid IPC payload: "Actions" must be an array.');
     }
@@ -1091,8 +1118,10 @@ function parseNotificationActions(raw: RuntimeValue): readonly DesktopNotificati
         }
         const label = expectNonEmptyString(Reflect.get(item, 'Label'), `Actions[${idx}].Label`);
         const deepLinkUrl = expectOptionalString(item, 'DeepLinkUrl', `Actions[${idx}].DeepLinkUrl`);
-        if (deepLinkUrl !== undefined && !ParseMjDeepLink(deepLinkUrl)) {
-            throw new DesktopSecurityError(`Invalid IPC payload: "Actions[${idx}].DeepLinkUrl" must be a valid mj:// link.`);
+        if (deepLinkUrl !== undefined && !ParseMjDeepLink(deepLinkUrl, [deepLinkScheme])) {
+            throw new DesktopSecurityError(
+                `Invalid IPC payload: "Actions[${idx}].DeepLinkUrl" must be a valid ${deepLinkScheme}:// link.`
+            );
         }
         return {
             Label: label,

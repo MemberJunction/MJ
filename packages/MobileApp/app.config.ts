@@ -66,6 +66,8 @@ export interface MobileBrandConfigPayload {
     assets?: {
         // case-violation-ok-legacy-back-compat: canonical brand-stamped.json contract
         splashBackgroundColor?: string;
+        // case-violation-ok-legacy-back-compat: canonical brand-app.config.json contract
+        logos?: Record<string, string | undefined>;
         // case-violation-ok-legacy-back-compat: canonical brand-stamped.json contract
         mobile?: {
             // case-violation-ok-legacy-back-compat: canonical brand-stamped.json contract
@@ -278,6 +280,7 @@ export function ResolveMobileExpoConfig(
         brand?.identity?.ios?.bundleIdentifier?.trim() ||
         baseConfig.ios?.bundleIdentifier ||
         DEFAULT_MOBILE_BUNDLE_ID;
+    const iosAppleTeamId = brand?.identity?.ios?.appleTeamId?.trim() || undefined;
     const androidPackage =
         brand?.identity?.android?.package?.trim() ||
         baseConfig.android?.package ||
@@ -301,7 +304,9 @@ export function ResolveMobileExpoConfig(
                       category: ['BROWSABLE', 'DEFAULT'],
                   },
               ]
-            : baseConfig.android?.intentFilters;
+            : brand
+              ? undefined
+              : baseConfig.android?.intentFilters;
 
     const mobileAssets = brand?.assets?.mobile;
     const baseDir = loadedBrand?.BaseDir ?? process.cwd();
@@ -319,11 +324,13 @@ export function ResolveMobileExpoConfig(
         baseConfig.plugins,
         displayName,
         notificationIconPath,
-        brand?.themeFallback?.primary
+        brand?.themeFallback?.accent ?? brand?.themeFallback?.primary
     );
 
     const existingExtra =
         baseConfig.extra && typeof baseConfig.extra === 'object' ? { ...baseConfig.extra } : {};
+    const { associatedDomains: _baseIosAssociatedDomains, ...restBaseIos } = baseConfig.ios ?? {};
+    const { intentFilters: _baseAndroidIntentFilters, ...restBaseAndroid } = baseConfig.android ?? {};
 
     return {
         ...baseConfig,
@@ -345,8 +352,9 @@ export function ResolveMobileExpoConfig(
         },
         updates: updatesInfo.Updates,
         ios: {
-            ...baseConfig.ios,
+            ...restBaseIos,
             bundleIdentifier: iosBundleId,
+            ...(iosAppleTeamId ? { appleTeamId: iosAppleTeamId } : {}),
             supportsTablet: true,
             ...(iosAssociatedDomains.length > 0 ? { associatedDomains: iosAssociatedDomains } : {}),
             infoPlist: {
@@ -359,7 +367,7 @@ export function ResolveMobileExpoConfig(
             },
         },
         android: {
-            ...baseConfig.android,
+            ...restBaseAndroid,
             package: androidPackage,
             ...(adaptiveIconPath
                 ? {
@@ -386,7 +394,7 @@ export function ResolveMobileExpoConfig(
                     authDiscoveryMode: 'catalog',
                 },
                 themeFallback: brand?.themeFallback ?? null,
-                logos: brand?.logos ?? {},
+                logos: brand?.logos ?? brand?.assets?.logos ?? {},
                 capabilities: brand?.capabilities ?? {
                     tabs: ['home', 'chats', 'apps', 'you'],
                     desktopControlEnabled: false,

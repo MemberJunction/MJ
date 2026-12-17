@@ -147,4 +147,52 @@ describe('MobileApp dynamic app.config.ts (MJ_BRAND_CONFIG & ADR-4 Expo Updates)
         fs.writeFileSync(badPath, '{not json', 'utf8');
         expect(() => LoadMobileBrandConfig(badPath)).toThrow(/Failed to parse MJ_BRAND_CONFIG JSON/);
     });
+
+    it('clears default associatedDomains/intentFilters when brand sets associatedDomains: [], stamps appleTeamId, accent color, and unstamped assets.logos', () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-mobile-brand-p2-'));
+        tempDirs.push(dir);
+        const configPath = path.join(dir, 'brand-app.config.json');
+        fs.writeFileSync(
+            configPath,
+            JSON.stringify({
+                slug: 'acme-member-hub',
+                displayName: 'Acme Member Hub',
+                identity: {
+                    urlScheme: 'acmemembers',
+                    associatedDomains: [],
+                    ios: {
+                        bundleIdentifier: 'org.acmeassoc.members',
+                        appleTeamId: 'ACME123456',
+                    },
+                    android: { package: 'org.acmeassoc.members' },
+                },
+                assets: {
+                    splashBackgroundColor: '#0F2A44',
+                    logos: {
+                        lightMarkURL: 'https://cdn.acme-assoc.org/mark-light.svg',
+                    },
+                },
+                themeFallback: {
+                    primary: '#0F2A44',
+                    accent: '#E86F3A',
+                },
+                updates: {
+                    mobileChannel: 'acme-prod',
+                },
+            }),
+            'utf8'
+        );
+
+        const resolved = ResolveMobileExpoConfig(baseExpoConfig, { MJ_BRAND_CONFIG: configPath });
+        expect(resolved.ios?.associatedDomains).toBeUndefined();
+        expect(resolved.android?.intentFilters).toBeUndefined();
+        expect(resolved.ios?.appleTeamId).toBe('ACME123456');
+        expect(resolved.extra?.mjBrand?.logos).toEqual({
+            lightMarkURL: 'https://cdn.acme-assoc.org/mark-light.svg',
+        });
+        const notifPlugin = resolved.plugins?.find(
+            (p) => Array.isArray(p) && p[0] === 'expo-notifications'
+        ) as [string, { color?: string }] | undefined;
+        expect(notifPlugin?.[1]?.color).toBe('#E86F3A');
+    });
 });

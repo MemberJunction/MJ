@@ -132,6 +132,9 @@ export interface ResolvedDesktopBrandBundle {
 
 const VALID_HEX_REGEX = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 const SAFE_LOGO_URL_REGEX = /^(?:https?:\/\/|\/|data:image\/(?:png|jpeg|webp|svg\+xml);)/i;
+const BRAND_SLUG_REGEX = /^(?:[a-z0-9][a-z0-9-]{1,62}[a-z0-9]|[a-z0-9]{2})$/;
+const URL_SCHEME_REGEX = /^[a-z][a-z0-9+.-]{1,63}$/;
+const SAFE_CSS_FONT_STACK_REGEX = /^[A-Za-z0-9 ,'"._-]{1,200}$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -144,6 +147,21 @@ function readNonEmptyString(value: unknown): string | undefined {
 function readValidHex(value: unknown): string | undefined {
     const str = readNonEmptyString(value);
     return str && VALID_HEX_REGEX.test(str) ? str : undefined;
+}
+
+function readValidSlug(value: unknown): string | undefined {
+    const str = readNonEmptyString(value)?.toLowerCase();
+    return str && BRAND_SLUG_REGEX.test(str) ? str : undefined;
+}
+
+function readValidUrlScheme(value: unknown): string | undefined {
+    const str = readNonEmptyString(value)?.toLowerCase();
+    return str && URL_SCHEME_REGEX.test(str) ? str : undefined;
+}
+
+function readValidFontStack(value: unknown): string | undefined {
+    const str = readNonEmptyString(value);
+    return str && SAFE_CSS_FONT_STACK_REGEX.test(str) ? str : undefined;
 }
 
 function readValidHttpUrl(value: unknown): string | undefined {
@@ -204,7 +222,7 @@ export function SanitizeDesktopRuntimeBrandConfig(raw: unknown): DesktopSafeRunt
     const capsRaw = isRecord(source['capabilities']) ? source['capabilities'] : {};
     const assetsRaw = isRecord(root['assets']) ? root['assets'] : {};
 
-    const slug = readNonEmptyString(source['slug']) ?? DEFAULT_DESKTOP_BRAND_SLUG;
+    const slug = readValidSlug(source['slug']) ?? DEFAULT_DESKTOP_BRAND_SLUG;
     const displayName = readNonEmptyString(source['displayName']) ?? DEFAULT_DESKTOP_BRAND_DISPLAY_NAME;
     const productName =
         readNonEmptyString(source['productName']) ??
@@ -218,7 +236,7 @@ export function SanitizeDesktopRuntimeBrandConfig(raw: unknown): DesktopSafeRunt
     const authDiscoveryMode: 'catalog' | 'static' | 'manual' =
         rawAuthMode === 'static' || rawAuthMode === 'manual' ? rawAuthMode : 'catalog';
 
-    const urlScheme = (readNonEmptyString(identityRaw['urlScheme']) ?? DEFAULT_DESKTOP_BRAND_SCHEME).toLowerCase();
+    const urlScheme = readValidUrlScheme(identityRaw['urlScheme']) ?? DEFAULT_DESKTOP_BRAND_SCHEME;
     const associatedDomains = Array.isArray(identityRaw['associatedDomains'])
         ? identityRaw['associatedDomains']
               .filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
@@ -236,8 +254,8 @@ export function SanitizeDesktopRuntimeBrandConfig(raw: unknown): DesktopSafeRunt
         typeof themeRaw['radius'] === 'number' && Number.isFinite(themeRaw['radius'])
             ? themeRaw['radius']
             : undefined;
-    const fontFamily = readNonEmptyString(themeRaw['fontFamily']);
-    const fontFamilyMono = readNonEmptyString(themeRaw['fontFamilyMono']);
+    const fontFamily = readValidFontStack(themeRaw['fontFamily']);
+    const fontFamilyMono = readValidFontStack(themeRaw['fontFamilyMono']);
 
     const tabs = Array.isArray(capsRaw['tabs'])
         ? capsRaw['tabs'].filter((t): t is string => typeof t === 'string' && t.trim().length > 0)

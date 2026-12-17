@@ -67,8 +67,9 @@ describe('BrandKitSync (GET /auth/login-screen + optional MJ: Brand Kits GraphQL
         expect(merged.UpdatedFields).toContain('assets.logos.lightMarkURL');
     });
 
-    it('syncs over live HTTP from GET /auth/login-screen and optional GraphQL MJBrandKit', async () => {
+    it('syncs over live HTTP from GET /auth/login-screen and MJServer GetEntityRecord (MJ: Brand Kits + Versions)', async () => {
         const requestsSeen: string[] = [];
+        const gqlEntitiesRequested: string[] = [];
         const server = http.createServer((req, res) => {
             requestsSeen.push(`${req.method} ${req.url}`);
             if (req.method === 'GET' && req.url?.startsWith('/auth/login-screen')) {
@@ -81,6 +82,7 @@ describe('BrandKitSync (GET /auth/login-screen + optional MJ: Brand Kits GraphQL
                             primary: '#0B3D5C',
                             accent: '#D97706',
                             radius: 14,
+                            fontFamily: 'Inter; } body { display: none',
                         },
                         Logos: {
                             lightMarkURL: 'https://cdn.acme-assoc.org/mark-light.png',
@@ -90,22 +92,75 @@ describe('BrandKitSync (GET /auth/login-screen + optional MJ: Brand Kits GraphQL
                 return;
             }
             if (req.method === 'POST' && req.url === '/graphql') {
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(
-                    JSON.stringify({
-                        data: {
-                            MJBrandKit: {
-                                ID: '11111111-1111-1111-1111-111111111111',
-                                Name: 'Acme Kit',
-                                Configuration: JSON.stringify({
-                                    Style: {
-                                        Palette: [{ Name: 'Tertiary', Value: '#065F46' }],
+                const chunks: Buffer[] = [];
+                req.on('data', (chunk: Buffer) => chunks.push(chunk));
+                req.on('end', () => {
+                    const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+                        query: string;
+                        variables?: { EntityName?: string };
+                    };
+                    const entityName = body.variables?.EntityName ?? '';
+                    gqlEntitiesRequested.push(entityName);
+                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    if (entityName === 'MJ: Brand Kits') {
+                        res.end(
+                            JSON.stringify({
+                                data: {
+                                    GetEntityRecord: {
+                                        EntityID: 'brand-kits-entity-id',
+                                        EntityName: 'MJ: Brand Kits',
+                                        Data: JSON.stringify({
+                                            ID: '11111111-1111-1111-1111-111111111111',
+                                            Name: 'Acme Kit',
+                                            CurrentPublishedVersionID: '22222222-2222-2222-2222-222222222222',
+                                            Style: JSON.stringify({
+                                                Palette: [{ Name: 'Tertiary', Value: '#065F46' }],
+                                            }),
+                                            Configuration: JSON.stringify({
+                                                WebTokens: { BorderRadiusPx: 12 },
+                                            }),
+                                        }),
                                     },
-                                }),
-                            },
-                        },
-                    })
-                );
+                                },
+                            })
+                        );
+                        return;
+                    }
+                    if (entityName === 'MJ: Brand Kit Versions') {
+                        res.end(
+                            JSON.stringify({
+                                data: {
+                                    GetEntityRecord: {
+                                        EntityID: 'brand-kit-versions-entity-id',
+                                        EntityName: 'MJ: Brand Kit Versions',
+                                        Data: JSON.stringify({
+                                            ID: '22222222-2222-2222-2222-222222222222',
+                                            VersionNumber: 3,
+                                            Configuration: JSON.stringify({
+                                                Style: {
+                                                    Palette: [{ Name: 'Tertiary', Value: '#065F46' }],
+                                                },
+                                                WebTokens: { BorderRadiusPx: 12 },
+                                            }),
+                                            AssetSnapshot: JSON.stringify([
+                                                {
+                                                    AssetID: 'a1',
+                                                    FileID: 'f1',
+                                                    Name: 'Acme Mark',
+                                                    AssetType: 'Logomark',
+                                                    IsPrimary: true,
+                                                    PublicURL: 'https://cdn.acme-assoc.org/kit-mark.svg',
+                                                },
+                                            ]),
+                                        }),
+                                    },
+                                },
+                            })
+                        );
+                        return;
+                    }
+                    res.end(JSON.stringify({ data: { GetEntityRecord: null } }));
+                });
                 return;
             }
             res.writeHead(404);
@@ -136,6 +191,8 @@ describe('BrandKitSync (GET /auth/login-screen + optional MJ: Brand Kits GraphQL
         expect(dryRes.WrittenPath).toBeNull();
         expect(dryRes.UpdatedConfig.themeFallback.primary).toBe('#0B3D5C');
         expect(dryRes.UpdatedConfig.themeFallback.tertiary).toBe('#065f46');
+        // Malicious CSS-breaking fontFamily from /auth/login-screen is dropped
+        expect(dryRes.UpdatedConfig.themeFallback.fontFamily).toBeUndefined();
 
         const outPath = path.join(tempDir, 'synced.config.json');
         const writeRes = await SyncBrandKitFromApi({
@@ -151,5 +208,79 @@ describe('BrandKitSync (GET /auth/login-screen + optional MJ: Brand Kits GraphQL
         expect(persisted.Config.assets.logos?.lightMarkURL).toBe('https://cdn.acme-assoc.org/mark-light.png');
         expect(requestsSeen).toContain('GET /auth/login-screen?appSlug=acme-member-hub');
         expect(requestsSeen).toContain('POST /graphql');
+        expect(gqlEntitiesRequested).toContain('MJ: Brand Kits');
+        expect(gqlEntitiesRequested).toContain('MJ: Brand Kit Versions');
+    });
+
+    it('queries MJServer GetEntityRecord for MJ: Brand Kits instead of non-existent MJBrandKit root field', async () => {
+        let postedQuery = '';
+        await expect(
+            SyncBrandKitFromApi({
+                ConfigPath: exampleConfigPath,
+                ApiUrl: 'https://api.acme-assoc.org',
+                BrandKitId: '11111111-1111-1111-1111-111111111111',
+                AuthToken: 'jwt-token',
+                DryRun: true,
+                FetchFn: async (url, init) => {
+                    if (url.includes('/auth/login-screen')) {
+                        return new Response(JSON.stringify({}), { status: 200 });
+                    }
+                    const body = JSON.parse(String(init?.body)) as { query: string };
+                    postedQuery = body.query;
+                    if (postedQuery.includes('MJBrandKit(')) {
+                        return new Response(
+                            JSON.stringify({ errors: [{ message: 'Cannot query field "MJBrandKit" on type "Query".' }] }),
+                            { status: 400 }
+                        );
+                    }
+                    return new Response(
+                        JSON.stringify({
+                            data: {
+                                GetEntityRecord: {
+                                    Record: {
+                                        ID: '11111111-1111-1111-1111-111111111111',
+                                        Style: JSON.stringify({ Palette: [{ Name: 'Primary', Value: '#123456' }] }),
+                                    },
+                                },
+                            },
+                        }),
+                        { status: 200 }
+                    );
+                },
+            })
+        ).resolves.toMatchObject({ UpdatedFields: expect.arrayContaining(['themeFallback.primary']) });
+        expect(postedQuery).toContain('GetEntityRecord');
+    });
+
+    it('surfaces explicit GraphQL errors and blocks cleartext non-loopback http:// bearer token transmission', async () => {
+        await expect(
+            SyncBrandKitFromApi({
+                ConfigPath: exampleConfigPath,
+                ApiUrl: 'http://api.acme-assoc.org',
+                BrandKitId: '11111111-1111-1111-1111-111111111111',
+                AuthToken: 'secret-jwt',
+                DryRun: true,
+                FetchFn: async () => new Response(JSON.stringify({}), { status: 200 }),
+            })
+        ).rejects.toThrow(/cleartext/i);
+
+        await expect(
+            SyncBrandKitFromApi({
+                ConfigPath: exampleConfigPath,
+                ApiUrl: 'https://api.acme-assoc.org',
+                BrandKitId: '11111111-1111-1111-1111-111111111111',
+                AuthToken: 'expired-jwt',
+                DryRun: true,
+                FetchFn: async (url) => {
+                    if (url.includes('/auth/login-screen')) {
+                        return new Response(JSON.stringify({}), { status: 200 });
+                    }
+                    return new Response(
+                        JSON.stringify({ errors: [{ message: 'Unauthorized: invalid JWT token' }] }),
+                        { status: 401 }
+                    );
+                },
+            })
+        ).rejects.toThrow(/Unauthorized: invalid JWT token/);
     });
 });

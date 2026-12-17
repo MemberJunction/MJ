@@ -16077,6 +16077,9 @@ importers:
       '@memberjunction/theme-engine':
         specifier: 6.3.0-edge.5
         version: link:../ThemeEngine
+      '@resvg/resvg-js':
+        specifier: ^2.6.2
+        version: 2.6.2
       tslib:
         specifier: ^2.8.1
         version: 2.8.1

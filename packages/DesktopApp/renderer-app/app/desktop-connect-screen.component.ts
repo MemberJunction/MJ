@@ -409,6 +409,10 @@ export class DesktopConnectScreenComponent {
   }
 
   public OnServerUrlInput(event: Event): void {
+    if (this.State?.BrandConfig?.api?.allowServerSwitching === false) {
+      this.ServerUrlDraft = this.State.ServerUrl;
+      return;
+    }
     this.userEditedServerUrl = true;
     this.ServerUrlDraft = (event.target as HTMLInputElement).value;
   }

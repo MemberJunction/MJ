@@ -9,8 +9,15 @@ import {
     ResolveDesktopRuntimeBrandBundle,
     SanitizeDesktopRuntimeBrandConfig,
 } from '../main/desktop-brand-config.js';
-import { CreateDefaultLocalAssetProtocolHandler } from '../main/electron-main.js';
+import { KeychainAuthAdapter } from '../adapters/keychain-auth-adapter.js';
+import {
+    CreateDefaultLocalAssetProtocolHandler,
+    StartDesktopElectronApp,
+    type RawElectronBrowserWindow,
+    type RawElectronMainModule,
+} from '../main/electron-main.js';
 import { DEFAULT_SHELL_CONTENT_SECURITY_POLICY } from '../main/local-asset-protocol.js';
+import { ExtractMjDeepLinkFromArgv, ParseMjDeepLink } from '../main/notifications-and-deeplinks.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(here, '..', '..');
@@ -231,5 +238,247 @@ describe('Slice 3A: DesktopApp MJ_BRAND_CONFIG & app://mj-shell/brand-config.jso
         };
         expect(appsJson.brandSlug).toBe('acme-member-hub');
         expect(appsJson.openApps[0]?.packageName).toBe('@acme-assoc/ng-member-directory');
+    });
+
+    it('sanitizes CSS-breaking slug, fontFamily, fontFamilyMono, and invalid urlScheme', () => {
+        const sanitized = SanitizeDesktopRuntimeBrandConfig({
+            slug: 'acme"] { display: none; } [x="',
+            displayName: 'Acme Test',
+            identity: {
+                urlScheme: 'javascript:alert(1)',
+                associatedDomains: [],
+            },
+            themeFallback: {
+                primary: '#0F2A44',
+                fontFamily: 'Inter; } body { display: none',
+                fontFamilyMono: 'JetBrains Mono; color: red',
+            },
+        });
+        expect(sanitized.slug).toBe('memberjunction');
+        expect(sanitized.identity.urlScheme).toBe(DEFAULT_DESKTOP_BRAND_SCHEME);
+        expect(sanitized.themeFallback.fontFamily).toBeUndefined();
+        expect(sanitized.themeFallback.fontFamilyMono).toBeUndefined();
+
+        const validFonts = SanitizeDesktopRuntimeBrandConfig({
+            slug: 'acme-member-hub',
+            displayName: 'Acme Test',
+            identity: { urlScheme: 'acmemembers', associatedDomains: [] },
+            themeFallback: {
+                primary: '#0F2A44',
+                fontFamily: "'Inter', system-ui, sans-serif",
+                fontFamilyMono: "'JetBrains Mono', monospace",
+            },
+        });
+        expect(validFonts.slug).toBe('acme-member-hub');
+        expect(validFonts.identity.urlScheme).toBe('acmemembers');
+        expect(validFonts.themeFallback.fontFamily).toBe("'Inter', system-ui, sans-serif");
+        expect(validFonts.themeFallback.fontFamilyMono).toBe("'JetBrains Mono', monospace");
+    });
+
+    it('routes branded urlScheme deep links/PKCE and fails closed when desktopControlEnabled is false', async () => {
+        const fixture = createStampedFixtureDir();
+        const userDataDir = join(fixture.RootDir, 'userdata');
+        const registeredSchemes: string[] = [];
+        const openedExternalUrls: string[] = [];
+
+        class FakeBrowserWindow implements RawElectronBrowserWindow {
+            public readonly id = 1;
+            public readonly webContents = {
+                send: () => undefined,
+                capturePage: async () => ({ toPNG: () => Uint8Array.from([137, 80, 78, 71]) }),
+                setWindowOpenHandler: () => undefined,
+                on: () => undefined,
+            };
+            private destroyed = false;
+            public async loadURL(): Promise<void> {
+                return;
+            }
+            public show(): void {
+                return;
+            }
+            public hide(): void {
+                return;
+            }
+            public focus(): void {
+                return;
+            }
+            public close(): void {
+                this.destroyed = true;
+            }
+            public destroy(): void {
+                this.destroyed = true;
+            }
+            public isDestroyed(): boolean {
+                return this.destroyed;
+            }
+            public isVisible(): boolean {
+                return true;
+            }
+            public getBounds(): { x: number; y: number; width: number; height: number } {
+                return { x: 0, y: 0, width: 1280, height: 800 };
+            }
+            public setBounds(): void {
+                return;
+            }
+            public setAlwaysOnTop(): void {
+                return;
+            }
+            public on(): void {
+                return;
+            }
+        }
+
+        const display = {
+            id: 1,
+            bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+            workArea: { x: 0, y: 24, width: 1920, height: 1056 },
+            scaleFactor: 2,
+        };
+        const fakeElectron: RawElectronMainModule = {
+            App: {
+                getVersion: () => '6.3.0',
+                getPath: () => userDataDir,
+                isPackaged: false,
+                getLocale: () => 'en-US',
+                setAsDefaultProtocolClient: (protocol: string) => {
+                    registeredSchemes.push(protocol);
+                    return true;
+                },
+                requestSingleInstanceLock: () => true,
+                quit: () => undefined,
+                relaunch: () => undefined,
+                whenReady: async () => undefined,
+                on: () => undefined,
+            },
+            BrowserWindow: FakeBrowserWindow,
+            Screen: {
+                getAllDisplays: () => [display],
+                getPrimaryDisplay: () => display,
+                getDisplayMatching: () => display,
+            },
+            Protocol: {
+                registerSchemesAsPrivileged: () => undefined,
+                handle: () => undefined,
+            },
+            SafeStorage: {
+                isEncryptionAvailable: () => true,
+                encryptString: (text) => Buffer.from(text, 'utf8'),
+                decryptString: (bytes) => Buffer.from(bytes).toString('utf8'),
+            },
+            GlobalShortcut: {
+                register: () => true,
+                unregister: () => undefined,
+                unregisterAll: () => undefined,
+                isRegistered: () => false,
+            },
+            Notification: class FakeNotification {
+                public static isSupported(): boolean {
+                    return true;
+                }
+                public show(): void {
+                    return;
+                }
+                public close(): void {
+                    return;
+                }
+                public on(): void {
+                    return;
+                }
+            },
+            IpcMain: {
+                handle: () => undefined,
+                removeHandler: () => undefined,
+                on: () => undefined,
+            },
+            Shell: {
+                openExternal: async (url: string) => {
+                    openedExternalUrls.push(url);
+                },
+            },
+        };
+
+        const booted = await StartDesktopElectronApp({
+            Argv: ['acme-member-hub', 'acmemembers://dashboard/acme-board-1'],
+            BrandConfigPath: fixture.StampedPath,
+            ElectronModule: fakeElectron,
+            UserDataDir: userDataDir,
+        });
+        try {
+            // Branded OS protocol scheme registered and cold-start branded deep link routed
+            expect(registeredSchemes).toEqual(['acmemembers']);
+            expect(booted.AppShell.CurrentNavigation.Route).toBe('dashboards');
+            expect(booted.AppShell.CurrentNavigation.DashboardId).toBe('acme-board-1');
+            expect(ParseMjDeepLink('acmemembers://chat/c-1', ['acmemembers'])?.Kind).toBe('chat');
+            expect(ParseMjDeepLink('mj://chat/c-1', ['acmemembers'])).toBeNull();
+            expect(ExtractMjDeepLinkFromArgv(['app', 'acmemembers://chat/c-2'], ['acmemembers'])).toBe(
+                'acmemembers://chat/c-2'
+            );
+
+            // Branded PKCE login uses acmemembers://auth/callback even if renderer sends foreign RedirectUri
+            await booted.IpcRouter.InvokeChannel('mj:auth:start-pkce-login', {
+                ClientId: 'acme-client',
+                ServerUrl: 'https://api.acme-assoc.org/graphql',
+                Provider: 'oidc',
+                AuthorizationEndpoint: 'https://idp.acme-assoc.org/authorize',
+                TokenEndpoint: 'https://idp.acme-assoc.org/token',
+                RedirectUri: 'mj://auth/callback',
+            });
+            expect(openedExternalUrls).toHaveLength(1);
+            const authUrl = new URL(openedExternalUrls[0]);
+            expect(authUrl.searchParams.get('redirect_uri')).toBe('acmemembers://auth/callback');
+
+            // Direct KeychainAuthAdapter with branded ProtocolScheme accepts acmemembers://auth/callback and rejects mj://auth/callback
+            const brandedAuth = new KeychainAuthAdapter({
+                SafeStorage: booted.Adapters.SafeStorageHost,
+                StateStore: {
+                    ReadItem: async () => null,
+                    WriteItem: async () => undefined,
+                    DeleteItem: async () => undefined,
+                },
+                ProtocolScheme: 'acmemembers',
+            });
+            expect(brandedAuth.ExpectedPkceRedirectUri).toBe('acmemembers://auth/callback');
+            const startedBranded = await brandedAuth.BeginInteractivePkceLogin({
+                ClientId: 'acme-client',
+                ServerUrl: 'https://api.acme-assoc.org/graphql',
+                Provider: 'oidc',
+                AuthorizationEndpoint: 'https://idp.acme-assoc.org/authorize',
+                TokenEndpoint: 'https://idp.acme-assoc.org/token',
+                RedirectUri: 'acmemembers://auth/callback',
+            });
+            expect(new URL(startedBranded.AuthorizationUrl).searchParams.get('redirect_uri')).toBe(
+                'acmemembers://auth/callback'
+            );
+            await expect(
+                brandedAuth.BeginInteractivePkceLogin({
+                    ClientId: 'acme-client',
+                    ServerUrl: 'https://api.acme-assoc.org/graphql',
+                    Provider: 'oidc',
+                    AuthorizationEndpoint: 'https://idp.acme-assoc.org/authorize',
+                    TokenEndpoint: 'https://idp.acme-assoc.org/token',
+                    RedirectUri: 'mj://auth/callback',
+                })
+            ).rejects.toThrow(/acmemembers:\/\/auth\/callback/);
+
+            // desktopControlEnabled: false fails closed across ControlManager, IPC router, and Mini-Bar
+            expect(booted.ControlManager.GetStateSnapshot().MdmDesktopControlPermitted).toBe(false);
+            expect(booted.ControlManager.GetStateSnapshot().MdmPermissionCeiling).toBe('Disabled');
+            await expect(
+                booted.IpcRouter.InvokeChannel('mj:control:request-lease', {
+                    RequestId: 'r1',
+                    SessionId: 's1',
+                    RequesterName: 'Agent',
+                    RequesterKind: 'agent',
+                    RequestedLevel: 'ActWithApproval',
+                    Reason: 'test',
+                })
+            ).rejects.toThrow(/desktopControlEnabled is false/);
+            await expect(booted.IpcRouter.InvokeChannel('mj:control:request-accessibility')).rejects.toThrow(
+                /desktopControlEnabled is false/
+            );
+            expect(await booted.IpcRouter.InvokeChannel('mj:control:check-accessibility')).toBe(false);
+        } finally {
+            booted.Dispose();
+        }
     });
 });

@@ -20,6 +20,7 @@ const DEFAULT_CLOCK_SKEW_MS = 30_000; // 30s expiration safety buffer before tre
 const DEFAULT_PKCE_FLOW_TTL_MS = 10 * 60 * 1000; // 10-minute expiration window for in-flight OAuth PKCE redirects
 const DEFAULT_PKCE_REDIRECT_URI = 'mj://auth/callback';
 const DEFAULT_PKCE_SCOPE = 'openid profile email';
+const VALID_PKCE_SCHEME_REGEX = /^[a-z][a-z0-9+.-]{1,63}$/;
 
 /** Supported OIDC / OAuth2 identity providers in DesktopApp. */
 export type DesktopAuthProvider = 'auth0' | 'entra' | 'oidc';
@@ -127,6 +128,8 @@ export interface KeychainAuthAdapterOptions {
     readonly SafeStorage: ElectronSafeStorageHost;
     readonly StateStore: DesktopStateStore;
     readonly StorageKey?: string;
+    /** Active brand URL protocol scheme for OAuth 2.0 PKCE callbacks (`<scheme>://auth/callback`); defaults to `'mj'`. */
+    readonly ProtocolScheme?: string;
     readonly Now?: () => number;
     readonly HttpClient?: AuthHttpClient;
     readonly DiscoveryHttpClient?: AuthDiscoveryHttpClient;
@@ -190,6 +193,7 @@ export class KeychainAuthAdapter implements ShellAuthAdapter {
     private readonly safeStorage: ElectronSafeStorageHost;
     private readonly stateStore: DesktopStateStore;
     private readonly storageKey: string;
+    private readonly expectedPkceRedirectUri: string;
     private readonly now: () => number;
     private readonly httpClient: AuthHttpClient;
     private readonly discoveryHttpClient: AuthDiscoveryHttpClient;
@@ -199,9 +203,15 @@ export class KeychainAuthAdapter implements ShellAuthAdapter {
         this.safeStorage = options.SafeStorage;
         this.stateStore = options.StateStore;
         this.storageKey = options.StorageKey ?? DEFAULT_KEYCHAIN_SESSION_KEY;
+        this.expectedPkceRedirectUri = buildExpectedPkceRedirectUri(options.ProtocolScheme);
         this.now = options.Now ?? (() => Date.now());
         this.httpClient = options.HttpClient ?? defaultAuthHttpClient;
         this.discoveryHttpClient = options.DiscoveryHttpClient ?? defaultAuthDiscoveryHttpClient;
+    }
+
+    /** Active OAuth 2.0 PKCE callback URI expected for this desktop shell build (`<scheme>://auth/callback`). */
+    public get ExpectedPkceRedirectUri(): string {
+        return this.expectedPkceRedirectUri;
     }
 
     /** Decrypts and validates the persisted PKCE session from OS keychain storage. */
@@ -290,7 +300,10 @@ export class KeychainAuthAdapter implements ShellAuthAdapter {
             throw new KeychainAuthError('ClientId is required to start OAuth PKCE login.');
         }
         const serverUrl = ValidateDesktopServerUrl(request.ServerUrl);
-        const redirectUri = validatePkceRedirectUri(request.RedirectUri ?? DEFAULT_PKCE_REDIRECT_URI);
+        const redirectUri = validatePkceRedirectUri(
+            request.RedirectUri ?? this.expectedPkceRedirectUri,
+            this.expectedPkceRedirectUri
+        );
         const scope = request.Scope?.trim() || DEFAULT_PKCE_SCOPE;
         const endpoints = await this.resolveOidcEndpoints(request);
 
@@ -518,10 +531,18 @@ async function defaultAuthDiscoveryHttpClient(url: string): Promise<AuthHttpResp
     };
 }
 
-function validatePkceRedirectUri(rawRedirect: string): string {
+function buildExpectedPkceRedirectUri(rawScheme?: string): string {
+    const cleaned = typeof rawScheme === 'string' ? rawScheme.trim().toLowerCase().replace(/:+$/, '') : '';
+    if (cleaned && VALID_PKCE_SCHEME_REGEX.test(cleaned)) {
+        return `${cleaned}://auth/callback`;
+    }
+    return DEFAULT_PKCE_REDIRECT_URI;
+}
+
+function validatePkceRedirectUri(rawRedirect: string, expectedRedirectUri: string): string {
     const trimmed = rawRedirect.trim();
-    if (trimmed !== DEFAULT_PKCE_REDIRECT_URI) {
-        throw new KeychainAuthError(`Unsupported desktop PKCE RedirectUri "${rawRedirect}"; expected "${DEFAULT_PKCE_REDIRECT_URI}".`);
+    if (trimmed !== expectedRedirectUri) {
+        throw new KeychainAuthError(`Unsupported desktop PKCE RedirectUri "${rawRedirect}"; expected "${expectedRedirectUri}".`);
     }
     return trimmed;
 }

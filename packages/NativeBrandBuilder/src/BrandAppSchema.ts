@@ -38,7 +38,7 @@ export type NativeBrandCapabilityTab =
     | 'artifacts';
 
 const HEX_COLOR_REGEX = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
-const BRAND_SLUG_REGEX = /^(?:[a-z0-9][a-z0-9-]{1,62}[a-z0-9]|[a-z0-9]{2})$/;
+export const BRAND_SLUG_REGEX = /^(?:[a-z0-9][a-z0-9-]{1,62}[a-z0-9]|[a-z0-9]{2})$/;
 const URL_SCHEME_REGEX = /^[a-z][a-z0-9+.-]{1,63}$/;
 const IOS_BUNDLE_ID_REGEX = /^[a-zA-Z][a-zA-Z0-9-]*(?:\.[a-zA-Z][a-zA-Z0-9-]*)+$/;
 const ANDROID_PACKAGE_REGEX = /^[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*)+$/;
@@ -47,10 +47,12 @@ const EXECUTABLE_NAME_REGEX = /^[a-z0-9][a-z0-9-]{1,62}$/;
 const APPLE_TEAM_ID_REGEX = /^[A-Z0-9]{10}$/;
 const APP_STORE_ID_REGEX = /^[0-9]{5,20}$/;
 const CHANNEL_NAME_REGEX = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-const NPM_PACKAGE_NAME_REGEX = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
+export const NPM_PACKAGE_NAME_REGEX = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
+export const TS_IDENTIFIER_REGEX = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+export const SAFE_CSS_FONT_STACK_REGEX = /^[A-Za-z0-9 ,'"._-]{1,200}$/;
 const ROUTE_PATH_REGEX = /^[a-z0-9][a-z0-9/_-]*$/;
 const HOSTNAME_REGEX = /^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
-const SAFE_LOGO_URL_REGEX = /^(?:https?:\/\/|\/|data:image\/(?:png|jpeg|webp|svg\+xml);)/i;
+export const SAFE_LOGO_URL_REGEX = /^(?:https?:\/\/|\/|data:image\/(?:png|jpeg|webp|svg\+xml);)/i;
 
 const MAX_BORDER_RADIUS_PX = 64; // Matches ThemeEngine's upper border-radius token clamp (64px / 4rem)
 
@@ -399,19 +401,60 @@ export function NormalizeAssociatedDomain(raw: string): string {
 }
 
 /**
- * Validates that an asset path string is non-empty, contains no NUL bytes, and has a supported
- * image extension (`.svg` or `.png`).
+ * Validates that an asset path string is a clean config-relative path containing no NUL bytes,
+ * control characters, backslashes, absolute roots, Windows drive letters, URI schemes, or
+ * path traversal segments (`..`), and points to a supported image extension (`.svg` or `.png`).
  */
 export function ValidateBrandAssetPath(raw: string, fieldName: string): string {
     const trimmed = raw.trim();
-    if (trimmed.length === 0 || trimmed.includes('\0')) {
-        throw new Error(`${fieldName} must be a non-empty file path without null bytes.`);
+    if (trimmed.length === 0 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+        throw new Error(`${fieldName} must be a non-empty relative path without control characters or null bytes.`);
     }
-    const ext = path.extname(trimmed).toLowerCase();
+    if (trimmed.startsWith('/') || trimmed.includes('\\') || /^[a-zA-Z]:/.test(trimmed)) {
+        throw new Error(`${fieldName} ("${trimmed}") must be a relative path within the config directory without path traversal.`);
+    }
+    if (/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(trimmed)) {
+        throw new Error(`${fieldName} ("${trimmed}") must be a relative file path, not a URI scheme.`);
+    }
+    const normalized = trimmed.replace(/^(?:\.\/)+/, '');
+    const segments = normalized.split('/');
+    if (!normalized || segments.some((seg) => seg === '' || seg === '.' || seg === '..')) {
+        throw new Error(`${fieldName} ("${trimmed}") must be a relative path within the config directory without path traversal.`);
+    }
+    const ext = path.extname(normalized).toLowerCase();
     if (ext !== '.svg' && ext !== '.png') {
         throw new Error(`${fieldName} ("${trimmed}") must point to an .svg or .png file.`);
     }
     return trimmed;
+}
+
+/**
+ * Resolves a validated config-relative asset path and enforces `realpathSync` containment within
+ * `configDir` so neither `..` traversal nor symlinks can escape the brand config directory.
+ */
+export function ResolveContainedBrandAssetPath(
+    configDir: string,
+    relativeAssetPath: string,
+    fieldName: string
+): string {
+    const validatedRel = ValidateBrandAssetPath(relativeAssetPath, fieldName);
+    const resolvedDir = path.resolve(configDir);
+    if (!fs.existsSync(resolvedDir)) {
+        throw new Error(`Brand config directory not found: ${resolvedDir}`);
+    }
+    const realConfigDir = fs.realpathSync(resolvedDir);
+    const candidatePath = path.resolve(realConfigDir, validatedRel);
+    if (!fs.existsSync(candidatePath)) {
+        throw new Error(`Brand source asset not found: ${candidatePath}`);
+    }
+    const realAssetPath = fs.realpathSync(candidatePath);
+    const dirPrefix = realConfigDir.endsWith(path.sep) ? realConfigDir : `${realConfigDir}${path.sep}`;
+    if (!realAssetPath.startsWith(dirPrefix)) {
+        throw new Error(
+            `${fieldName} ("${relativeAssetPath}") resolves outside the brand config directory "${realConfigDir}".`
+        );
+    }
+    return realAssetPath;
 }
 
 const HttpUrlSchema = z
@@ -467,7 +510,13 @@ export const NativeBrandOpenAppSchema = z
             .string()
             .trim()
             .regex(NPM_PACKAGE_NAME_REGEX, 'openApps[].packageName must be a valid npm package name'),
-        moduleName: z.string().trim().min(1).max(120).optional(),
+        moduleName: z
+            .string()
+            .trim()
+            .min(1)
+            .max(120)
+            .regex(TS_IDENTIFIER_REGEX, 'openApps[].moduleName must be a valid TypeScript identifier')
+            .optional(),
         displayName: z.string().trim().min(1).max(80).optional(),
         routePath: z
             .string()
@@ -573,8 +622,20 @@ export const NativeBrandAppConfigSchema = z
                 tertiary: HexColorSchema.optional(),
                 neutralChroma: z.number().finite().min(0).max(1).optional(),
                 radius: z.number().finite().min(0).max(MAX_BORDER_RADIUS_PX).optional(),
-                fontFamily: z.string().trim().min(1).max(200).optional(),
-                fontFamilyMono: z.string().trim().min(1).max(200).optional(),
+                fontFamily: z
+                    .string()
+                    .trim()
+                    .min(1)
+                    .max(200)
+                    .regex(SAFE_CSS_FONT_STACK_REGEX, 'themeFallback.fontFamily contains disallowed CSS characters')
+                    .optional(),
+                fontFamilyMono: z
+                    .string()
+                    .trim()
+                    .min(1)
+                    .max(200)
+                    .regex(SAFE_CSS_FONT_STACK_REGEX, 'themeFallback.fontFamilyMono contains disallowed CSS characters')
+                    .optional(),
             })
             .strict(),
         capabilities: z

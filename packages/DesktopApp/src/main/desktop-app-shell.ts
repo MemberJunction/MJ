@@ -309,7 +309,8 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
                 void this.EnsureMainWindow();
             }),
             this.appHost.On('second-instance', (payload) => {
-                const hasDeepLink = payload?.Argv ? ExtractMjDeepLinkFromArgv(payload.Argv) !== null : false;
+                const activeSchemes = this.deepLinkRouter ? [this.deepLinkRouter.ProtocolScheme] : undefined;
+                const hasDeepLink = payload?.Argv ? ExtractMjDeepLinkFromArgv(payload.Argv, activeSchemes) !== null : false;
                 if (!hasDeepLink) {
                     void this.EnsureMainWindow();
                 }
