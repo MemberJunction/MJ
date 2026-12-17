@@ -73,14 +73,6 @@ type TaskOutcome = { readonly Ok: true; readonly Task: TaskType } | { readonly O
 const DEFAULT_LABEL_WINDOW_DAYS = 1; // the legacy mapping's window: the outcome is the row's stored value
 /** The refusal text of {@link DraftPredictionUnitAction.WindowWithoutDecisionDate}, worded as the fix. */
 const WINDOW_NEEDS_DATE = 'LabelWindowDays is set but DecisionDateColumn is not: with no decision-date column every row is decided today, so no outcome window has closed and every row is censored. Set TargetDefinition.Unit.DecisionDateColumn to a date column of the grain entity (when each row\'s prediction is made), or omit LabelWindowDays and Censoring to predict the stored outcome column as it stands.';
-/**
- * The refusal text of {@link DraftPredictionUnitAction.OneDateWindowProblem}, worded as the fix: a decision-date column
- * holding one day on every row decides every row on that day, so no out-of-time holdout can be carved from it.
- */
-function oneDateWindowProblem(entity: string, column: string, day: string): string {
-  return `${column} holds the same date (${day}) on every row of ${entity}, so every row is decided on one day and no out-of-time holdout can be carved from it. ` +
-    'Omit DecisionDateColumn, LabelWindowDays and Censoring to predict the stored outcome column as it stands, or name a decision-date column whose dates vary from row to row.';
-}
 const DEFAULT_DECISION: UnitDraft['DecisionSpec'] = { action: 'review', actorRole: 'analyst', capacityPerPeriod: null, period: 'month' };
 
 /** Draft-only Prediction Unit tool. */
@@ -153,14 +145,13 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
     if ('references' in names) return DraftPredictionUnitAction.refused({ kind: 'unresolved-reference', references: names.references });
     if (DraftPredictionUnitAction.NeedsCensoring(proposal)) return DraftPredictionUnitAction.refused({ kind: 'censoring-required' });
     if (DraftPredictionUnitAction.WindowWithoutDecisionDate(proposal)) return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: [WINDOW_NEEDS_DATE] });
-    const oneDate = await DraftPredictionUnitAction.OneDateWindowProblem(proposal, names, deps);
-    if (oneDate !== null) return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: [oneDate] });
     const rule = DraftPredictionUnitAction.LabelRuleOf(proposal, names.LabelColumn);
     if (typeof rule === 'string') return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: [rule] });
     const dateLabel = DraftPredictionUnitAction.DateLabelProblem(target, rule, names);
     if (dateLabel !== null) return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: [dateLabel] });
     const today = UtcDay.UtcDayIso(deps.Today || new Date());
-    const provisional = DraftPredictionUnitAction.BuildDraft(target, proposal, names, { kind: 'binary', classOrder: ['0', '1'], adverseIndex: 0 }, today, rule);
+    const oneDay = await DraftPredictionUnitAction.OneDecisionDay(proposal, names, deps);
+    const provisional = DraftPredictionUnitAction.BuildDraft(target, proposal, names, { kind: 'binary', classOrder: ['0', '1'], adverseIndex: 0 }, today, rule, oneDay);
     const problems = DraftPredictionUnitAction.ParseProblems(provisional);
     if (problems.length > 0) return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems });
     const task = await DraftPredictionUnitAction.TaskOf(target, proposal, provisional, deps);
@@ -196,8 +187,8 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
    * ({@link DatesNothing}: no value on any row, or one day on every row) and it sets no label window (Task 14c, A7b N1c
    * Pure Noise 5: "T" is empty on every N1c row, so every read refused missing-decision-date): such a column orders no
    * row before another, so every row is decided today, as in a proposal with no date ({@link NormalizedProposal}). A
-   * window needs the date, so a windowed proposal is unchanged ({@link OneDateWindowProblem} refuses one dated on one
-   * day); so is one whose column cannot be read or holds dates that vary.
+   * window needs the date, so a windowed proposal is unchanged ({@link OneDecisionDay} fixes one dated on one day); so
+   * is one whose column cannot be read or holds dates that vary.
    */
   public static async WithoutEmptyDecisionDate(proposal: UnitProposal, names: ResolvedUnitNames, deps: DraftUnitDeps): Promise<UnitProposal> {
     if (!names.DecisionColumn || proposal.LabelWindowDays) return proposal;
@@ -222,15 +213,17 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
   }
 
   /**
-   * The refusal, worded as the fix, of a windowed proposal whose decision-date column holds one day on every row of the
-   * grain entity: every row is decided that day, so a date-carved holdout has no earlier rows to train on. Null otherwise
-   * (no window — {@link WithoutEmptyDecisionDate} drafts that as a snapshot — no column, or dates that vary).
+   * The one day a windowed proposal's decision-date column holds on every row of the grain entity, or null (no window —
+   * {@link WithoutEmptyDecisionDate} drafts that as a snapshot — no column, a range it cannot read, or dates that vary).
+   * Such a column decides every row on that day, so the draft dates its rows with that fixed day (plus the offset)
+   * rather than the column: the label window is kept, and the default holdout is the seeded row hash a fixed decision
+   * date takes, since a date-carved holdout has no earlier day to train on (the MoreCheese renewal signals' ReferenceDate
+   * drafted on the column refused "The cutoff would leave no training rows").
    */
-  public static async OneDateWindowProblem(proposal: UnitProposal, names: ResolvedUnitNames, deps: DraftUnitDeps): Promise<string | null> {
+  public static async OneDecisionDay(proposal: UnitProposal, names: ResolvedUnitNames, deps: DraftUnitDeps): Promise<string | null> {
     if (!names.DecisionColumn || !proposal.LabelWindowDays || !deps.ReadDateRange) return null;
     const range = await deps.ReadDateRange(names.Grain.Name, names.DecisionColumn);
-    if (range === null || range.Earliest !== range.Latest) return null;
-    return oneDateWindowProblem(names.Grain.Name, names.DecisionColumn, range.Earliest);
+    return range !== null && range.Earliest === range.Latest ? range.Earliest : null;
   }
 
   /**
@@ -345,8 +338,12 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
   }
 
   /** The draft from the resolved names, the proposal's choices and the defaults, with `task` as its task and `rule` as its label. */
-  public static BuildDraft(target: DraftUnitTarget, proposal: UnitProposal, names: ResolvedUnitNames, task: TaskType, today: string, rule: LabelRule = { kind: 'column', column: names.LabelColumn }): UnitDraft {
-    const decisionDate = DraftPredictionUnitAction.decisionDate(names.DecisionColumn, proposal.DecisionDateOffsetDays || 0, today);
+  public static BuildDraft(
+    target: DraftUnitTarget, proposal: UnitProposal, names: ResolvedUnitNames, task: TaskType, today: string,
+    rule: LabelRule = { kind: 'column', column: names.LabelColumn }, oneDay: string | null = null,
+  ): UnitDraft {
+    const offset = proposal.DecisionDateOffsetDays || 0;
+    const decisionDate = oneDay === null ? DraftPredictionUnitAction.decisionDate(names.DecisionColumn, offset, today) : DraftPredictionUnitAction.fixedDay(oneDay, offset);
     return {
       Name: `${names.Grain.Name} — ${target.TargetVariable} unit`,
       Description: `Drafted by the Model Development Agent from the plan's target (${target.EntityName}.${target.TargetVariable}).`,
@@ -407,6 +404,12 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
   private static decisionDate(column: string | null, offsetDays: number, today: string): DecisionDateRule {
     if (column === null) return { kind: 'fixed', date: today, advance: 'each-run' };
     return offsetDays === 0 ? { kind: 'column', column } : { kind: 'column-offset', column, offsetDays };
+  }
+
+  /** A fixed decision date that never moves: `day` (`yyyy-mm-dd`) plus `offsetDays`. */
+  private static fixedDay(day: string, offsetDays: number): DecisionDateRule {
+    const start = UtcDay.ToUtcDay(day);
+    return { kind: 'fixed', date: start === null ? day : UtcDay.UtcDayIso(UtcDay.AddUtcDays(start, offsetDays)) };
   }
 
   /** The censoring a proposal without a window gets (the legacy mapping's): now for a dated unit, the next day for a fixed one. */

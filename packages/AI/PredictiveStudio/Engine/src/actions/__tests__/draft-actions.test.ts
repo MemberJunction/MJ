@@ -190,14 +190,14 @@ describe('M1 rebuild: a decision-date column holding one day on every row dates 
     expect(out.Kind === 'draft' ? out.Draft.UnitRows : null).toMatchObject({ decisionDate: { kind: 'fixed', date: '2026-11-27' } });
   });
 
-  it('windowed: refused naming the one day and the snapshot repair', async () => {
-    const out = await DraftPredictionUnitAction.Draft(target(VALID_PROPOSAL), { ...unitDeps(), Today: NOW, ReadDateRange: oneDay });
-    expect(out.Kind).toBe('refused');
-    const refusal = out.Kind === 'refused' ? out.Refusal : null;
-    expect(refusal?.kind).toBe('draft-invalid');
-    const problems = refusal?.kind === 'draft-invalid' ? refusal.problems : [];
-    expect(problems[0]).toContain('StartDate holds the same date (2026-06-20) on every row of Years');
-    expect(problems[0]).toContain('Omit DecisionDateColumn, LabelWindowDays and Censoring');
+  it('windowed: drafted on that fixed day plus the offset, keeping the window (the date never advances)', async () => {
+    const day = vi.fn(async () => ({ Earliest: '2024-01-01', Latest: '2024-01-01' }));
+    const out = await DraftPredictionUnitAction.Draft(target(VALID_PROPOSAL), { ...unitDeps(), Today: NOW, ReadDateRange: day });
+    expect(out.Kind === 'refused' ? out.Refusal : out.Kind).toBe('draft');
+    const draft = out.Kind === 'draft' ? out.Draft : null;
+    expect(draft?.UnitRows).toEqual({ kind: 'grain', grainEntity: 'Years', decisionDate: { kind: 'fixed', date: '2024-11-30' }, filter: [] });
+    expect(draft?.LabelWindowDays).toBe(31);
+    expect(draft?.Censoring).toEqual(VALID_PROPOSAL.Censoring);
   });
 
   it('dates that vary keep the decision date, windowed or not', async () => {
