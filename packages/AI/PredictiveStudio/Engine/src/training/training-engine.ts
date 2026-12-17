@@ -367,6 +367,8 @@ export class TrainingEngine {
         ProtocolExclusions: protocol.Protocol.exclusions, Carve: rowCarve,
       });
       if (assembly.Assembled.Status === 'refused') throw new TrainingRefusedError({ stage: 'assembly', reason: assembly.Assembled.Refusal });
+      const uncovered = TrainingEngine.AllRowsUncoveredRefusal(assembly.Assembled);
+      if (uncovered !== null) throw new TrainingRefusedError({ stage: 'assembly', reason: uncovered });
       const emptyColumns = TrainingEngine.EmptyFeatureColumns(assembly.Assembled);
       if (emptyColumns.length > 0) throw new TrainingRefusedError({ stage: 'assembly', reason: TrainingEngine.EmptyFeatureColumnRefusal(assembly.Assembled, emptyColumns) });
       const { Snapshot: snapshot, Carve: carve } = await this.freezeSnapshot(resolved, assembly, assembly.Assembled, rowCarve, snapshotFiles, protocol, deps);
@@ -1089,6 +1091,20 @@ export class TrainingEngine {
       .filter((c) => emptyColumns.includes(c.Name) && assembled.Rows.length > 0 && assembled.Rows.every((row) => TrainingEngine.createdAfterDecision(row, c.FeatureName)))
       .map((c) => c.Name);
     return late.length > 0 ? { kind: 'empty-feature-column', columns: [...emptyColumns], createdAfterDecision: late } : { kind: 'empty-feature-column', columns: [...emptyColumns] };
+  }
+
+  /**
+   * The `decision-date-before-change-history` refusal when the assembly left every unit row out as uncovered (the
+   * `exclude-and-count` policy), naming the first entity and field that did, else null. With no row left the carve would
+   * refuse `seeded-random-side-empty`, whose repair (retarget the entity) is wrong: the rows exist, but what the field held
+   * on their past decision days cannot be known (the MoreCheese M1 rebuild: a virtual entity with no change history).
+   * Pure.
+   */
+  public static AllRowsUncoveredRefusal(assembled: AsOfAssembledMatrix): Extract<AssemblyRefusal, { kind: 'decision-date-before-change-history' }> | null {
+    const first = assembled.UncoveredRowsExcluded[0];
+    if (assembled.Rows.length > 0 || first === undefined) return null;
+    const coverage = assembled.Coverage.find((c) => c.entity === first.entity && c.field === first.field);
+    return { kind: 'decision-date-before-change-history', entity: first.entity, field: first.field, historyStart: coverage ? coverage.historyStart : null, rowsAffected: first.rows };
   }
 
   /** True when `row`'s value of feature `featureName` was read as missing because its record was created after the decision day. */

@@ -1206,6 +1206,33 @@ describe('TrainingEngine — all-empty feature columns (defect 2)', () => {
     });
   });
 
+  describe('AllRowsUncoveredRefusal (MoreCheese M1 rebuild)', () => {
+    // Member Renewal Signals, a virtual entity with no change history, dated on a past fixed day: the assembly left all
+    // 2,021 rows out as uncovered, and the carve then refused seeded-random-side-empty, telling the agent to retarget.
+    const matrix = (rows: number, uncovered: AsOfAssembledMatrix['UncoveredRowsExcluded'], coverage: AsOfAssembledMatrix['Coverage'] = []): AsOfAssembledMatrix => ({
+      Status: 'assembled',
+      Columns: [{ Name: 'TenureDays', Encoding: 'numeric', SourceColumn: 'TenureDays', FeatureName: 'TenureDays' }],
+      Rows: Array.from({ length: rows }, (_, i) => ({ RowID: `r${i}`, Values: [1], Provenance: [] })),
+      ExcludedRowIDs: new Set<string>(), UncoveredFieldsByRow: new Map(), UncoveredRowsExcluded: uncovered, Coverage: coverage, Preprocessing: [], ColumnProvenance: [], CategoryLevels: new Map(),
+    });
+    const signals = { entity: 'MoreCheese: Member Renewal Signals', field: 'TenureDays', rows: 2021 };
+
+    it('refuses decision-date-before-change-history, naming the first uncovered field, when no row is left', () => {
+      expect(TrainingEngine.AllRowsUncoveredRefusal(matrix(0, [signals, { ...signals, field: 'DuesAmount' }])))
+        .toEqual({ kind: 'decision-date-before-change-history', entity: 'MoreCheese: Member Renewal Signals', field: 'TenureDays', historyStart: null, rowsAffected: 2021 });
+    });
+
+    it('carries the field coverage history start when the history starts late', () => {
+      const coverage = [{ entity: signals.entity, field: 'TenureDays', historyStart: '2026-12-15T00:00:00.000Z', continuity: { checkedAt: '2026-12-17', recordsReplayed: 0, recordsMismatched: 0 }, externalSourceRows: 'ineligible' as const, onUncoveredRow: 'exclude-and-count' as const }];
+      expect(TrainingEngine.AllRowsUncoveredRefusal(matrix(0, [signals], coverage))).toMatchObject({ historyStart: '2026-12-15T00:00:00.000Z' });
+    });
+
+    it('is null when some row is left, or when nothing was uncovered', () => {
+      expect(TrainingEngine.AllRowsUncoveredRefusal(matrix(3, [signals]))).toBeNull();
+      expect(TrainingEngine.AllRowsUncoveredRefusal(matrix(0, []))).toBeNull();
+    });
+  });
+
   it('trains when a feature column has at least one value', async () => {
     const { engine, deps, pipeline, models } = TrainingHarness.ForUnit(yearsWithEmpty('US'), UnitYearsWorld.UnitColumns(), steps);
     deps.assemblyMetadata = metadataWithIPCountry();

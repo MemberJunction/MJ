@@ -251,6 +251,26 @@ describe('M6 rebuild: a unit whose records were all created after its decision d
   });
 });
 
+describe('M1 rebuild: a unit on an untracked entity decided in the past cannot train', () => {
+  // MoreCheese M1 fix verification: Member Renewal Signals is a virtual entity with no Record Changes, and the plan
+  // dated it on ReferenceDate (2026-06-20 on every row) with a 30-day window. Training read each feature as of that day,
+  // left all 2,021 rows out as uncovered and refused only after approval. The draft refuses first, naming the repair.
+  const decided = (...days: string[]) => days.map((d, i) => ({ RowID: `r${i}`, EntityKey: `r${i}`, DecisionDate: new Date(`${d}T00:00:00.000Z`), Period: null, WindowEnd: new Date(`${d}T00:00:00.000Z`), GroupKey: `r${i}`, Label: '1', Source: {} }));
+  const signals = { Name: 'MoreCheese: Member Renewal Signals', TrackRecordChanges: false };
+
+  it('refuses when the entity declares no change tracking and every row is decided before today, naming the snapshot repair', () => {
+    const problem = DraftPredictionUnitAction.UntrackedPastDecisionProblem(signals, decided('2026-06-20', '2026-06-20'), NOW);
+    expect(problem).toContain('MoreCheese: Member Renewal Signals does not track Record Changes, so what its fields held on the unit\'s decision dates (the latest 2026-06-20, before today 2026-11-27) cannot be known');
+    expect(problem).toContain('Keep the entity; set TargetDefinition.Unit.DecisionDateColumn to "" and Unit.LabelWindowDays to 0');
+  });
+
+  it('passes a snapshot decided today, a tracked entity, and metadata that does not say', () => {
+    expect(DraftPredictionUnitAction.UntrackedPastDecisionProblem(signals, decided('2026-11-27'), NOW)).toBeNull();
+    expect(DraftPredictionUnitAction.UntrackedPastDecisionProblem({ ...signals, TrackRecordChanges: true }, decided('2026-06-20'), NOW)).toBeNull();
+    expect(DraftPredictionUnitAction.UntrackedPastDecisionProblem({ Name: signals.Name }, decided('2026-06-20'), NOW)).toBeNull();
+  });
+});
+
 describe('A3 attack 6 (Action half): a valid draft previews development rows only', () => {
   it('returns the validated UnitDraft carrying the named censoring rule, with HoldoutRowsRead = 0', async () => {
     const out = await DraftPredictionUnitAction.Draft(target(VALID_PROPOSAL), unitDeps());

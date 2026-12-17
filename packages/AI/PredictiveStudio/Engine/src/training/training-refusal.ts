@@ -35,7 +35,7 @@ export class TrainingRefusedError extends Error {
       case 'protocol-invalid': return `Refused (protocol-invalid): Evaluation Protocol ${reason.protocolId}: ${reason.errors.join('; ')}`;
       case 'time-index-needs-time-holdout': return `Refused (time-index-needs-time-holdout): pipeline ${reason.pipelineId} declares the time index ${reason.timeIndexColumn}, and its Evaluation Protocol ${reason.protocolId} holds out ${reason.holdout} rows; a time-indexed pipeline is judged only on a date-carved or rolling-origin holdout, so bind a forecast unit with a rolling-origin protocol.`;
       case 'select-changes-after-decision-date': return `Refused (select-changes-after-decision-date): ${reason.entity}.${reason.field} was updated ${reason.changesAfter} time(s) after a decision date, so its stored value is not the value on that date.`;
-      case 'decision-date-before-change-history': return `Refused (decision-date-before-change-history): ${reason.entity}.${reason.field} cannot be read as of ${reason.rowsAffected} row(s)' decision dates; ${reason.historyStart ? `its change history starts ${reason.historyStart}` : 'it has no change history'}.`;
+      case 'decision-date-before-change-history': return TrainingRefusedError.ChangeHistoryMessage(reason);
       case 'truncated-read': return `Refused (truncated-read): ${reason.entity} returned ${reason.rowsRead} of ${reason.rowsExpected} expected rows; a partial read is not a complete one.`;
       case 'non-numeric-in-numeric-column': return `Refused (non-numeric-in-numeric-column): column ${reason.column} is declared numeric but holds "${reason.sampleValue}"; no value is coerced to 0.`;
       case 'future-period-lag': return `Refused (future-period-lag): column ${reason.column} is read ${reason.lag} period(s) back, inside the ${reason.horizonPeriods}-period horizon.`;
@@ -62,6 +62,19 @@ export class TrainingRefusedError extends Error {
       case 'sidecar-gate-mismatch': return `Refused (sidecar-gate-mismatch): the trainer decided ${reason.sidecar.branch} (${reason.sidecar.shipped || 'nothing'}) but the engine's transcription decided ${reason.engine.branch} (${reason.engine.shipped || 'nothing'}); the two implementations of the gate disagree and nothing is stored as a decision.`;
       case 'missing-comparison': return `Refused (missing-comparison): the trainer returned no "${reason.comparison}" comparison, so the gate cannot be decided.`;
     }
+  }
+
+  /**
+   * The decision-date-before-change-history sentence, worded as the repair: with no change history the field's value on
+   * a past day is unknowable, so the unit is decided today instead (a snapshot); with a history that starts late, the
+   * rows can also be decided on or after its start.
+   */
+  public static ChangeHistoryMessage(reason: Extract<AssemblyRefusal, { kind: 'decision-date-before-change-history' }>): string {
+    const head = `Refused (decision-date-before-change-history): ${reason.entity}.${reason.field} cannot be read as of ${reason.rowsAffected} row(s)' decision dates`;
+    if (reason.historyStart === null) {
+      return `${head}; it has no change history, so what it held on a past day cannot be known. Keep the entity; ${ProtocolDefaults.SNAPSHOT_REPAIR}.`;
+    }
+    return `${head}; its change history starts ${reason.historyStart}. Keep the entity; name a decision date on or after ${reason.historyStart}, or ${ProtocolDefaults.SNAPSHOT_REPAIR}.`;
   }
 
   /**
