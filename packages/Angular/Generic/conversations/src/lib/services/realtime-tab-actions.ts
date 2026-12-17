@@ -24,10 +24,10 @@ interface Candidate {
   destination?: string;
 }
 
-// Keep the model's context small even on dense dashboards.
+// Inspect returns one page at a time. NextOffset lets the model continue through dense dashboards.
 const PAGE_SIZE = 25;
+// Keep visible captions to 3,000 characters per page so a composite control cannot send a whole record as its label.
 const MAX_LABEL_LENGTH = 120;
-const MAX_QUERY_LENGTH = 256;
 const EXCLUDED = [
   '[data-mj-tab-control-exclude]', '[data-mj-sensitive]', '[hidden]', '[inert]', '[aria-hidden="true" i]',
   '[aria-disabled="true" i]', ':disabled', '[contenteditable]', 'dialog', '[role="dialog"]',
@@ -212,7 +212,7 @@ export class RealtimeTabActions {
   }
 
   private typeQuery(element: HTMLInputElement, text: unknown): TabActionResult {
-    if (typeof text !== 'string' || text.length > MAX_QUERY_LENGTH || /[\r\n]/.test(text) ||
+    if (typeof text !== 'string' || /[\r\n]/.test(text) ||
         (element.maxLength >= 0 && text.length > element.maxLength)) {
       return failure('Use a short single-line search term within the field limit.');
     }
