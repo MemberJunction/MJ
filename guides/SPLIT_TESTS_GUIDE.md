@@ -625,6 +625,10 @@ Every weight is allocated in whole `0.0001` units by largest remainder (`Distrib
 
 **Web Studio.** The Split Tests dashboard adds an **Expected loss** column, *Value remaining* and *ROPE* chips on the posterior card, an *Eliminated* / *Dropped* badge on removed arms, and — while a test is `Running` or `Paused` — **Drop** and **Restore** buttons that ask for confirmation before saving. These are human-only controls: the dashboard's agent context reports expected loss and elimination state but exposes no tool that can drop or restore an arm.
 
+![Web Studio Split Tests view for World Cheese Awards 2027 Entry Funnel 6-arm experiment showing the Expected loss column, Drop action buttons, Value remaining pill, 6-color cumulative conversion rate chart, and 6-arm posterior 95% credible intervals](./assets/web-studio-home-widgets/06-split-tests-bayesian-pruning.png)
+
+*Live **Web Studio → Split Tests** view (`1440×1316`, side-by-side chart layout) for `World Cheese Awards 2027 — Entry Funnel (6-Path Experiment)` showing per-arm **Expected loss** (`7.62%` down to `0.02%` for leading arm `B`), human-only **Drop** controls, the **Value remaining** (`0.00%`) and `p = 0.000` pills in the posterior card header, the 6-color cumulative conversion rate trend, and all six 95% credible intervals.*
+
 ---
 
 ## Flicker-free server-side rendering
