@@ -20,7 +20,12 @@ export { AIAgentPermissionProvider } from './AIAgentPermissionProvider';
 export { AISkillPermissionProvider } from './AISkillPermissionProvider';
 export { QueryPermissionProvider } from './QueryPermissionProvider';
 export { AccessControlRuleProvider } from './AccessControlRuleProvider';
-export { GraphPermissionProvider, GRAPH_PERMISSION_LEVEL_ACTIONS } from './GraphPermissionProvider';
+export {
+    GraphPermissionProvider,
+    GRAPH_PERMISSION_PROVIDER_KEY,
+    GRAPH_PERMISSION_LEVEL_ACTIONS,
+    GetGraphPermissionProvider,
+} from './GraphPermissionProvider';
 
 /**
  * No-op function that MJCoreEntities's public-api calls to keep modern bundlers

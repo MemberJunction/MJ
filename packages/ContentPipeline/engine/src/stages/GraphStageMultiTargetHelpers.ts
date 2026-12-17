@@ -8,7 +8,7 @@
 import { createHash } from 'node:crypto';
 import { LogError } from '@memberjunction/core';
 import { AIEngine } from '@memberjunction/aiengine';
-import { GraphPermissionProvider } from '@memberjunction/core-entities';
+import { GetGraphPermissionProvider } from '@memberjunction/core-entities';
 import { NormalizeUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
     BaseConceptSynthesizer,
@@ -155,7 +155,7 @@ export async function CheckUserCanWriteTargetGraph(
     }
 
     try {
-        const permProvider = new GraphPermissionProvider();
+        const permProvider = GetGraphPermissionProvider();
         const check = await permProvider.CheckPermission(context.ContextUser, 'Graphs', graphID, 'Execute', context.Provider);
         if (check.MatchedPermission?.Effect === 'Deny') {
             return {

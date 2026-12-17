@@ -24,7 +24,7 @@ import {
 } from '@memberjunction/core';
 import { EscapeSQLString, IndexByUUID, MJGlobal, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { EvaluateAuthorizationChecks } from '../custom/operations/EvaluateAuthorizationChecks';
-import { GraphPermissionProvider } from '../custom/PermissionProviders/GraphPermissionProvider';
+import { GetGraphPermissionProvider } from '../custom/PermissionProviders/GraphPermissionProvider';
 import {
     IsCanonStateAdmitted,
     ResolveStaleMemberPolicy,
@@ -1392,7 +1392,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const hasPermissionsEntity = Boolean(resolvedProvider?.EntityByName(GRAPH_PERMISSIONS_ENTITY));
         if (hasPermissionsEntity) {
             try {
-                const permProvider = new GraphPermissionProvider();
+                const permProvider = GetGraphPermissionProvider();
                 const res = await permProvider.CheckPermission(user, 'Graphs', graphId, action, resolvedProvider);
                 if (res.MatchedPermission?.Effect === 'Deny') {
                     return false;
@@ -3710,7 +3710,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         try {
             // Finding 385: single batched RunView for explicit user-direct 'None' denies across all
             // distinct graph IDs instead of N per-graph CheckGraphPermission round-trips.
-            const permProvider = new GraphPermissionProvider();
+            const permProvider = GetGraphPermissionProvider();
             const denied = await permProvider.GetDirectUserDeniedGraphIds(principal, ids, provider);
             return new UUIDSet(ids.filter((gid) => !denied.Has(gid)));
         } catch (err: unknown) {
@@ -3731,7 +3731,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             return null;
         }
         try {
-            const permProvider = new GraphPermissionProvider();
+            const permProvider = GetGraphPermissionProvider();
             const resources = await permProvider.GetUserResources(principal, 'Graphs', provider);
             return new UUIDSet(
                 resources

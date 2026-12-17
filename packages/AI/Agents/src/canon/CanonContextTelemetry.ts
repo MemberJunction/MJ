@@ -600,6 +600,25 @@ export async function RecordCitedCanonConcepts(
         }
     }
 
+    const explicitIds = Array.isArray(params.ExplicitCitedConceptIDs) ? params.ExplicitCitedConceptIDs : [];
+    for (const rawExplicitId of explicitIds) {
+        const recordId = typeof rawExplicitId === 'string' ? rawExplicitId.trim() : '';
+        if (!recordId) continue;
+        const injected = injectedById.Get(recordId);
+        if (injected) {
+            if (!seenCited.Has(injected.ConceptID)) {
+                seenCited.Add(injected.ConceptID);
+                citedIds.push(injected.ConceptID);
+            }
+        } else {
+            const unknownKey = NormalizeUUID(recordId);
+            if (!seenUnknown.has(unknownKey)) {
+                seenUnknown.add(unknownKey);
+                unapprovedOrUnknown.push({ RecordID: recordId, DisplayName: recordId });
+            }
+        }
+    }
+
     const uncitedIds = params.InjectedConcepts
         .map((c) => c.ConceptID)
         .filter((id) => !seenCited.Has(id));

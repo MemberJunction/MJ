@@ -49,6 +49,36 @@ function isRunViewProvider(provider: IMetadataProvider | undefined): provider is
     return provider != null && 'RunView' in provider && typeof provider.RunView === 'function';
 }
 
+/** ClassFactory registration key for {@link GraphPermissionProvider} and downstream subclasses. */
+export const GRAPH_PERMISSION_PROVIDER_KEY = 'MJGraphPermissionProvider';
+
+let defaultGraphPermissionProvider: GraphPermissionProvider | null = null;
+
+/**
+ * Resolves the active {@link GraphPermissionProvider} via `MJGlobal.Instance.ClassFactory`,
+ * allowing downstream multi-tenant layers (e.g. BCSaaS) to subclass and re-register under
+ * {@link GRAPH_PERMISSION_PROVIDER_KEY} without modifying MJ core. Falls back to the stock
+ * {@link GraphPermissionProvider} when no override is registered.
+ *
+ * Uses `TryCreateInstance` because {@link PermissionProviderBase} is decorated with
+ * `@RequiresSubclass()`, which causes `CreateInstance` to throw when no subclass is
+ * registered for {@link GRAPH_PERMISSION_PROVIDER_KEY}. Registered overrides should be
+ * stateless with respect to request/tenant context (all methods accept `contextUser`).
+ */
+export function GetGraphPermissionProvider(): GraphPermissionProvider {
+    const resolution = MJGlobal.Instance.ClassFactory.TryCreateInstance<GraphPermissionProvider>(
+        PermissionProviderBase,
+        GRAPH_PERMISSION_PROVIDER_KEY,
+    );
+    if (resolution.Resolved && resolution.Instance) {
+        return resolution.Instance;
+    }
+    if (!defaultGraphPermissionProvider) {
+        defaultGraphPermissionProvider = new GraphPermissionProvider();
+    }
+    return defaultGraphPermissionProvider;
+}
+
 /**
  * Wraps `MJ: Graph Permissions` behind the unified {@link PermissionProviderBase} contract.
  *
@@ -62,7 +92,7 @@ function isRunViewProvider(provider: IMetadataProvider | undefined): provider is
  * When no user-direct `'None'` row applies, User+Role grants for the same user are OR-aggregated across matching rows.
  * `resourceType` is `'Graphs'`; `resourceId` is the `MJ: Graphs` ID.
  */
-@RegisterClass(PermissionProviderBase, 'MJGraphPermissionProvider')
+@RegisterClass(PermissionProviderBase, GRAPH_PERMISSION_PROVIDER_KEY)
 export class GraphPermissionProvider extends PermissionProviderBase {
     readonly DomainName = 'Graph Permissions';
     readonly Description =

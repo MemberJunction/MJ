@@ -426,6 +426,13 @@ export interface CanonContextResult {
 export interface RecordCitedContextItemsParams {
     /** Agent response text containing inline `[[<EntityName>|<ID>|<Name>]]` citations (D11 / Finding 542). */
     ResponseText: string;
+    /**
+     * Optional concept IDs attributed by a host that formats user-facing citations without inline
+     * `[[MJ: Graph Concepts|ID|Name]]` wikilinks (e.g., matching cited `[Title](URL)` source links
+     * back to injected concepts). Always intersected with `InjectedConcepts` so uninjected or
+     * unauthorized concept IDs can never be recorded as `'Cited'`.
+     */
+    ExplicitCitedConceptIDs?: readonly string[];
     /** Concepts that were injected during this run (from {@link CanonContextResult.Concepts}). */
     InjectedConcepts: readonly CanonResolvedConceptItem[];
     /** Optional structural subgraph nodes injected during this run (from {@link CanonContextResult.StructuralNodes}). */

@@ -407,4 +407,147 @@ describe('Slice 4.1 Review 1 hardenings (Findings 403, 405, 406, 407, 409)', () 
         expect(res).toEqual([]);
         expect(Calls).toHaveLength(0);
     });
+
+    it('supports ScopeConfig.graphIdDimension for dynamic multi-tenant graph narrowing and fails closed when missing/empty', async () => {
+        const G_ORG_A = 'D10F79C4-95CC-4371-8BDE-F0F064482E21';
+        const G_ORG_B = 'B3E31F20-2304-4FEC-A502-2C1AD9B59421';
+        const { Service, Calls } = fixedService(expansion, seeds);
+        const provider = new GraphSearchProvider(Service);
+
+        // Missing dimension -> fails closed
+        const missing = await provider.Search('Open AR', 10, undefined, caller, {
+            Graphs: [],
+            ScopeConfig: { graphIdDimension: 'EntitledGraphIDs' },
+            Context: { PrimaryScopeRecordID: 'org-a', SecondaryScopes: {} },
+        });
+        expect(missing).toEqual([]);
+        expect(Calls).toHaveLength(0);
+
+        // Dynamic dimension on non-governed scope -> searches exact dimension graphs
+        await provider.Search('Open AR', 10, undefined, caller, {
+            Graphs: [],
+            ScopeConfig: { graphIdDimension: 'EntitledGraphIDs' },
+            Context: { PrimaryScopeRecordID: 'org-a', SecondaryScopes: { EntitledGraphIDs: [G_ORG_A] } },
+        });
+        expect(Calls).toHaveLength(1);
+        expect(Calls[0].GraphNames).toEqual([G_ORG_A]);
+
+        // Governed rows + dimension -> strictly intersects (narrowing only, never widens)
+        await provider.Search('Open AR', 10, undefined, caller, {
+            Graphs: [{ GraphID: G_ORG_A, GraphName: 'Org A Canon', Priority: 10 }],
+            ScopeConfig: { graphIdDimension: 'EntitledGraphIDs' },
+            Context: { PrimaryScopeRecordID: 'org-a', SecondaryScopes: { EntitledGraphIDs: [G_ORG_A, G_ORG_B] } },
+        });
+        expect(Calls).toHaveLength(2);
+        expect(Calls[1].GraphNames).toEqual([G_ORG_A]);
+
+        // Malformed dimension entries (graph names, non-UUIDs, empty elements, or mixed arrays) fail closed
+        const nonUuidName = await provider.Search('Open AR', 10, undefined, caller, {
+            Graphs: [],
+            ScopeConfig: { graphIdDimension: 'EntitledGraphIDs' },
+            Context: { PrimaryScopeRecordID: 'org-a', SecondaryScopes: { EntitledGraphIDs: 'MJ Canon' } },
+        });
+        expect(nonUuidName).toEqual([]);
+        const mixedInvalid = await provider.Search('Open AR', 10, undefined, caller, {
+            Graphs: [],
+            ScopeConfig: { graphIdDimension: 'EntitledGraphIDs' },
+            Context: { PrimaryScopeRecordID: 'org-a', SecondaryScopes: { EntitledGraphIDs: [G_ORG_A, 'not-a-uuid'] } },
+        });
+        expect(mixedInvalid).toEqual([]);
+        const emptyElem = await provider.Search('Open AR', 10, undefined, caller, {
+            Graphs: [],
+            ScopeConfig: { graphIdDimension: 'EntitledGraphIDs' },
+            Context: { PrimaryScopeRecordID: 'org-a', SecondaryScopes: { EntitledGraphIDs: [G_ORG_A, ''] } },
+        });
+        expect(emptyElem).toEqual([]);
+        expect(Calls).toHaveLength(2);
+
+        // Deduplicates case-insensitive UUIDs cleanly
+        await provider.Search('Open AR', 10, undefined, caller, {
+            Graphs: [],
+            ScopeConfig: { graphIdDimension: 'EntitledGraphIDs' },
+            Context: { PrimaryScopeRecordID: 'org-a', SecondaryScopes: { EntitledGraphIDs: [G_ORG_A.toLowerCase(), G_ORG_A.toUpperCase()] } },
+        });
+        expect(Calls).toHaveLength(3);
+        expect(Calls[2].GraphNames).toEqual([G_ORG_A.toLowerCase()]);
+    });
+
+    it('supports ScopeConfig.tenantScopedGraphs=true to scope active graphs to PrimaryScopeRecordID and fails closed when GraphEngine is unloaded', async () => {
+        const ORG_A = 'D61B109F-AEC4-4FF0-9F4E-245641D72600';
+        const ORG_B = '6616EBC5-FEA3-45FE-8379-2385F67E6A2C';
+        const ENTITY_ID = '9D3D2315-8D25-4452-AB37-C4E602FA0E11';
+        const G_ORG_A = 'CC4E1CBE-8606-4C21-99F3-AB4696EB5A9F';
+        const G_ORG_B = '460BC58D-06D7-47B7-987D-8B85BAA134D7';
+        const G_GLOBAL = '3EE0E98C-6498-4C30-9C45-F3475E67750D';
+        const G_ENTITY_ONLY = '7E87A3F9-8499-44BA-942B-B4E56936DA8A';
+
+        const graphsSpy = vi.spyOn(GraphEngine.Instance, 'Graphs', 'get').mockReturnValue([
+            { ID: G_ORG_A, Name: 'Org A Canon', Status: 'Active', ScopeRecordID: ORG_A, ScopeEntityID: null },
+            { ID: G_ORG_B, Name: 'Org B Canon', Status: 'Active', ScopeRecordID: ORG_B, ScopeEntityID: null },
+            { ID: G_GLOBAL, Name: 'Global Canon', Status: 'Active', ScopeRecordID: null, ScopeEntityID: null },
+            { ID: G_ENTITY_ONLY, Name: 'Entity Scoped Canon', Status: 'Active', ScopeRecordID: null, ScopeEntityID: ENTITY_ID },
+        ] as unknown as typeof GraphEngine.Instance.Graphs);
+        const loadedSpy = vi.spyOn(GraphEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+
+        try {
+            const { Service, Calls } = fixedService(expansion, seeds);
+            const provider = new GraphSearchProvider(Service);
+
+            // Missing PrimaryScopeRecordID without includeGlobalGraphs -> fails closed
+            const noOrg = await provider.Search('Open AR', 10, undefined, caller, {
+                Graphs: [],
+                ScopeConfig: { tenantScopedGraphs: true },
+            });
+            expect(noOrg).toEqual([]);
+            expect(Calls).toHaveLength(0);
+
+            // Unloaded GraphEngine -> fails closed even if Graphs getter holds rows
+            loadedSpy.mockReturnValueOnce(false);
+            const unloaded = await provider.Search('Open AR', 10, undefined, caller, {
+                Graphs: [],
+                ScopeConfig: { tenantScopedGraphs: true },
+                Context: { PrimaryScopeRecordID: ORG_A },
+            });
+            expect(unloaded).toEqual([]);
+            expect(Calls).toHaveLength(0);
+
+            // Tenant A only (no global, no entity-only)
+            await provider.Search('Open AR', 10, undefined, caller, {
+                Graphs: [],
+                ScopeConfig: { tenantScopedGraphs: true },
+                Context: { PrimaryScopeRecordID: ORG_A },
+            });
+            expect(Calls).toHaveLength(1);
+            expect(Calls[0].GraphNames).toEqual([G_ORG_A]);
+
+            // Tenant A + includeGlobalGraphs excludes entity-scoped graph (ScopeRecordID null, ScopeEntityID non-null)
+            await provider.Search('Open AR', 10, undefined, caller, {
+                Graphs: [],
+                ScopeConfig: { tenantScopedGraphs: true, includeGlobalGraphs: true },
+                Context: { PrimaryScopeRecordID: ORG_A },
+            });
+            expect(Calls).toHaveLength(2);
+            expect(Calls[1].GraphNames).toEqual([G_ORG_A, G_GLOBAL]);
+
+            // TenantScoped + legacy graphNames without Graphs ignores legacy names instead of intersecting to []
+            await provider.Search('Open AR', 10, undefined, caller, {
+                ScopeConfig: { tenantScopedGraphs: true, graphNames: ['Legacy Name'] },
+                Context: { PrimaryScopeRecordID: ORG_A },
+            });
+            expect(Calls).toHaveLength(3);
+            expect(Calls[2].GraphNames).toEqual([G_ORG_A]);
+
+            // Empty graphIdDimension + includeGlobalGraphs still fails closed (dimension is an allowlist)
+            const emptyDimWithGlobal = await provider.Search('Open AR', 10, undefined, caller, {
+                Graphs: [],
+                ScopeConfig: { graphIdDimension: 'EntitledGraphIDs', tenantScopedGraphs: true, includeGlobalGraphs: true },
+                Context: { PrimaryScopeRecordID: ORG_A, SecondaryScopes: { EntitledGraphIDs: [] } },
+            });
+            expect(emptyDimWithGlobal).toEqual([]);
+            expect(Calls).toHaveLength(3);
+        } finally {
+            loadedSpy.mockRestore();
+            graphsSpy.mockRestore();
+        }
+    });
 });
