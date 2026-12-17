@@ -6,7 +6,7 @@
     @if (Snapshot; as snap) {
         <div class="ua-panel-bar">
             <div class="ua-panel-toggles">
-                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowSummaryStrip" (click)="ToggleSummaryStrip()">
+                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowSummaryStrip" [attr.aria-pressed]="ShowSummaryStrip" (click)="ToggleSummaryStrip()">
                     <i class="fa-solid" [class.fa-eye]="ShowSummaryStrip" [class.fa-eye-slash]="!ShowSummaryStrip" aria-hidden="true"></i>
                     Operational Summary
                 </button>
@@ -79,15 +79,12 @@
         </section>
         }
 
-        <div class="ua-subtabs" role="tablist">
-            <button type="button" role="tab" class="ua-subtab" [class.active]="ActiveTab === 'audit'" (click)="SetTab('audit')">
-                <i class="fa-solid fa-clipboard-list" aria-hidden="true"></i>
-                Audit Logs ({{ snap.AuditLogs.length }})
-            </button>
-            <button type="button" role="tab" class="ua-subtab" [class.active]="ActiveTab === 'errors'" (click)="SetTab('errors')">
-                <i class="fa-solid fa-bug" aria-hidden="true"></i>
-                Error Hotspots ({{ snap.ErrorHotspots.length }})
-            </button>
+        <div class="ua-subtabs-bar">
+            <mj-tab-nav
+                [Tabs]="AuditTabs"
+                [ActiveKey]="ActiveTab"
+                (TabChange)="OnAuditTabChange($event)">
+            </mj-tab-nav>
         </div>
 
         @if (ActiveTab === 'audit') {
@@ -144,7 +141,17 @@
                         <tbody>
                             @for (row of FilteredAuditLogs; track row.ID) {
                                 <tr class="ua-table__row" [class.is-selected]="ExpandedAuditId === row.ID" (click)="ToggleExpand(row.ID)">
-                                    <td class="ua-mono ua-muted-cell">{{ FormatDate(row.CreatedAt) }}</td>
+                                    <td class="ua-mono ua-muted-cell">
+                                        <button
+                                            type="button"
+                                            class="ua-row-expand-btn"
+                                            [attr.aria-expanded]="ExpandedAuditId === row.ID"
+                                            [attr.aria-label]="(ExpandedAuditId === row.ID ? 'Collapse' : 'Expand') + ' details for ' + row.AuditLogType"
+                                            (click)="ToggleExpand(row.ID); $event.stopPropagation()">
+                                            <i class="fa-solid" [class.fa-chevron-down]="ExpandedAuditId === row.ID" [class.fa-chevron-right]="ExpandedAuditId !== row.ID" aria-hidden="true"></i>
+                                            {{ FormatDate(row.CreatedAt) }}
+                                        </button>
+                                    </td>
                                     <td><strong>{{ row.AuditLogType }}</strong></td>
                                     <td>{{ row.UserName }}</td>
                                     <td class="ua-muted-cell">{{ row.EntityName }}</td>

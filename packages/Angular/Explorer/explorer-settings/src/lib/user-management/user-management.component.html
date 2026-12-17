@@ -1,6 +1,9 @@
 <div class="id-page">
-  <div class="id-toolbar" role="region" aria-label="Filter users">
-    <div class="id-toolbar__left">
+  <mj-page-header-interior AriaLabel="Filter users">
+    <div meta>
+      <span class="id-count-pill">{{ filteredUsers.length }} of {{ users.length }} users</span>
+    </div>
+    <div toolbar class="id-toolbar__left">
       <div class="id-search">
         <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
         <input
@@ -12,9 +15,9 @@
           aria-label="Search users" />
       </div>
       <div class="id-seg" role="group" aria-label="Filter by status">
-        <button type="button" class="id-seg__btn" [class.active]="filters$.value.status === 'all'" (click)="updateFilter({ status: 'all' })">All</button>
-        <button type="button" class="id-seg__btn" [class.active]="filters$.value.status === 'active'" (click)="updateFilter({ status: 'active' })">Active</button>
-        <button type="button" class="id-seg__btn" [class.active]="filters$.value.status === 'inactive'" (click)="updateFilter({ status: 'inactive' })">Inactive</button>
+        <button type="button" class="id-seg__btn" [class.active]="filters$.value.status === 'all'" [attr.aria-pressed]="filters$.value.status === 'all'" (click)="updateFilter({ status: 'all' })">All</button>
+        <button type="button" class="id-seg__btn" [class.active]="filters$.value.status === 'active'" [attr.aria-pressed]="filters$.value.status === 'active'" (click)="updateFilter({ status: 'active' })">Active</button>
+        <button type="button" class="id-seg__btn" [class.active]="filters$.value.status === 'inactive'" [attr.aria-pressed]="filters$.value.status === 'inactive'" (click)="updateFilter({ status: 'inactive' })">Inactive</button>
       </div>
       <mj-filter-popover
         Label="Filters"
@@ -29,19 +32,18 @@
           (Reset)="clearAllAppliedFilters()">
         </mj-filter-panel>
       </mj-filter-popover>
-      <span class="id-count-pill">{{ filteredUsers.length }} of {{ users.length }} users</span>
     </div>
-    <div class="id-toolbar__right">
+    <div actions>
       <mj-refresh-button [Loading]="isLoading" (Clicked)="refreshData()"></mj-refresh-button>
       <button mjButton variant="secondary" size="sm" (click)="exportUsers()" aria-label="Export users to file">
-        <i class="fa-solid fa-download" aria-hidden="true"></i> Export
+        <i class="fa-solid fa-download" aria-hidden="true"></i> <span class="mj-action-label">Export</span>
       </button>
       <button mjButton variant="primary" size="sm" (click)="createNewUser()" aria-label="Add new user"
         [disabled]="!CanCreateUsers" [title]="CanCreateUsers ? 'Add a new user' : Reasons.CreateUser">
-        <i class="fa-solid fa-plus" aria-hidden="true"></i> Add User
+        <i class="fa-solid fa-plus" aria-hidden="true"></i> <span class="mj-action-label">Add User</span>
       </button>
     </div>
-  </div>
+  </mj-page-header-interior>
 
   @if (hasSelection) {
     <div class="id-bulk-bar" role="toolbar" aria-label="Bulk actions">
@@ -193,8 +195,15 @@
                       </button>
                     </div>
                   </td>
-                  <td class="id-col-chevron">
-                    <i class="fa-solid" [class.fa-chevron-up]="isUserExpanded(user.ID)" [class.fa-chevron-down]="!isUserExpanded(user.ID)" aria-hidden="true"></i>
+                  <td class="id-col-chevron" (click)="$event.stopPropagation()">
+                    <button
+                      type="button"
+                      class="id-icon-btn"
+                      [attr.aria-expanded]="isUserExpanded(user.ID)"
+                      [attr.aria-label]="(isUserExpanded(user.ID) ? 'Collapse' : 'Expand') + ' details for ' + user.Name"
+                      (click)="toggleUserExpansion(user.ID)">
+                      <i class="fa-solid" [class.fa-chevron-up]="isUserExpanded(user.ID)" [class.fa-chevron-down]="!isUserExpanded(user.ID)" aria-hidden="true"></i>
+                    </button>
                   </td>
                 </tr>
 

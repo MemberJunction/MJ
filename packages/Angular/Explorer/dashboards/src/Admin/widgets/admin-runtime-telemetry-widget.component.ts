@@ -89,13 +89,32 @@ export class AdminRuntimeTelemetryWidgetComponent extends BaseDashboardPart {
         return `In-process ring buffer (${this.TotalOps} ops) · Local-first telemetry`;
     }
 
-    public get MaxY(): number {
-        const raw = Math.max(20, ...this.Points.map((p) => Math.max(p.requests, p.latencyMs)));
-        return Math.ceil(raw / 20) * 20;
+    /** Left Y-axis upper bound (Requests / bucket). */
+    public get MaxRequestsY(): number {
+        const raw = Math.max(4, ...this.Points.map((p) => p.requests));
+        const step = raw <= 20 ? 4 : 20;
+        return Math.ceil(raw / step) * step;
     }
 
-    public get YTicks(): Array<{ value: number; y: number }> {
-        const max = this.MaxY;
+    /** Right Y-axis upper bound (Avg Latency in ms). */
+    public get MaxLatencyY(): number {
+        const raw = Math.max(20, ...this.Points.map((p) => p.latencyMs));
+        const step = raw <= 100 ? 20 : 100;
+        return Math.ceil(raw / step) * step;
+    }
+
+    public get RequestYTicks(): Array<{ value: number; y: number }> {
+        const max = this.MaxRequestsY;
+        const padT = 14;
+        const plotH = 142;
+        return [0, 0.25, 0.5, 0.75, 1].map((frac) => ({
+            value: Math.round(max * frac),
+            y: Number((padT + plotH * (1 - frac)).toFixed(1)),
+        }));
+    }
+
+    public get LatencyYTicks(): Array<{ value: number; y: number }> {
+        const max = this.MaxLatencyY;
         const padT = 14;
         const plotH = 142;
         return [0, 0.25, 0.5, 0.75, 1].map((frac) => ({
@@ -107,8 +126,8 @@ export class AdminRuntimeTelemetryWidgetComponent extends BaseDashboardPart {
     public get XTicks(): Array<{ label: string; x: number }> {
         const pts = this.Points;
         if (pts.length === 0) return [];
-        const padL = 34;
-        const plotW = 540;
+        const padL = 36;
+        const plotW = 508;
         const step = Math.max(1, Math.floor((pts.length - 1) / 5));
         const out: Array<{ label: string; x: number }> = [];
         for (let i = 0; i < pts.length; i += step) {
@@ -123,19 +142,19 @@ export class AdminRuntimeTelemetryWidgetComponent extends BaseDashboardPart {
     }
 
     public get RequestsLinePath(): string {
-        return this.buildLinePath((p) => p.requests);
+        return this.buildLinePath((p) => p.requests, this.MaxRequestsY);
     }
 
     public get RequestsAreaPath(): string {
-        return this.buildAreaPath((p) => p.requests);
+        return this.buildAreaPath((p) => p.requests, this.MaxRequestsY);
     }
 
     public get LatencyLinePath(): string {
-        return this.buildLinePath((p) => p.latencyMs);
+        return this.buildLinePath((p) => p.latencyMs, this.MaxLatencyY);
     }
 
     public get LatencyAreaPath(): string {
-        return this.buildAreaPath((p) => p.latencyMs);
+        return this.buildAreaPath((p) => p.latencyMs, this.MaxLatencyY);
     }
 
     protected override initialize(): void {
@@ -210,14 +229,14 @@ export class AdminRuntimeTelemetryWidgetComponent extends BaseDashboardPart {
         return out;
     }
 
-    private buildCoords(pick: (p: TelemetryChartPoint) => number): Array<{ x: number; y: number }> {
+    private buildCoords(pick: (p: TelemetryChartPoint) => number, maxY: number): Array<{ x: number; y: number }> {
         const pts = this.Points;
         if (pts.length === 0) return [];
-        const padL = 34;
+        const padL = 36;
         const padT = 14;
-        const plotW = 540;
+        const plotW = 508;
         const plotH = 142;
-        const max = this.MaxY;
+        const max = Math.max(1, maxY);
         return pts.map((pt, i) => {
             const x = pts.length === 1 ? padL + plotW / 2 : padL + (i / (pts.length - 1)) * plotW;
             const y = padT + plotH * (1 - pick(pt) / max);
@@ -225,14 +244,14 @@ export class AdminRuntimeTelemetryWidgetComponent extends BaseDashboardPart {
         });
     }
 
-    private buildLinePath(pick: (p: TelemetryChartPoint) => number): string {
-        const pts = this.buildCoords(pick);
+    private buildLinePath(pick: (p: TelemetryChartPoint) => number, maxY: number): string {
+        const pts = this.buildCoords(pick, maxY);
         if (pts.length === 0) return '';
         return pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x} ${p.y}`).join(' ');
     }
 
-    private buildAreaPath(pick: (p: TelemetryChartPoint) => number): string {
-        const pts = this.buildCoords(pick);
+    private buildAreaPath(pick: (p: TelemetryChartPoint) => number, maxY: number): string {
+        const pts = this.buildCoords(pick, maxY);
         if (pts.length === 0) return '';
         const baseY = 156;
         const line = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x} ${p.y}`).join(' ');

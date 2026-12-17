@@ -1,6 +1,9 @@
 <div class="id-page">
-  <div class="id-toolbar" role="region" aria-label="Filter roles">
-    <div class="id-toolbar__left">
+  <mj-page-header-interior AriaLabel="Filter roles">
+    <div meta>
+      <span class="id-count-pill">{{ filteredRoles.length }} of {{ roles.length }} roles</span>
+    </div>
+    <div toolbar class="id-toolbar__left">
       <div class="id-search">
         <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
         <input
@@ -12,20 +15,19 @@
           aria-label="Search roles" />
       </div>
       <div class="id-seg" role="group" aria-label="Filter by role type">
-        <button type="button" class="id-seg__btn" [class.active]="filters$.value.type === 'all'" (click)="updateFilter({ type: 'all' })">All</button>
-        <button type="button" class="id-seg__btn" [class.active]="filters$.value.type === 'system'" (click)="updateFilter({ type: 'system' })">System</button>
-        <button type="button" class="id-seg__btn" [class.active]="filters$.value.type === 'custom'" (click)="updateFilter({ type: 'custom' })">Custom</button>
+        <button type="button" class="id-seg__btn" [class.active]="filters$.value.type === 'all'" [attr.aria-pressed]="filters$.value.type === 'all'" (click)="updateFilter({ type: 'all' })">All</button>
+        <button type="button" class="id-seg__btn" [class.active]="filters$.value.type === 'system'" [attr.aria-pressed]="filters$.value.type === 'system'" (click)="updateFilter({ type: 'system' })">System</button>
+        <button type="button" class="id-seg__btn" [class.active]="filters$.value.type === 'custom'" [attr.aria-pressed]="filters$.value.type === 'custom'" (click)="updateFilter({ type: 'custom' })">Custom</button>
       </div>
-      <span class="id-count-pill">{{ filteredRoles.length }} of {{ roles.length }} roles</span>
     </div>
-    <div class="id-toolbar__right">
+    <div actions>
       <mj-refresh-button [Loading]="isLoading" (Clicked)="refreshData()"></mj-refresh-button>
       <button mjButton variant="primary" size="sm" (click)="createNewRole()" aria-label="Add new role"
         [disabled]="!CanManageRoles" [title]="CanManageRoles ? 'Add a new role' : ManageRolesReason">
-        <i class="fa-solid fa-plus" aria-hidden="true"></i> Add Role
+        <i class="fa-solid fa-plus" aria-hidden="true"></i> <span class="mj-action-label">Add Role</span>
       </button>
     </div>
-  </div>
+  </mj-page-header-interior>
 
   @if (isLoading) {
     <div class="id-loading" role="status" aria-live="polite" aria-busy="true">
@@ -103,8 +105,15 @@
                       </button>
                     </div>
                   </td>
-                  <td class="id-col-chevron">
-                    <i class="fa-solid" [class.fa-chevron-up]="isRoleExpanded(role.ID)" [class.fa-chevron-down]="!isRoleExpanded(role.ID)" aria-hidden="true"></i>
+                  <td class="id-col-chevron" (click)="$event.stopPropagation()">
+                    <button
+                      type="button"
+                      class="id-icon-btn"
+                      [attr.aria-expanded]="isRoleExpanded(role.ID)"
+                      [attr.aria-label]="(isRoleExpanded(role.ID) ? 'Collapse' : 'Expand') + ' details for ' + role.Name"
+                      (click)="toggleRoleExpansion(role.ID)">
+                      <i class="fa-solid" [class.fa-chevron-up]="isRoleExpanded(role.ID)" [class.fa-chevron-down]="!isRoleExpanded(role.ID)" aria-hidden="true"></i>
+                    </button>
                   </td>
                 </tr>
 

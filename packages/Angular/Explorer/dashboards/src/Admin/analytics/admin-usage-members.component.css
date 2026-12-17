@@ -94,6 +94,30 @@
     opacity: 1;
 }
 
+.ua-row-expand-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    padding: 4px 6px;
+    border-radius: var(--mj-radius-sm);
+    cursor: pointer;
+}
+
+.ua-row-expand-btn:hover {
+    background: var(--mj-bg-surface-hover);
+    color: var(--mj-text-primary);
+}
+
+.ua-row-expand-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--mj-focus-ring);
+}
+
 .ua-split-host {
     width: 100%;
     min-height: 360px;

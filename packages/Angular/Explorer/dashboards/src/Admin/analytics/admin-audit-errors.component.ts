@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnDestroy, OnIni
 import { ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { type TabConfig } from '@memberjunction/ng-ui-components';
 import { Subscription } from 'rxjs';
 import { ADMIN_APPLICATION_ID, AI_APPLICATION_ID } from '../admin-constants';
 import {
@@ -51,6 +52,31 @@ export class AdminAuditErrorsComponent extends BaseResourceComponent implements 
     private readonly cdr = inject(ChangeDetectorRef);
     private readonly subs = new Subscription();
     private isDestroyed = false;
+
+    public get AuditTabs(): TabConfig[] {
+        const snap = this.Snapshot;
+        return [
+            {
+                key: 'audit',
+                label: 'Audit Logs',
+                icon: 'fa-solid fa-clipboard-list',
+                badge: snap?.AuditLogs.length ?? 0,
+            },
+            {
+                key: 'errors',
+                label: 'Error Hotspots',
+                icon: 'fa-solid fa-bug',
+                badge: snap?.ErrorHotspots.length ?? 0,
+                badgeVariant: (snap?.ErrorHotspots.length ?? 0) > 0 ? 'error' : 'default',
+            },
+        ];
+    }
+
+    public OnAuditTabChange(key: string): void {
+        if (key === 'audit' || key === 'errors') {
+            this.SetTab(key);
+        }
+    }
 
     public get AuditTypeOptions(): string[] {
         const set = new Set<string>();

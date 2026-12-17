@@ -27,6 +27,8 @@ export interface AdminMemberSummary {
     CollectionsAccessed: number;
     Conversations: number;
     AISpend: number;
+    /** True for built-in service accounts such as System or Anonymous (excluded from dormant seat counts by default). */
+    IsSystemAccount: boolean;
     /** 30-day daily activity intensity (0..3) ordered oldest -> newest. */
     Activity30d: number[];
     RecentDashboards: AccessedContentItem[];
@@ -151,6 +153,17 @@ function toDate(val: string | Date | null | undefined): Date | null {
 
 function dayKey(d: Date): string {
     return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+}
+
+function isBuiltInSystemAccount(name: string | null | undefined, email: string | null | undefined): boolean {
+    const n = (name ?? '').trim().toLowerCase();
+    const e = (email ?? '').trim().toLowerCase();
+    return (
+        n === 'system' ||
+        n === 'anonymous' ||
+        e.endsWith('@nowhere.com') ||
+        e.endsWith('@magic-link.local')
+    );
 }
 
 function isLoginAuditType(typeName: string): boolean {
@@ -544,6 +557,7 @@ export class AdminUsageAnalyticsService {
                 CollectionsAccessed: recentCol.length,
                 Conversations: convsByUser.get(uid) ?? 0,
                 AISpend: Number((spendByUser.get(uid) ?? 0).toFixed(4)),
+                IsSystemAccount: isBuiltInSystemAccount(u.Name, u.Email),
                 Activity30d: activity30d,
                 RecentDashboards: recentDash,
                 RecentCollections: recentCol,
@@ -581,7 +595,9 @@ export class AdminUsageAnalyticsService {
                 .sort((a, b) => b.TotalOpens - a.TotalOpens)
                 .slice(0, 20);
 
-        const dormantMembers = members.filter((m) => m.IsActive && (m.DaysSinceLogin === null || m.DaysSinceLogin >= 30)).length;
+        const dormantMembers = members.filter(
+            (m) => m.IsActive && !m.IsSystemAccount && (m.DaysSinceLogin === null || m.DaysSinceLogin >= 30),
+        ).length;
 
         return {
             WindowDays: windowDays,

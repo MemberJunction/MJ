@@ -1,26 +1,14 @@
 <div class="ak-shell">
   @if (!IsEmbeddedInAdmin) {
-    <div class="ak-subtabs-bar" role="region" aria-label="API Keys">
-      <div class="ak-subtabs" role="tablist">
-        @for (tab of tabsConfig; track tab.key) {
-          <button
-            type="button"
-            role="tab"
-            class="ak-subtab"
-            [class.ak-subtab--active]="MainTab === tab.key"
-            [attr.aria-selected]="MainTab === tab.key"
-            (click)="onTabChange(tab.key)">
-            @if (tab.icon) {
-              <i [class]="tab.icon" aria-hidden="true"></i>
-            }
-            <span>{{ tab.label }}</span>
-            @if (tab.badge != null) {
-              <span class="ak-subtab__count">{{ tab.badge }}</span>
-            }
-          </button>
-        }
+    <mj-page-header-interior [Role]="null" AriaLabel="API Keys navigation">
+      <div toolbar>
+        <mj-tab-nav
+          [Tabs]="tabsConfig"
+          [ActiveKey]="MainTab"
+          (TabChange)="onTabChange($event)">
+        </mj-tab-nav>
       </div>
-      <div class="ak-subtabs-actions">
+      <div actions>
         <mj-refresh-button [Loading]="IsLoading" (Clicked)="refresh()"></mj-refresh-button>
         @if (MainTab === 'keys' && CurrentView === 'overview' && UserCanCreateKeys) {
           <button mjButton variant="primary" size="sm" (click)="openCreateDialog()" aria-label="Generate a new API key">
@@ -29,7 +17,7 @@
           </button>
         }
       </div>
-    </div>
+    </mj-page-header-interior>
   }
 
 @if (IsLoading) {
@@ -39,17 +27,11 @@
 } @else {
   <div class="ak-page">
     @if (IsEmbeddedInAdmin && MainTab === 'keys' && CurrentView === 'overview') {
-      <div class="ak-embedded-toolbar">
-        <div class="ak-embedded-header">
-          <div class="ak-embedded-icon" aria-hidden="true">
-            <i class="fa-solid fa-key"></i>
-          </div>
-          <div class="ak-embedded-text">
-            <h2 class="ak-embedded-title">API Keys Overview</h2>
-            <p class="ak-embedded-subtitle">Monitor active keys, security health, and scope coverage</p>
-          </div>
-        </div>
-        <div class="ak-embedded-actions">
+      <mj-page-header-interior
+        [Role]="null"
+        Title="API Keys Overview"
+        Subtitle="Monitor active keys, security health, and scope coverage">
+        <div actions>
           <mj-refresh-button [Loading]="IsLoading" (Clicked)="refresh()"></mj-refresh-button>
           @if (UserCanCreateKeys) {
             <button mjButton variant="primary" size="sm" (click)="openCreateDialog()" aria-label="Generate a new API key">
@@ -58,7 +40,7 @@
             </button>
           }
         </div>
-      </div>
+      </mj-page-header-interior>
     }
         <!-- Keys Tab Content -->
         @if (MainTab === 'keys') {

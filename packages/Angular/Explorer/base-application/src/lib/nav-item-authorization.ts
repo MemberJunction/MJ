@@ -6,7 +6,7 @@ import {
   Metadata,
   UserInfo,
 } from '@memberjunction/core';
-import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, NormalizeUUID, UUIDSet } from '@memberjunction/global';
 
 /**
  * Evaluates whether the current user satisfies an optional `MJ: Authorizations` gate
@@ -64,6 +64,8 @@ function hasExplicitDenyInHierarchy(
   if (!user.UserRoles || user.UserRoles.length === 0) {
     return false;
   }
+  const userRoleIds = new UUIDSet(user.UserRoles.map((ur) => ur.RoleID));
+  const authById = IndexByUUID(all, (a) => a.ID);
   const visited = new Set<string>();
   let current: AuthorizationInfo | undefined = auth;
   while (current) {
@@ -74,16 +76,13 @@ function hasExplicitDenyInHierarchy(
     visited.add(normId);
 
     const roles = current.Roles ?? [];
-    for (const userRole of user.UserRoles) {
-      const denied = roles.some(
-        (ar) => UUIDsEqual(ar.RoleID, userRole.RoleID) && ar.AuthorizationType() === AuthorizationRoleType.Deny,
-      );
-      if (denied) {
+    for (const ar of roles) {
+      if (userRoleIds.Has(ar.RoleID) && ar.AuthorizationType() === AuthorizationRoleType.Deny) {
         return true;
       }
     }
 
-    current = current.ParentID ? all.find((a) => UUIDsEqual(a.ID, current!.ParentID)) : undefined;
+    current = current.ParentID ? authById.Get(current.ParentID) : undefined;
   }
   return false;
 }

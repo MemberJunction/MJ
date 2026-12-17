@@ -26,6 +26,7 @@ import {
 } from '../services/admin-usage-analytics.service';
 
 export const ADMIN_TOP_MEMBERS_WIDGET_CLASS = 'AdminTopMembersWidget';
+/** Default compact row count for dashboard card height (configurable via widget maxRows). */
 const DEFAULT_MAX_ROWS = 5;
 
 /**

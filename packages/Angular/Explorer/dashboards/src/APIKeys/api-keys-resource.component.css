@@ -183,35 +183,15 @@
     color: var(--mj-text-primary);
 }
 
-/* Health Banner — sleek single-row status strip */
+/* Health Banner — sleek single-row status strip (uniform 1px border; mj-badge carries status) */
 .health-banner {
     display: flex;
     align-items: center;
     padding: 10px 14px;
     background: var(--mj-bg-surface);
     border: 1px solid var(--mj-border-default);
-    border-left: 3px solid var(--mj-status-success);
     border-radius: var(--mj-radius-lg, 10px);
     margin-bottom: 14px;
-}
-
-.health-banner.health-warning {
-    background: var(--mj-bg-surface);
-    border-color: var(--mj-border-default);
-    border-left-color: var(--mj-status-warning);
-}
-
-.health-banner.health-critical {
-    background: var(--mj-bg-surface);
-    border-color: var(--mj-border-default);
-    border-left-color: var(--mj-status-error);
-}
-
-/* No keys yet: nothing to score, so the banner is neutral rather than "healthy". */
-.health-banner.health-empty {
-    background: var(--mj-bg-surface);
-    border-color: var(--mj-border-default);
-    border-left-color: var(--mj-border-strong);
 }
 
 .health-score-container {
@@ -358,11 +338,7 @@
     font-size: 14px;
 }
 
-/* KPI Cards — aligned 1:1 with Admin Overview KPI strip */
-:host ::ng-deep .api-keys-kpi-surface {
-    margin-bottom: 14px !important;
-}
-
+/* KPI Cards — composed via native <mj-stat-tile> primitives */
 .kpi-row {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -376,83 +352,14 @@
     }
 }
 
-.kpi-card {
-    display: flex;
-    flex-direction: row-reverse;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 14px 16px;
-    background: var(--mj-bg-surface);
-    border: 1px solid var(--mj-border-default);
-    border-radius: var(--mj-radius-lg, 10px);
-    box-shadow: none;
-    min-height: 0;
-    transition: border-color 0.15s ease, background 0.15s ease;
-}
-
-:host ::ng-deep mj-stat-tile.kpi-card {
-    display: flex !important;
-    flex-direction: row-reverse !important;
-    align-items: flex-start !important;
-    justify-content: space-between !important;
-    gap: 8px !important;
-    padding: 14px 16px !important;
-    min-height: 0 !important;
-    background: var(--mj-bg-surface) !important;
-    border: 1px solid var(--mj-border-default) !important;
-    border-radius: var(--mj-radius-lg, 10px) !important;
-    box-shadow: none !important;
-    text-align: left !important;
-}
-
-:host ::ng-deep mj-stat-tile.kpi-card .mj-stat-tile-header {
-    display: flex !important;
-    flex-direction: row-reverse !important;
-    align-items: center !important;
-    gap: 6px !important;
-    width: auto !important;
-    margin: 0 !important;
-    flex-shrink: 0 !important;
-}
-
-:host ::ng-deep mj-stat-tile.kpi-card .mj-stat-tile-metric {
-    flex: 1 1 auto !important;
-    min-width: 0 !important;
-    text-align: left !important;
-}
-
-:host ::ng-deep mj-stat-tile.kpi-card mj-metric,
-:host ::ng-deep mj-stat-tile.kpi-card .mj-metric {
-    display: flex !important;
-    flex-direction: column !important;
-    align-items: flex-start !important;
-    text-align: left !important;
-    gap: 4px !important;
-}
-
-:host ::ng-deep mj-stat-tile.kpi-card .mj-metric-label {
-    font-size: 12px !important;
-    font-weight: 500 !important;
-    color: var(--mj-text-muted) !important;
-    line-height: 1.25 !important;
-}
-
-:host ::ng-deep mj-stat-tile.kpi-card .mj-metric-value {
-    font-size: 22px !important;
-    font-weight: 700 !important;
-    line-height: 1.15 !important;
-    font-variant-numeric: tabular-nums !important;
+@media (max-width: 640px) {
+    .kpi-row {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
 }
 
 .kpi-card.clickable {
     cursor: pointer;
-}
-
-.kpi-card.clickable:hover,
-:host ::ng-deep mj-stat-tile.kpi-card.clickable:hover {
-    border-color: var(--mj-border-strong) !important;
-    background: var(--mj-bg-surface-hover) !important;
 }
 
 .kpi-card.active .kpi-icon {

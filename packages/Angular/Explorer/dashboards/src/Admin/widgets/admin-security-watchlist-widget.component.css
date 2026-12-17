@@ -59,8 +59,7 @@
     gap: 12px;
     padding: 10px 12px;
     border-radius: var(--mj-radius-md);
-    border: 1px solid var(--mj-border-subtle);
-    border-left: 3px solid var(--mj-brand-primary);
+    border: 1px solid var(--mj-border-default);
     background: var(--mj-bg-surface-card);
     text-align: left;
     cursor: pointer;
@@ -69,13 +68,8 @@
 
 .watchlist-item:hover {
     background: var(--mj-bg-surface-hover);
-    border-color: var(--mj-border-default);
+    border-color: var(--mj-border-strong);
 }
-
-.watchlist-item--warning { border-left-color: var(--mj-status-warning); }
-.watchlist-item--error { border-left-color: var(--mj-status-error); }
-.watchlist-item--success { border-left-color: var(--mj-status-success); }
-.watchlist-item--info { border-left-color: var(--mj-brand-primary); }
 
 .watchlist-item__text {
     display: flex;

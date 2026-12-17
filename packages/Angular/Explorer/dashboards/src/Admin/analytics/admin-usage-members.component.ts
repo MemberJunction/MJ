@@ -19,6 +19,7 @@ interface UsageUsersPreferences {
     SortDirection: 'asc' | 'desc';
     ShowMatrix: boolean;
     ShowDirectory: boolean;
+    ShowSystemAccounts?: boolean;
 }
 
 const USAGE_USERS_PREFS_KEY = 'mj.admin.analytics.users.v1';
@@ -44,6 +45,7 @@ export class AdminUsageMembersComponent extends BaseResourceComponent implements
     public SortDirection: 'asc' | 'desc' = 'desc';
     public ShowMatrix = true;
     public ShowDirectory = true;
+    public ShowSystemAccounts = false;
     public IsLoading = false;
     public ErrorMessage: string | null = null;
     public Snapshot: AdminUsageSnapshot | null = null;
@@ -67,6 +69,7 @@ export class AdminUsageMembersComponent extends BaseResourceComponent implements
         const list = this.Snapshot?.Members ?? [];
         const q = this.SearchTerm.trim().toLowerCase();
         const filtered = list.filter((m) => {
+            if (!this.ShowSystemAccounts && m.IsSystemAccount) return false;
             if (this.FilterMode === 'active' && !m.IsActive) return false;
             if (this.FilterMode === 'dormant' && !(m.IsActive && (m.DaysSinceLogin === null || m.DaysSinceLogin >= 30))) {
                 return false;
@@ -208,6 +211,12 @@ export class AdminUsageMembersComponent extends BaseResourceComponent implements
         this.cdr.markForCheck();
     }
 
+    public ToggleSystemAccounts(): void {
+        this.ShowSystemAccounts = !this.ShowSystemAccounts;
+        this.persistPreferences();
+        this.cdr.markForCheck();
+    }
+
     public SelectMember(member: AdminMemberSummary): void {
         this.SelectedMember = this.SelectedMember?.UserID === member.UserID ? null : member;
         this.UpdateQueryParams({ user: this.SelectedMember?.UserID ?? null });
@@ -266,6 +275,7 @@ export class AdminUsageMembersComponent extends BaseResourceComponent implements
             }
             if (typeof p.ShowMatrix === 'boolean') this.ShowMatrix = p.ShowMatrix;
             if (typeof p.ShowDirectory === 'boolean') this.ShowDirectory = p.ShowDirectory;
+            if (typeof p.ShowSystemAccounts === 'boolean') this.ShowSystemAccounts = p.ShowSystemAccounts;
             if (!this.ShowMatrix && !this.ShowDirectory) this.ShowDirectory = true;
         } catch {
             // Fall back to defaults on corrupt stored setting
@@ -280,6 +290,7 @@ export class AdminUsageMembersComponent extends BaseResourceComponent implements
                 SortDirection: this.SortDirection,
                 ShowMatrix: this.ShowMatrix,
                 ShowDirectory: this.ShowDirectory,
+                ShowSystemAccounts: this.ShowSystemAccounts,
             };
             UserInfoEngine?.Instance?.SetSettingDebounced(USAGE_USERS_PREFS_KEY, JSON.stringify(prefs));
         } catch {

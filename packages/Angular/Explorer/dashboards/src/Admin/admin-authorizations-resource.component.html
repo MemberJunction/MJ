@@ -5,11 +5,11 @@
 
     <div class="admin-authz__panel-bar">
         <div class="admin-authz__panel-toggles" role="group" aria-label="Visible panels">
-            <button type="button" class="admin-authz__panel-toggle" [class.is-active]="ShowTreePanel" (click)="ToggleTreePanel()">
+            <button type="button" class="admin-authz__panel-toggle" [class.is-active]="ShowTreePanel" [attr.aria-pressed]="ShowTreePanel" (click)="ToggleTreePanel()">
                 <i class="fa-solid" [class.fa-eye]="ShowTreePanel" [class.fa-eye-slash]="!ShowTreePanel" aria-hidden="true"></i>
                 Authorization Tree
             </button>
-            <button type="button" class="admin-authz__panel-toggle" [class.is-active]="ShowDetailPanel" (click)="ToggleDetailPanel()">
+            <button type="button" class="admin-authz__panel-toggle" [class.is-active]="ShowDetailPanel" [attr.aria-pressed]="ShowDetailPanel" (click)="ToggleDetailPanel()">
                 <i class="fa-solid" [class.fa-eye]="ShowDetailPanel" [class.fa-eye-slash]="!ShowDetailPanel" aria-hidden="true"></i>
                 Details &amp; Role Grants
             </button>
@@ -68,12 +68,13 @@
                     aria-label="Filter authorizations" />
             </div>
 
-            <div class="admin-authz__tree-list" role="listbox" aria-label="Authorizations list">
+            <div class="admin-authz__tree-list" role="navigation" aria-label="Authorizations list">
                 @for (node of FilteredNodes; track node.ID) {
                     <button
                         type="button"
                         class="admin-authz__node"
                         [class.is-selected]="SelectedAuthId === node.ID"
+                        [attr.aria-current]="SelectedAuthId === node.ID ? 'true' : null"
                         [style.padding-left.px]="12 + node.Depth * 16"
                         (click)="SelectAuthorization(node.ID)">
                         <span class="admin-authz__node-left">
@@ -113,7 +114,7 @@
                             }
                         </p>
                     </div>
-                    @if (AvailableRolesToAdd.length > 0) {
+                    @if (AvailableRolesToAdd.length > 0 && CanCreateRoleGrant) {
                         <button type="button" mjButton variant="primary" size="sm" (click)="ToggleAddRoleForm()">
                             <i class="fa-solid" [class.fa-plus]="!ShowAddRoleForm" [class.fa-xmark]="ShowAddRoleForm" aria-hidden="true"></i>
                             {{ ShowAddRoleForm ? 'Cancel' : 'Add Role Rule' }}
@@ -125,33 +126,29 @@
                     <p class="admin-authz__detail-desc">{{ auth.Description || 'No description provided.' }}</p>
 
                     <div class="admin-authz__toggles-bar">
-                        <label class="admin-authz__toggle-item">
-                            <button
-                                type="button"
-                                role="switch"
-                                class="admin-authz__switch"
-                                [class.on]="auth.IsActive"
-                                [attr.aria-checked]="auth.IsActive"
-                                [disabled]="IsSaving"
-                                (click)="ToggleAuthFlag('IsActive')">
-                            </button>
-                            <span>IsActive</span>
-                        </label>
-                        <label class="admin-authz__toggle-item">
-                            <button
-                                type="button"
-                                role="switch"
-                                class="admin-authz__switch"
-                                [class.on]="auth.UseAuditLog"
-                                [attr.aria-checked]="auth.UseAuditLog"
-                                [disabled]="IsSaving"
-                                (click)="ToggleAuthFlag('UseAuditLog')">
-                            </button>
-                            <span>Write to MJ: Audit Logs (UseAuditLog)</span>
-                        </label>
+                        <div class="admin-authz__toggle-item">
+                            <mj-switch
+                                InputId="authz-flag-is-active"
+                                [ngModel]="auth.IsActive"
+                                (ngModelChange)="ToggleAuthFlag('IsActive')"
+                                [Disabled]="IsSaving || !CanEditAuthorizations"
+                                AriaLabel="IsActive">
+                            </mj-switch>
+                            <label for="authz-flag-is-active">IsActive</label>
+                        </div>
+                        <div class="admin-authz__toggle-item">
+                            <mj-switch
+                                InputId="authz-flag-use-audit-log"
+                                [ngModel]="auth.UseAuditLog"
+                                (ngModelChange)="ToggleAuthFlag('UseAuditLog')"
+                                [Disabled]="IsSaving || !CanEditAuthorizations"
+                                AriaLabel="Write to MJ: Audit Logs (UseAuditLog)">
+                            </mj-switch>
+                            <label for="authz-flag-use-audit-log">Write to MJ: Audit Logs (UseAuditLog)</label>
+                        </div>
                     </div>
 
-                    @if (ShowAddRoleForm && AvailableRolesToAdd.length > 0) {
+                    @if (ShowAddRoleForm && AvailableRolesToAdd.length > 0 && CanCreateRoleGrant) {
                         <div class="admin-authz__add-row">
                             <span class="admin-authz__select-wrap admin-authz__select-wrap--grow">
                                 <select class="admin-authz__select" [(ngModel)]="NewGrantRoleId" aria-label="Role to assign">
@@ -203,7 +200,7 @@
                                                         class="admin-authz__grant-pill"
                                                         [class.is-allow]="grant.Type === 'Allow'"
                                                         [class.is-deny]="grant.Type === 'Deny'"
-                                                        [disabled]="IsSaving"
+                                                        [disabled]="IsSaving || !CanUpdateRoleGrant"
                                                         (click)="ToggleGrantType(grant)"
                                                         title="Click to switch between Allow and Deny">
                                                         <i class="fa-solid" [class.fa-check]="grant.Type === 'Allow'" [class.fa-xmark]="grant.Type === 'Deny'" aria-hidden="true"></i>
@@ -214,14 +211,17 @@
                                                     {{ grant.Type === 'Allow' ? 'Grants access to this authorization and children' : 'Explicitly blocks access (overrides inherited Allow)' }}
                                                 </td>
                                                 <td class="admin-authz__col-actions">
-                                                    <button
-                                                        type="button"
-                                                        class="admin-authz__remove-btn"
-                                                        [disabled]="IsSaving"
-                                                        (click)="RemoveRoleGrant(grant)"
-                                                        title="Remove role assignment">
-                                                        <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
-                                                    </button>
+                                                    @if (CanDeleteRoleGrant) {
+                                                        <button
+                                                            type="button"
+                                                            class="admin-authz__remove-btn"
+                                                            [disabled]="IsSaving"
+                                                            (click)="RemoveRoleGrant(grant)"
+                                                            aria-label="Remove role assignment"
+                                                            title="Remove role assignment">
+                                                            <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
+                                                        </button>
+                                                    }
                                                 </td>
                                             </tr>
                                         }

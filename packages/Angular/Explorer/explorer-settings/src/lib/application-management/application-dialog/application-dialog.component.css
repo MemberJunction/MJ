@@ -149,8 +149,8 @@
   cursor: pointer;
   border-radius: var(--mj-radius-md, 6px);
   transition: background 0.15s ease, color 0.15s ease;
-  width: 32px;
-  height: 32px;
+  width: 44px;
+  height: 44px;
   display: flex;
   align-items: center;
   justify-content: center;

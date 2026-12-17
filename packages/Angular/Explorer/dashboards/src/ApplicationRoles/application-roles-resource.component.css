@@ -64,6 +64,7 @@
 .ar-input:focus {
   outline: none;
   border-color: var(--mj-border-focus, var(--mj-brand-primary));
+  box-shadow: var(--mj-focus-ring);
 }
 
 .ar-seg {
@@ -91,7 +92,21 @@
 
 .ar-seg button.active {
   background: var(--mj-brand-primary);
-  color: var(--mj-text-inverse);
+  color: var(--mj-brand-on-primary);
+}
+
+.ar-accordion-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ar-accordion-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  width: 100%;
 }
 
 .ar-panel {

@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnDestroy, OnInit, inject } from '@angular/core';
 import { IRunViewProvider, Metadata, RunView } from '@memberjunction/core';
 import { MJAuthorizationEntity, MJAuthorizationRoleEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 
 interface AuthRow {
@@ -112,14 +112,21 @@ export class AdminAuthorizationsResourceComponent extends BaseResourceComponent 
     public get SelectedInheritedRoles(): Array<{ AuthName: string; RoleName: string; Type: 'Allow' | 'Deny' }> {
         const current = this.SelectedAuth;
         if (!current?.ParentID) return [];
+        const authById = IndexByUUID(this.Authorizations, (a) => a.ID);
+        const rolesByAuthId = new UUIDMap<AuthRoleRow[]>();
+        for (const r of this.AuthRoles) {
+            const list = rolesByAuthId.Get(r.AuthorizationID) ?? [];
+            list.push(r);
+            rolesByAuthId.Set(r.AuthorizationID, list);
+        }
         const results: Array<{ AuthName: string; RoleName: string; Type: 'Allow' | 'Deny' }> = [];
-        const visited = new Set<string>([current.ID.toLowerCase()]);
+        const visited = new UUIDSet([current.ID]);
         let parentId: string | null = current.ParentID;
-        while (parentId && !visited.has(parentId.toLowerCase())) {
-            visited.add(parentId.toLowerCase());
-            const parent = this.Authorizations.find((a) => UUIDsEqual(a.ID, parentId!));
+        while (parentId && !visited.Has(parentId)) {
+            visited.Add(parentId);
+            const parent = authById.Get(parentId);
             if (!parent) break;
-            for (const ar of this.AuthRoles.filter((r) => UUIDsEqual(r.AuthorizationID, parent.ID))) {
+            for (const ar of rolesByAuthId.Get(parent.ID) ?? []) {
                 results.push({
                     AuthName: parent.Name,
                     RoleName: this.ResolveRoleName(ar),
@@ -129,6 +136,38 @@ export class AdminAuthorizationsResourceComponent extends BaseResourceComponent 
             parentId = parent.ParentID;
         }
         return results;
+    }
+
+    /** True when the signed-in user has entity update permission on MJ: Authorizations. */
+    public get CanEditAuthorizations(): boolean {
+        return this.checkEntityPermission('MJ: Authorizations', 'CanUpdate');
+    }
+
+    /** True when the signed-in user can create MJ: Authorization Roles rows. */
+    public get CanCreateRoleGrant(): boolean {
+        return this.checkEntityPermission('MJ: Authorization Roles', 'CanCreate');
+    }
+
+    /** True when the signed-in user can update MJ: Authorization Roles rows. */
+    public get CanUpdateRoleGrant(): boolean {
+        return this.checkEntityPermission('MJ: Authorization Roles', 'CanUpdate');
+    }
+
+    /** True when the signed-in user can delete MJ: Authorization Roles rows. */
+    public get CanDeleteRoleGrant(): boolean {
+        return this.checkEntityPermission('MJ: Authorization Roles', 'CanDelete');
+    }
+
+    private checkEntityPermission(entityName: string, flag: 'CanCreate' | 'CanUpdate' | 'CanDelete'): boolean {
+        try {
+            const md = this.ProviderToUse ?? Metadata.Provider;
+            const user = md?.CurrentUser;
+            const entityInfo = md?.Entities?.find((e) => e.Name === entityName);
+            if (!user || !entityInfo) return false;
+            return Boolean(entityInfo.GetUserPermisions(user)?.[flag]);
+        } catch {
+            return false;
+        }
     }
 
     public get SelectedChildAuthorizations(): AuthRow[] {
@@ -312,7 +351,7 @@ export class AdminAuthorizationsResourceComponent extends BaseResourceComponent 
 
     public async ToggleAuthFlag(field: 'IsActive' | 'UseAuditLog'): Promise<void> {
         const auth = this.SelectedAuth;
-        if (!auth || this.IsSaving) return;
+        if (!auth || this.IsSaving || !this.CanEditAuthorizations) return;
         this.IsSaving = true;
         this.ErrorMessage = null;
         this.cdr.markForCheck();
@@ -339,7 +378,7 @@ export class AdminAuthorizationsResourceComponent extends BaseResourceComponent 
     }
 
     public async AddRoleGrant(): Promise<void> {
-        if (!this.SelectedAuthId || !this.NewGrantRoleId || this.IsSaving) return;
+        if (!this.SelectedAuthId || !this.NewGrantRoleId || this.IsSaving || !this.CanCreateRoleGrant) return;
         this.IsSaving = true;
         this.ErrorMessage = null;
         this.cdr.markForCheck();
@@ -367,7 +406,7 @@ export class AdminAuthorizationsResourceComponent extends BaseResourceComponent 
     }
 
     public async ToggleGrantType(row: AuthRoleRow): Promise<void> {
-        if (this.IsSaving) return;
+        if (this.IsSaving || !this.CanUpdateRoleGrant) return;
         this.IsSaving = true;
         this.ErrorMessage = null;
         this.cdr.markForCheck();
@@ -394,7 +433,7 @@ export class AdminAuthorizationsResourceComponent extends BaseResourceComponent 
     }
 
     public async RemoveRoleGrant(row: AuthRoleRow): Promise<void> {
-        if (this.IsSaving) return;
+        if (this.IsSaving || !this.CanDeleteRoleGrant) return;
         this.IsSaving = true;
         this.ErrorMessage = null;
         this.cdr.markForCheck();

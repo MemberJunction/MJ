@@ -6,13 +6,17 @@
     @if (Snapshot) {
         <div class="ua-panel-bar">
             <div class="ua-panel-toggles" role="group" aria-label="Visible panels">
-                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowMatrix" (click)="ToggleMatrix()">
+                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowMatrix" [attr.aria-pressed]="ShowMatrix" (click)="ToggleMatrix()">
                     <i class="fa-solid" [class.fa-eye]="ShowMatrix" [class.fa-eye-slash]="!ShowMatrix" aria-hidden="true"></i>
                     Activity Matrix
                 </button>
-                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowDirectory" (click)="ToggleDirectory()">
+                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowDirectory" [attr.aria-pressed]="ShowDirectory" (click)="ToggleDirectory()">
                     <i class="fa-solid" [class.fa-eye]="ShowDirectory" [class.fa-eye-slash]="!ShowDirectory" aria-hidden="true"></i>
                     User Directory
+                </button>
+                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowSystemAccounts" [attr.aria-pressed]="ShowSystemAccounts" (click)="ToggleSystemAccounts()">
+                    <i class="fa-solid fa-robot" aria-hidden="true"></i>
+                    System Accounts
                 </button>
             </div>
         </div>
@@ -72,10 +76,10 @@
                         aria-label="Search users" />
                 </div>
                 <div class="ua-seg-group" role="group" aria-label="Filter users">
-                    <button type="button" class="ua-seg-btn" [class.active]="FilterMode === 'all'" (click)="SetFilter('all')">All</button>
-                    <button type="button" class="ua-seg-btn" [class.active]="FilterMode === 'active'" (click)="SetFilter('active')">Active</button>
-                    <button type="button" class="ua-seg-btn" [class.active]="FilterMode === 'dormant'" (click)="SetFilter('dormant')">Dormant / Never</button>
-                    <button type="button" class="ua-seg-btn" [class.active]="FilterMode === 'ai'" (click)="SetFilter('ai')">AI Users</button>
+                    <button type="button" class="ua-seg-btn" [class.active]="FilterMode === 'all'" [attr.aria-pressed]="FilterMode === 'all'" (click)="SetFilter('all')">All</button>
+                    <button type="button" class="ua-seg-btn" [class.active]="FilterMode === 'active'" [attr.aria-pressed]="FilterMode === 'active'" (click)="SetFilter('active')">Active</button>
+                    <button type="button" class="ua-seg-btn" [class.active]="FilterMode === 'dormant'" [attr.aria-pressed]="FilterMode === 'dormant'" (click)="SetFilter('dormant')">Dormant / Never</button>
+                    <button type="button" class="ua-seg-btn" [class.active]="FilterMode === 'ai'" [attr.aria-pressed]="FilterMode === 'ai'" (click)="SetFilter('ai')">AI Users</button>
                 </div>
             </div>
 
@@ -127,12 +131,19 @@
                                     <td class="num">{{ m.CollectionsAccessed }}</td>
                                     <td class="num">{{ m.Conversations }}</td>
                                     <td class="num ua-spend">${{ m.AISpend.toFixed(2) }}</td>
-                                    <td class="ua-col-chevron">
-                                        <i
-                                            class="fa-solid"
-                                            [class.fa-chevron-up]="SelectedMember?.UserID === m.UserID"
-                                            [class.fa-chevron-down]="SelectedMember?.UserID !== m.UserID"
-                                            aria-hidden="true"></i>
+                                    <td class="ua-col-chevron" (click)="$event.stopPropagation()">
+                                        <button
+                                            type="button"
+                                            class="ua-row-expand-btn"
+                                            [attr.aria-expanded]="SelectedMember?.UserID === m.UserID"
+                                            [attr.aria-label]="(SelectedMember?.UserID === m.UserID ? 'Collapse' : 'Expand') + ' activity details for ' + m.Name"
+                                            (click)="SelectMember(m)">
+                                            <i
+                                                class="fa-solid"
+                                                [class.fa-chevron-up]="SelectedMember?.UserID === m.UserID"
+                                                [class.fa-chevron-down]="SelectedMember?.UserID !== m.UserID"
+                                                aria-hidden="true"></i>
+                                        </button>
                                     </td>
                                 </tr>
                                 @if (SelectedMember?.UserID === m.UserID) {

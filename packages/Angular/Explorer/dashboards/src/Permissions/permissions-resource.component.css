@@ -39,6 +39,19 @@
   flex: 1 1 auto;
 }
 
+.perm-inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.perm-inline-label {
+  font-size: var(--mj-text-xs, 0.75rem);
+  font-weight: var(--mj-font-semibold, 600);
+  color: var(--mj-text-secondary);
+  white-space: nowrap;
+}
+
 .perm-select-wrap {
   position: relative;
   display: inline-flex;

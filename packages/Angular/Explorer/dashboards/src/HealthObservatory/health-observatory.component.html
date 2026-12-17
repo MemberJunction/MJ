@@ -198,13 +198,13 @@
         <!-- TAB 1: HEALTH PROBES & LIVE ROLLBACK CRUD VERIFIER -->
         <!-- ================================================================= -->
         @if (ActiveTab === 'probes') {
-            <div class="observatory-section">
+            <mj-surface class="observatory-section" Level="base" Padding="md" Radius="surface">
                 <!-- Live CRUD Rollback Verifier Panel -->
-                <section class="crud-verifier-card">
+                <mj-card class="crud-verifier-card" Level="elevated" Elevation="sm" Padding="md" Gap="sm">
                     <div class="card-header-row">
                         <div class="card-title-group">
                             <div class="card-title">
-                                <i class="fa-solid fa-vial-circle-check"></i>
+                                <i class="fa-solid fa-vial-circle-check" aria-hidden="true"></i>
                                 <h3>Live CRUD Transaction Rollback Verifier</h3>
                             </div>
                             <p class="card-description">
@@ -213,15 +213,13 @@
                         </div>
                         <div class="card-badges">
                             @if (LiveCrudExecutionSuccess === true) {
-                                <span class="obs-status-pill obs-status-pill--green">
-                                    <i class="fa-solid fa-check"></i>
+                                <mj-badge Tone="success" Variant="subtle" Size="sm" Pill>
                                     Zero-Residue Rollback Verified ({{ LiveCrudDurationMs }}ms)
-                                </span>
+                                </mj-badge>
                             } @else if (LiveCrudExecutionSuccess === false) {
-                                <span class="obs-status-pill obs-status-pill--red">
-                                    <i class="fa-solid fa-xmark"></i>
+                                <mj-badge Tone="error" Variant="subtle" Size="sm" Pill>
                                     Verification Failed
-                                </span>
+                                </mj-badge>
                             }
                             @if (IsEmbeddedInAdmin) {
                                 <button
@@ -232,10 +230,10 @@
                                     [disabled]="IsExecutingLiveTest"
                                     (click)="RunLiveCrudVerification()">
                                     @if (IsExecutingLiveTest) {
-                                        <i class="fa-solid fa-spinner fa-spin"></i>
+                                        <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
                                         Verifying CRUD...
                                     } @else {
-                                        <i class="fa-solid fa-shield-halved"></i>
+                                        <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
                                         Run Live CRUD
                                     }
                                 </button>
@@ -246,8 +244,9 @@
                                     size="sm"
                                     [disabled]="IsLoading || IsRefreshing"
                                     (click)="RefreshAll()"
+                                    aria-label="Refresh health probes"
                                     title="Refresh health probes">
-                                    <i class="fa-solid fa-rotate-right" [class.fa-spin]="IsRefreshing"></i>
+                                    <i class="fa-solid fa-rotate-right" [class.fa-spin]="IsRefreshing" aria-hidden="true"></i>
                                 </button>
                             }
                         </div>
@@ -257,7 +256,7 @@
                     <div class="crud-steps-waterfall">
                         @for (step of LiveCrudSteps; track step.name) {
                             <div class="step-card" [class]="'step-' + step.status">
-                                <div class="step-icon">
+                                <div class="step-icon" aria-hidden="true">
                                     @switch (step.status) {
                                         @case ('pending') { <i class="fa-solid fa-circle step-dot-idle"></i> }
                                         @case ('running') { <i class="fa-solid fa-spinner fa-spin"></i> }
@@ -277,30 +276,34 @@
 
                     @if (LiveTestError) {
                         <div class="step-error-box">
-                            <i class="fa-solid fa-circle-exclamation"></i>
+                            <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
                             <span>{{ LiveTestError }}</span>
                         </div>
                     }
-                </section>
+                </mj-card>
 
                 <div class="probes-grid">
                     @for (signal of HealthReport?.signals ?? []; track signal.code) {
-                        <article
+                        <mj-card
                             class="probe-card"
                             [class.probe-green]="signal.status === 'GREEN'"
                             [class.probe-yellow]="signal.status === 'YELLOW'"
                             [class.probe-red]="signal.status === 'RED'"
                             [class.selected]="SelectedProbeCode === signal.code"
+                            Level="elevated"
+                            Elevation="sm"
+                            Padding="md"
+                            Gap="sm"
                         >
                             <div class="probe-header" (click)="SelectProbe(signal.code)">
                                 <span class="probe-title">{{ signal.title }}</span>
-                                <span
-                                    class="obs-status-pill"
-                                    [class.obs-status-pill--green]="signal.status === 'GREEN'"
-                                    [class.obs-status-pill--yellow]="signal.status === 'YELLOW'"
-                                    [class.obs-status-pill--red]="signal.status === 'RED'">
+                                <mj-badge
+                                    [Tone]="signal.status === 'GREEN' ? 'success' : (signal.status === 'RED' ? 'error' : 'warning')"
+                                    Variant="subtle"
+                                    Size="sm"
+                                    Pill>
                                     {{ signal.status }}
-                                </span>
+                                </mj-badge>
                             </div>
 
                             <p class="probe-summary">{{ signal.summary }}</p>
@@ -314,7 +317,8 @@
                                     [class.spark-yellow]="signal.status === 'YELLOW'"
                                     [class.spark-red]="signal.status === 'RED'"
                                     viewBox="0 0 60 20"
-                                    preserveAspectRatio="none">
+                                    preserveAspectRatio="none"
+                                    aria-hidden="true">
                                     <polyline
                                         fill="none"
                                         stroke="currentColor"
@@ -329,9 +333,10 @@
                                 <button
                                     type="button"
                                     class="expand-toggle-btn"
+                                    [attr.aria-expanded]="ExpandedProbeCodes.has(signal.code)"
                                     (click)="ToggleProbeExpanded(signal.code)"
                                 >
-                                    <i class="fa-solid" [class.fa-chevron-down]="!ExpandedProbeCodes.has(signal.code)" [class.fa-chevron-up]="ExpandedProbeCodes.has(signal.code)"></i>
+                                    <i class="fa-solid" [class.fa-chevron-down]="!ExpandedProbeCodes.has(signal.code)" [class.fa-chevron-up]="ExpandedProbeCodes.has(signal.code)" aria-hidden="true"></i>
                                     {{ ExpandedProbeCodes.has(signal.code) ? 'Hide Playbook' : 'Inspect Playbook & Code' }}
                                 </button>
                             </div>
@@ -349,7 +354,7 @@
                                     @if (signal.activePlaybook) {
                                         <div class="playbook-box">
                                             <div class="playbook-header">
-                                                <i class="fa-solid fa-robot"></i>
+                                                <i class="fa-solid fa-robot" aria-hidden="true"></i>
                                                 <strong>{{ signal.status }} Agent Playbook:</strong>
                                             </div>
                                             <p class="playbook-instruction">{{ signal.activePlaybook.agentInstructions }}</p>
@@ -366,23 +371,23 @@
 
                                     @if (signal.diagnosticError) {
                                         <div class="probe-diagnostic-error">
-                                            <i class="fa-solid fa-bug"></i>
+                                            <i class="fa-solid fa-bug" aria-hidden="true"></i>
                                             <span>{{ signal.diagnosticError }}</span>
                                         </div>
                                     }
                                 </div>
                             }
-                        </article>
+                        </mj-card>
                     }
                 </div>
-            </div>
+            </mj-surface>
         }
 
         <!-- ================================================================= -->
         <!-- TAB 2: INSTANCE TELEMETRY & AI TOKEN VELOCITY -->
         <!-- ================================================================= -->
         @if (ActiveTab === 'telemetry') {
-            <div class="observatory-section">
+            <mj-surface class="observatory-section" Level="base" Padding="md" Radius="surface">
                 @if (IsEmbeddedInAdmin) {
                     <div class="telemetry-toolbar">
                         <div class="telemetry-toolbar__left">
@@ -393,6 +398,7 @@
                                         type="button"
                                         class="obs-seg-btn"
                                         [class.active]="TimeWindow === win"
+                                        [attr.aria-pressed]="TimeWindow === win"
                                         (click)="OnTimeWindowChange(win)">
                                         {{ win }}
                                     </button>
@@ -401,15 +407,13 @@
                         </div>
                         <div class="telemetry-toolbar__right">
                             @if (OtelStatus?.enabled) {
-                                <span class="obs-status-pill obs-status-pill--green">
-                                    <i class="fa-solid fa-satellite-dish"></i>
+                                <mj-badge Tone="success" Variant="subtle" Size="sm" Pill Dot>
                                     OTLP Spine Active &middot; {{ OtelStatus?.otlpEndpoint || 'configured' }} ({{ ((OtelStatus?.samplingRatio ?? 1) * 100).toFixed(0) }}% sample)
-                                </span>
+                                </mj-badge>
                             } @else {
-                                <span class="obs-status-pill obs-status-pill--neutral">
-                                    <i class="fa-solid fa-satellite-dish"></i>
+                                <mj-badge Tone="neutral" Variant="outline" Size="sm" Pill>
                                     OTLP Spine Local-Only (Disabled)
-                                </span>
+                                </mj-badge>
                             }
                             <button
                                 type="button"
@@ -418,8 +422,9 @@
                                 size="sm"
                                 [disabled]="IsLoading || IsRefreshing"
                                 (click)="RefreshAll()"
+                                aria-label="Refresh telemetry"
                                 title="Refresh telemetry">
-                                <i class="fa-solid fa-rotate-right" [class.fa-spin]="IsRefreshing"></i>
+                                <i class="fa-solid fa-rotate-right" [class.fa-spin]="IsRefreshing" aria-hidden="true"></i>
                             </button>
                         </div>
                     </div>
@@ -566,6 +571,7 @@
                                             <button
                                                 type="button"
                                                 class="view-json-btn"
+                                                [attr.aria-expanded]="ExpandedProbeCodes.has(event.id)"
                                                 (click)="ToggleProbeExpanded(event.id)"
                                             >
                                                 {{ ExpandedProbeCodes.has(event.id) ? 'Hide' : 'Params' }}
@@ -584,7 +590,7 @@
                         </table>
                     </div>
                 </div>
-            </div>
+            </mj-surface>
         }
 
         <!-- ================================================================= -->

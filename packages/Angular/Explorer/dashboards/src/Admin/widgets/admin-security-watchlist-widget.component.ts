@@ -87,6 +87,7 @@ export class AdminSecurityWatchlistWidgetComponent extends BaseDashboardPart imp
     private readonly analytics = inject(AdminUsageAnalyticsService);
     private readonly healthService = inject(HealthObservatoryService);
     private readonly navigationService = inject(NavigationService, { optional: true });
+    private lastSnapshot: AdminUsageSnapshot | null = null;
     private readonly subs = new Subscription();
 
     constructor(cdr: ChangeDetectorRef) {
@@ -105,6 +106,14 @@ export class AdminSecurityWatchlistWidgetComponent extends BaseDashboardPart imp
                 if (this.WindowDays !== days) {
                     this.WindowDays = days;
                     void this.loadContent();
+                }
+            }),
+        );
+        this.subs.add(
+            this.healthService.LatestHealthReport$?.subscribe((report) => {
+                if (report && this.lastSnapshot) {
+                    this.Signals = this.buildSignals(this.lastSnapshot, report);
+                    this.cdr.markForCheck();
                 }
             }),
         );
@@ -127,6 +136,7 @@ export class AdminSecurityWatchlistWidgetComponent extends BaseDashboardPart imp
                 this.analytics.LoadSnapshot(this.EffectiveWindowDays, this.ProviderToUse),
                 this.healthService.RunHealthCheck('passive', '').catch(() => null),
             ]);
+            this.lastSnapshot = snap;
             this.Signals = this.buildSignals(snap, health);
         } catch (err) {
             this.ErrorMessage = err instanceof Error ? err.message : String(err);

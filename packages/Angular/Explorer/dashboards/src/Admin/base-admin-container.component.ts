@@ -672,7 +672,7 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
             const prefs: AdminRailPreferences = {
                 Collapsed: this.RailCollapsed,
                 Width: this.RailWidth,
-                ExpandedIds: this.ExpandedIds,
+                ...(this.ExpandedIds.length > 0 ? { ExpandedIds: this.ExpandedIds } : {}),
             };
             UserInfoEngine?.Instance?.SetSettingDebounced(
                 this.RailSettingsKey,

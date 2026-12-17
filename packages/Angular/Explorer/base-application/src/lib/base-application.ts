@@ -201,6 +201,12 @@ export class BaseApplication {
       return tabRequest;
     }
 
+    // If this application defines explicit nav items but the user is not authorized for any of them,
+    // do not fall through to an app-default dashboard that may bypass tab authorization gates.
+    if (this.DefaultNavItems && this.DefaultNavItems.length > 0) {
+      return null;
+    }
+
     // No nav items defined - try to load default dashboard for this app
     return await this.loadDefaultDashboard();
   }

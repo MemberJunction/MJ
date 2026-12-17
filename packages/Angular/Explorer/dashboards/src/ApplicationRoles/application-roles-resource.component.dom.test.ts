@@ -9,11 +9,13 @@ import {
     MJButtonDirective,
     MJConfirmOptions,
     MJConfirmService,
+    MJEmptyStateComponent,
     MJPageBodyInteriorComponent,
     MJPageHeaderInteriorComponent,
     MJRefreshButtonComponent,
     MJStatBadgeComponent,
 } from '@memberjunction/ng-ui-components';
+import { MJBadgeComponent } from '@memberjunction/ui-primitives-core/angular';
 import { CreateFakeProvider, RenderComponentFixture, StubLoadingComponent, Text } from '@memberjunction/ng-test-utils';
 import { ApplicationRolesResourceComponent } from './application-roles-resource.component';
 
@@ -132,6 +134,8 @@ async function render(confirmAnswer: boolean, isOwner = true) {
             MJAlertComponent,
             MJButtonDirective,
             MJPageBodyInteriorComponent,
+            MJBadgeComponent,
+            MJEmptyStateComponent,
             MJPageHeaderInteriorComponent,
             MJRefreshButtonComponent,
             MJStatBadgeComponent,

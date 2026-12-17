@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnDestroy, OnInit, inject } from '@angular/core';
-import { CompositeKey } from '@memberjunction/core';
+import { CompositeKey, Metadata } from '@memberjunction/core';
 import { DashboardEngine, MJDashboardEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { DashboardNavRequestEvent } from '@memberjunction/ng-dashboard-viewer';
@@ -102,6 +102,14 @@ export class AdminOverviewResourceComponent extends BaseResourceComponent implem
                 }
             }),
         );
+        this.subs.add(
+            this.healthService.LatestHealthReport$.subscribe((report) => {
+                if (report && report !== this.HealthReport && !this.isDestroyed) {
+                    this.HealthReport = report;
+                    this.cdr.markForCheck();
+                }
+            }),
+        );
         queueMicrotask(() => {
             void this.resolveDashboard();
             void this.loadMetrics();
@@ -177,7 +185,13 @@ export class AdminOverviewResourceComponent extends BaseResourceComponent implem
         const req = event?.request;
         if (!req) return;
         if (req.type === 'OpenEntityRecord') {
-            this.navigationService.OpenEntityRecord(req.entityName, CompositeKey.FromID(req.recordId));
+            const md = this.ProviderToUse ?? Metadata.Provider;
+            const entityInfo = md?.EntityByName(req.entityName);
+            if (!entityInfo) return;
+            this.navigationService.OpenEntityRecord(
+                req.entityName,
+                CompositeKey.FromURLSegment(entityInfo, req.recordId),
+            );
         } else if (req.type === 'OpenDashboard') {
             this.navigationService.OpenDashboard(req.dashboardId, 'Dashboard');
         } else if (req.type === 'OpenQuery') {
@@ -197,16 +211,16 @@ export class AdminOverviewResourceComponent extends BaseResourceComponent implem
     }
 
     public async Refresh(): Promise<void> {
-        await Promise.all([this.resolveDashboard(true), this.loadMetrics()]);
+        await Promise.all([this.resolveDashboard(true), this.loadMetrics(true)]);
     }
 
-    private async loadMetrics(): Promise<void> {
+    private async loadMetrics(forceRefresh = false): Promise<void> {
         this.IsRefreshingMetrics = true;
         this.cdr.markForCheck();
         try {
             const [snap, health] = await Promise.all([
                 this.analytics.LoadSnapshot(this.WindowDays, this.ProviderToUse).catch(() => null),
-                this.healthService.RunHealthCheck('passive', '').catch(() => null),
+                this.healthService.RunHealthCheck('passive', '', forceRefresh).catch(() => null),
             ]);
             if (this.isDestroyed) return;
             if (snap) this.Snapshot = snap;

@@ -122,8 +122,11 @@ export class UserDialogComponent extends BaseAngularComponent implements OnInit,
   }
 
   private static readonly DRAWER_WIDTH_KEY = 'mj.admin.userDialog.widthPx.v1';
+  /** Default right slide-in drawer width in pixels (comfortable 2-column form layout). */
   private static readonly DEFAULT_DRAWER_WIDTH_PX = 560;
+  /** Minimum drawer width in pixels so form inputs and role checkboxes remain readable. */
   private static readonly MIN_DRAWER_WIDTH_PX = 400;
+  /** Maximum drawer width in pixels so the underlying directory remains visible on desktop. */
   private static readonly MAX_DRAWER_WIDTH_PX = 880;
 
   public DrawerWidthPx = UserDialogComponent.DEFAULT_DRAWER_WIDTH_PX;

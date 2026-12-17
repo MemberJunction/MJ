@@ -43,6 +43,7 @@
                         type="button"
                         class="admin-overview__seg-btn"
                         [class.active]="WindowDays === d"
+                        [attr.aria-pressed]="WindowDays === d"
                         (click)="SetWindow(d)">
                         {{ d }}d
                     </button>

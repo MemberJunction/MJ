@@ -24,15 +24,19 @@
                     @for (m of Members; track m.UserID) {
                         <tr class="top-members-widget__row" (click)="OpenAllMembers(m.UserID)">
                             <td>
-                                <div class="top-members-widget__user">
-                                    <span class="top-members-widget__avatar" [class]="'top-members-widget__avatar--' + m.AvatarIndex">
+                                <button
+                                    type="button"
+                                    class="top-members-widget__user-btn"
+                                    [attr.aria-label]="'Inspect activity for ' + m.Name"
+                                    (click)="OpenAllMembers(m.UserID); $event.stopPropagation()">
+                                    <span class="top-members-widget__avatar" [class]="'top-members-widget__avatar--' + m.AvatarIndex" aria-hidden="true">
                                         {{ m.Initials }}
                                     </span>
-                                    <div class="top-members-widget__user-text">
+                                    <span class="top-members-widget__user-text">
                                         <span class="top-members-widget__name">{{ m.Name }}</span>
                                         <span class="top-members-widget__role">{{ m.Role }}</span>
-                                    </div>
-                                </div>
+                                    </span>
+                                </button>
                             </td>
                             <td class="top-members-widget__login">{{ FormatLastLogin(m.LastLoginAt) }}</td>
                             <td class="num">{{ m.DashboardsAccessed }}</td>

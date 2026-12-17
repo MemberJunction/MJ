@@ -224,7 +224,7 @@ export interface MJLeftNavSection {
           *ngTemplateOutlet="itemBtn; context: { item: item, isSubItem: false, showAccordionCaret: true }">
         </ng-container>
         @if (IsExpanded(item.id)) {
-          <div class="mj-left-nav__submenu">
+          <div class="mj-left-nav__submenu" [id]="SubmenuId(item)">
             @for (child of item.children; track child.id) {
               <ng-container
                 *ngTemplateOutlet="itemBtn; context: { item: child, isSubItem: true, showAccordionCaret: false }">
@@ -287,6 +287,7 @@ export interface MJLeftNavSection {
         [disabled]="item.disabled"
         [attr.aria-current]="AriaCurrentFor(item)"
         [attr.aria-expanded]="showAccordionCaret ? IsExpanded(item.id) : null"
+        [attr.aria-controls]="showAccordionCaret ? SubmenuId(item) : null"
         [attr.title]="EffectiveIconOnly ? ItemTooltip(item) : null"
         [attr.aria-label]="EffectiveIconOnly ? ItemTooltip(item) : null"
         (click)="OnItemClick(item)">
@@ -1352,9 +1353,21 @@ export class MJLeftNavComponent implements OnDestroy {
 
   OnItemClick(item: MJLeftNavItem): void {
     if (item.disabled) return;
+    if (this.TreeStyle === 'accordion' && this.ShowTreeStructure && item.children && item.children.length > 0) {
+      // Accordion parents expand/collapse in place, keep the mobile drawer open, and follow
+      // the ItemToggled contract so all consumers can manage ExpandedIds uniformly.
+      this.ItemToggled.emit(item);
+      return;
+    }
     // Selecting a leaf dismisses the mobile drawer; harmless on desktop.
     this.MobileNavOpen = false;
     this.ItemClicked.emit(item);
+  }
+
+  /** Stable DOM id for an accordion parent's submenu, referenced by aria-controls. */
+  public SubmenuId(item: MJLeftNavItem): string {
+    const safeId = item.id.replace(/[^a-zA-Z0-9_-]/g, '-');
+    return `${this.NavRegionId}-submenu-${safeId}`;
   }
 
   OnItemToggle(event: Event, item: MJLeftNavItem): void {

@@ -1,6 +1,9 @@
 <div class="id-page">
-  <div class="id-toolbar" role="region" aria-label="Filter applications">
-    <div class="id-toolbar__left">
+  <mj-page-header-interior AriaLabel="Filter applications">
+    <div meta>
+      <span class="id-count-pill">{{ filteredApplications.length }} of {{ applications.length }} applications</span>
+    </div>
+    <div toolbar class="id-toolbar__left">
       <div class="id-search">
         <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
         <input
@@ -12,19 +15,18 @@
           aria-label="Search applications" />
       </div>
       <div class="id-seg" role="group" aria-label="Filter by status">
-        <button type="button" class="id-seg__btn" [class.active]="filters$.value.status === 'all'" (click)="updateFilter({ status: 'all' })">All</button>
-        <button type="button" class="id-seg__btn" [class.active]="filters$.value.status === 'active'" (click)="updateFilter({ status: 'active' })">Active</button>
-        <button type="button" class="id-seg__btn" [class.active]="filters$.value.status === 'inactive'" (click)="updateFilter({ status: 'inactive' })">Inactive</button>
+        <button type="button" class="id-seg__btn" [class.active]="filters$.value.status === 'all'" [attr.aria-pressed]="filters$.value.status === 'all'" (click)="updateFilter({ status: 'all' })">All</button>
+        <button type="button" class="id-seg__btn" [class.active]="filters$.value.status === 'active'" [attr.aria-pressed]="filters$.value.status === 'active'" (click)="updateFilter({ status: 'active' })">Active</button>
+        <button type="button" class="id-seg__btn" [class.active]="filters$.value.status === 'inactive'" [attr.aria-pressed]="filters$.value.status === 'inactive'" (click)="updateFilter({ status: 'inactive' })">Inactive</button>
       </div>
-      <span class="id-count-pill">{{ filteredApplications.length }} of {{ applications.length }} applications</span>
     </div>
-    <div class="id-toolbar__right">
+    <div actions>
       <mj-refresh-button [Loading]="isLoading" (Clicked)="refreshData()"></mj-refresh-button>
       <button mjButton variant="primary" size="sm" (click)="createNewApplication()" aria-label="Add new application">
-        <i class="fa-solid fa-plus" aria-hidden="true"></i> Add Application
+        <i class="fa-solid fa-plus" aria-hidden="true"></i> <span class="mj-action-label">Add Application</span>
       </button>
     </div>
-  </div>
+  </mj-page-header-interior>
 
   @if (isLoading) {
     <div class="id-loading" role="status" aria-live="polite">
@@ -88,8 +90,15 @@
                       </button>
                     </div>
                   </td>
-                  <td class="id-col-chevron">
-                    <i class="fa-solid" [class.fa-chevron-up]="isAppExpanded(app.ID)" [class.fa-chevron-down]="!isAppExpanded(app.ID)" aria-hidden="true"></i>
+                  <td class="id-col-chevron" (click)="$event.stopPropagation()">
+                    <button
+                      type="button"
+                      class="id-icon-btn"
+                      [attr.aria-expanded]="isAppExpanded(app.ID)"
+                      [attr.aria-label]="(isAppExpanded(app.ID) ? 'Collapse' : 'Expand') + ' details for ' + app.Name"
+                      (click)="toggleAppExpansion(app.ID)">
+                      <i class="fa-solid" [class.fa-chevron-up]="isAppExpanded(app.ID)" [class.fa-chevron-down]="!isAppExpanded(app.ID)" aria-hidden="true"></i>
+                    </button>
                   </td>
                 </tr>
 

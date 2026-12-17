@@ -31,21 +31,27 @@
         <i class="fa-solid fa-chevron-down perm-select-caret" aria-hidden="true"></i>
       </span>
 
-      <input
-        id="audit-start-date"
-        type="date"
-        class="perm-date"
-        aria-label="Start date"
-        [(ngModel)]="StartDate"
-        [disabled]="IsLoading" />
+      <label class="perm-inline-field" for="audit-start-date">
+        <span class="perm-inline-label">From</span>
+        <input
+          id="audit-start-date"
+          type="date"
+          class="perm-date"
+          aria-label="Start date"
+          [(ngModel)]="StartDate"
+          [disabled]="IsLoading" />
+      </label>
 
-      <input
-        id="audit-end-date"
-        type="date"
-        class="perm-date"
-        aria-label="End date"
-        [(ngModel)]="EndDate"
-        [disabled]="IsLoading" />
+      <label class="perm-inline-field" for="audit-end-date">
+        <span class="perm-inline-label">To</span>
+        <input
+          id="audit-end-date"
+          type="date"
+          class="perm-date"
+          aria-label="End date"
+          [(ngModel)]="EndDate"
+          [disabled]="IsLoading" />
+      </label>
 
       <button mjButton variant="primary" size="sm" (click)="OnRunQuery()" [disabled]="IsLoading">
         @if (IsLoading) {

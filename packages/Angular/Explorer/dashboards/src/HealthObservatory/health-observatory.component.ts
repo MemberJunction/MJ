@@ -361,7 +361,7 @@ export class HealthObservatoryComponent
         }
         try {
             if (this.ActiveTab === 'probes') {
-                await Promise.all([this.FetchHealthReport(), this.FetchMinuteSeries()]);
+                await Promise.all([this.FetchHealthReport(showSpinner), this.FetchMinuteSeries()]);
             } else if (this.ActiveTab === 'telemetry') {
                 await Promise.all([
                     this.FetchMinuteSeries(),
@@ -385,10 +385,11 @@ export class HealthObservatoryComponent
         }
     }
 
-    public async FetchHealthReport(): Promise<void> {
+    public async FetchHealthReport(forceRefresh = false): Promise<void> {
         this.HealthReport = await this.observatoryService.RunHealthCheck(
             this.CheckMode,
             this.AppFilter,
+            forceRefresh,
         );
     }
 

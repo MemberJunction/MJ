@@ -226,7 +226,8 @@
     flex-direction: column;
     gap: var(--mj-space-4);
     padding: var(--mj-space-1) 0 var(--mj-space-6);
-    max-width: 1400px;
+    width: 100%;
+    max-width: none;
 }
 
 /* CRUD Verifier Card */
@@ -358,7 +359,7 @@
     font-size: var(--mj-text-xs);
 }
 
-/* 7-Probe Live Signal Matrix (3-column cards with 3px left status border) */
+/* 7-Probe Live Signal Matrix (uniform 1px border; mj-badge carries status) */
 .probes-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -380,7 +381,6 @@
 .probe-card {
     background-color: var(--mj-bg-surface);
     border: 1px solid var(--mj-border-default);
-    border-left: 3px solid var(--mj-status-success);
     border-radius: var(--mj-radius-md);
     padding: 13px 14px;
     display: flex;
@@ -392,18 +392,6 @@
 
 .probe-card:hover {
     border-color: var(--mj-border-strong);
-}
-
-.probe-card.probe-green {
-    border-left-color: var(--mj-status-success);
-}
-
-.probe-card.probe-yellow {
-    border-left-color: var(--mj-status-warning);
-}
-
-.probe-card.probe-red {
-    border-left-color: var(--mj-status-error);
 }
 
 .probe-card.selected {
@@ -524,7 +512,6 @@
 .playbook-box {
     background-color: var(--mj-bg-surface-sunken);
     border: 1px solid var(--mj-border-default);
-    border-left: 3px solid var(--mj-brand-primary);
     padding: var(--mj-space-2-5) var(--mj-space-3);
     border-radius: var(--mj-radius-md);
     display: flex;

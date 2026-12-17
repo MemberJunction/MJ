@@ -94,10 +94,28 @@
     font-variant-numeric: tabular-nums;
 }
 
-.top-members-widget__user {
+.top-members-widget__user,
+.top-members-widget__user-btn {
     display: flex;
     align-items: center;
     gap: 10px;
+}
+
+.top-members-widget__user-btn {
+    border: none;
+    background: transparent;
+    padding: 0;
+    margin: 0;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    border-radius: var(--mj-radius-sm);
+}
+
+.top-members-widget__user-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--mj-focus-ring);
 }
 
 .top-members-widget__avatar {

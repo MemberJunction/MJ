@@ -1,8 +1,32 @@
+<mj-page-header-interior [Role]="null" Subtitle="Configure opt-in anonymized telemetry sharing and preview outgoing packages">
+  <div actions>
+    <button mjButton variant="secondary" size="sm" data-action="refresh" [disabled]="IsLoading" (click)="Refresh()">
+      <i class="fa-solid fa-rotate" aria-hidden="true"></i> <span class="mj-action-label">Refresh</span>
+    </button>
+    <button mjButton variant="secondary" size="sm" data-action="preview" [disabled]="!CanPreview" (click)="BuildPreview()">
+      <i class="fa-solid fa-eye" aria-hidden="true"></i> <span class="mj-action-label">{{ IsPreviewing ? 'Building...' : 'Preview' }}</span>
+    </button>
+    @if (Preview) {
+      <button mjButton variant="secondary" size="sm" data-action="copy" (click)="CopyPreview()">
+        <i class="fa-solid fa-copy" aria-hidden="true"></i>
+        @switch (CopyState) {
+          @case ('copied') { Copied }
+          @case ('failed') { Copy failed }
+          @default { Copy }
+        }
+      </button>
+    }
+    <button mjButton variant="primary" size="sm" data-action="save" [disabled]="!CanSave" (click)="Save()">
+      {{ IsSaving ? 'Saving...' : 'Save' }}
+    </button>
+  </div>
+</mj-page-header-interior>
+
 <mj-page-body-interior>
   <div class="ts-page">
     @if (ErrorMessage) {
       <div class="ts-notice ts-notice--error" data-notice="error">
-        <i class="fa-solid fa-circle-exclamation"></i> {{ ErrorMessage }}
+        <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i> {{ ErrorMessage }}
       </div>
     }
 
@@ -13,13 +37,13 @@
     @if (Consent) {
       @if (IsManaged) {
         <div class="ts-notice ts-notice--info" data-notice="managed">
-          <i class="fa-solid fa-lock"></i> MJ Central manages the consent tier of this install.
+          <i class="fa-solid fa-lock" aria-hidden="true"></i> MJ Central manages the consent tier of this install.
         </div>
       }
 
       @if (ShowSchedulerWarning) {
         <div class="ts-notice ts-notice--warning" data-notice="scheduler-off">
-          <i class="fa-solid fa-triangle-exclamation"></i>
+          <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
           Scheduled jobs are off on this server, so nothing is sent. Set scheduledJobs.enabled in mj.config.cjs.
         </div>
       }
@@ -46,17 +70,6 @@
         }
       </div>
 
-      @if (CanSave) {
-        <div class="ts-save-bar">
-          <span class="ts-save-bar__hint">Unsaved consent tier change.</span>
-          <button mjButton variant="primary" size="sm" data-action="save" [disabled]="!CanSave" (click)="Save()">
-            {{ IsSaving ? 'Saving...' : 'Save Consent Tier' }}
-          </button>
-        </div>
-      } @else {
-        <button mjButton variant="primary" size="sm" data-action="save" class="ts-save-hidden" [disabled]="true" (click)="Save()">Save</button>
-      }
-
       <section class="ts-panel">
         <div class="ts-panel__header">
           <div>
@@ -68,26 +81,9 @@
           </div>
           <div class="ts-panel__actions">
             @if (Preview?.allowlistCompliant) {
-              <span class="ts-pill ts-pill--green">
-                <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
+              <mj-badge Tone="success" Variant="subtle" Size="sm" Pill>
                 TelemetrySchemaDsl 100% Compliant
-              </span>
-            }
-            <button mjButton variant="secondary" size="sm" data-action="refresh" [disabled]="IsLoading" (click)="Refresh()">
-              <i class="fa-solid fa-rotate"></i> Refresh
-            </button>
-            <button mjButton variant="secondary" size="sm" data-action="preview" [disabled]="!CanPreview" (click)="BuildPreview()">
-              <i class="fa-solid fa-eye"></i> {{ IsPreviewing ? 'Building...' : 'Preview' }}
-            </button>
-            @if (Preview) {
-              <button mjButton variant="secondary" size="sm" data-action="copy" (click)="CopyPreview()">
-                <i class="fa-solid fa-copy"></i>
-                @switch (CopyState) {
-                  @case ('copied') { Copied }
-                  @case ('failed') { Copy failed }
-                  @default { Copy }
-                }
-              </button>
+              </mj-badge>
             }
           </div>
         </div>

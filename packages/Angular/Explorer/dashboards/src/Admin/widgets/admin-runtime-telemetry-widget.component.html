@@ -10,10 +10,13 @@
         <p class="telemetry-widget__error">{{ ErrorMessage }}</p>
     } @else if (Points.length > 0) {
         <div class="telemetry-widget__chart-wrap">
-            <svg class="telemetry-widget__svg" viewBox="0 0 590 184" preserveAspectRatio="none" role="img" aria-label="Requests and Latency line chart">
-                @for (tick of YTicks; track tick.value) {
-                    <line x1="34" [attr.y1]="tick.y" x2="574" [attr.y2]="tick.y" class="telemetry-widget__gridline" />
-                    <text x="28" [attr.y]="tick.y + 4" text-anchor="end" class="telemetry-widget__axis-text">{{ tick.value }}</text>
+            <svg class="telemetry-widget__svg" viewBox="0 0 600 184" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Requests and Latency dual-axis line chart">
+                @for (tick of RequestYTicks; track $index) {
+                    <line x1="36" [attr.y1]="tick.y" x2="544" [attr.y2]="tick.y" class="telemetry-widget__gridline" />
+                    <text x="30" [attr.y]="tick.y + 4" text-anchor="end" class="telemetry-widget__axis-text">{{ tick.value }}</text>
+                }
+                @for (tick of LatencyYTicks; track $index) {
+                    <text x="550" [attr.y]="tick.y + 4" text-anchor="start" class="telemetry-widget__axis-text">{{ tick.value }}ms</text>
                 }
 
                 @if (LatencyAreaPath) {

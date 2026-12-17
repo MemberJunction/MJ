@@ -1,6 +1,6 @@
 <div class="sc-page">
-  <div class="sc-toolbar" role="toolbar" aria-label="Security Center actions">
-    <div class="sc-toolbar__left">
+  <mj-page-header-interior [Role]="null" AriaLabel="Security Center actions">
+    <div meta class="sc-toolbar__left">
       @if (SelectedEntity; as entity) {
         <span class="sc-toolbar__crumb">
           <span class="sc-toolbar__crumb-muted">Entities / {{ entity.SchemaName }} /</span>
@@ -14,16 +14,16 @@
         <mj-stat-badge Variant="warning" [Count]="PendingCount" Label="unsaved changes"></mj-stat-badge>
       }
     </div>
-    <div class="sc-toolbar__right">
+    <div actions>
       <mj-refresh-button [Loading]="IsSaving" (Clicked)="RefreshAll()"></mj-refresh-button>
       <button mjButton variant="secondary" size="sm" [disabled]="!CanAdminister || PendingCount === 0 || IsSaving" (click)="Discard()">
         Discard
       </button>
       <button mjButton variant="primary" size="sm" [disabled]="!CanAdminister || PendingCount === 0 || IsSaving" (click)="SaveAll()">
-        <i class="fa-solid fa-floppy-disk"></i> Save All…
+        <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> <span class="mj-action-label">Save All…</span>
       </button>
     </div>
-  </div>
+  </mj-page-header-interior>
 
   @if (!CanAdminister) {
     <mj-alert Variant="info" Message="Only an Owner can change access settings. You can browse every entity's rules and simulate access."></mj-alert>

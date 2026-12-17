@@ -6,19 +6,19 @@
     @if (Snapshot; as snap) {
         <div class="ua-panel-bar">
             <div class="ua-panel-toggles" role="group" aria-label="Visible content panels">
-                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowDashboards" (click)="TogglePanel('dashboards')">
+                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowDashboards" [attr.aria-pressed]="ShowDashboards" (click)="TogglePanel('dashboards')">
                     <i class="fa-solid" [class.fa-eye]="ShowDashboards" [class.fa-eye-slash]="!ShowDashboards" aria-hidden="true"></i>
                     Dashboards
                 </button>
-                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowCollections" (click)="TogglePanel('collections')">
+                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowCollections" [attr.aria-pressed]="ShowCollections" (click)="TogglePanel('collections')">
                     <i class="fa-solid" [class.fa-eye]="ShowCollections" [class.fa-eye-slash]="!ShowCollections" aria-hidden="true"></i>
                     Collections
                 </button>
-                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowEntities" (click)="TogglePanel('entities')">
+                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowEntities" [attr.aria-pressed]="ShowEntities" (click)="TogglePanel('entities')">
                     <i class="fa-solid" [class.fa-eye]="ShowEntities" [class.fa-eye-slash]="!ShowEntities" aria-hidden="true"></i>
                     Entities
                 </button>
-                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowRecent" (click)="TogglePanel('recent')">
+                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowRecent" [attr.aria-pressed]="ShowRecent" (click)="TogglePanel('recent')">
                     <i class="fa-solid" [class.fa-eye]="ShowRecent" [class.fa-eye-slash]="!ShowRecent" aria-hidden="true"></i>
                     Recent Activity
                 </button>

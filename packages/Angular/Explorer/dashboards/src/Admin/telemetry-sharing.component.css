@@ -108,6 +108,11 @@
   border-color: var(--mj-border-strong);
 }
 
+.ts-tier-card:focus-within {
+  border-color: var(--mj-brand-primary);
+  box-shadow: var(--mj-focus-ring);
+}
+
 .ts-tier-card--selected {
   border-color: var(--mj-brand-primary);
   background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
