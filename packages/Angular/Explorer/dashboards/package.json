@@ -93,6 +93,10 @@
       "types": "./dist/module.d.ts",
       "default": "./dist/module.js"
     },
+    "./agent-relay-dashboards.module": {
+      "types": "./dist/agent-relay-dashboards.module.d.ts",
+      "default": "./dist/agent-relay-dashboards.module.js"
+    },
     "./pages-dashboards.module": {
       "types": "./dist/pages-dashboards.module.d.ts",
       "default": "./dist/pages-dashboards.module.js"
@@ -185,6 +189,7 @@
     "@memberjunction/ng-map-view": "6.3.0-edge.5",
     "@memberjunction/ng-markdown": "6.3.0-edge.5",
     "@memberjunction/ng-media-player": "6.3.0-edge.5",
+    "@memberjunction/ng-messaging-apps": "6.3.0-edge.5",
     "@memberjunction/ng-notifications": "6.3.0-edge.5",
     "@memberjunction/ng-pages": "6.3.0-edge.5",
     "@memberjunction/ng-query-viewer": "6.3.0-edge.5",

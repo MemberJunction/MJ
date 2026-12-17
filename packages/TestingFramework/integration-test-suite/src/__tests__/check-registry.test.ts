@@ -176,6 +176,7 @@ import { RLSPerformanceChecks } from '../checks/rls-performance.checks';
 import { RLSSecurityPenTestChecks } from '../checks/rls-security-pentest.checks';
 import { RLSTransactionPerfGuardChecks } from '../checks/rls-transaction-perf-guards.checks';
 import { MessagingAdaptersChecks } from '../checks/messaging-adapters.checks';
+import { MessagingAppsChecks } from '../checks/messaging-apps.checks';
 import { UserViewsPlatformChecks } from '../checks/user-views-platform.checks';
 import { ListsAndViewsGraphQLChecks } from '../checks/lists-and-views-graphql.checks';
 import { AIConfigVendorRankingChecks } from '../checks/ai-config-vendor-ranking.checks';
@@ -420,6 +421,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave8-importers-triggers-skip', CanonWave8ImportersTriggersSkipChecks, 3], // W8_1-W8_3 Wave 8 Slices 8.1-8.4: SKOS, Portable Bundles, Ossie 0.1.1, Metric Triggers, Skip Bridge (IT228)
         ['rls-transaction-perf-guards', RLSTransactionPerfGuardChecks, 6], // TPG1-TPG6 Live dual-DB RLS transaction-speed, I/O, plan-cache reuse & cold-compile regression guards (IT233)
         ['messaging-adapters', MessagingAdaptersChecks, 6], // MA1-MA6 UserCache singleton integrity, fail-closed sender resolution, IsDirectlyDiscoverable, AllowedAgentIDs, and live RBAC on @mention & thread affinity (IT236)
+        ['messaging-apps', MessagingAppsChecks, 7], // MA1-MA6 MessagingApps Save field checks, Save -> BuildManifest -> Delete with cascade/credential cleanup, UI-role refusal, duplicate ExternalAppID refusal, Integration-role round trip, System-only DM user conversation persistence + cascade; MA-Slack Save -> BuildManifest -> Delete (IT240)
         ['user-views-platform', UserViewsPlatformChecks, 6], // UVP1-UVP6 PR #7533 ViewTypes & ViewTypeRegistryCore, consolidated apps & UserInfoEngine prefs, FLS pill suppression & SQL gate, Create/List/Update User View CoreActions, ViewerQueryPlanner + GridEditSessionCore, and viewing ComponentSpecs (IT237)
         ['lists-and-views-graphql', ListsAndViewsGraphQLChecks, 6], // LVG1-LVG6 Full-stack GraphQL Lists & User Views: multi-entity view CRUD + RunView + UserViewEngine, Lists/Categories CRUD, List Details management, ComposeLists set ops, MaterializeFromView/ApproveSource rehydration, and cross-user sharing + RLS (IT238)
         ['ai-config-vendor-ranking', AIConfigVendorRankingChecks, 5], // VRF1-VRF5 AI Configuration VendorPreferenceOrder ranking, ParentID inheritance, OverridePinnedVendors, CLI not_installed + 429 quota failover to Cloud API, and effort-agnostic Priority-0 shipped CLI link audit (IT239)
@@ -621,6 +623,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'materialized-entity-read': 2,
         'materialized-read': 3,
         'messaging-adapters': 6,
+        'messaging-apps': 7,
         'metadata-consistency': 8,
         'metadata-payload-client': 3,
         'metadata-sync': 9,
@@ -1122,6 +1125,13 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'livekit-room.LKR1',
         'messaging-adapters.MA5',
         'messaging-adapters.MA6',
+        'messaging-apps.MA-Slack',
+        'messaging-apps.MA1',
+        'messaging-apps.MA2',
+        'messaging-apps.MA3',
+        'messaging-apps.MA4',
+        'messaging-apps.MA5',
+        'messaging-apps.MA6',
         'metadata-sync-push.MSP1',
         'metadata-sync-push.MSP10',
         'metadata-sync-push.MSP11',

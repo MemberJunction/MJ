@@ -27,5 +27,10 @@ webhook:
   urls:
     - http://host.docker.internal:4001/livekit/webhook
 
+token_revocation:
+  # Self-hosted LiveKit disables token revocation by default; enabling it honors revokeTokenTs in
+  # RoomServiceClient.removeParticipant. Default retention (ttl: 11m10s) covers the 300s observer token TTL.
+  enabled: true
+
 logging:
   level: info

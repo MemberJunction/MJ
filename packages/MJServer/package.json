@@ -55,6 +55,10 @@
     "./delete-options-input": {
       "types": "./dist/generic/DeleteOptionsInput.d.ts",
       "default": "./dist/generic/DeleteOptionsInput.js"
+    },
+    "./messaging-app-operations": {
+      "types": "./dist/operations/MessagingAppOperations.d.ts",
+      "default": "./dist/operations/MessagingAppOperations.js"
     }
   },
   "scripts": {
@@ -165,6 +169,7 @@
     "@memberjunction/tag-engine": "6.3.0-edge.5",
     "@memberjunction/tag-engine-base": "6.3.0-edge.5",
     "@memberjunction/task-graph": "6.3.0-edge.5",
+    "@memberjunction/teams-app-manifest": "6.3.0-edge.5",
     "@memberjunction/templates": "6.3.0-edge.5",
     "@memberjunction/testing-engine": "6.3.0-edge.5",
     "@memberjunction/testing-engine-base": "6.3.0-edge.5",

@@ -60,3 +60,20 @@ Exported from `@memberjunction/ng-livekit-room`, `<mj-meeting-replay>` (`MJMeeti
   - When installed, loads upcoming BizApps meetings via `RunView` (`ResultType: 'simple'`), merges them with Core `MJ: Meetings`, and deduplicates by `CoreMeetingID === coreMeeting.ID` (with `VideoMeetingID` fallback for legacy rows) so no duplicate meeting tiles appear.
   - Exposes 1-click **Open Business Meeting** (via `NavigationService.OpenEntityRecord`) and 1-click **Save to BizApps Meetings** for ad-hoc Core MJ Meet calls.
 - **Mobile Responsiveness (`< 768px`)**: Stacked mobile layout and tab bar enforcing `>= 44px` interactive touch targets (`min-height: 44px; min-width: 44px`) with zero horizontal overflow at `390x844`.
+
+## 5. MJ Meet 2.0 Surface Gallery
+
+Real screenshots of the polished MJ Meet 2.0 surfaces (captured with synthetic demo data across Light and Dark themes):
+
+### Meet Home — Today's Agenda & Recent Meeting Memory
+![MJ Meet Home](assets/meet-polish/after-meetings-dark.png)
+
+### Pre-Join Green Room — Device Check & AI Co-Host Setup
+![MJ Meet Green Room](assets/meet-polish/after-greenroom-dark.png)
+
+### Live Stage (Focus Mode) & Coordinated `People & AI` Drawer
+![MJ Meet Live Stage and People & AI Drawer](assets/meet-polish/after-people-drawer-dark.png)
+
+### Expandable Studio Whiteboard — Live AI Context & Artifact Persistence
+![MJ Meet Studio Whiteboard](assets/meet-polish/after-whiteboard-light.png)
+

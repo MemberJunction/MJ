@@ -196,18 +196,6 @@ export function ResolveRecordingContentType(egress: EgressRecordingResult): stri
 }
 
 /**
- * Registers a completed LiveKit egress recording (composite, audio-only, or per-track) into MJStorage
- * (`MJ: Files`), returning `RecordingFileID`. Optionally resolves/stamps an associated `MJ: Conversations`
- * row when `options.ConversationID` or `options.ResolveMeetingConversation` is provided.
- *
- * Best-effort — never throws; returns a failure result with a clear message instead.
- *
- * @param egress The completed egress result (must carry a non-empty `OutputLocation`).
- * @param contextUser The authenticated user (for DB writes + credential access).
- * @param provider The metadata provider servicing this request.
- * @param options Optional storage overrides and conversation-stamping behavior.
- */
-/**
  * Returns true when `egress` represents a LiveKit per-track / track-composite egress (as opposed to a
  * room-composite egress, including Meet's `RecordingMode: 'PerTrack'` room-composite recordings).
  */
@@ -221,6 +209,18 @@ function isTrackEgressRecording(egress: EgressRecordingResult): boolean {
   return Boolean(egress.TrackID && egress.TrackID.trim() !== '');
 }
 
+/**
+ * Registers a completed LiveKit egress recording (composite, audio-only, or per-track) into MJStorage
+ * (`MJ: Files`), returning `RecordingFileID`. Optionally resolves/stamps an associated `MJ: Conversations`
+ * row when `options.ConversationID` or `options.ResolveMeetingConversation` is provided.
+ *
+ * Best-effort — never throws; returns a failure result with a clear message instead.
+ *
+ * @param egress The completed egress result (must carry a non-empty `OutputLocation`).
+ * @param contextUser The authenticated user (for DB writes + credential access).
+ * @param provider The metadata provider servicing this request.
+ * @param options Optional storage overrides and conversation-stamping behavior.
+ */
 export async function RegisterEgressRecordingFile(
   egress: EgressRecordingResult,
   contextUser: UserInfo,

@@ -178,6 +178,25 @@ describe('PagesResourceComponent (DOM)', () => {
         expect(Query(fixture, 'mj-page-domains-panel')).not.toBeNull();
     });
 
+    it('M10: a Home widget deep link (page + compose + cleared variant) opens Compose with no stale preview variant', async () => {
+        const { fixture, component } = await render({ page: PAGE_ID, panel: 'domains', variant: 'B' });
+        expect(component.PreviewVariantKey).toBe('B');
+        const access = component as object as { OnQueryParamsChanged(p: Record<string, string>, s: 'popstate' | 'deeplink'): void };
+        // The string-only OpenNavItem path delivers the removal as an empty value; SwitchToApp drops the key.
+        access.OnQueryParamsChanged({ page: OTHER_PAGE_ID, panel: 'compose', variant: '' }, 'popstate');
+        await settle(fixture);
+        expect(component.SelectedPageID).toBe(OTHER_PAGE_ID);
+        expect(component.ActivePanel).toBe('compose');
+        expect(component.PreviewVariantKey).toBeNull();
+        expect(workspaceOf(fixture).PreviewVariantKey).toBeNull();
+    });
+
+    it('M10: the same deep link applies on first mount', async () => {
+        const { component } = await render({ page: PAGE_ID, panel: 'compose', variant: '' });
+        expect(component.ActivePanel).toBe('compose');
+        expect(component.PreviewVariantKey).toBeNull();
+    });
+
     it('restores the last page from UserInfoEngine and writes selection back to the URL + preference (never Storage)', async () => {
         const getItem = vi.spyOn(Storage.prototype, 'getItem');
         const setItem = vi.spyOn(Storage.prototype, 'setItem');

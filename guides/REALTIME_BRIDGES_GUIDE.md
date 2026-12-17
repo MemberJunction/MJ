@@ -1005,21 +1005,32 @@ intervene (**whisper** or **barge**) without coupling core packages to contact-c
 
 1. **Hidden observer tokens (`LiveKitTokenService`)** — `LiveKitTokenRole` includes `'observer'`.
    `MintObserverToken(roomName, identity, name, options?: MintObserverTokenOptions)` (and
-   `MintTokenParams.Hidden`) maps `Hidden` onto LiveKit `VideoGrant.hidden` and defaults observer tokens to
-   `CanPublish: false` and `CanPublishData: false` unless explicitly promoted. Token metadata uses typed
-   `TokenMetadataMap` / `TokenMetadataValue` records.
+   `MintTokenParams.Hidden`) maps `Hidden` onto LiveKit `VideoGrant.hidden`, defaults observer tokens to
+   `CanPublish: false`, `CanPublishData: false`, and a short 300-second TTL (`DEFAULT_OBSERVER_TTL_SECONDS`,
+   overridable via `TtlSeconds`), and uses typed `TokenMetadataMap` / `TokenMetadataValue` metadata records.
+   When removing an observer, pass `{ RevokeToken: true }` (or an explicit non-negative `RevokeTokenTs`) to
+   `LiveKitParticipantService.RemoveParticipant` so LiveKit receives a `revokeTokenTs` cutoff.
+   - **Self-hosted LiveKit server configuration:** LiveKit disables token revocation by default and ignores
+     `revokeTokenTs` while still returning success unless `token_revocation: { enabled: true }` is set in the
+     LiveKit server YAML (enabled in `docker/livekit/livekit.yaml` for local dev). LiveKit's default
+     `token_revocation.ttl` of `11m10s` covers the 300-second observer TTL; raise `token_revocation.ttl` if
+     you mint longer-lived tokens. `RevokeTokenTs` must also be within 60 seconds of LiveKit server time or
+     LiveKit rejects the removal without disconnecting the participant.
 2. **Fail-closed observer authorization (`RoomAuthorizationService`)** — Downstream applications register an
    authorization policy with `RegisterObserverAuthorizer(fn)` and evaluate `'observe' | 'whisper' | 'barge'`
    requests via `AuthorizeRoomObservation(roomName, user, options?: AuthorizeRoomObservationOptions)`
    (`RoomObservationAuthContext`, `RoomObservationAuthorizationResult`, `RoomObservationGrantedPermissions`).
    When no authorizer is registered, `AuthorizeRoomObservation` **fails closed**.
 3. **Permission elevation & feature-gated track subscriptions (`LiveKitParticipantService`)**:
-   - `UpdateParticipantPermissions(UpdateParticipantPermissionsParams)` performs a read-merge-write
-     (`getParticipant`, falling back to `listParticipants`; failing closed if current permissions cannot
-     be read) and sends the full merged `ParticipantPermission` set to LiveKit's atomic
-     `updateParticipant` API so omitted flags (`canSubscribe`, `hidden`, etc.) are never zeroed — for
-     example promoting a silent observer to barge (`CanPublish: true, Hidden: false`) or demoting back
-     to silent observation (`CanPublish: false, Hidden: true`).
+   - `UpdateParticipantPermissions(UpdateParticipantPermissionsParams)` serializes concurrent calls per
+     `(roomName, identity)` across `LiveKitParticipantService` instances within a server process, performs a
+     read-merge-write (`getParticipant`, falling back to `listParticipants`; failing closed if current
+     permissions cannot be read), and sends the full
+     cloned `ParticipantPermission` set to LiveKit's atomic `updateParticipant` API so omitted flags
+     (`canSubscribe`, `hidden`, `recorder`, `agent`, etc.) are never zeroed. Promoting a silent observer to
+     **barge** requires `Hidden: false` alongside `CanPublish: true` (LiveKit does not deliver audio from a
+     hidden publisher to other participants), and an empty `CanPublishSources` array permits **any** source,
+     not none. Demoting back to silent observation sets `{ CanPublish: false, Hidden: true }`.
    - `UpdateTrackSubscriptions(UpdateTrackSubscriptionsParams)` wraps `RoomServiceClient.updateSubscriptions`
      to control per-track delivery (`Subscribe: true | false`) and **fails closed by default**
      (`EnableSipWhisper: false`, opt-in only via `LIVEKIT_ENABLE_SIP_WHISPER === 'true'`) for SIP

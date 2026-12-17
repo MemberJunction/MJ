@@ -37,6 +37,9 @@ export type TokenMetadataMap = Record<string, TokenMetadataValue>;
 /** The role a minted token grants, stamped into participant metadata for UI role resolution. */
 export type LiveKitTokenRole = 'host' | 'agent' | 'participant' | 'observer';
 
+/** Default observer token lifetime in seconds (5 minutes). */
+export const DEFAULT_OBSERVER_TTL_SECONDS = 300;
+
 /** Options for {@link LiveKitTokenService.MintObserverToken}. */
 export interface MintObserverTokenOptions {
   /** Whether the observer is hidden from other room participants (`VideoGrant.hidden`). Default: `true`. */
@@ -45,7 +48,7 @@ export interface MintObserverTokenOptions {
   CanPublish?: boolean;
   /** Whether the observer may publish data-channel messages initially. Default: `false`. */
   CanPublishData?: boolean;
-  /** Token lifetime in seconds. Default: `3600`. */
+  /** Token lifetime in seconds. Default: `300` ({@link DEFAULT_OBSERVER_TTL_SECONDS}). */
   TtlSeconds?: number;
   /** Extra metadata merged into the participant metadata JSON. */
   Metadata?: TokenMetadataMap;
@@ -251,7 +254,7 @@ export class LiveKitTokenService {
       Hidden: options?.Hidden ?? true,
       CanPublish: options?.CanPublish ?? false,
       CanPublishData: options?.CanPublishData ?? false,
-      TtlSeconds: options?.TtlSeconds,
+      TtlSeconds: options?.TtlSeconds ?? DEFAULT_OBSERVER_TTL_SECONDS,
       Metadata: options?.Metadata,
       Attributes: options?.Attributes,
     });

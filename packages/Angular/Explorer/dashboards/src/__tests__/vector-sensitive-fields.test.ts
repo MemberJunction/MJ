@@ -315,13 +315,13 @@ describe('calibration against MJ core entity field names', () => {
     });
 
     it('drops the whole `tin`-as-substring collision set, derived from the fixture', () => {
-        // `t-i-n` is a substring of ordinary English, so this set is large (43 fields) and
-        // contains no tax identifier at all. Two members are still refused, each on its own
-        // merits, not by `tin`: `RoutingOrder` by `routing`, and `ResultingPayloadHash`
-        // (MJ: Agent Decision Logs) by the deliberately broad `hash`.
+        // `t-i-n` is a substring of ordinary English, so this set is large (43+ fields) and
+        // contains no tax identifier at all. Three members are still refused, each on its own
+        // merits, not by `tin`: `RoutingMode` and `RoutingOrder` by `routing`, and
+        // `ResultingPayloadHash` (MJ: Agent Decision Logs) by the deliberately broad `hash`.
         const collisions = FIELDS.filter((f) => normalizedForFixture(f).includes('tin'));
         expect(collisions.length).toBeGreaterThanOrEqual(40);
-        expect(collisions.filter((f) => IsSensitiveFieldName(f))).toEqual(['ResultingPayloadHash', 'RoutingOrder']);
+        expect(collisions.filter((f) => IsSensitiveFieldName(f))).toEqual(['ResultingPayloadHash', 'RoutingMode', 'RoutingOrder']);
     });
 
     it('accepts every plural `Tokens` field, because a count is not a secret', () => {
@@ -398,11 +398,14 @@ describe('calibration against MJ core entity field names', () => {
         // (`MJ: Meetings.PasscodeHash` and `MJ: Meeting Waiting Room Entries.SessionNonceHash`,
         // both matching `hash`), both of which genuinely MUST be refused from vector embeddings.
         //
-        // Raised to 92 for `MJ: Tours.RunInAuthenticatedHosts` (matches `auth` inside `Authenticated`:
+        // Raised to 92 for `MJ: Messaging Apps.RoutingMode` (matches `routing`); not a secret,
+        // counted here rather than exempted.
+        //
+        // Raised to 93 for `MJ: Tours.RunInAuthenticatedHosts` (matches `auth` inside `Authenticated`:
         // a boolean flag governing whether a guided tour runs in MJ-authenticated hosts, not a credential).
         const refused = FIELDS.filter((f) => IsSensitiveFieldName(f));
         expect(refused.length).toBeGreaterThanOrEqual(30);
-        expect(refused.length).toBeLessThanOrEqual(92);
+        expect(refused.length).toBeLessThanOrEqual(93);
         // And as a rate, so the bracket keeps its meaning if the fixture doubles in size.
         // 40/2111 is 1.9%; 3% leaves room for real additions and none for a broad one.
         expect(refused.length / FIELDS.length).toBeLessThan(0.03);

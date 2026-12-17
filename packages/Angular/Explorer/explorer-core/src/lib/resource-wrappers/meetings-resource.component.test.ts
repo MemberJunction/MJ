@@ -60,6 +60,7 @@ vi.mock('./meet-model-voice-access', () => ({
 vi.mock('@angular/core', () => ({
   Component: () => (target: Function) => target,
   Input: () => () => undefined,
+  HostListener: () => () => undefined,
   OnInit: class {},
   inject: vi.fn((token: { name?: string }) => {
     if (token?.name === 'NavigationService') {
@@ -1581,6 +1582,108 @@ describe('MeetingsResource', () => {
     });
 
     describe('deep links and shared links (M5)', () => {
+      it('a meetingId deep link that cannot be opened falls back to the list AND loads the real meetings', async () => {
+        mockGetMeeting.mockResolvedValueOnce(null);
+        mockMyMeetings.mockClear();
+        Reflect.set(resource, 'GetQueryParams', () => ({ meetingId: 'mtg-missing' }));
+        resource.ngOnInit();
+        await new Promise((r) => setTimeout(r, 10));
+        expect(mockGetMeeting).toHaveBeenCalledWith('mtg-missing');
+        expect(resource.Phase).toBe('list');
+        expect(mockMyMeetings).toHaveBeenCalled();
+      });
+
+      it('an ended-meeting deep link falls back to the list and loads the real meetings', async () => {
+        mockGetMeeting.mockResolvedValueOnce({ ...sampleMeeting, Status: 'Ended' });
+        mockMyMeetings.mockClear();
+        Reflect.set(resource, 'GetQueryParams', () => ({ meetingId: 'mtg-ended' }));
+        resource.ngOnInit();
+        await new Promise((r) => setTimeout(r, 10));
+        expect(resource.Phase).toBe('list');
+        expect(mockMyMeetings).toHaveBeenCalled();
+      });
+
+      it('a joinCode deep link that fails falls back to the list and loads the real meetings', async () => {
+        mockResolveGuestMeetingPreview.mockResolvedValueOnce({ Success: false, ErrorMessage: 'No such code' });
+        mockMyMeetings.mockClear();
+        Reflect.set(resource, 'GetQueryParams', () => ({ joinCode: 'NOPE' }));
+        resource.ngOnInit();
+        await new Promise((r) => setTimeout(r, 10));
+        expect(resource.Phase).toBe('list');
+        expect(resource.JoinError).toContain('No such code');
+        expect(mockMyMeetings).toHaveBeenCalled();
+      });
+
+      describe('a LATER query-param navigation in a tab that started in a recap (the list was never loaded)', () => {
+        const startInRecap = async (): Promise<void> => {
+          mockGetMeeting.mockResolvedValueOnce({ ...sampleMeeting, Status: 'Ended', TranscriptID: 'tr-1' });
+          Reflect.set(resource, 'GetQueryParams', () => ({ phase: 'replay', meetingId: 'mtg-100' }));
+          resource.ngOnInit();
+          await new Promise((r) => setTimeout(r, 10));
+          expect(resource.Phase).toBe('replay');
+          expect(resource.ActiveMeeting?.ID).toBe('mtg-100');
+          expect(mockMyMeetings).not.toHaveBeenCalled();
+        };
+        const navigate = async (params: Record<string, string>): Promise<void> => {
+          Reflect.apply(Reflect.get(resource, 'OnQueryParamsChanged') as (p: Record<string, string>, s: string) => void, resource, [params, 'popstate']);
+          await new Promise((r) => setTimeout(r, 10));
+        };
+
+        beforeEach(() => {
+          mockMyMeetings.mockClear();
+        });
+
+        it('an unknown meetingId clears the stale recap, returns to the list, and loads the real meetings', async () => {
+          await startInRecap();
+          mockGetMeeting.mockResolvedValueOnce(null);
+          await navigate({ meetingId: 'mtg-unknown', phase: 'replay' });
+          expect(mockGetMeeting).toHaveBeenLastCalledWith('mtg-unknown');
+          expect(resource.ActiveMeeting).toBeNull();
+          expect(resource.Phase).toBe('list');
+          expect(mockMyMeetings).toHaveBeenCalledTimes(1);
+        });
+
+        it('a meetingId whose lookup throws falls back the same way', async () => {
+          await startInRecap();
+          mockGetMeeting.mockRejectedValueOnce(new Error('network down'));
+          await navigate({ meetingId: 'mtg-broken' });
+          expect(resource.ActiveMeeting).toBeNull();
+          expect(resource.Phase).toBe('list');
+          expect(mockMyMeetings).toHaveBeenCalledTimes(1);
+        });
+
+        it('an invalid joinCode clears the stale recap, shows the reason on the list, and loads the real meetings', async () => {
+          await startInRecap();
+          mockResolveGuestMeetingPreview.mockResolvedValueOnce({ Success: false, ErrorMessage: 'No such code' });
+          await navigate({ joinCode: 'NOPE' });
+          expect(resource.ActiveMeeting).toBeNull();
+          expect(resource.Phase).toBe('list');
+          expect(resource.JoinError).toBe('No such code');
+          expect(mockMyMeetings).toHaveBeenCalledTimes(1);
+        });
+
+        it('does not reload the list when it was already loaded', async () => {
+          await startInRecap();
+          await resource.LoadMeetHomeData();
+          mockMyMeetings.mockClear();
+          mockGetMeeting.mockResolvedValueOnce(null);
+          await navigate({ meetingId: 'mtg-unknown' });
+          expect(resource.Phase).toBe('list');
+          expect(resource.ActiveMeeting).toBeNull();
+          expect(mockMyMeetings).not.toHaveBeenCalled();
+        });
+      });
+
+      it('a deep link that opens a meeting does not also load the list', async () => {
+        mockGetMeeting.mockResolvedValueOnce({ ...sampleMeeting, HostUserID: 'USER-HOST' });
+        mockMyMeetings.mockClear();
+        Reflect.set(resource, 'GetQueryParams', () => ({ phase: 'replay', meetingId: 'mtg-100' }));
+        resource.ngOnInit();
+        await new Promise((r) => setTimeout(r, 10));
+        expect(resource.Phase).toBe('replay');
+        expect(mockMyMeetings).not.toHaveBeenCalled();
+      });
+
       it('phase=schedule&meetingId opens the Edit form, not the Green Room', async () => {
         mockGetMeeting.mockResolvedValueOnce({ ...sampleMeeting, HostUserID: 'USER-HOST' });
         Reflect.set(resource, 'GetQueryParams', () => ({ phase: 'schedule', meetingId: 'mtg-100' }));
@@ -1791,6 +1894,59 @@ describe('MeetingsResource', () => {
         expect(resource.OpenOverflowKey).toBeNull();
         const source = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'meetings-resource.component.ts'), 'utf8');
         expect(source.match(/data-testid="meet-save-to-bizapps-btn"/g)).toHaveLength(1);
+      });
+
+      it('dismisses the open row overflow menu on an outside click or Escape', async () => {
+        await resource.LoadMeetHomeData();
+        const key = resource.UnifiedMeetings[0].Key;
+        resource.ToggleOverflow(key);
+        expect(resource.OpenOverflowKey).toBe(key);
+        resource.OnDocumentClick();
+        expect(resource.OpenOverflowKey).toBeNull();
+
+        resource.ToggleOverflow(key);
+        mockMarkForCheck.mockClear();
+        resource.OnDocumentEscape();
+        expect(resource.OpenOverflowKey).toBeNull();
+        expect(mockMarkForCheck).toHaveBeenCalled();
+
+        // Nothing open: dismissal is a no-op (no extra change detection on every document click).
+        mockMarkForCheck.mockClear();
+        resource.OnDocumentClick();
+        expect(mockMarkForCheck).not.toHaveBeenCalled();
+      });
+
+      it('wires the dismiss listeners and keeps trigger/menu clicks from reaching them (template contract)', () => {
+        const source = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'meetings-resource.component.ts'), 'utf8');
+        expect(source).toContain("@HostListener('document:click')");
+        expect(source).toContain("@HostListener('document:keydown.escape')");
+        expect(source).toContain('(click)="$event.stopPropagation(); ToggleOverflow(key)"');
+        expect(source).toMatch(/class="mj-mtg-overflow__menu"[^>]*\(click\)="\$event\.stopPropagation\(\)"/);
+        const item = source.slice(source.indexOf('.mj-mtg-overflow__item {'));
+        expect(item.slice(0, item.indexOf('}'))).toContain('white-space: nowrap');
+      });
+
+      it('lays Recent Meeting Memory out as two-row cards in the narrow column, keeping Library rows horizontal', () => {
+        const source = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'meetings-resource.component.ts'), 'utf8');
+        expect(source).toContain('class="mj-mtg-rows mj-mtg-rows--compact" data-testid="meet-recent-memory-rows"');
+        // Only the home side column is compact: the Library list keeps the plain horizontal rows.
+        expect(source.match(/mj-mtg-rows--compact"/g)).toHaveLength(1);
+        const rule = (selector: string) => {
+          const at = source.indexOf(`${selector} {`);
+          expect(at, selector).toBeGreaterThanOrEqual(0);
+          return source.slice(at, source.indexOf('}', at));
+        };
+        expect(rule('.mj-mtg-rows--compact .mj-mtg-row--memory')).toContain('flex-wrap: wrap');
+        expect(rule('.mj-mtg-rows--compact .mj-mtg-row--memory .mj-mtg-row__meta')).toContain('white-space: nowrap');
+        expect(rule('.mj-mtg-rows--compact .mj-mtg-row--memory::after')).toContain('flex-basis: 100%');
+        // Row edges stay visible in the dark theme.
+        expect(rule('.mj-mtg-row')).toContain('border: 1px solid var(--mj-border-default)');
+        // Back buttons align with the centered Schedule card and Green Room on ultrawide screens.
+        expect(source).toContain('mj-mtg-resource-wrapper mj-mtg-resource-wrapper--schedule');
+        expect(source).toContain('mj-mtg-resource-wrapper mj-mtg-resource-wrapper--lobby');
+        expect(rule('.mj-mtg-resource-wrapper--schedule')).toContain('max-width: calc(680px + 2 * var(--mj-space-5, 24px))');
+        // Meet-scoped secondary buttons: card-toned in both themes, via the directive's public properties.
+        expect(source).toContain('--mj-button-secondary-bg: var(--mj-bg-surface-card)');
       });
 
       it('lets only the host or a co-host edit a scheduled meeting', () => {
