@@ -14,3 +14,4 @@ export * from './library-dependency';
 export * from './component-events';
 export * from './widget-host';
 export * from './update-host-adapter';
+export * from './os-notification-host-adapter';
