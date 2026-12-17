@@ -445,10 +445,11 @@ describe('test.yml — failed-job re-run cache fallback', () => {
         }
     });
 
-    it('cleanup always deletes the run-scoped turbo cache so red PR runs never orphan ~3 GB entries', () => {
+    it('cleanup deletes the run-scoped cache on red runs and leaves the shared seed alone', () => {
         const delStep = readJobSteps('cleanup').find((s) => s.name === 'Delete the run-scoped turbo cache');
         expect(delStep).toBeDefined();
-        expect(delStep.body.join('\n')).not.toMatch(/^\s*if:/m);
+        expect(delStep.body.join('\n')).toMatch(/^ +if: needs.build.outputs.handoff == ''$/m);
+        expect(delStep.body.join('\n')).toContain('CACHE_KEY: turbo-run-');
     });
 });
 
@@ -786,5 +787,60 @@ describe('Area 1 CI bug fixes and cache hygiene', () => {
     it('changes.yml runs validate-migration-filenames.sh on PRs with migrations', () => {
         const changesYml = readFileSync(join(REPO_ROOT, '.github/workflows/changes.yml'), 'utf8');
         expect(changesYml).toMatch(/\.\/\.github\/scripts\/validate-migration-filenames\.sh/);
+    });
+});
+
+describe('build cache lifetime and isolation', () => {
+    const steps = readJobSteps('build');
+    const body = name => steps.find(s => s.name === name).body.join('\n');
+    const position = name => steps.findIndex(s => s.name === name);
+
+    it('keeps the trusted cold-test estimate separate from optional PR build hits', () => {
+        const order = [
+            'Restore turbo build cache', 'Snapshot next build hashes', 'Restore prior PR builds',
+            'Build', 'Class-registration manifest freshness gate', 'Stage incremental PR builds',
+            'Save incremental PR builds', 'Plan test shards',
+        ].map(position);
+        expect(order.every((p, i) => p >= 0 && (!i || order[i-1] < p))).toBe(true);
+        expect(body('Restore turbo build cache')).toContain('github.event.pull_request.base.sha || github.sha');
+        expect(body('Snapshot next build hashes')).toContain('restored-builds.txt');
+        expect(body('Build')).toContain("TURBO_RUN_SUMMARY: 'true'");
+        expect(body('Plan test shards')).toContain('--restored-builds="$RUNNER_TEMP/restored-builds.txt"');
+        expect(body('Restore prior PR builds')).toContain("if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository");
+        expect(body('Stage incremental PR builds')).toContain("if: steps.pr_build.outcome == 'success'");
+        expect(body('Save incremental PR builds')).toContain("if: steps.pr_stage.outputs.save == 'true'");
+        const action = readFileSync(join(REPO_ROOT, '.github/actions/restore-pr-build-cache/action.yml'), 'utf8');
+        expect(action).toContain('turbo-pr-build-v1-$PR_NUMBER-$RUNNER_OS-$RUNNER_ARCH-');
+        expect(action).toContain('github.event.pull_request.number');
+        for (const yaml of [action, body('Save incremental PR builds')]) {
+            expect(yaml).toContain('path: ${{ runner.temp }}/pr-build-cache');
+            expect(yaml).not.toContain('path: .turbo/cache');
+        }
+    });
+
+    it('publishes only validated next builds before planning and reuses that upload for both consumers', () => {
+        expect(body('Index next build seed')).toContain("if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref_name == 'next'");
+        expect(position('Index next build seed')).toBeGreaterThan(position('Class-registration manifest freshness gate'));
+        expect(body('Save turbo build cache')).toContain("if: steps.seed-index.outputs.ready == 'true'");
+        expect(position('Save turbo build cache')).toBeLessThan(position('Plan test shards'));
+        expect(body('Save turbo cache for the test shards')).toContain("if: steps.publish.outcome != 'success'");
+        for (const job of ['test', 'esm-guard']) {
+            const restore = readJobSteps(job).find(s => s.name === "Restore the build job's turbo cache");
+            expect(restore.body.join('\n')).toContain("needs.build.outputs.handoff || format('turbo-run-{0}-{1}'");
+        }
+    });
+
+    it('prunes only superseded PR deltas and the oldest excess PRs in the new namespace', () => {
+        const cleanup = readJobSteps('cleanup').find(s => s.name === 'Prune old turbo-v1 seed caches').body.join('\n');
+        expect(cleanup).toContain("&& github.ref_name == 'next'");
+        const filter = cleanup.split("--argjson keep \"$KEEP\" '")[1].split("' /tmp/caches.json")[0];
+        const pr = (n, id) => ({ ref: `refs/pull/${n}/merge`, key: 'turbo-pr-build-v1-' + n + '-' + id,
+            id, created_at: String(id), size_in_bytes: 42 });
+        const caches = [pr(1, 1), pr(2, 2), pr(2, 3), pr(3, 4),
+            { ...pr(4, 5), key: 'turbo-v1-Linux-next' }, { ...pr(5, 6), ref: 'refs/heads/next' }];
+        const result = spawnSync('jq', ['-r', '--arg', 'p', 'turbo-pr-build-v1-', '--argjson', 'keep', '2', filter],
+            { encoding: 'utf8', input: JSON.stringify([{ actions_caches: caches }]) });
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout.trim().split('\n')).toEqual(['1 42', '2 42']);
     });
 });

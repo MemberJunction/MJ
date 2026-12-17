@@ -119,6 +119,33 @@ In a sample of 170 PR unit workflows and 27 pushes over approximately 24 hours, 
 
 Keep merges independent. Before introducing an extra cache publication, measure the time it becomes available, effective cache hits, runner time and transfer cost across multiple overlapping merges. Preserve type checks and the existing verified cache fallback.
 
+## Incremental builds across revisions
+
+The unit build and the integration build planner prefer the seed for the PR's base commit and fall back to the latest available seed. After both manifest gates pass, a full `next` build publishes the current Turbo build archives and their index before planning the test shards. Workers on that push reuse the same upload. Other runs keep the run-scoped handoff and its retry fallback. On [a representative push](https://github.com/MemberJunction/MJ/actions/runs/49934505128/job/153906435167) the old order spent 27 seconds between manifest verification and the start of seed upload. Earlier publication cannot help PRs that already started compiling.
+
+On same-repository PRs, the [restore action](../../../.github/actions/restore-pr-build-cache/action.yml) adds a small cache from the last build of that PR. The shared integration producer can use it too. Only the unit build writes it. Each successful Turbo build phase contributes complete archive and metadata pairs under their original hashes. The [helper](../../../.github/scripts/pr-build-cache.mjs) checks a digest on restore, never overwrites the base, and leaves test and spec results out. A cold build remains the fallback. The shard planner still estimates cold tests using the original base seed alone.
+
+- The key separates PR, platform, Node version, setup and root tools. The task hash handles package and dependency changes. No PR gets remote-cache write credentials.
+- The PR cache retains up to 64 MiB, prioritizing prior compile time per byte. It skips empty and unchanged uploads. The next cleanup keeps one entry per PR for the ten most recently updated PRs. Older PRs can fall back to the shared seed. The 640 MiB budget applies after successful cleanup. Concurrent runs can temporarily exceed it.
+- The build summary reports reused hashes, eligible hashes and bytes staged. Compare the first and subsequent pushes of a PR with comparable changes. Check the slowest workflow, total job seconds and transfer time separately. A task hit outside the critical path can save compute without shortening the PR.
+
+### Controlled replay
+
+Across two revisions of #7817 ([earlier](https://github.com/MemberJunction/MJ/actions/runs/49927671377/job/153882749244), [later](https://github.com/MemberJunction/MJ/actions/runs/49937185664/job/153915675246)), 62 of 327 first-phase misses had the same package and hash as an earlier compilation. We used those package names to model a repeat push on `0249f1769d`. Its standard first phase included 61 of them. The other 310 archives were available in both conditions. We cleared generated outputs for those 61 packages between builds and verified the graph and hashes for all 371 tasks. The sequence was base, incremental, incremental, base.
+
+| Local first phase | Reused | Seconds | Extra cache |
+| --- | ---: | ---: | ---: |
+| Base only | 310/371 | 25.26, 14.80 | 0 |
+| Base plus PR archives | 371/371 | 4.51, 4.24 | 6.82 MiB |
+
+The digest of the 3,091 output files in those 61 packages matched across all four runs. Timings include local validation and copying. They exclude network transfer, installation, postbuild and tests. These runs measure a controlled local case. They cannot predict a full PR's bill or speedup.
+
+### Compiler state experiment
+
+Run `node .github/scripts/ci-compiler-reuse.mjs 3` after installation. This uses temporary copies of MJGlobal and SQLDialect to change an upstream implementation while keeping its declarations stable, then removes an export to verify downstream errors. In three trials the median downstream compile took 698 ms with a complete prior output directory vs 1,067 ms clean. The experiment excludes the cost of restoring the directory.
+
+A separate local check of 13 plain TypeScript packages matched 5,113 outputs. In three deliberately damaged copies, a compiler with a prior build-info file exited successfully despite missing, modified and obsolete outputs. Leave `^build` and test hashes intact. Before enabling compiler-state reuse in a gate, require a verified full output inventory, identical local inputs and configuration, and an empty destination on any mismatch. Continue running the real compiler and compare clean outputs and diagnostic results under dependency changes.
+
 ## Local verification
 
 ```sh
