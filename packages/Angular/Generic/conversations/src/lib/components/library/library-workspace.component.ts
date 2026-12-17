@@ -11,7 +11,7 @@ import {
 } from '@angular/core';
 import { Subject } from 'rxjs';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { CompositeKey, IRunViewProvider, LogError, RunView, RunViewParams, UserInfo } from '@memberjunction/core';
+import { CompositeKey, LogError, RunView, RunViewParams, UserInfo } from '@memberjunction/core';
 import {
   ArtifactMetadataEngine,
   ArtifactPermissionEngine,
@@ -73,41 +73,24 @@ import {
   LibraryUnifiedScope,
   LibraryWorkspaceState,
 } from './library.models';
-
-interface VersionSummaryRow {
-  ID: string;
-  ArtifactID: string;
-  VersionNumber: number;
-  Name: string | null;
-  Description: string | null;
-  ContentMode: MJArtifactVersionEntity['ContentMode'];
-  MimeType: string | null;
-  FileName: string | null;
-  Configuration?: string | null;
-  __mj_UpdatedAt: Date | string;
-}
-
-interface CollectionArtifactLinkRow {
-  ID: string;
-  CollectionID: string;
-  ArtifactVersionID: string;
-  Sequence: number | null;
-}
-
-type ArtifactPermissionSummaryRow = Pick<
-  MJArtifactPermissionEntity,
-  | 'ID'
-  | 'ArtifactID'
-  | 'UserID'
-  | 'User'
-  | 'SharedByUserID'
-  | 'SharedByUser'
-  | 'CanRead'
-  | 'CanEdit'
-  | 'CanShare'
-  | 'CanDelete'
-  | '__mj_CreatedAt'
->;
+import {
+  DEFAULT_LIBRARY_PAGE_SIZE,
+  MAX_COLLECTION_ANCESTRY_DEPTH,
+  VersionSummaryRow,
+  ArtifactPermissionSummaryRow,
+  EnvironmentScopedArtifactIdRow,
+  ScopedWorkspaceRecords,
+  VERSION_SUMMARY_FIELDS,
+  ARTIFACT_PERMISSION_SUMMARY_FIELDS,
+  AssertRunViewsSucceeded,
+  LoadLibraryFirstPage,
+  BuildScopedArtifactVersionQueries,
+  ChunkIds,
+  UniqueIds,
+  DedupeEntitiesById,
+  SqlUuidInList,
+} from './library-workspace-data';
+import { LibraryPrefetchService } from './library-prefetch.service';
 
 interface ConversationShareSummaryRow {
   ID: string;
@@ -133,28 +116,7 @@ interface SharedConversationRow {
   __mj_UpdatedAt: Date | string;
 }
 
-interface EnvironmentScopedArtifactIdRow {
-  ID: string;
-  EnvironmentID?: string | null;
-  UserID?: string | null;
-}
-
-interface ScopedWorkspaceRecords {
-  artifacts: MJArtifactEntity[];
-  versions: VersionSummaryRow[];
-  collections: MJCollectionEntity[];
-  collectionLinks: CollectionArtifactLinkRow[];
-  artifactPerms: ArtifactPermissionSummaryRow[];
-  collectionPerms: MJCollectionPermissionEntity[];
-}
-
-interface InitialScopedWorkspaceLoadResult {
-  scoped: ScopedWorkspaceRecords;
-  ownedTotal: number;
-  ownedArtNormIds: Set<string>;
-  checkedDirectSharedNormIds: Set<string>;
-  remainingPermOffsets: number[];
-}
+type CollectionGrants = Pick<MJCollectionPermissionEntity, 'CanRead' | 'CanEdit' | 'CanShare' | 'CanDelete'>;
 
 const PERMISSION_PAGE_BATCH_SIZE = 4;
 
@@ -164,33 +126,6 @@ const SETTING_STARRED_IDS = 'Library.StarredArtifactIDs';
 const SETTING_LEFT_RAIL_COLLAPSED = 'MJ.Library.LeftRailCollapsed';
 const SETTING_ITEM_VIEW_MODE = 'MJ.Library.ItemViewMode';
 const SETTING_SHOW_CARD_THUMBNAILS = 'Library/ShowCardThumbnails';
-
-const VERSION_SUMMARY_FIELDS: string[] = [
-  'ID',
-  'ArtifactID',
-  'VersionNumber',
-  'Name',
-  'Description',
-  'ContentMode',
-  'MimeType',
-  'FileName',
-  'Configuration',
-  '__mj_UpdatedAt',
-];
-
-const ARTIFACT_PERMISSION_SUMMARY_FIELDS: string[] = [
-  'ID',
-  'ArtifactID',
-  'UserID',
-  'User',
-  'SharedByUserID',
-  'SharedByUser',
-  'CanRead',
-  'CanEdit',
-  'CanShare',
-  'CanDelete',
-  '__mj_CreatedAt',
-];
 
 export interface LibraryExternalRouteParams {
   mode?: string | null;
@@ -252,7 +187,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   };
 
   // Data state
-  @Input() public ArtifactPageSize = 200;
+  @Input() public ArtifactPageSize = DEFAULT_LIBRARY_PAGE_SIZE;
   public IsLoading = true;
   public IsLoadingMore = false;
   public IsStreamingSharedPermissions = false;
@@ -366,6 +301,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   private readonly notifications = inject(MJNotificationService);
   private readonly confirmService = inject(MJConfirmService);
   private readonly creationService = inject(LibraryCreationService);
+  private readonly prefetch = inject(LibraryPrefetchService);
 
   public ngOnInit(): void {
     this.restoreUserPreferences();
@@ -388,7 +324,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
     queueMicrotask(() => {
       if (!this.isDestroyed) {
-        void this.ReloadWorkspaceData();
+        void this.loadWorkspaceData(true);
       }
     });
   }
@@ -1366,7 +1302,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         const linkRes = await rv.RunView<{ ID: string }>(
           {
             EntityName: 'MJ: Collection Artifacts',
-            ExtraFilter: `CollectionID='${EscapeSQLString(this.SelectedCollectionId)}' AND ArtifactVersionID IN (${this.sqlUuidInList(versionIds)})`,
+            ExtraFilter: `CollectionID='${EscapeSQLString(this.SelectedCollectionId)}' AND ArtifactVersionID IN (${SqlUuidInList(versionIds)})`,
             Fields: ['ID'],
             IgnoreMaxRows: true,
             ResultType: 'simple',
@@ -1659,16 +1595,19 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   // Data Loading
   // ===========================================================================
 
-  public async ReloadWorkspaceData(): Promise<void> {
+  /** Explicit refreshes, including those after mutations, always read fresh workspace data. */
+  public ReloadWorkspaceData(): Promise<void> {
+    return this.loadWorkspaceData(false);
+  }
+
+  private async loadWorkspaceData(initialOpen: boolean): Promise<void> {
+    const generation = ++this.reloadGeneration;
     const user = this.EffectiveUser;
     if (!user) {
       this.IsLoading = false;
       this.LoadComplete.emit();
       return;
     }
-
-    const generation = this.reloadGeneration + 1;
-    this.reloadGeneration = generation;
 
     this.IsLoading = true;
     this.IsLoadingMore = false;
@@ -1679,40 +1618,42 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
     try {
       const md = this.ProviderToUse;
+      const viewerId = md.CurrentUser?.ID;
+      const tenantId = md.CurrentUser?.TenantContext?.TenantID;
+      const userId = user.ID;
+      const environmentId = this.EffectiveEnvironmentId;
+      const pageSize = this.ArtifactPageSize;
+      const stillCurrent = () => !this.isReloadStale(generation) && this.ProviderToUse === md
+        && UUIDsEqual(userId, this.EffectiveUser?.ID) && UUIDsEqual(environmentId, this.EffectiveEnvironmentId)
+        && (!viewerId || UUIDsEqual(viewerId, md.CurrentUser?.ID)) && tenantId === md.CurrentUser?.TenantContext?.TenantID;
 
       await ArtifactMetadataEngine.Instance.Config(false, user, md);
-      if (this.isReloadStale(generation)) {
-        return;
-      }
+      if (!stillCurrent()) return;
       const artifactTypes = ArtifactMetadataEngine.Instance.ArtifactTypes;
 
       const rv = RunView.FromMetadataProvider(md);
-      const initial = await this.loadInitialScopedWorkspaceRecords(rv, user);
-      if (this.isReloadStale(generation)) {
-        return;
-      }
+      const firstPage = async () => {
+        const warm = initialOpen ? await this.prefetch.Take(md, user, environmentId, pageSize) : null;
+        if (!stillCurrent()) return null;
+        return warm ?? LoadLibraryFirstPage(rv, user, environmentId, pageSize);
+      };
+      const [initial, drives] = await Promise.all([firstPage(), this.loadConnectedDrives(user)]);
+      if (!initial || !stillCurrent()) return;
+
+      const grants = this.collectionGrants(initial.scoped, user);
+      const readableIds = await this.resolveAdditionalReadAccess(initial.scoped, user, grants);
+      if (!stillCurrent()) return;
+
+      // Publish one generation together, including the cursors that the next Load More will use.
+      this.ConnectedDrives = drives;
+      this.engineReadableArtifactIds = readableIds;
       this.cachedWorkspaceRecords = initial.scoped;
-
-      await this.loadConnectedDrives();
-      if (this.isReloadStale(generation)) {
-        return;
-      }
-
-      await this.loadEngineReadableArtifactIds(user);
-      if (this.isReloadStale(generation)) {
-        return;
-      }
-
-      this.hydrateWorkspaceViewModels({
-        user,
-        artifactTypes,
-        artifacts: initial.scoped.artifacts,
-        versions: initial.scoped.versions,
-        collections: initial.scoped.collections,
-        collectionLinks: initial.scoped.collectionLinks,
-        artifactPerms: initial.scoped.artifactPerms,
-        collectionPerms: initial.scoped.collectionPerms,
-      });
+      this.ownedArtifactOffset = initial.ownedArtifactOffset;
+      this.directSharedArtifactOffset = initial.directSharedArtifactOffset;
+      this.allDirectSharedArtIds = initial.allDirectSharedArtIds;
+      this.LoadedArtifactCount = initial.scoped.artifacts.length;
+      this.TotalArtifactCount = initial.totalArtifactCount;
+      this.hydrateWorkspaceViewModels({ user, artifactTypes, ...initial.scoped }, grants);
 
       if (this.pendingExternalParams) {
         const pending = this.pendingExternalParams;
@@ -1793,7 +1734,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       const targetEnvNorm = NormalizeUUID(this.EffectiveEnvironmentId);
       const envFilter = `EnvironmentID='${safeEnvId}'`;
       const visibleFilter = `(Visibility IS NULL OR Visibility <> 'System Only')`;
-      const pageSize = this.ArtifactPageSize > 0 ? this.ArtifactPageSize : 200;
+      const pageSize = this.ArtifactPageSize > 0 ? this.ArtifactPageSize : DEFAULT_LIBRARY_PAGE_SIZE;
 
       const hasRemainingDirectShared =
         Array.isArray(this.allDirectSharedArtIds) &&
@@ -1812,10 +1753,10 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
           ResultType: 'entity_object',
         },
       ];
-      for (const chunk of this.chunkIds(nextDirectSlice)) {
+      for (const chunk of ChunkIds(nextDirectSlice)) {
         pageQueries.push({
           EntityName: 'MJ: Artifacts',
-          ExtraFilter: `${envFilter} AND ${visibleFilter} AND UserID <> '${safeUserId}' AND ID IN (${this.sqlUuidInList(chunk)})`,
+          ExtraFilter: `${envFilter} AND ${visibleFilter} AND UserID <> '${safeUserId}' AND ID IN (${SqlUuidInList(chunk)})`,
           OrderBy: '__mj_UpdatedAt DESC, ID DESC',
           StartRow: 0,
           MaxRows: chunk.length,
@@ -1827,7 +1768,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       if (this.isReloadStale(generation)) {
         return;
       }
-      this.assertRunViewsSucceeded(pageBatch);
+      AssertRunViewsSucceeded(pageBatch);
       const [nextArtRes, ...directArtResList] = pageBatch;
       const nextOwnedArtifacts = ((nextArtRes?.Results ?? []) as MJArtifactEntity[]).filter(
         (a) => !a.EnvironmentID || NormalizeUUID(a.EnvironmentID) === targetEnvNorm,
@@ -1842,30 +1783,30 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
           }
         }
       }
-      const nextArtifacts = this.dedupeEntitiesById([...nextOwnedArtifacts, ...nextDirectArtifacts]);
+      const nextArtifacts = DedupeEntitiesById([...nextOwnedArtifacts, ...nextDirectArtifacts]);
 
       if (nextArtifacts.length === 0 && nextDirectSlice.length === 0) {
         this.TotalArtifactCount = this.LoadedArtifactCount;
         return;
       }
 
-      const newArtIds = this.uniqueIds(nextArtifacts.map((a) => a.ID));
+      const newArtIds = UniqueIds(nextArtifacts.map((a) => a.ID));
       let nextVersions: VersionSummaryRow[] = [];
 
       if (newArtIds.length > 0) {
-        const verQueries = this.buildScopedArtifactVersionQueries(newArtIds);
+        const verQueries = BuildScopedArtifactVersionQueries(newArtIds);
         const verBatch = await rv.RunViews(verQueries, user);
         if (this.isReloadStale(generation)) {
           return;
         }
-        this.assertRunViewsSucceeded(verBatch);
+        AssertRunViewsSucceeded(verBatch);
         const collected: VersionSummaryRow[] = [];
         for (const res of verBatch) {
           if (res?.Results) {
             collected.push(...(res.Results as VersionSummaryRow[]));
           }
         }
-        nextVersions = this.dedupeEntitiesById(collected);
+        nextVersions = DedupeEntitiesById(collected);
       }
 
       this.ownedArtifactOffset = Math.max(
@@ -1887,13 +1828,13 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         artifactPerms: [],
         collectionPerms: [],
       };
-      const mergedArtifacts = this.dedupeEntitiesById([...prev.artifacts, ...nextArtifacts]);
+      const mergedArtifacts = DedupeEntitiesById([...prev.artifacts, ...nextArtifacts]);
       mergedArtifacts.sort((a, b) => {
         const aTime = a.__mj_UpdatedAt ? new Date(a.__mj_UpdatedAt).getTime() : 0;
         const bTime = b.__mj_UpdatedAt ? new Date(b.__mj_UpdatedAt).getTime() : 0;
         return bTime - aTime;
       });
-      const mergedVersions = this.dedupeEntitiesById([...prev.versions, ...nextVersions]);
+      const mergedVersions = DedupeEntitiesById([...prev.versions, ...nextVersions]);
 
       this.cachedWorkspaceRecords = {
         ...prev,
@@ -2103,7 +2044,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       // Also check permissions on owned conversations (covers grants where SharedByUserID was omitted)
       let convOutAllPerms = [...convOutByGrantorPerms];
       if (ownedConversations.length > 0) {
-        const ownedConvIdFilter = this.sqlUuidInList(ownedConversations.map((c) => c.ID));
+        const ownedConvIdFilter = SqlUuidInList(ownedConversations.map((c) => c.ID));
         const extraPermRes = await rv.RunView<ConversationShareSummaryRow>(
           {
             EntityName: 'MJ: Resource Permissions',
@@ -2143,7 +2084,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         return;
       }
 
-      const neededConvIds = this.uniqueIds([
+      const neededConvIds = UniqueIds([
         ...convInPerms.map((p) => p.ResourceRecordID),
         ...convOutAllPerms.map((p) => p.ResourceRecordID),
       ]).filter((id) => !ownedConvByNormId.has(NormalizeUUID(id)));
@@ -2152,28 +2093,28 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       for (const item of this.AllItems) {
         allItemByNormId.set(NormalizeUUID(item.Id), item);
       }
-      const missingArtifactIds = this.uniqueIds(artOutPerms.map((p) => p.ArtifactID)).filter(
+      const missingArtifactIds = UniqueIds(artOutPerms.map((p) => p.ArtifactID)).filter(
         (id) => !allItemByNormId.has(NormalizeUUID(id)),
       );
 
       const hydrateQueries: RunViewParams[] = [];
       const convQueryIndices: number[] = [];
       const artQueryIndices: number[] = [];
-      for (const chunk of this.chunkIds(neededConvIds)) {
+      for (const chunk of ChunkIds(neededConvIds)) {
         convQueryIndices.push(hydrateQueries.length);
         hydrateQueries.push({
           EntityName: 'MJ: Conversations',
-          ExtraFilter: `EnvironmentID='${safeEnvId}' AND ID IN (${this.sqlUuidInList(chunk)})`,
+          ExtraFilter: `EnvironmentID='${safeEnvId}' AND ID IN (${SqlUuidInList(chunk)})`,
           Fields: ['ID', 'Name', 'Description', 'UserID', 'User', 'ParentID', '__mj_UpdatedAt'],
           IgnoreMaxRows: true,
           ResultType: 'simple',
         });
       }
-      for (const chunk of this.chunkIds(missingArtifactIds)) {
+      for (const chunk of ChunkIds(missingArtifactIds)) {
         artQueryIndices.push(hydrateQueries.length);
         hydrateQueries.push({
           EntityName: 'MJ: Artifacts',
-          ExtraFilter: `EnvironmentID='${safeEnvId}' AND ID IN (${this.sqlUuidInList(chunk)})`,
+          ExtraFilter: `EnvironmentID='${safeEnvId}' AND ID IN (${SqlUuidInList(chunk)})`,
           Fields: ['ID', 'Name', 'Description', 'TypeID', 'Type', 'UserID', 'User', '__mj_UpdatedAt'],
           IgnoreMaxRows: true,
           ResultType: 'simple',
@@ -2314,430 +2255,6 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
   }
 
-  private assertRunViewsSucceeded(
-    results: ReadonlyArray<{ Success?: boolean; ErrorMessage?: string } | undefined>,
-  ): void {
-    for (const res of results) {
-      if (!res || res.Success === false) {
-        const msg = res?.ErrorMessage || 'Failed to load Library items.';
-        throw new Error(msg);
-      }
-    }
-  }
-
-  /**
-   * Loads the first page of user-accessible `MJ: Artifacts`, `MJ: Artifact Versions` (excluding heavy
-   * `Content`), `MJ: Collections`, `MJ: Collection Artifacts`, and Page 0 of `MJ: Artifact Permissions`
-   * via server-side scoped `rv.RunViews` batches — unblocking first render immediately before streaming
-   * any remaining permission pages (`page >= 1`).
-   */
-  private async loadInitialScopedWorkspaceRecords(
-    rv: RunView,
-    user: UserInfo,
-  ): Promise<InitialScopedWorkspaceLoadResult> {
-    const safeEnvId = EscapeSQLString(this.EffectiveEnvironmentId);
-    const safeUserId = EscapeSQLString(user.ID);
-    const targetEnvNorm = NormalizeUUID(this.EffectiveEnvironmentId);
-    const currentUserNorm = NormalizeUUID(user.ID);
-    const envFilter = `EnvironmentID='${safeEnvId}'`;
-    const visibleFilter = `(Visibility IS NULL OR Visibility <> 'System Only')`;
-    const pageSize = this.ArtifactPageSize > 0 ? this.ArtifactPageSize : 200;
-
-    // Batch 1: First page of owned artifacts, Page 0 of lightweight artifact permission rows,
-    // owned collections, and user collection grants
-    const batch1Results = await rv.RunViews(
-      [
-        {
-          EntityName: 'MJ: Artifacts',
-          ExtraFilter: `${envFilter} AND ${visibleFilter} AND UserID='${safeUserId}'`,
-          OrderBy: '__mj_UpdatedAt DESC, ID DESC',
-          StartRow: 0,
-          MaxRows: pageSize,
-          ResultType: 'entity_object',
-        },
-        {
-          EntityName: 'MJ: Artifact Permissions',
-          ExtraFilter: `UserID='${safeUserId}' AND CanRead=1`,
-          Fields: ARTIFACT_PERMISSION_SUMMARY_FIELDS,
-          OrderBy: '__mj_CreatedAt DESC, ID DESC',
-          StartRow: 0,
-          MaxRows: pageSize,
-          ResultType: 'simple',
-        },
-        {
-          EntityName: 'MJ: Collections',
-          ExtraFilter: `${envFilter} AND OwnerID='${safeUserId}'`,
-          OrderBy: 'Name ASC',
-          IgnoreMaxRows: true,
-          ResultType: 'entity_object',
-        },
-        {
-          EntityName: 'MJ: Collection Permissions',
-          ExtraFilter: `UserID='${safeUserId}' AND CanRead=1`,
-          IgnoreMaxRows: true,
-          ResultType: 'entity_object',
-        },
-      ],
-      user,
-    );
-    this.assertRunViewsSucceeded(batch1Results);
-    const [ownedArtRes, artPermRes, ownedColRes, colPermRes] = batch1Results;
-
-    const ownedArtifacts = ((ownedArtRes?.Results ?? []) as MJArtifactEntity[]).filter(
-      (a) => !a.EnvironmentID || NormalizeUUID(a.EnvironmentID) === targetEnvNorm,
-    );
-    const firstPagePerms = (artPermRes?.Results ?? []) as ArtifactPermissionSummaryRow[];
-    const artifactPerms: ArtifactPermissionSummaryRow[] = [...firstPagePerms];
-    const totalPermRows =
-      typeof artPermRes?.TotalRowCount === 'number' ? artPermRes.TotalRowCount : firstPagePerms.length;
-    const remainingPermOffsets: number[] = [];
-    if (firstPagePerms.length > 0 && totalPermRows > firstPagePerms.length) {
-      for (let startRow = firstPagePerms.length; startRow < totalPermRows; startRow += pageSize) {
-        remainingPermOffsets.push(startRow);
-      }
-    }
-
-    const ownedCollections = ((ownedColRes?.Results ?? []) as MJCollectionEntity[]).filter(
-      (c) => !c.EnvironmentID || NormalizeUUID(c.EnvironmentID) === targetEnvNorm,
-    );
-    const collectionPerms = (colPermRes?.Results ?? []) as MJCollectionPermissionEntity[];
-
-    const ownedArtNormIds = new Set(ownedArtifacts.map((a) => NormalizeUUID(a.ID)));
-    const ownedColNormIds = new Set(ownedCollections.map((c) => NormalizeUUID(c.ID)));
-
-    const candidateDirectSharedArtIds = this.uniqueIds(
-      artifactPerms
-        .filter((ap) => ap.CanRead && !ownedArtNormIds.has(NormalizeUUID(ap.ArtifactID)))
-        .map((ap) => ap.ArtifactID),
-    );
-    const checkedDirectSharedNormIds = new Set(
-      candidateDirectSharedArtIds.map((id) => NormalizeUUID(id)),
-    );
-    const firstPageDirectSharedArtIds = candidateDirectSharedArtIds.slice(0, pageSize);
-    const remainingCandidateDirectSharedIds = candidateDirectSharedArtIds.slice(pageSize);
-
-    const sharedColIds = this.uniqueIds(
-      collectionPerms
-        .filter((cp) => cp.CanRead && !ownedColNormIds.has(NormalizeUUID(cp.CollectionID)))
-        .map((cp) => cp.CollectionID),
-    );
-    const accessibleColIds = this.uniqueIds([
-      ...ownedCollections.map((c) => c.ID),
-      ...sharedColIds,
-    ]);
-
-    // Batch 2: Shared collections, collection-artifact links, Page 0 of directly shared artifacts,
-    // and lightweight environment-scoped ID verification for any excess Page 0 direct share candidates
-    const batch2Queries: RunViewParams[] = [];
-    const sharedColIndices: number[] = [];
-    const colLinksIndices: number[] = [];
-    const directSharedArtIndices: number[] = [];
-    const remainingDirectSharedEnvCheckIndices: number[] = [];
-    const immediateVersionIndices: number[] = [];
-
-    for (const chunk of this.chunkIds(sharedColIds)) {
-      sharedColIndices.push(batch2Queries.length);
-      batch2Queries.push({
-        EntityName: 'MJ: Collections',
-        ExtraFilter: `${envFilter} AND ID IN (${this.sqlUuidInList(chunk)})`,
-        OrderBy: 'Name ASC',
-        IgnoreMaxRows: true,
-        ResultType: 'entity_object',
-      });
-    }
-
-    for (const chunk of this.chunkIds(accessibleColIds)) {
-      colLinksIndices.push(batch2Queries.length);
-      batch2Queries.push({
-        EntityName: 'MJ: Collection Artifacts',
-        ExtraFilter: `CollectionID IN (${this.sqlUuidInList(chunk)})`,
-        Fields: ['ID', 'CollectionID', 'ArtifactVersionID', 'Sequence'],
-        IgnoreMaxRows: true,
-        ResultType: 'simple',
-      });
-    }
-
-    for (const chunk of this.chunkIds(firstPageDirectSharedArtIds)) {
-      directSharedArtIndices.push(batch2Queries.length);
-      batch2Queries.push({
-        EntityName: 'MJ: Artifacts',
-        ExtraFilter: `${envFilter} AND ${visibleFilter} AND UserID <> '${safeUserId}' AND ID IN (${this.sqlUuidInList(chunk)})`,
-        OrderBy: '__mj_UpdatedAt DESC, ID DESC',
-        StartRow: 0,
-        MaxRows: chunk.length,
-        ResultType: 'entity_object',
-      });
-    }
-
-    for (const chunk of this.chunkIds(remainingCandidateDirectSharedIds)) {
-      remainingDirectSharedEnvCheckIndices.push(batch2Queries.length);
-      batch2Queries.push({
-        EntityName: 'MJ: Artifacts',
-        ExtraFilter: `${envFilter} AND ${visibleFilter} AND UserID <> '${safeUserId}' AND ID IN (${this.sqlUuidInList(chunk)})`,
-        Fields: ['ID', 'EnvironmentID', 'UserID'],
-        OrderBy: '__mj_UpdatedAt DESC',
-        IgnoreMaxRows: true,
-        SkipTotalRowCount: true,
-        ResultType: 'simple',
-      });
-    }
-
-    const initialArtIds = this.uniqueIds([
-      ...ownedArtifacts.map((a) => a.ID),
-      ...firstPageDirectSharedArtIds,
-    ]);
-
-    // Fast path when user has zero collections: include per-artifact VersionNumber=1 + Latest inside Batch 2
-    if (accessibleColIds.length === 0 && initialArtIds.length > 0) {
-      for (const verQuery of this.buildScopedArtifactVersionQueries(initialArtIds)) {
-        immediateVersionIndices.push(batch2Queries.length);
-        batch2Queries.push(verQuery);
-      }
-    }
-
-    const batch2Results = batch2Queries.length > 0 ? await rv.RunViews(batch2Queries, user) : [];
-    this.assertRunViewsSucceeded(batch2Results);
-
-    const sharedCollections: MJCollectionEntity[] = [];
-    for (const idx of sharedColIndices) {
-      if (batch2Results[idx]?.Results) {
-        for (const col of batch2Results[idx].Results as MJCollectionEntity[]) {
-          if (!col.EnvironmentID || NormalizeUUID(col.EnvironmentID) === targetEnvNorm) {
-            sharedCollections.push(col);
-          }
-        }
-      }
-    }
-    const rawCollectionLinks: CollectionArtifactLinkRow[] = [];
-    for (const idx of colLinksIndices) {
-      if (batch2Results[idx]?.Results) {
-        rawCollectionLinks.push(...(batch2Results[idx].Results as CollectionArtifactLinkRow[]));
-      }
-    }
-    const directSharedArtifacts: MJArtifactEntity[] = [];
-    for (const idx of directSharedArtIndices) {
-      if (batch2Results[idx]?.Results) {
-        for (const art of batch2Results[idx].Results as MJArtifactEntity[]) {
-          const inTargetEnv = !art.EnvironmentID || NormalizeUUID(art.EnvironmentID) === targetEnvNorm;
-          const notOwnedByCurrent = !art.UserID || NormalizeUUID(art.UserID) !== currentUserNorm;
-          if (inTargetEnv && notOwnedByCurrent) {
-            directSharedArtifacts.push(art);
-          }
-        }
-      }
-    }
-    const remainingEnvDirectSharedRows: EnvironmentScopedArtifactIdRow[] = [];
-    for (const idx of remainingDirectSharedEnvCheckIndices) {
-      if (batch2Results[idx]?.Results) {
-        for (const row of batch2Results[idx].Results as EnvironmentScopedArtifactIdRow[]) {
-          const inTargetEnv = !row.EnvironmentID || NormalizeUUID(row.EnvironmentID) === targetEnvNorm;
-          const notOwnedByCurrent = !row.UserID || NormalizeUUID(row.UserID) !== currentUserNorm;
-          if (row.ID && inTargetEnv && notOwnedByCurrent) {
-            remainingEnvDirectSharedRows.push(row);
-          }
-        }
-      }
-    }
-
-    let allCollections = this.dedupeEntitiesById([...ownedCollections, ...sharedCollections]);
-    let combinedCollectionLinks = [...rawCollectionLinks];
-
-    // Walk descendant child collections whose ParentID belongs to an accessible ancestor collection
-    if (accessibleColIds.length > 0) {
-      const seenDescendantColNorms = new Set(allCollections.map((c) => NormalizeUUID(c.ID)));
-      let frontier = this.uniqueIds(allCollections.map((c) => c.ID));
-      const newlyDiscoveredColIds: string[] = [];
-      for (let depth = 0; depth < 16 && frontier.length > 0; depth++) {
-        const childQueries: RunViewParams[] = [];
-        for (const chunk of this.chunkIds(frontier)) {
-          childQueries.push({
-            EntityName: 'MJ: Collections',
-            ExtraFilter: `${envFilter} AND ParentID IN (${this.sqlUuidInList(chunk)})`,
-            OrderBy: 'Name ASC',
-            IgnoreMaxRows: true,
-            ResultType: 'entity_object',
-          });
-        }
-        const childResults = childQueries.length > 0 ? await rv.RunViews(childQueries, user) : [];
-        const nextFrontier: string[] = [];
-        for (const res of childResults) {
-          if (!res?.Success || !res.Results) continue;
-          for (const col of res.Results as MJCollectionEntity[]) {
-            if (!col.EnvironmentID || NormalizeUUID(col.EnvironmentID) === targetEnvNorm) {
-              const norm = NormalizeUUID(col.ID);
-              if (!seenDescendantColNorms.has(norm)) {
-                seenDescendantColNorms.add(norm);
-                allCollections = this.dedupeEntitiesById([...allCollections, col]);
-                newlyDiscoveredColIds.push(col.ID);
-                nextFrontier.push(col.ID);
-              }
-            }
-          }
-        }
-        frontier = nextFrontier;
-      }
-
-      if (newlyDiscoveredColIds.length > 0) {
-        const extraLinkQueries: RunViewParams[] = [];
-        for (const chunk of this.chunkIds(newlyDiscoveredColIds)) {
-          extraLinkQueries.push({
-            EntityName: 'MJ: Collection Artifacts',
-            ExtraFilter: `CollectionID IN (${this.sqlUuidInList(chunk)})`,
-            Fields: ['ID', 'CollectionID', 'ArtifactVersionID', 'Sequence'],
-            IgnoreMaxRows: true,
-            ResultType: 'simple',
-          });
-        }
-        const extraLinkResults = await rv.RunViews(extraLinkQueries, user);
-        for (const res of extraLinkResults) {
-          if (res?.Success && res.Results) {
-            combinedCollectionLinks.push(...(res.Results as CollectionArtifactLinkRow[]));
-          }
-        }
-      }
-    }
-
-    const envColNormIds = new Set(allCollections.map((c) => NormalizeUUID(c.ID)));
-    const collectionLinks = combinedCollectionLinks.filter((l) => envColNormIds.has(NormalizeUUID(l.CollectionID)));
-    const expandedAccessibleColIds = this.uniqueIds([
-      ...accessibleColIds,
-      ...allCollections.map((c) => c.ID),
-    ]);
-
-    let allArtifacts = this.dedupeEntitiesById([...ownedArtifacts, ...directSharedArtifacts]);
-    const immediateVersions: VersionSummaryRow[] = [];
-    for (const idx of immediateVersionIndices) {
-      if (batch2Results[idx]?.Results) {
-        immediateVersions.push(...(batch2Results[idx].Results as VersionSummaryRow[]));
-      }
-    }
-    let allVersions: VersionSummaryRow[] = this.dedupeEntitiesById(immediateVersions);
-
-    if (expandedAccessibleColIds.length > 0) {
-      const knownArtIds = allArtifacts.map((a) => a.ID);
-      const knownArtNormSet = new Set(knownArtIds.map((id) => NormalizeUUID(id)));
-      const linkedVersionIds = this.uniqueIds(collectionLinks.map((l) => l.ArtifactVersionID));
-
-      const versionQueries: RunViewParams[] = [];
-      if (knownArtIds.length > 0) {
-        versionQueries.push(...this.buildScopedArtifactVersionQueries(knownArtIds));
-      }
-      for (const chunk of this.chunkIds(linkedVersionIds)) {
-        versionQueries.push({
-          EntityName: 'MJ: Artifact Versions',
-          ExtraFilter: `ID IN (${this.sqlUuidInList(chunk)})`,
-          Fields: VERSION_SUMMARY_FIELDS,
-          IgnoreMaxRows: true,
-          ResultType: 'simple',
-        });
-      }
-
-      if (versionQueries.length > 0) {
-        const verResults = await rv.RunViews(versionQueries, user);
-        this.assertRunViewsSucceeded(verResults);
-        const combinedVers: VersionSummaryRow[] = [];
-        for (const res of verResults) {
-          if (res?.Results) {
-            combinedVers.push(...(res.Results as VersionSummaryRow[]));
-          }
-        }
-        allVersions = this.dedupeEntitiesById(combinedVers);
-
-        // Fetch any artifacts granted solely via a shared Collection (not yet in knownArtNormSet)
-        const collectionOnlyArtIds = this.uniqueIds(
-          allVersions
-            .map((v) => v.ArtifactID)
-            .filter((artId) => Boolean(artId) && !knownArtNormSet.has(NormalizeUUID(artId))),
-        );
-
-        if (collectionOnlyArtIds.length > 0) {
-          const colOnlyQueries: RunViewParams[] = [];
-          const colArtIndices: number[] = [];
-          const colVerIndices: number[] = [];
-          for (const chunk of this.chunkIds(collectionOnlyArtIds)) {
-            colArtIndices.push(colOnlyQueries.length);
-            colOnlyQueries.push({
-              EntityName: 'MJ: Artifacts',
-              ExtraFilter: `${envFilter} AND ${visibleFilter} AND ID IN (${this.sqlUuidInList(chunk)})`,
-              OrderBy: '__mj_UpdatedAt DESC',
-              IgnoreMaxRows: true,
-              ResultType: 'entity_object',
-            });
-          }
-          for (const verQuery of this.buildScopedArtifactVersionQueries(collectionOnlyArtIds)) {
-            colVerIndices.push(colOnlyQueries.length);
-            colOnlyQueries.push(verQuery);
-          }
-          const colArtBatch = await rv.RunViews(colOnlyQueries, user);
-          this.assertRunViewsSucceeded(colArtBatch);
-          const colSharedArts: MJArtifactEntity[] = [];
-          for (const idx of colArtIndices) {
-            if (colArtBatch[idx]?.Results) {
-              for (const art of colArtBatch[idx].Results as MJArtifactEntity[]) {
-                if (!art.EnvironmentID || NormalizeUUID(art.EnvironmentID) === targetEnvNorm) {
-                  colSharedArts.push(art);
-                }
-              }
-            }
-          }
-          const colSharedVers: VersionSummaryRow[] = [];
-          for (const idx of colVerIndices) {
-            if (colArtBatch[idx]?.Results) {
-              colSharedVers.push(...(colArtBatch[idx].Results as VersionSummaryRow[]));
-            }
-          }
-
-          allArtifacts = this.dedupeEntitiesById([...allArtifacts, ...colSharedArts]);
-          allVersions = this.dedupeEntitiesById([...allVersions, ...colSharedVers]);
-        }
-      }
-    }
-
-    // Sort artifacts newest first across owned + shared
-    allArtifacts.sort((a, b) => {
-      const aTime = a.__mj_UpdatedAt ? new Date(a.__mj_UpdatedAt).getTime() : 0;
-      const bTime = b.__mj_UpdatedAt ? new Date(b.__mj_UpdatedAt).getTime() : 0;
-      return bTime - aTime;
-    });
-
-    const loadedArtNormSet = new Set(allArtifacts.map((a) => NormalizeUUID(a.ID)));
-    const loadedDirectSharedIds = this.uniqueIds(directSharedArtifacts.map((a) => a.ID));
-    const unpagedEnvDirectSharedIds = this.uniqueIds(
-      remainingEnvDirectSharedRows.map((r) => r.ID),
-    ).filter((id) => !loadedArtNormSet.has(NormalizeUUID(id)));
-
-    this.allDirectSharedArtIds = [...loadedDirectSharedIds, ...unpagedEnvDirectSharedIds];
-    this.directSharedArtifactOffset = loadedDirectSharedIds.length;
-
-    this.ownedArtifactOffset = ownedArtifacts.length;
-    const ownedTotal =
-      typeof ownedArtRes?.TotalRowCount === 'number' && ownedArtRes.TotalRowCount >= ownedArtifacts.length
-        ? ownedArtRes.TotalRowCount
-        : ownedArtifacts.length;
-    const loadedSharedDelta = Math.max(0, allArtifacts.length - ownedArtifacts.length);
-    const unpagedDirectSharedCount = unpagedEnvDirectSharedIds.length;
-    this.LoadedArtifactCount = allArtifacts.length;
-    this.TotalArtifactCount = Math.max(
-      this.LoadedArtifactCount,
-      ownedTotal + loadedSharedDelta + unpagedDirectSharedCount,
-    );
-
-    return {
-      scoped: {
-        artifacts: allArtifacts,
-        versions: allVersions,
-        collections: allCollections,
-        collectionLinks,
-        artifactPerms,
-        collectionPerms,
-      },
-      ownedTotal,
-      ownedArtNormIds,
-      checkedDirectSharedNormIds,
-      remainingPermOffsets,
-    };
-  }
-
   /**
    * Streams remaining `MJ: Artifact Permissions` pages (`page >= 1`) in bounded `rv.RunViews(...)`
    * batch windows (`PERMISSION_PAGE_BATCH_SIZE = 4`) AFTER Page 0 has already rendered.
@@ -2769,7 +2286,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     const currentUserNorm = NormalizeUUID(user.ID);
     const envFilter = `EnvironmentID='${safeEnvId}'`;
     const visibleFilter = `(Visibility IS NULL OR Visibility <> 'System Only')`;
-    const pageSize = this.ArtifactPageSize > 0 ? this.ArtifactPageSize : 200;
+    const pageSize = this.ArtifactPageSize > 0 ? this.ArtifactPageSize : DEFAULT_LIBRARY_PAGE_SIZE;
 
     try {
       for (
@@ -2800,7 +2317,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         if (this.isReloadStale(generation)) {
           return;
         }
-        this.assertRunViewsSucceeded(permBatchResults);
+        AssertRunViewsSucceeded(permBatchResults);
 
         const batchPerms: ArtifactPermissionSummaryRow[] = [];
         for (const pageRes of permBatchResults) {
@@ -2845,10 +2362,10 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         const verifiedUnpagedIds: string[] = [];
 
         if (newCandidateSharedIds.length > 0) {
-          const envCheckQueries: RunViewParams[] = this.chunkIds(newCandidateSharedIds).map(
+          const envCheckQueries: RunViewParams[] = ChunkIds(newCandidateSharedIds).map(
             (chunk) => ({
               EntityName: 'MJ: Artifacts',
-              ExtraFilter: `${envFilter} AND ${visibleFilter} AND UserID <> '${safeUserId}' AND ID IN (${this.sqlUuidInList(chunk)})`,
+              ExtraFilter: `${envFilter} AND ${visibleFilter} AND UserID <> '${safeUserId}' AND ID IN (${SqlUuidInList(chunk)})`,
               Fields: ['ID', 'EnvironmentID', 'UserID'],
               OrderBy: '__mj_UpdatedAt DESC',
               IgnoreMaxRows: true,
@@ -2860,7 +2377,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
           if (this.isReloadStale(generation)) {
             return;
           }
-          this.assertRunViewsSucceeded(envCheckResults);
+          AssertRunViewsSucceeded(envCheckResults);
 
           const validSharedIds: string[] = [];
           for (const checkRes of envCheckResults) {
@@ -2877,7 +2394,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
             }
           }
 
-          const dedupedValidIds = this.uniqueIds(validSharedIds).filter((id) => {
+          const dedupedValidIds = UniqueIds(validSharedIds).filter((id) => {
             const norm = NormalizeUUID(id);
             return !loadedArtNormSet.has(norm) && !existingDirectNormSet.has(norm);
           });
@@ -2892,18 +2409,18 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
             const artQueryIndices: number[] = [];
             const verQueryIndices: number[] = [];
 
-            for (const chunk of this.chunkIds(hydrateSlice)) {
+            for (const chunk of ChunkIds(hydrateSlice)) {
               artQueryIndices.push(hydrateQueries.length);
               hydrateQueries.push({
                 EntityName: 'MJ: Artifacts',
-                ExtraFilter: `${envFilter} AND ${visibleFilter} AND UserID <> '${safeUserId}' AND ID IN (${this.sqlUuidInList(chunk)})`,
+                ExtraFilter: `${envFilter} AND ${visibleFilter} AND UserID <> '${safeUserId}' AND ID IN (${SqlUuidInList(chunk)})`,
                 OrderBy: '__mj_UpdatedAt DESC, ID DESC',
                 StartRow: 0,
                 MaxRows: chunk.length,
                 ResultType: 'entity_object',
               });
             }
-            for (const verQuery of this.buildScopedArtifactVersionQueries(hydrateSlice)) {
+            for (const verQuery of BuildScopedArtifactVersionQueries(hydrateSlice)) {
               verQueryIndices.push(hydrateQueries.length);
               hydrateQueries.push(verQuery);
             }
@@ -2912,7 +2429,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
             if (this.isReloadStale(generation)) {
               return;
             }
-            this.assertRunViewsSucceeded(hydrateBatch);
+            AssertRunViewsSucceeded(hydrateBatch);
 
             for (const idx of artQueryIndices) {
               if (hydrateBatch[idx]?.Results) {
@@ -2933,10 +2450,10 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
               }
             }
 
-            hydratedNewArtifacts = this.dedupeEntitiesById(hydratedNewArtifacts);
-            hydratedNewVersions = this.dedupeEntitiesById(hydratedNewVersions);
+            hydratedNewArtifacts = DedupeEntitiesById(hydratedNewArtifacts);
+            hydratedNewVersions = DedupeEntitiesById(hydratedNewVersions);
 
-            const hydratedIds = this.uniqueIds(hydratedNewArtifacts.map((a) => a.ID));
+            const hydratedIds = UniqueIds(hydratedNewArtifacts.map((a) => a.ID));
             this.allDirectSharedArtIds = [
               ...this.allDirectSharedArtIds.slice(0, this.directSharedArtifactOffset),
               ...hydratedIds,
@@ -2958,7 +2475,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
           return;
         }
 
-        const latestMergedPerms = this.dedupeEntitiesById([
+        const latestMergedPerms = DedupeEntitiesById([
           ...latestCached.artifactPerms,
           ...batchPerms,
         ]);
@@ -2971,7 +2488,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
         const updatedArtifacts =
           hydratedNewArtifacts.length > 0
-            ? this.dedupeEntitiesById([...latestCached.artifacts, ...hydratedNewArtifacts])
+            ? DedupeEntitiesById([...latestCached.artifacts, ...hydratedNewArtifacts])
             : latestCached.artifacts;
         if (hydratedNewArtifacts.length > 0) {
           updatedArtifacts.sort((a, b) => {
@@ -2982,7 +2499,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         }
         const updatedVersions =
           hydratedNewVersions.length > 0
-            ? this.dedupeEntitiesById([...latestCached.versions, ...hydratedNewVersions])
+            ? DedupeEntitiesById([...latestCached.versions, ...hydratedNewVersions])
             : latestCached.versions;
 
         this.cachedWorkspaceRecords = {
@@ -3029,67 +2546,6 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
   }
 
-  /**
-   * Builds portable per-chunk version summary queries ordered newest-first per artifact so callers
-   * group and pick the latest version across any database provider without vendor-specific SQL.
-   */
-  private buildScopedArtifactVersionQueries(artifactIds: ReadonlyArray<string>): RunViewParams[] {
-    const queries: RunViewParams[] = [];
-    for (const chunk of this.chunkIds(artifactIds)) {
-      const inList = this.sqlUuidInList(chunk);
-      queries.push({
-        EntityName: 'MJ: Artifact Versions',
-        ExtraFilter: `ArtifactID IN (${inList})`,
-        Fields: VERSION_SUMMARY_FIELDS,
-        OrderBy: 'ArtifactID ASC, VersionNumber DESC',
-        IgnoreMaxRows: true,
-        ResultType: 'simple',
-      });
-    }
-    return queries;
-  }
-
-  private chunkIds(ids: ReadonlyArray<string>, chunkSize = 400): string[][] {
-    const chunks: string[][] = [];
-    for (let i = 0; i < ids.length; i += chunkSize) {
-      chunks.push(ids.slice(i, i + chunkSize));
-    }
-    return chunks;
-  }
-
-  private uniqueIds(ids: ReadonlyArray<string | null | undefined>): string[] {
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const raw of ids) {
-      const trimmed = raw?.trim();
-      if (!trimmed) continue;
-      const norm = NormalizeUUID(trimmed);
-      if (!seen.has(norm)) {
-        seen.add(norm);
-        out.push(trimmed);
-      }
-    }
-    return out;
-  }
-
-  private dedupeEntitiesById<T extends { ID: string }>(rows: ReadonlyArray<T>): T[] {
-    const seen = new Set<string>();
-    const out: T[] = [];
-    for (const row of rows) {
-      if (!row?.ID) continue;
-      const norm = NormalizeUUID(row.ID);
-      if (!seen.has(norm)) {
-        seen.add(norm);
-        out.push(row);
-      }
-    }
-    return out;
-  }
-
-  private sqlUuidInList(ids: ReadonlyArray<string>): string {
-    return ids.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-  }
-
   public FormatRelativeTime(date: Date): string {
     const diffMs = Date.now() - date.getTime();
     const mins = Math.floor(diffMs / 60_000);
@@ -3106,12 +2562,12 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   // Private View-Model Hydration & State Helpers
   // ===========================================================================
 
-  private async loadConnectedDrives(): Promise<void> {
+  private async loadConnectedDrives(user: UserInfo): Promise<LibraryDriveSummary[]> {
     try {
       const engine = FileStorageEngineBase.Instance;
-      await engine.Config(false);
+      await engine.Config(false, user, this.ProviderToUse);
       const active = engine.AccountsWithProviders.filter((a) => a.provider.IsActive !== false);
-      this.ConnectedDrives = active.map((entry) => ({
+      return active.map((entry) => ({
         AccountId: entry.account.ID,
         AccountName: entry.account.Name,
         Description: entry.account.Description || `${entry.provider.Name} connected storage`,
@@ -3122,20 +2578,52 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         AccountWithProvider: entry,
       }));
     } catch {
-      this.ConnectedDrives = [];
+      return [];
     }
   }
 
-  private hydrateWorkspaceViewModels(data: {
-    user: UserInfo;
-    artifactTypes: MJArtifactTypeEntity[];
-    artifacts: MJArtifactEntity[];
-    versions: VersionSummaryRow[];
-    collections: MJCollectionEntity[];
-    collectionLinks: CollectionArtifactLinkRow[];
-    artifactPerms: ArtifactPermissionSummaryRow[];
-    collectionPerms: MJCollectionPermissionEntity[];
-  }): void {
+  private collectionGrants(data: ScopedWorkspaceRecords, user: UserInfo): Map<string, CollectionGrants> {
+    const rawColPermById = new Map(data.collectionPerms.map(cp => [NormalizeUUID(cp.CollectionID), cp]));
+    const colEntityByNormId = new Map<string, MJCollectionEntity>();
+    for (const col of data.collections) {
+      colEntityByNormId.set(NormalizeUUID(col.ID), col);
+    }
+
+    const effectiveColGrants = new Map<string, CollectionGrants>();
+    for (const col of data.collections) {
+      const grants = { CanRead: false, CanEdit: false, CanShare: false, CanDelete: false };
+      let cursor: MJCollectionEntity | undefined = col;
+      const visited = new Set<string>();
+      for (let depth = 0; depth < MAX_COLLECTION_ANCESTRY_DEPTH && cursor; depth++) {
+        const normCur = NormalizeUUID(cursor.ID);
+        if (visited.has(normCur)) break;
+        visited.add(normCur);
+        if (!cursor.OwnerID || UUIDsEqual(cursor.OwnerID, user.ID)) {
+          grants.CanRead = true;
+          grants.CanEdit = true;
+          grants.CanShare = true;
+          grants.CanDelete = true;
+          break;
+        }
+        const directCp = rawColPermById.get(normCur);
+        if (directCp) {
+          if (directCp.CanRead) grants.CanRead = true;
+          if (directCp.CanEdit) grants.CanEdit = true;
+          if (directCp.CanShare) grants.CanShare = true;
+          if (directCp.CanDelete) grants.CanDelete = true;
+        }
+        cursor = cursor.ParentID ? colEntityByNormId.get(NormalizeUUID(cursor.ParentID)) : undefined;
+      }
+      effectiveColGrants.set(NormalizeUUID(col.ID), grants);
+    }
+
+    return effectiveColGrants;
+  }
+
+  private hydrateWorkspaceViewModels(
+    data: ScopedWorkspaceRecords & { user: UserInfo; artifactTypes: MJArtifactTypeEntity[] },
+    effectiveColGrants = this.collectionGrants(data, data.user),
+  ): void {
     const typeById = new Map<string, MJArtifactTypeEntity>();
     for (const t of data.artifactTypes) {
       typeById.set(NormalizeUUID(t.ID), t);
@@ -3160,42 +2648,6 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         sharedByUserName: null,
         sharedAt: cp.__mj_CreatedAt,
       });
-    }
-
-    const colEntityByNormId = new Map<string, MJCollectionEntity>();
-    for (const col of data.collections) {
-      colEntityByNormId.set(NormalizeUUID(col.ID), col);
-    }
-
-    const effectiveColGrants = new Map<
-      string,
-      { CanRead: boolean; CanEdit: boolean; CanShare: boolean; CanDelete: boolean }
-    >();
-    for (const col of data.collections) {
-      const grants = { CanRead: false, CanEdit: false, CanShare: false, CanDelete: false };
-      let cursor: MJCollectionEntity | undefined = col;
-      const visited = new Set<string>();
-      for (let depth = 0; depth < 16 && cursor; depth++) {
-        const normCur = NormalizeUUID(cursor.ID);
-        if (visited.has(normCur)) break;
-        visited.add(normCur);
-        if (!cursor.OwnerID || UUIDsEqual(cursor.OwnerID, data.user.ID)) {
-          grants.CanRead = true;
-          grants.CanEdit = true;
-          grants.CanShare = true;
-          grants.CanDelete = true;
-          break;
-        }
-        const directCp = rawColPermById.get(normCur);
-        if (directCp) {
-          if (directCp.CanRead) grants.CanRead = true;
-          if (directCp.CanEdit) grants.CanEdit = true;
-          if (directCp.CanShare) grants.CanShare = true;
-          if (directCp.CanDelete) grants.CanDelete = true;
-        }
-        cursor = cursor.ParentID ? colEntityByNormId.get(NormalizeUUID(cursor.ParentID)) : undefined;
-      }
-      effectiveColGrants.set(NormalizeUUID(col.ID), grants);
     }
 
     // Filter readable collections (direct OR inherited via ParentID ancestry)
@@ -3607,27 +3059,37 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     UserInfoEngine.Instance.SetSettingDebounced(key, value);
   }
 
-  private async loadEngineReadableArtifactIds(user: UserInfo): Promise<void> {
-    this.engineReadableArtifactIds ??= new Set<string>();
-    this.engineReadableArtifactIds.clear();
-    const engine = ArtifactPermissionEngine.Instance;
-    const rvProvider = this.ProviderToUse as Partial<IRunViewProvider> | null | undefined;
-    if (
-      typeof engine?.BuildReadableArtifactIdSet !== 'function' ||
-      typeof rvProvider?.RunView !== 'function'
-    ) {
-      return;
-    }
+  /**
+   * Server-scoped artifact rows already have read checks. Keep the existing local ownership,
+   * direct and inherited grants, and ask the engine only about otherwise unresolved rows.
+   * A fallback read never grants edit, share or delete.
+   */
+  private async resolveAdditionalReadAccess(
+    records: ScopedWorkspaceRecords,
+    user: UserInfo,
+    grants: ReadonlyMap<string, CollectionGrants>,
+  ): Promise<Set<string>> {
+    const readable = new Set<string>();
+    const direct = new UUIDSet(records.artifactPerms.filter(p => p.CanRead).map(p => p.ArtifactID));
+    const candidates = records.artifacts.filter(a => !UUIDsEqual(a.UserID, user.ID) && !direct.Has(a.ID));
+    if (!candidates.length) return readable;
+
+    const linkedVersions = new UUIDSet(records.collectionLinks
+      .filter(link => grants.get(NormalizeUUID(link.CollectionID))?.CanRead)
+      .map(link => link.ArtifactVersionID));
+    const inherited = new UUIDSet(records.versions.filter(v => linkedVersions.Has(v.ID)).map(v => v.ArtifactID));
+    const unresolved = candidates.filter(a => !inherited.Has(a.ID)).map(a => a.ID);
+    if (!unresolved.length) return readable;
+
     try {
-      const readableSet = await engine.BuildReadableArtifactIdSet(this.ProviderToUse, user);
-      for (const id of readableSet) {
-        if (id) {
-          this.engineReadableArtifactIds.add(NormalizeUUID(id));
-        }
+      const permissions = await ArtifactPermissionEngine.Instance.ResolvePermissionsBatch(this.ProviderToUse, unresolved, user);
+      for (const id of unresolved) {
+        if (permissions.get(id)?.CanRead) readable.add(NormalizeUUID(id));
       }
     } catch {
-      // Partial test providers without full permission tables cleanly keep engineReadableArtifactIds empty
+      // Unresolved rows remain hidden when delegated access cannot be confirmed.
     }
+    return readable;
   }
 
   private async resolveSelectedCollectionAncestryPermissions(collectionId: string): Promise<void> {
