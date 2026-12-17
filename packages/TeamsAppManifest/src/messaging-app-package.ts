@@ -4,7 +4,7 @@
  */
 
 import { readFile } from 'node:fs/promises';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { LogStatus, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     DEFAULT_TEAMS_APP_VERSION,
     MESSAGING_APPS_ENTITY,
@@ -87,6 +87,8 @@ export interface MessagingAppPackageContent {
     Zip: Buffer;
     ColorIcon: Uint8Array;
     OutlineIcon: Uint8Array;
+    /** Non-fatal warnings produced while building the package (for example omitted menu agents). */
+    Warnings: string[];
 }
 
 /** Options of {@link BuildMessagingAppPackage}. */
@@ -119,6 +121,10 @@ export function BuildMessagingAppPackageContent(input: MessagingAppPackageInput)
     const texts = { ...defaultTexts(input.SingleAgent), ...definedTexts(config), ...definedTexts(input.Overrides) };
     const currentVersion = config.AppVersion ?? DEFAULT_TEAMS_APP_VERSION;
     const isSingleAgent = input.SingleAgent !== null;
+    const fitted = isSingleAgent ? { Agents: [], Warnings: [] } : fitMenuAgents(input.MenuAgents);
+    for (const warning of fitted.Warnings) {
+        LogStatus(`TeamsAppManifest warning: ${warning}`);
+    }
     const manifest = BuildTeamsAppManifest({
         AppVersion: input.Overrides.AppVersion ?? NextAppVersion(currentVersion),
         BotAppId: input.App.ExternalAppID,
@@ -135,7 +141,7 @@ export function BuildMessagingAppPackageContent(input: MessagingAppPackageInput)
         ValidDomains: input.ValidDomains,
         Scopes: input.Overrides.Scopes ?? config.Scopes ?? undefined,
         ForSingleAgent: isSingleAgent,
-        Agents: isSingleAgent ? [] : fitMenuAgents(input.MenuAgents),
+        Agents: fitted.Agents,
         RequestFileUploadPermission: input.Overrides.RequestFileUploadPermission ?? config.RequestFileUploadPermission ?? false,
     });
     const colorIcon = input.Overrides.ColorIcon ?? input.AgentIcons?.Color ?? input.DefaultIcons.Color;
@@ -146,6 +152,7 @@ export function BuildMessagingAppPackageContent(input: MessagingAppPackageInput)
         Zip: BuildTeamsAppPackage({ Manifest: manifest, ColorIcon: colorIcon, OutlineIcon: outlineIcon }),
         ColorIcon: colorIcon,
         OutlineIcon: outlineIcon,
+        Warnings: fitted.Warnings,
     };
 }
 
@@ -199,22 +206,43 @@ export async function BuildMessagingAppPackage(
     return content;
 }
 
-function fitMenuAgents(agents: readonly TeamsManifestAgent[]): TeamsManifestAgent[] {
+function fitMenuAgents(agents: readonly TeamsManifestAgent[]): { Agents: TeamsManifestAgent[]; Warnings: string[] } {
     const reserved = new Set(RESERVED_COMMANDS.map((command) => command.title));
     const seen = new Set<string>();
     const usable: TeamsManifestAgent[] = [];
+    const omittedReserved: string[] = [];
+    const omittedDuplicate: string[] = [];
+    const omittedOverLimit: string[] = [];
+
     for (const agent of agents) {
         const title = AgentCommandName(agent.Name);
-        if (!title || reserved.has(title) || seen.has(title)) {
+        if (!title || reserved.has(title)) {
+            omittedReserved.push(agent.Name || '(unnamed)');
+            continue;
+        }
+        if (seen.has(title)) {
+            omittedDuplicate.push(agent.Name);
+            continue;
+        }
+        if (usable.length >= MAX_AGENT_COMMANDS) {
+            omittedOverLimit.push(agent.Name);
             continue;
         }
         seen.add(title);
         usable.push(agent);
-        if (usable.length >= MAX_AGENT_COMMANDS) {
-            break;
-        }
     }
-    return usable;
+
+    const warnings: string[] = [];
+    if (omittedReserved.length > 0) {
+        warnings.push(`Omitted from Teams command menu (empty or reserved command title): ${omittedReserved.join(', ')}`);
+    }
+    if (omittedDuplicate.length > 0) {
+        warnings.push(`Omitted from Teams command menu (duplicate command title): ${omittedDuplicate.join(', ')}`);
+    }
+    if (omittedOverLimit.length > 0) {
+        warnings.push(`Omitted from Teams command menu (Teams limit of ${MAX_AGENT_COMMANDS} agent commands): ${omittedOverLimit.join(', ')}`);
+    }
+    return { Agents: usable, Warnings: warnings };
 }
 
 type AppTexts = { ShortName: string; FullName: string; ShortDescription: string; FullDescription: string };

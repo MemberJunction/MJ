@@ -257,6 +257,38 @@ describe('TeamsMessagingExtension', () => {
         expect(mainAdapter.IsFromRefusedTenant({ channelId: 'msteams', conversation: { tenantId: '99999999-9999-9999-9999-999999999999' } as never })).toBe(true);
     });
 
+    it('keeps MicrosoftAppTenantId from config allowed for a MultiTenant Teams bot with no env var', async () => {
+        vi.stubEnv('MICROSOFT_APP_TENANT_ID', '');
+        const { app } = createMockApp();
+        const source = new FakeMessagingAppSource();
+        source.SaveImportedDefaultApp.mockImplementationOnce(async (imported) => {
+            const record = TeamsMainRecord({ ExternalAppID: imported.ExternalAppID });
+            source.Records.push(record);
+            const creds: Record<string, string> = {};
+            for (const [k, v] of Object.entries(imported.Login)) {
+                if (typeof v === 'string') creds[k] = v;
+            }
+            source.Credentials.Set(record.ID, creds);
+        });
+        const ext = new TestTeamsExtension(source);
+
+        const result = await ext.Initialize(
+            app,
+            createConfig({
+                MicrosoftAppId: TEAMS_MAIN_APP_ID,
+                MicrosoftAppPassword: 'env-secret',
+                MicrosoftAppType: 'MultiTenant',
+                MicrosoftAppTenantId: TEAMS_TENANT_ID,
+            }),
+        );
+
+        expect(result.Success).toBe(true);
+        const mainAdapter = ext.Host.MainApp!.Adapter;
+        expect(mainAdapter.HasConfiguredTenants).toBe(true);
+        expect(mainAdapter.IsFromRefusedTenant({ channelId: 'msteams', conversation: { tenantId: TEAMS_TENANT_ID } as never })).toBe(false);
+        expect(mainAdapter.IsFromRefusedTenant({ channelId: 'msteams', conversation: { tenantId: '99999999-9999-9999-9999-999999999999' } as never })).toBe(true);
+    });
+
     it('continues starting existing agent apps when default app import fails', async () => {
         const { app, routes } = createMockApp();
         const source = new FakeMessagingAppSource().WithTeamsMainAndSage();

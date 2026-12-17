@@ -47,9 +47,10 @@ describe('CanContinue for Slack', () => {
         expect(CanContinue(SLACK_PROVIDER_NAME, 3, form({ ExternalAppID: 'A0X', SigningSecret: 's', BotToken: 'xoxb-1', SocketMode: true, AppToken: 'xapp-1' }))).toBe(true);
     });
 
-    it('Slack step 3 needs a Slack App ID and a signing secret', () => {
+    it('Slack step 3 needs a Slack App ID and requires a signing secret only in HTTP mode', () => {
         expect(CanContinue(SLACK_PROVIDER_NAME, 3, form({ ExternalAppID: 'abc', SigningSecret: 's', BotToken: 'xoxb-1' }))).toBe(false);
         expect(CanContinue(SLACK_PROVIDER_NAME, 3, form({ ExternalAppID: 'A0X', SigningSecret: ' ', BotToken: 'xoxb-1' }))).toBe(false);
+        expect(CanContinue(SLACK_PROVIDER_NAME, 3, form({ ExternalAppID: 'A0X', SigningSecret: '', BotToken: 'xoxb-1', SocketMode: true, AppToken: 'xapp-1' }))).toBe(true);
     });
 
     it('Slack step 2 refuses a long description of 1-174 characters', () => {

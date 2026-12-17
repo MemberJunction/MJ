@@ -1315,7 +1315,7 @@ Microsoft Teams bot utilities.
 
 Make the Teams app package (`manifest.json`, the two icons, and the zip to upload in Teams) of a Teams app record in `MJ: Messaging Apps`: the main All Agents app, or with `--agent` the app assigned to one agent. The publisher details and app texts come from the records (Explorer > Agent Relay > Microsoft Teams). The app version is the app's `AppVersion` plus one patch number, and the command saves it on the record. Other flags override the record values for this run only.
 
-The main bot gets one command per agent it can run (active, directly discoverable, and in `AllowedAgentIDs` of the `TeamsMessagingExtension` settings when set), after the `agents` and `new` commands. Teams allows at most 34 agent commands; the command fails when there are more, so leave agents out with `--exclude-agent`.
+The main bot gets one command per agent it can run (active, directly discoverable, and in `AllowedAgentIDs` of the `TeamsMessagingExtension` settings when set), after the `agents` and `new` commands. Teams allows at most 34 agent commands; any agents past 34, or with duplicate or reserved command titles, are omitted from the command menu with a warning naming them (use `--exclude-agent` to control which agents stay in the menu).
 
 With `--bot-id`, the command builds the main bot app from the flags only and does not read or change bot records. This mode needs `--app-version` and the four publisher flags.
 

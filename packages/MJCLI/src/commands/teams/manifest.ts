@@ -97,7 +97,7 @@ export default class TeamsManifest extends Command {
         ? await this.buildFromFlags(flags, flags['external-app-id'], settings, icons)
         : await this.buildFromRecords(flags, settings, icons);
       const zipPath = await this.writeOutput(resolve(flags.output), content);
-      this.printSummary(content.Manifest, zipPath);
+      this.printSummary(content.Manifest, zipPath, content.Warnings);
     } catch (error) {
       this.error(error instanceof Error ? error.message : String(error));
     } finally {
@@ -170,7 +170,7 @@ export default class TeamsManifest extends Command {
     return zipPath;
   }
 
-  private printSummary(manifest: TeamsAppManifest, zipPath: string): void {
+  private printSummary(manifest: TeamsAppManifest, zipPath: string, warnings: readonly string[] = []): void {
     const lists = manifest.bots[0].commandLists.map((list) => list.commands.length);
     const agentCommands = manifest.bots[0].commandLists.flatMap((list) => list.commands).length - RESERVED_COMMANDS.length;
     this.log(chalk.green(`\n✓ Teams app package ${manifest.version} is ready.`));
@@ -180,6 +180,9 @@ export default class TeamsManifest extends Command {
     this.log(`  Scopes:            ${manifest.bots[0].scopes.join(', ')}`);
     this.log(`  File permission:   ${manifest.authorization ? 'requested' : 'not requested'}`);
     this.log(`  Output:            ${zipPath}`);
+    for (const warning of warnings) {
+      this.log(chalk.yellow(`  Warning:           ${warning}`));
+    }
     this.log('\nUpload the zip in Teams (Apps > Manage your apps > Upload an app) or in the Teams admin center.');
   }
 }

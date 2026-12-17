@@ -142,6 +142,12 @@ describe('BuildMessagingAppPackageContent', () => {
         expect(titles.length).toBe(36);
         expect(new Set(titles).size).toBe(36);
         expect(titles.slice(0, 2)).toEqual(['agents', 'new']);
+        expect(content.Warnings.length).toBeGreaterThan(0);
+        const warningText = content.Warnings.join('\n');
+        expect(warningText).toContain('Sales-Agent');
+        expect(warningText).toContain('new');
+        expect(warningText).toContain('Agent 34');
+        expect(warningText).toContain('Agent 40');
     });
 });
 

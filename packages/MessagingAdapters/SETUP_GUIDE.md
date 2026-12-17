@@ -350,7 +350,7 @@ If the import fails, MJAPI logs the error with no secret, and no All agents app 
 | `MaxThreadMessages` | `number` | `50` | Max thread messages fetched for conversation context |
 | `ConversationIdleTimeoutMs` | `number` | `7200000` (2h) | Sliding idle timeout (ms) for rolling thread-map entries (DMs, Teams group chats, meetings). Mapped users route back into their durable per-(user, agent) home conversation after rollover or restart unless `/new` is used; unmapped fallback turns start a fresh conversation |
 | `AllowFallbackUser` | `boolean` | `false` | When `true`, unmapped senders fall back to `ContextUserEmail` instead of being refused |
-| `AllowedAgentIDs` | `string[]` | — | Optional allow-list of MJ Agent IDs this adapter instance may route to |
+| `AllowedAgentIDs` | `string[]` | — | Optional allow-list of MJ Agent IDs for the `All Agents` app (apps with `RoutingMode = 'Assigned Agents'` override this default with their explicitly assigned agents) |
 | `ShowTypingIndicator` | `boolean` | `true` | Show typing/thinking indicator while processing |
 | `DisableDelegation` | `boolean` | `false` | Turn off delegation detection. Set it on a bot pinned to ONE agent: delegation is detected from the reply text, so an agent describing its own routing role ("I can route you to ... Betty") otherwise triggers a real handoff |
 | `StreamingUpdateIntervalMs` | `number` | `1000` | Min interval between streaming message updates (ms) |
@@ -418,7 +418,7 @@ Platform users are mapped to active MJ users by email:
 Agent routing enforces MJ's full agent permission model on every `@mention`, thread follow-up, slash command, form submission, and handoff:
 - **Discoverability:** Sub-agents, child agents (`ParentID`), and instantiation-required prototype templates (`InstantiationMode = 'Required'`) cannot be invoked directly.
 - **Per-user RBAC:** Every target agent (including thread affinity and `DefaultAgentName`) is checked against `MJ: AI Agent Permissions` (`CanView` and `CanRun`, plus the ancestor `CanRun` invariant for derived agents). Agents the user cannot view are never revealed in help notes or refusals.
-- **Per-app allow-list (`AllowedAgentIDs`):** Optionally set `AllowedAgentIDs: ['<agent-uuid>', ...]` in `Settings` to restrict a bot instance to a fixed set of agents (enforced across mentions, slash commands, handoffs, and task-graph delegation).
+- **Per-app allow-list (`AllowedAgentIDs`):** Optionally set `AllowedAgentIDs: ['<agent-uuid>', ...]` in `Settings` to restrict the `All Agents` app to a fixed set of agents (enforced across mentions, slash commands, handoffs, and task-graph delegation). Apps with `RoutingMode = 'Assigned Agents'` intentionally override `AllowedAgentIDs` with the agents explicitly assigned by an administrator in `MJ: Messaging App Agents`, so `AllowedAgentIDs` acts as the platform-level default rather than a cap on dedicated agent apps.
 
 ### Agent Delegation
 

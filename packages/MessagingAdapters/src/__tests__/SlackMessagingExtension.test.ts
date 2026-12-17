@@ -303,7 +303,8 @@ describe('SlackMessagingExtension', () => {
 
             expect(result.Success).toBe(true);
             expect(sources.SaveImportedDefaultApp).toHaveBeenCalledTimes(1);
-            expect(extension.Host.MainApp?.SocketClient).not.toBeNull();
+            expect(extension.Host.MainApp).toBeTruthy();
+            expect(extension.Host.MainApp!.SocketClient).toBeTruthy();
         });
 
         it('does not enable Socket Mode for an HTTP app even when SLACK_APP_TOKEN is set in env', async () => {
@@ -335,7 +336,8 @@ describe('SlackMessagingExtension', () => {
 
             expect(result.Success).toBe(true);
             expect(sources.SaveImportedDefaultApp).toHaveBeenCalledTimes(1);
-            expect(extension.Host.MainApp?.SocketClient).toBeNull();
+            expect(extension.Host.MainApp).toBeTruthy();
+            expect(extension.Host.MainApp!.SocketClient).toBeNull();
         });
 
         it('continues starting existing Slack agent apps when default app import throws', async () => {

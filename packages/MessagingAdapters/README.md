@@ -171,7 +171,7 @@ LoadMessagingAdapters();
 | `DefaultAgentName` | `string` | (required) | Default MJ AI Agent name |
 | `ContextUserEmail` | `string` | (required) | Fallback service account email |
 | `AllowFallbackUser` | `boolean` | `false` | Allow unmapped senders to fall back to `ContextUserEmail` (opt-in; fail-closed by default) |
-| `AllowedAgentIDs` | `string[]` | — | Optional allow-list of MJ AI Agent IDs this app may route to (intersected with per-user RBAC) |
+| `AllowedAgentIDs` | `string[]` | — | Optional allow-list of MJ AI Agent IDs for the `All Agents` app (intersected with per-user RBAC; `Assigned Agents` apps override this default with their explicitly assigned agents) |
 | `ConversationIdleTimeoutMs` | `number` | `7200000` | Sliding inactivity timeout (ms) for rolling thread-map entries (2h default; `0` disables). Mapped users route to their durable per-(user, agent) home conversation after rollover or restart unless `/new` is used |
 | `BotToken` | `string` | — | Slack Bot User OAuth Token (`xoxb-...`). Read once, to save the Slack All agents app on the first start (Slack only) |
 | `SigningSecret` | `string` | — | Slack signing secret. Read once, with `BotToken` (Slack only) |

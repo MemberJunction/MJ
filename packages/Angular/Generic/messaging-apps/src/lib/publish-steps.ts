@@ -63,10 +63,11 @@ export function SlackAppTextsValid(values: MessagingAppFormValues): boolean {
 
 /** True when the Slack login fields are typed and have the Slack formats. */
 export function SlackLoginValid(values: MessagingAppFormValues): boolean {
+    const signingSecretValid = values.SocketMode || filled(values.SigningSecret);
     const appTokenValid = !values.SocketMode || values.AppToken.trim().startsWith(SLACK_APP_TOKEN_PREFIX);
     return (
         IsSlackAppID(values.ExternalAppID) &&
-        filled(values.SigningSecret) &&
+        signingSecretValid &&
         values.BotToken.trim().startsWith(SLACK_BOT_TOKEN_PREFIX) &&
         appTokenValid
     );
