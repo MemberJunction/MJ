@@ -31,6 +31,7 @@ import {
 import { EscapeSQLString, GetGlobalObjectStore, IndexByUUID, NormalizeUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     ExistingGraphConceptSeed,
+    ExtractionEvidence,
     FindAuthorityTier,
     GraphAuthorityTier,
     GraphAuthorityTierDescriptor,
@@ -46,6 +47,7 @@ import {
     TaxonomyModeFromGraphTypeValue,
 } from '@memberjunction/content-pipeline-base';
 import { WhereAnyOf, WhereEqual } from '../Filters.js';
+import { EvidenceEdgeAttributes } from '../graph/ModelExtractionOutputValidator.js';
 import { LoadRejectedConceptIDs, LookupRejectedConceptsByNameOrSynonym } from '../graph/CanonEmbeddingConfig.js';
 import { RunWithSuppressedConceptVectorSync } from '../graph/CanonVectorSyncService.js';
 import {
@@ -703,6 +705,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
                                 Confidence: concept.Confidence,
                                 Origin: 'Inferred',
                                 Description: target.Excerpt || `Initial provenance for concept '${entity.ID}'.`,
+                                ...(target.Evidence ? { Attributes: EvidenceEdgeAttributes(target.Evidence) } : {}),
                             };
                             const contract = this.checkEdgeContract(graphID, sourcedEdge, provider);
                             if (typeof contract === 'string') {
@@ -722,7 +725,7 @@ export class EntityGraphOverlayStore implements IGraphOverlayStore {
                             edgeEntity.Origin = 'Inferred';
                             edgeEntity.Status = 'Proposed';
                             edgeEntity.Description = sourcedEdge.Description;
-                            edgeEntity.Attributes = null;
+                            edgeEntity.Attributes = sourcedEdge.Attributes ? JSON.stringify(sourcedEdge.Attributes) : null;
 
                             if (!(await edgeEntity.Save())) {
                                 const message = `EntityGraphOverlayStore.UpsertConcept failed to save initial SourcedFrom edge: ${edgeEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`;
@@ -1295,6 +1298,8 @@ interface InitialCitationTarget {
     readonly TargetEntityName: 'MJ: Content Item Chunks' | 'MJ: Content Items';
     readonly TargetRecordID: string;
     readonly Excerpt: string;
+    /** Checked evidence for the citation; offsets point into a chunk, so it is kept only for chunk targets. */
+    readonly Evidence: ExtractionEvidence | null;
 }
 
 function collectInitialCitationTargets(concept: SynthesizedGraphConcept): InitialCitationTarget[] {
@@ -1307,13 +1312,18 @@ function collectInitialCitationTargets(concept: SynthesizedGraphConcept): Initia
             const key = `chunk:${chunkID.toLowerCase()}`;
             if (!seen.has(key)) {
                 seen.add(key);
-                targets.push({ TargetEntityName: 'MJ: Content Item Chunks', TargetRecordID: chunkID, Excerpt: citation.Excerpt ?? '' });
+                targets.push({
+                    TargetEntityName: 'MJ: Content Item Chunks',
+                    TargetRecordID: chunkID,
+                    Excerpt: citation.Excerpt ?? '',
+                    Evidence: citation.Evidence ?? null,
+                });
             }
         } else if (itemID) {
             const key = `item:${itemID.toLowerCase()}`;
             if (!seen.has(key)) {
                 seen.add(key);
-                targets.push({ TargetEntityName: 'MJ: Content Items', TargetRecordID: itemID, Excerpt: citation.Excerpt ?? '' });
+                targets.push({ TargetEntityName: 'MJ: Content Items', TargetRecordID: itemID, Excerpt: citation.Excerpt ?? '', Evidence: null });
             }
         }
     }
