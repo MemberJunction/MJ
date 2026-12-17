@@ -4337,9 +4337,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       this.clearStopFallbackTimer(id);
     }
 
-    // Leaving the chat surface altogether ends any live voice call (including
-    // minimized calls or calls minted from the empty state).
-    if (this.RealtimeSession?.IsActive) {
+    // Collapsing the floating panel destroys this view while the session continues in the shell.
+    // A standalone chat host still owns teardown when it leaves the application.
+    if (!this.OverlayMode && this.RealtimeSession?.IsActive) {
       void this.RealtimeSession.EndRealtimeSession();
     }
 

@@ -283,7 +283,7 @@ function fakeNavigation() {
     ObserveTabQueryParams: (_tabId: string) => of({}),
     UpdateTabQueryParams: vi.fn(),
     SetAgentContext: vi.fn(),
-    SetAgentClientTools: vi.fn(),
+    SetAgentClientTools: vi.fn<NavigationService['SetAgentClientTools']>(),
     SwitchToApp: vi.fn(async (_appId: string, _navItemName?: string) => undefined),
   };
 }
@@ -642,6 +642,58 @@ describe('DataExplorerDashboardComponent (DOM)', () => {
     // Pure Option A: ZERO Option B AI spotlight omnibox on Home
     expect(Query(fixture, '[data-testid="ai-omnibox"]')).toBeNull();
     expect(Query(fixture, '.ai-spotlight-omnibox')).toBeNull();
+  });
+
+  it('reports pending views while Home is loading, then reads fresh data from the original tools', async () => {
+    const { navigation, explorerState } = await renderExplorer({ entities: [ACCOUNTS], holdLoad: true });
+    const tools = navigation.SetAgentClientTools.mock.lastCall![1];
+    const list = tools.find(tool => tool.Name === 'ListSavedViews')!;
+    expect(await list.Handler({})).toMatchObject({ Success: false, ErrorMessage: expect.stringContaining('loading') });
+    explorerState.FinishLoad();
+    await settle();
+    expect(await list.Handler({})).toMatchObject({ Success: true, Data: { Total: 0 } });
+    expect(await tools.find(tool => tool.Name === 'OpenEntityData')!.Handler({ entityName: 'Accounts' }))
+      .toMatchObject({ Success: true, Data: { EntityName: 'Accounts' } });
+  });
+
+  it('discovers only readable Home cards and opens via the card path with smart filters and entity-scoped tools', async () => {
+    const base = {
+      UserID: 'test-user-id', EntityID: ACCOUNTS.ID, Name: 'Pipeline', UserCanView: true,
+      SmartFilterEnabled: true, SmartFilterPrompt: 'Active only',
+    };
+    const views = Array.from({ length: 28 }, (_, index) => ({
+      ...base,
+      ID: `AAAAAAAA-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      Name: index < 2 ? 'Pipeline' : 'Report ' + index,
+      UserCanView: index !== 27,
+    } as MJUserViewEntityExtended));
+    const { fixture, navigation, explorerState } = await renderExplorer({ entities: [ACCOUNTS], savedViews: views });
+    const invoke = (name: string, params = {}) =>
+      navigation.SetAgentClientTools.mock.lastCall![1].find(tool => tool.Name === name)!.Handler(params);
+    expect(navigation.SetAgentContext.mock.lastCall?.[1]).toMatchObject({
+      AtHomeLevel: true, SavedViewCount: 27, VisibleSavedViewCount: 8,
+    });
+    expect(await invoke('ListSavedViews')).toMatchObject({ Success: true, Data: { Total: 27, NextOffset: 25 } });
+    expect(await invoke('ListSavedViews', { offset: 25 })).toMatchObject({ Data: { NextOffset: null } });
+    fixture.componentInstance.OnHomeViewsSearchChanged('Pipeline');
+    expect(navigation.SetAgentContext.mock.lastCall?.[1]).toMatchObject({
+      SavedViewSearch: 'Pipeline', VisibleSavedViewCount: 2,
+    });
+    expect(await invoke('ListSavedViews', { scope: 'visible' })).toMatchObject({ Data: { Total: 2 } });
+    expect(await invoke('OpenSavedViewInExplorer', { view: 'pipeline' })).toMatchObject({
+      Success: false, ErrorMessage: expect.stringContaining(views[1].ID),
+    });
+    expect(await invoke('SelectView', { viewId: views[27].ID })).toMatchObject({ Success: false });
+    expect(explorerState.SelectEntityAndView).not.toHaveBeenCalled();
+    expect(await invoke('OpenSavedViewInExplorer', { viewId: views[1].ID.toLowerCase() })).toMatchObject({
+      Success: true, Data: { ViewId: views[1].ID, EntityName: 'Accounts' },
+    });
+    fixture.detectChanges();
+    expect(Query(fixture, 'mj-view-workspace')).not.toBeNull();
+    expect(explorerState.SelectEntityAndView).toHaveBeenCalledWith('Accounts', views[1].ID, 'Active only');
+    expect(navigation.SetAgentContext.mock.lastCall?.[1]).toMatchObject({ ActiveViewId: views[1].ID });
+    expect(await invoke('SelectView', { viewName: 'report 12' })).toMatchObject({ Success: true });
+    expect(fixture.componentInstance.SelectedViewEntity).toBe(views[12]);
   });
 
   it('renders Jump Back In Saved Views cards, filters by scope, persists pin via UserInfoEngine without localStorage, and opens view in workspace', async () => {
