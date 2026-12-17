@@ -480,6 +480,109 @@ describe('MobileVoiceSession (LiveKit-only ADR-2)', () => {
         sub.unsubscribe();
         await h.session.EndSession();
     });
+
+    it('never accepts untrusted serverUrl or token from URL search params in app/voice-mode.tsx (P1-1)', () => {
+        const src = readFileSync(resolve(__dirname, '../../app/voice-mode.tsx'), 'utf8');
+        expect(src).not.toMatch(/PreMintedServerUrl\s*:\s*params\./);
+        expect(src).not.toMatch(/PreMintedToken\s*:\s*params\./);
+        expect(src).not.toMatch(/\bserverUrl\?\s*:\s*string/);
+        expect(src).not.toMatch(/\btoken\?\s*:\s*string/);
+    });
+
+    it('aborts in-flight StartAgentSession, stops the late bridge, and never connects mic if EndSession ran mid-await (P1-2)', async () => {
+        type StartResult = Awaited<ReturnType<MJLiveKitClientLike['StartAgentRoomSession']>>;
+        let resolveStart!: (val: StartResult) => void;
+        const h = createHarness();
+        h.liveKitClient.StartAgentRoomSession = vi.fn(
+            () =>
+                new Promise<StartResult>((res) => {
+                    resolveStart = res;
+                }),
+        );
+
+        const startPromise = h.session.StartAgentSession({ AgentName: 'Contoso Assist' });
+        await vi.waitFor(() => expect(h.liveKitClient.StartAgentRoomSession).toHaveBeenCalledTimes(1));
+
+        // User hangs up / leaves screen while RealtimeBridge start is still in flight
+        await h.session.EndSession();
+
+        // Server finishes minting bridge after hangup
+        resolveStart({
+            Success: true,
+            SessionBridgeID: 'bridge-late-1',
+            RoomName: 'room-northstar-1',
+            ServerUrl: 'wss://livekit.northstar-demo.example',
+            ClientToken: 'jwt-agent-token',
+            Identity: 'user-alex',
+            AgentIdentity: 'agent-sage-bot',
+        });
+
+        expect(await startPromise).toBe(false);
+        expect(h.liveKitClient.StopAgentRoomSession).toHaveBeenCalledWith('bridge-late-1');
+        expect(h.fakeRoom.localParticipant.isMicrophoneEnabled).toBe(false);
+        expect(h.session.SessionBridgeID).toBeNull();
+    });
+
+    it('aborts in-flight StartAgentSession if EndSession runs mid-Connect and never leaves mic active (P1-2)', async () => {
+        let resolveConnect!: () => void;
+        const h = createHarness();
+        h.fakeRoom.connect = vi.fn(
+            () =>
+                new Promise<void>((res) => {
+                    resolveConnect = res;
+                }),
+        );
+
+        const startPromise = h.session.StartAgentSession({ AgentName: 'Contoso Assist' });
+        await vi.waitFor(() => expect(h.fakeRoom.connect).toHaveBeenCalledTimes(1));
+
+        await h.session.EndSession();
+        resolveConnect();
+
+        expect(await startPromise).toBe(false);
+        expect(h.liveKitClient.StopAgentRoomSession).toHaveBeenCalledWith('bridge-001');
+        expect(h.fakeRoom.localParticipant.isMicrophoneEnabled).toBe(false);
+        expect(h.session.SessionBridgeID).toBeNull();
+    });
+
+    it('keeps human participants audible in MJ Meet rooms when pref.voiceResponses is false (P2-1)', async () => {
+        const h = createHarness({ roomName: 'meet-northstar-weekly', initialVoiceResponses: false });
+        await h.session.JoinMeetRoom({
+            RoomName: 'meet-northstar-weekly',
+            DisplayName: 'Alex Rivera',
+            VoiceResponsesEnabled: false,
+        });
+
+        const humanVolumeSpy = vi.fn();
+        const agentVolumeSpy = vi.fn();
+        const colleague = h.fakeRoom.AddRemoteParticipant('user-jordan', {
+            name: 'Jordan Lee',
+            metadata: JSON.stringify({ mjRole: 'user' }),
+        });
+        const agentBot = h.fakeRoom.AddRemoteParticipant('agent-sage-bot', {
+            name: 'Contoso Assist',
+            metadata: JSON.stringify({ mjRole: 'agent' }),
+        });
+        attachAdjustableAudioTrack(colleague, humanVolumeSpy);
+        attachAdjustableAudioTrack(agentBot, agentVolumeSpy);
+        h.fakeRoom.Emit(RoomEvent.ParticipantConnected, colleague);
+        h.fakeRoom.Emit(RoomEvent.ParticipantConnected, agentBot);
+
+        expect(humanVolumeSpy).toHaveBeenLastCalledWith(1);
+        expect(agentVolumeSpy).toHaveBeenLastCalledWith(0);
+        expect(h.remoteVolumes.at(-1)).toBe(1);
+
+        await h.session.SetVoiceResponsesEnabled(true);
+        expect(humanVolumeSpy).toHaveBeenLastCalledWith(1);
+        expect(agentVolumeSpy).toHaveBeenLastCalledWith(1);
+
+        await h.session.SetVoiceResponsesEnabled(false);
+        expect(humanVolumeSpy).toHaveBeenLastCalledWith(1);
+        expect(agentVolumeSpy).toHaveBeenLastCalledWith(0);
+        expect(h.remoteVolumes.at(-1)).toBe(1);
+
+        await h.session.EndSession();
+    });
 });
 
 describe('app.json background audio, OS permissions, and LiveKit Expo plugins', () => {

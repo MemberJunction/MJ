@@ -27,7 +27,7 @@ import type { MobileAudioRoute } from '@/voice/rn-audio-adapter';
 import { AnnounceAvatarNotice, AvatarNotice } from '@/voice/AvatarNotice';
 import { AvatarNoticePresenter, type RealtimeAvatarNotice } from '@/voice/avatar-notice-presenter';
 import { AvatarNoticeText } from '@/voice/avatar-notice-text';
-import { MeetVideoGrid } from '@/voice/MeetVideoGrid';
+import { ExtractVideoTiles, MeetVideoGrid } from '@/voice/MeetVideoGrid';
 import { VoiceCallBody, type VoiceParticipantChip } from '@/voice/VoiceCallBody';
 
 /** Why a LiveKit voice or Meet session could not start. */
@@ -65,8 +65,6 @@ export default function VoiceModeScreen() {
         roomName?: string;
         mode?: string;
         meetingTitle?: string;
-        serverUrl?: string;
-        token?: string;
     }>();
 
     const isMeetMode = params.mode === 'join' && Boolean(params.roomName?.trim());
@@ -98,6 +96,7 @@ export default function VoiceModeScreen() {
 
     // ── Session lifecycle ───────────────────────────────────────────────────────
     useEffect(() => {
+        let cancelled = false;
         const session = new MobileVoiceSession({
             InitialVoiceResponsesEnabled: GetVoiceResponsesEnabled(),
             InitialAudioRoute: 'speaker',
@@ -108,6 +107,7 @@ export default function VoiceModeScreen() {
 
         const subs = [
             session.ConnectionState$.subscribe((nextState) => {
+                if (cancelled) return;
                 if (nextState === 'error') {
                     const startErr = session.LastStartError;
                     if (startErr) {
@@ -120,12 +120,24 @@ export default function VoiceModeScreen() {
                 }
                 setState(nextState);
             }),
-            session.Captions$.subscribe((captions) => setTranscripts(captions)),
-            session.IsMuted$.subscribe(setIsMuted),
-            session.IsCameraEnabled$.subscribe(setIsCameraEnabled),
-            session.AudioRoute$.subscribe(setAudioRoute),
-            session.RoomState$.subscribe(setRoomState),
-            session.ModelInfo$.subscribe(setModelInfo),
+            session.Captions$.subscribe((captions) => {
+                if (!cancelled) setTranscripts(captions);
+            }),
+            session.IsMuted$.subscribe((muted) => {
+                if (!cancelled) setIsMuted(muted);
+            }),
+            session.IsCameraEnabled$.subscribe((enabled) => {
+                if (!cancelled) setIsCameraEnabled(enabled);
+            }),
+            session.AudioRoute$.subscribe((route) => {
+                if (!cancelled) setAudioRoute(route);
+            }),
+            session.RoomState$.subscribe((nextRoomState) => {
+                if (!cancelled) setRoomState(nextRoomState);
+            }),
+            session.ModelInfo$.subscribe((info) => {
+                if (!cancelled) setModelInfo(info);
+            }),
         ];
 
         void (async () => {
@@ -134,17 +146,19 @@ export default function VoiceModeScreen() {
                 const displayName = currentUser?.Name ?? currentUser?.FirstName ?? undefined;
 
                 if (isMeetMode && params.roomName) {
+                    if (cancelled) return;
+                    // Security: Meet deep links always mint a server-authorized LiveKit token via
+                    // MJLiveKitSessionBinding (MintClientToken); never trust URL query credentials.
                     await session.JoinMeetRoom({
                         RoomName: params.roomName.trim(),
                         DisplayName: displayName,
-                        PreMintedServerUrl: params.serverUrl,
-                        PreMintedToken: params.token,
                         VoiceResponsesEnabled: GetVoiceResponsesEnabled(),
                     });
                     return;
                 }
 
                 const agent = await ResolveTargetAgent('', preferredAgentId);
+                if (cancelled) return;
                 if (!agent) {
                     setReason('backend');
                     setState('unavailable');
@@ -159,6 +173,7 @@ export default function VoiceModeScreen() {
                     VoiceResponsesEnabled: GetVoiceResponsesEnabled(),
                 });
             } catch (e) {
+                if (cancelled) return;
                 const message = e instanceof Error ? e.message : String(e);
                 setErrorMessage(message);
                 setReason('backend');
@@ -167,11 +182,15 @@ export default function VoiceModeScreen() {
         })();
 
         return () => {
+            cancelled = true;
             notice.Dispose();
             subs.forEach((s) => s.unsubscribe());
+            if (sessionRef.current === session) {
+                sessionRef.current = null;
+            }
             void session.EndSession();
         };
-    }, [isMeetMode, params.roomName, params.serverUrl, params.token, preferredAgentId, sessionEpoch]);
+    }, [isMeetMode, params.roomName, preferredAgentId, sessionEpoch]);
 
     // ── Keep live session synchronized with `pref.voiceResponses` ───────────────
     useEffect(() => {
@@ -233,8 +252,8 @@ export default function VoiceModeScreen() {
         return [...roomState.Remote, ...(roomState.Local ? [roomState.Local] : [])];
     }, [roomState]);
 
-    const hasActiveVideo = useMemo(
-        () => allParticipants.some((p) => p.HasVideo),
+    const hasRenderableVideo = useMemo(
+        () => ExtractVideoTiles(allParticipants).length > 0,
         [allParticipants],
     );
 
@@ -366,7 +385,7 @@ export default function VoiceModeScreen() {
                 IsCameraEnabled={isCameraEnabled}
                 OnToggleCamera={() => void sessionRef.current?.ToggleCamera()}
                 Participants={participantChips}
-                VideoSlot={hasActiveVideo ? <MeetVideoGrid Participants={allParticipants} /> : undefined}
+                VideoSlot={hasRenderableVideo ? <MeetVideoGrid Participants={allParticipants} /> : undefined}
                 OnStop={close}
             />
         </SafeAreaView>

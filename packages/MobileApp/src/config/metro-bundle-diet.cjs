@@ -25,6 +25,8 @@ const AI_VECTORS_MEMORY_STUB = path.join(STUBS_DIR, 'ai-vectors-memory-stub.cjs'
 const LIMITS_DIAGNOSTICS_STUB = path.join(STUBS_DIR, 'limits-diagnostics-stub.cjs');
 const RUNAWAY_GOVERNANCE_STUB = path.join(STUBS_DIR, 'runaway-governance-stub.cjs');
 const ACORN_STUB = path.join(STUBS_DIR, 'acorn-stub.cjs');
+const SQL_SCHEMA_DDL_STUB = path.join(STUBS_DIR, 'sql-schema-ddl-stub.cjs');
+const LIVEKIT_EFFECTS_STUB = path.join(STUBS_DIR, 'livekit-effects-stub.cjs');
 
 /**
  * Exact normalized path suffixes under `packages/MJCoreEntities/dist/` that are strictly
@@ -79,7 +81,8 @@ const MJ_CORE_ENTITIES_STUB_PATTERNS = [
   /\/packages\/MJCoreEntities\/dist\/engines\/GeoDataEngine\.js$/,
   /\/packages\/MJCoreEntities\/dist\/engines\/TypeTablesCache\.js$/,
   /\/packages\/MJCoreEntities\/dist\/generated\/queries\//,
-  // Server-only generated remote operation classes (never executed in MobileApp).
+  // Server-only generated remote operation classes and engine (never executed in MobileApp).
+  /\/packages\/MJCoreEntities\/dist\/engines\/RemoteOperationEngineBase\.js$/,
   /\/packages\/MJCoreEntities\/dist\/generated\/remote_operations\.js$/,
 ];
 
@@ -258,6 +261,12 @@ function ResolveMobileBundleDietStub(moduleName, resolvedFilePath) {
   if (/\/node_modules\/acorn\//.test(normalized)) {
     return ACORN_STUB;
   }
+  if (/\/packages\/SQLDialect\/dist\/dialects\/(?:base|sqlServer|postgresql)SchemaDDL\.js$/.test(normalized)) {
+    return SQL_SCHEMA_DDL_STUB;
+  }
+  if (/\/packages\/LiveKitRoomCore\/dist\/livekit-effects\.js$/.test(normalized)) {
+    return LIVEKIT_EFFECTS_STUB;
+  }
 
   for (const pattern of MJ_CORE_ENTITIES_STUB_PATTERNS) {
     if (pattern.test(normalized)) {
@@ -308,6 +317,8 @@ module.exports = {
   LIMITS_DIAGNOSTICS_STUB,
   RUNAWAY_GOVERNANCE_STUB,
   ACORN_STUB,
+  SQL_SCHEMA_DDL_STUB,
+  LIVEKIT_EFFECTS_STUB,
   MJ_CORE_ENTITIES_STUB_PATTERNS,
   TRANSITIVE_SERVER_STUB_PATTERNS,
   ResolveMobileBundleDietStub,

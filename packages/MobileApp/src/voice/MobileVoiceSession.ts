@@ -238,10 +238,11 @@ export class MobileVoiceSession {
     private activeSessionBridgeId: string | null = null;
     private activeRoomName: string | null = null;
     private sessionMode: MobileVoiceSessionMode = 'agent';
-    private audioSessionHeld = false;
+    private activeAudioToken: object | null = null;
     private hasBeenConnected = false;
     private endingPromise: Promise<void> | null = null;
-    private disposed = false;
+    private startEpoch = 0;
+    private isSessionClosed = false;
 
     private lastStartError: Error | null = null;
     private lastSessionError: string | null = null;
@@ -346,11 +347,11 @@ export class MobileVoiceSession {
      * Supports every RealtimeBridge voice provider (OpenAI, Gemini Live, Grok, ElevenLabs, AssemblyAI, etc.).
      */
     public async StartAgentSession(options: MobileVoiceStartAgentOptions = {}): Promise<boolean> {
-        this.prepareNewStart('agent', options.AudioRoute, options.VoiceResponsesEnabled);
+        const epoch = this.prepareNewStart('agent', options.AudioRoute, options.VoiceResponsesEnabled);
         this.connectionStateSubject.next('connecting');
 
-        const micOk = await this.ensureMicrophoneReady(options.StartMuted ?? false);
-        if (!micOk) {
+        const audioToken = await this.ensureMicrophoneReady(options.StartMuted ?? false, epoch);
+        if (!audioToken) {
             return false;
         }
 
@@ -365,24 +366,37 @@ export class MobileVoiceSession {
             RealtimeVoice: options.RealtimeVoice ?? undefined,
         });
 
-        if (!resolved.Success) {
-            return this.failStart(new Error(resolved.ErrorMessage ?? 'Failed to start the agent voice session.'));
+        const lateBridgeId = resolved.Success ? resolved.SessionStarted?.SessionBridgeID ?? null : null;
+        if (!this.isCurrentEpoch(epoch)) {
+            await this.abortCancelledStart(audioToken, lateBridgeId);
+            return false;
         }
 
-        this.activeSessionBridgeId = resolved.SessionStarted?.SessionBridgeID ?? null;
+        if (!resolved.Success) {
+            return this.failStart(new Error(resolved.ErrorMessage ?? 'Failed to start the agent voice session.'), epoch);
+        }
+
+        this.activeSessionBridgeId = lateBridgeId;
         this.activeRoomName = resolved.RoomName;
         if (resolved.InitialAgent) {
             this.agentsInRoomSubject.next([resolved.InitialAgent]);
         }
 
-        const connected = await this.connectLiveKitRoom(resolved.ServerUrl, resolved.Token, {
-            DisplayName: resolved.DisplayName ?? options.DisplayName ?? undefined,
-            EnableMicrophone: !(options.StartMuted ?? false),
-            EnableCamera: false,
-        });
+        const connected = await this.connectLiveKitRoom(
+            resolved.ServerUrl,
+            resolved.Token,
+            {
+                DisplayName: resolved.DisplayName ?? options.DisplayName ?? undefined,
+                EnableMicrophone: !(options.StartMuted ?? false),
+                EnableCamera: false,
+            },
+            epoch,
+            audioToken,
+            lateBridgeId,
+        );
 
-        if (connected) {
-            void this.RefreshModelInfo(options.RealtimeModelID ?? null, options.RealtimeVoice ?? null);
+        if (connected && this.isCurrentEpoch(epoch)) {
+            void this.RefreshModelInfo(options.RealtimeModelID ?? null, options.RealtimeVoice ?? null, epoch);
         }
         return connected;
     }
@@ -392,15 +406,19 @@ export class MobileVoiceSession {
      * Audio-first by default; optional camera video can be enabled at join or toggled mid-call.
      */
     public async JoinMeetRoom(options: MobileVoiceJoinMeetOptions): Promise<boolean> {
-        this.prepareNewStart('join', options.AudioRoute, options.VoiceResponsesEnabled);
+        const epoch = this.prepareNewStart('join', options.AudioRoute, options.VoiceResponsesEnabled);
         this.connectionStateSubject.next('connecting');
 
-        const micOk = await this.ensureMicrophoneReady(options.StartMuted ?? false);
-        if (!micOk) {
+        const audioToken = await this.ensureMicrophoneReady(options.StartMuted ?? false, epoch);
+        if (!audioToken) {
             return false;
         }
 
         const enableCamera = options.EnableCamera === true && (await this.audioAdapter.RequestCameraPermission());
+        if (!this.isCurrentEpoch(epoch)) {
+            await this.abortCancelledStart(audioToken, null);
+            return false;
+        }
 
         const resolved = await this.binding.ResolveConnection({
             Mode: 'join',
@@ -411,20 +429,32 @@ export class MobileVoiceSession {
             E2EEEnabled: options.E2EEEnabled,
         });
 
+        if (!this.isCurrentEpoch(epoch)) {
+            await this.abortCancelledStart(audioToken, null);
+            return false;
+        }
+
         if (!resolved.Success) {
-            return this.failStart(new Error(resolved.ErrorMessage ?? 'Failed to join the meeting room.'));
+            return this.failStart(new Error(resolved.ErrorMessage ?? 'Failed to join the meeting room.'), epoch);
         }
 
         this.activeRoomName = resolved.RoomName ?? options.RoomName;
-        const connected = await this.connectLiveKitRoom(resolved.ServerUrl, resolved.Token, {
-            DisplayName: resolved.DisplayName ?? options.DisplayName ?? undefined,
-            EnableMicrophone: !(options.StartMuted ?? false),
-            EnableCamera: enableCamera,
-        });
+        const connected = await this.connectLiveKitRoom(
+            resolved.ServerUrl,
+            resolved.Token,
+            {
+                DisplayName: resolved.DisplayName ?? options.DisplayName ?? undefined,
+                EnableMicrophone: !(options.StartMuted ?? false),
+                EnableCamera: enableCamera,
+            },
+            epoch,
+            audioToken,
+            null,
+        );
 
-        if (connected && this.activeRoomName) {
-            void this.refreshAgentsInRoom(this.activeRoomName);
-            void this.RefreshModelInfo(null, null);
+        if (connected && this.activeRoomName && this.isCurrentEpoch(epoch)) {
+            void this.refreshAgentsInRoom(this.activeRoomName, epoch);
+            void this.RefreshModelInfo(null, null, epoch);
         }
         return connected;
     }
@@ -491,13 +521,15 @@ export class MobileVoiceSession {
 
     /**
      * Enables or mutes spoken agent audio responses (`pref.voiceResponses`).
-     * Immediately updates remote agent audio track volume and LiveKit's default volume for new tracks.
+     * Immediately updates remote agent audio track volume; in multi-person Meet rooms keeps
+     * the global default remote track volume at 1 so human participants remain audible.
      */
     public async SetVoiceResponsesEnabled(enabled: boolean): Promise<void> {
         this.voiceResponsesEnabledSubject.next(enabled);
-        const volume = enabled ? 1 : 0;
-        await this.audioAdapter.SetRemoteAudioVolume(volume);
-        this.applyRemoteAgentAudioVolume(this.roomStateSubject.value, volume);
+        const agentVolume = enabled ? 1 : 0;
+        const defaultRemoteVolume = this.sessionMode === 'join' ? 1 : agentVolume;
+        await this.audioAdapter.SetRemoteAudioVolume(defaultRemoteVolume);
+        this.applyRemoteAudioVolumes(this.roomStateSubject.value, agentVolume);
     }
 
     /** Adds an AI agent into the active MJ Meet room via `MJLiveKitSessionBinding`. */
@@ -531,9 +563,13 @@ export class MobileVoiceSession {
     public async RefreshModelInfo(
         preferredModelId: string | null = null,
         preferredVoiceId: string | null = null,
+        epoch?: number,
     ): Promise<void> {
         try {
             const models = await this.binding.GetRealtimeModelVoices();
+            if (epoch !== undefined && !this.isCurrentEpoch(epoch)) {
+                return;
+            }
             this.modelVoicesCatalog = models;
             const resolved = this.resolveModelDisplayInfo(models, preferredModelId, preferredVoiceId);
             if (resolved) {
@@ -567,10 +603,13 @@ export class MobileVoiceSession {
     }
 
     /**
-     * Clean, idempotent teardown: stops any started 1:1 agent bridge session, disconnects and
-     * disposes the LiveKit room controller, releases the native audio session, and clears listeners.
+     * Clean, idempotent teardown: invalidates any in-flight start, stops any started 1:1 agent
+     * bridge session, disconnects and disposes the LiveKit room controller, releases the native
+     * audio session, and clears listeners.
      */
     public async EndSession(options: { EndRoomForEveryone?: boolean } = {}): Promise<void> {
+        this.startEpoch += 1;
+        this.isSessionClosed = true;
         if (this.endingPromise) {
             return this.endingPromise;
         }
@@ -582,11 +621,18 @@ export class MobileVoiceSession {
         }
     }
 
+    private isCurrentEpoch(epoch: number): boolean {
+        return epoch === this.startEpoch;
+    }
+
     private prepareNewStart(
         mode: MobileVoiceSessionMode,
         route?: MobileAudioRoute,
         voiceResponses?: boolean,
-    ): void {
+    ): number {
+        this.startEpoch += 1;
+        this.isSessionClosed = false;
+        this.teardownPriorResourcesBestEffort();
         this.sessionMode = mode;
         this.lastStartError = null;
         this.lastSessionError = null;
@@ -602,66 +648,154 @@ export class MobileVoiceSession {
         if (typeof voiceResponses === 'boolean') {
             this.voiceResponsesEnabledSubject.next(voiceResponses);
         }
+        return this.startEpoch;
     }
 
-    private async ensureMicrophoneReady(startMuted: boolean): Promise<boolean> {
+    private teardownPriorResourcesBestEffort(): void {
+        const priorCtrl = this.controller;
+        const priorBridgeId = this.activeSessionBridgeId;
+        const priorAudioToken = this.activeAudioToken;
+        if (priorCtrl) {
+            this.detachController();
+            void this.disposeController(priorCtrl);
+        }
+        if (priorAudioToken) {
+            this.activeAudioToken = null;
+            void this.audioAdapter.ResetAudioSession(priorAudioToken);
+        }
+        if (priorBridgeId) {
+            this.activeSessionBridgeId = null;
+            void this.stopBridgeBestEffort(priorBridgeId);
+        }
+    }
+
+    private async ensureMicrophoneReady(startMuted: boolean, epoch: number): Promise<object | null> {
         if (!startMuted) {
             const granted = await this.audioAdapter.RequestMicrophonePermission();
+            if (!this.isCurrentEpoch(epoch)) {
+                return null;
+            }
             if (!granted) {
-                return this.failStart(new Error('Microphone permission was not granted.'));
+                await this.failStart(new Error('Microphone permission was not granted.'), epoch);
+                return null;
             }
         }
-        this.audioSessionHeld = true;
-        await this.audioAdapter.ConfigureAudioSession(this, {
+        if (!this.isCurrentEpoch(epoch)) {
+            return null;
+        }
+        const audioToken = {};
+        this.activeAudioToken = audioToken;
+        const defaultRemoteVolume = this.sessionMode === 'join' || this.voiceResponsesEnabledSubject.value ? 1 : 0;
+        await this.audioAdapter.ConfigureAudioSession(audioToken, {
             DefaultRoute: this.audioRouteSubject.value,
-            RemoteVolume: this.voiceResponsesEnabledSubject.value ? 1 : 0,
+            RemoteVolume: defaultRemoteVolume,
         });
-        return true;
+        if (!this.isCurrentEpoch(epoch)) {
+            await this.releaseAudioToken(audioToken);
+            return null;
+        }
+        return audioToken;
     }
 
     private async connectLiveKitRoom(
         serverUrl: string,
         token: string,
         options: { DisplayName?: string; EnableMicrophone: boolean; EnableCamera: boolean },
+        epoch: number,
+        audioToken: object,
+        bridgeId: string | null,
     ): Promise<boolean> {
+        if (!this.isCurrentEpoch(epoch)) {
+            await this.abortCancelledStart(audioToken, bridgeId);
+            return false;
+        }
+
         EnsureLiveKitGlobalsRegistered();
         this.detachController();
 
         const controller = this.roomControllerFactory();
         this.controller = controller;
-        this.wireController(controller);
+        this.wireController(controller, epoch);
 
         try {
+            // Connect with mic/camera initially off so a mid-Connect hangup (EndSession / agent
+            // switch) can never race into enabling a hot microphone after teardown.
             await controller.Connect(serverUrl, token, {
                 DisplayName: options.DisplayName,
-                EnableMicrophone: options.EnableMicrophone,
-                EnableCamera: options.EnableCamera,
+                EnableMicrophone: false,
+                EnableCamera: false,
             });
+            if (!this.isCurrentEpoch(epoch)) {
+                await this.abortCancelledConnect(controller, audioToken, bridgeId);
+                return false;
+            }
+            if (options.EnableMicrophone) {
+                await controller.SetMicrophoneEnabled(true);
+                if (!this.isCurrentEpoch(epoch)) {
+                    await this.abortCancelledConnect(controller, audioToken, bridgeId);
+                    return false;
+                }
+            }
+            if (options.EnableCamera) {
+                await controller.SetCameraEnabled(true);
+                if (!this.isCurrentEpoch(epoch)) {
+                    await this.abortCancelledConnect(controller, audioToken, bridgeId);
+                    return false;
+                }
+            }
             await this.audioAdapter.SelectAudioRoute(this.audioRouteSubject.value);
+            if (!this.isCurrentEpoch(epoch)) {
+                await this.abortCancelledConnect(controller, audioToken, bridgeId);
+                return false;
+            }
             this.hasBeenConnected = true;
             this.syncFromRoomState(controller.State);
             return true;
         } catch (err) {
+            if (!this.isCurrentEpoch(epoch)) {
+                await this.abortCancelledConnect(controller, audioToken, bridgeId);
+                return false;
+            }
             const error = err instanceof Error ? err : new Error(String(err));
-            return this.failStart(error);
+            return this.failStart(error, epoch);
         }
     }
 
-    private wireController(controller: ILiveKitRoomController): void {
+    private wireController(controller: ILiveKitRoomController, epoch: number): void {
         this.subscriptions.push(
-            controller.State$.subscribe((state) => this.syncFromRoomState(state)),
+            controller.State$.subscribe((state) => {
+                if (this.isCurrentEpoch(epoch)) {
+                    this.syncFromRoomState(state);
+                }
+            }),
         );
 
         if (controller.Captions$) {
             this.subscriptions.push(
-                controller.Captions$.subscribe((segment) => this.ingestCaptionSegment(segment)),
+                controller.Captions$.subscribe((segment) => {
+                    if (this.isCurrentEpoch(epoch)) {
+                        this.ingestCaptionSegment(segment);
+                    }
+                }),
             );
         }
 
         this.eventUnsubscribers.push(
-            controller.Events.On('dataReceived', (msg) => this.handleDataMessage(msg)),
-            controller.Events.On('error', (err) => this.handleRoomError(err)),
-            controller.Events.On('disconnected', ({ Reason }) => this.handleRoomDisconnected(Reason)),
+            controller.Events.On('dataReceived', (msg) => {
+                if (this.isCurrentEpoch(epoch)) {
+                    this.handleDataMessage(msg);
+                }
+            }),
+            controller.Events.On('error', (err) => {
+                if (this.isCurrentEpoch(epoch)) {
+                    this.handleRoomError(err);
+                }
+            }),
+            controller.Events.On('disconnected', ({ Reason }) => {
+                if (this.isCurrentEpoch(epoch)) {
+                    this.handleRoomDisconnected(Reason);
+                }
+            }),
         );
     }
 
@@ -672,7 +806,7 @@ export class MobileVoiceSession {
 
         if (state.Status === 'connected') {
             this.hasBeenConnected = true;
-            this.applyRemoteAgentAudioVolume(state, this.voiceResponsesEnabledSubject.value ? 1 : 0);
+            this.applyRemoteAudioVolumes(state, this.voiceResponsesEnabledSubject.value ? 1 : 0);
             this.updateAvatarNoticeFromState(state);
         }
 
@@ -820,27 +954,28 @@ export class MobileVoiceSession {
         this.avatarNoticeSubject.next(null);
     }
 
-    private applyRemoteAgentAudioVolume(state: LiveKitRoomState, volume: number): void {
+    private applyRemoteAudioVolumes(state: LiveKitRoomState, agentVolume: number): void {
         for (const participant of state.Remote) {
-            if (!isAgentParticipant(participant)) {
-                continue;
-            }
+            const targetVolume = isAgentParticipant(participant) ? agentVolume : 1;
             const pub = participant.Raw?.getTrackPublication?.(Track.Source.Microphone);
             const track = (pub?.audioTrack ?? pub?.track) as AdjustableRemoteAudioTrack | undefined;
             if (!track) {
                 continue;
             }
             if (typeof track.setVolume === 'function') {
-                track.setVolume(volume);
+                track.setVolume(targetVolume);
             } else if (track.mediaStreamTrack) {
-                track.mediaStreamTrack.enabled = volume > 0;
+                track.mediaStreamTrack.enabled = targetVolume > 0;
             }
         }
     }
 
-    private async refreshAgentsInRoom(roomName: string): Promise<void> {
+    private async refreshAgentsInRoom(roomName: string, epoch?: number): Promise<void> {
         try {
             const listed = await this.binding.GetRoomAgents(roomName);
+            if (epoch !== undefined && !this.isCurrentEpoch(epoch)) {
+                return;
+            }
             this.agentsInRoomSubject.next(MergeAgentsInRoom(this.agentsInRoomSubject.value, listed));
         } catch {
             // Non-fatal in Meet mode; roster still reflects LiveKit participants.
@@ -869,12 +1004,69 @@ export class MobileVoiceSession {
         };
     }
 
-    private async failStart(error: Error): Promise<boolean> {
+    private async failStart(error: Error, epoch: number): Promise<boolean> {
+        if (!this.isCurrentEpoch(epoch)) {
+            return false;
+        }
+        const bridgeId = this.activeSessionBridgeId;
+        this.activeSessionBridgeId = null;
         this.lastStartError = error;
         this.lastSessionError = error.message;
         await this.cleanupTransportAndAudio();
-        this.connectionStateSubject.next('error');
+        if (bridgeId) {
+            await this.stopBridgeBestEffort(bridgeId);
+        }
+        if (this.isCurrentEpoch(epoch)) {
+            this.connectionStateSubject.next('error');
+        }
         return false;
+    }
+
+    private async abortCancelledStart(audioToken: object, bridgeId: string | null): Promise<void> {
+        await this.releaseAudioToken(audioToken);
+        if (bridgeId) {
+            await this.stopBridgeBestEffort(bridgeId);
+        }
+    }
+
+    private async abortCancelledConnect(
+        controller: ILiveKitRoomController,
+        audioToken: object,
+        bridgeId: string | null,
+    ): Promise<void> {
+        if (this.controller === controller) {
+            this.detachController();
+        }
+        await this.disposeController(controller);
+        await this.releaseAudioToken(audioToken);
+        if (bridgeId && this.activeSessionBridgeId === bridgeId) {
+            this.activeSessionBridgeId = null;
+            await this.stopBridgeBestEffort(bridgeId);
+        }
+    }
+
+    private async stopBridgeBestEffort(bridgeId: string): Promise<void> {
+        try {
+            await this.binding.StopAgentSession(bridgeId);
+        } catch {
+            // Best-effort server bridge teardown.
+        }
+    }
+
+    private async disposeController(ctrl: ILiveKitRoomController): Promise<void> {
+        try {
+            await ctrl.Disconnect(true);
+        } catch {
+            // Ignore disconnect errors during teardown.
+        }
+        ctrl.Dispose();
+    }
+
+    private async releaseAudioToken(audioToken: object): Promise<void> {
+        if (this.activeAudioToken === audioToken) {
+            this.activeAudioToken = null;
+        }
+        await this.audioAdapter.ResetAudioSession(audioToken);
     }
 
     private async performEndSession(options: { EndRoomForEveryone?: boolean }): Promise<void> {
@@ -893,15 +1085,11 @@ export class MobileVoiceSession {
                 // Best-effort server room cleanup on hangup.
             }
         } else if (mode === 'agent' && bridgeId) {
-            try {
-                await this.binding.StopAgentSession(bridgeId);
-            } catch {
-                // Best-effort server bridge teardown.
-            }
+            await this.stopBridgeBestEffort(bridgeId);
         }
 
         this.avatarNoticeSubject.next(null);
-        if (!this.disposed && this.connectionStateSubject.value !== 'error') {
+        if (this.isSessionClosed && this.connectionStateSubject.value !== 'error') {
             this.connectionStateSubject.next('closed');
         }
     }
@@ -910,16 +1098,12 @@ export class MobileVoiceSession {
         const ctrl = this.controller;
         this.detachController();
         if (ctrl) {
-            try {
-                await ctrl.Disconnect(true);
-            } catch {
-                // Ignore disconnect errors during teardown.
-            }
-            ctrl.Dispose();
+            await this.disposeController(ctrl);
         }
-        if (this.audioSessionHeld) {
-            this.audioSessionHeld = false;
-            await this.audioAdapter.ResetAudioSession(this);
+        if (this.activeAudioToken) {
+            const token = this.activeAudioToken;
+            this.activeAudioToken = null;
+            await this.audioAdapter.ResetAudioSession(token);
         }
     }
 
