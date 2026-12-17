@@ -399,6 +399,7 @@ import type {
   MJOutputFormatTypeEntityType,
   MJPageDomainEntityType,
   MJPageVersionEntityType,
+  MJPageWidgetTypeEntityType,
   MJPageEntityType,
   MJPermissionDomainEntityType,
   MJPhoneNumberEntityType,
@@ -117365,6 +117366,286 @@ export class MJPageVersionEntity extends BaseEntity<MJPageVersionEntityType> {
     */
     get PublishedByUser(): string | null {
         return this.Get('PublishedByUser');
+    }
+}
+
+
+/**
+ * MJ: Page Widget Types - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: PageWidgetType
+ * * Base View: vwPageWidgetTypes
+ * * @description Registry of external and Open App widget block types available in MJ Pages SSR rendering, AI page authoring, and Web Studio.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Page Widget Types')
+export class MJPageWidgetTypeEntity extends BaseEntity<MJPageWidgetTypeEntityType> {
+    /**
+    * Loads the MJ: Page Widget Types record from the database
+    * @param ID: string - primary key value to load the MJ: Page Widget Types record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJPageWidgetTypeEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: Code
+    * * Display Name: Code
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Canonical kebab-case block type code registered in BlockRegistry (for example event-registration).
+    */
+    get Code(): string {
+        return this.Get('Code');
+    }
+    set Code(value: string) {
+        this.Set('Code', value);
+    }
+
+    /**
+    * * Field Name: DisplayName
+    * * Display Name: Display Name
+    * * SQL Data Type: nvarchar(200)
+    * * Description: Human-friendly name shown in the Web Studio block palette and inspector.
+    */
+    get DisplayName(): string {
+        return this.Get('DisplayName');
+    }
+    set DisplayName(value: string) {
+        this.Set('DisplayName', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional description of what the widget renders and when authors or AI agents should use it.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: Category
+    * * Display Name: Category
+    * * SQL Data Type: nvarchar(50)
+    * * Default Value: embed
+    * * Value List Type: List
+    * * Possible Values 
+    *   * content
+    *   * conversion
+    *   * embed
+    *   * layout
+    *   * navigation
+    * * Description: Palette category grouping: layout, content, conversion, embed, or navigation.
+    */
+    get Category(): 'content' | 'conversion' | 'embed' | 'layout' | 'navigation' {
+        return this.Get('Category');
+    }
+    set Category(value: 'content' | 'conversion' | 'embed' | 'layout' | 'navigation') {
+        this.Set('Category', value);
+    }
+
+    /**
+    * * Field Name: Icon
+    * * Display Name: Icon
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Optional Font Awesome icon class (for example fa-solid fa-calendar-check) rendered in the block palette.
+    */
+    get Icon(): string | null {
+        return this.Get('Icon');
+    }
+    set Icon(value: string | null) {
+        this.Set('Icon', value);
+    }
+
+    /**
+    * * Field Name: IslandKind
+    * * Display Name: Island Kind
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: custom
+    * * Value List Type: List
+    * * Possible Values 
+    *   * checkout
+    *   * custom
+    *   * form
+    *   * widget
+    * * Description: Island hydration category emitted on mj-page-island: form, checkout, widget, or custom.
+    */
+    get IslandKind(): 'checkout' | 'custom' | 'form' | 'widget' {
+        return this.Get('IslandKind');
+    }
+    set IslandKind(value: 'checkout' | 'custom' | 'form' | 'widget') {
+        this.Set('IslandKind', value);
+    }
+
+    /**
+    * * Field Name: IslandScriptPath
+    * * Display Name: Island Script Path
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Relative path or allowlisted origin URL of the ES module script that hydrates this widget island.
+    */
+    get IslandScriptPath(): string | null {
+        return this.Get('IslandScriptPath');
+    }
+    set IslandScriptPath(value: string | null) {
+        this.Set('IslandScriptPath', value);
+    }
+
+    /**
+    * * Field Name: CustomElementTag
+    * * Display Name: Custom Element Tag
+    * * SQL Data Type: nvarchar(150)
+    * * Description: Optional custom element tag name (for example mj-event-registration) mounted inside the island.
+    */
+    get CustomElementTag(): string | null {
+        return this.Get('CustomElementTag');
+    }
+    set CustomElementTag(value: string | null) {
+        this.Set('CustomElementTag', value);
+    }
+
+    /**
+    * * Field Name: PropsSchemaJSON
+    * * Display Name: Props Schema JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON object mapping prop names to BlockPropSchema definitions used for validation, sanitization, and fallback editor forms.
+    */
+    get PropsSchemaJSON(): string | null {
+        return this.Get('PropsSchemaJSON');
+    }
+    set PropsSchemaJSON(value: string | null) {
+        this.Set('PropsSchemaJSON', value);
+    }
+
+    /**
+    * * Field Name: DefaultPropsJSON
+    * * Display Name: Default Props JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON object of default prop values applied when adding a new instance of this widget block.
+    */
+    get DefaultPropsJSON(): string | null {
+        return this.Get('DefaultPropsJSON');
+    }
+    set DefaultPropsJSON(value: string | null) {
+        this.Set('DefaultPropsJSON', value);
+    }
+
+    /**
+    * * Field Name: ConfigDriverClass
+    * * Display Name: Config Driver Class
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional MJ ClassFactory registration key for a custom BasePageWidgetConfigComponent inspector UI in Web Studio.
+    */
+    get ConfigDriverClass(): string | null {
+        return this.Get('ConfigDriverClass');
+    }
+    set ConfigDriverClass(value: string | null) {
+        this.Set('ConfigDriverClass', value);
+    }
+
+    /**
+    * * Field Name: ConversionEventType
+    * * Display Name: Conversion Event Type
+    * * SQL Data Type: nvarchar(50)
+    * * Description: Optional default conversion engagement event type emitted by this widget (for example Form Submit, Checkout Start, or Widget Open).
+    */
+    get ConversionEventType(): string | null {
+        return this.Get('ConversionEventType');
+    }
+    set ConversionEventType(value: string | null) {
+        this.Set('ConversionEventType', value);
+    }
+
+    /**
+    * * Field Name: Aliases
+    * * Display Name: Aliases
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Optional comma-separated alternate type names resolved to this widget in BlockRegistry.
+    */
+    get Aliases(): string | null {
+        return this.Get('Aliases');
+    }
+    set Aliases(value: string | null) {
+        this.Set('Aliases', value);
+    }
+
+    /**
+    * * Field Name: PackageName
+    * * Display Name: Package Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional npm package or Open App identifier that owns this widget type.
+    */
+    get PackageName(): string | null {
+        return this.Get('PackageName');
+    }
+    set PackageName(value: string | null) {
+        this.Set('PackageName', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Deprecated
+    * * Description: Lifecycle status of the widget type: Active or Deprecated.
+    */
+    get Status(): 'Active' | 'Deprecated' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Deprecated') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
     }
 }
 

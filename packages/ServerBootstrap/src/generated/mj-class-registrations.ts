@@ -258,7 +258,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (635 classes)
+// @memberjunction/core-entities (636 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -711,6 +711,7 @@ import {
     MJPageDomainEntity,
     MJPageEntity,
     MJPageVersionEntity,
+    MJPageWidgetTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
@@ -2886,6 +2887,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJPageDomainEntity,
     MJPageEntity,
     MJPageVersionEntity,
+    MJPageWidgetTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
@@ -2951,11 +2953,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJSchemaInfoEntity,
     MJScopedNotificationConfigEntity,
     MJScopedPromptConfigEntity,
-    MJScopedPromptPartEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJScopedPromptPartEntity,
     MJSearchExecutionLogEntity,
     MJSearchProviderEntity,
     MJSearchScopeEntity,
@@ -3155,11 +3157,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AttachTagsAction,
     CreateUserAction_actions_bizapps_lms,
     DetachTagsAction,
-    EnrollUserAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    EnrollUserAction,
     GetBundlesAction,
     GetCertificatesAction,
     GetCourseAnalyticsAction,
@@ -3359,11 +3361,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     TemplateRunServerOperation,
     LLMDecision,
     ParallelExecutionCoordinator,
-    DecisionReranker,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    DecisionReranker,
     LLMReranker,
     AdaptiveBoundarySegmenter,
     FixedWindowSegmenter,
@@ -3563,11 +3565,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     SettleItemEmbeddingStage,
     SpreadsheetExtractor,
     TagStage,
-    WordExtractor,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    WordExtractor,
     XmlExtractor,
     DurableTaskGraphSubmitter,
     TaskGraphCancelServerOperation,
@@ -3767,11 +3769,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     WorkSurfaceAdminSetOptInServerOperation,
     WorkSurfaceDisconnectConnectedAccountServerOperation,
     WorkSurfaceDisconnectPreferenceServerOperation,
-    EntityDataGridRelatedEntityGenerator,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    EntityDataGridRelatedEntityGenerator,
     JoinGridRelatedEntityGenerator,
     PostgreSQLCodeGenProvider,
     SQLServerCodeGenProvider,
@@ -3971,11 +3973,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     IPGeolocationAction,
     ImportCanonTaxonomyAction,
     InspectGovernedArtifactAction,
-    IntegrationActionExecutor,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    IntegrationActionExecutor,
     InviteToListAction,
     JSONTransformAction,
     ListAvailableRhythmsAction,
@@ -4163,7 +4165,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1768;
+export const CLASS_REGISTRATIONS_COUNT = 1769;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

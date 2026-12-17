@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (635 classes)
+// @memberjunction/core-entities (636 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -490,6 +490,7 @@ import {
     MJPageDomainEntity,
     MJPageEntity,
     MJPageVersionEntity,
+    MJPageWidgetTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
@@ -934,7 +935,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (160 classes)
+// @memberjunction/ng-dashboards (165 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -1092,6 +1093,10 @@ import {
     VideoStudioProductionsResourceComponent,
     VisitorsResourceComponent,
     VisualizeResourceComponent,
+    WebStudioBrandKitsWidgetComponent,
+    WebStudioPagesWidgetComponent,
+    WebStudioSplitTestsWidgetComponent,
+    WebStudioVisitorsWidgetComponent,
     WorkQueueDashboardComponent,
     WorkflowRunsResourceComponent,
     WorkflowsDashboardComponent,
@@ -1596,6 +1601,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJPageDomainEntity,
     MJPageEntity,
     MJPageVersionEntity,
+    MJPageWidgetTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
@@ -1730,11 +1736,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
-    MJUserNotificationPreferenceEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJUserNotificationPreferenceEntity,
     MJUserNotificationTypeEntity,
     MJUserRecordLogEntity,
     MJUserRoleEntity,
@@ -1934,11 +1940,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJTemplateFormComponentExtended,
     MJTestFormComponentExtended,
     MJTestRubricFormComponentExtended,
-    MJTestRunFeedbackFormComponentExtended,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    MJTestRunFeedbackFormComponentExtended,
     MJTestRunFormComponentExtended,
     MJTestSuiteFormComponentExtended,
     MJTestSuiteRunFormComponentExtended,
@@ -2126,6 +2132,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     VideoStudioProductionsResourceComponent,
     VisitorsResourceComponent,
     VisualizeResourceComponent,
+    WebStudioBrandKitsWidgetComponent,
+    WebStudioPagesWidgetComponent,
+    WebStudioSplitTestsWidgetComponent,
+    WebStudioVisitorsWidgetComponent,
     WorkQueueDashboardComponent,
     WorkflowRunsResourceComponent,
     WorkflowsDashboardComponent,
@@ -2157,7 +2167,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1003;
+export const CLASS_REGISTRATIONS_COUNT = 1008;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

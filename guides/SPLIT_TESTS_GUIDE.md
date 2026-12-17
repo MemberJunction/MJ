@@ -8,6 +8,14 @@ This guide covers the data model, `SplitTestEngine`, stratified audience partiti
 
 *MJ Explorer **Web Studio → Split Tests** (`SplitTestsResource`) displaying live database results for `Summit 2027 Hero CTA` — Control `A` vs Treatment `B`, per-arm sample counts, Bayesian `P(B beats A)`, Beta-Binomial 95% credible intervals, cumulative conversion rate over time, and `Healthy` guardrail goals.*
 
+![Web Studio Split Tests 6-arm Thompson Sampling experiment rendered on a 2400x1080 ultrawide display with 1:1 responsive SVG charts](./assets/web-studio-home-widgets/01-split-tests-ultrawide-2400.png)
+
+*6-arm (`A`–`F`) Thompson Sampling experiment on a `2400×1080` ultrawide monitor — `<mj-split-test-analytics>` measures its containers via `ResizeObserver` and renders 1:1 pixel-matched SVGs so text stays crisp (`10–12px`) and all 6 arms stay legible above the fold.*
+
+![Custom MJ: Split Tests Entity Form displaying embedded live Bayesian analytics and Variants table](./assets/web-studio-forms/02-split-test-entity-form-6-arm.png)
+
+*The custom `MJ: Split Tests` Entity Form reusing the same `<mj-split-test-analytics>` L2 widget with container-query compact table and chart layouts.*
+
 ---
 
 ## Contents

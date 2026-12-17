@@ -877,8 +877,7 @@ export function MergeAgentsInRoom(local: readonly AgentInRoom[], listed: readonl
               }
             </section>
           }
-
-          <h4 class="mj-lk-pai__head mj-lk-pai__head--people">People</h4>
+          <!-- No "People" heading here: the room's roster renders its own "People (N)" section heading right below. -->
         </div>
 
         <!-- AI Memory drawer tab: linked MJ records, proposed actions awaiting approval, live decisions & notes. -->
@@ -1375,9 +1374,6 @@ export function MergeAgentsInRoom(local: readonly AgentInRoom[], listed: readonl
         letter-spacing: 0.04em;
         color: var(--mj-text-muted);
       }
-      .mj-lk-pai__head--people {
-        margin-top: 2px;
-      }
       .mj-lk-pai__host {
         display: flex;
         flex-direction: column;
@@ -1387,8 +1383,11 @@ export function MergeAgentsInRoom(local: readonly AgentInRoom[], listed: readonl
         font-size: 0.75rem;
         color: var(--mj-text-muted);
       }
+      /* Two rows inside the card: avatar + name + behavior on row 1, the Mute voice / Tune / Remove actions on a
+         full-width row 2, so the actions never squeeze the name or role ("Co-Host", "Chief of Staff"). */
       .mj-lk-agents__row {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 8px;
         padding: 8px;
@@ -1435,10 +1434,12 @@ export function MergeAgentsInRoom(local: readonly AgentInRoom[], listed: readonl
       }
       .mj-lk-agents__actions {
         display: flex;
-        flex: none;
+        flex: 1 0 100%;
         flex-wrap: wrap;
-        justify-content: flex-end;
+        justify-content: flex-start;
         gap: 4px;
+        /* Aligns the actions under the name: the 30px avatar plus the row's 8px gap. */
+        padding-left: 38px;
       }
       .mj-lk-agents__act,
       .mj-lk-agents__remove {

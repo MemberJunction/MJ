@@ -64,6 +64,8 @@ export interface PageCspOptions {
     ImageOrigins?: readonly string[];
     /** Extra `connect-src` origins (for example a separate beacon host). */
     ConnectOrigins?: readonly string[];
+    /** When true (pages with embed/widget islands), allows same-origin iframes via `frame-src 'self'`. */
+    AllowSameOriginFrames?: boolean;
 }
 
 function buildFrameAncestors(sources: readonly string[] | undefined): string {
@@ -101,7 +103,7 @@ export function BuildPageCspHeader(options: PageCspOptions): string {
         `img-src ${join("'self'", 'https:', 'data:', images)}`,
         `font-src ${join("'self'", 'https:', 'data:')}`,
         `connect-src ${join("'self'", islands, connect)}`,
-        `frame-src ${islands.length > 0 ? join(islands) : "'none'"}`,
+        `frame-src ${options.AllowSameOriginFrames ? join("'self'", islands) : islands.length > 0 ? join(islands) : "'none'"}`,
         `form-action ${join("'self'", islands)}`,
         `frame-ancestors ${buildFrameAncestors(options.FrameAncestors)}`,
         "base-uri 'none'",

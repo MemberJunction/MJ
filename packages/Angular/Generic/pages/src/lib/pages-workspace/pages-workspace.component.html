@@ -1,59 +1,76 @@
-<div class="pw-root">
-  <!-- Page rail -->
-  <aside class="pw-rail" aria-label="Pages">
-    <div class="pw-rail-header">
-      <input type="search" class="mj-input" #filter placeholder="Filter pages…" aria-label="Filter pages"
-        [value]="PageFilter" data-testid="pw-page-filter" (input)="OnPageFilterInput(filter.value)" />
-      <button type="button" mjButton Variant="primary" Size="sm" data-testid="pw-new-page" (click)="StartNewPage()">
-        <i class="fa-solid fa-plus" aria-hidden="true"></i> New
-      </button>
-    </div>
-
-    @if (ShowNewPageForm) {
-      <div class="pw-new-page" data-testid="pw-new-page-form">
-        <label class="pw-label" for="pw-new-page-name">Name</label>
-        <input id="pw-new-page-name" type="text" class="mj-input" #np [value]="NewPageName"
-          data-testid="pw-new-page-name" (input)="OnNewPageNameInput(np.value)" />
-        <label class="pw-label" for="pw-new-page-slug">Slug</label>
-        <input id="pw-new-page-slug" type="text" class="mj-input" #ns [value]="NewPageSlug" [attr.maxlength]="MaxPageSlugLength"
-          data-testid="pw-new-page-slug" (input)="OnNewPageSlugInput(ns.value)" />
-        @if (NewPageError) {
-          <p class="pw-error" role="alert" data-testid="pw-new-page-error">{{ NewPageError }}</p>
-        }
-        <div class="pw-button-row">
-          <button type="button" mjButton Variant="primary" Size="sm" data-testid="pw-create-page" (click)="CreatePage()">Create</button>
-          <button type="button" mjButton Variant="outline" Size="sm" (click)="CancelNewPage()">Cancel</button>
-        </div>
+<div class="pw-root" data-testid="pw-root" [class.pw-root--rail-collapsed]="RailCollapsed" [class.pw-root--resizing]="IsResizing"
+  [style.--pw-rail-width.px]="RailWidthPx">
+  @if (!RailCollapsed) {
+    <!-- Page rail -->
+    <aside class="pw-rail" aria-label="Pages" [id]="RailId" data-testid="pw-rail">
+      <div class="pw-rail-header">
+        <input type="search" class="mj-input" #filter placeholder="Filter pages…" aria-label="Filter pages"
+          [value]="PageFilter" data-testid="pw-page-filter" (input)="OnPageFilterInput(filter.value)" />
+        <button type="button" mjButton Variant="primary" Size="sm" data-testid="pw-new-page" (click)="StartNewPage()">
+          <i class="fa-solid fa-plus" aria-hidden="true"></i> New
+        </button>
       </div>
-    }
 
-    @if (IsLoading && Pages.length === 0) {
-      <mj-loading Text="Loading pages…" Size="small"></mj-loading>
-    } @else if (LoadError) {
-      <p class="pw-error" role="alert" data-testid="pw-load-error">{{ LoadError }}</p>
-    }
-    <ul class="pw-page-list">
-      @for (page of FilteredPages; track page.ID) {
-        <li>
-          <button type="button" mjButton Variant="flat" Size="sm" FullWidth class="pw-page-item"
-            [class.pw-page-item--selected]="IsPageSelected(page)"
-            [attr.aria-current]="IsPageSelected(page) ? 'true' : null"
-            [attr.data-page-id]="page.ID" data-testid="pw-page-item"
-            (click)="OnPageItemClick(page.ID)">
-            <span class="pw-page-text">
-              <span class="pw-page-name">{{ page.Name }}</span>
-              <span class="pw-page-slug">/{{ page.Slug }}</span>
-            </span>
-            <span class="pw-chip" [attr.data-status]="page.Status">{{ page.Status }}</span>
-          </button>
-        </li>
+      @if (ShowNewPageForm) {
+        <div class="pw-new-page" data-testid="pw-new-page-form">
+          <label class="pw-label" [attr.for]="RailId + '-new-page-name'">Name</label>
+          <input [id]="RailId + '-new-page-name'" type="text" class="mj-input" #np [value]="NewPageName"
+            data-testid="pw-new-page-name" (input)="OnNewPageNameInput(np.value)" />
+          <label class="pw-label" [attr.for]="RailId + '-new-page-slug'">Slug</label>
+          <input [id]="RailId + '-new-page-slug'" type="text" class="mj-input" #ns [value]="NewPageSlug" [attr.maxlength]="MaxPageSlugLength"
+            data-testid="pw-new-page-slug" (input)="OnNewPageSlugInput(ns.value)" />
+          @if (NewPageError) {
+            <p class="pw-error" role="alert" data-testid="pw-new-page-error">{{ NewPageError }}</p>
+          }
+          <div class="pw-button-row">
+            <button type="button" mjButton Variant="primary" Size="sm" data-testid="pw-create-page" (click)="CreatePage()">Create</button>
+            <button type="button" mjButton Variant="outline" Size="sm" (click)="CancelNewPage()">Cancel</button>
+          </div>
+        </div>
       }
-    </ul>
-  </aside>
+
+      @if (IsLoading && Pages.length === 0) {
+        <mj-loading Text="Loading pages…" Size="small"></mj-loading>
+      } @else if (LoadError) {
+        <p class="pw-error" role="alert" data-testid="pw-load-error">{{ LoadError }}</p>
+      }
+      <ul class="pw-page-list">
+        @for (page of FilteredPages; track page.ID) {
+          <li>
+            <button type="button" mjButton Variant="flat" Size="sm" FullWidth class="pw-page-item"
+              [class.pw-page-item--selected]="IsPageSelected(page)"
+              [attr.aria-current]="IsPageSelected(page) ? 'true' : null"
+              [attr.data-page-id]="page.ID" data-testid="pw-page-item"
+              (click)="OnPageItemClick(page.ID)">
+              <span class="pw-page-text">
+                <span class="pw-page-name">{{ page.Name }}</span>
+                <span class="pw-page-slug">/{{ page.Slug }}</span>
+              </span>
+              <span class="pw-chip" [attr.data-status]="page.Status">{{ page.Status }}</span>
+            </button>
+          </li>
+        }
+      </ul>
+    </aside>
+
+    <div class="pw-splitter pw-splitter--rail" role="separator" aria-orientation="vertical" tabindex="0"
+      aria-label="Resize page list" [attr.aria-controls]="RailId" data-testid="pw-rail-splitter"
+      [attr.aria-valuenow]="SplitterAriaValue('rail', 'now')" [attr.aria-valuemin]="SplitterAriaValue('rail', 'min')"
+      [attr.aria-valuemax]="SplitterAriaValue('rail', 'max')"
+      (pointerdown)="OnSplitterPointerDown($event, 'rail')" (keydown)="OnSplitterKeydown($event, 'rail')"
+      (dblclick)="ResetSplitter('rail')"></div>
+  }
 
   <!-- Main area -->
   <section class="pw-main">
-    <mj-tab-nav [Tabs]="PanelTabs" [ActiveKey]="ActivePanel" (TabChange)="SetActivePanel($event)"></mj-tab-nav>
+    <div class="pw-main-header">
+      <button type="button" mjButton Variant="icon" Size="sm" data-testid="pw-toggle-rail"
+        [AriaLabel]="RailCollapsed ? 'Show page list' : 'Hide page list'"
+        [attr.aria-expanded]="!RailCollapsed" [attr.aria-controls]="RailCollapsed ? null : RailId" (click)="ToggleRail()">
+        <i class="fa-solid" [class.fa-angles-left]="!RailCollapsed" [class.fa-angles-right]="RailCollapsed" aria-hidden="true"></i>
+      </button>
+      <mj-tab-nav class="pw-tab-nav" [Tabs]="PanelTabs" [ActiveKey]="ActivePanel" (TabChange)="SetActivePanel($event)"></mj-tab-nav>
+    </div>
 
     @if (StatusMessage) {
       <p class="pw-success" role="status" data-testid="pw-status-message">{{ StatusMessage }}</p>
@@ -165,6 +182,11 @@
               }
             </div>
             <div class="pw-button-row">
+              <button type="button" mjButton Variant="flat" Size="sm" data-testid="pw-toggle-preview"
+                [attr.aria-expanded]="!PreviewCollapsed" [attr.aria-controls]="PreviewCollapsed ? null : PreviewId" (click)="TogglePreview()">
+                <i class="fa-solid" [class.fa-eye-slash]="!PreviewCollapsed" [class.fa-eye]="PreviewCollapsed" aria-hidden="true"></i>
+                {{ PreviewCollapsed ? 'Show preview' : 'Hide preview' }}
+              </button>
               <button type="button" mjButton Variant="flat" Size="sm" (click)="OpenRecord('MJ: Pages', page.ID)">
                 <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i> Page record
               </button>
@@ -179,39 +201,50 @@
             </div>
           </div>
 
-          <div class="pw-compose">
+          <div class="pw-compose" #compose data-testid="pw-compose" [class.pw-compose--preview-collapsed]="PreviewCollapsed"
+            [style.--pw-composer-col]="ComposerSplitRatio + 'fr'" [style.--pw-preview-col]="(1 - ComposerSplitRatio) + 'fr'">
             <mj-page-block-editor class="pw-editor"
-              [Spec]="WorkingSpec" [Registry]="EffectiveRegistry" [Readonly]="IsLoadingPage"
+              [Spec]="WorkingSpec" [Registry]="Registry" [WidgetTypes]="WidgetTypes"
+              [Provider]="ProviderToUse" [Readonly]="IsLoadingPage"
               [BrandStyle]="BrandStyle" [BrandWebTokens]="BrandWebTokens"
               (SpecChange)="OnSpecChange($event)"></mj-page-block-editor>
 
-            <div class="pw-preview" data-testid="pw-preview">
-              <div class="pw-preview-toolbar">
-                <label class="pw-label" for="pw-preview-variant">Preview variant</label>
-                <select id="pw-preview-variant" class="mj-input pw-variant-select" #pv data-testid="pw-preview-variant"
-                  (change)="SetPreviewVariant(pv.value || null)">
-                  <option value="" [selected]="!PreviewVariantKey">Control</option>
-                  @for (key of PreviewVariantKeys; track key) {
-                    <option [value]="key" [selected]="key === PreviewVariantKey">Variant {{ key }}</option>
-                  }
-                </select>
-                <button type="button" mjButton Variant="icon" Size="sm" AriaLabel="Desktop preview" [Toggleable]="true"
-                  [Selected]="PreviewMode === 'desktop'" data-testid="pw-preview-desktop" (click)="SetPreviewMode('desktop')">
-                  <i class="fa-solid fa-desktop" aria-hidden="true"></i>
-                </button>
-                <button type="button" mjButton Variant="icon" Size="sm" AriaLabel="Mobile preview" [Toggleable]="true"
-                  [Selected]="PreviewMode === 'mobile'" data-testid="pw-preview-mobile" (click)="SetPreviewMode('mobile')">
-                  <i class="fa-solid fa-mobile-screen" aria-hidden="true"></i>
-                </button>
+            @if (!PreviewCollapsed) {
+              <div class="pw-splitter pw-splitter--composer" role="separator" aria-orientation="vertical" tabindex="0"
+                aria-label="Resize composer and preview" [attr.aria-controls]="PreviewId" data-testid="pw-composer-splitter"
+                [attr.aria-valuenow]="SplitterAriaValue('composer', 'now')" [attr.aria-valuemin]="SplitterAriaValue('composer', 'min')"
+                [attr.aria-valuemax]="SplitterAriaValue('composer', 'max')"
+                (pointerdown)="OnSplitterPointerDown($event, 'composer', compose)" (keydown)="OnSplitterKeydown($event, 'composer')"
+                (dblclick)="ResetSplitter('composer')"></div>
+
+              <div class="pw-preview" data-testid="pw-preview" [id]="PreviewId">
+                <div class="pw-preview-toolbar">
+                  <label class="pw-label" for="pw-preview-variant">Preview variant</label>
+                  <select id="pw-preview-variant" class="mj-input pw-variant-select" #pv data-testid="pw-preview-variant"
+                    (change)="SetPreviewVariant(pv.value || null)">
+                    <option value="" [selected]="!PreviewVariantKey">Control</option>
+                    @for (key of PreviewVariantKeys; track key) {
+                      <option [value]="key" [selected]="key === PreviewVariantKey">Variant {{ key }}</option>
+                    }
+                  </select>
+                  <button type="button" mjButton Variant="icon" Size="sm" AriaLabel="Desktop preview" [Toggleable]="true"
+                    [Selected]="PreviewMode === 'desktop'" data-testid="pw-preview-desktop" (click)="SetPreviewMode('desktop')">
+                    <i class="fa-solid fa-desktop" aria-hidden="true"></i>
+                  </button>
+                  <button type="button" mjButton Variant="icon" Size="sm" AriaLabel="Mobile preview" [Toggleable]="true"
+                    [Selected]="PreviewMode === 'mobile'" data-testid="pw-preview-mobile" (click)="SetPreviewMode('mobile')">
+                    <i class="fa-solid fa-mobile-screen" aria-hidden="true"></i>
+                  </button>
+                </div>
+                @if (PreviewError) {
+                  <p class="pw-error" role="alert">{{ PreviewError }}</p>
+                } @else if (PreviewHtml) {
+                  <!-- SAFETY: sandbox="" (no scripts, opaque origin); srcdoc holds RenderPageDocument's sanitized output only. -->
+                  <iframe class="pw-preview-frame" [class.pw-preview-frame--mobile]="PreviewMode === 'mobile'"
+                    sandbox="" title="Page preview" data-testid="pw-preview-frame" [srcdoc]="PreviewHtml"></iframe>
+                }
               </div>
-              @if (PreviewError) {
-                <p class="pw-error" role="alert">{{ PreviewError }}</p>
-              } @else if (PreviewHtml) {
-                <!-- SAFETY: sandbox="" (no scripts, opaque origin); srcdoc holds RenderPageDocument's sanitized output only. -->
-                <iframe class="pw-preview-frame" [class.pw-preview-frame--mobile]="PreviewMode === 'mobile'"
-                  sandbox="" title="Page preview" data-testid="pw-preview-frame" [srcdoc]="PreviewHtml"></iframe>
-              }
-            </div>
+            }
           </div>
         } @else {
           <mj-empty-state Icon="fa-solid fa-file-lines" Title="Select or create a page"

@@ -40,7 +40,8 @@
         Message="Create a brand kit to govern palettes, typography, logos and AI generation guardrails for your public pages." />
     } @else {
       <mj-brand-kit-overview [BrandKit]="SelectedKit" [Assets]="SelectedKitAssets" [Provider]="ProviderToUse"
-        [ShowOpenKitButton]="true" (OpenKitRequested)="OpenKitRecord()" />
+        [ShowOpenKitButton]="true" (OpenKitRequested)="OpenKitRecord()"
+        [CollapsedSections]="CollapsedSections" (CollapsedSectionsChange)="OnCollapsedSectionsChange($event)" />
     }
   </mj-page-body>
 </mj-page-layout>

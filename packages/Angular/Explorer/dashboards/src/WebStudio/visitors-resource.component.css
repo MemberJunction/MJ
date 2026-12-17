@@ -4,10 +4,13 @@
   background: var(--mj-bg-page);
 }
 
+/* The workspace is the size container: layout follows the width Explorer actually gives this
+   surface (a narrow embedded tab on a large monitor stacks too), not the viewport. */
 .vs-body {
   display: flex;
   flex-direction: column;
   gap: var(--mj-space-4);
+  container: vs-workspace / inline-size;
 }
 
 /* ── KPI row ────────────────────────────────────────────────────────────── */
@@ -17,7 +20,7 @@
   gap: var(--mj-space-3);
 }
 
-@media (max-width: 1000px) {
+@container vs-workspace (max-width: 1000px) {
   .vs-kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -59,16 +62,71 @@
 }
 
 /* ── Main layout ────────────────────────────────────────────────────────── */
+/* Stream · splitter · inspector. The inspector width comes from the persisted
+   --vs-inspector-width custom property (set inline by the component), clamped so the stream
+   always keeps --vs-min-stream-width of the workspace (100cqi). */
 .vs-main {
+  --vs-min-stream-width: 336px;
   display: grid;
-  grid-template-columns: minmax(0, 1.85fr) minmax(280px, 1fr);
-  gap: var(--mj-space-4);
+  grid-template-columns: minmax(0, 1fr) var(--mj-space-4) min(var(--vs-inspector-width, 360px), max(280px, calc(100cqi - var(--vs-min-stream-width))));
   align-items: start;
 }
 
-@media (max-width: 1100px) {
+.vs-main--inspector-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.vs-main--resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.vs-splitter {
+  align-self: stretch;
+  display: flex;
+  justify-content: center;
+  cursor: col-resize;
+  touch-action: none;
+  border-radius: var(--mj-radius-full);
+}
+
+.vs-splitter::before {
+  content: '';
+  width: 2px;
+  border-radius: var(--mj-radius-full);
+  background: var(--mj-border-default);
+  transition: background var(--mj-transition-fast);
+}
+
+.vs-splitter:hover::before,
+.vs-splitter:focus-visible::before,
+.vs-main--resizing .vs-splitter::before {
+  background: var(--mj-brand-primary);
+}
+
+.vs-splitter:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 1px;
+}
+
+.vs-card-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--mj-space-2);
+  margin-left: auto;
+  min-width: 0;
+}
+
+@container vs-workspace (max-width: 1100px) {
   .vs-main {
     grid-template-columns: minmax(0, 1fr);
+    gap: var(--mj-space-4);
+  }
+
+  .vs-splitter {
+    display: none;
   }
 }
 
@@ -86,9 +144,33 @@
 
 .vs-card-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--mj-space-3);
+}
+
+.vs-card-heading {
+  min-width: 0;
+  flex: 1 1 12rem;
+}
+
+/* The stream card is its own size container so its header adapts to the column width
+   (which shrinks as the inspector widens), not just the workspace width. */
+.vs-stream-card {
+  container: vs-stream / inline-size;
+}
+
+@container vs-stream (max-width: 520px) {
+  .vs-refreshed {
+    display: none;
+  }
+
+  .vs-card-subtitle {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 
 .vs-card-title {

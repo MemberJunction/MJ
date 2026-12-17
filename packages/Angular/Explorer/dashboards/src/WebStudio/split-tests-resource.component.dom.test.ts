@@ -1,15 +1,17 @@
 import { ComponentFixture } from '@angular/core/testing';
-import { EMPTY } from 'rxjs';
+import { By } from '@angular/platform-browser';
+import { EMPTY, Observable, of } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, Mock, vi } from 'vitest';
-import { RunViewParams } from '@memberjunction/core';
-import { MJPageEntity, MJSplitTestEntity, MJSplitTestGoalEntity, MJSplitTestVariantEntity, ResourceData } from '@memberjunction/core-entities';
+import { IMetadataProvider, RunViewParams, RunViewResult } from '@memberjunction/core';
+import { MJPageEntity, MJSplitTestEntity, MJSplitTestGoalEntity, MJSplitTestVariantEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { NavigationService } from '@memberjunction/ng-shared';
+import { CancelPendingUserJsonSetting, FlushPendingUserJsonSetting, NavigationService } from '@memberjunction/ng-shared';
 import { CreateFakeProvider, Query, QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
 import { WebStudioDashboardsModule } from '../web-studio-dashboards.module';
 import type { EngagementEventRow, SplitTestAssignmentRow } from '@memberjunction/ng-pages';
 import { SplitTestsResourceComponent } from './split-tests-resource.component';
+import { SPLIT_TESTS_PREFS_KEY } from './web-studio-prefs';
 
 /**
  * DOM coverage for Web Studio → Split Tests: chrome + NotifyLoadComplete, KPI cards, the variants
@@ -89,7 +91,7 @@ function createProvider(tests: TestRow[]) {
 function createNavigationStub() {
     return {
         QueryParamChanged$: EMPTY,
-        ObserveTabQueryParams: vi.fn(() => EMPTY),
+        ObserveTabQueryParams: vi.fn((): Observable<Record<string, string>> => EMPTY),
         IsTabShowingResource: vi.fn(() => true),
         UpdateTabQueryParams: vi.fn(),
         SetAgentContext: vi.fn(),
@@ -106,8 +108,7 @@ async function settle(fixture: ComponentFixture<SplitTestsResourceComponent>): P
     fixture.detectChanges();
 }
 
-async function render(queryParams: Record<string, string> = {}, tests = [testRow(TEST_ID, 'Summit 2027 Hero CTA', 'Running'), testRow(OTHER_TEST_ID, 'Renewal Subject', 'Draft')]) {
-    const nav = createNavigationStub();
+async function render(queryParams: Record<string, string> = {}, tests = [testRow(TEST_ID, 'Summit 2027 Hero CTA', 'Running'), testRow(OTHER_TEST_ID, 'Renewal Subject', 'Draft')], nav = createNavigationStub()) {
     const notifySpy = vi.spyOn(SplitTestsResourceComponent.prototype as object as { NotifyLoadComplete: () => void }, 'NotifyLoadComplete');
     const fixture = RenderComponentFixture(SplitTestsResourceComponent, {
         imports: [WebStudioDashboardsModule],
@@ -337,5 +338,160 @@ describe('SplitTestsResourceComponent — Open test + 6-arm tests (DOM)', () => 
         expect(Query(fixture, '[data-testid="st-kpi-assigned"]')?.textContent?.trim()).toBe('2,400');
         expect(QueryAll(fixture, '[data-testid="st-guardrail-arm"]')).toHaveLength(6);
         expect(Query(fixture, '[data-testid="st-promote"]')?.textContent).toContain('Promote F');
+    });
+});
+
+/** In-memory `MJ: User Settings` behind `UserInfoEngine.Instance` (what the ng-shared pref helpers call). */
+function installUserSettings(saved: Record<string, string> = {}) {
+    const settings = new Map<string, string>(Object.entries(saved));
+    const stub = {
+        GetSetting: vi.fn((key: string) => settings.get(key)),
+        SetSetting: vi.fn(async (key: string, value: string) => {
+            settings.set(key, value);
+            return true;
+        }),
+    };
+    vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue(stub as object as UserInfoEngine);
+    return stub;
+}
+
+function savedPrefs(stub: ReturnType<typeof installUserSettings>): Record<string, unknown> | null {
+    const call = stub.SetSetting.mock.calls.filter((c) => c[0] === SPLIT_TESTS_PREFS_KEY).at(-1);
+    return call ? (JSON.parse(call[1]) as Record<string, unknown>) : null;
+}
+
+describe('SplitTestsResourceComponent — persisted prefs (DOM)', () => {
+    beforeEach(() => {
+        vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({ CreateSimpleNotification: vi.fn() } as Partial<MJNotificationService> as MJNotificationService);
+    });
+
+    afterEach(() => {
+        CancelPendingUserJsonSetting();
+        vi.restoreAllMocks();
+    });
+
+    it('restores the last viewed test, chart layout and collapsed panels (invalid values dropped)', async () => {
+        installUserSettings({ [SPLIT_TESTS_PREFS_KEY]: JSON.stringify({ LastTestID: OTHER_TEST_ID, ChartLayout: 'stacked', CollapsedPanels: ['line', 'x', 'guardrails'] }) });
+        const { component } = await render();
+        expect(component.SelectedTest?.Name).toBe('Renewal Subject');
+        expect(component.ChartLayout).toBe('stacked');
+        expect(component.CollapsedPanels).toEqual(['line', 'guardrails']);
+    });
+
+    it('falls back to the split layout when the saved layout is unknown', async () => {
+        installUserSettings({ [SPLIT_TESTS_PREFS_KEY]: JSON.stringify({ ChartLayout: 'grid' }) });
+        const { component } = await render();
+        expect(component.ChartLayout).toBe('split');
+        expect(component.SelectedTest?.ID).toBe(TEST_ID); // first Running test
+    });
+
+    it('lets a ?test= deep link beat the saved test', async () => {
+        installUserSettings({ [SPLIT_TESTS_PREFS_KEY]: JSON.stringify({ LastTestID: OTHER_TEST_ID }) });
+        const { component } = await render({ test: TEST_ID });
+        expect(component.SelectedTest?.Name).toBe('Summit 2027 Hero CTA');
+    });
+
+    it('ignores a saved test that no longer exists', async () => {
+        installUserSettings({ [SPLIT_TESTS_PREFS_KEY]: JSON.stringify({ LastTestID: 'ST000000-0000-4000-8000-0000000000FF' }) });
+        const { component } = await render();
+        expect(component.SelectedTest?.ID).toBe(TEST_ID);
+    });
+
+    it('persists test selection, layout and panel toggles through the debounced write', async () => {
+        const stub = installUserSettings();
+        const { component } = await render();
+        await component.OnTestSelected(OTHER_TEST_ID);
+        component.OnChartLayoutChange('stacked');
+        component.OnChartLayoutChange('bogus'); // rejected, keeps 'stacked'
+        component.OnCollapsedPanelsChange(['interval', 'nope']);
+        expect(stub.SetSetting).not.toHaveBeenCalled();
+        await FlushPendingUserJsonSetting(SPLIT_TESTS_PREFS_KEY);
+        expect(savedPrefs(stub)).toEqual({ LastTestID: OTHER_TEST_ID, ChartLayout: 'stacked', CollapsedPanels: ['interval'] });
+    });
+
+    it('flushes the pending write on destroy', async () => {
+        const stub = installUserSettings();
+        const { fixture, component } = await render();
+        component.OnChartLayoutChange('stacked');
+        fixture.destroy();
+        await Promise.resolve();
+        expect(savedPrefs(stub)).toMatchObject({ LastTestID: TEST_ID, ChartLayout: 'stacked' });
+    });
+
+    // Needs the rebuilt @memberjunction/ng-pages dist (ChartLayout / CollapsedPanels inputs + change outputs on the widget).
+    it('binds ChartLayout + CollapsedPanels into <mj-split-test-analytics> and persists its change events', async () => {
+        const stub = installUserSettings({ [SPLIT_TESTS_PREFS_KEY]: JSON.stringify({ ChartLayout: 'stacked', CollapsedPanels: ['variants'] }) });
+        const { fixture } = await render();
+        const widget = fixture.debugElement.query(By.css('mj-split-test-analytics')).componentInstance as {
+            ChartLayout: string;
+            CollapsedPanels: ReadonlyArray<string>;
+            ChartLayoutChange: { emit(v: string): void };
+            CollapsedPanelsChange: { emit(v: string[]): void };
+        };
+        expect(widget.ChartLayout).toBe('stacked');
+        expect([...widget.CollapsedPanels]).toEqual(['variants']);
+        widget.ChartLayoutChange.emit('split');
+        widget.CollapsedPanelsChange.emit(['line']);
+        await FlushPendingUserJsonSetting(SPLIT_TESTS_PREFS_KEY);
+        expect(savedPrefs(stub)).toMatchObject({ ChartLayout: 'split', CollapsedPanels: ['line'] });
+    });
+
+    it('keeps saved prefs when the tab synchronously replays a ?test= deep link before they are restored (H1)', async () => {
+        const stub = installUserSettings({ [SPLIT_TESTS_PREFS_KEY]: JSON.stringify({ LastTestID: TEST_ID, ChartLayout: 'stacked', CollapsedPanels: ['line'] }) });
+        const params = { test: OTHER_TEST_ID };
+        const nav = { ...createNavigationStub(), ObserveTabQueryParams: vi.fn(() => of(params)) };
+        const { fixture, component } = await render(params, undefined, nav);
+        expect(component.SelectedTestID).toBe(OTHER_TEST_ID);
+        expect(component.ChartLayout).toBe('stacked');
+        expect(component.CollapsedPanels).toEqual(['line']);
+        fixture.destroy();
+        await FlushPendingUserJsonSetting(SPLIT_TESTS_PREFS_KEY);
+        expect(JSON.parse(stub.GetSetting(SPLIT_TESTS_PREFS_KEY) ?? '{}')).toEqual({ LastTestID: TEST_ID, ChartLayout: 'stacked', CollapsedPanels: ['line'] });
+    });
+});
+
+/** Holds the `MJ: Split Tests` list request until `release()` — everything else resolves normally. */
+function gateTestList(provider: IMetadataProvider): { release: () => void } {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const batch = provider as object as { RunViews(list: RunViewParams[]): Promise<RunViewResult[]> };
+    const original = batch.RunViews.bind(batch);
+    batch.RunViews = async (list: RunViewParams[]) => {
+        if (list[0]?.EntityName === 'MJ: Split Tests') await gate;
+        return original(list);
+    };
+    return { release };
+}
+
+describe('SplitTestsResourceComponent — list-load vs deep-link race (DOM)', () => {
+    afterEach(() => {
+        CancelPendingUserJsonSetting();
+        vi.restoreAllMocks();
+    });
+
+    it('records a ?test= delivered while the list is loading and selects it once the list arrives (M2)', async () => {
+        installUserSettings();
+        const tests = [testRow(TEST_ID, 'Summit 2027 Hero CTA', 'Running'), testRow(OTHER_TEST_ID, 'Renewal Subject', 'Draft')];
+        const provider = createProvider(tests);
+        const { release } = gateTestList(provider);
+        const fixture = RenderComponentFixture(SplitTestsResourceComponent, {
+            imports: [WebStudioDashboardsModule],
+            providers: [{ provide: NavigationService, useValue: createNavigationStub() }],
+            inputs: { Provider: provider, ParentTabId: 'tab-1' },
+            setup: (instance) => {
+                instance.Data = new ResourceData({ Configuration: { queryParams: {} } });
+            },
+        });
+        const component = fixture.componentInstance;
+        const access = component as object as { OnQueryParamsChanged(p: Record<string, string>, s: 'popstate' | 'deeplink'): void };
+        access.OnQueryParamsChanged({ test: 'ST000000-0000-4000-8000-0000000000FF' }, 'deeplink'); // superseded request
+        access.OnQueryParamsChanged({ test: OTHER_TEST_ID }, 'popstate'); // latest request wins
+        expect(component.Tests).toHaveLength(0);
+        release();
+        await settle(fixture);
+        expect(component.Tests.map((t) => t.ID)).toEqual([TEST_ID, OTHER_TEST_ID]);
+        expect(component.SelectedTestID).toBe(OTHER_TEST_ID);
+        expect(component.SelectedTest?.Name).toBe('Renewal Subject');
+        expect(component.IsLoading).toBe(false);
     });
 });

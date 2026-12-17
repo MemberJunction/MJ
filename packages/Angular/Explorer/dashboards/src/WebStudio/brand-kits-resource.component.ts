@@ -1,4 +1,4 @@
-import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, inject } from '@angular/core';
+import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, OnDestroy, inject } from '@angular/core';
 import { CompositeKey, LogError, RunView } from '@memberjunction/core';
 import {
     BrandKitEngine,
@@ -14,6 +14,7 @@ import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
     AssetsForKit,
+    BrandKitOverviewSection,
     BrandKitPinCounts,
     BuildPaletteAudit,
     BuildVersionBadge,
@@ -27,12 +28,13 @@ import {
     VersionBadge,
     VersionsForKit,
 } from '@memberjunction/ng-pages';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
 import { AgentToolResult, ValidateStringParam } from '../shared/agent-tool-validation';
 import { BuildWebStudioBrandKitsAgentContext } from './brand-kits-agent-context';
 import { NamedAgentRow, ResolveNamedRow } from './web-studio-agent-helpers';
 import { RowsOf } from './web-studio-data';
+import { BRAND_KITS_PREFS_KEY, BrandKitsPrefs, DefaultBrandKitsPrefs, NormalizeBrandKitSections, NormalizeBrandKitsPrefs, PrefsRestoreGate } from './web-studio-prefs';
 
 /** Page projection used for pin counts. */
 type PagePinRow = Pick<MJPageEntity, 'ID' | 'BrandID' | 'BrandKitID' | 'SplitTestID' | 'Status'>;
@@ -57,7 +59,7 @@ type SplitTestPinRow = Pick<MJSplitTestEntity, 'ID' | 'Status'>;
     styleUrls: ['./brand-kits-resource.component.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class BrandKitsResourceComponent extends BaseResourceComponent implements AfterViewInit {
+export class BrandKitsResourceComponent extends BaseResourceComponent implements AfterViewInit, OnDestroy {
     private readonly cdr = inject(ChangeDetectorRef);
     private readonly confirm = inject(MJConfirmService);
 
@@ -87,6 +89,13 @@ export class BrandKitsResourceComponent extends BaseResourceComponent implements
     public Pins: BrandKitPinCounts = { PinnedPageCount: 0, PublishedPageCount: 0, SplitTestCount: 0, RunningSplitTestCount: 0 };
     public KitVersions: MJBrandKitVersionEntity[] = [];
     public CssTokens = '';
+    /** Overview cards the user collapsed — persisted with the last viewed kit. */
+    public CollapsedSections: BrandKitOverviewSection[] = [];
+
+    /** Restored `MJ: User Settings` prefs; `LastKitID` is only honoured when no `?kit=` deep link is present. */
+    private prefs: BrandKitsPrefs = DefaultBrandKitsPrefs();
+    /** Stages query params delivered before the saved prefs are restored (see {@link PrefsRestoreGate}). */
+    private readonly prefsGate = new PrefsRestoreGate();
 
     private policyFlags = { AllowGeneratedImages: false, AllowGeneratedVideo: false, AllowSyntheticPeople: false };
     private loadGeneration = 0;
@@ -94,9 +103,17 @@ export class BrandKitsResourceComponent extends BaseResourceComponent implements
 
     override async ngOnInit(): Promise<void> {
         super.ngOnInit();
-        this.SelectedKitID = this.GetQueryParams()['kit'] || null;
+        this.prefs = ReadUserJsonSetting(BRAND_KITS_PREFS_KEY, DefaultBrandKitsPrefs(), NormalizeBrandKitsPrefs);
+        this.CollapsedSections = [...this.prefs.CollapsedSections];
+        // Params delivered synchronously by super.ngOnInit() were staged; apply them over the restored prefs.
+        this.SelectedKitID = this.prefsGate.Open(this.GetQueryParams())['kit'] || null;
         await this.LoadData();
         this.NotifyLoadComplete();
+    }
+
+    override ngOnDestroy(): void {
+        super.ngOnDestroy();
+        FlushPendingUserJsonSetting(BRAND_KITS_PREFS_KEY).catch((err) => LogError(`BrandKitsResource: flushing prefs failed: ${err}`));
     }
 
     ngAfterViewInit(): void {
@@ -114,10 +131,12 @@ export class BrandKitsResourceComponent extends BaseResourceComponent implements
     }
 
     protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        if (!this.prefsGate.Accept(params)) return;
         const kitID = params['kit'] || null;
         if (kitID) {
             if (!UUIDsEqual(kitID, this.SelectedKitID)) {
                 this.applySelection(kitID);
+                this.persistPrefs();
             }
             return;
         }
@@ -174,10 +193,14 @@ export class BrandKitsResourceComponent extends BaseResourceComponent implements
         }
     }
 
-    /** The requested kit when it exists, else the default kit, else the first. */
+    /**
+     * The deep-linked (or current) kit when it exists, else the user's last viewed kit when it still
+     * exists, else the default kit, else the first.
+     */
     private resolveInitialKitID(): string | null {
-        const requested = this.SelectedKitID ? this.Kits.find((k) => UUIDsEqual(k.ID, this.SelectedKitID)) : undefined;
-        return (requested ?? this.Kits.find((k) => k.IsDefault) ?? this.Kits[0])?.ID ?? null;
+        const find = (id: string | null) => (id ? this.Kits.find((k) => UUIDsEqual(k.ID, id)) : undefined);
+        const kit = find(this.SelectedKitID) ?? find(this.prefs.LastKitID) ?? this.Kits.find((k) => k.IsDefault) ?? this.Kits[0];
+        return kit?.ID ?? null;
     }
 
     // ── Selection + derived view state ───────────────────────────────────────────────────────
@@ -188,6 +211,20 @@ export class BrandKitsResourceComponent extends BaseResourceComponent implements
         // Select first: a synchronous query-param delivery then sees the kit as already selected.
         this.applySelection(kitID);
         this.UpdateQueryParams({ kit: kitID });
+        this.persistPrefs();
+    }
+
+    /** Two-way partner of `<mj-brand-kit-overview [CollapsedSections]>`; persists the new set. */
+    public OnCollapsedSectionsChange(sections: ReadonlyArray<string>): void {
+        this.CollapsedSections = NormalizeBrandKitSections(sections);
+        this.persistPrefs();
+        this.cdr.markForCheck();
+    }
+
+    private persistPrefs(): void {
+        if (!this.prefsGate.IsOpen) return; // never serialize a partially initialized state
+        this.prefs = { LastKitID: this.SelectedKitID, CollapsedSections: [...this.CollapsedSections] };
+        WriteUserJsonSettingDebounced(BRAND_KITS_PREFS_KEY, this.prefs);
     }
 
     private applySelection(kitID: string | null): void {

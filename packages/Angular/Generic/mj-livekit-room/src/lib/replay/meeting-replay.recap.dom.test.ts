@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RunView, UserInfo, type IMetadataProvider, type RunViewParams, type RunViewResult } from '@memberjunction/core';
-import type { MeetingInfo } from '@memberjunction/graphql-dataprovider';
+import type { GraphQLMeetingClient, MeetingInfo } from '@memberjunction/graphql-dataprovider';
 import { BuildWhiteboardArtifactMeetingMarker, FormatMeetingRange, FormatMeetingTimestamp } from '@memberjunction/livekit-room-core';
 import { renderComponentFixture } from '@memberjunction/ng-test-utils';
 import { MJMeetingReplayComponent, type MeetingRecapAskAgentRequest, type MeetingRecapAskAgentResult } from './meeting-replay.component';
@@ -116,6 +116,111 @@ describe('<mj-meeting-replay> post-call Recap (MJ Meet 2.0)', () => {
     expect(el.querySelector('[data-testid="replay-cc-toggle"]')).toBeNull();
   });
 
+  it('archived chat without media is "Notes only" with an honest banner and a summary empty state that never points "below"', async () => {
+    // Chat ONLY: no decisions, no transcript, no executive summary, no whiteboards, no recording — so archived chat alone
+    // must be what earns the "Notes only" badge and banner.
+    const f = renderComponentFixture(MJMeetingReplayComponent, {
+      inputs: {
+        Provider: PROVIDER,
+        Meeting: makeMeeting({ TranscriptID: null }),
+        SegmentsOverride: [],
+        TranscriptCuesOverride: [],
+        ChatMessagesOverride: [
+          { ID: 'chat-1', SenderDisplayName: 'Elena Vance', Body: 'Sending the MSA tonight.', SentAt: '2026-12-16T16:05:00.000Z', Scope: 'Everyone' },
+        ],
+        SavedWhiteboardsOverride: [],
+        ExecutiveSummary: null,
+        Decisions: [],
+      },
+    });
+    await settle(f);
+    const comp = f.componentInstance;
+    const el = f.nativeElement as HTMLElement;
+    // The fixture really is chat-only.
+    expect(comp.DecisionItems).toEqual([]);
+    expect(comp.TranscriptCues).toEqual([]);
+    expect(comp.SavedWhiteboards).toEqual([]);
+    expect(comp.ExecutiveSummary).toBeNull();
+    expect(comp.HasRecording).toBe(false);
+    expect(comp.CapturedArtifactLabels).toEqual(['archived chat']);
+    expect(el.querySelector('[data-testid="recap-notes-transcript"]')).toBeNull();
+    // ...and archived chat alone yields "Notes only", never "No recording".
+    expect(el.querySelector('[data-testid="replay-artifact-badge"]')?.textContent).toContain('Notes only');
+    expect(el.querySelector('[data-testid="replay-artifact-badge"]')?.textContent).not.toContain('No recording');
+    const banner = el.querySelector('[data-testid="replay-notes-only"]')?.textContent ?? '';
+    expect(banner).toContain('No audio or video recording — archived chat is available below.');
+    expect(banner).not.toContain('nothing was captured');
+    const summary = el.querySelector('[data-testid="recap-summary-empty"]')?.textContent?.trim() ?? '';
+    expect(summary).toBe('No executive summary was captured yet. Ask Sage to summarize this meeting.');
+    expect(summary).not.toContain('below');
+  });
+
+  describe('notes-only banner never contradicts a recording notice', () => {
+    const NOTES_INPUTS = { TranscriptCuesOverride: CUES, ChatMessagesOverride: [], SavedWhiteboardsOverride: [], Decisions: [] };
+
+    it('saved-but-unplayable segments: the banner lists the notes without claiming there is no recording', async () => {
+      const f = renderComponentFixture(MJMeetingReplayComponent, {
+        inputs: {
+          Provider: PROVIDER,
+          Meeting: makeMeeting(),
+          // Ready, but no media URL and no file to resolve one from: saved, not playable here.
+          SegmentsOverride: [{ ...SEGMENTS[0], FileID: null, MediaUrl: null }],
+          ...NOTES_INPUTS,
+        },
+      });
+      await settle(f);
+      const el = f.nativeElement as HTMLElement;
+      expect(f.componentInstance.UnplayableSegmentCount).toBe(1);
+      expect(el.querySelector('[data-testid="replay-recording-unplayable"]')?.textContent).toContain('1 recording segment is saved but not playable here.');
+      const banner = el.querySelector('[data-testid="replay-notes-only"]')?.textContent ?? '';
+      expect(banner).toContain('The transcript is available below.');
+      expect(banner).not.toContain('No audio or video recording');
+      expect(banner).not.toContain('No recording');
+    });
+
+    it('a failed recording lookup: the banner lists the notes without claiming there is no recording', async () => {
+      const failingClient = {
+        MeetingRecordingSegments: vi.fn().mockRejectedValue(new Error('gateway timeout')),
+      } as Pick<GraphQLMeetingClient, 'MeetingRecordingSegments'> as GraphQLMeetingClient;
+      const f = renderComponentFixture(MJMeetingReplayComponent, {
+        inputs: { Provider: PROVIDER, Meeting: makeMeeting(), MeetingClientOverride: failingClient, ...NOTES_INPUTS },
+      });
+      await settle(f);
+      const el = f.nativeElement as HTMLElement;
+      expect(el.querySelector('[data-testid="replay-recording-lookup-error"]')?.textContent).toContain('gateway timeout');
+      const banner = el.querySelector('[data-testid="replay-notes-only"]')?.textContent ?? '';
+      expect(banner).toContain('The transcript is available below.');
+      expect(banner).not.toContain('No audio or video recording');
+    });
+
+    it('a failed recording lookup with nothing captured never says "No recording" either', async () => {
+      const failingClient = {
+        MeetingRecordingSegments: vi.fn().mockRejectedValue(new Error('gateway timeout')),
+      } as Pick<GraphQLMeetingClient, 'MeetingRecordingSegments'> as GraphQLMeetingClient;
+      const f = renderComponentFixture(MJMeetingReplayComponent, {
+        inputs: {
+          Provider: PROVIDER,
+          Meeting: makeMeeting(),
+          MeetingClientOverride: failingClient,
+          TranscriptCuesOverride: [],
+          ChatMessagesOverride: [],
+          SavedWhiteboardsOverride: [],
+          Decisions: [],
+        },
+      });
+      await settle(f);
+      expect(f.componentInstance.NotesOnlyExplanation).toBe('No transcript, chat or notes were captured for this meeting.');
+    });
+  });
+
+  it('names a lone transcript in the singular in the notes-only banner', async () => {
+    const f = renderComponentFixture(MJMeetingReplayComponent, {
+      inputs: { Provider: PROVIDER, Meeting: makeMeeting(), SegmentsOverride: [], TranscriptCuesOverride: CUES, ChatMessagesOverride: [], SavedWhiteboardsOverride: [] },
+    });
+    await settle(f);
+    expect(f.componentInstance.NotesOnlyExplanation).toBe('No audio or video recording — the transcript is available below.');
+  });
+
   it('shows "No recording" with clean empty states when nothing was captured, and "Processing" while media renders', async () => {
     const empty = renderComponentFixture(MJMeetingReplayComponent, {
       inputs: { Provider: PROVIDER, Meeting: makeMeeting(), SegmentsOverride: [], TranscriptCuesOverride: [], ChatMessagesOverride: [], SavedWhiteboardsOverride: [] },
@@ -123,7 +228,9 @@ describe('<mj-meeting-replay> post-call Recap (MJ Meet 2.0)', () => {
     await settle(empty);
     const el = empty.nativeElement as HTMLElement;
     expect(el.querySelector('[data-testid="replay-artifact-badge"]')?.textContent).toContain('No recording');
-    expect(el.querySelector('[data-testid="recap-summary-empty"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="recap-summary-empty"]')?.textContent?.trim()).toBe(
+      'No executive summary or transcript was captured for this meeting.',
+    );
     expect(el.querySelector('[data-testid="recap-decisions-empty"]')).not.toBeNull();
     expect(el.querySelector('[data-testid="recap-whiteboards-empty"]')).not.toBeNull();
     expect(el.querySelector('[data-testid="recap-notes-transcript"]')).toBeNull();
