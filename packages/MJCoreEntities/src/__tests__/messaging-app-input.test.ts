@@ -80,7 +80,53 @@ describe('CheckMessagingAppInput', () => {
             },
             ctx,
         );
-        expect(errors.map((e) => e.Field)).toEqual(['BotToken', 'SigningSecret', 'AppToken', 'Configuration.FullDescription']);
+        expect(errors.map((e) => e.Field)).toEqual(['BotToken', 'AppToken', 'Configuration.FullDescription']);
+
+        const httpErrors = CheckMessagingAppInput(
+            {
+                Name: 'MJ Slack HTTP',
+                ExternalAppID: 'A0123XYZ',
+                RoutingMode: 'All Agents',
+                BotToken: 'xoxb-valid',
+                SigningSecret: '',
+                Configuration: { SocketMode: false },
+            },
+            ctx,
+        );
+        expect(httpErrors.map((e) => e.Field)).toEqual(['SigningSecret']);
+
+        const existingSlackApp = {
+            ID: 'A1',
+            CommunicationProviderID: SLACK_ID,
+            Name: 'MJ Slack',
+            ExternalAppID: 'A0123XYZ',
+            WebhookPath: null,
+            RoutingMode: 'All Agents' as const,
+            IsDefault: true,
+        };
+        const socketUpgradeErrors = CheckMessagingAppInput(
+            {
+                AppID: 'A1',
+                Name: 'MJ Slack',
+                ExternalAppID: 'A0123XYZ',
+                RoutingMode: 'All Agents',
+                Configuration: { SocketMode: true },
+            },
+            { ...ctx, Apps: [existingSlackApp], HasStoredAppToken: false },
+        );
+        expect(socketUpgradeErrors.map((e) => e.Field)).toEqual(['AppToken']);
+
+        const httpDowngradeErrors = CheckMessagingAppInput(
+            {
+                AppID: 'A1',
+                Name: 'MJ Slack',
+                ExternalAppID: 'A0123XYZ',
+                RoutingMode: 'All Agents',
+                Configuration: { SocketMode: false },
+            },
+            { ...ctx, Apps: [existingSlackApp], HasStoredSigningSecret: false },
+        );
+        expect(httpDowngradeErrors.map((e) => e.Field)).toEqual(['SigningSecret']);
     });
 
     it('requires a webhook path for non-default apps and allows empty webhook path for the default app', () => {

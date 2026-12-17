@@ -16,6 +16,7 @@ describe('ConvertMarkdownToPrintableHtml', () => {
 
         expect(html.startsWith('<!DOCTYPE html>')).toBe(true);
         expect(html).toContain('<meta charset="utf-8">');
+        expect(html).toContain(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">`);
         expect(html).toContain('<title>Q3 Report</title>');
         expect(html).toContain('@page { size: A4 portrait; margin: 18mm; }');
         expect(html).toContain('<p>Hello</p>');

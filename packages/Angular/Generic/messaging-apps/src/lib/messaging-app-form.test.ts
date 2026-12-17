@@ -102,6 +102,20 @@ describe('EditAppForm and ToSaveInput', () => {
         expect(input.ExternalAppID).toBe(EXTERNAL_APP_ID);
         expect(input.Configuration).toMatchObject({ ShortName: null, ShortDescription: null, FullDescription: null, Scopes: ['personal', 'team'] });
     });
+
+    it('omits AppVersion from ToSaveInput so saving does not roll back a package version bump', () => {
+        const form = EditAppForm({
+            ID: 'A1',
+            RoutingMode: 'Assigned Agents',
+            AgentIDs: [SAGE_ID],
+            Name: 'Sage',
+            ExternalAppID: EXTERNAL_APP_ID,
+            ConfigurationObject: { AppVersion: '1.0.1', RequestFileUploadPermission: true },
+        });
+        const input = ToSaveInput({ ...form, ShortName: 'Sage Updated' });
+        expect(input.Configuration).not.toHaveProperty('AppVersion');
+        expect(input.Configuration?.RequestFileUploadPermission).toBe(true);
+    });
 });
 
 describe('Slack forms', () => {

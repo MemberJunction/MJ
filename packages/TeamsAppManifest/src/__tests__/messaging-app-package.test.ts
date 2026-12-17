@@ -125,6 +125,24 @@ describe('BuildMessagingAppPackageContent', () => {
             .toThrow(/PrivacyURL, TermsURL/);
         expect(() => BuildMessagingAppPackageContent(input({ Publisher: null }))).toThrow(/PublisherName, WebsiteURL, PrivacyURL, TermsURL/);
     });
+
+    it('caps and deduplicates agent commands for an All Agents app with >34 agents or colliding names', () => {
+        const manyAgents = [
+            { Name: 'Sales Agent', Description: 'First.' },
+            { Name: 'Sales-Agent', Description: 'Duplicate command title.' },
+            { Name: 'new', Description: 'Reserved command title.' },
+            ...Array.from({ length: 40 }, (_, i) => ({ Name: `Agent ${i + 1}`, Description: `Agent ${i + 1}.` })),
+        ];
+        const content = BuildMessagingAppPackageContent(input({
+            App: { ExternalAppID: APP_ID, RoutingMode: 'All Agents', Configuration: null },
+            SingleAgent: null,
+            MenuAgents: manyAgents,
+        }));
+        const titles = content.Manifest.bots[0].commandLists.flatMap((l) => l.commands.map((c) => c.title));
+        expect(titles.length).toBe(36);
+        expect(new Set(titles).size).toBe(36);
+        expect(titles.slice(0, 2)).toEqual(['agents', 'new']);
+    });
 });
 
 describe('BuildMessagingAppPackage', () => {

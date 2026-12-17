@@ -161,10 +161,11 @@ export function EditAppForm(app: FormApp): MessagingAppFormValues {
     };
 }
 
-/** The configuration of a save: the saved settings that the forms do not show, then the form texts. Empty texts become null. */
+/** The configuration of a save: the saved settings that the forms do not show (except server-managed `AppVersion`), then the form texts. Empty texts become null. */
 function saveConfiguration(values: MessagingAppFormValues): MessagingAppConfiguration {
+    const { AppVersion: _ignoredAppVersion, ...preserved } = values.SavedConfiguration;
     return {
-        ...values.SavedConfiguration,
+        ...preserved,
         ShortName: values.ShortName.trim() || null,
         ShortDescription: values.ShortDescription.trim() || null,
         FullDescription: values.FullDescription.trim() || null,

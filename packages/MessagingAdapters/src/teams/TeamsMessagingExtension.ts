@@ -65,7 +65,11 @@ export class TeamsMessagingExtension extends BaseServerExtension {
             }
             const systemUser = UserCache.Instance.GetSystemUser();
             const source = await this.CreateTeamsAppSource(systemUser);
-            await this.importDefaultAppIfNeeded(settings, source);
+            try {
+                await this.importDefaultAppIfNeeded(settings, source);
+            } catch (error) {
+                LogError('Teams: failed to import default app from startup settings; continuing with existing apps.', undefined, error);
+            }
             this.host = new TeamsAppHost({ BaseSettings: settings, Source: source, SystemUser: systemUser });
             await this.host.Start();
             if (this.host.Apps.length === 0) {

@@ -188,8 +188,12 @@ export class MessagingAppsVerifyCredentialsOperationServer extends MessagingApps
             if (!botToken) {
                 return { Success: false, Message: 'Enter the Bot User OAuth Token.' };
             }
+            const expectedAppID = input.ExternalAppID?.trim() || existing?.ExternalAppID?.trim() || '';
             const login = await ReadSlackAppLogin(botToken, (url, init) => fetch(url, init));
             if (login.Success === true) {
+                if (expectedAppID && login.AppID.toUpperCase() !== expectedAppID.toUpperCase()) {
+                    return { Success: false, Message: 'The token belongs to another Slack app.' };
+                }
                 return { Success: true, Message: `Slack accepted the token for workspace ${login.TeamName || 'your workspace'} (App ID ${login.AppID}).` };
             }
             return { Success: false, Message: (login as { Success: false; Message: string }).Message };
@@ -254,9 +258,14 @@ export class MessagingAppsSaveOperationServer extends MessagingAppsSaveOperation
                         ? null
                         : MakeWebhookPath(input.Name, takenPaths);
 
-        const configuration: MessagingAppConfiguration | null = input.Configuration
-            ? { ...(existing?.ConfigurationObject ?? {}), ...input.Configuration }
+        const editableConfiguration = input.Configuration
+            ? (({ AppVersion: _ignoredAppVersion, ...rest }) => rest)(input.Configuration)
+            : null;
+        const configuration: MessagingAppConfiguration | null = editableConfiguration
+            ? { ...(existing?.ConfigurationObject ?? {}), ...editableConfiguration }
             : existing?.ConfigurationObject ?? null;
+
+        const storedSlackCreds = isSlack && existing ? await ReadMessagingAppLogin(existing, user, CredentialEngine.Instance) : null;
 
         const errors = CheckMessagingAppInput(
             {
@@ -279,6 +288,8 @@ export class MessagingAppsSaveOperationServer extends MessagingAppsSaveOperation
                 ProviderID: commProvider.ID,
                 ProviderName: commProvider.Name,
                 AgentProblem: agentProblem,
+                HasStoredAppToken: storedSlackCreds ? Boolean(storedSlackCreds.appToken?.trim()) : undefined,
+                HasStoredSigningSecret: storedSlackCreds ? Boolean(storedSlackCreds.signingSecret?.trim()) : undefined,
             },
         );
         if (errors.length > 0) {

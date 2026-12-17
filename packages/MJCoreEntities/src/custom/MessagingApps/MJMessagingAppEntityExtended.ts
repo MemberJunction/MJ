@@ -1,6 +1,7 @@
 import {
     BaseEntity,
     EntityDeleteOptions,
+    LogError,
     Metadata,
     RunView,
     ValidationErrorInfo,
@@ -100,7 +101,12 @@ export class MJMessagingAppEntityExtended extends MJMessagingAppEntity {
         }
         const credential = await provider.GetEntityObject<MJCredentialEntity>(CREDENTIALS_ENTITY, contextUser);
         if (await credential.Load(credentialID)) {
-            await credential.Delete();
+            const deleted = await credential.Delete();
+            if (!deleted) {
+                LogError(
+                    `MessagingApp "${this.Name}" (${this.ID}): failed to delete unreferenced credential ${credentialID}: ${credential.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+            }
         }
     }
 }

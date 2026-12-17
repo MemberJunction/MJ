@@ -28,17 +28,18 @@ export interface SlackLogin {
 }
 
 /** Reads a Slack login from `Slack App` credential values. */
-export function ReadSlackLogin(values: Record<string, string>): SlackLogin {
+export function ReadSlackLogin(values: Record<string, string>, options?: { RequireSigningSecret?: boolean }): SlackLogin {
     if (Object.keys(values).length === 0) {
         throw new Error('The credential was not found');
     }
-    const missing = (['botToken', 'signingSecret'] as const).filter((key) => !values[key]?.trim());
+    const requiredKeys = options?.RequireSigningSecret === false ? (['botToken'] as const) : (['botToken', 'signingSecret'] as const);
+    const missing = requiredKeys.filter((key) => !values[key]?.trim());
     if (missing.length > 0) {
         throw new Error(`The credential has no ${missing.join(', ')}`);
     }
     return {
         BotToken: values.botToken.trim(),
-        SigningSecret: values.signingSecret.trim(),
+        SigningSecret: values.signingSecret?.trim() ?? '',
         AppToken: values.appToken?.trim() || null,
     };
 }
@@ -259,7 +260,8 @@ export class SlackAppHost extends MessagingAppHost<SlackAppEntry> {
 
     protected async BuildEntry(record: MessagingAppRecord): Promise<SlackAppEntry> {
         const values = await this.options.Source.ReadCredentialValues(record);
-        const login = ReadSlackLogin(values);
+        const isSocketMode = record.ConfigurationObject?.SocketMode === true;
+        const login = ReadSlackLogin(values, { RequireSigningSecret: !isSocketMode });
         const assignedIDs = record.RoutingMode === 'Assigned Agents' ? this.options.Source.AgentIDsForApp(record.ID) : [];
         const defaultAgentName = assignedIDs.length > 0 ? this.options.Source.AgentName(assignedIDs[0]) : null;
         const settings = BuildSlackAppSettings(this.options.BaseSettings, record, assignedIDs, defaultAgentName, login);
@@ -321,7 +323,7 @@ export class SlackAppHost extends MessagingAppHost<SlackAppEntry> {
     }
 
     private checkSignature(entry: SlackAppEntry, req: Request, res: Response): boolean {
-        if (!VerifySlackSignature(req, entry.SigningSecret)) {
+        if (!entry.SigningSecret || !VerifySlackSignature(req, entry.SigningSecret)) {
             if (IsWellFormedSlackRequest(req)) {
                 this.ReportSignatureFailure(entry.Record.WebhookPath);
             }

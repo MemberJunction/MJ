@@ -214,8 +214,8 @@ function buildBlockHtml(block: DocumentBlockSpec, options?: PrintableHtmlOptions
     parts.push(picture);
   }
   const snapshot = block.Kind !== 'Artifact' ? block.FrozenSnapshot : null;
-  if (snapshot && snapshot.Columns.length > 0) {
-    parts.push(blockRowsTableHtml(snapshot.Columns, snapshot.Rows));
+  if (snapshot && Array.isArray(snapshot.Columns) && snapshot.Columns.length > 0) {
+    parts.push(blockRowsTableHtml(snapshot.Columns, Array.isArray(snapshot.Rows) ? snapshot.Rows : []));
   } else if (block.Mode !== 'Frozen' && options?.LiveBlockNote) {
     parts.push(`<p><em>${escapeHtml(options.LiveBlockNote)}</em></p>`);
   }

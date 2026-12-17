@@ -11,7 +11,7 @@ This package provides ready-to-use server extensions that connect messaging plat
 
 Built on the [`@memberjunction/server-extensions-core`](../ServerExtensionsCore/) framework, these adapters are auto-discovered by MJServer via `@RegisterClass` and turned on in `mj.config.cjs` — no MJServer source code changes needed.
 
-The Teams apps and Slack apps are records in `MJ: Messaging Bots`, one for each agent on each platform, plus one All agents app for each platform. An admin sets them up in the **Agent Relay** app in MJ Explorer, on its **Microsoft Teams** and **Slack** pages. `mj.config.cjs` holds no app IDs and no secrets.
+The Teams apps and Slack apps are records in `MJ: Messaging Apps`, one for each agent on each platform, plus one All agents app for each platform. An admin sets them up in the **Agent Relay** app in MJ Explorer, on its **Microsoft Teams** and **Slack** pages. `mj.config.cjs` holds no app IDs and no secrets.
 
 ## Features
 
@@ -264,7 +264,7 @@ Test suites cover every module:
 
 - **Teams thread history**: Teams multi-turn history is persisted in `MJ: Conversation Details` (no Microsoft Graph `ChannelMessage.Read.All` permission needed). Messages posted by other channel members outside the bot's turns are not included in context, and the thread-to-conversation map resets on server restart (mapped users' home conversations survive restarts).
 - **Full response store**: The "View Full" button in Slack stores content in memory with a 30-minute TTL. Content is lost on server restart.
-- **Saved DM conversations**: Teams keeps each user's DM conversation in `MJ: User Settings` after the user sends the bot a DM or installs the app, so the bot can message that user after a restart. When the user removes the app, or Teams answers a DM with 403 `MessageWritesBlocked` (the user blocked or removed the app), the saved conversation is deleted. Teams may not give the user's email at the remove event; then the saved conversation is deleted at the next DM that Teams refuses.
+- **Saved DM conversations**: Teams keeps each user's DM conversation in `MJ: Messaging App User Conversations` after the user sends the bot a DM or installs the app, so the bot can message that user after a restart. When the user removes the app, or Teams answers a DM with 403 `MessageWritesBlocked` (the user blocked or removed the app), the saved conversation is deleted. Teams may not give the user's email at the remove event; then the saved conversation is deleted at the next DM that Teams refuses.
 - **Max delegation hops**: Agent delegation chains limited to 3 hops.
 - **Report pictures**: A picture shows the first screen only, at the time it was made. Reports that need a click or a filter before they show data give a picture of the start screen. The server must have a Playwright Chromium.
 

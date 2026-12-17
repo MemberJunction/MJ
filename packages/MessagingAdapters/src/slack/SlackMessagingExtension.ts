@@ -91,7 +91,11 @@ export class SlackMessagingExtension extends BaseServerExtension {
             }
             this.settings = settings;
             const source = await this.CreateSlackAppSource(UserCache.Instance.GetSystemUser());
-            await this.importDefaultAppIfNeeded(settings, source);
+            try {
+                await this.importDefaultAppIfNeeded(settings, source);
+            } catch (error) {
+                LogError('Slack: failed to import default app from startup settings; continuing with existing apps.', undefined, error);
+            }
             this.host = new SlackAppHost({
                 BaseSettings: settings,
                 Source: source,
@@ -123,10 +127,17 @@ export class SlackMessagingExtension extends BaseServerExtension {
         if (source.LoadApps().some((app) => app.IsDefault || app.RoutingMode === 'All Agents')) {
             return;
         }
+        const isSocketMode = settings.ConnectionMode === 'socket';
         const botToken = (settings.BotToken ?? process.env.SLACK_BOT_TOKEN ?? '').trim();
         const signingSecret = (settings.SigningSecret ?? process.env.SLACK_SIGNING_SECRET ?? '').trim();
-        const appToken = (settings.AppToken ?? process.env.SLACK_APP_TOKEN ?? '').trim() || null;
-        if (!botToken || !signingSecret) {
+        const appToken = isSocketMode ? ((settings.AppToken ?? process.env.SLACK_APP_TOKEN ?? '').trim() || null) : null;
+        if (!botToken) {
+            return;
+        }
+        if (isSocketMode && !appToken) {
+            return;
+        }
+        if (!isSocketMode && !signingSecret) {
             return;
         }
         const login = await ReadSlackAppLogin(botToken, this.SlackFetch);
@@ -134,10 +145,17 @@ export class SlackMessagingExtension extends BaseServerExtension {
             LogError(`Slack: could not import startup app credentials: ${login.Message}`);
             return;
         }
+        const credentials: Record<string, string> = { botToken };
+        if (signingSecret) {
+            credentials.signingSecret = signingSecret;
+        }
+        if (appToken) {
+            credentials.appToken = appToken;
+        }
         await source.SaveImportedDefaultApp({
             ExternalAppID: login.AppID,
-            Login: appToken ? { botToken, signingSecret, appToken } : { botToken, signingSecret },
-            Configuration: appToken ? { SocketMode: true } : null,
+            Login: credentials,
+            Configuration: isSocketMode ? { SocketMode: true } : null,
         });
     }
 

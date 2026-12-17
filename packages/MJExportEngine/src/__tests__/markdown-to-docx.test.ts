@@ -66,4 +66,11 @@ describe('ConvertMarkdownToDocxBytes', () => {
 
         expect(text).toEqual(expect.arrayContaining(['[MJ SavedQuery Block: Open orders] (Live MJ Block)', 'Open the document in MJ Explorer to see live data.']));
     });
+
+    it('strips XML-illegal control characters from text and title so word/document.xml stays valid', async () => {
+        const docx = await ConvertMarkdownToDocxBytes('Hello\u0000World\u0007!\u001F', 'Title\u0008Clean');
+        const xml = readZipEntry(docx, 'word/document.xml') ?? '';
+        expect(xml).toContain('HelloWorld!');
+        expect(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(xml)).toBe(false);
+    });
 });

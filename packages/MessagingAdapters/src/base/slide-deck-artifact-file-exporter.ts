@@ -4,7 +4,7 @@
  * menu does.
  */
 
-import type { UserInfo } from '@memberjunction/core';
+import { Metadata, type UserInfo } from '@memberjunction/core';
 import { DocumentBlockExecutionResult, SlideDeckEngine, SlideDeckSpec } from '@memberjunction/core-entities';
 import { BuildPrintableSlideDeckHtml, BuildSlideDeckPptx, SlideDeckExportUser } from '@memberjunction/export-engine';
 import { RegisterClass } from '@memberjunction/global';
@@ -43,7 +43,13 @@ export class SlideDeckArtifactFileExporter extends BaseArtifactFileExporter {
         const baseName = ArtifactFileBaseName(title || deck.Title);
         const exportedBy: SlideDeckExportUser = { ID: contextUser.ID, Name: contextUser.Name };
         if (fileType.Key === POWERPOINT_FILE_TYPE.Key) {
-            const pptx = BuildSlideDeckPptx(deck, noBlockResults(), { LiveBlockNote: LIVE_BLOCK_NOTE, ExportedBy: exportedBy });
+            const pptx = BuildSlideDeckPptx(deck, noBlockResults(), {
+                LiveBlockNote: LIVE_BLOCK_NOTE,
+                ExportedBy: exportedBy,
+                ContextUser: contextUser,
+                Provider: contextUser.OwningProvider ?? Metadata.Provider,
+                HostArtifactID: source.Latest.Artifact.ID,
+            });
             return { FileName: `${baseName}.pptx`, Data: pptx.Bytes, Description: 'The presentation in PowerPoint format.' };
         }
         if (fileType.Key === PDF_FILE_TYPE.Key) {

@@ -6,8 +6,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RunView, UserInfo } from '@memberjunction/core';
 import { ConversationUtility } from '@memberjunction/ai-core-plus';
 import {
-    DocumentBlockSpec, DocumentLiveBlockEngine, RegisterSpreadsheetWorkerRunner, SetSpreadsheetWorkerIsolationRequired, SlideDeckEngine,
-    SpreadsheetEngine, WorkbookSpec,
+    BuildBlockIdentityBinding, ComputeFrozenSnapshotHash, DocumentBlockSpec, DocumentLiveBlockEngine, FrozenBlockSnapshot,
+    RegisterSpreadsheetWorkerRunner, SetSpreadsheetWorkerIsolationRequired, SlideDeckEngine, SpreadsheetEngine, WorkbookSpec,
 } from '@memberjunction/core-entities';
 import { BuildArtifactFile, ListArtifactFileTypes } from '../base/artifact-files.js';
 
@@ -564,6 +564,61 @@ describe('presentations', () => {
         expect(fileText(file!.Data)).toBe('%PDF-html');
         expect(state.printedHtml[0]).toContain('Q3 Review');
         expect(state.printedHtml[0]).toContain('Open the presentation in MJ Explorer to see live data.');
+    });
+
+    it('includes saved rows from a signed frozen entity block in the PowerPoint file', async () => {
+        vi.stubEnv('MJ_FROZEN_BLOCK_HMAC_SECRET', 'test-hmac-secret-at-least-32-bytes-long-012345');
+        try {
+            const membersEntity = {
+                Name: 'Members',
+                Fields: [{ Name: 'Name', DisplayName: 'Member Name', GetUserPermissions: () => ({ CanRead: true }) }],
+                GetUserPermisions: () => ({ CanRead: true }),
+                GetUserPermissions: () => ({ CanRead: true }),
+            };
+            const userWithProvider = {
+                ...sender,
+                UserRoles: [{ Role: 'UI', RoleID: 'role-ui' }],
+                OwningProvider: {
+                    Entities: [membersEntity],
+                    EntityByName: (name: string) => (name === 'Members' ? membersEntity : undefined),
+                },
+            } as unknown as UserInfo;
+            const blockBase: DocumentBlockSpec = {
+                BlockID: 'blk-frozen',
+                Kind: 'EntityView',
+                Mode: 'Frozen',
+                Title: 'Members Snapshot',
+                EntityName: 'Members',
+            };
+            const snapBase: FrozenBlockSnapshot = {
+                FrozenAt: '2026-12-01T00:00:00.000Z',
+                FrozenByUserID: sender.ID,
+                FrozenByUserName: sender.Name,
+                EntityName: 'Members',
+                Columns: [{ Name: 'Name', DisplayName: 'Member Name', Type: 'nvarchar' }],
+                Rows: [{ Name: 'Frozen Member Alice' }],
+                TotalRowCount: 1,
+                SecurityWarningAcknowledged: true,
+                Binding: BuildBlockIdentityBinding(blockBase, 'art-1'),
+            };
+            const frozenBlock: DocumentBlockSpec = {
+                ...blockBase,
+                FrozenSnapshot: { ...snapBase, SnapshotContentHash: ComputeFrozenSnapshotHash(snapBase) },
+            };
+            const deck = SlideDeckEngine.Instance.CreateDefaultDeck('Q3 Review', 'deck-1');
+            deck.Slides[2] = {
+                ...deck.Slides[2],
+                Regions: [{ RegionID: 'frozen', Label: 'Members Snapshot', Kind: 'mj-block', MarkdownContent: '', BlockSpec: frozenBlock }],
+            };
+            useArtifact('type-slides', JSON.stringify(deck), 'Q3 Review');
+
+            const file = await BuildArtifactFile('art-1', 'pptx', userWithProvider);
+            const slide3 = zipEntryText(file!.Data, 'ppt/slides/slide3.xml') ?? '';
+            expect(slide3).toContain('Frozen Member Alice');
+            expect(slide3).not.toContain('Frozen snapshot restricted');
+        } finally {
+            vi.unstubAllEnvs();
+        }
     });
 });
 

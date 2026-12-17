@@ -57,6 +57,13 @@ function loadDocxModule(): Promise<Docx> {
   return docxModulePromise;
 }
 
+/** XML 1.0 forbids C0 control characters other than tab, LF, and CR, plus U+FFFE/U+FFFF. */
+const ILLEGAL_XML_CONTROL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
+
+function sanitizeXmlText(text: string): string {
+  return text.replace(ILLEGAL_XML_CONTROL_CHARS, '');
+}
+
 /**
  * Converts a Markdown document, including `:::mj-block` directives, to `.docx` bytes. Record links
  * become their labels. A block gets a heading line, its picture when it is a chart or whiteboard, and
@@ -72,9 +79,12 @@ export async function ConvertMarkdownToDocxBytes(
   options?: DocxExportOptions,
 ): Promise<Uint8Array> {
   const docx = await loadDocxModule();
-  const children = await buildDocumentChildren(docx, markdown, options);
+  const safeMarkdown = sanitizeXmlText(markdown);
+  const safeTitle = sanitizeXmlText(title);
+  const safeOptions = options?.LiveBlockNote ? { ...options, LiveBlockNote: sanitizeXmlText(options.LiveBlockNote) } : options;
+  const children = await buildDocumentChildren(docx, safeMarkdown, safeOptions);
   const doc = new docx.Document({
-    title,
+    title: safeTitle,
     sections: [{ properties: {}, children: children.length > 0 ? children : [new docx.Paragraph({ text: '' })] }],
   });
   return new Uint8Array(await docx.Packer.toArrayBuffer(doc));
@@ -167,12 +177,13 @@ async function buildBlockPicture(
 /** The rows of a frozen snapshot, or of a live result, as a table. `null` when there are none. */
 function buildBlockTable(docx: Docx, block: DocumentBlockSpec, options?: DocxExportOptions): DocxModule.Table | null {
   const snapshot = block.FrozenSnapshot;
-  if (snapshot && snapshot.Columns.length > 0) {
-    return buildDocxTable(docx, snapshot.Columns.map((c) => c.Name), snapshot.Rows);
+  if (snapshot && Array.isArray(snapshot.Columns) && snapshot.Columns.length > 0) {
+    const rows = Array.isArray(snapshot.Rows) ? snapshot.Rows : [];
+    return buildDocxTable(docx, snapshot.Columns.map((c) => sanitizeXmlText(c.Name)), rows);
   }
   const liveResult = block.Mode !== 'Frozen' ? options?.LiveBlockResults?.get(block.BlockID) : undefined;
-  if (liveResult?.Success && liveResult.Columns.length > 0 && liveResult.Rows.length > 0) {
-    return buildDocxTable(docx, liveResult.Columns.map((c) => c.Name), liveResult.Rows);
+  if (liveResult?.Success && Array.isArray(liveResult.Columns) && liveResult.Columns.length > 0 && Array.isArray(liveResult.Rows) && liveResult.Rows.length > 0) {
+    return buildDocxTable(docx, liveResult.Columns.map((c) => sanitizeXmlText(c.Name)), liveResult.Rows);
   }
   return null;
 }
@@ -312,7 +323,7 @@ function inlineRun(docx: Docx, token: InlineMarkdownToken): DocxInlineRun {
 }
 
 function buildDocxTable(docx: Docx, columns: string[], rows: BlockRows): DocxModule.Table {
-  const cellMatrix = rows.map((r) => columns.map((col) => (r[col] == null ? '' : String(r[col]))));
+  const cellMatrix = rows.map((r) => columns.map((col) => (r[col] == null ? '' : sanitizeXmlText(String(r[col])))));
   return buildDocxTableFromCells(docx, columns, cellMatrix);
 }
 

@@ -115,7 +115,7 @@ import { ServerExtensionConfig, ServerExtensionInitContext } from '@memberjuncti
 import type { FetchFunction } from '@memberjunction/core-entities';
 import type { UserInfo } from '@memberjunction/core';
 import { SlackAdapter } from '../slack/SlackAdapter.js';
-import { FakeMessagingAppSource, SLACK_SAGE_ID, SlackSageRecord } from './fakes/slack-app-fakes.js';
+import { FakeMessagingAppSource, SLACK_SAGE_ID, SlackMainRecord, SlackSageRecord } from './fakes/slack-app-fakes.js';
 
 // ─── Test helpers ────────────────────────────────────────────────────────────
 
@@ -272,6 +272,89 @@ describe('SlackMessagingExtension', () => {
 
             expect(sources.SaveImportedDefaultApp).toHaveBeenCalledTimes(1);
             expect(extension.Host.MainApp).not.toBeNull();
+        });
+
+        it('imports and starts a Socket Mode app from settings without a signing secret', async () => {
+            vi.stubEnv('SLACK_SIGNING_SECRET', '');
+            const sources = new FakeMessagingAppSource();
+            sources.SaveImportedDefaultApp.mockImplementationOnce(async (imported) => {
+                const record = SlackMainRecord({ ExternalAppID: imported.ExternalAppID, ConfigurationObject: imported.Configuration ?? null });
+                sources.Records.push(record);
+                const creds: Record<string, string> = {};
+                for (const [k, v] of Object.entries(imported.Login)) {
+                    if (typeof v === 'string') creds[k] = v;
+                }
+                sources.Credentials.Set(record.ID, creds);
+                expect(imported).toEqual({
+                    ExternalAppID: 'A0SOCKET',
+                    Login: { botToken: 'xoxb-socket', appToken: 'xapp-socket' },
+                    Configuration: { SocketMode: true },
+                });
+            });
+            const fetchFn: FetchFunction = vi.fn(async (url: string) => ({
+                json: async () => (url.includes('auth.test') ? { ok: true, bot_id: 'B1', team: 'T' } : { ok: true, bot: { app_id: 'A0SOCKET' } }),
+            }));
+            const extension = new TestSlackExtension(sources, fetchFn);
+
+            const result = await extension.Initialize(
+                createMockApp(),
+                createConfig({ ConnectionMode: 'socket', BotToken: 'xoxb-socket', AppToken: 'xapp-socket' }),
+            );
+
+            expect(result.Success).toBe(true);
+            expect(sources.SaveImportedDefaultApp).toHaveBeenCalledTimes(1);
+            expect(extension.Host.MainApp?.SocketClient).not.toBeNull();
+        });
+
+        it('does not enable Socket Mode for an HTTP app even when SLACK_APP_TOKEN is set in env', async () => {
+            vi.stubEnv('SLACK_APP_TOKEN', 'xapp-unused-in-http');
+            const sources = new FakeMessagingAppSource();
+            sources.SaveImportedDefaultApp.mockImplementationOnce(async (imported) => {
+                const record = SlackMainRecord({ ExternalAppID: imported.ExternalAppID, ConfigurationObject: imported.Configuration ?? null });
+                sources.Records.push(record);
+                const creds: Record<string, string> = {};
+                for (const [k, v] of Object.entries(imported.Login)) {
+                    if (typeof v === 'string') creds[k] = v;
+                }
+                sources.Credentials.Set(record.ID, creds);
+                expect(imported).toEqual({
+                    ExternalAppID: 'A0HTTP',
+                    Login: { botToken: 'xoxb-http', signingSecret: 'http-signing' },
+                    Configuration: null,
+                });
+            });
+            const fetchFn: FetchFunction = vi.fn(async (url: string) => ({
+                json: async () => (url.includes('auth.test') ? { ok: true, bot_id: 'B1', team: 'T' } : { ok: true, bot: { app_id: 'A0HTTP' } }),
+            }));
+            const extension = new TestSlackExtension(sources, fetchFn);
+
+            const result = await extension.Initialize(
+                createMockApp(),
+                createConfig({ ConnectionMode: 'http', BotToken: 'xoxb-http', SigningSecret: 'http-signing' }),
+            );
+
+            expect(result.Success).toBe(true);
+            expect(sources.SaveImportedDefaultApp).toHaveBeenCalledTimes(1);
+            expect(extension.Host.MainApp?.SocketClient).toBeNull();
+        });
+
+        it('continues starting existing Slack agent apps when default app import throws', async () => {
+            const sources = new FakeMessagingAppSource().WithSlackMainAndSage();
+            sources.Records = [sources.Records[1]];
+            sources.SaveImportedDefaultApp.mockRejectedValueOnce(new Error('Credential store failed'));
+            const fetchFn: FetchFunction = vi.fn(async (url: string) => ({
+                json: async () => (url.includes('auth.test') ? { ok: true, bot_id: 'B1', team: 'T' } : { ok: true, bot: { app_id: 'A0FAIL' } }),
+            }));
+            const extension = new TestSlackExtension(sources, fetchFn);
+
+            const result = await extension.Initialize(
+                createMockApp(),
+                createConfig({ BotToken: 'xoxb-env', SigningSecret: 'env-signing' }),
+            );
+
+            expect(result.Success).toBe(true);
+            expect(extension.Host.Apps).toHaveLength(1);
+            expect(extension.Host.Apps[0].Record.ID).toBe(SLACK_SAGE_ID);
         });
     });
 

@@ -138,12 +138,14 @@ async function checkMa2SaveManifestDelete(ctx: IntegrationCheckContext): Promise
         Assert(await app.Load(app.ID), 'MA2: app reloads');
         AssertEqual(app.ConfigurationObject?.AppVersion, '1.0.1', 'MA2: version saved in Configuration.AppVersion');
 
+        const appID = app.ID;
+        const credentialID = app.CredentialID;
         const deleted = await app.Delete();
         AssertEqual(deleted, true, 'MA2: entity Delete succeeds');
         const appAfter = await ctx.Provider.GetEntityObject<MJMessagingAppEntityExtended>(MESSAGING_APPS_ENTITY, ctx.User);
-        AssertEqual(await appAfter.Load(app.ID), false, 'MA2: app row is gone');
+        AssertEqual(await appAfter.Load(appID), false, 'MA2: app row is gone');
         const credAfter = await ctx.Provider.GetEntityObject<MJCredentialEntity>('MJ: Credentials', ctx.User);
-        AssertEqual(await credAfter.Load(app.CredentialID), false, 'MA2: unreferenced credential row is cleaned up');
+        AssertEqual(await credAfter.Load(credentialID), false, 'MA2: unreferenced credential row is cleaned up');
     } finally {
         await deleteAppIfPresent(saved.AppID, ctx);
     }

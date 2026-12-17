@@ -313,7 +313,7 @@ export class TeamsAdapter extends BaseMessagingAdapter {
     protected async onInitialize(): Promise<void> {
         const settings = this.settings;
         this.botID = settings.MicrosoftAppId ?? process.env.MICROSOFT_APP_ID ?? '';
-        this.tenantID = settings.MicrosoftAppTenantId ?? process.env.MICROSOFT_APP_TENANT_ID ?? '';
+        this.tenantID = settings.MicrosoftAppTenantId?.trim() || process.env.MICROSOFT_APP_TENANT_ID?.trim() || '';
         this.allowedTenantIDs = this.getAllowedTenantIds();
         if (!this.HasConfiguredTenants) {
             LogError(
@@ -1046,7 +1046,7 @@ export class TeamsAdapter extends BaseMessagingAdapter {
      */
     private getAllowedTenantIds(): UUIDSet {
         const allowed = new UUIDSet();
-        const primaryTenant = (this.settings.MicrosoftAppTenantId ?? process.env.MICROSOFT_APP_TENANT_ID ?? '').trim();
+        const primaryTenant = this.settings.MicrosoftAppTenantId?.trim() || process.env.MICROSOFT_APP_TENANT_ID?.trim() || '';
         if (primaryTenant) {
             allowed.Add(primaryTenant);
         }

@@ -8,6 +8,7 @@ import {
   SpreadsheetEngine,
   type DocumentBlockExecutionResult,
   type DocumentBlockSpec,
+  type SlideDeckPptxExportOptions,
   type SlideDeckSpec,
   type SlideRegionSpec,
   type SlideSpec,
@@ -35,6 +36,12 @@ export interface SlideDeckPptxOptions {
   ExportedBy?: SlideDeckExportUser | null;
   /** Text shown under the title of a live block that has no execution result. Without it, the block shows its placeholder. */
   LiveBlockNote?: string;
+  /** Viewer user context forwarded to `SlideDeckEngine.ExportDeckToPptxBytes` for frozen entity snapshot FLS projection. */
+  ContextUser?: SlideDeckPptxExportOptions['ContextUser'];
+  /** Optional metadata provider forwarded to `SlideDeckEngine.ExportDeckToPptxBytes`. */
+  Provider?: SlideDeckPptxExportOptions['Provider'];
+  /** Host artifact ID forwarded to `SlideDeckEngine.ExportDeckToPptxBytes` for snapshot provenance validation. */
+  HostArtifactID?: SlideDeckPptxExportOptions['HostArtifactID'];
 }
 
 /** Result of a `.pptx` export of a slide deck. */
@@ -57,6 +64,12 @@ export interface PrintableSlideDeckOptions {
   ExportedBy?: SlideDeckExportUser | null;
   /** Text shown under the title of a live block that has no execution result. Without it, the block shows its placeholder. */
   LiveBlockNote?: string;
+  /** Viewer user context forwarded to `SlideDeckEngine.ExportDeckToPptxBytes` for frozen entity snapshot FLS projection. */
+  ContextUser?: SlideDeckPptxExportOptions['ContextUser'];
+  /** Optional metadata provider forwarded to `SlideDeckEngine.ExportDeckToPptxBytes`. */
+  Provider?: SlideDeckPptxExportOptions['Provider'];
+  /** Host artifact ID forwarded to `SlideDeckEngine.ExportDeckToPptxBytes` for snapshot provenance validation. */
+  HostArtifactID?: SlideDeckPptxExportOptions['HostArtifactID'];
 }
 
 /** The parts of the printable deck document: its title, its print CSS and its body markup. */
@@ -130,6 +143,9 @@ export function BuildSlideDeckPptx(
     IncludeHiddenSlides: includeHidden,
     VerifiedBlockIds: verifiedBlockIds,
     PreProjectedBlockIds: preProjectedBlockIds,
+    ContextUser: options?.ContextUser,
+    Provider: options?.Provider,
+    HostArtifactID: options?.HostArtifactID,
   });
   const placements = collectMediaPlacements(slides, frozenDeck, blockResultsByBlockId, options);
   return {
@@ -366,12 +382,16 @@ function decodePngDataUri(imageUrl: string): Uint8Array | null {
   if (!match) {
     return null;
   }
-  const raw = typeof atob === 'function' ? atob(match[1]) : Buffer.from(match[1], 'base64').toString('binary');
-  const bytes = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i++) {
-    bytes[i] = raw.charCodeAt(i);
+  try {
+    const raw = typeof atob === 'function' ? atob(match[1]) : Buffer.from(match[1], 'base64').toString('binary');
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) {
+      bytes[i] = raw.charCodeAt(i);
+    }
+    return bytes;
+  } catch {
+    return null;
   }
-  return bytes;
 }
 
 /** Adds the pictures to the slide engine's archive: media parts, `<p:pic>` shapes, slide relationships and the PNG content type. */
@@ -658,10 +678,11 @@ function renderPrintableRegionHtml(region: SlideRegionSpec): string {
 }
 
 function renderPrintableBlockHtml(block: DocumentBlockSpec, region: SlideRegionSpec): string {
-  if (block.FrozenSnapshot && block.FrozenSnapshot.Columns.length > 0) {
+  if (block.FrozenSnapshot && Array.isArray(block.FrozenSnapshot.Columns) && block.FrozenSnapshot.Columns.length > 0) {
     const cols = block.FrozenSnapshot.Columns;
+    const rows = Array.isArray(block.FrozenSnapshot.Rows) ? block.FrozenSnapshot.Rows : [];
     const ths = cols.map((c) => `<th>${escapeHtml(c.DisplayName || c.Name)}</th>`).join('');
-    const trs = block.FrozenSnapshot.Rows.map((row) => {
+    const trs = rows.map((row) => {
       const tds = cols.map((c) => `<td>${escapeHtml(String(row[c.Name] ?? ''))}</td>`).join('');
       return `<tr>${tds}</tr>`;
     }).join('');

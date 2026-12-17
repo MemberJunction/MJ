@@ -24,5 +24,5 @@
       "order": 2
     }
   },
-  "required": ["botToken", "signingSecret"]
+  "required": ["botToken"]
 }

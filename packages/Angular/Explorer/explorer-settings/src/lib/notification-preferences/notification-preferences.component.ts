@@ -231,8 +231,7 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
       const currentUser = md.CurrentUser;
       const transGroup = await md.CreateTransactionGroup();
 
-      // Queue all saves in transaction group - no need to await individual saves
-      // Transaction group queues them and submits all in one batch
+      let allQueued = true;
       for (const vm of this.ViewModels.filter((v) => v.changed)) {
         let pref = vm.preference;
 
@@ -253,12 +252,14 @@ export class NotificationPreferencesComponent extends BaseAngularComponent imple
         pref.SMSEnabled = vm.smsEnabled;
         pref.MessagingEnabled = vm.messagingEnabled;
         pref.TransactionGroup = transGroup;
-        // Don't await - Save() with transaction group queues immediately
-        pref.Save();
+        const queued = await pref.Save();
+        if (!queued) {
+          allQueued = false;
+          break;
+        }
       }
 
-      // Submit transaction group - this is where the actual network call happens
-      const success = await transGroup.Submit();
+      const success = allQueued ? await transGroup.Submit() : false;
 
       if (success) {
         // Cache refresh happens automatically in MJUserNotificationPreferenceEntityExtended.Save()

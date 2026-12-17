@@ -64,10 +64,12 @@ vi.mock('@memberjunction/notifications', () => ({
 }));
 
 import { TeamsMessagingExtension } from '../teams/TeamsMessagingExtension.js';
+import { ReadTeamsAppLogin } from '../teams/teams-app-settings.js';
+import type { TeamsAppHost } from '../teams/TeamsAppHost.js';
 import type { MessagingAppSource } from '../base/messaging-app-source.js';
 import type { ServerExtensionConfig } from '@memberjunction/server-extensions-core';
 import type { UserInfo } from '@memberjunction/core';
-import { FakeMessagingAppSource, TEAMS_MAIN_APP_ID, TEAMS_MAIN_ID, TEAMS_SAGE_ID, TEAMS_TENANT_ID, TeamsSageRecord } from './fakes/slack-app-fakes.js';
+import { FakeMessagingAppSource, TEAMS_MAIN_APP_ID, TEAMS_MAIN_ID, TEAMS_SAGE_ID, TEAMS_TENANT_ID, TeamsMainRecord, TeamsSageRecord } from './fakes/slack-app-fakes.js';
 
 class TestTeamsExtension extends TeamsMessagingExtension {
     constructor(private readonly source: FakeMessagingAppSource) {
@@ -76,6 +78,10 @@ class TestTeamsExtension extends TeamsMessagingExtension {
 
     protected override async CreateTeamsAppSource(_contextUser: UserInfo): Promise<MessagingAppSource> {
         return this.source;
+    }
+
+    public get Host(): TeamsAppHost {
+        return (this as unknown as { host: TeamsAppHost }).host;
     }
 }
 
@@ -218,5 +224,95 @@ describe('TeamsMessagingExtension', () => {
         await ext.RefreshApps();
         const health = await ext.HealthCheck();
         expect((health.Details as { apps: unknown[] }).apps).toHaveLength(2);
+    });
+
+    it('keeps the configured tenant allowed when importing a MultiTenant Teams bot with a tenant ID', async () => {
+        vi.stubEnv('MICROSOFT_APP_TENANT_ID', TEAMS_TENANT_ID);
+        const { app } = createMockApp();
+        const source = new FakeMessagingAppSource();
+        source.SaveImportedDefaultApp.mockImplementationOnce(async (imported) => {
+            const record = TeamsMainRecord({ ExternalAppID: imported.ExternalAppID });
+            source.Records.push(record);
+            const creds: Record<string, string> = {};
+            for (const [k, v] of Object.entries(imported.Login)) {
+                if (typeof v === 'string') creds[k] = v;
+            }
+            source.Credentials.Set(record.ID, creds);
+        });
+        const ext = new TestTeamsExtension(source);
+
+        const result = await ext.Initialize(
+            app,
+            createConfig({
+                MicrosoftAppId: TEAMS_MAIN_APP_ID,
+                MicrosoftAppPassword: 'env-secret',
+                MicrosoftAppType: 'MultiTenant',
+            }),
+        );
+
+        expect(result.Success).toBe(true);
+        const mainAdapter = ext.Host.MainApp!.Adapter;
+        expect(mainAdapter.HasConfiguredTenants).toBe(true);
+        expect(mainAdapter.IsFromRefusedTenant({ channelId: 'msteams', conversation: { tenantId: TEAMS_TENANT_ID } as never })).toBe(false);
+        expect(mainAdapter.IsFromRefusedTenant({ channelId: 'msteams', conversation: { tenantId: '99999999-9999-9999-9999-999999999999' } as never })).toBe(true);
+    });
+
+    it('continues starting existing agent apps when default app import fails', async () => {
+        const { app, routes } = createMockApp();
+        const source = new FakeMessagingAppSource().WithTeamsMainAndSage();
+        source.Records = [source.Records[1]];
+        source.SaveImportedDefaultApp.mockRejectedValueOnce(new Error('DB write failed'));
+        const ext = new TestTeamsExtension(source);
+
+        const result = await ext.Initialize(
+            app,
+            createConfig({
+                MicrosoftAppId: TEAMS_MAIN_APP_ID,
+                MicrosoftAppPassword: 'env-secret',
+                MicrosoftAppTenantId: TEAMS_TENANT_ID,
+            }),
+        );
+
+        expect(result.Success).toBe(true);
+        expect(ext.Host.Apps).toHaveLength(1);
+        const agentRoute = routes.find((r) => r.path === '/webhook/teams/:app')!;
+        const res = { status: vi.fn().mockReturnThis(), send: vi.fn() } as unknown as Response;
+        await agentRoute.handler({ params: { app: 'sage' } } as unknown as Request, res);
+        expect(mocks.cloudAdapterProcess).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses msteams turn activities from an untrusted tenant without calling HandleMessage', async () => {
+        const { app, routes } = createMockApp();
+        const source = new FakeMessagingAppSource().WithTeamsMainAndSage();
+        const ext = new TestTeamsExtension(source);
+        await ext.Initialize(app, createConfig());
+
+        const handleMessageSpy = vi.spyOn(ext.Host.MainApp!.Adapter, 'HandleMessage').mockResolvedValue(undefined);
+        mocks.cloudAdapterProcess.mockImplementationOnce(async (_req: unknown, _res: unknown, logic: (ctx: unknown) => Promise<void>) => {
+            await logic({
+                activity: {
+                    type: 'message',
+                    channelId: 'msteams',
+                    text: 'hello',
+                    conversation: { id: 'conv-1', tenantId: '99999999-9999-9999-9999-999999999999' },
+                },
+            });
+        });
+
+        const mainRoute = routes.find((r) => r.path === '/webhook/teams')!;
+        const res = { status: vi.fn().mockReturnThis(), send: vi.fn() } as unknown as Response;
+        await mainRoute.handler({ params: {} } as unknown as Request, res);
+
+        expect(handleMessageSpy).not.toHaveBeenCalled();
+    });
+
+    it('rejects a Teams credential whose clientId does not match ExternalAppID', () => {
+        expect(() =>
+            ReadTeamsAppLogin(TEAMS_MAIN_APP_ID, {
+                tenantId: TEAMS_TENANT_ID,
+                clientId: '99999999-9999-9999-9999-999999999999',
+                clientSecret: 'secret',
+            }),
+        ).toThrow(/clientId does not match ExternalAppID/);
     });
 });

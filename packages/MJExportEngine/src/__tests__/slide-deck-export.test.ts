@@ -1,9 +1,13 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
+  BuildBlockIdentityBinding,
+  ComputeFrozenSnapshotHash,
   SlideDeckEngine,
   SpreadsheetEngine,
   type DocumentBlockExecutionResult,
   type DocumentBlockSpec,
+  type FrozenBlockSnapshot,
+  type SlideDeckPptxExportOptions,
   type SlideDeckSpec,
   type SlideRegionSpec,
 } from '@memberjunction/core-entities';
@@ -94,6 +98,72 @@ describe('BuildSlideDeckPptx', () => {
     expect(xml).toContain('EntityView • Live');
     expect(xml).not.toContain(LIVE_NOTE);
   });
+
+  it('forwards ContextUser, Provider, and HostArtifactID so frozen entity snapshot rows render in .pptx', () => {
+    vi.stubEnv('MJ_FROZEN_BLOCK_HMAC_SECRET', 'test-hmac-secret-at-least-32-bytes-long-012345');
+    const spy = vi.spyOn(SlideDeckEngine.Instance, 'ExportDeckToPptxBytes');
+    const contextUser = { ID: 'user-1', Name: 'Alice', Email: 'alice@example.com', UserRoles: [{ Role: 'UI', RoleID: 'role-ui' }] } as unknown as NonNullable<SlideDeckPptxExportOptions['ContextUser']>;
+    const membersEntity = {
+      Name: 'Members',
+      Fields: [{ Name: 'Name', DisplayName: 'Member Name', GetUserPermissions: () => ({ CanRead: true }) }],
+      GetUserPermisions: () => ({ CanRead: true }),
+      GetUserPermissions: () => ({ CanRead: true }),
+    };
+    const provider = {
+      Entities: [membersEntity],
+      EntityByName: (name: string) => (name === 'Members' ? membersEntity : undefined),
+    } as unknown as NonNullable<SlideDeckPptxExportOptions['Provider']>;
+    try {
+      const signedSnapBase: FrozenBlockSnapshot = {
+        ...frozenBlock.FrozenSnapshot!,
+        EntityName: 'Members',
+        SecurityWarningAcknowledged: true,
+        Binding: BuildBlockIdentityBinding(frozenBlock, 'art-1'),
+      };
+      const signedBlock: DocumentBlockSpec = {
+        ...frozenBlock,
+        FrozenSnapshot: {
+          ...signedSnapBase,
+          SnapshotContentHash: ComputeFrozenSnapshotHash(signedSnapBase),
+        },
+      };
+      const deck = buildDeck();
+      deck.Slides[2] = { ...deck.Slides[2], Regions: [blockRegion('frozen', signedBlock)] };
+      const restrictedPkg = BuildSlideDeckPptx(deck, noResults);
+      expect(slideXml(restrictedPkg.Bytes, 3)).toContain('Frozen snapshot restricted');
+
+      const pkg = BuildSlideDeckPptx(deck, noResults, {
+        ContextUser: contextUser,
+        Provider: provider,
+        HostArtifactID: 'art-1',
+      });
+      expect(spy).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          ContextUser: contextUser,
+          Provider: provider,
+          HostArtifactID: 'art-1',
+        }),
+      );
+      const xml = slideXml(pkg.Bytes, 3);
+      expect(xml).toContain('Saved Member Row');
+      expect(xml).not.toContain('Frozen snapshot restricted');
+    } finally {
+      spy.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('skips an inline PNG image with invalid base64 without failing the .pptx export', () => {
+    const deck = buildDeck();
+    deck.Slides[0] = {
+      ...deck.Slides[0],
+      Regions: [{ RegionID: 'bad-img', Label: 'Broken', Kind: 'image', MarkdownContent: '', ImageUrl: 'data:image/png;base64,a' }],
+    };
+    const pkg = BuildSlideDeckPptx(deck, noResults);
+    expect(pkg.Bytes[0]).toBe(0x50);
+    expect(pkg.Bytes[1]).toBe(0x4b);
+  });
 });
 
 describe('BuildPrintableSlideDeckHtml', () => {
@@ -111,5 +181,16 @@ describe('BuildPrintableSlideDeckHtml', () => {
     expect(html).toContain(LIVE_NOTE);
     expect(html).not.toContain('Artifact / Block ID: blk-live-opps');
     expect(html).toContain('Saved Member Row');
+  });
+
+  it('handles a frozen block with missing Columns without throwing', () => {
+    const deck = buildDeck();
+    const brokenFrozenBlock: DocumentBlockSpec = {
+      ...frozenBlock,
+      FrozenSnapshot: { ...frozenBlock.FrozenSnapshot!, Columns: undefined as never },
+    };
+    deck.Slides[2] = { ...deck.Slides[2], Regions: [blockRegion('broken', brokenFrozenBlock)] };
+    const html = BuildPrintableSlideDeckHtml(deck, noResults);
+    expect(html).toContain('Member Snapshot');
   });
 });

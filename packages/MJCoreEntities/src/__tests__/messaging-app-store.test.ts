@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { IMetadataProvider, IRunViewProvider, RunViewParams, UserInfo } from '@memberjunction/core';
+import { LogError, type IMetadataProvider, type IRunViewProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
 import {
     SaveMessagingAppWithCredential,
     type MessagingAppCredentialStore,
     type MessagingAppWrite,
 } from '../custom/MessagingApps/messaging-app-store';
+import { MJMessagingAppEntityExtended } from '../custom/MessagingApps/MJMessagingAppEntityExtended';
 import { MESSAGING_APP_AGENTS_ENTITY, MESSAGING_APPS_ENTITY, TEAMS_PROVIDER_NAME } from '../custom/MessagingApps/messaging-app-rules';
 
 const APP_ID = '11111111-1111-1111-1111-111111111111';
@@ -165,5 +166,36 @@ describe('SaveMessagingAppWithCredential agent default transitions', () => {
         const rows = [...assignments.values()];
         expect(rows.find((r) => r.AgentID === AGENT_B)?.IsDefault).toBe(true);
         expect(rows.find((r) => r.AgentID === AGENT_A)?.IsDefault).toBe(false);
+    });
+});
+
+describe('MJMessagingAppEntityExtended credential cleanup', () => {
+    it('logs an error when deleting the unreferenced credential fails', async () => {
+        const logErrorSpy = vi.spyOn(await import('@memberjunction/core'), 'LogError').mockImplementation(() => undefined);
+        try {
+            const credEntity = {
+                Load: vi.fn(async () => true),
+                Delete: vi.fn(async () => false),
+                LatestResult: { CompleteMessage: 'FK prevented delete' },
+            };
+            const provider = {
+                RunView: vi.fn(async () => ({ Success: true, Results: [] })),
+                GetEntityObject: vi.fn(async () => credEntity),
+            } as unknown as IMetadataProvider & IRunViewProvider;
+
+            const proto = MJMessagingAppEntityExtended.prototype as unknown as {
+                cleanupUnreferencedCredential(credentialID: string): Promise<void>;
+            };
+            await proto.cleanupUnreferencedCredential.call(
+                { ID: APP_ID, Name: 'Sage', ProviderToUse: provider, ContextCurrentUser: user },
+                CRED_ID,
+            );
+
+            expect(credEntity.Delete).toHaveBeenCalledTimes(1);
+            expect(logErrorSpy).toHaveBeenCalledWith(expect.stringContaining(CRED_ID));
+            expect(LogError).toBeDefined();
+        } finally {
+            logErrorSpy.mockRestore();
+        }
     });
 });

@@ -87,11 +87,16 @@ export function BuildTeamsAppAdapterSettings(
     login: TeamsAppLogin,
 ): MessagingAdapterSettings {
     const auth = ToTeamsAuthConfig(login);
+    const configuredTenant = base.MicrosoftAppTenantId?.trim();
+    const allowedTenants = !auth.MicrosoftAppTenantId && configuredTenant
+        ? [...(base.AllowedTenantIDs ?? []), configuredTenant]
+        : base.AllowedTenantIDs;
     const common: MessagingAdapterSettings = {
         ...base,
         MicrosoftAppId: auth.MicrosoftAppId,
         MicrosoftAppTenantId: auth.MicrosoftAppTenantId,
         MicrosoftAppType: auth.MicrosoftAppType,
+        AllowedTenantIDs: allowedTenants,
         MicrosoftAppPassword: undefined,
         SendArtifactFiles: app.ConfigurationObject?.SendArtifactFiles === true,
     };

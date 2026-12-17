@@ -10,8 +10,8 @@ import { NotificationPreferencesComponent } from './notification-preferences.com
 /**
  * DOM coverage for <mj-notification-preferences>: one card for each notification type, with a checkbox for
  * each delivery channel. Notification types and preferences come from UserInfoEngine, which is stubbed on
- * its instance. Saving goes through the Provider's transaction group, which is faked. The list of chat apps
- * comes from the server through the Notifications.ListChatApps operation, which is stubbed.
+ * its instance. Saving goes through the Provider's transaction group, which is faked. Active chat apps come
+ * from MessagingAppEngine, which is stubbed on its instance.
  */
 
 @Component({ standalone: true, selector: 'mj-alert', template: '<ng-content></ng-content>' })
@@ -122,5 +122,30 @@ describe('NotificationPreferencesComponent (DOM)', () => {
     expect(preference.MessagingEnabled).toBe(true);
     expect(preference.Enabled).toBe(true);
     expect(preference.Save).toHaveBeenCalledTimes(1);
+  });
+
+  it('awaits each preference Save before submitting the transaction group', async () => {
+    stubChatApps(['Teams']);
+    const events: string[] = [];
+    const preference = newPreference();
+    preference.Save = vi.fn(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+      events.push('save-done');
+      return true;
+    });
+    const provider = providerThatSaves(preference);
+    const submit = vi.fn(async () => {
+      events.push('submit');
+      return true;
+    });
+    (provider as unknown as { CreateTransactionGroup: () => Promise<unknown> }).CreateTransactionGroup = async () => ({ Submit: submit });
+
+    const fixture = await render(provider);
+    const chatApps = queryAll(fixture, '.channel-checkbox input')[3] as HTMLInputElement;
+    chatApps.click();
+    await fixture.whenStable();
+    await fixture.componentInstance.save();
+
+    expect(events).toEqual(['save-done', 'submit']);
   });
 });

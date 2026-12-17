@@ -75,7 +75,7 @@ To change these values, edit the app in Agent Relay > Microsoft Teams, download 
 
 ## Where the apps live
 
-Each Slack app and each Teams app is a record in `MJ: Messaging Bots`: one app for each agent on each platform, plus one **All agents** app (named MJ) for each platform that serves every agent the user can run. An admin adds and edits the apps in the **Agent Relay** app in MJ Explorer, on its **Microsoft Teams** and **Slack** pages, or with **Add to Teams** and **Add to Slack** on an AI Agent form.
+Each Slack app and each Teams app is a record in `MJ: Messaging Apps`: one app for each agent on each platform, plus one **All agents** app (named MJ) for each platform that serves every agent the user can run. An admin adds and edits the apps in the **Agent Relay** app in MJ Explorer, on its **Microsoft Teams** and **Slack** pages, or with **Add to Teams** and **Add to Slack** on an AI Agent form.
 
 - **Secrets.** Each app has one `MJ: Credentials` record. A Teams app has a `Teams App` credential (`tenantId`, `clientId`, `clientSecret`), named `Teams app: <app name>`. A Slack app has a `Slack App` credential (`botToken`, `signingSecret`, and `appToken` for Socket Mode), named `Slack app: <app name>`. MJ reads and writes them only through `CredentialEngine`, with the subsystem `Agent Relay`, and MJ field-level encryption encrypts them. Set up an encryption key before you add an app.
 - **`mj.config.cjs`** turns each extension on and holds the shared settings. It holds no app IDs and no secrets.
@@ -470,9 +470,7 @@ MJ notifications have a Messaging channel next to in-app, email and SMS. When th
 
 The bot posts each failed or timed-out scheduled job run as a new thread in a Teams channel. Team members can mention the bot in a reply to ask about the run.
 
-- A job can name its own channel. In MJ Explorer, open the job and set **Post failures to chat channel** in the Notifications section. The value is `teams:` and then the channel ID, for example `teams:19:abc123@thread.tacv2`. It is stored in `ScheduledJob.AlertChannel`.
-- A job with no channel posts to `JobAlertChannelID`, when that setting is set. When neither is set, the run is not posted.
-- When the job's value does not start with `teams:`, the server logs a warning and posts to `JobAlertChannelID`.
+- Configure one or more `MJ: Scoped Notification Targets` records linking the `Scheduled Job Failure` notification type (globally or scoped to a specific `MJ: Scheduled Jobs` record) to a `MJ: Messaging Apps` record and its destination channel ID (for example `19:abc123@thread.tacv2`).
 - The channel post does not depend on "Notify on failure". That option controls the notification to the job's notify user.
 - The bot must be installed in the team of the channel.
 - Only runs that fail in the same server process as the bot are posted.
@@ -550,5 +548,5 @@ Or use **Slack Socket Mode** to avoid ngrok entirely (see Part 1b above).
 - **Teams thread history across restarts**: Teams multi-turn history is loaded from MJ's own `MJ: Conversation Details` (no Graph `ChannelMessage.Read.All` required) when the active thread-map entry belongs to the calling user and resolved agent. For mapped MJ users, turns route into their durable per-(user, agent) home conversation (so the underlying conversation survives restarts and idle rollovers, while cached in-memory thread history reloads reset); users can type `/new` (or `/new <prompt>`) anytime to start a fresh MJ conversation. Unmapped fallback-service-account turns start a fresh conversation after a restart or idle rollover.
 - **Per-user conversations in shared threads**: In Slack channel threads and Teams group chats, meetings, or channel threads, each mapped participant runs in their own per-(user, agent) home conversation rather than sharing another user's conversation. Agent affinity (including restricted-agent refusals) is still tracked per thread so unmentioned follow-ups route to or refuse the thread's agent appropriately.
 - **Full response text store**: The "View Full" button in Slack stores content in memory with a 30-minute TTL. Content is lost on server restart.
-- **Saved DM conversations**: Teams keeps each user's DM conversation in `MJ: User Settings` after the user sends the bot a DM or installs the app, so the bot can message that user after a restart. When the user removes the app, or Teams answers a DM with 403 `MessageWritesBlocked` (the user blocked or removed the app), the saved conversation is deleted. Teams may not give the user's email at the remove event; then the saved conversation is deleted at the next DM that Teams refuses.
+- **Saved DM conversations**: Teams keeps each user's DM conversation in `MJ: Messaging App User Conversations` after the user sends the bot a DM or installs the app, so the bot can message that user after a restart. When the user removes the app, or Teams answers a DM with 403 `MessageWritesBlocked` (the user blocked or removed the app), the saved conversation is deleted. Teams may not give the user's email at the remove event; then the saved conversation is deleted at the next DM that Teams refuses.
 - **Max delegation hops**: Agent delegation chains are limited to 3 hops to prevent infinite loops.

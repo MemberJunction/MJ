@@ -16,10 +16,11 @@ import {
 } from '@memberjunction/core-entities';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { UUIDsEqual } from '@memberjunction/global';
+import { AgentCommandName } from './agent-command-name.js';
 import { LoadAgentIcons } from './agent-icons.js';
 import { BuildTeamsAppPackage, DefaultTeamsIconPaths, TeamsAppPackageFileName } from './app-package.js';
 import { NextAppVersion } from './app-version.js';
-import { BuildTeamsAppManifest } from './build-manifest.js';
+import { BuildTeamsAppManifest, MAX_AGENT_COMMANDS, RESERVED_COMMANDS } from './build-manifest.js';
 import { SelectManifestAgents } from './manifest-agents.js';
 import {
     MAX_FULL_DESCRIPTION_LENGTH,
@@ -134,7 +135,7 @@ export function BuildMessagingAppPackageContent(input: MessagingAppPackageInput)
         ValidDomains: input.ValidDomains,
         Scopes: input.Overrides.Scopes ?? config.Scopes ?? undefined,
         ForSingleAgent: isSingleAgent,
-        Agents: isSingleAgent ? [] : input.MenuAgents,
+        Agents: isSingleAgent ? [] : fitMenuAgents(input.MenuAgents),
         RequestFileUploadPermission: input.Overrides.RequestFileUploadPermission ?? config.RequestFileUploadPermission ?? false,
     });
     const colorIcon = input.Overrides.ColorIcon ?? input.AgentIcons?.Color ?? input.DefaultIcons.Color;
@@ -196,6 +197,24 @@ export async function BuildMessagingAppPackage(
         throw new Error(`Could not save the app version on the messaging app: ${app.LatestResult?.CompleteMessage ?? 'unknown error'}`);
     }
     return content;
+}
+
+function fitMenuAgents(agents: readonly TeamsManifestAgent[]): TeamsManifestAgent[] {
+    const reserved = new Set(RESERVED_COMMANDS.map((command) => command.title));
+    const seen = new Set<string>();
+    const usable: TeamsManifestAgent[] = [];
+    for (const agent of agents) {
+        const title = AgentCommandName(agent.Name);
+        if (!title || reserved.has(title) || seen.has(title)) {
+            continue;
+        }
+        seen.add(title);
+        usable.push(agent);
+        if (usable.length >= MAX_AGENT_COMMANDS) {
+            break;
+        }
+    }
+    return usable;
 }
 
 type AppTexts = { ShortName: string; FullName: string; ShortDescription: string; FullDescription: string };

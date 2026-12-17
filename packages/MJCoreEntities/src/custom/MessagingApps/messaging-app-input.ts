@@ -46,6 +46,10 @@ export interface MessagingAppCheckContext {
     ProviderName: string;
     /** Validation problem on any selected agent, or null. */
     AgentProblem: string | null;
+    /** Whether the existing saved Slack credential already holds an app-level token. */
+    HasStoredAppToken?: boolean;
+    /** Whether the existing saved Slack credential already holds a signing secret. */
+    HasStoredSigningSecret?: boolean;
 }
 
 /** Reads width and height from a PNG header, or null when not a PNG. */
@@ -77,7 +81,7 @@ export function CheckMessagingAppInput(input: MessagingAppInputToCheck, context:
         ...checkName(input, context),
         ...checkExternalAppID(input, context),
         ...checkWebhookPath(input, context),
-        ...(isSlack ? checkSlackLogin(input, !existing) : checkTeamsLogin(input, !existing)),
+        ...(isSlack ? checkSlackLogin(input, !existing, context) : checkTeamsLogin(input, !existing)),
         ...checkRoutingAndAgents(input, context),
         ...checkConfiguration(input.Configuration ?? null, isSlack),
     ];
@@ -144,15 +148,18 @@ function checkTeamsLogin(input: MessagingAppInputToCheck, isNew: boolean): Messa
     return errors;
 }
 
-function checkSlackLogin(input: MessagingAppInputToCheck, isNew: boolean): MessagingAppFieldError[] {
+function checkSlackLogin(input: MessagingAppInputToCheck, isNew: boolean, context: MessagingAppCheckContext): MessagingAppFieldError[] {
     const errors: MessagingAppFieldError[] = [];
+    const isSocketMode = input.Configuration?.SocketMode === true;
     if (input.BotToken ? !input.BotToken.startsWith(SLACK_BOT_TOKEN_PREFIX) : isNew) {
         errors.push({ Field: 'BotToken', Message: `Enter the Bot User OAuth Token. It starts with ${SLACK_BOT_TOKEN_PREFIX}.` });
     }
-    if (isNew && !input.SigningSecret?.trim()) {
+    const needsSigningSecret = !isSocketMode && (isNew || context.HasStoredSigningSecret === false);
+    if (needsSigningSecret && !input.SigningSecret?.trim()) {
         errors.push({ Field: 'SigningSecret', Message: 'Enter the signing secret.' });
     }
-    if (input.Configuration?.SocketMode === true && (input.AppToken ? !input.AppToken.startsWith(SLACK_APP_TOKEN_PREFIX) : isNew)) {
+    const needsAppToken = isSocketMode && (isNew || context.HasStoredAppToken === false);
+    if (isSocketMode && (input.AppToken ? !input.AppToken.startsWith(SLACK_APP_TOKEN_PREFIX) : needsAppToken)) {
         errors.push({ Field: 'AppToken', Message: `Socket Mode needs the app-level token. It starts with ${SLACK_APP_TOKEN_PREFIX}.` });
     }
     return errors;
