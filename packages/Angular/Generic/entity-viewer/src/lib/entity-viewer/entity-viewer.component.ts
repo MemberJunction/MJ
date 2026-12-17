@@ -1,3 +1,5 @@
+import { RegisterAgentComponent } from '@memberjunction/ui-primitives-core/angular';
+import { ViewerAgent } from '../agent/view-agent';
 import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, ElementRef, ViewChild, NgZone, ViewContainerRef, ComponentRef, reflectComponentType } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { Subject, Subscription } from 'rxjs';
@@ -996,7 +998,9 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   private isInitialLoad: boolean = true;
 
   constructor(private cdr: ChangeDetectorRef, private ngZone: NgZone, private elementRef: ElementRef<HTMLElement>) {
-  super();}
+    super();
+    RegisterAgentComponent(ViewerAgent(this, () => this.ProviderToUse?.CurrentUser ?? null));
+  }
 
   /** IntersectionObserver used to detect when this viewer is re-attached/re-shown (Explorer caches +
    *  reattaches resource components without firing Angular lifecycle hooks). See {@link ngAfterViewInit}. */

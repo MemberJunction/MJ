@@ -64,6 +64,9 @@ const angularCoreMock: Record<string | symbol, unknown> = {
   ChangeDetectorRef: class {},
   ApplicationRef: class {},
   Injector: class {},
+  // Tab navigation imports the agent policy at module scope. Tokens need distinct, constructible
+  // identities even in these class-only tests, where the decorator fallback cannot be used with new.
+  InjectionToken: class {},
   EnvironmentInjector: class {},
   createComponent: createComponentMock,
 };

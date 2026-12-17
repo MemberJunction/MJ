@@ -35,6 +35,7 @@
  * client driver, whose `Connect()` already takes exactly this type.
  */
 
+import type { RealtimeCaptureKind } from '../session/realtime-captures';
 import type { DisplayCaptureOptions, DisplayCaptureResult, FrameSamplerOptions, ILocalMediaController } from '@memberjunction/ai-realtime-client';
 
 /**
@@ -45,6 +46,8 @@ import type { DisplayCaptureOptions, DisplayCaptureResult, FrameSamplerOptions, 
  * constraints"), so hosts stay free to satisfy it however their platform requires.
  */
 export interface IRealtimeMediaHost {
+    /** Runtime feature probe for hosts whose capture methods can exist without platform support. */
+    SupportsCapture?(kind: RealtimeCaptureKind): boolean;
     /**
      * Acquires the user's microphone, prompting for permission if the platform requires it.
      *

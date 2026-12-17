@@ -1948,6 +1948,16 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       f.detectChanges();
     };
 
+    it('prevents a host preference from enabling typing on a voice-only transport', async () => {
+      const { f, service, offers$ } = await renderCall('console', { AllowTyping: true });
+      Object.assign(service, { SupportsTextInput: false });
+      offers$.next({ Camera: false, Screen: false });
+      f.detectChanges();
+      expect(queryAll(f, TYPE_BUTTON)).toHaveLength(0);
+      keydown(f, 'h');
+      expect(f.componentInstance.ComposerOpen).toBe(false);
+    });
+
     it('AllowTyping=false removes the Type buttons, ignores the hotkey and refuses a programmatic open', async () => {
       const { f } = await renderCall('console', { AllowTyping: false });
       expect(queryAll(f, TYPE_BUTTON)).toHaveLength(0);

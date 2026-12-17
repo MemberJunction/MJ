@@ -1,4 +1,6 @@
 import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { RegisterAgentComponent } from '@memberjunction/ui-primitives-core/angular';
+import { TabNavigationAgent } from './tab-navigation';
 
 /** Per-tab config understood by <mj-tab-nav>. */
 export interface TabConfig {
@@ -163,4 +165,8 @@ export class MJTabNavComponent {
   @Input() Tabs: TabConfig[] = [];
   @Input() ActiveKey: string = '';
   @Output() TabChange = new EventEmitter<string>();
+
+  private readonly agentRegistration = RegisterAgentComponent(
+    TabNavigationAgent(() => this.Tabs, () => this.ActiveKey, key => this.TabChange.emit(key)),
+  );
 }
