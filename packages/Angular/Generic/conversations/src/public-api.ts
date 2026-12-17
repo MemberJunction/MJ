@@ -141,6 +141,7 @@ export * from './lib/components/export/export-modal.component';
 export * from './lib/components/library/library-full-view.component';
 export * from './lib/components/library/library.models';
 export * from './lib/components/library/library-workspace.component';
+export * from './lib/components/library/library-prefetch.service';
 export * from './lib/components/library/library-remote-drive-pane.component';
 export * from './lib/components/library/library-create-dialog.component';
 export * from './lib/components/members/members-modal.component';
