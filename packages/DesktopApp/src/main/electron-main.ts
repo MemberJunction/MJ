@@ -64,7 +64,9 @@ import {
 import { DesktopAppShell, DesktopShortcutManager } from './desktop-app-shell.js';
 import { RegisterDesktopIpcHandlers, type DesktopIpcRouterHandle } from './ipc-router.js';
 import {
+    APP_LIBS_HOST,
     APP_PROTOCOL_SCHEME,
+    APP_SHELL_HOST,
     CreateUiPrimitivesAssetEntries,
     DESKTOP_ASSET_BASE_URL,
     LocalAssetProtocolHandler,
@@ -462,11 +464,17 @@ export function BuildElectronHostAdapters(
     } = {}
 ): ElectronHostAdapterBundle {
     const windowMap = new WeakMap<ElectronBrowserWindow, RawElectronBrowserWindow>();
+    const webContentsWindowIds = new WeakMap<object, number>();
     const allowedOrigins = options.AllowedIpcOrigins ?? ALLOWED_SHELL_ORIGINS;
 
     return {
         AppHost: CreateElectronAppHost(electronMod.App),
-        WindowFactory: CreateElectronBrowserWindowFactory(electronMod.BrowserWindow, windowMap, allowedOrigins),
+        WindowFactory: CreateElectronBrowserWindowFactory(
+            electronMod.BrowserWindow,
+            windowMap,
+            allowedOrigins,
+            webContentsWindowIds
+        ),
         ScreenHost: CreateElectronScreenHost(electronMod.Screen),
         ProtocolHost: CreateElectronProtocolHost(electronMod.Protocol),
         SafeStorageHost: CreateElectronSafeStorageHost(electronMod.SafeStorage),
@@ -474,7 +482,11 @@ export function BuildElectronHostAdapters(
         TrayHost: CreateElectronTrayHost(electronMod.Tray, electronMod.Menu, electronMod.NativeImage),
         MenuHost: CreateElectronApplicationMenuHost(electronMod.Menu),
         NotificationFactory: CreateElectronNotificationFactory(electronMod.Notification),
-        IpcMainHost: CreateElectronIpcMainHost(electronMod.IpcMain, allowedOrigins),
+        IpcMainHost: CreateElectronIpcMainHost(
+            electronMod.IpcMain,
+            allowedOrigins,
+            (sender) => resolveSenderWindowId(sender, webContentsWindowIds, electronMod.BrowserWindow)
+        ),
         ShellExternalHost: CreateElectronShellExternalHost(electronMod.Shell),
         AutoUpdaterHost: CreateElectronAutoUpdaterHost(options.AutoUpdaterModule),
         CaptureWindowScreenshot: async (win: ElectronBrowserWindow): Promise<Uint8Array> => {
@@ -520,11 +532,13 @@ export function CreateElectronAppHost(rawApp: RawElectronApp): ElectronAppHost {
 export function CreateElectronBrowserWindowFactory(
     BrowserWindowCtor: RawElectronBrowserWindowConstructor,
     windowMap: WeakMap<ElectronBrowserWindow, RawElectronBrowserWindow> = new WeakMap(),
-    allowedOrigins: ReadonlySet<string> = ALLOWED_SHELL_ORIGINS
+    allowedOrigins: ReadonlySet<string> = ALLOWED_SHELL_ORIGINS,
+    webContentsWindowIds: WeakMap<object, number> = new WeakMap()
 ): ElectronBrowserWindowFactory {
     return {
         CreateWindow: (options: ElectronBrowserWindowOptions): ElectronBrowserWindow => {
             const rawWin = new BrowserWindowCtor(mapBrowserWindowOptions(options, allowedOrigins));
+            webContentsWindowIds.set(rawWin.webContents, rawWin.id);
             hardenWebContentsNavigation(rawWin, allowedOrigins);
             const wrapped = wrapRawBrowserWindow(rawWin);
             windowMap.set(wrapped, rawWin);
@@ -762,14 +776,16 @@ export function CreateElectronNotificationFactory(
  */
 export function CreateElectronIpcMainHost(
     rawIpcMain: RawElectronIpcMain,
-    allowedOrigins: ReadonlySet<string> = ALLOWED_SHELL_ORIGINS
+    allowedOrigins: ReadonlySet<string> = ALLOWED_SHELL_ORIGINS,
+    resolveWindowId?: (sender: object | undefined) => number | undefined
 ): ElectronIpcMainHost {
     return {
         Handle: (channel, listener) => {
             const validated = ValidateIpcChannel(channel);
             rawIpcMain.handle(validated, async (event, payload) => {
                 assertTrustedSenderFrame(event, allowedOrigins);
-                return listener(payload);
+                const senderWindowId = resolveWindowId?.(event.sender);
+                return listener(payload, senderWindowId !== undefined ? { SenderWindowId: senderWindowId } : undefined);
             });
         },
         RemoveHandler: (channel) => {
@@ -844,38 +860,50 @@ export async function CreateDefaultLocalAssetProtocolHandler(options: {
     const handler = new LocalAssetProtocolHandler({ AssetBaseUrl: DESKTOP_ASSET_BASE_URL });
     const uiEntries = await CreateUiPrimitivesAssetEntries(options.UiPrimitivesStylesDir);
     for (const entry of uiEntries) {
-        handler.RegisterAsset(entry);
+        handler.RegisterAsset({ ...entry, Host: APP_LIBS_HOST });
         const mirroredPath = entry.RelativePath === 'ui/tokens.css'
             ? 'UI/primitives-core/styles/tokens.css'
             : 'UI/primitives-core/styles/primitives.css';
-        handler.RegisterAsset({ ...entry, RelativePath: mirroredPath });
+        handler.RegisterAsset({ ...entry, RelativePath: mirroredPath, Host: APP_SHELL_HOST });
     }
 
     const previewPath = options.PreviewHtmlPath ?? resolveDefaultPreviewHtmlPath();
     const previewHtml = await readFile(previewPath, 'utf8');
-    await handler.RegisterTextAsset('desktop-preview.html', previewHtml, 'text/html; charset=utf-8');
+    await handler.RegisterTextAsset('desktop-preview.html', previewHtml, 'text/html; charset=utf-8', 'sha384', APP_SHELL_HOST);
 
     const previewScriptPath = options.PreviewScriptPath ?? resolveDefaultPreviewScriptPath();
     const previewScript = await readFile(previewScriptPath, 'utf8');
-    await handler.RegisterTextAsset('desktop-preview.js', previewScript, 'application/javascript; charset=utf-8');
+    await handler.RegisterTextAsset(
+        'desktop-preview.js',
+        previewScript,
+        'application/javascript; charset=utf-8',
+        'sha384',
+        APP_SHELL_HOST
+    );
 
     const offlineHtmlPath = options.OfflineHtmlPath ?? resolveDefaultOfflineHtmlPath();
     if (existsSync(offlineHtmlPath)) {
         const offlineHtml = await readFile(offlineHtmlPath, 'utf8');
-        await handler.RegisterTextAsset('offline.html', offlineHtml, 'text/html; charset=utf-8');
+        await handler.RegisterTextAsset('offline.html', offlineHtml, 'text/html; charset=utf-8', 'sha384', APP_SHELL_HOST);
     }
     const offlineScriptPath = options.OfflineScriptPath ?? resolveDefaultOfflineScriptPath();
     if (existsSync(offlineScriptPath)) {
         const offlineScript = await readFile(offlineScriptPath, 'utf8');
-        await handler.RegisterTextAsset('offline.js', offlineScript, 'application/javascript; charset=utf-8');
+        await handler.RegisterTextAsset(
+            'offline.js',
+            offlineScript,
+            'application/javascript; charset=utf-8',
+            'sha384',
+            APP_SHELL_HOST
+        );
     }
 
     const rendererDistDir = options.RendererDistDir ?? ResolveDefaultRendererDistDir();
     if (existsSync(resolve(rendererDistDir, 'index.html'))) {
-        await handler.RegisterDirectoryAssets(rendererDistDir);
+        await handler.RegisterDirectoryAssets(rendererDistDir, { Host: APP_SHELL_HOST });
     } else {
         // Fallback only when compiled Angular renderer dist/renderer/ has not been built yet (e.g., unit-only CI).
-        await handler.RegisterTextAsset('index.html', previewHtml, 'text/html; charset=utf-8');
+        await handler.RegisterTextAsset('index.html', previewHtml, 'text/html; charset=utf-8', 'sha384', APP_SHELL_HOST);
     }
     return handler;
 }
@@ -1000,6 +1028,14 @@ function wireDesktopShell(
         AppHost: adapters.AppHost,
         ShellExternalHost: adapters.ShellExternalHost,
         OnRoute: async (link) => {
+            if (link.Kind === 'auth') {
+                await handleAuthCallbackDeepLink(authAdapter, link, routerRef);
+                return;
+            }
+            if (link.Kind === 'dashboard' && link.TearOff) {
+                await shellRef?.HandleDeepLink(link);
+                return;
+            }
             routerRef?.EmitDeepLinkReceived(link.RawUrl);
             await shellRef?.HandleDeepLink(link);
         },
@@ -1228,6 +1264,49 @@ function assertTrustedSenderFrame(
     const origin = (senderFrame.origin ?? '').trim().toLowerCase();
     if (!origin || origin === 'null' || !allowedOrigins.has(origin)) {
         throw new DesktopSecurityError(`Rejected IPC message from untrusted senderFrame origin "${senderFrame.origin ?? ''}".`);
+    }
+}
+
+function resolveSenderWindowId(
+    sender: object | undefined,
+    webContentsWindowIds: WeakMap<object, number>,
+    BrowserWindowCtor: RawElectronBrowserWindowConstructor
+): number | undefined {
+    if (!sender) {
+        return undefined;
+    }
+    const mapped = webContentsWindowIds.get(sender);
+    if (mapped !== undefined) {
+        return mapped;
+    }
+    const fromWebContents = Reflect.get(BrowserWindowCtor, 'fromWebContents');
+    if (typeof fromWebContents === 'function') {
+        const win = Reflect.apply(fromWebContents, BrowserWindowCtor, [sender]) as RawElectronBrowserWindow | null;
+        if (win && typeof win.id === 'number') {
+            return win.id;
+        }
+    }
+    return undefined;
+}
+
+async function handleAuthCallbackDeepLink(
+    authAdapter: KeychainAuthAdapter,
+    link: { readonly Code?: string; readonly State?: string; readonly Error?: string; readonly ErrorDescription?: string },
+    routerRef: DesktopIpcRouterHandle | null
+): Promise<void> {
+    try {
+        const session = await authAdapter.HandleAuthCallback(link);
+        routerRef?.EmitAuthSessionChanged({
+            Authenticated: true,
+            ServerUrl: session.ServerUrl,
+            Provider: session.Provider,
+        });
+    } catch (err) {
+        const message = err instanceof Error ? err.message : 'OAuth PKCE sign-in failed.';
+        routerRef?.EmitAuthSessionChanged({
+            Authenticated: false,
+            Error: message,
+        });
     }
 }
 

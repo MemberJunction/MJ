@@ -1,7 +1,9 @@
 import { Injectable, OnDestroy, inject } from '@angular/core';
 import { BehaviorSubject, Subscription } from 'rxjs';
 import {
+  CompositeKey,
   EntityInfo,
+  PermissionConstrainedError,
   RunView,
   SetProvider,
   UserInfo,
@@ -29,7 +31,10 @@ import {
   AuthProviderCatalog,
   DesktopBridgeService,
   LoginScreenLoader,
+  type DesktopBridgeAuthProvider,
   type DesktopBridgeAuthSession,
+  type DesktopBridgeAuthSessionChangedEvent,
+  type DesktopBridgePkceStartRequest,
   type DesktopBridgePlatform,
   type DesktopBridgeUpdateSnapshot,
 } from '@memberjunction/ng-auth-services';
@@ -37,6 +42,7 @@ import {
   DesktopShellIntegrationService,
   type ParsedExplorerDesktopDeepLink,
 } from '@memberjunction/ng-explorer-core';
+import { ReleaseRecordingShardsAtLogout } from '@memberjunction/realtime-runtime';
 import type { PublicLoginScreen } from '@memberjunction/theme-engine';
 
 /** Active top-level desktop navigation surface. */
@@ -74,6 +80,7 @@ export interface DesktopShellViewState {
   readonly ActiveAppSlug: string | null;
   readonly SelectedConversationId: string | null;
   readonly SelectedDashboardId: string | null;
+  readonly SelectedDashboardCanEdit: boolean;
   readonly SelectedEntityName: string | null;
   readonly SelectedRecordId: string | null;
   readonly SelectedArtifactId: string | null;
@@ -97,7 +104,7 @@ const DEFAULT_DEV_TOKEN_TTL_MS = 60 * 60 * 1000; // 1h fallback TTL if JWT exp c
  *
  * Manages:
  * - Pre-auth server discovery (`GET /auth/login-screen` + `GET /auth/providers`)
- * - Encrypted session persistence via `window.mjDesktopBridge.Auth` (`safeStorage`, zero `localStorage`)
+ * - Encrypted session persistence via `window.mjDesktopBridge.Auth` (`safeStorage`, zero browser WebStorage)
  * - Live GraphQL client initialization (`SetupGraphQLClient`) + core MJ engine hydration
  * - Dynamic `MJ: Applications`, `MJ: Dashboards`, `MJ: Artifacts`, `MJ: Conversations`, and `EntityInfo` lists
  * - Hash route parsing (`#/tearoff/dashboard/:id`, `#/chat/:id`, `#/explorer/:entity/:id`, `#/app/:slug`)
@@ -143,6 +150,7 @@ export class DesktopShellStateService implements OnDestroy {
       ActiveAppSlug: null,
       SelectedConversationId: null,
       SelectedDashboardId: tearOffId,
+      SelectedDashboardCanEdit: false,
       SelectedEntityName: null,
       SelectedRecordId: null,
       SelectedArtifactId: null,
@@ -185,13 +193,18 @@ export class DesktopShellStateService implements OnDestroy {
 
     const restoredSession = await this.tryRestoreSafeStorageSession();
     if (restoredSession) {
-      await this.connectWithToken(this.Snapshot.ServerUrl, restoredSession.AccessToken, false);
+      await this.connectRestoredSession(restoredSession);
     } else {
       this.patchState({
         ConnectionStatus: 'disconnected',
         StatusMessage: 'Enter your MJAPI server URL and click Discover or Local Dev Sign In.',
       });
     }
+  }
+
+  /** Returns `true` iff the signed-in user holds `CanEdit` permission for `dashboardId`. */
+  public CanEditDashboard(dashboardId: string | null): boolean {
+    return this.computeCanEditDashboard(dashboardId, this.graphqlProvider, this.Snapshot.CurrentUser);
   }
 
   /** Updates the target MJAPI server URL without connecting yet. */
@@ -221,15 +234,20 @@ export class DesktopShellStateService implements OnDestroy {
 
   /** Selects a dashboard in the Dashboards workspace. */
   public SelectDashboard(dashboardId: string | null): void {
-    this.patchState({ ActiveSection: 'dashboards', SelectedDashboardId: dashboardId });
+    this.patchState({
+      ActiveSection: 'dashboards',
+      SelectedDashboardId: dashboardId,
+      SelectedDashboardCanEdit: this.computeCanEditDashboard(dashboardId, this.graphqlProvider, this.Snapshot.CurrentUser),
+    });
   }
 
-  /** Selects an entity in the Data Explorer workspace. */
+  /** Selects an entity in the Data Explorer workspace, normalizing `recordId` via `CompositeKey`. */
   public SelectEntity(entityName: string | null, recordId?: string | null): void {
+    const normalizedRecordId = this.normalizeRecordId(entityName, recordId ?? null);
     this.patchState({
       ActiveSection: 'explorer',
       SelectedEntityName: entityName,
-      SelectedRecordId: recordId ?? null,
+      SelectedRecordId: normalizedRecordId,
     });
   }
 
@@ -337,26 +355,43 @@ export class DesktopShellStateService implements OnDestroy {
     return this.connectWithToken(normalizeGraphqlEndpoint(serverUrl), trimmed, true);
   }
 
-  /** Opens an external OAuth PKCE authorization URL in the system browser via Electron `shell.openExternal`. */
+  /** Initiates main-process OAuth 2.0 Authorization Code + PKCE S256 login in the OS browser. */
   public async LaunchExternalProviderLogin(provider: PublicAuthProviderInfo): Promise<void> {
-    const authUrl = buildExternalProviderUrl(provider, this.Snapshot.ServerUrl);
-    if (!authUrl) {
+    const pkceRequest = buildDesktopPkceStartRequest(provider, this.Snapshot.ServerUrl);
+    if (!pkceRequest) {
       this.patchState({
-        ErrorMessage: `Provider "${provider.displayName || provider.name}" does not expose a direct desktop authorization URL. Use Local Dev Auth or paste a bearer token.`,
+        ErrorMessage: `Provider "${provider.displayName || provider.name}" does not expose an OIDC issuer/clientId for desktop PKCE sign-in. Use Local Dev Auth or paste a bearer token.`,
       });
       return;
     }
-    const opened = await this.desktopIntegration.OpenExternalUrl(authUrl);
-    this.patchState({
-      StatusMessage: opened
-        ? `Opened ${provider.displayName || provider.name} sign-in in your browser. Complete sign-in to return via mj://.`
-        : 'Could not launch external browser for SSO sign-in.',
-    });
+    try {
+      const opened = await this.bridge.StartPkceLogin(pkceRequest);
+      this.patchState({
+        StatusMessage: opened
+          ? `Opened ${provider.displayName || provider.name} PKCE sign-in in your browser. Complete sign-in to return automatically.`
+          : 'Could not launch external browser for SSO sign-in.',
+        ErrorMessage: opened ? null : 'Could not start desktop PKCE sign-in flow.',
+      });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.patchState({
+        StatusMessage: null,
+        ErrorMessage: `Could not start PKCE sign-in: ${message}`,
+      });
+    }
   }
 
-  /** Signs out, clears Electron `safeStorage` encrypted credentials, and returns to the Server Connect screen. */
+  /** Signs out, flushes call-recording shards, deletes `MJ_Metadata` IndexedDB, and clears `safeStorage`. */
   public async SignOut(): Promise<void> {
+    if (this.graphqlProvider) {
+      try {
+        await ReleaseRecordingShardsAtLogout(this.graphqlProvider);
+      } catch {
+        // Non-fatal: continue clearing credentials and local caches even when offline
+      }
+    }
     await this.bridge.ClearAuthSession();
+    await deleteMetadataIndexedDb();
     this.graphqlProvider = null;
     this.patchState({
       ConnectionStatus: 'disconnected',
@@ -368,10 +403,11 @@ export class DesktopShellStateService implements OnDestroy {
       Artifacts: [],
       Conversations: [],
       SelectedConversationId: null,
+      SelectedDashboardCanEdit: false,
       SelectedEntityName: null,
       SelectedRecordId: null,
       SelectedArtifactId: null,
-      StatusMessage: 'Signed out. OS keychain credentials cleared.',
+      StatusMessage: 'Signed out. OS keychain credentials and local caches cleared.',
       ErrorMessage: null,
     });
   }
@@ -416,11 +452,41 @@ export class DesktopShellStateService implements OnDestroy {
     this.stateSubject.complete();
   }
 
+  private async connectRestoredSession(
+    restoredSession: DesktopBridgeAuthSession,
+    requestedServerUrl?: string
+  ): Promise<boolean> {
+    const candidateUrl = requestedServerUrl?.trim() || restoredSession.ServerUrl?.trim() || this.Snapshot.ServerUrl;
+    const normalizedTarget = normalizeGraphqlEndpoint(candidateUrl);
+    const transportError = validateRestoredTokenTransport(normalizedTarget, restoredSession.ServerUrl);
+    if (transportError) {
+      this.patchState({
+        ConnectionStatus: 'disconnected',
+        StatusMessage: null,
+        ErrorMessage: transportError,
+      });
+      return false;
+    }
+    this.patchState({ ServerUrl: normalizedTarget });
+    return this.connectWithToken(normalizedTarget, restoredSession.AccessToken, false, restoredSession.ServerUrl);
+  }
+
   private async connectWithToken(
     graphqlUrl: string,
     token: string,
-    persistToKeychain: boolean
+    persistToKeychain: boolean,
+    sessionOriginServerUrl?: string
   ): Promise<boolean> {
+    const transportError = validateRestoredTokenTransport(graphqlUrl, sessionOriginServerUrl);
+    if (transportError) {
+      this.patchState({
+        ConnectionStatus: 'disconnected',
+        StatusMessage: null,
+        ErrorMessage: transportError,
+      });
+      return false;
+    }
+
     this.patchState({
       ServerUrl: graphqlUrl,
       ConnectionStatus: 'connecting',
@@ -436,7 +502,7 @@ export class DesktopShellStateService implements OnDestroy {
       this.graphqlProvider = provider;
 
       if (persistToKeychain && this.bridge.IsElectron) {
-        await this.persistSessionToSafeStorage(token, provider.CurrentUser);
+        await this.persistSessionToSafeStorage(graphqlUrl, token, provider.CurrentUser);
       }
 
       await this.hydrateWorkspaceMetadata(provider);
@@ -456,12 +522,27 @@ export class DesktopShellStateService implements OnDestroy {
     const currentUser = provider.CurrentUser;
     const entities = [...provider.Entities].sort((a, b) => a.Name.localeCompare(b.Name));
 
+    const userInfoEngine = UserInfoEngine.GetProviderInstance<UserInfoEngine>(provider, UserInfoEngine) as UserInfoEngine;
+    const aiEngine = AIEngineBase.GetProviderInstance<AIEngineBase>(provider, AIEngineBase) as AIEngineBase;
+    const artifactEngine = ArtifactMetadataEngine.GetProviderInstance<ArtifactMetadataEngine>(
+      provider,
+      ArtifactMetadataEngine
+    ) as ArtifactMetadataEngine;
+    const conversationEngine = ConversationEngine.GetProviderInstance<ConversationEngine>(
+      provider,
+      ConversationEngine
+    ) as ConversationEngine;
+    const dashboardEngine = DashboardEngine.GetProviderInstance<DashboardEngine>(
+      provider,
+      DashboardEngine
+    ) as DashboardEngine;
+
     await Promise.allSettled([
-      UserInfoEngine.Instance.Config(false, currentUser, provider),
-      AIEngineBase.Instance.Config(false, currentUser, provider),
-      ArtifactMetadataEngine.Instance.Config(false, currentUser, provider),
-      ConversationEngine.Instance.Config(false, currentUser, provider),
-      DashboardEngine.Instance.Config(false, currentUser, provider),
+      userInfoEngine.Config(true, currentUser, provider),
+      aiEngine.Config(true, currentUser, provider),
+      artifactEngine.Config(true, currentUser, provider),
+      conversationEngine.Config(true, currentUser, provider),
+      dashboardEngine.Config(true, currentUser, provider),
     ]);
 
     const rv = RunView.FromMetadataProvider(provider);
@@ -474,10 +555,15 @@ export class DesktopShellStateService implements OnDestroy {
     const applications = appsRes.status === 'fulfilled' && appsRes.value.Success ? appsRes.value.Results : [];
     const conversations = convRes.status === 'fulfilled' && convRes.value.Success ? convRes.value.Results : [];
     const artifacts = artRes.status === 'fulfilled' && artRes.value.Success ? artRes.value.Results : [];
-    const dashboards = DashboardEngine.Instance.Dashboards ?? [];
-    const categories = DashboardEngine.Instance.DashboardCategories ?? [];
+    const dashboards = safeReadPermissionConstrainedArray(() => dashboardEngine.Dashboards);
+    const categories = safeReadPermissionConstrainedArray(() => dashboardEngine.DashboardCategories);
 
     const snap = this.Snapshot;
+    const selectedDashboardId = snap.TearOffDashboardId ?? snap.SelectedDashboardId ?? dashboards[0]?.ID ?? null;
+    const selectedEntityName = snap.SelectedEntityName ?? entities[0]?.Name ?? null;
+    const normalizedRecordId = this.normalizeRecordId(selectedEntityName, snap.SelectedRecordId, provider);
+    const canEditSelectedDashboard = this.computeCanEditDashboard(selectedDashboardId, provider, currentUser);
+
     this.patchState({
       ConnectionStatus: 'connected',
       CurrentUser: currentUser,
@@ -490,18 +576,21 @@ export class DesktopShellStateService implements OnDestroy {
       Artifacts: artifacts,
       Conversations: conversations,
       SelectedConversationId: snap.SelectedConversationId ?? conversations[0]?.ID ?? null,
-      SelectedDashboardId: snap.TearOffDashboardId ?? snap.SelectedDashboardId ?? dashboards[0]?.ID ?? null,
-      SelectedEntityName: snap.SelectedEntityName ?? entities[0]?.Name ?? null,
+      SelectedDashboardId: selectedDashboardId,
+      SelectedDashboardCanEdit: canEditSelectedDashboard,
+      SelectedEntityName: selectedEntityName,
+      SelectedRecordId: normalizedRecordId,
       SelectedArtifactId: snap.SelectedArtifactId ?? artifacts[0]?.ID ?? null,
     });
   }
 
-  private async persistSessionToSafeStorage(token: string, user: UserInfo | null): Promise<void> {
+  private async persistSessionToSafeStorage(serverUrl: string, token: string, user: UserInfo | null): Promise<void> {
     const payload: DesktopBridgeAuthSession = {
       AccessToken: token,
       IdToken: token,
       ExpiresAtEpochMs: Date.now() + DEFAULT_DEV_TOKEN_TTL_MS,
       Provider: 'oidc',
+      ServerUrl: serverUrl,
       UserId: user?.ID,
       Email: user?.Email,
       IssuedAtEpochMs: Date.now(),
@@ -552,22 +641,64 @@ export class DesktopShellStateService implements OnDestroy {
       })
     );
     this.subscriptions.add(
+      this.bridge.AuthSessionChanged$.subscribe((event) => {
+        void this.handleAuthSessionChanged(event);
+      })
+    );
+    this.subscriptions.add(
       this.desktopIntegration.DeepLinkIntent$.subscribe((intent) => {
         this.applyDeepLinkIntent(intent);
       })
     );
     this.subscriptions.add(
       this.desktopIntegration.MainNavigate$.subscribe((nav) => {
+        const nextEntityName = nav.EntityName ?? this.Snapshot.SelectedEntityName;
+        const normalizedRecordId = nav.RecordKey
+          ? this.normalizeRecordId(nextEntityName, nav.RecordKey)
+          : undefined;
+        const nextDashboardId = nav.DashboardId ?? this.Snapshot.SelectedDashboardId;
         this.patchState({
           ActiveSection: nav.AppSlug ? 'app' : nav.Route,
           ActiveAppSlug: nav.AppSlug ?? null,
           ...(nav.ChatConversationId ? { SelectedConversationId: nav.ChatConversationId } : {}),
-          ...(nav.DashboardId ? { SelectedDashboardId: nav.DashboardId } : {}),
+          ...(nav.DashboardId
+            ? {
+                SelectedDashboardId: nav.DashboardId,
+                SelectedDashboardCanEdit: this.computeCanEditDashboard(
+                  nextDashboardId,
+                  this.graphqlProvider,
+                  this.Snapshot.CurrentUser
+                ),
+              }
+            : {}),
           ...(nav.EntityName ? { SelectedEntityName: nav.EntityName } : {}),
-          ...(nav.RecordKey ? { SelectedRecordId: nav.RecordKey } : {}),
+          ...(normalizedRecordId !== undefined ? { SelectedRecordId: normalizedRecordId } : {}),
         });
       })
     );
+  }
+
+  private async handleAuthSessionChanged(event: DesktopBridgeAuthSessionChangedEvent): Promise<void> {
+    if (!event.Authenticated) {
+      if (event.Error) {
+        this.patchState({
+          ConnectionStatus: 'disconnected',
+          StatusMessage: null,
+          ErrorMessage: event.Error,
+        });
+      }
+      return;
+    }
+    const session = await this.tryRestoreSafeStorageSession();
+    if (!session) {
+      this.patchState({
+        ConnectionStatus: 'disconnected',
+        StatusMessage: null,
+        ErrorMessage: 'Sign-in completed, but no encrypted session was found in OS keychain.',
+      });
+      return;
+    }
+    await this.connectRestoredSession(session, event.ServerUrl);
   }
 
   private applyDeepLinkIntent(intent: ParsedExplorerDesktopDeepLink): void {
@@ -576,6 +707,10 @@ export class DesktopShellStateService implements OnDestroy {
         this.SelectConversation(intent.ConversationId);
         return;
       case 'dashboard':
+        if (intent.TearOff) {
+          // Tear-off deep links spawn an independent secondary window; keep main window navigation intact.
+          return;
+        }
         this.SelectDashboard(intent.DashboardId);
         return;
       case 'record':
@@ -587,6 +722,54 @@ export class DesktopShellStateService implements OnDestroy {
       case 'approval':
         this.SelectEntity('MJ: Approvals', intent.ApprovalId);
         return;
+    }
+  }
+
+  private computeCanEditDashboard(
+    dashboardId: string | null,
+    provider: GraphQLDataProvider | null,
+    currentUser: UserInfo | null
+  ): boolean {
+    if (!dashboardId || !provider || !currentUser) {
+      return false;
+    }
+    try {
+      const dashboardEngine = DashboardEngine.GetProviderInstance<DashboardEngine>(
+        provider,
+        DashboardEngine
+      ) as DashboardEngine;
+      return dashboardEngine.GetDashboardPermissions(dashboardId, currentUser.ID).CanEdit;
+    } catch {
+      return false;
+    }
+  }
+
+  private normalizeRecordId(
+    entityName: string | null,
+    rawRecordId: string | null,
+    providerOverride?: GraphQLDataProvider | null
+  ): string | null {
+    if (!rawRecordId) {
+      return null;
+    }
+    const trimmed = rawRecordId.trim();
+    if (!trimmed) {
+      return null;
+    }
+    if (!entityName) {
+      return trimmed;
+    }
+    const provider = providerOverride ?? this.graphqlProvider;
+    const entityInfo =
+      provider?.EntityByName(entityName) ??
+      this.Snapshot.Entities.find((e) => e.Name.toLowerCase() === entityName.trim().toLowerCase());
+    if (!entityInfo) {
+      return trimmed;
+    }
+    try {
+      return CompositeKey.FromURLSegment(entityInfo, trimmed).ToConcatenatedString();
+    } catch {
+      return trimmed;
     }
   }
 
@@ -602,6 +785,11 @@ export class DesktopShellStateService implements OnDestroy {
         TearOffDashboardId: parts[2],
         ActiveSection: 'dashboards',
         SelectedDashboardId: parts[2],
+        SelectedDashboardCanEdit: this.computeCanEditDashboard(
+          parts[2],
+          this.graphqlProvider,
+          this.Snapshot.CurrentUser
+        ),
       });
       return;
     }
@@ -683,18 +871,100 @@ function buildDevLoginUrl(graphqlUrl: string): string {
   return `${base}/auth/dev-login`;
 }
 
-function buildExternalProviderUrl(provider: PublicAuthProviderInfo, graphqlUrl: string): string | null {
-  const issuer = provider.issuer?.trim();
-  const clientId = provider.clientId?.trim();
-  if (issuer && clientId) {
-    const baseIssuer = issuer.replace(/\/+$/, '');
-    const redirect = encodeURIComponent('mj://auth/callback');
-    return `${baseIssuer}/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}&redirect_uri=${redirect}&scope=openid%20profile%20email`;
-  }
+function safeReadPermissionConstrainedArray<T>(reader: () => readonly T[] | undefined): readonly T[] {
   try {
-    const origin = new URL(graphqlUrl).origin;
-    return `${origin}/auth/providers`;
+    return reader() ?? [];
+  } catch (err: unknown) {
+    if (err instanceof PermissionConstrainedError || (err instanceof Error && err.name === 'PermissionConstrainedError')) {
+      return [];
+    }
+    throw err;
+  }
+}
+
+async function deleteMetadataIndexedDb(): Promise<void> {
+  if (typeof indexedDB === 'undefined' || typeof indexedDB.deleteDatabase !== 'function') {
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    const req = indexedDB.deleteDatabase('MJ_Metadata');
+    req.onsuccess = () => resolve();
+    req.onerror = () => resolve();
+    req.onblocked = () => resolve();
+  });
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === 'localhost' || lower === '127.0.0.1' || lower === '[::1]';
+}
+
+function validateRestoredTokenTransport(targetUrl: string, sessionOriginServerUrl?: string): string | null {
+  let parsedTarget: URL;
+  try {
+    parsedTarget = new URL(targetUrl);
   } catch {
+    return `Invalid server URL "${targetUrl}".`;
+  }
+  const targetIsHttps = parsedTarget.protocol === 'https:';
+  const targetIsLoopbackHttp = parsedTarget.protocol === 'http:' && isLoopbackHost(parsedTarget.hostname);
+  if (!targetIsHttps && !targetIsLoopbackHttp) {
+    return `Refusing to transmit bearer token over insecure transport "${parsedTarget.protocol}//${parsedTarget.host}". Use https:// (or loopback http://localhost).`;
+  }
+  if (sessionOriginServerUrl) {
+    try {
+      const parsedOrigin = new URL(sessionOriginServerUrl);
+      if (parsedOrigin.protocol === 'https:' && parsedTarget.protocol === 'http:') {
+        return `Refusing to downgrade HTTPS keychain session (${parsedOrigin.origin}) to cleartext HTTP (${parsedTarget.origin}).`;
+      }
+    } catch {
+      return `Stored keychain session has malformed ServerUrl "${sessionOriginServerUrl}".`;
+    }
+  }
+  return null;
+}
+
+function mapDesktopAuthProvider(provider: PublicAuthProviderInfo): DesktopBridgeAuthProvider {
+  const key = `${provider.driverClass ?? ''} ${provider.name ?? ''}`.toLowerCase();
+  if (key.includes('msal') || key.includes('entra') || key.includes('azure')) {
+    return 'entra';
+  }
+  if (key.includes('auth0')) {
+    return 'auth0';
+  }
+  return 'oidc';
+}
+
+function readClientConfigString(provider: PublicAuthProviderInfo, key: string): string | undefined {
+  const raw = provider.clientConfiguration?.[key];
+  return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : undefined;
+}
+
+function buildDesktopPkceStartRequest(
+  provider: PublicAuthProviderInfo,
+  graphqlUrl: string
+): DesktopBridgePkceStartRequest | null {
+  const clientId = provider.clientId?.trim();
+  const rawIssuer =
+    provider.issuer?.trim() ||
+    readClientConfigString(provider, 'authority') ||
+    (provider.domain?.trim() ? `https://${provider.domain.trim().replace(/^https?:\/\//i, '')}` : '');
+  const authorizationEndpoint = readClientConfigString(provider, 'authorizationEndpoint');
+  const tokenEndpoint = readClientConfigString(provider, 'tokenEndpoint');
+
+  if (!clientId || (!rawIssuer && !(authorizationEndpoint && tokenEndpoint))) {
     return null;
   }
+  const audience = readClientConfigString(provider, 'audience');
+  const scope = provider.scopes && provider.scopes.length > 0 ? provider.scopes.join(' ') : 'openid profile email';
+  return {
+    ClientId: clientId,
+    ServerUrl: normalizeGraphqlEndpoint(graphqlUrl),
+    Provider: mapDesktopAuthProvider(provider),
+    ...(rawIssuer ? { Issuer: rawIssuer } : {}),
+    ...(authorizationEndpoint ? { AuthorizationEndpoint: authorizationEndpoint } : {}),
+    ...(tokenEndpoint ? { TokenEndpoint: tokenEndpoint } : {}),
+    Scope: scope,
+    ...(audience ? { Audience: audience } : {}),
+  };
 }

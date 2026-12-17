@@ -195,7 +195,7 @@ import type { DesktopShellViewState, DesktopWorkspaceSection } from './desktop-s
                   <mj-dashboard-viewer
                     [Provider]="Provider"
                     [DashboardId]="State.SelectedDashboardId"
-                    [CanEdit]="true"
+                    [CanEdit]="State.SelectedDashboardCanEdit"
                   ></mj-dashboard-viewer>
                 } @else {
                   <mj-dashboard-browser

@@ -4,8 +4,12 @@ import path, { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ComputeSriDigest, PUBLIC_CDN_HOSTS } from '@memberjunction/react-runtime';
 import { IsPathContainedInDirectory, NodeFsDesktopStateStore } from '../contracts/electron-host.js';
+import { CreateDefaultLocalAssetProtocolHandler } from '../main/electron-main.js';
 import {
+    APP_LIBS_HOST,
+    APP_SHELL_HOST,
     CreateUiPrimitivesAssetEntries,
+    DEFAULT_LIBS_CONTENT_SECURITY_POLICY,
     DEFAULT_SHELL_CONTENT_SECURITY_POLICY,
     DESKTOP_ASSET_BASE_URL,
     GetDesktopCoreLibraryConfig,
@@ -14,6 +18,7 @@ import {
     ResolveDesktopAssetUrl,
     ResolveUiPrimitivesStylesDir,
 } from '../main/local-asset-protocol.js';
+import { ALLOWED_SHELL_ORIGINS } from '../preload/desktop-preload-bridge.js';
 import { FakeProtocolHost } from './test-fakes.js';
 
 describe('LocalAssetProtocolHandler (app:// offline + P7 + Gate G10 SRI)', () => {
@@ -46,7 +51,61 @@ describe('LocalAssetProtocolHandler (app:// offline + P7 + Gate G10 SRI)', () =>
         });
         expect(primitivesRes.StatusCode).toBe(200);
         expect(new TextDecoder().decode(primitivesRes.Body)).toContain('.mj-surface');
-        expect(primitivesRes.Headers['Content-Security-Policy']).toBeUndefined();
+        expect(primitivesRes.Headers['Content-Security-Policy']).toBe(DEFAULT_LIBS_CONTENT_SECURITY_POLICY);
+    });
+
+    it('denies preload bridge trust to app://mj-libs and never serves shell HTML without CSP on app://mj-libs (P1-3)', async () => {
+        expect(ALLOWED_SHELL_ORIGINS.has('app://mj-libs')).toBe(false);
+        expect(ALLOWED_SHELL_ORIGINS.has('app://mj-shell')).toBe(true);
+
+        const handler = await CreateDefaultLocalAssetProtocolHandler();
+        const libsIndexRes = await handler.HandleRequest({ Url: 'app://mj-libs/index.html', Method: 'GET' });
+        expect(libsIndexRes.StatusCode).toBe(404);
+        expect(libsIndexRes.Headers['Content-Security-Policy']).toBe(DEFAULT_LIBS_CONTENT_SECURITY_POLICY);
+
+        const libsOfflineRes = await handler.HandleRequest({ Url: 'app://mj-libs/offline.html', Method: 'GET' });
+        expect(libsOfflineRes.StatusCode).toBe(404);
+        expect(libsOfflineRes.Headers['Content-Security-Policy']).toBe(DEFAULT_LIBS_CONTENT_SECURITY_POLICY);
+
+        // Registering an HTML document directly on app://mj-libs fails closed
+        await expect(
+            handler.RegisterTextAsset('evil.html', '<html></html>', 'text/html; charset=utf-8', 'sha384', APP_LIBS_HOST)
+        ).rejects.toThrow(LocalAssetSecurityError);
+
+        // Shell HTML remains served on app://mj-shell with strict shell CSP
+        const shellRes = await handler.HandleRequest({ Url: 'app://mj-shell/index.html', Method: 'GET' });
+        expect(shellRes.StatusCode).toBe(200);
+        expect(shellRes.Headers['Content-Security-Policy']).toBe(DEFAULT_SHELL_CONTENT_SECURITY_POLICY);
+    });
+
+    it('streams RegisterDirectoryAssets from FilePath without pinning bundle Bytes in main-process RAM (P2-3)', async () => {
+        const tempDir = await mkdtemp(join(tmpdir(), 'mj-desktop-dir-assets-'));
+        try {
+            const indexPath = join(tempDir, 'index.html');
+            const chunkPath = join(tempDir, 'chunk-main.js');
+            await writeFile(indexPath, '<!DOCTYPE html><html><body>OK</body></html>', 'utf8');
+            await writeFile(chunkPath, 'console.log("desktop chunk");', 'utf8');
+
+            const handler = new LocalAssetProtocolHandler();
+            const count = await handler.RegisterDirectoryAssets(tempDir, { Host: APP_SHELL_HOST });
+            expect(count).toBe(2);
+
+            // Accessible on app://mj-shell, NOT on app://mj-libs
+            const okRes = await handler.HandleRequest({ Url: 'app://mj-shell/chunk-main.js', Method: 'GET' });
+            expect(okRes.StatusCode).toBe(200);
+            expect(new TextDecoder().decode(okRes.Body)).toContain('desktop chunk');
+
+            const wrongHostRes = await handler.HandleRequest({ Url: 'app://mj-libs/chunk-main.js', Method: 'GET' });
+            expect(wrongHostRes.StatusCode).toBe(404);
+
+            // Because files are read on demand from disk (not pinned in Bytes), tampering on disk fails SRI verification!
+            await writeFile(chunkPath, 'console.log("TAMPERED");', 'utf8');
+            const tamperedRes = await handler.HandleRequest({ Url: 'app://mj-shell/chunk-main.js', Method: 'GET' });
+            expect(tamperedRes.StatusCode).toBe(403);
+            expect(new TextDecoder().decode(tamperedRes.Body)).not.toContain('TAMPERED');
+        } finally {
+            await rm(tempDir, { recursive: true, force: true });
+        }
     });
 
     it('injects strict Content-Security-Policy headers on app://mj-shell responses without unsafe-eval or inline scripts', async () => {

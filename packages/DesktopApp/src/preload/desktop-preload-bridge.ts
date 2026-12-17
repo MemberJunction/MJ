@@ -55,6 +55,8 @@ export const DESKTOP_IPC_CHANNELS = Object.freeze({
     AuthSaveSession: 'mj:auth:save-session',
     AuthClearSession: 'mj:auth:clear-session',
     AuthHasSession: 'mj:auth:has-session',
+    AuthStartPkceLogin: 'mj:auth:start-pkce-login',
+    AuthSessionChanged: 'mj:auth:session-changed',
     UpdateGetSnapshot: 'mj:update:get-snapshot',
     UpdateCheck: 'mj:update:check',
     UpdateApply: 'mj:update:apply',
@@ -87,8 +89,11 @@ export const DESKTOP_IPC_CHANNELS = Object.freeze({
 export type DesktopIpcChannel = (typeof DESKTOP_IPC_CHANNELS)[keyof typeof DESKTOP_IPC_CHANNELS];
 
 const ALLOWED_CHANNEL_SET: ReadonlySet<string> = new Set(Object.values(DESKTOP_IPC_CHANNELS));
-/** Explicit baseline allowlist of trusted desktop shell origins permitted to receive `window.mjDesktopBridge`. */
-export const ALLOWED_SHELL_ORIGINS: ReadonlySet<string> = new Set(['app://mj-shell', 'app://mj-libs']);
+/**
+ * Explicit baseline allowlist of trusted desktop shell origins permitted to receive `window.mjDesktopBridge`.
+ * Static library origin `app://mj-libs` is deliberately excluded so it never receives IPC bridge access.
+ */
+export const ALLOWED_SHELL_ORIGINS: ReadonlySet<string> = new Set(['app://mj-shell']);
 /** Command-line argument prefix used by main process `additionalArguments` to pass validated origins to preload. */
 export const PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX = '--mj-allowed-origins=' as const;
 const FORBIDDEN_SANDBOX_TOKEN_SET: ReadonlySet<string> = new Set(FORBIDDEN_COMPONENT_SANDBOX_TOKENS);
@@ -114,6 +119,8 @@ export interface DesktopPreloadAuthBridge {
     SaveSession(sessionPayload: JsonObject): Promise<void>;
     ClearSession(): Promise<void>;
     HasSession(): Promise<boolean>;
+    StartPkceLogin(requestPayload: JsonObject): Promise<boolean>;
+    OnSessionChanged(listener: (event: JsonObject) => void): () => void;
 }
 
 /** Update host bridge namespace exposed on `window.mjDesktopBridge.Updates`. */
@@ -422,6 +429,16 @@ export function CreateFrozenDesktopPreloadBridge(
             const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.AuthHasSession);
             return res === true;
         },
+        StartPkceLogin: async (requestPayload: JsonObject) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.AuthStartPkceLogin, requestPayload);
+            return res === true;
+        },
+        OnSessionChanged: (listener: (event: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.AuthSessionChanged, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
     });
 
     const updatesBridge = Object.freeze<DesktopPreloadUpdatesBridge>({

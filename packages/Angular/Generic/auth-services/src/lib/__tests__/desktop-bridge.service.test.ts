@@ -41,13 +41,15 @@ function buildMockJwt(claims: Record<string, unknown>): string {
 function createFakeBridge() {
   let storedSession: DesktopBridgeAuthSession | null = null;
   let deepLinkListener: ((url: string) => void) | null = null;
+  let authSessionChangedListener: ((evt: { Authenticated: boolean; ServerUrl?: string; Provider?: 'auth0' | 'entra' | 'oidc'; Error?: string }) => void) | null = null;
+  const startedPkceRequests: Array<Record<string, unknown>> = [];
   const openedExternal: string[] = [];
   const tornOffDashboards: string[] = [];
 
   const bridge: DesktopPreloadBridgeContract = Object.freeze({
     Platform: 'darwin',
     BridgeVersion: '1.0.0',
-    AllowedChannels: Object.freeze(['mj:auth:get-session', 'mj:auth:save-session']),
+    AllowedChannels: Object.freeze(['mj:auth:get-session', 'mj:auth:save-session', 'mj:auth:start-pkce-login']),
     Auth: Object.freeze({
       GetSession: async () => storedSession,
       SaveSession: async (session: DesktopBridgeAuthSession) => {
@@ -57,6 +59,16 @@ function createFakeBridge() {
         storedSession = null;
       },
       HasSession: async () => storedSession !== null,
+      StartPkceLogin: async (req) => {
+        startedPkceRequests.push({ ...req });
+        return true;
+      },
+      OnSessionChanged: (listener) => {
+        authSessionChangedListener = listener;
+        return () => {
+          authSessionChangedListener = null;
+        };
+      },
     }),
     Updates: Object.freeze({
       GetSnapshot: async () => ({ status: 'idle', currentVersion: '6.3.0-edge.5', platform: 'desktop' }),
@@ -96,9 +108,12 @@ function createFakeBridge() {
   return {
     bridge,
     getStoredSession: () => storedSession,
+    startedPkceRequests,
     openedExternal,
     tornOffDashboards,
     emitDeepLink: (url: string) => deepLinkListener?.(url),
+    emitAuthSessionChanged: (evt: { Authenticated: boolean; ServerUrl?: string; Provider?: 'auth0' | 'entra' | 'oidc'; Error?: string }) =>
+      authSessionChangedListener?.(evt),
   };
 }
 
@@ -153,6 +168,23 @@ describe('DesktopBridgeService & MJAuthBase safeStorage delegation', () => {
     expect(await service.OpenExternalUrl('https://memberjunction.org')).toBe(true);
     expect(fake.openedExternal).toEqual(['https://memberjunction.org']);
 
+    // P1-2: StartPkceLogin & AuthSessionChanged$
+    expect(
+      await service.StartPkceLogin({
+        ClientId: 'client-1',
+        ServerUrl: 'https://api.northstar.example/graphql',
+        Provider: 'entra',
+        Issuer: 'https://login.microsoftonline.com/tenant/v2.0',
+      })
+    ).toBe(true);
+    expect(fake.startedPkceRequests).toHaveLength(1);
+
+    const authUpdates: Array<{ Authenticated: boolean; ServerUrl?: string }> = [];
+    const authSub = service.AuthSessionChanged$.subscribe((evt) => authUpdates.push(evt));
+    fake.emitAuthSessionChanged({ Authenticated: true, ServerUrl: 'https://api.northstar.example/graphql', Provider: 'entra' });
+    expect(authUpdates).toEqual([{ Authenticated: true, ServerUrl: 'https://api.northstar.example/graphql', Provider: 'entra' }]);
+    authSub.unsubscribe();
+
     service.ngOnDestroy();
   });
 
@@ -181,6 +213,7 @@ describe('DesktopBridgeService & MJAuthBase safeStorage delegation', () => {
     expect(await firstValueFrom(provider.isAuthenticated())).toBe(true);
     expect(fake.getStoredSession()?.AccessToken).toBe(mockToken);
     expect(fake.getStoredSession()?.Email).toBe('alex.rivera@northstar-demo.example');
+    expect(fake.getStoredSession()?.ServerUrl).toBe('http://localhost:4000/graphql');
     expect(sessionStorageMap.size).toBe(0);
 
     // Clear session delegates to Electron safeStorage

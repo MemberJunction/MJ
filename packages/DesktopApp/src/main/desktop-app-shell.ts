@@ -209,6 +209,11 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         return this.tornOffDashboards;
     }
 
+    /** Returns all open additional workspace windows spawned via `Cmd/Ctrl+N`. */
+    public get SecondaryWindows(): ReadonlySet<ElectronBrowserWindow> {
+        return this.secondaryWindows;
+    }
+
     /** Returns the primary {@link ElectronBrowserWindow}, if created and alive. */
     public get MainWindow(): ElectronBrowserWindow | null {
         return this.mainWindow && !this.mainWindow.IsDestroyed() ? this.mainWindow : null;
@@ -217,6 +222,27 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     /** Returns the quick summon Chat + Realtime Voice window, if created and alive. */
     public get QuickSummonWindow(): ElectronBrowserWindow | null {
         return this.quickSummonWindow && !this.quickSummonWindow.IsDestroyed() ? this.quickSummonWindow : null;
+    }
+
+    /** Looks up any live desktop window owned by this shell by its Electron window ID. */
+    public FindWindowById(windowId: number): ElectronBrowserWindow | null {
+        if (this.mainWindow && !this.mainWindow.IsDestroyed() && this.mainWindow.Id === windowId) {
+            return this.mainWindow;
+        }
+        if (this.quickSummonWindow && !this.quickSummonWindow.IsDestroyed() && this.quickSummonWindow.Id === windowId) {
+            return this.quickSummonWindow;
+        }
+        for (const win of this.tornOffDashboards.values()) {
+            if (!win.IsDestroyed() && win.Id === windowId) {
+                return win;
+            }
+        }
+        for (const win of this.secondaryWindows) {
+            if (!win.IsDestroyed() && win.Id === windowId) {
+                return win;
+            }
+        }
+        return null;
     }
 
     /**
@@ -381,14 +407,14 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         return win;
     }
 
-    /** Minimizes the primary desktop window (used by Windows/Linux custom chrome controls). */
-    public MinimizeMainWindow(): void {
-        this.MainWindow?.Minimize?.();
+    /** Minimizes the target desktop window (or the primary window when `windowId` is omitted). */
+    public MinimizeMainWindow(windowId?: number): void {
+        this.resolveTargetWindow(windowId)?.Minimize?.();
     }
 
-    /** Toggles maximize/restore on the primary desktop window and returns the resulting state. */
-    public ToggleMaximizeMainWindow(): boolean {
-        const win = this.MainWindow;
+    /** Toggles maximize/restore on the target desktop window and returns the resulting state. */
+    public ToggleMaximizeMainWindow(windowId?: number): boolean {
+        const win = this.resolveTargetWindow(windowId);
         if (!win) {
             return false;
         }
@@ -400,19 +426,26 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         return true;
     }
 
-    /** Closes the primary desktop window. */
-    public CloseMainWindow(): void {
-        this.MainWindow?.Close();
+    /** Closes the target desktop window (or the primary window when `windowId` is omitted). */
+    public CloseMainWindow(windowId?: number): void {
+        this.resolveTargetWindow(windowId)?.Close();
     }
 
-    /** Returns the current maximize/fullscreen/platform state of the primary desktop window. */
-    public GetMainWindowState(): { IsMaximized: boolean; IsFullScreen: boolean; Platform: DesktopPlatform } {
-        const win = this.MainWindow;
+    /** Returns the current maximize/fullscreen/platform state of the target desktop window. */
+    public GetMainWindowState(windowId?: number): { IsMaximized: boolean; IsFullScreen: boolean; Platform: DesktopPlatform } {
+        const win = this.resolveTargetWindow(windowId);
         return {
             IsMaximized: win?.IsMaximized?.() ?? false,
             IsFullScreen: win?.IsFullScreen?.() ?? false,
             Platform: this.appHost.GetPlatform(),
         };
+    }
+
+    private resolveTargetWindow(windowId?: number): ElectronBrowserWindow | null {
+        if (windowId !== undefined) {
+            return this.FindWindowById(windowId);
+        }
+        return this.MainWindow;
     }
 
     /**
@@ -491,9 +524,10 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
                 await this.NavigateMain({ Route: 'dashboards', DashboardId: link.DashboardId });
                 return;
             case 'record':
-                await this.OpenRecord({
-                    entityName: link.EntityName,
-                    primaryKey: [{ fieldName: 'ID', value: link.RecordId }],
+                await this.NavigateMain({
+                    Route: 'explorer',
+                    EntityName: link.EntityName,
+                    RecordKey: link.RecordId,
                 });
                 return;
             case 'app':
@@ -516,6 +550,9 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
                     EntityName: 'MJ: Notetaker Sessions',
                     RecordKey: link.SessionId,
                 });
+                return;
+            case 'auth':
+                // OAuth PKCE callbacks are exchanged exclusively in main-process KeychainAuthAdapter.
                 return;
         }
     }

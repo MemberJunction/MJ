@@ -322,9 +322,20 @@ export interface ElectronAutoUpdaterHost {
     On(event: ElectronAutoUpdaterEventName, listener: (payload?: ElectronAutoUpdaterEventPayload) => void): () => void;
 }
 
+/** Metadata passed alongside incoming `ipcMain.handle` calls identifying the originating window. */
+export interface ElectronIpcInvokeContext {
+    readonly SenderWindowId?: number;
+}
+
 /** Typed `Electron.ipcMain` host interface. */
 export interface ElectronIpcMainHost {
-    Handle(channel: string, listener: (payload: JsonValue | undefined) => Promise<JsonValue | void> | JsonValue | void): void;
+    Handle(
+        channel: string,
+        listener: (
+            payload: JsonValue | undefined,
+            context?: ElectronIpcInvokeContext
+        ) => Promise<JsonValue | void> | JsonValue | void
+    ): void;
     RemoveHandler(channel: string): void;
     On(channel: string, listener: (payload: JsonValue | undefined) => void): () => void;
 }

@@ -64,7 +64,7 @@ import { DesktopWorkspaceComponent } from './desktop-workspace.component';
               <mj-dashboard-viewer
                 [Provider]="StateService.Provider"
                 [DashboardId]="state.TearOffDashboardId"
-                [CanEdit]="true"
+                [CanEdit]="state.SelectedDashboardCanEdit"
               ></mj-dashboard-viewer>
             } @else {
               <mj-desktop-connect-screen

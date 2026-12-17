@@ -12,6 +12,8 @@ import {
 import {
   DetectDesktopBridge,
   type DesktopBridgeAuthSession,
+  type DesktopBridgeAuthSessionChangedEvent,
+  type DesktopBridgePkceStartRequest,
   type DesktopPreloadBridgeContract,
 } from './desktop-bridge.types';
 
@@ -502,7 +504,30 @@ export abstract class MJAuthBase implements IAngularAuthProvider {
     return true;
   }
 
-  /** Launches an external PKCE authorization URL in the system browser via Electron `shell.openExternal`. */
+  /**
+   * Starts a main-process OAuth 2.0 + PKCE S256 login flow via Electron `safeStorage` / `shell.openExternal`.
+   * Keeps ephemeral `code_verifier` and CSRF `state` inside main-process memory.
+   */
+  protected async StartDesktopPkceLogin(request: DesktopBridgePkceStartRequest): Promise<boolean> {
+    const fn = this.DesktopBridge?.Auth.StartPkceLogin;
+    if (!fn) {
+      return false;
+    }
+    return fn(request);
+  }
+
+  /** Subscribes to main-process Electron PKCE session updates (`mj:auth:session-changed`). */
+  protected SubscribeDesktopAuthSessionChanged(
+    listener: (event: DesktopBridgeAuthSessionChangedEvent) => void
+  ): () => void {
+    const fn = this.DesktopBridge?.Auth.OnSessionChanged;
+    if (!fn) {
+      return () => undefined;
+    }
+    return fn(listener);
+  }
+
+  /** Launches an external URL in the system browser via Electron `shell.openExternal`. */
   protected async OpenDesktopExternalAuthUrl(url: string): Promise<boolean> {
     const bridge = this.DesktopBridge;
     if (!bridge) {

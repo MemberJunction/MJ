@@ -22,9 +22,30 @@ export interface DesktopBridgeAuthSession {
   TokenType?: string;
   Scope?: string;
   Provider: DesktopBridgeAuthProvider;
+  ServerUrl?: string;
   UserId?: string;
   Email?: string;
   IssuedAtEpochMs?: number;
+}
+
+/** Request payload sent to Electron main process to start an OAuth 2.0 + PKCE S256 login flow. */
+export interface DesktopBridgePkceStartRequest {
+  ClientId: string;
+  ServerUrl: string;
+  Provider: DesktopBridgeAuthProvider;
+  Issuer?: string;
+  AuthorizationEndpoint?: string;
+  TokenEndpoint?: string;
+  Scope?: string;
+  Audience?: string;
+}
+
+/** Auth session change event pushed by Electron main process after PKCE callback completion or error. */
+export interface DesktopBridgeAuthSessionChangedEvent {
+  Authenticated: boolean;
+  ServerUrl?: string;
+  Provider?: DesktopBridgeAuthProvider;
+  Error?: string;
 }
 
 /** Update status snapshot returned by the Electron auto-updater bridge. */
@@ -60,6 +81,8 @@ export interface DesktopBridgeAuthNamespace {
   SaveSession(sessionPayload: DesktopBridgeAuthSession): Promise<void>;
   ClearSession(): Promise<void>;
   HasSession(): Promise<boolean>;
+  StartPkceLogin?(request: DesktopBridgePkceStartRequest): Promise<boolean>;
+  OnSessionChanged?(listener: (event: DesktopBridgeAuthSessionChangedEvent) => void): () => void;
 }
 
 /** Auto-updater bridge exposed on `window.mjDesktopBridge.Updates`. */

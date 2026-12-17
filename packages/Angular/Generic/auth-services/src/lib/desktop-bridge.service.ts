@@ -2,7 +2,10 @@ import { Injectable, OnDestroy } from '@angular/core';
 import { Observable, Subject } from 'rxjs';
 import {
   DetectDesktopBridge,
+  type DesktopBridgeAuthProvider,
   type DesktopBridgeAuthSession,
+  type DesktopBridgeAuthSessionChangedEvent,
+  type DesktopBridgePkceStartRequest,
   type DesktopBridgePlatform,
   type DesktopBridgePrimaryRoute,
   type DesktopBridgeUpdateSnapshot,
@@ -34,6 +37,7 @@ export class DesktopBridgeService implements OnDestroy {
   private readonly deepLinkSubject = new Subject<string>();
   private readonly updateSnapshotSubject = new Subject<DesktopBridgeUpdateSnapshot>();
   private readonly navigateSubject = new Subject<DesktopShellNavigateEvent>();
+  private readonly authSessionChangedSubject = new Subject<DesktopBridgeAuthSessionChangedEvent>();
   private readonly unsubscribers: Array<() => void> = [];
   private subscriptionsWired = false;
 
@@ -53,6 +57,12 @@ export class DesktopBridgeService implements OnDestroy {
   public get Navigate$(): Observable<DesktopShellNavigateEvent> {
     this.ensureBridgeSubscriptions();
     return this.navigateSubject.asObservable();
+  }
+
+  /** Observable stream of main-process PKCE auth session update notifications (`mj:auth:session-changed`). */
+  public get AuthSessionChanged$(): Observable<DesktopBridgeAuthSessionChangedEvent> {
+    this.ensureBridgeSubscriptions();
+    return this.authSessionChangedSubject.asObservable();
   }
 
   /** Returns `true` when executing inside MemberJunction Desktop Electron with a valid frozen bridge. */
@@ -111,6 +121,18 @@ export class DesktopBridgeService implements OnDestroy {
       return false;
     }
     return bridge.Auth.HasSession();
+  }
+
+  /**
+   * Starts a main-process OAuth 2.0 Authorization Code + PKCE S256 login flow in the OS browser.
+   * Ephemeral `code_verifier` and CSRF `state` stay exclusively inside Electron's main process.
+   */
+  public async StartPkceLogin(request: DesktopBridgePkceStartRequest): Promise<boolean> {
+    const fn = this.Bridge?.Auth.StartPkceLogin;
+    if (!fn) {
+      return false;
+    }
+    return fn(request);
   }
 
   /** Opens an external `https://` (or loopback dev) URL in the OS browser via Electron `shell.openExternal`. */
@@ -230,6 +252,7 @@ export class DesktopBridgeService implements OnDestroy {
     this.deepLinkSubject.complete();
     this.updateSnapshotSubject.complete();
     this.navigateSubject.complete();
+    this.authSessionChangedSubject.complete();
   }
 
   private ensureBridgeSubscriptions(): void {
@@ -245,6 +268,16 @@ export class DesktopBridgeService implements OnDestroy {
       bridge.DeepLinks.Subscribe((url) => this.deepLinkSubject.next(url)),
       bridge.Updates.Subscribe((snapshot) => this.updateSnapshotSubject.next(snapshot))
     );
+    if (bridge.Auth.OnSessionChanged) {
+      this.unsubscribers.push(
+        bridge.Auth.OnSessionChanged((event) => {
+          const parsed = parseAuthSessionChangedPayload(event);
+          if (parsed) {
+            this.authSessionChangedSubject.next(parsed);
+          }
+        })
+      );
+    }
     if (bridge.Shell.OnNavigate) {
       this.unsubscribers.push(
         bridge.Shell.OnNavigate((payload) => {
@@ -256,6 +289,29 @@ export class DesktopBridgeService implements OnDestroy {
       );
     }
   }
+}
+
+function parseAuthSessionChangedPayload(
+  payload: DesktopBridgeAuthSessionChangedEvent | Record<string, unknown>
+): DesktopBridgeAuthSessionChangedEvent | null {
+  if (typeof payload !== 'object' || payload === null) {
+    return null;
+  }
+  const authenticated = Reflect.get(payload, 'Authenticated');
+  if (typeof authenticated !== 'boolean') {
+    return null;
+  }
+  const serverUrlRaw = Reflect.get(payload, 'ServerUrl');
+  const providerRaw = Reflect.get(payload, 'Provider');
+  const errorRaw = Reflect.get(payload, 'Error');
+  const provider: DesktopBridgeAuthProvider | undefined =
+    providerRaw === 'auth0' || providerRaw === 'entra' || providerRaw === 'oidc' ? providerRaw : undefined;
+  return {
+    Authenticated: authenticated,
+    ...(typeof serverUrlRaw === 'string' && serverUrlRaw.trim().length > 0 ? { ServerUrl: serverUrlRaw.trim() } : {}),
+    ...(provider ? { Provider: provider } : {}),
+    ...(typeof errorRaw === 'string' && errorRaw.trim().length > 0 ? { Error: errorRaw.trim() } : {}),
+  };
 }
 
 function parseNavigatePayload(

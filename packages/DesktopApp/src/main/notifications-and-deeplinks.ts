@@ -15,7 +15,7 @@ import type {
 export const MJ_DEEP_LINK_SCHEME = 'mj' as const;
 
 /** Supported `mj://` deep-link route targets. */
-export type MjDeepLinkKind = 'chat' | 'dashboard' | 'record' | 'app' | 'approval' | 'notetaker';
+export type MjDeepLinkKind = 'chat' | 'dashboard' | 'record' | 'app' | 'approval' | 'notetaker' | 'auth';
 
 /** Parsed `mj://chat/:id` route. */
 export interface MjChatDeepLink {
@@ -61,6 +61,16 @@ export interface MjNotetakerDeepLink {
     readonly SessionId: string;
 }
 
+/** Parsed `mj://auth/callback?code=...&state=...` OAuth 2.0 PKCE callback route (main-process only). */
+export interface MjAuthCallbackDeepLink {
+    readonly Kind: 'auth';
+    readonly RawUrl: string;
+    readonly Code?: string;
+    readonly State?: string;
+    readonly Error?: string;
+    readonly ErrorDescription?: string;
+}
+
 /** Discriminated union of all valid `mj://` deep-link routes. */
 export type ParsedMjDeepLink =
     | MjChatDeepLink
@@ -68,7 +78,8 @@ export type ParsedMjDeepLink =
     | MjRecordDeepLink
     | MjAppDeepLink
     | MjApprovalDeepLink
-    | MjNotetakerDeepLink;
+    | MjNotetakerDeepLink
+    | MjAuthCallbackDeepLink;
 
 /** Action button declaration attached to a desktop OS notification. */
 export interface DesktopNotificationActionItem {
@@ -305,9 +316,36 @@ export function ParseMjDeepLink(rawUrl: string): ParsedMjDeepLink | null {
                 RawUrl: trimmed,
                 SessionId: rawSegments[0],
             };
+        case 'auth':
+            return parseAuthCallbackDeepLink(trimmed, rawSegments, parsed.searchParams);
         default:
             return null;
     }
+}
+
+function parseAuthCallbackDeepLink(
+    rawUrl: string,
+    rawSegments: readonly string[],
+    searchParams: URLSearchParams
+): MjAuthCallbackDeepLink | null {
+    if (rawSegments.length !== 1 || rawSegments[0].toLowerCase() !== 'callback') {
+        return null;
+    }
+    const code = searchParams.get('code')?.trim() || undefined;
+    const state = searchParams.get('state')?.trim() || undefined;
+    const error = searchParams.get('error')?.trim() || undefined;
+    const errorDescription = searchParams.get('error_description')?.trim() || undefined;
+    if (!error && (!code || !state)) {
+        return null;
+    }
+    return {
+        Kind: 'auth',
+        RawUrl: rawUrl,
+        ...(code ? { Code: code } : {}),
+        ...(state ? { State: state } : {}),
+        ...(error ? { Error: error } : {}),
+        ...(errorDescription ? { ErrorDescription: errorDescription } : {}),
+    };
 }
 
 /** Extracts the first valid `mj://` deep-link URL from an OS argv list (Windows/Linux `second-instance`). */

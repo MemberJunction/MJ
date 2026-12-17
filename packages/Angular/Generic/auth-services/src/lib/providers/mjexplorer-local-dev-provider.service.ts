@@ -325,11 +325,13 @@ export class MJLocalDevProvider extends MJAuthBase {
     this.claims = claims;
     if (this.IsDesktopElectron) {
       const expiresAtEpochMs = claims.exp ? claims.exp * 1000 : Date.now() + 3_600_000;
+      const serverUrl = this.localConfig.graphqlUri?.trim() || 'http://localhost:4000/graphql';
       await this.SaveDesktopSession({
         AccessToken: token,
         IdToken: token,
         ExpiresAtEpochMs: expiresAtEpochMs,
         Provider: 'oidc',
+        ServerUrl: serverUrl,
         UserId: claims.sub,
         Email: claims.email,
         IssuedAtEpochMs: Date.now(),

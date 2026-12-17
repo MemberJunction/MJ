@@ -98,7 +98,12 @@ export class DesktopShellIntegrationService implements OnDestroy {
   }
 }
 
-/** Parses an `mj://` deep link (`chat`, `dashboard`, `record`, `app`, `approval`) into a typed intent. */
+/**
+ * Parses an `mj://` navigation deep link (`chat`, `dashboard`, `record`, `app`, `approval`)
+ * into a typed intent. OAuth callbacks (`mj://auth/callback`) are deliberately rejected here
+ * because they carry sensitive authorization codes and are exchanged exclusively inside the
+ * Electron main process.
+ */
 export function ParseExplorerDesktopDeepLink(rawUrl: string): ParsedExplorerDesktopDeepLink | null {
   if (typeof rawUrl !== 'string') {
     return null;

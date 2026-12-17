@@ -170,6 +170,18 @@ describe('DesktopAppShell orchestration, shortcuts, tear-offs & repository compl
         expect(shell.CurrentNavigation.Route).toBe('chat');
         expect(shell.CurrentNavigation.ChatConversationId).toBe('conv-55');
 
+        // P2-2: mj://dashboard/:id?tearOff=true spawns a tear-off window without changing MainWindow's active route
+        await deepLinkRouter.HandleIncomingUrl('mj://dashboard/ops-live?tearOff=true');
+        expect(shell.OpenDashboardWindows.has('ops-live')).toBe(true);
+        expect(shell.CurrentNavigation.Route).toBe('chat');
+        expect(shell.CurrentNavigation.ChatConversationId).toBe('conv-55');
+
+        // P2-2: mj://record/:entity/:id passes raw RecordKey without hardcoding fieldName: 'ID'
+        await deepLinkRouter.HandleIncomingUrl('mj://record/CustomOrders/ORD-7788');
+        expect(shell.CurrentNavigation.Route).toBe('explorer');
+        expect(shell.CurrentNavigation.EntityName).toBe('CustomOrders');
+        expect(shell.CurrentNavigation.RecordKey).toBe('ORD-7788');
+
         // Snapshot includes main window + torn-off dashboard
         const snap = shell.CaptureWorkspaceSnapshot();
         expect(snap.OpenWindows.some((w) => w.Kind === 'main')).toBe(true);
@@ -203,7 +215,10 @@ describe('DesktopAppShell orchestration, shortcuts, tear-offs & repository compl
     });
 
     it('enforces AC-DESK-6: zero any, zero lazy unknown, zero localStorage, zero hardcoded colors, and zero trademarks', () => {
-        const srcFiles = collectTextFiles(join(pkgRoot, 'src'));
+        const srcFiles = [
+            ...collectTextFiles(join(pkgRoot, 'src')),
+            ...collectTextFiles(join(pkgRoot, 'renderer-app')),
+        ];
         const nonTestTsFiles = srcFiles.filter((f) => f.endsWith('.ts') && !f.includes('__tests__'));
 
         for (const file of nonTestTsFiles) {

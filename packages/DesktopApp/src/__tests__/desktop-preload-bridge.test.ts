@@ -136,8 +136,9 @@ describe('DesktopPreloadBridge & #5257 Opaque-Origin Sandbox Isolation (Security
         expect(contextBridge.Exposed.size).toBe(0);
     });
 
-    it('permits all explicitly allowlisted app:// shell origins in ALLOWED_SHELL_ORIGINS', () => {
-        expect([...ALLOWED_SHELL_ORIGINS].sort()).toEqual(['app://mj-libs', 'app://mj-shell']);
+    it('permits only app://mj-shell in ALLOWED_SHELL_ORIGINS and denies app://mj-libs (P1-3)', () => {
+        expect([...ALLOWED_SHELL_ORIGINS].sort()).toEqual(['app://mj-shell']);
+        expect(ALLOWED_SHELL_ORIGINS.has('app://mj-libs')).toBe(false);
         for (const origin of ALLOWED_SHELL_ORIGINS) {
             expect(() =>
                 AssertTrustedShellFrame({
@@ -147,6 +148,13 @@ describe('DesktopPreloadBridge & #5257 Opaque-Origin Sandbox Isolation (Security
                 })
             ).not.toThrow();
         }
+        expect(() =>
+            AssertTrustedShellFrame({
+                Origin: 'app://mj-libs',
+                IsTopFrame: true,
+                Href: 'app://mj-libs/index.html',
+            })
+        ).toThrow(DesktopSecurityError);
     });
 
     it('enforces #5257 opaque-origin iframe sandbox="allow-scripts" and hardened webPreferences', () => {
@@ -211,7 +219,7 @@ describe('DesktopPreloadBridge & #5257 Opaque-Origin Sandbox Isolation (Security
 
         const parsedOrigins = ParsePreloadAllowedOrigins(['electron', '--type=renderer', ...additionalArgs]);
         expect(parsedOrigins.has('app://mj-shell')).toBe(true);
-        expect(parsedOrigins.has('app://mj-libs')).toBe(true);
+        expect(parsedOrigins.has('app://mj-libs')).toBe(false);
         expect(parsedOrigins.has('http://127.0.0.1:4201')).toBe(true);
 
         // Top-level allowlisted dev frame succeeds, while nested/opaque/other origins still fail closed
