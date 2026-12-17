@@ -24,7 +24,7 @@ import {
     type TokenResponse,
 } from 'expo-auth-session';
 import * as SecureStore from 'expo-secure-store';
-import { Env } from '@/config/env';
+import { AssertAuth0Configured, Env } from '@/config/env';
 
 /** expo-secure-store key holding the persisted Auth0 token bundle (JSON). */
 const STORE_KEY = 'mj-auth0-tokens';
@@ -55,6 +55,7 @@ export function getAuth0RedirectUri(): string {
  * configured Auth0 tenant (`Env.auth0Domain`).
  */
 export function GetAuth0Discovery(): DiscoveryDocument {
+    AssertAuth0Configured();
     const domain = Env.auth0Domain;
     return {
         authorizationEndpoint: `https://${domain}/authorize`,
@@ -109,6 +110,7 @@ function bundleFromResponse(resp: TokenResponse): Auth0Tokens {
  * @throws If the token endpoint rejects the exchange.
  */
 export async function ExchangeAuth0Code(code: string, codeVerifier: string): Promise<Auth0Tokens> {
+    AssertAuth0Configured();
     const resp = await exchangeCodeAsync(
         {
             clientId: Env.auth0ClientId,
@@ -173,6 +175,7 @@ export async function clearAuth0Tokens(): Promise<void> {
  * @throws If no refresh token is stored, or the refresh is rejected.
  */
 export async function RefreshAuth0Tokens(): Promise<Auth0Tokens> {
+    AssertAuth0Configured();
     const current = await LoadAuth0Tokens();
     if (!current?.refreshToken) {
         throw new Error('No Auth0 refresh token — re-authentication required.');

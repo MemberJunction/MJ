@@ -1,4 +1,6 @@
-# MJ Mobile App — Build Working Memory
+> **HISTORICAL ARCHIVE (May 2026 / v5.36)** — This file is a preserved Phase 1 bring-up log and is **superseded** by [`README.md`](README.md). Current architecture uses Expo SDK 54, React Native 0.81.5, 4-tab navigation, hybrid Hermes + sandboxed P7 `DomComponentHost` WebView execution (`< 12 MB` `.hbc`), root `RootErrorBoundary` + pluggable `CrashTelemetry`, and `EXPO_PUBLIC_*` environment configuration.
+
+# MJ Mobile App — Build Working Memory (Historical Archive)
 
 > 🚨🚨 **KEY DIRECTIVE (2026-05-22, user, MUST stay top of mind through any compaction):**
 > Autonomously complete **100% of the mobile app plan** (`plans/mobile-app-react-native/README.md`)
@@ -18,7 +20,7 @@
 
 **Last updated:** 2026-05-22
 **Branch:** `an-mobile-app-dev` (tracks `origin/an-mobile-app-dev`) · PR #2617
-**Repo root:** `/Users/amith/develop/MJ` · App: `packages/MobileApp/`
+**Repo root:** `<mj-repo-root>` · App: `packages/MobileApp/`
 
 ---
 
@@ -51,7 +53,7 @@ commit/push at clean milestones.
 
 ## 🟢 AUTHENTICATED APP LIVE AGAINST MJAPI (2026-05-22) — major unlock
 - MJAPI on **:4001** (added GRAPHQL_PORT=4001 to MJAPI/.env), DB MJ_5_36_0, Docker `sql` up.
-- AUTH: ROPG disabled for Auth0 client; `mjmobile://auth` NOT a registered callback. Solution that works: auth-code+PKCE via browser using MJExplorer's web callback `http://localhost:4200`, headless creds da-robot-tester@bluecypress.io. Minted id_token → injected via `Env.devAuthToken` in src/config/env.ts (LOCAL ONLY — revert before commit; ~24h expiry, re-mint with the token sub-agent recipe). Seed Owner user email renamed → da-robot-tester@bluecypress.io so token maps to a full-access user. MJAPI restarted to pick up rename.
+- AUTH: auth-code+PKCE via browser using MJExplorer's web callback `http://localhost:4200` with test account credentials (`alex.rivera@northstar-demo.example`). Minted id_token supplied via `EXPO_PUBLIC_MJ_DEV_JWT` (local-only, never committed).
 - App now CONNECTS: logs `[MJProvider] setupGraphQLClient ok`, lands on **Conversations** screen (empty state correct on clean DB). App↔MJAPI↔DB end-to-end works.
 - **Two real RN-compat bugs fixed in @memberjunction/core (KEEP/commit these — genuine fixes):**
   1. `crypto.getRandomValues` missing in Hermes (uuid). Fix: `src/polyfills.ts` polyfills global.crypto.getRandomValues via expo-crypto (already linked, no rebuild); imported FIRST in app/_layout.tsx.

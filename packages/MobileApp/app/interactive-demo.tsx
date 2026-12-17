@@ -1,6 +1,6 @@
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { InteractiveComponentRenderer } from '@/interactive/InteractiveComponentRenderer';
+import { ComponentRenderer } from '@/interactive/ComponentRenderer';
 import { ParseInteractiveSpec } from '@/data/services/interactive-components';
 import { Colors, Spacing, Type } from '@/theme/tokens';
 
@@ -9,11 +9,9 @@ import { Colors, Spacing, Type } from '@/theme/tokens';
  *
  * Route: `/interactive-demo`. Not linked from in-app navigation. Renders a real
  * agent-style component spec (stateful counter authored with web primitives
- * `<div>/<span>/<button>` + `useState`) through the full pipeline: parse spec →
- * lazy-load `@memberjunction/react-runtime` + `@babel/standalone` → Hermes
- * `new Function` compile → the web-primitive→RN shim → render. If Hermes can't
- * compile (e.g. a release build that strips the compiler), the renderer degrades
- * to its "View on desktop" fallback.
+ * `<div>/<span>/<button>` + `useState`) through {@link ComponentRenderer} (which
+ * delegates runtime JSX compilation to the sandboxed P7 `DomComponentHost` WebView
+ * so `@babel/standalone` stays out of the Hermes entry bundle).
  */
 // NOTE: the literals below are deliberate. This string is SOURCE CODE compiled on-device by the
 // react-runtime, so it executes in a sandbox where this module's imports — `Colors` included — are
@@ -57,7 +55,7 @@ export default function InteractiveDemoScreen() {
             </View>
             <ScrollView contentContainerStyle={styles.body}>
                 {DEMO_SPEC ? (
-                    <InteractiveComponentRenderer spec={DEMO_SPEC} />
+                    <ComponentRenderer spec={DEMO_SPEC} />
                 ) : (
                     <Text style={styles.err}>Failed to parse demo spec.</Text>
                 )}

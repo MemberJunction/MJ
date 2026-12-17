@@ -8,6 +8,7 @@ import { Icons } from '@/components/Icon';
 import { useMJ } from '@/providers/mj-provider';
 import { AgentPicker } from '@/components/AgentPicker';
 import { Env } from '@/config/env';
+import { FormatAppVersionFooter } from '@/config/app-version';
 import {
     PrefsStorage,
     PrefKeys,
@@ -181,7 +182,7 @@ export default function ProfileScreen() {
                 </Pressable>
 
                 <Text style={styles.versionFooter}>
-                    MJ Mobile · v0.1.0 · Phase 1{authMethod ? ` · ${authMethod}` : ''}
+                    {FormatAppVersionFooter(authMethod)}
                 </Text>
             </ScrollView>
 

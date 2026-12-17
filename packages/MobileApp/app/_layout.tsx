@@ -10,6 +10,7 @@ import { BootGate } from '@/boot/BootGate';
 import { PushNotificationsBoot } from '@/hooks/usePushRegistration';
 import { LoadHostedMobileResources } from '@/host/registry';
 import { LoadMobileArtifactRenderers } from '@/artifacts/renderers';
+import { RootErrorBoundary } from '@/components/RootErrorBoundary';
 import { UpdateBanner } from '@/updates';
 
 // Hosted application surfaces register via `@RegisterClass` module side effects, which a bundler
@@ -48,33 +49,35 @@ import { Colors } from '@/theme/tokens';
  */
 export default function RootLayout() {
     return (
-        <GestureHandlerRootView style={{ flex: 1, backgroundColor: Colors.bg }}>
-            <SafeAreaProvider>
-                <MJProviderRoot>
-                    <StatusBar style="dark" />
-                    <PushNotificationsBoot />
-                    <AppLockGate>
-                        {/*
-                          * BootGate wraps the shell rather than sitting in it as a route. As a
-                          * route it redirected to the tab shell once the provider was ready, and
-                          * that redirect raced the user: on a cold launch the FIRST tab press was
-                          * swallowed while navigation settled, and only a second press worked.
-                          * Wrapping means the ready path navigates nowhere — Home is simply the
-                          * initial route.
-                          */}
-                        <BootGate>
-                            <UpdateBanner />
-                            <Stack
-                                screenOptions={{
-                                    headerShown: false,
-                                    contentStyle: { backgroundColor: Colors.bg },
-                                    animation: 'slide_from_right',
-                                }}
-                            />
-                        </BootGate>
-                    </AppLockGate>
-                </MJProviderRoot>
-            </SafeAreaProvider>
-        </GestureHandlerRootView>
+        <RootErrorBoundary BoundaryName="RootLayout">
+            <GestureHandlerRootView style={{ flex: 1, backgroundColor: Colors.bg }}>
+                <SafeAreaProvider>
+                    <MJProviderRoot>
+                        <StatusBar style="dark" />
+                        <PushNotificationsBoot />
+                        <AppLockGate>
+                            {/*
+                              * BootGate wraps the shell rather than sitting in it as a route. As a
+                              * route it redirected to the tab shell once the provider was ready, and
+                              * that redirect raced the user: on a cold launch the FIRST tab press was
+                              * swallowed while navigation settled, and only a second press worked.
+                              * Wrapping means the ready path navigates nowhere — Home is simply the
+                              * initial route.
+                              */}
+                            <BootGate>
+                                <UpdateBanner />
+                                <Stack
+                                    screenOptions={{
+                                        headerShown: false,
+                                        contentStyle: { backgroundColor: Colors.bg },
+                                        animation: 'slide_from_right',
+                                    }}
+                                />
+                            </BootGate>
+                        </AppLockGate>
+                    </MJProviderRoot>
+                </SafeAreaProvider>
+            </GestureHandlerRootView>
+        </RootErrorBoundary>
     );
 }

@@ -84,6 +84,8 @@ export type DomComponentHostProps = {
     onActionRequested?: (  // case-violation-ok-legacy-back-compat: AC-MOB-2 WidgetHostProps prop contract
         request: WidgetInvokeActionRequest,
     ) => Promise<WidgetInvokeActionResult> | WidgetInvokeActionResult;
+    /** Optional static component props merged into `props` / `data`. */
+    ComponentProps?: JsonObject;
     /** Optional P7 asset base URL override for local packaged WebView assets. */
     AssetBaseUrl?: string;
 };
@@ -250,6 +252,7 @@ export function DomComponentHost({
     settings,
     onRecordOpenRequested,
     onActionRequested,
+    ComponentProps,
     AssetBaseUrl,
 }: DomComponentHostProps): React.ReactElement {
     const webRef = useRef<WebView>(null);
@@ -305,10 +308,11 @@ export function DomComponentHost({
             Libraries,
             Styles,
             SavedUserSettings,
+            ...(ComponentProps !== undefined ? { ComponentProps } : {}),
             WidgetHost: resolvedWidgetHost.HasWidgetHost ? resolvedWidgetHost.SerializableState : null,
         };
         post(init);
-    }, [Spec, Libraries, Styles, SavedUserSettings, resolvedWidgetHost, post]);
+    }, [Spec, Libraries, Styles, SavedUserSettings, ComponentProps, resolvedWidgetHost, post]);
 
     const onMessage = useCallback(
         (event: WebViewMessageEvent) => {
