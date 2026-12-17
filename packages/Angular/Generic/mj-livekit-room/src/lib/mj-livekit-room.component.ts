@@ -1,11 +1,10 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, DestroyRef, EventEmitter, Input, OnInit, Output, ViewChild, inject } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { EscapeSQLString, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
-import { CompositeKey, LogError, RunView } from '@memberjunction/core';
+import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { CompositeKey, LogError, RunView, type IMetadataProvider } from '@memberjunction/core';
 import {
   GraphQLDataProvider,
   GraphQLFileStorageClient,
-  GraphQLLiveKitClient,
   GraphQLMeetingClient,
   LiveKitRoomTurnState,
   type LiveKitRoomAgentInfo,
@@ -17,6 +16,22 @@ import {
   type MeetingParticipantInfo,
   type WaitingRoomEntryInfo,
 } from '@memberjunction/graphql-dataprovider';
+import {
+  IsAgentParticipantIdentity as CoreIsAgentParticipantIdentity,
+  LIVEKIT_PIP_PREF_KEY as CORE_LIVEKIT_PIP_PREF_KEY,
+  LIVEKIT_PLACEMENT_PREF_KEY as CORE_LIVEKIT_PLACEMENT_PREF_KEY,
+  LIVEKIT_PREVIEW_PIP_PREF_KEY as CORE_LIVEKIT_PREVIEW_PIP_PREF_KEY,
+  LIVEKIT_PREVIEW_PLACEMENT_PREF_KEY as CORE_LIVEKIT_PREVIEW_PLACEMENT_PREF_KEY,
+  LIVEKIT_PREVIEW_SELF_VIEW_HIDDEN_PREF_KEY as CORE_LIVEKIT_PREVIEW_SELF_VIEW_HIDDEN_PREF_KEY,
+  LIVEKIT_SELF_VIEW_HIDDEN_PREF_KEY as CORE_LIVEKIT_SELF_VIEW_HIDDEN_PREF_KEY,
+  MJ_LIVEKIT_DEFAULT_CONNECT_TIMEOUT_MS,
+  MJ_LIVEKIT_NO_CO_AGENT_MESSAGE,
+  MJLiveKitSessionBinding,
+  MergeAgentsInRoom as CoreMergeAgentsInRoom,
+  type AgentInRoom as CoreAgentInRoom,
+  type MJLiveKitConnectionMode as CoreMJLiveKitConnectionMode,
+  type MJLiveKitSessionStartedEvent as CoreMJLiveKitSessionStartedEvent,
+} from '@memberjunction/mj-livekit-core';
 import {
   LIVEKIT_ROOM_CONTROLLER_FACTORY,
   LiveKitRoomComponent,
@@ -153,34 +168,26 @@ import type { RoomOptions } from 'livekit-client';
  * user moved participants' tiles, where they put picture-in-picture boxes, and whether they hid their self-view. The
  * realtime call saves its own layout under `mj.realtime.*`.
  */
-export const LIVEKIT_PLACEMENT_PREF_KEY = 'mj.livekit.placement.v1';
-export const LIVEKIT_PIP_PREF_KEY = 'mj.livekit.pip.v1';
-export const LIVEKIT_SELF_VIEW_HIDDEN_PREF_KEY = 'mj.livekit.selfView.hidden.v1';
+export const LIVEKIT_PLACEMENT_PREF_KEY = CORE_LIVEKIT_PLACEMENT_PREF_KEY;
+export const LIVEKIT_PIP_PREF_KEY = CORE_LIVEKIT_PIP_PREF_KEY;
+export const LIVEKIT_SELF_VIEW_HIDDEN_PREF_KEY = CORE_LIVEKIT_SELF_VIEW_HIDDEN_PREF_KEY;
 
 /**
  * The keys the preview room saves its layout under: it remembers its layout as a meeting does, but apart, so moving the
  * simulated people, hiding the self-view (or resetting the layout) there never changes what is saved for meetings.
  */
-export const LIVEKIT_PREVIEW_PLACEMENT_PREF_KEY = 'mj.livekit.preview.placement.v1';
-export const LIVEKIT_PREVIEW_PIP_PREF_KEY = 'mj.livekit.preview.pip.v1';
-export const LIVEKIT_PREVIEW_SELF_VIEW_HIDDEN_PREF_KEY = 'mj.livekit.preview.selfView.hidden.v1';
+export const LIVEKIT_PREVIEW_PLACEMENT_PREF_KEY = CORE_LIVEKIT_PREVIEW_PLACEMENT_PREF_KEY;
+export const LIVEKIT_PREVIEW_PIP_PREF_KEY = CORE_LIVEKIT_PREVIEW_PIP_PREF_KEY;
+export const LIVEKIT_PREVIEW_SELF_VIEW_HIDDEN_PREF_KEY = CORE_LIVEKIT_PREVIEW_SELF_VIEW_HIDDEN_PREF_KEY;
 
 /**
  * How the MJ binding obtains its room: start an agent in a room (`'agent'`), join an existing room (`'join'`), or open
  * the preview room (`'preview'`): your camera and microphone with simulated people, and no server.
  */
-export type MJLiveKitConnectionMode = 'agent' | 'join' | 'preview';
+export type MJLiveKitConnectionMode = CoreMJLiveKitConnectionMode;
 
 /** Why no agent can be brought into a room: the server needs a Realtime co-agent to voice it. */
-const NO_CO_AGENT_MESSAGE =
-  'No active Realtime agent is configured, so no AI agent can join the room. Create a Realtime-type AI Agent (e.g. "Realtime Co-Agent") and try again.';
-
-/**
- * What the room is given in preview mode, where nothing is minted: the room connects once both are set, and the preview
- * controller ignores them.
- */
-const PREVIEW_SERVER_URL = 'preview://local';
-const PREVIEW_TOKEN = 'preview';
+const NO_CO_AGENT_MESSAGE = MJ_LIVEKIT_NO_CO_AGENT_MESSAGE;
 /**
  * How long the board must stay unchanged before a dirty meeting whiteboard auto-saves to the meeting's memory (ms).
  * Long enough that a drawing burst is one version, short enough that a crash loses little.
@@ -218,28 +225,10 @@ interface MeetingChatArchiveRow {
 }
 
 /** Emitted when an agent room session has been started server-side. */
-export interface MJLiveKitSessionStartedEvent {
-  /** The durable bridge-session row id. */
-  SessionBridgeID: string;
-  /** The room name. */
-  RoomName: string;
-}
+export type MJLiveKitSessionStartedEvent = CoreMJLiveKitSessionStartedEvent;
 
 /** One agent bot bridged into the room — tracked for the in-room add/remove roster. */
-export interface AgentInRoom {
-  /** The `MJ: AI Agent Session Bridges` row id (used to stop/remove this agent). */
-  SessionBridgeID: string;
-  /** The target agent this bot voices, when known. */
-  TargetAgentID: string | null;
-  /** Display name (the target agent's name). */
-  Name: string;
-  /** The agent bot's LiveKit participant identity, when known (matches a participants-panel / Host Controls row). */
-  BotIdentity?: string | null;
-  /** True while a remove request is in flight. */
-  Removing?: boolean;
-  /** How the agent behaves (On Cue / Silent Scribe / Co-Host), when this client started it or the server said. */
-  BehaviorMode?: MeetAgentBehaviorMode;
-}
+export type AgentInRoom = CoreAgentInRoom;
 
 /** An agent Tune stopped but could not restart: what it was being restarted with, and why it failed. */
 export interface MeetAgentTuneRecovery {
@@ -273,7 +262,7 @@ export interface MJMeetRoomMeetingDetails {
 
 /** Whether a LiveKit participant identity is an AI agent bot's (`agent-…`, as `AgentParticipantIdentity` mints them). */
 export function IsAgentParticipantIdentity(identity: string | null | undefined): boolean {
-  return (identity ?? '').trim().toLowerCase().startsWith('agent-');
+  return CoreIsAgentParticipantIdentity(identity);
 }
 
 /** The case-insensitive key a proposal id is tracked under. */
@@ -287,38 +276,11 @@ function normalizeIdentity(identity: string | null | undefined): string {
 }
 
 /**
- * Merges the server's list of agents in a room ({@link GraphQLLiveKitClient.GetRoomAgents}) into the local roster.
- * Server rows add agents this client did not start and fill in bot identities; local rows keep their in-flight
- * `Removing` state, a known target id, and a real name the server lacks. Local rows the server does not list are kept
- * (a just-added agent may not be listed yet, and a failed listing resolves to `[]`); agents that leave are dropped by
- * the participant-left path instead.
+ * Merges the server's list of agents in a room into the local roster.
+ * Delegates to `@memberjunction/mj-livekit-core`.
  */
 export function MergeAgentsInRoom(local: readonly AgentInRoom[], listed: readonly LiveKitRoomAgentInfo[]): AgentInRoom[] {
-  const merged: AgentInRoom[] = local.map((a) => ({ ...a }));
-  const byBridge = new UUIDMap<AgentInRoom>();
-  for (const a of merged) {
-    byBridge.Set(a.SessionBridgeID, a);
-  }
-  for (const row of listed) {
-    const existing = byBridge.Get(row.SessionBridgeID);
-    if (existing) {
-      existing.BotIdentity = row.BotIdentity || existing.BotIdentity || null;
-      existing.TargetAgentID = existing.TargetAgentID ?? row.TargetAgentID ?? null;
-      if (!existing.Name || existing.Name === 'Agent') {
-        existing.Name = row.Name || existing.Name;
-      }
-    } else {
-      const added: AgentInRoom = {
-        SessionBridgeID: row.SessionBridgeID,
-        TargetAgentID: row.TargetAgentID ?? null,
-        Name: row.Name || 'Agent',
-        BotIdentity: row.BotIdentity || null,
-      };
-      merged.push(added);
-      byBridge.Set(added.SessionBridgeID, added);
-    }
-  }
-  return merged;
+  return CoreMergeAgentsInRoom(local, listed);
 }
 
 /**
@@ -2357,14 +2319,13 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
         this.TuneError = NO_CO_AGENT_MESSAGE;
         return;
       }
-      const client = new GraphQLLiveKitClient(this.graphQLProvider);
-      if (!(await client.StopAgentRoomSession(agent.SessionBridgeID))) {
+      if (!(await this.sessionBinding.StopAgentSession(agent.SessionBridgeID))) {
         this.TuneError = `Could not restart ${agent.Name}; its current settings are unchanged.`;
         return;
       }
       this.removedBridgeIds.Add(agent.SessionBridgeID);
       this.AgentsInRoom = this.AgentsInRoom.filter((a) => !UUIDsEqual(a.SessionBridgeID, agent.SessionBridgeID));
-      await this.restartTunedAgent(client, coAgentID, agent);
+      await this.restartTunedAgent(coAgentID, agent);
     } catch (err) {
       this.TuneError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -2375,7 +2336,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   }
 
   /** Starts the tuned agent's new session and seats it, or keeps a durable recovery card when it could not rejoin. */
-  private async restartTunedAgent(client: GraphQLLiveKitClient, coAgentID: string, agent: AgentInRoom): Promise<void> {
+  private async restartTunedAgent(coAgentID: string, agent: AgentInRoom): Promise<void> {
     const recovery: MeetAgentTuneRecovery = {
       Name: agent.Name,
       TargetAgentID: agent.TargetAgentID,
@@ -2385,27 +2346,28 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
       Message: '',
     };
     this.focusedAgentBridgeId = null;
-    await this.startRecoveredAgent(client, coAgentID, recovery);
+    await this.startRecoveredAgent(coAgentID, recovery);
   }
 
   /**
    * Starts an agent with a {@link MeetAgentTuneRecovery}'s settings. Success seats it and clears the recovery card; a
    * failure (re)shows the card with the reason, so the user always sees what failed and can retry.
    */
-  private async startRecoveredAgent(client: GraphQLLiveKitClient, coAgentID: string, recovery: MeetAgentTuneRecovery): Promise<void> {
-    const behavior = MapMeetAgentBehaviorToTurnSettings(recovery.BehaviorMode);
-    const result = await client.StartAgentRoomSession({
+  private async startRecoveredAgent(coAgentID: string, recovery: MeetAgentTuneRecovery): Promise<void> {
+    if (!this.ResolvedRoomName) {
+      return;
+    }
+    const result = await this.sessionBinding.AddAgentToRoom({
+      RoomName: this.ResolvedRoomName,
       AgentID: coAgentID,
-      AgentName: recovery.Name,
-      TargetAgentID: recovery.TargetAgentID ?? undefined,
-      RealtimeModelID: recovery.ModelId ?? undefined,
-      RealtimeVoice: recovery.Voice?.ID ?? undefined,
-      PreferredAvatarId: MeetVoiceAvatarId(recovery.Voice) ?? undefined,
-      RoomName: this.ResolvedRoomName ?? undefined,
-      TurnMode: behavior.TurnMode,
-      TurnAddressing: behavior.TurnAddressing,
+      TargetAgentID: recovery.TargetAgentID,
+      TargetAgentName: recovery.Name,
+      RealtimeModelID: recovery.ModelId,
+      RealtimeVoice: recovery.Voice?.ID ?? null,
+      PreferredAvatarId: MeetVoiceAvatarId(recovery.Voice),
+      BehaviorMode: recovery.BehaviorMode,
     });
-    if (!result.Success) {
+    if (!result.Success || !result.Agent) {
       const message = `${recovery.Name} left to apply the new settings but could not rejoin: ${result.ErrorMessage ?? 'unknown error'}.`;
       this.TuneRecovery = { ...recovery, Message: message };
       this.TuneError = message;
@@ -2413,16 +2375,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     }
     this.TuneRecovery = null;
     this.TuneError = null;
-    this.AgentsInRoom = [
-      ...this.AgentsInRoom,
-      {
-        SessionBridgeID: result.SessionBridgeID,
-        TargetAgentID: recovery.TargetAgentID,
-        Name: recovery.Name,
-        BotIdentity: result.AgentIdentity?.trim() || null,
-        BehaviorMode: recovery.BehaviorMode,
-      },
-    ];
+    this.AgentsInRoom = [...this.AgentsInRoom, result.Agent];
     this.focusAgentTuning(null);
   }
 
@@ -2440,7 +2393,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
         this.TuneRecovery = { ...recovery, Message: NO_CO_AGENT_MESSAGE };
         return;
       }
-      await this.startRecoveredAgent(new GraphQLLiveKitClient(this.graphQLProvider), coAgentID, recovery);
+      await this.startRecoveredAgent(coAgentID, recovery);
     } catch (err) {
       this.TuneRecovery = { ...recovery, Message: err instanceof Error ? err.message : String(err) };
     } finally {
@@ -2628,9 +2581,11 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
 
   private readonly destroyRef = inject(DestroyRef);
   private turnPoller: TurnStatePoller | null = null;
+  /** Memoized L0 LiveKit session binding keyed to the active provider. */
+  private cachedSessionBinding: MJLiveKitSessionBinding | null = null;
+  private cachedSessionBindingProvider: IMetadataProvider | null = null;
   /** The provider's agent catalog, loaded on demand (the Realtime co-agent, and targets when the host gave none). */
   private agentCatalog: MeetAgentCatalog | null = null;
-  private agentCatalogLoad: Promise<MeetAgentCatalog> | null = null;
   /** Whether the room already tried loading the Realtime models itself (once per component, best-effort). */
   private modelsLoadAttempted = false;
   /** Bridge ids this client removed, so a server listing that still names one (a race) never brings it back. */
@@ -2707,7 +2662,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
       return;
     }
     this.modelsLoadAttempted = true;
-    const models = await new GraphQLLiveKitClient(this.graphQLProvider).GetRealtimeModelVoices();
+    const models = await this.sessionBinding.GetRealtimeModelVoices();
     if (models.length > 0 && this.AvailableModels.length === 0) {
       this.AvailableModels = models;
       this.cdr.markForCheck();
@@ -3306,8 +3261,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
       return;
     }
     this.AgentVisionNotice = null;
-    const client = new GraphQLLiveKitClient(this.graphQLProvider);
-    const result = await client.SetAgentVision(this.ResolvedRoomName, on);
+    const result = await this.sessionBinding.SetAgentVision(this.ResolvedRoomName, on);
     if (!result.Success) {
       const words = AgentVisionText(this.roomComponent?.AgentCount ?? 1);
       this.AgentVisionNotice = `${words.ChangeFailed}: ${result.ErrorMessage ?? 'unknown error'}`;
@@ -3318,6 +3272,19 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
 
   private get graphQLProvider(): GraphQLDataProvider {
     return this.ProviderToUse instanceof GraphQLDataProvider ? this.ProviderToUse : GraphQLDataProvider.Instance;
+  }
+
+  /** Pure-TS L0 session binding scoped to this component's active provider. */
+  private get sessionBinding(): MJLiveKitSessionBinding {
+    const provider = this.ProviderToUse;
+    if (!this.cachedSessionBinding || this.cachedSessionBindingProvider !== provider) {
+      this.cachedSessionBinding = new MJLiveKitSessionBinding({
+        Provider: provider,
+        CatalogLoader: (p) => LoadMeetAgentCatalog(p ?? this.ProviderToUse),
+      });
+      this.cachedSessionBindingProvider = provider;
+    }
+    return this.cachedSessionBinding;
   }
 
   /** The room's state changed: a notice shows for each agent whose bot newly says the meeting can't show its avatar. */
@@ -3776,7 +3743,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
    * slow server (e.g. an agent bot that can't reach the LiveKit media path) doesn't spin forever. Set
    * `0` to disable the client-side timeout.
    */
-  @Input() public ConnectTimeoutMs = 25000;
+  @Input() public ConnectTimeoutMs = MJ_LIVEKIT_DEFAULT_CONNECT_TIMEOUT_MS;
 
   /** Resolves the connection (mints a token and, in agent mode, starts the agent session). A new join, too. */
   public async Start(): Promise<void> {
@@ -3786,22 +3753,58 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     this.DeviceNotice = null;
     this.cdr.markForCheck();
     try {
-      if (this.Mode === 'preview') {
-        this.openPreview();
+      const resolved = await this.sessionBinding.ResolveConnection({
+        Mode: this.Mode,
+        RoomName: this.RoomName,
+        DisplayName: this.DisplayName,
+        PreMintedServerUrl: this.PreMintedServerUrl,
+        PreMintedToken: this.PreMintedToken,
+        E2EEEnabled: Boolean(this.E2EEPassphrase?.trim()),
+        AgentID: this.AgentID,
+        AgentName: this.AgentName,
+        TargetAgentID: this.TargetAgentID,
+        RealtimeModelID: this.RealtimeModelID,
+        RealtimeVoice: this.RealtimeVoice,
+        PreferredAvatarId: this.PreferredAvatarId,
+        ...this.initialAgentTurnSettings(),
+        BehaviorMode: this.initialAgentBehavior,
+        EnableHandoff: this.EnableHandoff,
+        ConnectTimeoutMs: this.ConnectTimeoutMs,
+      });
+
+      if (!resolved.Success) {
+        this.fail(resolved.ErrorMessage ?? 'Failed to start the room session.');
         return;
       }
-      if (this.PreMintedServerUrl && this.PreMintedToken) {
-        this.ServerUrl = this.PreMintedServerUrl;
-        this.Token = this.PreMintedToken;
-        this.ResolvedRoomName = this.RoomName ?? this.ResolvedRoomName;
-        this.ResolvedDisplayName = this.DisplayName;
+
+      if (resolved.Mode === 'preview') {
+        this.ResolvedDisplayName = resolved.DisplayName;
+        this.ServerUrl = resolved.ServerUrl;
+        this.Token = resolved.Token;
+        return;
+      }
+
+      this.ServerUrl = resolved.ServerUrl;
+      this.Token = resolved.Token;
+      this.ResolvedRoomName = resolved.RoomName ?? this.ResolvedRoomName;
+      this.ResolvedDisplayName = this.DisplayName;
+
+      if (resolved.UsedPreMinted) {
         await this.evaluateRecordingConsent(this.IsRecording);
         return;
       }
-      const client = new GraphQLLiveKitClient(this.graphQLProvider);
-      this.ResolvedDisplayName = this.DisplayName;
-      const connect = this.Mode === 'agent' ? this.startAgentSession(client) : this.joinRoom(client);
-      await this.withTimeout(connect, this.ConnectTimeoutMs);
+
+      if (resolved.Mode === 'agent' && resolved.SessionStarted && resolved.InitialAgent) {
+        // Surface a prior recording for this resolved room (the server may have generated the room name).
+        void this.loadExistingRecording(resolved.SessionStarted.RoomName);
+        this.AgentsInRoom = [resolved.InitialAgent];
+        this.SessionStarted.emit(resolved.SessionStarted);
+        this.syncTurnPolling();
+      } else if (resolved.Mode === 'join') {
+        this.syncTurnPolling();
+        void this.hydrateAgentsInRoom();
+      }
+
       if (this.ServerUrl && this.Token) {
         await this.evaluateRecordingConsent(this.IsRecording);
         this.ensureRecordingStorageStatus();
@@ -3812,80 +3815,6 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
       this.Loading = false;
       this.cdr.markForCheck();
     }
-  }
-
-  /**
-   * Races `op` against a timeout: if it hasn't settled within `ms`, rejects with a clear, retryable
-   * message (the template's "Try again" button re-runs {@link Start}). A non-positive `ms` disables it.
-   */
-  private withTimeout<T>(op: Promise<T>, ms: number): Promise<T> {
-    if (!ms || ms <= 0) {
-      return op;
-    }
-    return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(
-        () =>
-          reject(
-            new Error(
-              'The connection is taking too long — the agent could not join the room. ' +
-                'Check that the LiveKit server is running and reachable, then try again.',
-            ),
-          ),
-        ms,
-      );
-      op.then(
-        (value) => {
-          clearTimeout(timer);
-          resolve(value);
-        },
-        (error) => {
-          clearTimeout(timer);
-          reject(error);
-        },
-      );
-    });
-  }
-
-  /** Starts the agent room session and applies the returned client token. */
-  private async startAgentSession(client: GraphQLLiveKitClient): Promise<void> {
-    const coAgentID = await this.resolveCoAgentID();
-    if (!coAgentID) {
-      this.fail(NO_CO_AGENT_MESSAGE);
-      return;
-    }
-    const result = await client.StartAgentRoomSession({
-      AgentID: coAgentID,
-      AgentName: this.AgentName ?? undefined,
-      TargetAgentID: this.TargetAgentID ?? undefined,
-      RealtimeModelID: this.RealtimeModelID ?? undefined,
-      RealtimeVoice: this.RealtimeVoice ?? undefined,
-      PreferredAvatarId: this.PreferredAvatarId ?? undefined,
-      RoomName: this.RoomName ?? undefined,
-      ...this.initialAgentTurnSettings(),
-      EnableHandoff: this.EnableHandoff || undefined,
-    });
-    if (!result.Success) {
-      this.fail(result.ErrorMessage ?? 'Failed to start the agent session.');
-      return;
-    }
-    this.ServerUrl = result.ServerUrl;
-    this.Token = result.ClientToken;
-    this.ResolvedRoomName = result.RoomName;
-    // Surface a prior recording for this resolved room (the server may have generated the room name).
-    void this.loadExistingRecording(result.RoomName);
-    // Track the agent we just brought in as the first entry in the in-room roster.
-    this.AgentsInRoom = [
-      {
-        SessionBridgeID: result.SessionBridgeID,
-        TargetAgentID: this.TargetAgentID,
-        Name: this.AgentName ?? 'Agent',
-        // Known at once from the start response: a Silent Scribe's voice is muted locally before any roster refresh.
-        BotIdentity: result.AgentIdentity?.trim() || null,
-        BehaviorMode: this.initialAgentBehavior,
-      },
-    ];
-    this.SessionStarted.emit({ SessionBridgeID: result.SessionBridgeID, RoomName: result.RoomName });
-    this.syncTurnPolling();
   }
 
   /**
@@ -3904,12 +3833,10 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     if (this.agentCatalog) {
       return Promise.resolve(this.agentCatalog);
     }
-    this.agentCatalogLoad ??= LoadMeetAgentCatalog(this.ProviderToUse).then((catalog) => {
+    return this.sessionBinding.EnsureAgentCatalog().then((catalog) => {
       this.agentCatalog = catalog;
-      this.agentCatalogLoad = null;
       return catalog;
     });
-    return this.agentCatalogLoad;
   }
 
   /** Picker selection handler for the legacy native-select "Add an agent" control. */
@@ -3936,39 +3863,23 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     this.AddError = null;
     this.cdr.markForCheck();
     try {
-      const coAgentID = await this.resolveCoAgentID();
-      if (!coAgentID) {
-        this.AddError = NO_CO_AGENT_MESSAGE;
-        return;
-      }
-      const behaviorMode = this.AddBehaviorMode;
-      const behavior = MapMeetAgentBehaviorToTurnSettings(behaviorMode);
-      const client = new GraphQLLiveKitClient(this.graphQLProvider);
-      const result = await client.StartAgentRoomSession({
-        AgentID: coAgentID,
-        AgentName: target?.Name ?? undefined,
-        TargetAgentID: this.AddTargetId,
-        RealtimeModelID: this.AddModelId ?? undefined,
-        RealtimeVoice: this.AddVoice ?? undefined,
-        PreferredAvatarId: this.AddAvatarId ?? undefined,
+      const result = await this.sessionBinding.AddAgentToRoom({
         RoomName: this.ResolvedRoomName,
-        TurnMode: this.AddTurnMode ?? behavior.TurnMode,
-        TurnAddressing: this.AddTurnAddressing ?? behavior.TurnAddressing,
+        AgentID: this.AgentID,
+        TargetAgentID: this.AddTargetId,
+        TargetAgentName: target?.Name ?? null,
+        RealtimeModelID: this.AddModelId,
+        RealtimeVoice: this.AddVoice,
+        PreferredAvatarId: this.AddAvatarId,
+        BehaviorMode: this.AddBehaviorMode,
+        TurnMode: this.AddTurnMode,
+        TurnAddressing: this.AddTurnAddressing,
       });
-      if (!result.Success) {
+      if (!result.Success || !result.Agent) {
         this.AddError = result.ErrorMessage ?? 'Failed to add the agent.';
         return;
       }
-      this.AgentsInRoom = [
-        ...this.AgentsInRoom,
-        {
-          SessionBridgeID: result.SessionBridgeID,
-          TargetAgentID: this.AddTargetId,
-          Name: target?.Name ?? 'Agent',
-          BotIdentity: result.AgentIdentity?.trim() || null,
-          BehaviorMode: behaviorMode,
-        },
-      ];
+      this.AgentsInRoom = [...this.AgentsInRoom, result.Agent];
       this.AddTargetId = null;
       this.AddModelId = null;
       this.AddVoice = null;
@@ -3996,8 +3907,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     this.AddError = null;
     this.cdr.markForCheck();
     try {
-      const client = new GraphQLLiveKitClient(this.graphQLProvider);
-      const ok = await client.StopAgentRoomSession(agent.SessionBridgeID);
+      const ok = await this.sessionBinding.StopAgentSession(agent.SessionBridgeID);
       if (ok) {
         this.removedBridgeIds.Add(agent.SessionBridgeID);
         this.AgentsInRoom = this.AgentsInRoom.filter((a) => !UUIDsEqual(a.SessionBridgeID, agent.SessionBridgeID));
@@ -4079,9 +3989,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     if (!room || this.Mode === 'preview' || !this.EnableAgentManagement) {
       return;
     }
-    const listed = (await new GraphQLLiveKitClient(this.graphQLProvider).GetRoomAgents(room)).filter(
-      (row) => !this.removedBridgeIds.Has(row.SessionBridgeID),
-    );
+    const listed = await this.sessionBinding.GetRoomAgents(room, this.removedBridgeIds);
     if (room !== this.ResolvedRoomName || listed.length === 0) {
       return;
     }
@@ -4152,28 +4060,13 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   }
 
   /**
-   * Ends the meeting on the server: `EndMeeting` for a scheduled meeting (which also stops its agents), else
-   * `EndRoom` for the bare room. When `EndMeeting` refuses, the room's agents are still stopped with `EndRoom`, so they
-   * do not keep running in a room everyone is leaving; then it throws with the server's reason.
+   * Ends the meeting on the server via {@link MJLiveKitSessionBinding.EndMeetingOrRoom}.
    */
   private async endMeetingOnServer(): Promise<void> {
-    const provider = this.graphQLProvider;
-    if (this.MeetingID) {
-      const result = await new GraphQLMeetingClient(provider).EndMeeting(this.MeetingID);
-      if (result.Success) {
-        return;
-      }
-      await this.endRoomOnServer(provider);
-      throw new Error(result.ErrorMessage || 'the server did not say why');
-    }
-    if (!(await this.endRoomOnServer(provider))) {
-      throw new Error('the server could not stop the agents in the room');
-    }
-  }
-
-  /** Stops every agent in the resolved room (`EndRoom`). `true` when there is no room or the server stopped them. */
-  private async endRoomOnServer(provider: GraphQLDataProvider): Promise<boolean> {
-    return !this.ResolvedRoomName || (await new GraphQLLiveKitClient(provider).EndRoom(this.ResolvedRoomName));
+    await this.sessionBinding.EndMeetingOrRoom({
+      MeetingID: this.MeetingID,
+      RoomName: this.ResolvedRoomName,
+    });
   }
 
   /** Enables or disables the local user's microphone (e.g., when placing a contact-center call on hold). */
@@ -4642,39 +4535,6 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     }
   }
 
-  /**
-   * Opens the preview room: nothing is minted and no agent session starts. You join as the signed-in user unless
-   * {@link DisplayName} names someone else.
-   */
-  private openPreview(): void {
-    this.ResolvedDisplayName = this.DisplayName ?? this.ProviderToUse?.CurrentUser?.Name ?? null;
-    this.ServerUrl = PREVIEW_SERVER_URL;
-    this.Token = PREVIEW_TOKEN;
-  }
-
-  /** Joins an existing room by minting a client token. */
-  private async joinRoom(client: GraphQLLiveKitClient): Promise<void> {
-    if (!this.RoomName) {
-      this.fail('RoomName is required when Mode is "join".');
-      return;
-    }
-    const hasE2EE = Boolean(this.E2EEPassphrase?.trim());
-    const result = await client.MintClientToken({
-      RoomName: this.RoomName,
-      DisplayName: this.DisplayName ?? undefined,
-      ...(hasE2EE ? { E2EEEnabled: true } : {}),
-    });
-    if (!result.Success) {
-      this.fail(result.ErrorMessage ?? 'Failed to obtain a room token.');
-      return;
-    }
-    this.ServerUrl = result.ServerUrl;
-    this.Token = result.Token;
-    this.ResolvedRoomName = this.RoomName;
-    this.syncTurnPolling();
-    void this.hydrateAgentsInRoom();
-  }
-
   /** Records the add-agent turn-mode choice. */
   public OnAddTurnModeChange(event: Event): void {
     this.AddTurnMode = ParseTurnMode((event.target as HTMLSelectElement).value);
@@ -4704,8 +4564,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
 
   private ensureTurnPoller(): TurnStatePoller {
     if (!this.turnPoller) {
-      const client = new GraphQLLiveKitClient(this.graphQLProvider);
-      this.turnPoller = new TurnStatePoller((room) => client.GetRoomTurnState(room), this.TurnPollIntervalMs);
+      this.turnPoller = this.sessionBinding.CreateTurnStatePoller(this.TurnPollIntervalMs);
       this.turnPoller.State$.subscribe((state) => this.onTurnState(state));
       this.turnPoller.Error$.subscribe((error) => {
         this.TurnError = error;
@@ -4736,8 +4595,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   /** Queries the server to verify whether cloud recording storage is configured before recording starts. */
   public async CheckRecordingStorageStatus(): Promise<LiveKitRecordingStorageStatus | null> {
     try {
-      const client = new GraphQLLiveKitClient(this.graphQLProvider);
-      const status = await client.GetRecordingStorageStatus();
+      const status = await this.sessionBinding.GetRecordingStorageStatus();
       this.RecordingStorageStatus = status;
       this.cdr.markForCheck();
       return status;
@@ -4758,9 +4616,8 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     if (!this.ResolvedRoomName || !this.IsRecording) {
       return;
     }
-    const client = new GraphQLLiveKitClient(this.graphQLProvider);
     const egressId = await this.resolveEgressForControl();
-    const paused = await client.PauseRecording(this.ResolvedRoomName, egressId ?? undefined);
+    const paused = await this.sessionBinding.PauseRecording(this.ResolvedRoomName, egressId ?? undefined);
     if (paused.Success) {
       this.IsRecording = false;
       this.IsRecordingPaused = true;
@@ -4782,8 +4639,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     if (!this.ResolvedRoomName || this.IsRecording) {
       return;
     }
-    const client = new GraphQLLiveKitClient(this.graphQLProvider);
-    const resumed = await client.ResumeRecording(this.ResolvedRoomName, undefined, {
+    const resumed = await this.sessionBinding.ResumeRecording(this.ResolvedRoomName, undefined, {
       RecordingMode: this.RecordingMode,
       E2EEEnabled: Boolean(this.E2EEPassphrase?.trim()),
     });
@@ -4828,8 +4684,9 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
    */
   private async stopActiveRecording(): Promise<void> {
     const egressId = await this.resolveEgressForControl();
-    const client = new GraphQLLiveKitClient(this.graphQLProvider);
-    const stopped = egressId ? await client.StopRecording(egressId) : await client.PauseRecording(this.ResolvedRoomName ?? '');
+    const stopped = egressId
+      ? await this.sessionBinding.StopRecording(egressId)
+      : await this.sessionBinding.PauseRecording(this.ResolvedRoomName ?? '');
     if (!stopped.Success) {
       this.reportRecordingError(stopped.ErrorMessage ?? 'Failed to stop recording.');
       return;
@@ -4860,17 +4717,11 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
 
   /** The egress id of the meeting's segment currently `Recording`, from the server (`Resolved: false` = not asked/failed). */
   private async lookupActiveEgressId(): Promise<{ Resolved: boolean; EgressID: string | null }> {
-    if (!this.MeetingID) {
-      return { Resolved: false, EgressID: null };
+    const lookup = await this.sessionBinding.ResolveActiveRecordingEgressId(this.MeetingID);
+    if (lookup.ErrorMessage) {
+      LogError(`[MJLiveKitRoom] resolving the active recording failed: ${lookup.ErrorMessage}`);
     }
-    try {
-      const segments = await new GraphQLMeetingClient(this.graphQLProvider).MeetingRecordingSegments(this.MeetingID);
-      const active = segments.filter((seg) => seg.Status === 'Recording' && seg.EgressID);
-      return { Resolved: true, EgressID: active.length ? active[active.length - 1].EgressID : null };
-    } catch (err) {
-      LogError(`[MJLiveKitRoom] resolving the active recording failed: ${err instanceof Error ? err.message : String(err)}`);
-      return { Resolved: false, EgressID: null };
-    }
+    return { Resolved: lookup.Resolved, EgressID: lookup.EgressID };
   }
 
   /** A recording start/pause/stop failed: an inline notice plus a `recording` error — never the fatal connect path. */
@@ -4884,8 +4735,7 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     if (!this.ResolvedRoomName || this.IsRecording) {
       return;
     }
-    const client = new GraphQLLiveKitClient(this.graphQLProvider);
-    const result = await client.StartRecording(this.ResolvedRoomName, undefined, {
+    const result = await this.sessionBinding.StartRecording(this.ResolvedRoomName, undefined, {
       RecordingMode: this.RecordingMode,
       E2EEEnabled: Boolean(this.E2EEPassphrase?.trim()),
     });
