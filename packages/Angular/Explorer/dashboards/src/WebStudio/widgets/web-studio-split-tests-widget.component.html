@@ -1,0 +1,96 @@
+<div class="wst-widget">
+  <mj-surface class="wst-kpi-strip" Level="base" Padding="sm" Radius="surface" aria-label="Split test metrics">
+    <div class="wst-kpi-grid">
+      <mj-stat-tile
+        class="wst-kpi-tile"
+        Label="Running Tests"
+        [Value]="RunningCount"
+        IconName="chart-line"
+        IconTone="info"
+        Size="sm"
+        Level="elevated"
+        Elevation="sm" />
+      <mj-stat-tile
+        class="wst-kpi-tile"
+        Label="Guardrails Healthy"
+        [Value]="HealthyGuardrailCount"
+        [IconName]="HealthyGuardrailCount === AnalyzedCount ? 'check' : 'alert-triangle'"
+        [IconTone]="HealthyGuardrailCount === AnalyzedCount ? 'success' : 'error'"
+        Size="sm"
+        Level="elevated"
+        Elevation="sm"
+        [BadgeText]="AnalyzedCount > 0 ? HealthyGuardrailCount + ' of ' + AnalyzedCount : null"
+        [BadgeTone]="HealthyGuardrailCount === AnalyzedCount ? 'success' : 'error'"
+        BadgeVariant="subtle" />
+    </div>
+  </mj-surface>
+
+  @if (IsLoading && Cards.length === 0) {
+    <div class="wst-loading"><mj-loading text="Loading split tests..." size="small"></mj-loading></div>
+  } @else if (ErrorMessage) {
+    <mj-card class="wst-empty wst-error" Level="sunken" Padding="sm" Gap="none" Tone="error">
+      <mj-row Density="sm">
+        <span mjRowLeading aria-hidden="true">
+          <mj-icon Name="alert-triangle" Size="sm" Tone="error" [Decorative]="true" />
+        </span>
+        <span mjRowContent>{{ ErrorMessage }}</span>
+      </mj-row>
+    </mj-card>
+  } @else if (Cards.length > 0) {
+    <div class="wst-list">
+      @for (card of Cards; track card.ID) {
+        <mj-card class="wst-card" Level="base" Padding="xs" Gap="xs">
+          <mj-row class="wst-row" Density="sm" [Interactive]="true" (AfterSelect)="OnOpenTest(card)">
+            <span mjRowLeading aria-hidden="true">
+              <mj-icon Name="chart-line" Size="sm" [Tone]="card.StatusTone" [Decorative]="true" />
+            </span>
+            <span mjRowContent class="wst-row-body">
+              <span class="wst-row-title">{{ card.Name }}</span>
+              <span class="wst-row-stats">
+                @if (card.LeadingKey) {
+                  <mj-badge class="wst-leader" Tone="info" Variant="outline" Size="xs" Pill>{{ card.LeadingKey }}</mj-badge>
+                }
+                <span class="wst-stat">Lift <strong>{{ card.LiftLabel }}</strong></span>
+                <span class="wst-stat">P(best) <strong>{{ card.ProbBestLabel }}</strong></span>
+              </span>
+            </span>
+            <span mjRowTrailing class="wst-row-trailing">
+              <mj-badge class="wst-guardrail" [Tone]="card.GuardrailTone" Variant="subtle" Size="xs" Pill>{{ card.GuardrailLabel }}</mj-badge>
+            </span>
+          </mj-row>
+          <div #chartHost class="wst-chart-host">
+            @if (card.Chart; as chart) {
+              <svg class="wst-chart" data-testid="wst-interval-chart" role="img"
+                [attr.width]="chart.Width" [attr.height]="chart.Height" [attr.viewBox]="ViewBox(chart)"
+                [attr.aria-label]="'95% credible interval of each arm of ' + card.Name">
+                @for (t of chart.Ticks; track $index) {
+                  <line class="wst-grid" [attr.x1]="t.Position" [attr.x2]="t.Position" [attr.y1]="0" [attr.y2]="chart.AxisY" />
+                  <text class="wst-axis-label" [attr.x]="t.Position" [attr.y]="chart.AxisY + 14" text-anchor="middle">{{ t.Label }}</text>
+                }
+                @for (r of chart.Rows; track r.VariantID) {
+                  <text class="wst-arm-label" [attr.x]="chart.PlotLeft - 8" [attr.y]="r.Y + 4" text-anchor="end">{{ r.Label }}</text>
+                  <line class="wst-whisker" [attr.data-series]="r.ColorIndex" [attr.x1]="r.LowX" [attr.x2]="r.HighX" [attr.y1]="r.Y" [attr.y2]="r.Y" />
+                  <line class="wst-whisker-cap" [attr.data-series]="r.ColorIndex" [attr.x1]="r.LowX" [attr.x2]="r.LowX" [attr.y1]="r.Y - 5" [attr.y2]="r.Y + 5" />
+                  <line class="wst-whisker-cap" [attr.data-series]="r.ColorIndex" [attr.x1]="r.HighX" [attr.x2]="r.HighX" [attr.y1]="r.Y - 5" [attr.y2]="r.Y + 5" />
+                  <circle class="wst-dot" [attr.data-series]="r.ColorIndex" [attr.cx]="r.PointX" [attr.cy]="r.Y" r="4" />
+                  <text class="wst-point-label" [attr.x]="r.PointX" [attr.y]="r.Y - 8" text-anchor="middle">{{ r.PointLabel }}</text>
+                }
+              </svg>
+            } @else {
+              <span class="wst-note">{{ card.Note || 'Not enough data for credible intervals yet.' }}</span>
+            }
+          </div>
+        </mj-card>
+      }
+    </div>
+  } @else {
+    <mj-card class="wst-empty" Level="sunken" Padding="md" Gap="none">
+      <mj-row Density="sm">
+        <span mjRowLeading aria-hidden="true">
+          <mj-icon Name="info" Size="sm" Tone="neutral" [Decorative]="true" />
+        </span>
+        <span mjRowContent>No split tests yet.</span>
+      </mj-row>
+    </mj-card>
+  }
+</div>

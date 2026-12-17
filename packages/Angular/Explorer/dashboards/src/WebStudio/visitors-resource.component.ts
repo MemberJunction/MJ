@@ -1,8 +1,8 @@
-import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, inject } from '@angular/core';
+import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, OnDestroy, inject } from '@angular/core';
 import { LogError, RunView } from '@memberjunction/core';
 import { MJVisitorEntity, ResourceData } from '@memberjunction/core-entities';
 import { IndexByUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import { interval, takeUntil } from 'rxjs';
 import { AgentToolResult, ValidateEnumParam, ValidateStringParam } from '../shared/agent-tool-validation';
@@ -32,6 +32,18 @@ import {
     VisitorStreamFilters,
 } from './visitors-view-model';
 import { LoadAllWithKeyset, RowsOf } from './web-studio-data';
+import {
+    ClampInspectorWidth,
+    DEFAULT_INSPECTOR_WIDTH_PX,
+    DefaultVisitorsPrefs,
+    HasVisitorFilterParams,
+    INSPECTOR_KEYBOARD_STEP_PX,
+    MAX_INSPECTOR_WIDTH_PX,
+    MIN_INSPECTOR_WIDTH_PX,
+    NormalizeVisitorsPrefs,
+    VISITORS_PREFS_KEY,
+    VisitorsPrefs,
+} from './web-studio-prefs';
 
 /** Event fields the stream reads (a `simple` projection — the stream can be large). */
 const EVENT_FIELDS: Array<keyof StreamEventRow> = ['ID', 'VisitorID', 'EventType', 'Channel', 'SourceEntity', 'SourceRecordID', 'SplitTestVariantID', 'IsMachineEvent', 'OccurredAt', 'PageURL', 'UTMSource', 'UTMCampaign'];
@@ -66,7 +78,7 @@ export interface InspectedVisitor {
     styleUrls: ['./visitors-resource.component.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class VisitorsResourceComponent extends BaseResourceComponent implements AfterViewInit {
+export class VisitorsResourceComponent extends BaseResourceComponent implements AfterViewInit, OnDestroy {
     /** Live-stream re-read interval while not paused. */
     public static readonly STREAM_REFRESH_MS = 30_000; // 30s keeps the stream fresh without hammering the API
 
@@ -93,15 +105,34 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
     public SelectedVisitorID: string | null = null;
     public Inspected: InspectedVisitor | null = null;
 
+    /** Width of the profile & consent inspector (right column), set by the splitter. */
+    public InspectorWidthPx = DEFAULT_INSPECTOR_WIDTH_PX;
+    /** When true the inspector is hidden and the stream spans the full width. */
+    public InspectorCollapsed = false;
+    /** True while the splitter is being dragged. */
+    public IsResizingInspector = false;
+    public readonly MinInspectorWidthPx = MIN_INSPECTOR_WIDTH_PX;
+    public readonly MaxInspectorWidthPx = MAX_INSPECTOR_WIDTH_PX;
+
     private viewReady = false;
     private loadGeneration = 0;
+    private dragStartX = 0;
+    private dragStartWidthPx = DEFAULT_INSPECTOR_WIDTH_PX;
+    private readonly onDragMove = (event: PointerEvent): void => this.dragTo(event.clientX);
+    private readonly onDragEnd = (): void => this.endInspectorDrag(true);
 
     override async ngOnInit(): Promise<void> {
         super.ngOnInit();
-        this.applyFilterParams(this.GetQueryParams());
+        this.restorePrefs(this.GetQueryParams());
         await this.LoadData();
         this.startLiveRefresh();
         this.NotifyLoadComplete();
+    }
+
+    override ngOnDestroy(): void {
+        this.endInspectorDrag(false);
+        void FlushPendingUserJsonSetting(VISITORS_PREFS_KEY);
+        super.ngOnDestroy();
     }
 
     ngAfterViewInit(): void {
@@ -120,7 +151,35 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
 
     protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
         this.applyFilterParams(params);
+        this.persistPrefs();
         this.applyFilters();
+    }
+
+    /**
+     * Restores layout, pause and filter prefs. Filter query params (`?q=&type=&identity=&traffic=&channel=`)
+     * describe a complete filter state, so when any is present the deep link wins over the saved filters.
+     */
+    private restorePrefs(params: Record<string, string>): void {
+        const prefs = ReadUserJsonSetting(VISITORS_PREFS_KEY, DefaultVisitorsPrefs(), NormalizeVisitorsPrefs);
+        this.InspectorWidthPx = prefs.InspectorWidthPx;
+        this.InspectorCollapsed = prefs.InspectorCollapsed;
+        this.IsPaused = prefs.IsPaused;
+        if (HasVisitorFilterParams(params)) {
+            this.applyFilterParams(params);
+            return;
+        }
+        this.Filters = { ...prefs.Filters };
+        if (CountActiveFilters(this.Filters) > 0) this.pushFilterParams();
+    }
+
+    private persistPrefs(): void {
+        const prefs: VisitorsPrefs = {
+            InspectorWidthPx: this.InspectorWidthPx,
+            InspectorCollapsed: this.InspectorCollapsed,
+            IsPaused: this.IsPaused,
+            Filters: { ...this.Filters },
+        };
+        WriteUserJsonSettingDebounced(VISITORS_PREFS_KEY, prefs);
     }
 
     /** `?q=&type=&identity=&traffic=&channel=` → filter state. */
@@ -257,15 +316,90 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
 
     public ToggleStreamPause(): void {
         this.IsPaused = !this.IsPaused;
+        this.persistPrefs();
         this.publishAgentContext();
         this.cdr.markForCheck();
         if (!this.IsPaused) void this.LoadData();
+    }
+
+    // ── Inspector layout (splitter + collapse) ───────────────────────────────────────────────
+
+    /** Shows or hides the profile & consent inspector; the stream goes full width while hidden. */
+    public ToggleInspector(): void {
+        this.endInspectorDrag(false);
+        this.InspectorCollapsed = !this.InspectorCollapsed;
+        this.persistPrefs();
+        this.cdr.markForCheck();
+    }
+
+    /** Starts a splitter drag; window listeners track the pointer until release. */
+    public OnSplitterPointerDown(event: PointerEvent): void {
+        if (event.button !== 0 || this.InspectorCollapsed) return;
+        event.preventDefault();
+        this.endInspectorDrag(false);
+        this.dragStartX = event.clientX;
+        this.dragStartWidthPx = this.InspectorWidthPx;
+        this.IsResizingInspector = true;
+        window.addEventListener('pointermove', this.onDragMove);
+        window.addEventListener('pointerup', this.onDragEnd);
+        window.addEventListener('pointercancel', this.onDragEnd);
+        this.cdr.markForCheck();
+    }
+
+    /** Arrow keys resize (the inspector sits on the right, so ArrowLeft widens it); Home/End jump to the limits. */
+    public OnSplitterKeydown(event: KeyboardEvent): void {
+        const next = this.keyboardTargetWidth(event.key);
+        if (next === null) return;
+        event.preventDefault();
+        this.setInspectorWidth(next);
+        this.persistPrefs();
+    }
+
+    /** Double-click on the splitter restores the default width. */
+    public ResetInspectorWidth(): void {
+        this.setInspectorWidth(DEFAULT_INSPECTOR_WIDTH_PX);
+        this.persistPrefs();
+    }
+
+    private keyboardTargetWidth(key: string): number | null {
+        switch (key) {
+            case 'ArrowLeft': return this.InspectorWidthPx + INSPECTOR_KEYBOARD_STEP_PX;
+            case 'ArrowRight': return this.InspectorWidthPx - INSPECTOR_KEYBOARD_STEP_PX;
+            case 'Home': return MIN_INSPECTOR_WIDTH_PX;
+            case 'End': return MAX_INSPECTOR_WIDTH_PX;
+            default: return null;
+        }
+    }
+
+    /** Dragging left (smaller clientX) widens the right-hand inspector. */
+    private dragTo(clientX: number): void {
+        if (!this.IsResizingInspector) return;
+        this.setInspectorWidth(this.dragStartWidthPx + (this.dragStartX - clientX));
+    }
+
+    private setInspectorWidth(px: number): void {
+        this.InspectorWidthPx = ClampInspectorWidth(px);
+        this.cdr.markForCheck();
+    }
+
+    /** Removes the drag listeners; `persist` saves the settled width (pointer release). */
+    private endInspectorDrag(persist: boolean): void {
+        if (typeof window !== 'undefined') {
+            window.removeEventListener('pointermove', this.onDragMove);
+            window.removeEventListener('pointerup', this.onDragEnd);
+            window.removeEventListener('pointercancel', this.onDragEnd);
+        }
+        if (!this.IsResizingInspector) return;
+        this.IsResizingInspector = false;
+        if (persist) this.persistPrefs();
+        this.cdr.markForCheck();
     }
 
     // ── Search, filters, selection ───────────────────────────────────────────────────────────
 
     public OnSearch(text: string): void {
         this.Filters = { ...this.Filters, SearchText: text };
+        this.persistPrefs();
         this.applyFilters();
     }
 
@@ -280,12 +414,14 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
             Channel: str(values['Channel']),
         };
         this.pushFilterParams();
+        this.persistPrefs();
         this.applyFilters();
     }
 
     public ResetFilters(): void {
         this.Filters = { ...EmptyVisitorFilters(), SearchText: this.Filters.SearchText };
         this.pushFilterParams();
+        this.persistPrefs();
         this.applyFilters();
     }
 

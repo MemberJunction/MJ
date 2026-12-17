@@ -2,14 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, Mock, vi } from 'vitest';
 import { ComponentFixture } from '@angular/core/testing';
 import { IMetadataProvider, IRunViewProvider, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
 import { MJPageEntity, MJPageVersionEntity, UserInfoEngine } from '@memberjunction/core-entities';
-import { Capture, Click, CreateFakeProvider, Query, QueryAll, RenderComponentFixture, Text } from '@memberjunction/ng-test-utils';
+import { Attr, Capture, Click, CreateFakeProvider, Query, QueryAll, RenderComponentFixture, Text } from '@memberjunction/ng-test-utils';
 import { IPageSpec, MAX_PAGE_SLUG_LENGTH } from '@memberjunction/public-pages-core';
 import {
     PAGES_WORKSPACE_ACTIVE_PANEL_SETTING,
+    PAGES_WORKSPACE_LAYOUT_SETTING,
     PAGES_WORKSPACE_PREVIEW_MODE_SETTING,
     PAGES_WORKSPACE_SETTING_PREFIX,
     PagesWorkspaceComponent,
 } from './pages-workspace.component';
+import { PagesWorkspaceLayout } from './pages-workspace-layout';
 import { AfterDraftSaveEventArgs, BeforePagePublishEventArgs, PagePublishedEventArgs, RecordOpenRequestedEventArgs } from '../pages-events';
 
 const PAGE_ID = 'P0000000-0000-4000-8000-000000000001';
@@ -1131,3 +1133,210 @@ describe('PagesWorkspaceComponent — R3: reconcile guard, publication settlemen
         expect(variants).toEqual([null]);
     });
 });
+
+/** Dispatches a pointer-ish event (jsdom has no `PointerEvent`; the handlers only read `clientX` / `button`). */
+function pointer(target: EventTarget, type: 'pointerdown' | 'pointermove' | 'pointerup', clientX: number): void {
+    target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX }));
+}
+
+function keydown(fixture: ComponentFixture<PagesWorkspaceComponent>, selector: string, key: string): void {
+    Query(fixture, selector)?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+}
+
+describe('PagesWorkspaceComponent — persisted resizable layout (DOM)', () => {
+    let settings: Map<string, string>;
+    let setDebounced: Mock<(key: string, value: string) => void>;
+
+    /** Every layout value written so far, parsed. */
+    const savedLayouts = (): PagesWorkspaceLayout[] =>
+        setDebounced.mock.calls.filter(([key]) => key === PAGES_WORKSPACE_LAYOUT_SETTING).map(([, value]) => JSON.parse(value) as PagesWorkspaceLayout);
+    const lastSavedLayout = (): PagesWorkspaceLayout | undefined => savedLayouts().at(-1);
+
+    beforeEach(() => {
+        settings = new Map<string, string>();
+        vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockImplementation((key: string) => settings.get(key));
+        setDebounced = vi.fn((key: string, value: string): void => {
+            settings.set(key, value);
+        });
+        vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(setDebounced);
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('defaults to a 260px rail and a 0.52 composer split with both panes visible', async () => {
+        const { fixture } = await render(makeVersions(true));
+        const ws = fixture.componentInstance;
+        expect([ws.RailWidthPx, ws.ComposerSplitRatio, ws.RailCollapsed, ws.PreviewCollapsed]).toEqual([260, 0.52, false, false]);
+        const splitter = '[data-testid="pw-rail-splitter"]';
+        expect(Attr(fixture, splitter, 'role')).toBe('separator');
+        expect(Attr(fixture, splitter, 'aria-orientation')).toBe('vertical');
+        expect(Attr(fixture, splitter, 'tabindex')).toBe('0');
+        expect([Attr(fixture, splitter, 'aria-valuenow'), Attr(fixture, splitter, 'aria-valuemin'), Attr(fixture, splitter, 'aria-valuemax')]).toEqual(['260', '200', '440']);
+        const composer = '[data-testid="pw-composer-splitter"]';
+        expect([Attr(fixture, composer, 'aria-valuenow'), Attr(fixture, composer, 'aria-valuemin'), Attr(fixture, composer, 'aria-valuemax')]).toEqual(['52', '30', '75']);
+        expect(Attr(fixture, '[data-testid="pw-toggle-rail"]', 'aria-controls')).toBe(Query(fixture, '[data-testid="pw-rail"]')?.id);
+        expect(savedLayouts()).toEqual([]);
+    });
+
+    it('restores RailWidthPx / ComposerSplitRatio / RailCollapsed / PreviewCollapsed from UserInfoEngine', async () => {
+        settings.set(PAGES_WORKSPACE_LAYOUT_SETTING, JSON.stringify({ RailWidthPx: 320, ComposerSplitRatio: 0.6, RailCollapsed: true, PreviewCollapsed: true }));
+        const { fixture } = await render(makeVersions(true));
+        const ws = fixture.componentInstance;
+        expect([ws.RailWidthPx, ws.ComposerSplitRatio, ws.RailCollapsed, ws.PreviewCollapsed]).toEqual([320, 0.6, true, true]);
+        expect(Query(fixture, '[data-testid="pw-rail"]')).toBeNull();
+        expect(Query(fixture, '[data-testid="pw-rail-splitter"]')).toBeNull();
+        expect(Query(fixture, '[data-testid="pw-preview"]')).toBeNull();
+        expect(Query(fixture, '[data-testid="pw-composer-splitter"]')).toBeNull();
+        expect(Attr(fixture, '[data-testid="pw-toggle-rail"]', 'aria-expanded')).toBe('false');
+        expect(Attr(fixture, '[data-testid="pw-toggle-preview"]', 'aria-expanded')).toBe('false');
+        expect((Query(fixture, '[data-testid="pw-root"]') as HTMLElement).style.getPropertyValue('--pw-rail-width')).toBe('320px');
+        expect((Query(fixture, '[data-testid="pw-compose"]') as HTMLElement).style.getPropertyValue('--pw-composer-col')).toBe('0.6fr');
+    });
+
+    it('clamps out-of-range saved values and ignores malformed fields', async () => {
+        settings.set(PAGES_WORKSPACE_LAYOUT_SETTING, JSON.stringify({ RailWidthPx: 9999, ComposerSplitRatio: 0.01, RailCollapsed: 'yes', PreviewCollapsed: null }));
+        const { fixture } = await render(makeVersions(true));
+        const ws = fixture.componentInstance;
+        expect([ws.RailWidthPx, ws.ComposerSplitRatio, ws.RailCollapsed, ws.PreviewCollapsed]).toEqual([440, 0.3, false, false]);
+        expect(Attr(fixture, '[data-testid="pw-rail-splitter"]', 'aria-valuenow')).toBe('440');
+    });
+
+    it('falls back to defaults for unparseable saved JSON', async () => {
+        settings.set(PAGES_WORKSPACE_LAYOUT_SETTING, '{not json');
+        const { fixture } = await render(makeVersions(true));
+        expect([fixture.componentInstance.RailWidthPx, fixture.componentInstance.ComposerSplitRatio]).toEqual([260, 0.52]);
+    });
+
+    it('ArrowLeft / ArrowRight / Home / End adjust, clamp and persist through SetSettingDebounced', async () => {
+        const { fixture } = await render(makeVersions(true));
+        const rail = '[data-testid="pw-rail-splitter"]';
+        keydown(fixture, rail, 'ArrowRight');
+        expect(fixture.componentInstance.RailWidthPx).toBe(276);
+        expect(Attr(fixture, rail, 'aria-valuenow')).toBe('276');
+        expect(lastSavedLayout()).toEqual({ RailWidthPx: 276, ComposerSplitRatio: 0.52, RailCollapsed: false, PreviewCollapsed: false });
+        keydown(fixture, rail, 'End');
+        keydown(fixture, rail, 'ArrowRight');
+        expect(fixture.componentInstance.RailWidthPx).toBe(440);
+        keydown(fixture, rail, 'Home');
+        keydown(fixture, rail, 'ArrowLeft');
+        expect(fixture.componentInstance.RailWidthPx).toBe(200);
+        expect(lastSavedLayout()?.RailWidthPx).toBe(200);
+
+        const composer = '[data-testid="pw-composer-splitter"]';
+        keydown(fixture, composer, 'ArrowLeft');
+        expect(fixture.componentInstance.ComposerSplitRatio).toBe(0.5);
+        expect(Attr(fixture, composer, 'aria-valuenow')).toBe('50');
+        expect(lastSavedLayout()?.ComposerSplitRatio).toBe(0.5);
+
+        const before = setDebounced.mock.calls.length;
+        keydown(fixture, composer, 'a');
+        expect(setDebounced.mock.calls.length).toBe(before);
+    });
+
+    it('double-click resets a splitter to its default and persists it', async () => {
+        settings.set(PAGES_WORKSPACE_LAYOUT_SETTING, JSON.stringify({ RailWidthPx: 400, ComposerSplitRatio: 0.7 }));
+        const { fixture } = await render(makeVersions(true));
+        Query(fixture, '[data-testid="pw-rail-splitter"]')?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+        Query(fixture, '[data-testid="pw-composer-splitter"]')?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+        fixture.detectChanges();
+        expect([fixture.componentInstance.RailWidthPx, fixture.componentInstance.ComposerSplitRatio]).toEqual([260, 0.52]);
+        expect(lastSavedLayout()).toMatchObject({ RailWidthPx: 260, ComposerSplitRatio: 0.52 });
+    });
+
+    it('a rail pointer drag tracks the pointer (clamped), persists once on release and removes its window listeners', async () => {
+        const { fixture } = await render(makeVersions(true));
+        const add = vi.spyOn(window, 'addEventListener');
+        const remove = vi.spyOn(window, 'removeEventListener');
+        const handle = Query(fixture, '[data-testid="pw-rail-splitter"]') as HTMLElement;
+
+        pointer(handle, 'pointerdown', 100);
+        expect(fixture.componentInstance.IsResizing).toBe(true);
+        const moveListener = add.mock.calls.find(([type]) => type === 'pointermove')?.[1];
+        const upListener = add.mock.calls.find(([type]) => type === 'pointerup')?.[1];
+        expect(moveListener).toBeDefined();
+        expect(upListener).toBeDefined();
+
+        pointer(window, 'pointermove', 140);
+        fixture.detectChanges();
+        expect(fixture.componentInstance.RailWidthPx).toBe(300);
+        expect((Query(fixture, '[data-testid="pw-root"]') as HTMLElement).style.getPropertyValue('--pw-rail-width')).toBe('300px');
+        pointer(window, 'pointermove', 5000);
+        expect(fixture.componentInstance.RailWidthPx).toBe(440);
+        expect(savedLayouts()).toEqual([]); // nothing persisted mid-drag
+
+        pointer(window, 'pointermove', 120);
+        pointer(window, 'pointerup', 120);
+        expect(fixture.componentInstance.IsResizing).toBe(false);
+        expect(savedLayouts()).toEqual([{ RailWidthPx: 280, ComposerSplitRatio: 0.52, RailCollapsed: false, PreviewCollapsed: false }]);
+        expect(remove).toHaveBeenCalledWith('pointermove', moveListener);
+        expect(remove).toHaveBeenCalledWith('pointerup', upListener);
+
+        pointer(window, 'pointermove', 400); // listener gone: no further change
+        expect(fixture.componentInstance.RailWidthPx).toBe(280);
+    });
+
+    it('a composer drag converts pointer px into a ratio of the compose track width', async () => {
+        const { fixture } = await render(makeVersions(true));
+        const compose = Query(fixture, '[data-testid="pw-compose"]') as HTMLElement;
+        vi.spyOn(compose, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1000, 600));
+        pointer(Query(fixture, '[data-testid="pw-composer-splitter"]') as HTMLElement, 'pointerdown', 520);
+        pointer(window, 'pointermove', 620);
+        pointer(window, 'pointerup', 620);
+        expect(fixture.componentInstance.ComposerSplitRatio).toBe(0.62);
+        expect(lastSavedLayout()?.ComposerSplitRatio).toBe(0.62);
+    });
+
+    it('destroying mid-drag removes the window listeners without persisting', async () => {
+        const { fixture } = await render(makeVersions(true));
+        const remove = vi.spyOn(window, 'removeEventListener');
+        pointer(Query(fixture, '[data-testid="pw-rail-splitter"]') as HTMLElement, 'pointerdown', 100);
+        pointer(window, 'pointermove', 150);
+        fixture.destroy();
+        const removed = remove.mock.calls.map(([type]) => type);
+        expect(removed).toEqual(expect.arrayContaining(['pointermove', 'pointerup', 'pointercancel']));
+        expect(savedLayouts()).toEqual([]);
+    });
+
+    it('rail and preview toggles hide / show their panes, flip aria-expanded and persist', async () => {
+        const { fixture } = await render(makeVersions(true));
+        Click(fixture, '[data-testid="pw-toggle-rail"]');
+        fixture.detectChanges();
+        expect(Query(fixture, '[data-testid="pw-rail"]')).toBeNull();
+        expect(Attr(fixture, '[data-testid="pw-toggle-rail"]', 'aria-expanded')).toBe('false');
+        expect(lastSavedLayout()?.RailCollapsed).toBe(true);
+
+        Click(fixture, '[data-testid="pw-toggle-preview"]');
+        fixture.detectChanges();
+        expect(Query(fixture, '[data-testid="pw-preview"]')).toBeNull();
+        expect(Attr(fixture, '[data-testid="pw-toggle-preview"]', 'aria-expanded')).toBe('false');
+        expect(lastSavedLayout()).toMatchObject({ RailCollapsed: true, PreviewCollapsed: true });
+
+        Click(fixture, '[data-testid="pw-toggle-rail"]');
+        Click(fixture, '[data-testid="pw-toggle-preview"]');
+        fixture.detectChanges();
+        expect(Query(fixture, '[data-testid="pw-rail"]')).not.toBeNull();
+        expect(Query(fixture, '[data-testid="pw-preview-frame"]')).not.toBeNull();
+        expect(lastSavedLayout()).toMatchObject({ RailCollapsed: false, PreviewCollapsed: false });
+    });
+
+    it('never touches Storage for the layout preference', async () => {
+        const getItem = vi.spyOn(Storage.prototype, 'getItem');
+        const setItem = vi.spyOn(Storage.prototype, 'setItem');
+        settings.set(PAGES_WORKSPACE_LAYOUT_SETTING, JSON.stringify({ RailWidthPx: 300 }));
+        const { fixture } = await render(makeVersions(true));
+        keydown(fixture, '[data-testid="pw-rail-splitter"]', 'ArrowLeft');
+        Click(fixture, '[data-testid="pw-toggle-preview"]');
+        pointer(Query(fixture, '[data-testid="pw-rail-splitter"]') as HTMLElement, 'pointerdown', 0);
+        pointer(window, 'pointerup', 10);
+        expect(savedLayouts().length).toBeGreaterThan(0);
+        for (const [key] of setDebounced.mock.calls) {
+            expect(String(key).startsWith(PAGES_WORKSPACE_SETTING_PREFIX)).toBe(true);
+        }
+        expect(getItem).not.toHaveBeenCalled();
+        expect(setItem).not.toHaveBeenCalled();
+    });
+});
+

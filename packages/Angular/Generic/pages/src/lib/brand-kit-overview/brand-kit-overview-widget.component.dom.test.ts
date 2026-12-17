@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { MJBrandEntity, MJBrandKitAssetEntity, MJBrandKitEntity, MJBrandKitVersionEntity } from '@memberjunction/core-entities';
-import { Capture, Click, CreateFakeProvider, Query, QueryAll, RenderComponentFixture, Text } from '@memberjunction/ng-test-utils';
-import { BrandKitOverviewWidgetComponent } from './brand-kit-overview-widget.component';
+import { Attr, Capture, Click, CreateFakeProvider, Query, QueryAll, RenderComponentFixture, Text } from '@memberjunction/ng-test-utils';
+import { BrandKitOverviewSection, BrandKitOverviewWidgetComponent } from './brand-kit-overview-widget.component';
 import type { BrandKitPinCounts, PaletteAudit } from '../brand-kit-view-model';
 
 /** The signed-preview mint, mocked so cache keying / invalidation can be asserted (default: no URL, like a non-GraphQL provider). */
@@ -252,5 +252,78 @@ describe('BrandKitOverviewWidgetComponent (DOM)', () => {
         await settle(fixture);
         expect(Query(fixture, '[data-testid="bk-grid"]')).toBeNull();
         expect(Query(fixture, 'mj-empty-state')).not.toBeNull();
+    });
+});
+
+describe('BrandKitOverviewWidgetComponent collapsible sections (DOM)', () => {
+    const SECTIONS: BrandKitOverviewSection[] = ['palette', 'typography', 'assets', 'guardrails'];
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+        TestBed.resetTestingModule();
+    });
+
+    it('renders every section expanded by default with aria-expanded / aria-controls wired to the body id', async () => {
+        const fixture = render();
+        await settle(fixture);
+        for (const section of SECTIONS) {
+            const toggle = `[data-testid="bk-toggle-${section}"]`;
+            expect(Attr(fixture, toggle, 'aria-expanded')).toBe('true');
+            const body = Query(fixture, `[data-testid="bk-body-${section}"]`);
+            expect(body).not.toBeNull();
+            expect(Attr(fixture, toggle, 'aria-controls')).toBe(body?.id);
+            expect(Query(fixture, `${toggle} .bk-section-chevron`)).not.toBeNull();
+        }
+    });
+
+    it('toggling a section hides its body, flips aria-expanded and emits a new array without mutating the input', async () => {
+        const input: ReadonlyArray<BrandKitOverviewSection> = Object.freeze(['assets'] as BrandKitOverviewSection[]);
+        const fixture = render({ CollapsedSections: input });
+        await settle(fixture);
+        const emitted = Capture(fixture.componentInstance.CollapsedSectionsChange);
+
+        Click(fixture, '[data-testid="bk-toggle-palette"]');
+        fixture.detectChanges();
+        expect(emitted).toEqual([['palette', 'assets']]);
+        expect(input).toEqual(['assets']);
+        expect(Attr(fixture, '[data-testid="bk-toggle-palette"]', 'aria-expanded')).toBe('false');
+        expect(Query(fixture, '[data-testid="bk-body-palette"]')).toBeNull();
+        expect(QueryAll(fixture, '[data-testid="bk-swatch"]')).toHaveLength(0);
+        // Header content stays visible while collapsed.
+        expect(Query(fixture, '[data-testid="bk-wcag-status"]')).not.toBeNull();
+
+        Click(fixture, '[data-testid="bk-toggle-palette"]');
+        fixture.detectChanges();
+        expect(emitted[1]).toEqual(['assets']);
+        expect(QueryAll(fixture, '[data-testid="bk-swatch"]')).toHaveLength(7);
+    });
+
+    it('honours input-driven collapsed state and reflects later input changes', async () => {
+        const fixture = render({ CollapsedSections: ['typography', 'guardrails'] });
+        await settle(fixture);
+        const widget = fixture.componentInstance;
+        expect(widget.IsSectionCollapsed('typography')).toBe(true);
+        expect(widget.IsSectionCollapsed('palette')).toBe(false);
+        expect(Query(fixture, '[data-testid="bk-body-typography"]')).toBeNull();
+        expect(Query(fixture, '[data-testid="bk-body-guardrails"]')).toBeNull();
+        expect(QueryAll(fixture, '[data-testid="bk-rule"]')).toHaveLength(0);
+        expect(Attr(fixture, '[data-testid="bk-toggle-guardrails"]', 'aria-expanded')).toBe('false');
+        expect(Query(fixture, '[data-testid="bk-body-assets"]')).not.toBeNull();
+
+        fixture.componentRef.setInput('CollapsedSections', []);
+        fixture.detectChanges();
+        expect(Query(fixture, '[data-testid="bk-body-typography"]')).not.toBeNull();
+        expect(QueryAll(fixture, '[data-testid="bk-rule"]')).toHaveLength(3);
+    });
+
+    it('gives each widget instance unique body ids', async () => {
+        const first = render();
+        const firstId = Query(first, '[data-testid="bk-body-palette"]')?.id;
+        TestBed.resetTestingModule();
+        const second = render();
+        await settle(second);
+        expect(Query(second, '[data-testid="bk-body-palette"]')?.id).not.toBe(firstId);
+        second.componentInstance.ToggleSection('assets');
+        expect(second.componentInstance.CollapsedSections).toEqual(['assets']);
     });
 });

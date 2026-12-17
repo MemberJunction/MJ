@@ -1,15 +1,23 @@
-import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, inject } from '@angular/core';
+import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, OnDestroy, inject } from '@angular/core';
 import { CompositeKey, LogError, RunView } from '@memberjunction/core';
 import { MJPageEntity, MJSplitTestEntity, ResourceData } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { FormatPercent, LoadSplitTestAnalyticsData, SplitTestAnalytics } from '@memberjunction/ng-pages';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { FormatPercent, LoadSplitTestAnalyticsData, SplitTestAnalytics, SplitTestAnalyticsPanel, SplitTestChartLayout } from '@memberjunction/ng-pages';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
 import { AgentToolResult, ValidateStringParam } from '../shared/agent-tool-validation';
 import { BuildSplitTestsAgentContext } from './split-tests-agent-context';
 import { NamedAgentRow, ResolveNamedRow } from './web-studio-agent-helpers';
 import { RowsOf } from './web-studio-data';
+import {
+    DefaultSplitTestsPrefs,
+    NormalizeSplitTestLayout,
+    NormalizeSplitTestPanels,
+    NormalizeSplitTestsPrefs,
+    SPLIT_TESTS_PREFS_KEY,
+    SplitTestsPrefs,
+} from './web-studio-prefs';
 
 /** Page projection used to show a Page-target test's slug. */
 type TargetPageRow = Pick<MJPageEntity, 'ID' | 'Slug' | 'SplitTestID'>;
@@ -43,7 +51,7 @@ const STATUS_VARIANT: Readonly<Record<MJSplitTestEntity['Status'], 'success' | '
     styleUrls: ['./split-tests-resource.component.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class SplitTestsResourceComponent extends BaseResourceComponent implements AfterViewInit {
+export class SplitTestsResourceComponent extends BaseResourceComponent implements AfterViewInit, OnDestroy {
     private readonly cdr = inject(ChangeDetectorRef);
     private readonly confirm = inject(MJConfirmService);
 
@@ -56,6 +64,13 @@ export class SplitTestsResourceComponent extends BaseResourceComponent implement
     public SelectedTest: MJSplitTestEntity | null = null;
     public TargetSlug: string | null = null;
     public Analytics: SplitTestAnalytics | null = null;
+    /** Chart arrangement inside `<mj-split-test-analytics>` — persisted per user. */
+    public ChartLayout: SplitTestChartLayout = DefaultSplitTestsPrefs().ChartLayout;
+    /** Analytics panels the user collapsed — persisted per user. */
+    public CollapsedPanels: SplitTestAnalyticsPanel[] = [];
+
+    /** Restored `MJ: User Settings` prefs; `LastTestID` is only honoured when no `?test=` deep link is present. */
+    private prefs: SplitTestsPrefs = DefaultSplitTestsPrefs();
 
     private pages: TargetPageRow[] = [];
     private loadGeneration = 0;
@@ -63,9 +78,17 @@ export class SplitTestsResourceComponent extends BaseResourceComponent implement
 
     override async ngOnInit(): Promise<void> {
         super.ngOnInit();
+        this.prefs = ReadUserJsonSetting(SPLIT_TESTS_PREFS_KEY, DefaultSplitTestsPrefs(), NormalizeSplitTestsPrefs);
+        this.ChartLayout = this.prefs.ChartLayout;
+        this.CollapsedPanels = [...this.prefs.CollapsedPanels];
         this.SelectedTestID = this.GetQueryParams()['test'] || null;
         await this.LoadData();
         this.NotifyLoadComplete();
+    }
+
+    override ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(SPLIT_TESTS_PREFS_KEY);
+        super.ngOnDestroy();
     }
 
     ngAfterViewInit(): void {
@@ -86,6 +109,8 @@ export class SplitTestsResourceComponent extends BaseResourceComponent implement
         const testID = params['test'] || null;
         if (testID) {
             if (!UUIDsEqual(testID, this.SelectedTestID)) {
+                this.SelectedTestID = testID;
+                this.persistPrefs();
                 void this.selectTest(testID);
             }
             return;
@@ -155,10 +180,14 @@ export class SplitTestsResourceComponent extends BaseResourceComponent implement
         }
     }
 
-    /** The requested test when it exists, else the first Running test, else the first. */
+    /**
+     * The deep-linked (or current) test when it exists, else the user's last viewed test when it
+     * still exists, else the first Running test, else the first.
+     */
     private resolveInitialTestID(): string | null {
-        const requested = this.SelectedTestID ? this.Tests.find((t) => UUIDsEqual(t.ID, this.SelectedTestID)) : undefined;
-        return (requested ?? this.Tests.find((t) => t.Status === 'Running') ?? this.Tests[0])?.ID ?? null;
+        const find = (id: string | null) => (id ? this.Tests.find((t) => UUIDsEqual(t.ID, id)) : undefined);
+        const test = find(this.SelectedTestID) ?? find(this.prefs.LastTestID) ?? this.Tests.find((t) => t.Status === 'Running') ?? this.Tests[0];
+        return test?.ID ?? null;
     }
 
     public async OnTestSelected(value: unknown): Promise<void> {
@@ -168,7 +197,27 @@ export class SplitTestsResourceComponent extends BaseResourceComponent implement
         // UpdateQueryParams then sees it as current and does not start a duplicate load.
         this.SelectedTestID = testID;
         this.UpdateQueryParams({ test: testID });
+        this.persistPrefs();
         await this.selectTest(testID);
+    }
+
+    /** Two-way partner of `<mj-split-test-analytics [ChartLayout]>`; persists the choice. */
+    public OnChartLayoutChange(layout: string): void {
+        this.ChartLayout = NormalizeSplitTestLayout(layout, this.ChartLayout);
+        this.persistPrefs();
+        this.cdr.markForCheck();
+    }
+
+    /** Two-way partner of `<mj-split-test-analytics [CollapsedPanels]>`; persists the new set. */
+    public OnCollapsedPanelsChange(panels: ReadonlyArray<string>): void {
+        this.CollapsedPanels = NormalizeSplitTestPanels(panels);
+        this.persistPrefs();
+        this.cdr.markForCheck();
+    }
+
+    private persistPrefs(): void {
+        this.prefs = { LastTestID: this.SelectedTestID, ChartLayout: this.ChartLayout, CollapsedPanels: [...this.CollapsedPanels] };
+        WriteUserJsonSettingDebounced(SPLIT_TESTS_PREFS_KEY, this.prefs);
     }
 
     private async selectTest(testID: string): Promise<void> {

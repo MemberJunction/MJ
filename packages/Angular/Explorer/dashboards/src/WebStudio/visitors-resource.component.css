@@ -59,16 +59,66 @@
 }
 
 /* ── Main layout ────────────────────────────────────────────────────────── */
+/* Stream · splitter · inspector. The inspector width comes from the persisted
+   --vs-inspector-width custom property (set inline by the component). */
 .vs-main {
   display: grid;
-  grid-template-columns: minmax(0, 1.85fr) minmax(280px, 1fr);
-  gap: var(--mj-space-4);
+  grid-template-columns: minmax(0, 1fr) var(--mj-space-4) var(--vs-inspector-width, 360px);
   align-items: start;
+}
+
+.vs-main--inspector-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.vs-main--resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.vs-splitter {
+  align-self: stretch;
+  display: flex;
+  justify-content: center;
+  cursor: col-resize;
+  touch-action: none;
+  border-radius: var(--mj-radius-full);
+}
+
+.vs-splitter::before {
+  content: '';
+  width: 2px;
+  border-radius: var(--mj-radius-full);
+  background: var(--mj-border-default);
+  transition: background var(--mj-transition-fast);
+}
+
+.vs-splitter:hover::before,
+.vs-splitter:focus-visible::before,
+.vs-main--resizing .vs-splitter::before {
+  background: var(--mj-brand-primary);
+}
+
+.vs-splitter:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 1px;
+}
+
+.vs-card-header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--mj-space-2);
+  flex-shrink: 0;
 }
 
 @media (max-width: 1100px) {
   .vs-main {
     grid-template-columns: minmax(0, 1fr);
+    gap: var(--mj-space-4);
+  }
+
+  .vs-splitter {
+    display: none;
   }
 }
 

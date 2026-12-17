@@ -13,7 +13,12 @@ import {
     TruncateEndLabelKey,
     FormatDayLabel,
     FormatPercent,
+    INTERVAL_CHART_WIDTH,
     INTERVAL_ROW_HEIGHT,
+    INTERVAL_ROW_HEIGHT_COMPACT,
+    MIN_INTERVAL_CHART_WIDTH,
+    MIN_INTERVAL_ROW_HEIGHT,
+    MIN_LINE_CHART_WIDTH,
     LINE_CHART_HEIGHT,
     LINE_CHART_WIDTH,
     SeriesIndexOf,
@@ -180,7 +185,7 @@ describe('BuildIntervalChart — multi-arm tests', () => {
         expect(chart.Rows).toHaveLength(6);
         expect(chart.Rows.map((r) => r.ColorIndex)).toEqual([0, 1, 2, 3, 4, 5]);
         for (let i = 1; i < chart.Rows.length; i++) {
-            expect(chart.Rows[i].Y - chart.Rows[i - 1].Y).toBe(INTERVAL_ROW_HEIGHT);
+            expect(chart.Rows[i].Y - chart.Rows[i - 1].Y).toBe(INTERVAL_ROW_HEIGHT_COMPACT); // 6+ arms use compact rows
         }
         expect(chart.Rows[0].Y - 10).toBeGreaterThan(0); // row 0's point label (drawn at Y - 10) never clips
         expect(chart.Rows[chart.Rows.length - 1].Y).toBeLessThan(chart.AxisY);
@@ -265,5 +270,142 @@ describe('x-axis date ticks', () => {
         expect(chart.XTicks.at(-1)?.Label).toBe('Feb 2');
         expect(chart.XTicks.map((t) => t.Label)).not.toContain('Jan 31');
         expect(chart.XTicks[0].Label).toBe('Jan 1');
+    });
+});
+
+/** `n` days from 2027-01-01 (UTC day keys). */
+function dayKeys(n: number): string[] {
+    return Array.from({ length: n }, (_v, i) => new Date(Date.UTC(2027, 0, 1 + i)).toISOString().slice(0, 10));
+}
+
+/** `armCount` arms A, B, C… over `dayCount` days with slowly diverging rates. */
+function armSeries(armCount: number, dayCount: number, keyOf: (i: number) => string = (i) => String.fromCharCode(65 + i)): CumulativeSeries {
+    const days = dayKeys(dayCount);
+    return {
+        Days: days,
+        Lines: Array.from({ length: armCount }, (_v, i) => ({
+            VariantID: keyOf(i), VariantKey: keyOf(i), Name: `Arm ${keyOf(i)}`, IsControl: i === 0, Rates: days.map((_d, d) => 0.05 + i * 0.004 + d * 0.0005),
+        })),
+    };
+}
+
+function sixIntervalArms(): VariantMetrics[] {
+    return ['A', 'B', 'C', 'D', 'E', 'F'].map((k, i) => metric(k, 0.05 + i * 0.01, 0.04 + i * 0.01, 0.07 + i * 0.01, i === 0));
+}
+
+/** Every responsive invariant a rendered line chart must satisfy. */
+function expectLineChartSane(chart: NonNullable<ReturnType<typeof BuildLineChart>>): void {
+    expect(chart.PlotRight - chart.PlotLeft).toBeGreaterThan(0);
+    const xs = chart.XTicks.map((t) => t.Position);
+    for (let i = 1; i < xs.length; i++) {
+        expect(xs[i]).toBeGreaterThan(xs[i - 1]);
+        expect(xs[i] - xs[i - 1]).toBeGreaterThanOrEqual(MIN_X_TICK_GAP);
+    }
+    for (const s of chart.Series) {
+        expect(EndLabelX(s)).toBeGreaterThanOrEqual(0);
+        expect(EndLabelX(s) + EstimateEndLabelWidth(s.EndLabelText)).toBeLessThanOrEqual(chart.Width);
+        expect(s.EndLabelY).toBeGreaterThanOrEqual(chart.PlotTop);
+        expect(s.EndLabelY).toBeLessThanOrEqual(chart.PlotBottom);
+    }
+    const ys = chart.Series.map((s) => s.EndLabelY).sort((a, b) => a - b);
+    for (let i = 1; i < ys.length; i++) {
+        expect(ys[i] - ys[i - 1]).toBeGreaterThanOrEqual(END_LABEL_MIN_GAP - 1e-9);
+    }
+}
+
+describe('responsive line chart (options.Width / Height / MaxHeight)', () => {
+    it('keeps 2-arg callers on the fixed default size', () => {
+        const legacy = BuildLineChart(armSeries(2, 10))!;
+        const explicit = BuildLineChart(armSeries(2, 10), undefined, {})!;
+        expect(legacy.Width).toBe(LINE_CHART_WIDTH);
+        expect(legacy.Height).toBe(LINE_CHART_HEIGHT);
+        expect(explicit).toEqual(legacy);
+    });
+
+    it('lays an ultrawide 2400 chart out 1:1 with a bounded height and denser, non-overlapping x ticks', () => {
+        const chart = BuildLineChart(armSeries(6, 60), undefined, { Width: 2400 })!;
+        expect(chart.Width).toBe(2400);
+        expect(chart.Height).toBeLessThanOrEqual(300);
+        expect(chart.Height).toBeGreaterThanOrEqual(LINE_CHART_HEIGHT);
+        expect(chart.XTicks.length).toBeGreaterThan(BuildLineChart(armSeries(6, 60))!.XTicks.length);
+        expect(chart.XTicks.length).toBeLessThanOrEqual(21); // capped density (+ the forced last day)
+        expectLineChartSane(chart);
+    });
+
+    it('stays sane at a narrow 320 width: positive plot, smaller gutter, labels inside [0, Width]', () => {
+        const chart = BuildLineChart(armSeries(6, 30), undefined, { Width: 320 })!;
+        expect(chart.Width).toBe(320);
+        expect(chart.Width - chart.PlotRight).toBeLessThan(128); // narrow gutter fits the real labels
+        expectLineChartSane(chart);
+    });
+
+    it('keeps long keys inside [0, Width] at narrow widths', () => {
+        const chart = BuildLineChart(armSeries(3, 5, (i) => `hero-cta-variant-long-${i}`), undefined, { Width: 300 })!;
+        expectLineChartSane(chart);
+    });
+
+    it('clamps tiny / invalid widths and honors Height + MaxHeight', () => {
+        expect(BuildLineChart(armSeries(2, 5), undefined, { Width: 100 })!.Width).toBe(MIN_LINE_CHART_WIDTH);
+        expect(BuildLineChart(armSeries(2, 5), undefined, { Width: 0 })!.Width).toBe(LINE_CHART_WIDTH);
+        expect(BuildLineChart(armSeries(2, 5), undefined, { Width: 1000.6 })!.Width).toBe(1001);
+        expect(BuildLineChart(armSeries(2, 5), undefined, { Height: 200 })!.Height).toBe(200);
+        expect(BuildLineChart(armSeries(20, 5), undefined, { MaxHeight: 260 })!.Height).toBe(260);
+        expect(BuildLineChart(armSeries(2, 5), undefined, { Height: 400, MaxHeight: 220 })!.Height).toBe(220);
+    });
+
+    it('never overlaps x ticks across a sweep of widths and day counts', () => {
+        for (const width of [280, 320, 480, 640, 960, 1440, 1920, 2560, 3840]) {
+            for (const days of [1, 2, 7, 31, 90]) {
+                expectLineChartSane(BuildLineChart(armSeries(3, days), undefined, { Width: width })!);
+            }
+        }
+    });
+});
+
+describe('responsive interval chart (options.Width / RowHeight / MaxHeight)', () => {
+    it('keeps 2-arg callers on the fixed default width with 3 ticks', () => {
+        const chart = BuildIntervalChart([metric('A', 0.09, 0.06, 0.12, true), metric('B', 0.135, 0.11, 0.16, false)])!;
+        expect(chart.Width).toBe(INTERVAL_CHART_WIDTH);
+        expect(chart.RowHeight).toBe(INTERVAL_ROW_HEIGHT);
+        expect(chart.Ticks).toHaveLength(3);
+    });
+
+    it('lays 6 arms A–F out 1:1 at 2400 wide with a bounded height and 5 ticks', () => {
+        const chart = BuildIntervalChart(sixIntervalArms(), undefined, { Width: 2400 })!;
+        expect(chart.Width).toBe(2400);
+        expect(chart.Height).toBeLessThanOrEqual(260);
+        expect(chart.Height).toBe(BuildIntervalChart(sixIntervalArms())!.Height); // height never depends on width
+        expect(chart.Ticks).toHaveLength(5);
+        expect(chart.Rows.map((r) => r.Key)).toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
+        for (const r of chart.Rows) {
+            expect(r.LowX).toBeGreaterThanOrEqual(chart.PlotLeft);
+            expect(r.HighX).toBeLessThanOrEqual(chart.PlotRight);
+        }
+    });
+
+    it('accepts the dashboard call shape (measured width + RowHeight 26)', () => {
+        const chart = BuildIntervalChart(sixIntervalArms(), BuildVariantColorIndexMap(sixIntervalArms()), { Width: 512, RowHeight: 26 })!;
+        expect(chart.Width).toBe(512);
+        expect(chart.RowHeight).toBe(26);
+        expect(chart.Rows[1].Y - chart.Rows[0].Y).toBe(26);
+    });
+
+    it('stays sane at the 220 minimum: positive plot width, 3 ascending ticks', () => {
+        const chart = BuildIntervalChart(sixIntervalArms(), undefined, { Width: 150 })!;
+        expect(chart.Width).toBe(MIN_INTERVAL_CHART_WIDTH);
+        expect(chart.PlotRight - chart.PlotLeft).toBeGreaterThan(0);
+        expect(chart.Ticks).toHaveLength(3);
+        for (let i = 1; i < chart.Ticks.length; i++) {
+            expect(chart.Ticks[i].Position).toBeGreaterThan(chart.Ticks[i - 1].Position);
+        }
+    });
+
+    it('compresses rows to fit MaxHeight, never below the minimum row height', () => {
+        const tight = BuildIntervalChart(sixIntervalArms(), undefined, { MaxHeight: 200 })!;
+        expect(tight.Height).toBeLessThanOrEqual(200);
+        expect(tight.RowHeight).toBeLessThan(INTERVAL_ROW_HEIGHT_COMPACT);
+        const tiny = BuildIntervalChart(sixIntervalArms(), undefined, { MaxHeight: 50 })!;
+        expect(tiny.RowHeight).toBe(MIN_INTERVAL_ROW_HEIGHT);
+        expect(BuildIntervalChart(sixIntervalArms(), undefined, { RowHeight: 5 })!.RowHeight).toBe(MIN_INTERVAL_ROW_HEIGHT);
     });
 });

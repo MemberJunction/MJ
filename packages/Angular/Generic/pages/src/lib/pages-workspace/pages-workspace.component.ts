@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, inject, Input, OnInit, Output } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, inject, Input, OnDestroy, OnInit, Output } from '@angular/core';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 import { LogError, RunView } from '@memberjunction/core';
 import { BrandKitEngine, MJPageEntity, MJPageVersionEntity, UserInfoEngine } from '@memberjunction/core-entities';
@@ -33,6 +33,19 @@ import {
     PagePublishedEventArgs,
     RecordOpenRequestedEventArgs,
 } from '../pages-events';
+import {
+    ClampSplitterValue,
+    DefaultPagesWorkspaceLayout,
+    DragSplitterValue,
+    GetSplitterBounds,
+    PagesWorkspaceLayout,
+    PagesWorkspaceSplitter,
+    ParsePagesWorkspaceLayout,
+    SerializePagesWorkspaceLayout,
+    SplitterBounds,
+    SplitterDragStart,
+    StepSplitterValue,
+} from './pages-workspace-layout';
 
 /** The workspace's three panels. */
 export type PagesWorkspacePanel = 'compose' | 'versions' | 'domains';
@@ -51,6 +64,12 @@ export const PAGES_WORKSPACE_ACTIVE_PANEL_SETTING = `${PAGES_WORKSPACE_SETTING_P
 
 /** User-setting key for the preview width preset. */
 export const PAGES_WORKSPACE_PREVIEW_MODE_SETTING = `${PAGES_WORKSPACE_SETTING_PREFIX}previewMode`;
+
+/**
+ * User-setting key for the resizable layout — JSON `{ RailWidthPx, ComposerSplitRatio,
+ * RailCollapsed, PreviewCollapsed }` (see `pages-workspace-layout.ts`). `v1`: the shape may evolve.
+ */
+export const PAGES_WORKSPACE_LAYOUT_SETTING = `${PAGES_WORKSPACE_SETTING_PREFIX}layout.v1`;
 
 /** True when the value is one of the workspace panels. */
 export function IsPagesWorkspacePanel(value: string | null | undefined): value is PagesWorkspacePanel {
@@ -162,6 +181,8 @@ interface VersionsLoad {
 type UnderEditsReload = 'reloaded' | 'failed' | 'superseded';
 
 const PAGES_ENTITY = 'MJ: Pages';
+/** Monotonic per-page counter so each workspace instance gets unique `aria-controls` target ids. */
+let nextWorkspaceInstanceId = 0;
 const PAGE_VERSIONS_ENTITY = 'MJ: Page Versions';
 
 /**
@@ -181,7 +202,7 @@ const PAGE_VERSIONS_ENTITY = 'MJ: Page Versions';
     styleUrls: ['./pages-workspace.component.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class PagesWorkspaceComponent extends BaseAngularComponent implements OnInit {
+export class PagesWorkspaceComponent extends BaseAngularComponent implements OnInit, OnDestroy {
     private readonly cdr = inject(ChangeDetectorRef);
     private readonly sanitizer = inject(DomSanitizer);
 
@@ -205,6 +226,12 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
     private readonly uncertainVersions = new UUIDMap<UncertainVersion>();
     /** Pages whose cached rows predate a publish; their next version read bypasses caches. */
     private readonly stalePages = new UUIDSet();
+    /** The resizable layout (rail width, composer split, collapsed panes) — persisted via `UserInfoEngine`. */
+    private layout: PagesWorkspaceLayout = DefaultPagesWorkspaceLayout();
+    /** The splitter drag in progress (window pointer listeners are attached only while set). */
+    private activeDrag: SplitterDragStart | null = null;
+    private readonly onWindowPointerMove = (event: PointerEvent): void => this.applyDragMove(event.clientX);
+    private readonly onWindowPointerUp = (): void => this.endSplitterDrag(true);
 
     /**
      * The page to open. Changing it after init loads that page — unless the working spec has
@@ -333,6 +360,10 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         this.restorePreferences();
         this.initialized = true;
         await this.Refresh({ Force: true });
+    }
+
+    public ngOnDestroy(): void {
+        this.endSplitterDrag(false);
     }
 
     /**
@@ -1361,6 +1392,146 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         this.RecordOpenRequested.emit(args);
     }
 
+    // ── Resizable layout (rail width, composer / preview split, collapsible panes) ───────────
+
+    /** Page-list rail width in px (clamped to the rail splitter's bounds). */
+    public get RailWidthPx(): number {
+        return this.layout.RailWidthPx;
+    }
+
+    /** Composer share of the compose area, 0..1 (clamped to the composer splitter's bounds). */
+    public get ComposerSplitRatio(): number {
+        return this.layout.ComposerSplitRatio;
+    }
+
+    /** True when the page-list rail is hidden. */
+    public get RailCollapsed(): boolean {
+        return this.layout.RailCollapsed;
+    }
+
+    /** True when the preview pane is hidden (the composer takes the full width). */
+    public get PreviewCollapsed(): boolean {
+        return this.layout.PreviewCollapsed;
+    }
+
+    /** DOM id of the page-list rail (the rail toggle / splitter `aria-controls` target), unique per instance. */
+    public readonly RailId = `pw-rail-${++nextWorkspaceInstanceId}`;
+    /** DOM id of the preview pane (the preview toggle / splitter `aria-controls` target). */
+    public readonly PreviewId = `${this.RailId}-preview`;
+
+    /** True while a splitter is being dragged (the template disables iframe hit-testing meanwhile). */
+    public get IsResizing(): boolean {
+        return this.activeDrag !== null;
+    }
+
+    /** Bounds / default / keyboard step of `splitter`, for the separator's `aria-value*` attributes. */
+    public SplitterBounds(splitter: PagesWorkspaceSplitter): SplitterBounds {
+        return GetSplitterBounds(splitter);
+    }
+
+    /** Current value of `splitter` (rail: px, composer: ratio). */
+    public SplitterValue(splitter: PagesWorkspaceSplitter): number {
+        return splitter === 'rail' ? this.layout.RailWidthPx : this.layout.ComposerSplitRatio;
+    }
+
+    /** `aria-valuenow/min/max` for `splitter`: rail in px, composer as a whole percentage. */
+    public SplitterAriaValue(splitter: PagesWorkspaceSplitter, which: 'now' | 'min' | 'max'): number {
+        const bounds = GetSplitterBounds(splitter);
+        const value = which === 'now' ? this.SplitterValue(splitter) : which === 'min' ? bounds.Min : bounds.Max;
+        return splitter === 'rail' ? value : Math.round(value * PERCENT);
+    }
+
+    /** Shows / hides the page-list rail and persists the choice. */
+    public ToggleRail(): void {
+        this.updateLayout({ RailCollapsed: !this.layout.RailCollapsed });
+    }
+
+    /** Shows / hides the preview pane and persists the choice. */
+    public TogglePreview(): void {
+        this.updateLayout({ PreviewCollapsed: !this.layout.PreviewCollapsed });
+    }
+
+    /** Sets `splitter` to `value` (clamped) and persists it. */
+    public SetSplitterValue(splitter: PagesWorkspaceSplitter, value: number): void {
+        this.updateLayout(layoutPatchFor(splitter, ClampSplitterValue(splitter, value)));
+    }
+
+    /** Double-click on a splitter: back to its default, persisted. */
+    public ResetSplitter(splitter: PagesWorkspaceSplitter): void {
+        this.SetSplitterValue(splitter, GetSplitterBounds(splitter).Default);
+    }
+
+    /** Keyboard on a focused splitter: ArrowLeft / ArrowRight step, Home / End jump to the bounds. */
+    public OnSplitterKeydown(event: KeyboardEvent, splitter: PagesWorkspaceSplitter): void {
+        const target = this.keyTarget(event.key, splitter);
+        if (target === null) return;
+        event.preventDefault();
+        this.SetSplitterValue(splitter, target);
+    }
+
+    /**
+     * Starts a pointer drag on a splitter handle. `track` is the element the composer ratio divides
+     * (its width converts pointer px into ratio); window listeners live only for the drag's duration.
+     */
+    public OnSplitterPointerDown(event: PointerEvent, splitter: PagesWorkspaceSplitter, track: HTMLElement | null = null): void {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        this.endSplitterDrag(false);
+        const trackWidth = track?.getBoundingClientRect().width ?? 0;
+        this.activeDrag = { Splitter: splitter, StartClientX: event.clientX, StartValue: this.SplitterValue(splitter), TrackWidthPx: trackWidth };
+        window.addEventListener('pointermove', this.onWindowPointerMove);
+        window.addEventListener('pointerup', this.onWindowPointerUp);
+        window.addEventListener('pointercancel', this.onWindowPointerUp);
+        this.cdr.markForCheck();
+    }
+
+    private keyTarget(key: string, splitter: PagesWorkspaceSplitter): number | null {
+        const bounds = GetSplitterBounds(splitter);
+        const current = this.SplitterValue(splitter);
+        switch (key) {
+            case 'ArrowLeft':
+                return StepSplitterValue(splitter, current, -1);
+            case 'ArrowRight':
+                return StepSplitterValue(splitter, current, 1);
+            case 'Home':
+                return bounds.Min;
+            case 'End':
+                return bounds.Max;
+            default:
+                return null;
+        }
+    }
+
+    private applyDragMove(clientX: number): void {
+        const drag = this.activeDrag;
+        if (!drag) return;
+        this.layout = { ...this.layout, ...layoutPatchFor(drag.Splitter, DragSplitterValue(drag, clientX)) };
+        this.cdr.markForCheck();
+    }
+
+    /** Ends any drag: always detaches the window listeners; `persist` saves the final value (not on destroy). */
+    private endSplitterDrag(persist: boolean): void {
+        if (!this.activeDrag) return;
+        this.activeDrag = null;
+        window.removeEventListener('pointermove', this.onWindowPointerMove);
+        window.removeEventListener('pointerup', this.onWindowPointerUp);
+        window.removeEventListener('pointercancel', this.onWindowPointerUp);
+        if (persist) {
+            this.persistLayout();
+        }
+        this.cdr.markForCheck();
+    }
+
+    private updateLayout(patch: Partial<PagesWorkspaceLayout>): void {
+        this.layout = { ...this.layout, ...patch };
+        this.persistLayout();
+        this.cdr.markForCheck();
+    }
+
+    private persistLayout(): void {
+        this.writePreference(PAGES_WORKSPACE_LAYOUT_SETTING, SerializePagesWorkspaceLayout(this.layout));
+    }
+
     // ── Preferences (UserInfoEngine only — never localStorage/sessionStorage) ────────────────
 
     private restorePreferences(): void {
@@ -1372,6 +1543,7 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         if (mode === 'desktop' || mode === 'mobile') {
             this.PreviewMode = mode;
         }
+        this.layout = ParsePagesWorkspaceLayout(this.readPreference(PAGES_WORKSPACE_LAYOUT_SETTING));
     }
 
     private readPreference(key: string): string | undefined {
@@ -1389,6 +1561,14 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
             LogError(`PagesWorkspace: could not persist ${key}: ${err instanceof Error ? err.message : String(err)}`);
         }
     }
+}
+
+/** Ratio → whole-percentage factor for the composer separator's `aria-value*`. */
+const PERCENT = 100;
+
+/** The layout field a splitter drives. */
+function layoutPatchFor(splitter: PagesWorkspaceSplitter, value: number): Partial<PagesWorkspaceLayout> {
+    return splitter === 'rail' ? { RailWidthPx: value } : { ComposerSplitRatio: value };
 }
 
 /** The panel / variant part of a host navigation, with only the parts the host actually set. */

@@ -22,7 +22,13 @@
       <section class="bk-card" data-testid="bk-palette-card">
         <header class="bk-card-header">
           <div>
-            <h3 class="bk-card-title">Palette</h3>
+            <h3 class="bk-card-title">
+              <button type="button" class="bk-section-toggle" data-testid="bk-toggle-palette"
+                [attr.aria-expanded]="!IsSectionCollapsed('palette')" [attr.aria-controls]="SectionBodyId('palette')" (click)="ToggleSection('palette')">
+                <i class="fa-solid fa-chevron-down bk-section-chevron" [class.bk-section-chevron--collapsed]="IsSectionCollapsed('palette')" aria-hidden="true"></i>
+                <span>Palette</span>
+              </button>
+            </h3>
             <p class="bk-card-subtitle">Style.Palette · WCAG 2.1 AA audit</p>
           </div>
           @if (Audit?.PassesAA) {
@@ -31,37 +37,41 @@
             <span class="bk-pill bk-pill--warning" data-testid="bk-wcag-status"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{ Audit?.FailingChecks?.length }} pair{{ Audit?.FailingChecks?.length === 1 ? '' : 's' }} fail AA</span>
           }
         </header>
-        @if (Audit && Audit.Swatches.length > 0) {
-          <div class="bk-swatches">
-            @for (s of Audit.Swatches; track s.Name + $index) {
-              <div class="bk-swatch" data-testid="bk-swatch">
-                <div class="bk-swatch-preview" [style.background-color]="s.Hex" [style.color]="s.SampleForeground">Aa</div>
-                <div class="bk-swatch-meta">
-                  <div class="bk-swatch-row">
-                    <span class="bk-swatch-name">{{ s.Name }}</span>
-                    <span class="bk-verdict" [class.bk-verdict--pass]="s.Verdict === 'AA'" [class.bk-verdict--large]="s.Verdict === 'AA Large'"
-                      [class.bk-verdict--fail]="s.Verdict === 'Fails AA'" [class.bk-verdict--exempt]="s.Verdict === 'Exempt'">{{ s.Verdict }}</span>
+        @if (!IsSectionCollapsed('palette')) {
+          <div class="bk-card-body" [id]="SectionBodyId('palette')" data-testid="bk-body-palette">
+            @if (Audit && Audit.Swatches.length > 0) {
+              <div class="bk-swatches">
+                @for (s of Audit.Swatches; track s.Name + $index) {
+                  <div class="bk-swatch" data-testid="bk-swatch">
+                    <div class="bk-swatch-preview" [style.background-color]="s.Hex" [style.color]="s.SampleForeground">Aa</div>
+                    <div class="bk-swatch-meta">
+                      <div class="bk-swatch-row">
+                        <span class="bk-swatch-name">{{ s.Name }}</span>
+                        <span class="bk-verdict" [class.bk-verdict--pass]="s.Verdict === 'AA'" [class.bk-verdict--large]="s.Verdict === 'AA Large'"
+                          [class.bk-verdict--fail]="s.Verdict === 'Fails AA'" [class.bk-verdict--exempt]="s.Verdict === 'Exempt'">{{ s.Verdict }}</span>
+                      </div>
+                      <div class="bk-swatch-row bk-swatch-row--sub">
+                        <code class="bk-hex">{{ s.Hex }}</code>
+                        @if (s.RatioDisplay) {
+                          <span class="bk-ratio" [title]="s.PairLabel">{{ s.RatioDisplay }}:1</span>
+                        }
+                      </div>
+                      <div class="bk-swatch-usage">{{ s.Usage }}</div>
+                    </div>
                   </div>
-                  <div class="bk-swatch-row bk-swatch-row--sub">
-                    <code class="bk-hex">{{ s.Hex }}</code>
-                    @if (s.RatioDisplay) {
-                      <span class="bk-ratio" [title]="s.PairLabel">{{ s.RatioDisplay }}:1</span>
-                    }
-                  </div>
-                  <div class="bk-swatch-usage">{{ s.Usage }}</div>
-                </div>
+                }
               </div>
+              @if (Audit.FailingChecks.length > 0) {
+                <ul class="bk-failing">
+                  @for (c of Audit.FailingChecks; track c.Pair) {
+                    <li><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i> {{ c.Pair }} — {{ c.RatioDisplay }}:1 (needs {{ c.Required }}:1)</li>
+                  }
+                </ul>
+              }
+            } @else {
+              <mj-empty-state Size="compact" Icon="fa-solid fa-droplet" Title="No palette colors" Message="This kit's Style has no palette yet; pages fall back to neutral defaults." />
             }
           </div>
-          @if (Audit.FailingChecks.length > 0) {
-            <ul class="bk-failing">
-              @for (c of Audit.FailingChecks; track c.Pair) {
-                <li><i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i> {{ c.Pair }} — {{ c.RatioDisplay }}:1 (needs {{ c.Required }}:1)</li>
-              }
-            </ul>
-          }
-        } @else {
-          <mj-empty-state Size="compact" Icon="fa-solid fa-droplet" Title="No palette colors" Message="This kit's Style has no palette yet; pages fall back to neutral defaults." />
         }
       </section>
 
@@ -69,21 +79,31 @@
       <section class="bk-card" data-testid="bk-typography-card">
         <header class="bk-card-header">
           <div>
-            <h3 class="bk-card-title">Typography scale</h3>
+            <h3 class="bk-card-title">
+              <button type="button" class="bk-section-toggle" data-testid="bk-toggle-typography"
+                [attr.aria-expanded]="!IsSectionCollapsed('typography')" [attr.aria-controls]="SectionBodyId('typography')" (click)="ToggleSection('typography')">
+                <i class="fa-solid fa-chevron-down bk-section-chevron" [class.bk-section-chevron--collapsed]="IsSectionCollapsed('typography')" aria-hidden="true"></i>
+                <span>Typography scale</span>
+              </button>
+            </h3>
             <p class="bk-card-subtitle">Style.Typography · system fonts</p>
           </div>
         </header>
-        <div class="bk-type-rows">
-          @for (t of Typography; track t.Label) {
-            <div class="bk-type-row" data-testid="bk-type-row">
-              <div class="bk-type-label">
-                <span class="bk-type-role">{{ t.Label }}</span>
-                <span class="bk-type-spec">{{ FontLabel(t) }} · {{ t.Weight }}</span>
-              </div>
-              <div class="bk-type-sample" [attr.data-role]="t.Label" [style.font-family]="t.FontFamily" [style.font-weight]="t.Weight">{{ t.Sample }}</div>
+        @if (!IsSectionCollapsed('typography')) {
+          <div class="bk-card-body" [id]="SectionBodyId('typography')" data-testid="bk-body-typography">
+            <div class="bk-type-rows">
+              @for (t of Typography; track t.Label) {
+                <div class="bk-type-row" data-testid="bk-type-row">
+                  <div class="bk-type-label">
+                    <span class="bk-type-role">{{ t.Label }}</span>
+                    <span class="bk-type-spec">{{ FontLabel(t) }} · {{ t.Weight }}</span>
+                  </div>
+                  <div class="bk-type-sample" [attr.data-role]="t.Label" [style.font-family]="t.FontFamily" [style.font-weight]="t.Weight">{{ t.Sample }}</div>
+                </div>
+              }
             </div>
-          }
-        </div>
+          </div>
+        }
       </section>
     </div>
 
@@ -92,7 +112,13 @@
       <section class="bk-card" data-testid="bk-assets-card">
         <header class="bk-card-header">
           <div>
-            <h3 class="bk-card-title">Logo assets</h3>
+            <h3 class="bk-card-title">
+              <button type="button" class="bk-section-toggle" data-testid="bk-toggle-assets"
+                [attr.aria-expanded]="!IsSectionCollapsed('assets')" [attr.aria-controls]="SectionBodyId('assets')" (click)="ToggleSection('assets')">
+                <i class="fa-solid fa-chevron-down bk-section-chevron" [class.bk-section-chevron--collapsed]="IsSectionCollapsed('assets')" aria-hidden="true"></i>
+                <span>Logo assets</span>
+              </button>
+            </h3>
             <p class="bk-card-subtitle">MJ: Brand Kit Assets · {{ AssetCards.length }} asset{{ AssetCards.length === 1 ? '' : 's' }}</p>
           </div>
           @if (ShowOpenKitButton) {
@@ -101,31 +127,35 @@
             </button>
           }
         </header>
-        @if (AssetCards.length > 0) {
-          <div class="bk-assets">
-            @for (a of AssetCards; track a.Asset.ID) {
-              <div class="bk-asset" data-testid="bk-asset">
-                <div class="bk-asset-preview" [class.bk-asset-preview--dark]="a.DarkPreview">
-                  @if (a.PreviewUrl) {
-                    <img [src]="a.PreviewUrl" [alt]="a.AltText" loading="lazy" />
-                  } @else {
-                    <i class="fa-regular fa-image bk-asset-placeholder" aria-hidden="true"></i>
-                  }
-                </div>
-                <div class="bk-asset-meta">
-                  <span class="bk-asset-name">{{ a.Asset.Name }}</span>
-                  <div class="bk-asset-badges">
-                    <span class="bk-tag">{{ a.Asset.AssetType }}</span>
-                    @if (a.Asset.IsPrimary) { <span class="bk-tag bk-tag--brand">Primary</span> }
-                    @if (a.DarkPreview) { <span class="bk-tag">On dark</span> }
-                    @if (a.Asset.IsGenerationReference) { <span class="bk-tag bk-tag--violet">Gen Ref</span> }
+        @if (!IsSectionCollapsed('assets')) {
+          <div class="bk-card-body" [id]="SectionBodyId('assets')" data-testid="bk-body-assets">
+            @if (AssetCards.length > 0) {
+              <div class="bk-assets">
+                @for (a of AssetCards; track a.Asset.ID) {
+                  <div class="bk-asset" data-testid="bk-asset">
+                    <div class="bk-asset-preview" [class.bk-asset-preview--dark]="a.DarkPreview">
+                      @if (a.PreviewUrl) {
+                        <img [src]="a.PreviewUrl" [alt]="a.AltText" loading="lazy" />
+                      } @else {
+                        <i class="fa-regular fa-image bk-asset-placeholder" aria-hidden="true"></i>
+                      }
+                    </div>
+                    <div class="bk-asset-meta">
+                      <span class="bk-asset-name">{{ a.Asset.Name }}</span>
+                      <div class="bk-asset-badges">
+                        <span class="bk-tag">{{ a.Asset.AssetType }}</span>
+                        @if (a.Asset.IsPrimary) { <span class="bk-tag bk-tag--brand">Primary</span> }
+                        @if (a.DarkPreview) { <span class="bk-tag">On dark</span> }
+                        @if (a.Asset.IsGenerationReference) { <span class="bk-tag bk-tag--violet">Gen Ref</span> }
+                      </div>
+                    </div>
                   </div>
-                </div>
+                }
               </div>
+            } @else {
+              <mj-empty-state Size="compact" Icon="fa-regular fa-image" Title="No assets" Message="Upload logos and imagery from the kit record." />
             }
           </div>
-        } @else {
-          <mj-empty-state Size="compact" Icon="fa-regular fa-image" Title="No assets" Message="Upload logos and imagery from the kit record." />
         }
       </section>
 
@@ -133,33 +163,43 @@
       <section class="bk-card" data-testid="bk-guardrails-card">
         <header class="bk-card-header">
           <div>
-            <h3 class="bk-card-title">NeverInvent guardrails</h3>
+            <h3 class="bk-card-title">
+              <button type="button" class="bk-section-toggle" data-testid="bk-toggle-guardrails"
+                [attr.aria-expanded]="!IsSectionCollapsed('guardrails')" [attr.aria-controls]="SectionBodyId('guardrails')" (click)="ToggleSection('guardrails')">
+                <i class="fa-solid fa-chevron-down bk-section-chevron" [class.bk-section-chevron--collapsed]="IsSectionCollapsed('guardrails')" aria-hidden="true"></i>
+                <span>NeverInvent guardrails</span>
+              </button>
+            </h3>
             <p class="bk-card-subtitle">Facts AI must never fabricate for this brand</p>
           </div>
           <span class="bk-pill bk-pill--neutral" data-testid="bk-rule-count">{{ Rules.length }} rule{{ Rules.length === 1 ? '' : 's' }}</span>
         </header>
-        @if (Rules.length > 0) {
-          <ul class="bk-rules">
-            @for (r of Rules; track $index) {
-              <li class="bk-rule" data-testid="bk-rule"><i class="fa-solid fa-ban" aria-hidden="true"></i><span>{{ r }}</span></li>
+        @if (!IsSectionCollapsed('guardrails')) {
+          <div class="bk-card-body" [id]="SectionBodyId('guardrails')" data-testid="bk-body-guardrails">
+            @if (Rules.length > 0) {
+              <ul class="bk-rules">
+                @for (r of Rules; track $index) {
+                  <li class="bk-rule" data-testid="bk-rule"><i class="fa-solid fa-ban" aria-hidden="true"></i><span>{{ r }}</span></li>
+                }
+              </ul>
+            } @else {
+              <p class="bk-muted">No NeverInvent rules — AI copy is only bound by the editorial voice.</p>
             }
-          </ul>
-        } @else {
-          <p class="bk-muted">No NeverInvent rules — AI copy is only bound by the editorial voice.</p>
-        }
-        <div class="bk-policy-grid" data-testid="bk-policy-grid">
-          @for (c of PolicyCells; track c.Label) {
-            <div class="bk-policy-cell">
-              <span class="bk-policy-label">{{ c.Label }}</span>
-              <span class="bk-policy-value" [class.bk-policy-value--allowed]="c.Allowed === true" [class.bk-policy-value--blocked]="c.Allowed === false">
-                @if (c.Allowed === true) { <i class="fa-solid fa-check" aria-hidden="true"></i> }
-                @if (c.Allowed === false) { <i class="fa-solid fa-xmark" aria-hidden="true"></i> }
-                {{ c.Value }}
-              </span>
-              <span class="bk-policy-caption">{{ c.Caption }}</span>
+            <div class="bk-policy-grid" data-testid="bk-policy-grid">
+              @for (c of PolicyCells; track c.Label) {
+                <div class="bk-policy-cell">
+                  <span class="bk-policy-label">{{ c.Label }}</span>
+                  <span class="bk-policy-value" [class.bk-policy-value--allowed]="c.Allowed === true" [class.bk-policy-value--blocked]="c.Allowed === false">
+                    @if (c.Allowed === true) { <i class="fa-solid fa-check" aria-hidden="true"></i> }
+                    @if (c.Allowed === false) { <i class="fa-solid fa-xmark" aria-hidden="true"></i> }
+                    {{ c.Value }}
+                  </span>
+                  <span class="bk-policy-caption">{{ c.Caption }}</span>
+                </div>
+              }
             </div>
-          }
-        </div>
+          </div>
+        }
       </section>
     </div>
   </div>
