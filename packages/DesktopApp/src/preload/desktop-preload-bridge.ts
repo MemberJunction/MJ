@@ -19,7 +19,11 @@ import type {
     WidgetOpenRecordRequest,
 } from '@memberjunction/interactive-component-types';
 import type {
+    DesktopCaptureSourceDescriptor,
+    DesktopMediaAccessStatus,
+    DesktopMediaPermissionKind,
     DesktopPlatform,
+    DesktopSystemPreferencesPane,
     ElectronContextBridgeHost,
     ElectronIpcRendererHost,
     ElectronWebPreferences,
@@ -83,6 +87,30 @@ export const DESKTOP_IPC_CHANNELS = Object.freeze({
     NotetakerAddScratchpadAnchor: 'mj:notetaker:add-scratchpad-anchor',
     NotetakerStopCapture: 'mj:notetaker:stop-capture',
     NotetakerStateChanged: 'mj:notetaker:state-changed',
+    MediaGetPermissionStatus: 'mj:media:get-permission-status',
+    MediaGetAllPermissions: 'mj:media:get-all-permissions',
+    MediaAskPermission: 'mj:media:ask-permission',
+    MediaOpenSystemPreferences: 'mj:media:open-system-preferences',
+    MediaListDisplaySources: 'mj:media:list-display-sources',
+    MediaSelectDisplaySource: 'mj:media:select-display-source',
+    MediaCancelDisplaySelection: 'mj:media:cancel-display-selection',
+    MediaDisplayPickerRequested: 'mj:media:display-picker-requested',
+    MediaDisplayPickerDismissed: 'mj:media:display-picker-dismissed',
+    CompanionToggleQuickSummon: 'mj:companion:toggle-quick-summon',
+    CompanionHideQuickSummon: 'mj:companion:hide-quick-summon',
+    CompanionSubmitQuickSummon: 'mj:companion:submit-quick-summon',
+    CompanionStartVoiceCall: 'mj:companion:start-voice-call',
+    CompanionGetState: 'mj:companion:get-state',
+    CompanionUpdateSummary: 'mj:companion:update-summary',
+    CompanionShowMiniBar: 'mj:companion:show-minibar',
+    CompanionHideMiniBar: 'mj:companion:hide-minibar',
+    CompanionUpdateMiniBarState: 'mj:companion:update-minibar-state',
+    CompanionMiniBarAction: 'mj:companion:minibar-action',
+    CompanionMiniBarStateChanged: 'mj:companion:minibar-state-changed',
+    CompanionMiniBarActionEvent: 'mj:companion:minibar-action-event',
+    CompanionQuickSummonEvent: 'mj:companion:quick-summon-event',
+    CompanionStateChanged: 'mj:companion:state-changed',
+    CompanionQuitApp: 'mj:companion:quit-app',
 } as const);
 
 /** Union of all valid desktop IPC channel identifiers. */
@@ -160,6 +188,38 @@ export interface DesktopPreloadShellBridge {
     OpenNewWindow(): Promise<void>;
 }
 
+/** Media permission & `desktopCapturer` display picker bridge exposed on `window.mjDesktopBridge.Media`. */
+export interface DesktopPreloadMediaBridge {
+    GetPermissionStatus(kind: DesktopMediaPermissionKind): Promise<DesktopMediaAccessStatus>;
+    GetAllPermissions(): Promise<JsonObject>;
+    AskForMediaAccess(kind: 'microphone' | 'camera'): Promise<boolean>;
+    OpenSystemPreferences(pane: DesktopSystemPreferencesPane): Promise<boolean>;
+    ListDisplaySources(): Promise<readonly DesktopCaptureSourceDescriptor[]>;
+    SelectDisplaySource(requestId: string, sourceId: string, includeAudio?: boolean): Promise<boolean>;
+    CancelDisplaySelection(requestId: string): Promise<boolean>;
+    OnDisplayPickerRequested(listener: (payload: JsonObject) => void): () => void;
+    OnDisplayPickerDismissed(listener: (payload: JsonObject) => void): () => void;
+}
+
+/** Companion overlays (Quick Summon, Tray Popover, Floating Realtime Mini-Bar) bridge exposed on `window.mjDesktopBridge.Companion`. */
+export interface DesktopPreloadCompanionBridge {
+    ToggleQuickSummon(voiceSessionActive?: boolean): Promise<boolean>;
+    HideQuickSummon(): Promise<void>;
+    SubmitQuickSummon(payload: JsonObject): Promise<void>;
+    StartVoiceCall(payload?: JsonObject): Promise<void>;
+    GetState(): Promise<JsonObject>;
+    UpdateSummary(payload: JsonObject): Promise<JsonObject>;
+    ShowMiniBar(initialState?: JsonObject): Promise<JsonObject>;
+    HideMiniBar(): Promise<void>;
+    UpdateMiniBarState(patch: JsonObject): Promise<JsonObject>;
+    SendMiniBarAction(action: string): Promise<JsonObject>;
+    QuitApp(): Promise<void>;
+    OnMiniBarStateChanged(listener: (payload: JsonObject) => void): () => void;
+    OnMiniBarAction(listener: (action: string) => void): () => void;
+    OnQuickSummon(listener: (payload: JsonObject) => void): () => void;
+    OnCompanionStateChanged(listener: (payload: JsonObject) => void): () => void;
+}
+
 /** Frozen, context-isolated bridge API exposed to trusted desktop shell renderers. */
 export interface DesktopPreloadBridgeApi {
     readonly Platform: DesktopPlatform;
@@ -170,6 +230,8 @@ export interface DesktopPreloadBridgeApi {
     readonly Notifications: Readonly<DesktopPreloadNotificationsBridge>;
     readonly DeepLinks: Readonly<DesktopPreloadDeepLinksBridge>;
     readonly Shell: Readonly<DesktopPreloadShellBridge>;
+    readonly Media: Readonly<DesktopPreloadMediaBridge>;
+    readonly Companion: Readonly<DesktopPreloadCompanionBridge>;
 }
 
 /** Options configuring a `#5257` opaque-origin ComponentSpec sandbox iframe in DesktopApp. */
@@ -535,6 +597,9 @@ export function CreateFrozenDesktopPreloadBridge(
         },
     });
 
+    const mediaBridge = createFrozenMediaBridge(ipcRenderer, platform);
+    const companionBridge = createFrozenCompanionBridge(ipcRenderer);
+
     return Object.freeze<DesktopPreloadBridgeApi>({
         Platform: platform,
         BridgeVersion: DESKTOP_BRIDGE_VERSION,
@@ -544,7 +609,182 @@ export function CreateFrozenDesktopPreloadBridge(
         Notifications: notificationsBridge,
         DeepLinks: deepLinksBridge,
         Shell: shellBridge,
+        Media: mediaBridge,
+        Companion: companionBridge,
     });
+}
+
+function createFrozenMediaBridge(
+    ipcRenderer: ElectronIpcRendererHost,
+    platform: DesktopPlatform
+): Readonly<DesktopPreloadMediaBridge> {
+    return Object.freeze<DesktopPreloadMediaBridge>({
+        GetPermissionStatus: async (kind: DesktopMediaPermissionKind) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.MediaGetPermissionStatus, kind);
+            return parseMediaAccessStatus(res);
+        },
+        GetAllPermissions: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.MediaGetAllPermissions);
+            return isPlainJsonObject(res)
+                ? res
+                : { Platform: platform, Microphone: 'unknown', Camera: 'unknown', Screen: 'unknown' };
+        },
+        AskForMediaAccess: async (kind: 'microphone' | 'camera') => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.MediaAskPermission, kind);
+            return res === true;
+        },
+        OpenSystemPreferences: async (pane: DesktopSystemPreferencesPane) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.MediaOpenSystemPreferences, pane);
+            return res === true;
+        },
+        ListDisplaySources: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.MediaListDisplaySources);
+            return parseCaptureSourceArray(res);
+        },
+        SelectDisplaySource: async (requestId: string, sourceId: string, includeAudio: boolean = false) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.MediaSelectDisplaySource, {
+                RequestId: requestId,
+                SourceId: sourceId,
+                IncludeAudio: includeAudio,
+            });
+            return res === true;
+        },
+        CancelDisplaySelection: async (requestId: string) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.MediaCancelDisplaySelection, requestId);
+            return res === true;
+        },
+        OnDisplayPickerRequested: (listener: (payload: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.MediaDisplayPickerRequested, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
+        OnDisplayPickerDismissed: (listener: (payload: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.MediaDisplayPickerDismissed, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
+    });
+}
+
+function createFrozenCompanionBridge(
+    ipcRenderer: ElectronIpcRendererHost
+): Readonly<DesktopPreloadCompanionBridge> {
+    return Object.freeze<DesktopPreloadCompanionBridge>({
+        ToggleQuickSummon: async (voiceSessionActive: boolean = false) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionToggleQuickSummon, {
+                VoiceSessionActive: voiceSessionActive,
+            });
+            return res === true;
+        },
+        HideQuickSummon: async () => {
+            await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionHideQuickSummon);
+        },
+        SubmitQuickSummon: async (payload: JsonObject) => {
+            await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionSubmitQuickSummon, payload);
+        },
+        StartVoiceCall: async (payload?: JsonObject) => {
+            await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionStartVoiceCall, payload ?? {});
+        },
+        GetState: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionGetState);
+            return isPlainJsonObject(res) ? res : {};
+        },
+        UpdateSummary: async (payload: JsonObject) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionUpdateSummary, payload);
+            return isPlainJsonObject(res) ? res : {};
+        },
+        ShowMiniBar: async (initialState?: JsonObject) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionShowMiniBar, initialState ?? {});
+            return isPlainJsonObject(res) ? res : {};
+        },
+        HideMiniBar: async () => {
+            await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionHideMiniBar);
+        },
+        UpdateMiniBarState: async (patch: JsonObject) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionUpdateMiniBarState, patch);
+            return isPlainJsonObject(res) ? res : {};
+        },
+        SendMiniBarAction: async (action: string) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionMiniBarAction, action);
+            return isPlainJsonObject(res) ? res : {};
+        },
+        QuitApp: async () => {
+            await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionQuitApp);
+        },
+        OnMiniBarStateChanged: (listener: (payload: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionMiniBarStateChanged, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
+        OnMiniBarAction: (listener: (action: string) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionMiniBarActionEvent, (payload) => {
+                if (typeof payload === 'string') {
+                    listener(payload);
+                }
+            }),
+        OnQuickSummon: (listener: (payload: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionQuickSummonEvent, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
+        OnCompanionStateChanged: (listener: (payload: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionStateChanged, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
+    });
+}
+
+function parseMediaAccessStatus(value: RuntimeValue): DesktopMediaAccessStatus {
+    if (
+        value === 'not-determined' ||
+        value === 'granted' ||
+        value === 'denied' ||
+        value === 'restricted' ||
+        value === 'unknown'
+    ) {
+        return value;
+    }
+    return 'unknown';
+}
+
+function parseCaptureSourceArray(value: RuntimeValue): DesktopCaptureSourceDescriptor[] {
+    if (!Array.isArray(value)) {
+        return [];
+    }
+    const items: DesktopCaptureSourceDescriptor[] = [];
+    for (const raw of value) {
+        if (!isPlainJsonObject(raw)) {
+            continue;
+        }
+        const id = Reflect.get(raw, 'Id');
+        const name = Reflect.get(raw, 'Name');
+        const kind = Reflect.get(raw, 'Kind');
+        const thumbnailDataUrl = Reflect.get(raw, 'ThumbnailDataUrl');
+        const displayId = Reflect.get(raw, 'DisplayId');
+        const appIconDataUrl = Reflect.get(raw, 'AppIconDataUrl');
+        if (
+            typeof id === 'string' &&
+            typeof name === 'string' &&
+            (kind === 'screen' || kind === 'window') &&
+            typeof thumbnailDataUrl === 'string'
+        ) {
+            items.push({
+                Id: id,
+                Name: name,
+                Kind: kind,
+                ThumbnailDataUrl: thumbnailDataUrl,
+                ...(typeof displayId === 'string' ? { DisplayId: displayId } : {}),
+                ...(typeof appIconDataUrl === 'string' ? { AppIconDataUrl: appIconDataUrl } : {}),
+            });
+        }
+    }
+    return items;
 }
 
 /**

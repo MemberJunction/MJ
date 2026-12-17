@@ -54,6 +54,11 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+html[data-surface='overlay'],
+html[data-surface='overlay'] body {
+  background: transparent;
+}
+
 button,
 input,
 select,

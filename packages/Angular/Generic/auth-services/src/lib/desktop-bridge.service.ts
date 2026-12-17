@@ -23,6 +23,9 @@ export interface DesktopShellNavigateEvent {
   ApprovalId?: string;
   AppSlug?: string;
   VoiceSessionActive?: boolean;
+  PromptText?: string;
+  AgentId?: string;
+  AgentName?: string;
 }
 
 /**
@@ -330,6 +333,9 @@ function parseNavigatePayload(
     ApprovalId: readOptionalString(payload, 'ApprovalId'),
     AppSlug: readOptionalString(payload, 'AppSlug'),
     VoiceSessionActive: typeof payload['VoiceSessionActive'] === 'boolean' ? payload['VoiceSessionActive'] : undefined,
+    PromptText: readOptionalString(payload, 'PromptText'),
+    AgentId: readOptionalString(payload, 'AgentId'),
+    AgentName: readOptionalString(payload, 'AgentName'),
   };
 }
 

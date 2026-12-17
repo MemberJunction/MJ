@@ -2860,6 +2860,12 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   @Input() public EnableFileUploads = true;
   /** Initial meeting chat permission policy (`Everyone` | `HostOnly` | `Disabled`). */
   @Input() public InitialChatPolicy: MJMeetingEntity['ChatPolicy'] = 'Everyone';
+  /**
+   * Optional host pre-flight hook invoked right before starting a local screen share (for example,
+   * an Electron desktop host verifying OS Screen Recording TCC permissions before invoking
+   * `getDisplayMedia` / `desktopCapturer`). Returning `false` cancels the screen share cleanly.
+   */
+  @Input() public BeforeScreenShareRequest: (() => Promise<boolean> | boolean) | null = null;
 
   // ── Outputs ────────────────────────────────────────────────────────────────────
   /** Emitted once the agent room session is started (agent mode). */
@@ -3448,7 +3454,12 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
       this.cdr.markForCheck();
       return;
     }
-    if (!this.applyingShareOptions && (this.IncludeScreenShareAudio || this.ScreenShareContentHint !== 'detail')) {
+    if (
+      !this.applyingShareOptions &&
+      (this.IncludeScreenShareAudio ||
+        this.ScreenShareContentHint !== 'detail' ||
+        this.BeforeScreenShareRequest !== null)
+    ) {
       event.Cancel = true;
       void this.startScreenShareWithConfiguredOptions();
     }
@@ -3644,6 +3655,12 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   }
 
   private async startScreenShareWithConfiguredOptions(): Promise<void> {
+    if (this.BeforeScreenShareRequest) {
+      const allowed = await this.BeforeScreenShareRequest();
+      if (!allowed) {
+        return;
+      }
+    }
     this.applyingShareOptions = true;
     try {
       await this.roomComponent?.Controller?.SetScreenShareEnabled(true, {
@@ -4804,6 +4821,11 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   /** Toggles the local camera on the active room controller (for external overlays/PiP). */
   public ToggleCamera(): void {
     this.roomComponent?.OnToggleCamera();
+  }
+
+  /** Toggles local screen sharing on the active room controller (for external overlays/PiP). */
+  public async ToggleScreenShare(): Promise<void> {
+    await this.OnRequestScreenShare();
   }
 
   /** Disconnects from the active LiveKit room cleanly (for external overlays/PiP). */

@@ -1,13 +1,28 @@
-import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  ChangeDetectorRef,
+  Component,
+  EventEmitter,
+  Input,
+  OnDestroy,
+  OnInit,
+  Output,
+  ViewChild,
+  inject,
+} from '@angular/core';
+import { Subscription } from 'rxjs';
 import { UUIDsEqual } from '@memberjunction/global';
 import type { EntityInfo } from '@memberjunction/core';
 import type { MJApplicationEntity, MJArtifactEntity, MJConversationEntity, MJDashboardEntity } from '@memberjunction/core-entities';
 import type { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
+import type { LiveKitRoomError, LiveKitRoomState } from '@memberjunction/livekit-room-core';
 import { ArtifactsModule } from '@memberjunction/ng-artifacts';
 import { ConversationsModule } from '@memberjunction/ng-conversations';
 import { DashboardViewerModule, type DashboardOpenEvent } from '@memberjunction/ng-dashboard-viewer';
 import { EntityViewerModule } from '@memberjunction/ng-entity-viewer';
 import { MJLiveKitRoomComponent } from '@memberjunction/ng-mj-livekit-room';
+import type { RealtimeMiniBarActionType } from '../../src/main/desktop-companion-windows';
+import { DesktopCompanionBridgeService } from './desktop-companion-bridge.service';
 import type { DesktopShellViewState, DesktopWorkspaceSection } from './desktop-shell-state.service';
 
 /**
@@ -149,9 +164,13 @@ import type { DesktopShellViewState, DesktopWorkspaceSection } from './desktop-s
                     [EnvironmentId]="State.EnvironmentId"
                     [CurrentUser]="user"
                     [ConversationId]="State.SelectedConversationId"
+                    [ComposerDraft]="State.PendingComposerDraft"
+                    [ComposerAgentMention]="State.PendingComposerAgentMention"
                     [AllowRealtime]="true"
                     [AllowMentions]="true"
                     [AllowSkillCommands]="true"
+                    (ComposerDraftConsumed)="ComposerDraftConsumed.emit()"
+                    (ComposerAgentMentionConsumed)="ComposerAgentMentionConsumed.emit()"
                   ></mj-conversation-chat-area>
                 }
               </div>
@@ -292,11 +311,52 @@ import type { DesktopShellViewState, DesktopWorkspaceSection } from './desktop-s
 
           @case ('livekit') {
             <div class="mj-desk-pane-fill">
+              @if (ScreenPermissionWarning) {
+                <div class="mj-desk-perm-banner" role="alert" data-testid="desktop-screen-permission-banner">
+                  <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+                  <span>{{ ScreenPermissionWarning }}</span>
+                  <button
+                    type="button"
+                    class="mj-desk-mini-btn"
+                    (click)="OnOpenScreenSettings()"
+                  >
+                    Open Screen Recording Settings
+                  </button>
+                  <button
+                    type="button"
+                    class="mj-desk-mini-btn"
+                    (click)="ScreenPermissionWarning = null"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              }
+              @if (LiveKitErrorNotice) {
+                <div class="mj-desk-perm-banner" role="alert" data-testid="desktop-livekit-error-banner">
+                  <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                  <span>{{ LiveKitErrorNotice }}</span>
+                  <button
+                    type="button"
+                    class="mj-desk-mini-btn"
+                    (click)="LiveKitErrorNotice = null"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              }
               <mj-livekit-agent-room
+                #liveKitRoom
                 [Provider]="Provider"
-                [Mode]="'preview'"
-                [AutoStart]="false"
+                [Mode]="'agent'"
+                [AutoStart]="State.VoiceSessionRequested"
+                [TargetAgentID]="EffectiveVoiceAgentId"
+                [AgentName]="EffectiveVoiceAgentName"
                 [DisplayName]="State.CurrentUser?.Name || 'Desktop User'"
+                [BeforeScreenShareRequest]="BeforeLiveKitScreenShare"
+                (Connected)="OnLiveKitStateChanged($event)"
+                (StateChanged)="OnLiveKitStateChanged($event)"
+                (Disconnected)="OnLiveKitDisconnected()"
+                (ErrorOccurred)="OnLiveKitError($event)"
               ></mj-livekit-agent-room>
             </div>
           }
@@ -612,10 +672,58 @@ import type { DesktopShellViewState, DesktopWorkspaceSection } from './desktop-s
       display: flex;
       gap: 8px;
     }
+
+    .mj-desk-perm-banner {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      font-size: 12px;
+      background: var(--mj-status-warning-bg);
+      border-bottom: 1px solid var(--mj-status-warning-border);
+      color: var(--mj-status-warning-text);
+      flex-shrink: 0;
+    }
+
+    .mj-desk-perm-banner span {
+      flex: 1;
+    }
   `],
 })
-export class DesktopWorkspaceComponent {
-  @Input({ required: true }) State!: DesktopShellViewState;
+export class DesktopWorkspaceComponent implements OnInit, OnDestroy {
+  private readonly companion = inject(DesktopCompanionBridgeService);
+  private readonly cdr = inject(ChangeDetectorRef);
+  private readonly subscriptions = new Subscription();
+
+  @ViewChild('liveKitRoom') public LiveKitRoomRef?: MJLiveKitRoomComponent;
+
+  private _state!: DesktopShellViewState;
+  private lastHandledVoiceNonce = 0;
+  private isLiveKitConnected = false;
+
+  @Input({ required: true })
+  public set State(value: DesktopShellViewState) {
+    this._state = value;
+    if (
+      value.VoiceSessionRequested &&
+      value.ActiveSection === 'livekit' &&
+      value.VoiceSessionRequestNonce > this.lastHandledVoiceNonce
+    ) {
+      this.lastHandledVoiceNonce = value.VoiceSessionRequestNonce;
+      this.LiveKitErrorNotice = null;
+      if (this.LiveKitRoomRef) {
+        queueMicrotask(() => {
+          if (this.LiveKitRoomRef) {
+            void this.LiveKitRoomRef.Start();
+          }
+        });
+      }
+    }
+  }
+  public get State(): DesktopShellViewState {
+    return this._state;
+  }
+
   @Input() Provider: GraphQLDataProvider | null = null;
 
   @Output() SectionSelected = new EventEmitter<{ Section: DesktopWorkspaceSection; AppSlug?: string }>();
@@ -624,8 +732,157 @@ export class DesktopWorkspaceComponent {
   @Output() TearOffRequested = new EventEmitter<string>();
   @Output() EntitySelected = new EventEmitter<string>();
   @Output() ArtifactSelected = new EventEmitter<string>();
+  @Output() ComposerDraftConsumed = new EventEmitter<void>();
+  @Output() ComposerAgentMentionConsumed = new EventEmitter<void>();
+  @Output() VoiceSessionEnded = new EventEmitter<void>();
 
   public EntityFilterText = '';
+  public ScreenPermissionWarning: string | null = null;
+  public LiveKitErrorNotice: string | null = null;
+
+  public get EffectiveVoiceAgentId(): string | null {
+    return this.State.ActiveVoiceAgentId ?? this.State.SelectedAgentId ?? this.State.AvailableAgents[0]?.Id ?? null;
+  }
+
+  public get EffectiveVoiceAgentName(): string | null {
+    return (
+      this.State.ActiveVoiceAgentName ??
+      this.State.SelectedAgentName ??
+      this.State.AvailableAgents[0]?.Name ??
+      'MemberJunction Agent'
+    );
+  }
+
+  public readonly BeforeLiveKitScreenShare = async (): Promise<boolean> => {
+    if (!this.companion.IsAvailable) {
+      return true;
+    }
+    const status = await this.companion.GetPermissionStatus('screen');
+    if (status === 'denied' || status === 'restricted') {
+      this.ScreenPermissionWarning =
+        'Screen Recording permission is disabled in OS Privacy settings. Enable it to share your screen or windows.';
+      this.cdr.markForCheck();
+      return false;
+    }
+    this.ScreenPermissionWarning = null;
+    this.cdr.markForCheck();
+    return true;
+  };
+
+  public ngOnInit(): void {
+    this.subscriptions.add(
+      this.companion.MiniBarAction$.subscribe((action) => {
+        void this.handleMiniBarAction(action);
+      })
+    );
+  }
+
+  public ngOnDestroy(): void {
+    this.subscriptions.unsubscribe();
+  }
+
+  public OnLiveKitStateChanged(roomState: LiveKitRoomState): void {
+    const isConnected = roomState.Status === 'connected' || roomState.Status === 'reconnecting';
+    this.isLiveKitConnected = isConnected;
+    if (isConnected && this.LiveKitErrorNotice) {
+      this.LiveKitErrorNotice = null;
+      this.cdr.markForCheck();
+    }
+    if (!this.companion.IsAvailable) {
+      return;
+    }
+    const activeSpeakerIdentity = roomState.ActiveSpeakerIdentities[0];
+    const speakerParticipant = activeSpeakerIdentity
+      ? roomState.Remote.find((p) => p.Identity === activeSpeakerIdentity) ??
+        (roomState.Local?.Identity === activeSpeakerIdentity ? roomState.Local : undefined)
+      : undefined;
+    const activeSpeakerName = speakerParticipant?.DisplayName || speakerParticipant?.Identity;
+    const remoteAgent = roomState.Remote.find((p) => p.Role === 'agent');
+    const liveAudioLevel =
+      speakerParticipant?.AudioLevel ??
+      roomState.Local?.AudioLevel ??
+      (activeSpeakerIdentity ? 0.72 : roomState.LocalMedia.MicrophoneEnabled ? 0.16 : 0);
+
+    void this.companion.UpdateMiniBarState({
+      Active: isConnected,
+      Status:
+        roomState.Status === 'connected'
+          ? 'connected'
+          : roomState.Status === 'reconnecting'
+            ? 'reconnecting'
+            : roomState.Status === 'connecting'
+              ? 'connecting'
+              : 'disconnected',
+      ...(roomState.RoomName ? { RoomName: roomState.RoomName } : {}),
+      ...(remoteAgent ? { AgentName: remoteAgent.DisplayName || remoteAgent.Identity } : {}),
+      MicrophoneEnabled: roomState.LocalMedia.MicrophoneEnabled,
+      CameraEnabled: roomState.LocalMedia.CameraEnabled,
+      ScreenShareEnabled: roomState.LocalMedia.ScreenShareEnabled,
+      ...(activeSpeakerName ? { ActiveSpeakerName: activeSpeakerName } : {}),
+      AudioLevel: liveAudioLevel,
+    });
+  }
+
+  public OnLiveKitDisconnected(): void {
+    this.isLiveKitConnected = false;
+    this.VoiceSessionEnded.emit();
+    if (!this.companion.IsAvailable) {
+      return;
+    }
+    void this.companion.UpdateMiniBarState({
+      Active: false,
+      Status: 'disconnected',
+      ScreenShareEnabled: false,
+      CameraEnabled: false,
+      AudioLevel: 0,
+    });
+  }
+
+  public OnLiveKitError(error: LiveKitRoomError): void {
+    this.LiveKitErrorNotice = error.Message || 'Realtime voice session failed to connect.';
+    this.cdr.markForCheck();
+    if (!this.isLiveKitConnected || error.Kind === 'connect') {
+      this.isLiveKitConnected = false;
+      this.VoiceSessionEnded.emit();
+      if (this.companion.IsAvailable) {
+        void this.companion.UpdateMiniBarState({
+          Active: false,
+          Status: 'disconnected',
+          ScreenShareEnabled: false,
+          CameraEnabled: false,
+          AudioLevel: 0,
+        });
+      }
+    }
+  }
+
+  public OnOpenScreenSettings(): void {
+    void this.companion.OpenSystemPreferences('screen');
+  }
+
+  private async handleMiniBarAction(action: RealtimeMiniBarActionType): Promise<void> {
+    const room = this.LiveKitRoomRef;
+    if (!room) {
+      return;
+    }
+    switch (action) {
+      case 'toggle-mic':
+        room.ToggleMicrophone();
+        return;
+      case 'toggle-camera':
+        room.ToggleCamera();
+        return;
+      case 'toggle-screen-share':
+        await room.ToggleScreenShare();
+        return;
+      case 'hang-up':
+        await room.LeaveRoom();
+        return;
+      case 'expand-main':
+      case 'toggle-desktop-control':
+        return;
+    }
+  }
 
   public get ModKey(): string {
     return this.State.Platform === 'darwin' ? '⌘' : 'Ctrl+';

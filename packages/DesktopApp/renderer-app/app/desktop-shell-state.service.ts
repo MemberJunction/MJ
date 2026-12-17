@@ -1,5 +1,6 @@
 import { Injectable, OnDestroy, inject } from '@angular/core';
 import { BehaviorSubject, Subscription } from 'rxjs';
+import { UUIDsEqual } from '@memberjunction/global';
 import {
   CompositeKey,
   EntityInfo,
@@ -19,6 +20,7 @@ import {
   MJDashboardCategoryEntity,
   MJDashboardEntity,
   MJEnvironmentEntityExtended,
+  MJUserNotificationEntity,
   UserInfoEngine,
 } from '@memberjunction/core-entities';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
@@ -37,6 +39,7 @@ import {
   type DesktopBridgePkceStartRequest,
   type DesktopBridgePlatform,
   type DesktopBridgeUpdateSnapshot,
+  type DesktopShellNavigateEvent,
 } from '@memberjunction/ng-auth-services';
 import {
   DesktopShellIntegrationService,
@@ -44,6 +47,7 @@ import {
 } from '@memberjunction/ng-explorer-core';
 import { ReleaseRecordingShardsAtLogout } from '@memberjunction/realtime-runtime';
 import type { PublicLoginScreen } from '@memberjunction/theme-engine';
+import type { CompanionRecentItem } from '../../src/main/desktop-companion-windows';
 
 /** Active top-level desktop navigation surface. */
 export type DesktopWorkspaceSection =
@@ -92,12 +96,24 @@ export interface DesktopShellViewState {
   readonly Entities: readonly EntityInfo[];
   readonly Artifacts: readonly MJArtifactEntity[];
   readonly Conversations: readonly MJConversationEntity[];
+  readonly AvailableAgents: readonly { readonly Id: string; readonly Name: string }[];
+  readonly SelectedAgentId: string | null;
+  readonly SelectedAgentName: string | null;
+  readonly RecentNotifications: readonly CompanionRecentItem[];
+  readonly UnreadNotificationCount: number;
+  readonly VoiceSessionRequested: boolean;
+  readonly VoiceSessionRequestNonce: number;
+  readonly ActiveVoiceAgentId: string | null;
+  readonly ActiveVoiceAgentName: string | null;
+  readonly PendingComposerDraft: string | null;
+  readonly PendingComposerAgentMention: string | null;
   readonly UpdateSnapshot: DesktopBridgeUpdateSnapshot | null;
 }
 
 const DEFAULT_API_URL = 'http://localhost:4000/graphql';
 const DEFAULT_DISCOVERY_TIMEOUT_MS = 3500; // Fast pre-auth server discovery timeout so cold start never stalls
 const DEFAULT_DEV_TOKEN_TTL_MS = 60 * 60 * 1000; // 1h fallback TTL if JWT exp claim is absent
+const MAX_COMPANION_NOTIFICATIONS = 10; // Compact recent notification slice mirrored into the Tray Popover
 
 /**
  * Central reactive state coordinator for the bundled Angular 21 Desktop L3 shell.
@@ -162,6 +178,17 @@ export class DesktopShellStateService implements OnDestroy {
       Entities: [],
       Artifacts: [],
       Conversations: [],
+      AvailableAgents: [],
+      SelectedAgentId: null,
+      SelectedAgentName: null,
+      RecentNotifications: [],
+      UnreadNotificationCount: 0,
+      VoiceSessionRequested: false,
+      VoiceSessionRequestNonce: 0,
+      ActiveVoiceAgentId: null,
+      ActiveVoiceAgentName: null,
+      PendingComposerDraft: null,
+      PendingComposerAgentMention: null,
       UpdateSnapshot: null,
     });
     applyDocumentThemeAttribute(initialTheme);
@@ -259,6 +286,36 @@ export class DesktopShellStateService implements OnDestroy {
   /** Selects a conversation in the Chat workspace. */
   public SelectConversation(conversationId: string | null): void {
     this.patchState({ ActiveSection: 'chat', SelectedConversationId: conversationId });
+  }
+
+  /** Clears a staged Quick Summon composer draft once applied by `<mj-conversation-chat-area>`. */
+  public ClearPendingComposerDraft(): void {
+    if (this.Snapshot.PendingComposerDraft !== null) {
+      this.patchState({ PendingComposerDraft: null });
+    }
+  }
+
+  /** Clears a staged Quick Summon agent mention once applied by `<mj-conversation-chat-area>`. */
+  public ClearPendingComposerAgentMention(): void {
+    if (this.Snapshot.PendingComposerAgentMention !== null) {
+      this.patchState({ PendingComposerAgentMention: null });
+    }
+  }
+
+  /** Marks an active 1-click voice session request as ended/dismissed. */
+  public ClearVoiceSessionRequest(): void {
+    if (this.Snapshot.VoiceSessionRequested) {
+      this.patchState({ VoiceSessionRequested: false });
+    }
+  }
+
+  /** Surfaces an informative sign-in prompt when 1-click Talk is triggered while unauthenticated. */
+  public NotifySignInRequiredForVoice(agentName?: string | null): void {
+    const suffix = agentName ? ` with ${agentName}` : '';
+    this.patchState({
+      StatusMessage: `Sign in to your MemberJunction server to start a voice session${suffix}.`,
+      ErrorMessage: null,
+    });
   }
 
   /**
@@ -402,6 +459,16 @@ export class DesktopShellStateService implements OnDestroy {
       Entities: [],
       Artifacts: [],
       Conversations: [],
+      AvailableAgents: [],
+      SelectedAgentId: null,
+      SelectedAgentName: null,
+      RecentNotifications: [],
+      UnreadNotificationCount: 0,
+      VoiceSessionRequested: false,
+      ActiveVoiceAgentId: null,
+      ActiveVoiceAgentName: null,
+      PendingComposerDraft: null,
+      PendingComposerAgentMention: null,
       SelectedConversationId: null,
       SelectedDashboardCanEdit: false,
       SelectedEntityName: null,
@@ -557,8 +624,19 @@ export class DesktopShellStateService implements OnDestroy {
     const artifacts = artRes.status === 'fulfilled' && artRes.value.Success ? artRes.value.Results : [];
     const dashboards = safeReadPermissionConstrainedArray(() => dashboardEngine.Dashboards);
     const categories = safeReadPermissionConstrainedArray(() => dashboardEngine.DashboardCategories);
+    const rawAgents = safeReadPermissionConstrainedArray(() => aiEngine.Agents);
+    const availableAgents = mapCompanionAgents(rawAgents);
+    const rawNotifications = safeReadPermissionConstrainedArray(() => userInfoEngine.UserNotifications);
+    const recentNotifications = mapCompanionNotifications(rawNotifications);
+    const unreadNotificationCount = rawNotifications.filter((n) => Boolean(n.Unread)).length;
 
     const snap = this.Snapshot;
+    const selectedAgentId = snap.SelectedAgentId ?? availableAgents[0]?.Id ?? null;
+    const selectedAgentName =
+      snap.SelectedAgentName ??
+      (selectedAgentId ? availableAgents.find((a) => UUIDsEqual(a.Id, selectedAgentId))?.Name ?? null : null) ??
+      availableAgents[0]?.Name ??
+      null;
     const selectedDashboardId = snap.TearOffDashboardId ?? snap.SelectedDashboardId ?? dashboards[0]?.ID ?? null;
     const selectedEntityName = snap.SelectedEntityName ?? entities[0]?.Name ?? null;
     const normalizedRecordId = this.normalizeRecordId(selectedEntityName, snap.SelectedRecordId, provider);
@@ -575,7 +653,12 @@ export class DesktopShellStateService implements OnDestroy {
       Entities: entities,
       Artifacts: artifacts,
       Conversations: conversations,
-      SelectedConversationId: snap.SelectedConversationId ?? conversations[0]?.ID ?? null,
+      AvailableAgents: availableAgents,
+      SelectedAgentId: selectedAgentId,
+      SelectedAgentName: selectedAgentName,
+      RecentNotifications: recentNotifications,
+      UnreadNotificationCount: unreadNotificationCount,
+      SelectedConversationId: snap.PendingComposerDraft ? null : (snap.SelectedConversationId ?? conversations[0]?.ID ?? null),
       SelectedDashboardId: selectedDashboardId,
       SelectedDashboardCanEdit: canEditSelectedDashboard,
       SelectedEntityName: selectedEntityName,
@@ -652,30 +735,85 @@ export class DesktopShellStateService implements OnDestroy {
     );
     this.subscriptions.add(
       this.desktopIntegration.MainNavigate$.subscribe((nav) => {
-        const nextEntityName = nav.EntityName ?? this.Snapshot.SelectedEntityName;
-        const normalizedRecordId = nav.RecordKey
-          ? this.normalizeRecordId(nextEntityName, nav.RecordKey)
-          : undefined;
-        const nextDashboardId = nav.DashboardId ?? this.Snapshot.SelectedDashboardId;
-        this.patchState({
-          ActiveSection: nav.AppSlug ? 'app' : nav.Route,
-          ActiveAppSlug: nav.AppSlug ?? null,
-          ...(nav.ChatConversationId ? { SelectedConversationId: nav.ChatConversationId } : {}),
-          ...(nav.DashboardId
-            ? {
-                SelectedDashboardId: nav.DashboardId,
-                SelectedDashboardCanEdit: this.computeCanEditDashboard(
-                  nextDashboardId,
-                  this.graphqlProvider,
-                  this.Snapshot.CurrentUser
-                ),
-              }
-            : {}),
-          ...(nav.EntityName ? { SelectedEntityName: nav.EntityName } : {}),
-          ...(normalizedRecordId !== undefined ? { SelectedRecordId: normalizedRecordId } : {}),
-        });
+        this.applyMainNavigateEvent(nav);
       })
     );
+  }
+
+  private applyMainNavigateEvent(nav: DesktopShellNavigateEvent): void {
+    const snap = this.Snapshot;
+    const nextEntityName = nav.EntityName ?? snap.SelectedEntityName;
+    const normalizedRecordId = nav.RecordKey
+      ? this.normalizeRecordId(nextEntityName, nav.RecordKey)
+      : undefined;
+    const nextDashboardId = nav.DashboardId ?? snap.SelectedDashboardId;
+    const nextSection: DesktopWorkspaceSection = nav.VoiceSessionActive
+      ? 'livekit'
+      : nav.AppSlug
+        ? 'app'
+        : nav.Route;
+
+    const resolvedAgentId = nav.AgentId ?? snap.SelectedAgentId;
+    const resolvedAgentName =
+      nav.AgentName ??
+      (nav.AgentId ? snap.AvailableAgents.find((a) => UUIDsEqual(a.Id, nav.AgentId!))?.Name ?? null : null) ??
+      snap.SelectedAgentName;
+
+    const voicePatch: Partial<DesktopShellViewState> = nav.VoiceSessionActive
+      ? {
+          VoiceSessionRequested: true,
+          VoiceSessionRequestNonce: snap.VoiceSessionRequestNonce + 1,
+          SelectedAgentId: resolvedAgentId,
+          SelectedAgentName: resolvedAgentName,
+          ActiveVoiceAgentId: resolvedAgentId,
+          ActiveVoiceAgentName: resolvedAgentName,
+          ...(snap.ConnectionStatus !== 'connected'
+            ? {
+                StatusMessage: `Sign in to your MemberJunction server to start a voice session${
+                  resolvedAgentName ? ` with ${resolvedAgentName}` : ''
+                }.`,
+              }
+            : {}),
+        }
+      : {};
+
+    const promptText = nav.PromptText?.trim();
+    const promptPatch: Partial<DesktopShellViewState> =
+      !nav.VoiceSessionActive && promptText
+        ? {
+            SelectedConversationId: nav.ChatConversationId ?? null,
+            SelectedAgentId: resolvedAgentId,
+            SelectedAgentName: resolvedAgentName,
+            PendingComposerDraft: formatQuickSummonComposerDraft(promptText, nav.AgentName),
+            PendingComposerAgentMention: null,
+          }
+        : !nav.VoiceSessionActive && nav.Route === 'chat' && nav.AgentName
+          ? {
+              SelectedAgentId: resolvedAgentId,
+              SelectedAgentName: resolvedAgentName,
+              PendingComposerAgentMention: nav.AgentName,
+            }
+          : {};
+
+    this.patchState({
+      ActiveSection: nextSection,
+      ActiveAppSlug: nav.AppSlug ?? null,
+      ...(nav.ChatConversationId ? { SelectedConversationId: nav.ChatConversationId } : {}),
+      ...(nav.DashboardId
+        ? {
+            SelectedDashboardId: nav.DashboardId,
+            SelectedDashboardCanEdit: this.computeCanEditDashboard(
+              nextDashboardId,
+              this.graphqlProvider,
+              snap.CurrentUser
+            ),
+          }
+        : {}),
+      ...(nav.EntityName ? { SelectedEntityName: nav.EntityName } : {}),
+      ...(normalizedRecordId !== undefined ? { SelectedRecordId: normalizedRecordId } : {}),
+      ...voicePatch,
+      ...promptPatch,
+    });
   }
 
   private async handleAuthSessionChanged(event: DesktopBridgeAuthSessionChangedEvent): Promise<void> {
@@ -880,6 +1018,57 @@ function safeReadPermissionConstrainedArray<T>(reader: () => readonly T[] | unde
     }
     throw err;
   }
+}
+
+function mapCompanionAgents(
+  rawAgents: readonly { readonly ID?: string; readonly Name?: string | null; readonly Status?: string | null }[]
+): Array<{ readonly Id: string; readonly Name: string }> {
+  const out: Array<{ readonly Id: string; readonly Name: string }> = [];
+  for (const agent of rawAgents) {
+    const id = typeof agent.ID === 'string' ? agent.ID.trim() : '';
+    const name = typeof agent.Name === 'string' ? agent.Name.trim() : '';
+    const status = typeof agent.Status === 'string' ? agent.Status.trim().toLowerCase() : 'active';
+    if (!id || !name || status === 'disabled' || status === 'revoked') {
+      continue;
+    }
+    out.push({ Id: id, Name: name });
+  }
+  return out.sort((a, b) => a.Name.localeCompare(b.Name));
+}
+
+function mapCompanionNotifications(rawNotifications: readonly MJUserNotificationEntity[]): CompanionRecentItem[] {
+  const sorted = [...rawNotifications].sort((a, b) => {
+    const timeA = a.__mj_CreatedAt ? new Date(a.__mj_CreatedAt).getTime() : 0;
+    const timeB = b.__mj_CreatedAt ? new Date(b.__mj_CreatedAt).getTime() : 0;
+    return timeB - timeA;
+  });
+  return sorted.slice(0, MAX_COMPANION_NOTIFICATIONS).map((n) => {
+    const resourceType = n.ResourceType?.trim() || '';
+    const notificationType = n.NotificationType?.trim() || '';
+    const isApproval =
+      resourceType.toLowerCase().includes('approval') || notificationType.toLowerCase().includes('approval');
+    const isConversation = resourceType.toLowerCase().includes('conversation');
+    const title = n.Title?.trim() || n.Message?.trim() || 'Notification';
+    const subtitle = n.Title?.trim() && n.Message?.trim() ? n.Message.trim() : undefined;
+    const recordId = n.ResourceRecordID?.trim() || undefined;
+    return {
+      Id: n.ID,
+      Kind: isApproval ? 'approval' : 'notification',
+      Title: title,
+      ...(subtitle ? { Subtitle: subtitle } : {}),
+      ...(isConversation && recordId ? { ConversationId: recordId } : {}),
+      ...(!isConversation && resourceType && recordId ? { EntityName: resourceType, RecordKey: recordId } : {}),
+    };
+  });
+}
+
+function formatQuickSummonComposerDraft(promptText: string, agentName?: string): string {
+  const trimmedPrompt = promptText.trim();
+  const trimmedAgent = agentName?.trim();
+  if (!trimmedAgent || trimmedPrompt.startsWith('@')) {
+    return trimmedPrompt;
+  }
+  return `@${trimmedAgent} ${trimmedPrompt}`;
 }
 
 async function deleteMetadataIndexedDb(): Promise<void> {

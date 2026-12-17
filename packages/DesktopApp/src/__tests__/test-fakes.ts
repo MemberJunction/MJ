@@ -5,6 +5,8 @@
 
 import type { JsonValue } from '@memberjunction/interactive-component-types';
 import type {
+    DesktopMediaAccessStatus,
+    DesktopMediaPermissionKind,
     DesktopPlatform,
     DisplayBounds,
     ElectronAlwaysOnTopLevel,
@@ -22,7 +24,11 @@ import type {
     ElectronBrowserWindowFactory,
     ElectronBrowserWindowOptions,
     ElectronContextBridgeHost,
+    ElectronDesktopCapturerHost,
+    ElectronDesktopCapturerOptions,
     ElectronDisplay,
+    ElectronDisplayMediaGrant,
+    ElectronDisplayMediaRequestDetails,
     ElectronGlobalShortcutHost,
     ElectronIpcInvokeContext,
     ElectronIpcMainHost,
@@ -36,10 +42,14 @@ import type {
     ElectronRelaunchOptions,
     ElectronSafeStorageHost,
     ElectronScreenHost,
+    ElectronSessionPermissionRequest,
+    ElectronSessionPermissionsHost,
     ElectronShellExternalHost,
+    ElectronSystemPreferencesHost,
     ElectronTrayHost,
     ElectronTrayMenuItem,
     ElectronWindowEventName,
+    RawDesktopCaptureSource,
 } from '../contracts/electron-host.js';
 
 export class FakeElectronAppHost implements ElectronAppHost {
@@ -652,5 +662,75 @@ export class FakeIpcMainHost implements ElectronIpcMainHost {
         for (const listener of Array.from(this.listeners.get(channel) ?? [])) {
             listener(payload);
         }
+    }
+}
+
+export class FakeDesktopCapturerHost implements ElectronDesktopCapturerHost {
+    public Sources: RawDesktopCaptureSource[] = [];
+    public GetSourcesCalls: ElectronDesktopCapturerOptions[] = [];
+    public ShouldThrow = false;
+
+    public async GetSources(options: ElectronDesktopCapturerOptions): Promise<readonly RawDesktopCaptureSource[]> {
+        this.GetSourcesCalls.push(options);
+        if (this.ShouldThrow) {
+            throw new Error('Simulated desktopCapturer failure');
+        }
+        return this.Sources;
+    }
+}
+
+export class FakeSystemPreferencesHost implements ElectronSystemPreferencesHost {
+    public StatusByKind: Record<DesktopMediaPermissionKind, DesktopMediaAccessStatus> = {
+        microphone: 'not-determined',
+        camera: 'not-determined',
+        screen: 'not-determined',
+    };
+    public AskResultByKind: Record<'microphone' | 'camera', boolean> = {
+        microphone: true,
+        camera: true,
+    };
+    public AskCalls: Array<'microphone' | 'camera'> = [];
+
+    public GetMediaAccessStatus(kind: DesktopMediaPermissionKind): DesktopMediaAccessStatus {
+        return this.StatusByKind[kind];
+    }
+
+    public async AskForMediaAccess(kind: 'microphone' | 'camera'): Promise<boolean> {
+        this.AskCalls.push(kind);
+        const granted = this.AskResultByKind[kind];
+        this.StatusByKind[kind] = granted ? 'granted' : 'denied';
+        return granted;
+    }
+}
+
+export class FakeSessionPermissionsHost implements ElectronSessionPermissionsHost {
+    public PermissionRequestHandler: ((request: ElectronSessionPermissionRequest) => Promise<boolean> | boolean) | null =
+        null;
+    public PermissionCheckHandler: ((request: ElectronSessionPermissionRequest) => boolean) | null = null;
+    public DisplayMediaRequestHandler:
+        | ((request: ElectronDisplayMediaRequestDetails, respond: (grant: ElectronDisplayMediaGrant) => void) => Promise<void> | void)
+        | null = null;
+
+    public SetPermissionRequestHandler(
+        handler: ((request: ElectronSessionPermissionRequest) => Promise<boolean> | boolean) | null
+    ): void {
+        this.PermissionRequestHandler = handler;
+    }
+
+    public SetPermissionCheckHandler(
+        handler: ((request: ElectronSessionPermissionRequest) => boolean) | null
+    ): void {
+        this.PermissionCheckHandler = handler;
+    }
+
+    public SetDisplayMediaRequestHandler(
+        handler:
+            | ((
+                  request: ElectronDisplayMediaRequestDetails,
+                  respond: (grant: ElectronDisplayMediaGrant) => void
+              ) => Promise<void> | void)
+            | null
+    ): void {
+        this.DisplayMediaRequestHandler = handler;
     }
 }

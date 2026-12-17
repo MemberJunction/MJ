@@ -1,0 +1,597 @@
+import { Injectable, OnDestroy } from '@angular/core';
+import { BehaviorSubject, Subject } from 'rxjs';
+import type { JsonObject } from '@memberjunction/interactive-component-types';
+import type {
+  DesktopCaptureSourceDescriptor,
+  DesktopMediaAccessStatus,
+  DesktopMediaPermissionKind,
+  DesktopPlatform,
+  DesktopSystemPreferencesPane,
+} from '../../src/contracts/electron-host';
+import type {
+  CompanionRecentItem,
+  DesktopCompanionSummaryState,
+  RealtimeMiniBarActionType,
+  RealtimeMiniBarConnectionStatus,
+  RealtimeMiniBarState,
+} from '../../src/main/desktop-companion-windows';
+import type {
+  DesktopPreloadBridgeApi,
+  DesktopPreloadCompanionBridge,
+  DesktopPreloadMediaBridge,
+} from '../../src/preload/desktop-preload-bridge';
+
+/** Renderer-side view of an active display-media picker request pushed from Electron main. */
+export interface DesktopDisplayPickerRequest {
+  readonly RequestId: string;
+  readonly AudioRequested: boolean;
+  readonly Sources: readonly DesktopCaptureSourceDescriptor[];
+}
+
+/** Combined OS media permission snapshot surfaced to Desktop renderer UI. */
+export interface DesktopMediaPermissionsView {
+  readonly Platform: DesktopPlatform;
+  readonly Microphone: DesktopMediaAccessStatus;
+  readonly Camera: DesktopMediaAccessStatus;
+  readonly Screen: DesktopMediaAccessStatus;
+}
+
+const INITIAL_MINIBAR_STATE: RealtimeMiniBarState = {
+  Active: false,
+  Status: 'disconnected',
+  MicrophoneEnabled: true,
+  CameraEnabled: false,
+  ScreenShareEnabled: false,
+  AudioLevel: 0,
+  DesktopControlActive: false,
+  DesktopControlAvailable: true,
+};
+
+const INITIAL_SUMMARY_STATE: DesktopCompanionSummaryState = {
+  ConnectionStatus: 'disconnected',
+  AvailableAgents: [],
+  RecentThreads: [],
+  RecentNotifications: [],
+  UnreadNotificationCount: 0,
+};
+
+/**
+ * Strongly-typed Angular bridge over `window.mjDesktopBridge.Media` and
+ * `window.mjDesktopBridge.Companion` for the bundled Desktop renderer surfaces.
+ */
+@Injectable({
+  providedIn: 'root',
+})
+export class DesktopCompanionBridgeService implements OnDestroy {
+  private readonly displayPickerSubject = new BehaviorSubject<DesktopDisplayPickerRequest | null>(null);
+  private readonly miniBarStateSubject = new BehaviorSubject<RealtimeMiniBarState>(INITIAL_MINIBAR_STATE);
+  private readonly miniBarActionSubject = new Subject<RealtimeMiniBarActionType>();
+  private readonly summarySubject = new BehaviorSubject<DesktopCompanionSummaryState>(INITIAL_SUMMARY_STATE);
+  private readonly quickSummonSubject = new Subject<{ readonly VoiceSessionActive: boolean }>();
+  private readonly unsubscribers: Array<() => void> = [];
+  private listenersWired = false;
+
+  public get DisplayPickerRequest$() {
+    this.ensureListenersWired();
+    return this.displayPickerSubject.asObservable();
+  }
+
+  public get MiniBarState$() {
+    this.ensureListenersWired();
+    return this.miniBarStateSubject.asObservable();
+  }
+
+  public get MiniBarAction$() {
+    this.ensureListenersWired();
+    return this.miniBarActionSubject.asObservable();
+  }
+
+  public get CompanionSummary$() {
+    this.ensureListenersWired();
+    return this.summarySubject.asObservable();
+  }
+
+  public get QuickSummon$() {
+    this.ensureListenersWired();
+    return this.quickSummonSubject.asObservable();
+  }
+
+  public get CurrentMiniBarState(): RealtimeMiniBarState {
+    return this.miniBarStateSubject.value;
+  }
+
+  public get CurrentSummary(): DesktopCompanionSummaryState {
+    return this.summarySubject.value;
+  }
+
+  public get Platform(): DesktopPlatform {
+    return this.getFullBridge()?.Platform ?? 'linux';
+  }
+
+  public get IsAvailable(): boolean {
+    return this.getMediaBridge() !== null && this.getCompanionBridge() !== null;
+  }
+
+  public async GetPermissionStatus(kind: DesktopMediaPermissionKind): Promise<DesktopMediaAccessStatus> {
+    const media = this.getMediaBridge();
+    if (!media) {
+      return 'granted';
+    }
+    return media.GetPermissionStatus(kind);
+  }
+
+  public async GetAllPermissions(): Promise<DesktopMediaPermissionsView> {
+    const media = this.getMediaBridge();
+    if (!media) {
+      return { Platform: this.Platform, Microphone: 'granted', Camera: 'granted', Screen: 'granted' };
+    }
+    const raw = await media.GetAllPermissions();
+    return parsePermissionsView(raw, this.Platform);
+  }
+
+  public async AskForMediaAccess(kind: 'microphone' | 'camera'): Promise<boolean> {
+    const media = this.getMediaBridge();
+    if (!media) {
+      return true;
+    }
+    return media.AskForMediaAccess(kind);
+  }
+
+  public async OpenSystemPreferences(pane: DesktopSystemPreferencesPane): Promise<boolean> {
+    const media = this.getMediaBridge();
+    if (!media) {
+      return false;
+    }
+    return media.OpenSystemPreferences(pane);
+  }
+
+  public async ListDisplaySources(): Promise<readonly DesktopCaptureSourceDescriptor[]> {
+    const media = this.getMediaBridge();
+    if (!media) {
+      return [];
+    }
+    return media.ListDisplaySources();
+  }
+
+  public async SelectDisplaySource(
+    requestId: string,
+    sourceId: string,
+    includeAudio: boolean = false
+  ): Promise<boolean> {
+    this.displayPickerSubject.next(null);
+    const media = this.getMediaBridge();
+    if (!media) {
+      return false;
+    }
+    return media.SelectDisplaySource(requestId, sourceId, includeAudio);
+  }
+
+  public async CancelDisplaySelection(requestId: string): Promise<boolean> {
+    this.displayPickerSubject.next(null);
+    const media = this.getMediaBridge();
+    if (!media) {
+      return false;
+    }
+    return media.CancelDisplaySelection(requestId);
+  }
+
+  public async ToggleQuickSummon(voiceActive: boolean = false): Promise<boolean> {
+    const companion = this.getCompanionBridge();
+    if (!companion) {
+      return false;
+    }
+    return companion.ToggleQuickSummon(voiceActive);
+  }
+
+  public async HideQuickSummon(): Promise<void> {
+    const companion = this.getCompanionBridge();
+    if (companion) {
+      await companion.HideQuickSummon();
+    }
+  }
+
+  public async SubmitQuickSummon(payload: JsonObject): Promise<void> {
+    const companion = this.getCompanionBridge();
+    if (companion) {
+      await companion.SubmitQuickSummon(payload);
+    }
+  }
+
+  public async StartVoiceCall(payload?: { readonly AgentId?: string; readonly AgentName?: string }): Promise<void> {
+    const companion = this.getCompanionBridge();
+    if (!companion) {
+      return;
+    }
+    const body: JsonObject = {};
+    if (payload?.AgentId) {
+      body.AgentId = payload.AgentId;
+    }
+    if (payload?.AgentName) {
+      body.AgentName = payload.AgentName;
+    }
+    await companion.StartVoiceCall(body);
+  }
+
+  public async RefreshCompanionState(): Promise<void> {
+    this.ensureListenersWired();
+    const companion = this.getCompanionBridge();
+    if (!companion) {
+      return;
+    }
+    const stateObj = await companion.GetState();
+    const rawSummary = Reflect.get(stateObj, 'Summary');
+    if (isPlainRecord(rawSummary)) {
+      this.summarySubject.next(parseCompanionSummary(rawSummary));
+    }
+    const rawMiniBar = Reflect.get(stateObj, 'MiniBar');
+    if (isPlainRecord(rawMiniBar)) {
+      this.miniBarStateSubject.next(parseMiniBarState(rawMiniBar));
+    }
+  }
+
+  public async UpdateCompanionSummary(patch: JsonObject): Promise<void> {
+    const companion = this.getCompanionBridge();
+    if (!companion) {
+      return;
+    }
+    const res = await companion.UpdateSummary(patch);
+    if (isPlainRecord(res) && Reflect.get(res, 'ConnectionStatus') !== undefined) {
+      this.summarySubject.next(parseCompanionSummary(res));
+    }
+  }
+
+  public async ShowMiniBar(initialPatch?: JsonObject): Promise<void> {
+    const companion = this.getCompanionBridge();
+    if (!companion) {
+      return;
+    }
+    const res = await companion.ShowMiniBar(initialPatch ?? {});
+    if (isPlainRecord(res) && Reflect.get(res, 'Active') !== undefined) {
+      this.miniBarStateSubject.next(parseMiniBarState(res));
+    }
+  }
+
+  public async HideMiniBar(): Promise<void> {
+    const companion = this.getCompanionBridge();
+    if (companion) {
+      await companion.HideMiniBar();
+    }
+  }
+
+  public async UpdateMiniBarState(patch: JsonObject): Promise<void> {
+    const companion = this.getCompanionBridge();
+    if (!companion) {
+      return;
+    }
+    const res = await companion.UpdateMiniBarState(patch);
+    if (isPlainRecord(res) && Reflect.get(res, 'Active') !== undefined) {
+      this.miniBarStateSubject.next(parseMiniBarState(res));
+    }
+  }
+
+  public async SendMiniBarAction(action: RealtimeMiniBarActionType): Promise<void> {
+    const companion = this.getCompanionBridge();
+    if (!companion) {
+      return;
+    }
+    const res = await companion.SendMiniBarAction(action);
+    if (isPlainRecord(res) && Reflect.get(res, 'Active') !== undefined) {
+      this.miniBarStateSubject.next(parseMiniBarState(res));
+    }
+  }
+
+  public async OpenMainWindow(): Promise<void> {
+    const bridge = this.getFullBridge();
+    if (!bridge) {
+      return;
+    }
+    await bridge.Shell.EmitWidgetIntent('TrayOpenMainShell', {});
+  }
+
+  public async HideTrayPopover(): Promise<void> {
+    const bridge = this.getFullBridge();
+    if (!bridge) {
+      return;
+    }
+    await bridge.Shell.EmitWidgetIntent('TrayHidePopover', {});
+  }
+
+  public async UnpinDesktopWidget(placementId: string): Promise<void> {
+    const bridge = this.getFullBridge();
+    if (!bridge) {
+      return;
+    }
+    await bridge.Shell.UnpinDesktopWidget(placementId);
+  }
+
+  public async QuitApp(): Promise<void> {
+    const companion = this.getCompanionBridge();
+    if (companion) {
+      await companion.QuitApp();
+    }
+  }
+
+  public ngOnDestroy(): void {
+    for (const unsub of this.unsubscribers) {
+      unsub();
+    }
+    this.unsubscribers.length = 0;
+    this.listenersWired = false;
+    this.displayPickerSubject.complete();
+    this.miniBarStateSubject.complete();
+    this.miniBarActionSubject.complete();
+    this.summarySubject.complete();
+    this.quickSummonSubject.complete();
+  }
+
+  private ensureListenersWired(): void {
+    if (this.listenersWired) {
+      return;
+    }
+    const media = this.getMediaBridge();
+    const companion = this.getCompanionBridge();
+    if (!media && !companion) {
+      return;
+    }
+    this.listenersWired = true;
+    if (media) {
+      this.unsubscribers.push(
+        media.OnDisplayPickerRequested((payload) => {
+          const parsed = parseDisplayPickerRequest(payload);
+          if (parsed) {
+            this.displayPickerSubject.next(parsed);
+          }
+        })
+      );
+      if (typeof media.OnDisplayPickerDismissed === 'function') {
+        this.unsubscribers.push(
+          media.OnDisplayPickerDismissed((payload) => {
+            const dismissedId = Reflect.get(payload, 'RequestId');
+            const current = this.displayPickerSubject.value;
+            if (!current || typeof dismissedId !== 'string' || current.RequestId === dismissedId) {
+              this.displayPickerSubject.next(null);
+            }
+          })
+        );
+      }
+    }
+    if (companion) {
+      this.unsubscribers.push(
+        companion.OnMiniBarStateChanged((payload) => {
+          this.miniBarStateSubject.next(parseMiniBarState(payload));
+        }),
+        companion.OnMiniBarAction((action) => {
+          if (isValidMiniBarAction(action)) {
+            this.miniBarActionSubject.next(action);
+          }
+        }),
+        companion.OnQuickSummon((payload) => {
+          this.quickSummonSubject.next({
+            VoiceSessionActive: Reflect.get(payload, 'VoiceSessionActive') === true,
+          });
+        }),
+        companion.OnCompanionStateChanged((payload) => {
+          this.summarySubject.next(parseCompanionSummary(payload));
+        })
+      );
+    }
+  }
+
+  private getFullBridge(): DesktopPreloadBridgeApi | null {
+    if (typeof window === 'undefined') {
+      return null;
+    }
+    const candidate = Reflect.get(window, 'mjDesktopBridge');
+    if (typeof candidate !== 'object' || candidate === null) {
+      return null;
+    }
+    return candidate as DesktopPreloadBridgeApi;
+  }
+
+  private getMediaBridge(): DesktopPreloadMediaBridge | null {
+    const bridge = this.getFullBridge();
+    const media = bridge ? Reflect.get(bridge, 'Media') : null;
+    if (typeof media === 'object' && media !== null && typeof Reflect.get(media, 'GetAllPermissions') === 'function') {
+      return media as DesktopPreloadMediaBridge;
+    }
+    return null;
+  }
+
+  private getCompanionBridge(): DesktopPreloadCompanionBridge | null {
+    const bridge = this.getFullBridge();
+    const companion = bridge ? Reflect.get(bridge, 'Companion') : null;
+    if (typeof companion === 'object' && companion !== null && typeof Reflect.get(companion, 'GetState') === 'function') {
+      return companion as DesktopPreloadCompanionBridge;
+    }
+    return null;
+  }
+}
+
+function isPlainRecord(val: object | string | number | boolean | null | undefined): val is JsonObject {
+  return typeof val === 'object' && val !== null && !Array.isArray(val);
+}
+
+function readStatus(val: object | string | number | boolean | null | undefined): DesktopMediaAccessStatus {
+  if (
+    val === 'not-determined' ||
+    val === 'granted' ||
+    val === 'denied' ||
+    val === 'restricted' ||
+    val === 'unknown'
+  ) {
+    return val;
+  }
+  return 'unknown';
+}
+
+function parsePermissionsView(raw: JsonObject, fallbackPlatform: DesktopPlatform): DesktopMediaPermissionsView {
+  const plat = Reflect.get(raw, 'Platform');
+  const platform: DesktopPlatform = plat === 'darwin' || plat === 'win32' || plat === 'linux' ? plat : fallbackPlatform;
+  return {
+    Platform: platform,
+    Microphone: readStatus(Reflect.get(raw, 'Microphone')),
+    Camera: readStatus(Reflect.get(raw, 'Camera')),
+    Screen: readStatus(Reflect.get(raw, 'Screen')),
+  };
+}
+
+function parseDisplayPickerRequest(raw: JsonObject): DesktopDisplayPickerRequest | null {
+  const requestId = Reflect.get(raw, 'RequestId');
+  if (typeof requestId !== 'string' || !requestId.trim()) {
+    return null;
+  }
+  const rawSources = Reflect.get(raw, 'Sources');
+  const sources: DesktopCaptureSourceDescriptor[] = [];
+  if (Array.isArray(rawSources)) {
+    for (const item of rawSources) {
+      if (!isPlainRecord(item)) {
+        continue;
+      }
+      const id = Reflect.get(item, 'Id');
+      const name = Reflect.get(item, 'Name');
+      const kind = Reflect.get(item, 'Kind');
+      const thumb = Reflect.get(item, 'ThumbnailDataUrl');
+      const displayId = Reflect.get(item, 'DisplayId');
+      const appIcon = Reflect.get(item, 'AppIconDataUrl');
+      if (typeof id === 'string' && typeof name === 'string' && (kind === 'screen' || kind === 'window')) {
+        sources.push({
+          Id: id,
+          Name: name,
+          Kind: kind,
+          ThumbnailDataUrl: typeof thumb === 'string' ? thumb : '',
+          ...(typeof displayId === 'string' ? { DisplayId: displayId } : {}),
+          ...(typeof appIcon === 'string' ? { AppIconDataUrl: appIcon } : {}),
+        });
+      }
+    }
+  }
+  return {
+    RequestId: requestId.trim(),
+    AudioRequested: Reflect.get(raw, 'AudioRequested') === true,
+    Sources: sources,
+  };
+}
+
+function parseMiniBarState(raw: JsonObject): RealtimeMiniBarState {
+  const statusRaw = Reflect.get(raw, 'Status');
+  const status: RealtimeMiniBarConnectionStatus =
+    statusRaw === 'connecting' || statusRaw === 'connected' || statusRaw === 'reconnecting' || statusRaw === 'disconnected'
+      ? statusRaw
+      : 'disconnected';
+  const roomName = Reflect.get(raw, 'RoomName');
+  const agentName = Reflect.get(raw, 'AgentName');
+  const activeSpeaker = Reflect.get(raw, 'ActiveSpeakerName');
+  const audioLevel = Reflect.get(raw, 'AudioLevel');
+  const startedAt = Reflect.get(raw, 'StartedAtEpochMs');
+  return {
+    Active: Reflect.get(raw, 'Active') === true,
+    Status: status,
+    ...(typeof roomName === 'string' ? { RoomName: roomName } : {}),
+    ...(typeof agentName === 'string' ? { AgentName: agentName } : {}),
+    MicrophoneEnabled: Reflect.get(raw, 'MicrophoneEnabled') !== false,
+    CameraEnabled: Reflect.get(raw, 'CameraEnabled') === true,
+    ScreenShareEnabled: Reflect.get(raw, 'ScreenShareEnabled') === true,
+    ...(typeof activeSpeaker === 'string' ? { ActiveSpeakerName: activeSpeaker } : {}),
+    AudioLevel: typeof audioLevel === 'number' && Number.isFinite(audioLevel) ? audioLevel : 0,
+    DesktopControlActive: Reflect.get(raw, 'DesktopControlActive') === true,
+    DesktopControlAvailable: Reflect.get(raw, 'DesktopControlAvailable') !== false,
+    ...(typeof startedAt === 'number' && Number.isFinite(startedAt) ? { StartedAtEpochMs: startedAt } : {}),
+  };
+}
+
+function parseCompanionSummary(raw: JsonObject): DesktopCompanionSummaryState {
+  const connRaw = Reflect.get(raw, 'ConnectionStatus');
+  const connectionStatus: DesktopCompanionSummaryState['ConnectionStatus'] =
+    connRaw === 'disconnected' ||
+    connRaw === 'discovering' ||
+    connRaw === 'connecting' ||
+    connRaw === 'connected' ||
+    connRaw === 'offline'
+      ? connRaw
+      : 'disconnected';
+  const themeRaw = Reflect.get(raw, 'Theme');
+  const theme: 'light' | 'dark' | undefined = themeRaw === 'light' || themeRaw === 'dark' ? themeRaw : undefined;
+  const serverUrl = Reflect.get(raw, 'ServerUrl');
+  const userName = Reflect.get(raw, 'UserName');
+  const selectedAgentId = Reflect.get(raw, 'SelectedAgentId');
+  const selectedAgentName = Reflect.get(raw, 'SelectedAgentName');
+  const unread = Reflect.get(raw, 'UnreadNotificationCount');
+  return {
+    ConnectionStatus: connectionStatus,
+    ...(theme ? { Theme: theme } : {}),
+    ...(typeof serverUrl === 'string' ? { ServerUrl: serverUrl } : {}),
+    ...(typeof userName === 'string' ? { UserName: userName } : {}),
+    ...(typeof selectedAgentId === 'string' ? { SelectedAgentId: selectedAgentId } : {}),
+    ...(typeof selectedAgentName === 'string' ? { SelectedAgentName: selectedAgentName } : {}),
+    AvailableAgents: parseAgents(Reflect.get(raw, 'AvailableAgents')),
+    RecentThreads: parseRecentItems(Reflect.get(raw, 'RecentThreads')),
+    RecentNotifications: parseRecentItems(Reflect.get(raw, 'RecentNotifications')),
+    UnreadNotificationCount: typeof unread === 'number' && Number.isFinite(unread) ? unread : 0,
+  };
+}
+
+function parseAgents(raw: object | string | number | boolean | null | undefined): Array<{ Id: string; Name: string }> {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const out: Array<{ Id: string; Name: string }> = [];
+  for (const item of raw) {
+    if (!isPlainRecord(item)) {
+      continue;
+    }
+    const id = Reflect.get(item, 'Id');
+    const name = Reflect.get(item, 'Name');
+    if (typeof id === 'string' && typeof name === 'string') {
+      out.push({ Id: id, Name: name });
+    }
+  }
+  return out;
+}
+
+function parseRecentItems(raw: object | string | number | boolean | null | undefined): CompanionRecentItem[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const out: CompanionRecentItem[] = [];
+  for (const item of raw) {
+    if (!isPlainRecord(item)) {
+      continue;
+    }
+    const id = Reflect.get(item, 'Id');
+    const kind = Reflect.get(item, 'Kind');
+    const title = Reflect.get(item, 'Title');
+    const subtitle = Reflect.get(item, 'Subtitle');
+    const entityName = Reflect.get(item, 'EntityName');
+    const recordKey = Reflect.get(item, 'RecordKey');
+    const conversationId = Reflect.get(item, 'ConversationId');
+    const deepLinkUrl = Reflect.get(item, 'DeepLinkUrl');
+    if (
+      typeof id === 'string' &&
+      typeof title === 'string' &&
+      (kind === 'thread' || kind === 'record' || kind === 'notification' || kind === 'approval')
+    ) {
+      out.push({
+        Id: id,
+        Kind: kind,
+        Title: title,
+        ...(typeof subtitle === 'string' ? { Subtitle: subtitle } : {}),
+        ...(typeof entityName === 'string' ? { EntityName: entityName } : {}),
+        ...(typeof recordKey === 'string' ? { RecordKey: recordKey } : {}),
+        ...(typeof conversationId === 'string' ? { ConversationId: conversationId } : {}),
+        ...(typeof deepLinkUrl === 'string' ? { DeepLinkUrl: deepLinkUrl } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+function isValidMiniBarAction(action: string): action is RealtimeMiniBarActionType {
+  return (
+    action === 'toggle-mic' ||
+    action === 'toggle-camera' ||
+    action === 'toggle-screen-share' ||
+    action === 'toggle-desktop-control' ||
+    action === 'expand-main' ||
+    action === 'hang-up'
+  );
+}

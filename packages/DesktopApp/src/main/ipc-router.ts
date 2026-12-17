@@ -33,6 +33,9 @@ import {
 import {
     IsDisplayBounds,
     SerializeDisplayBounds,
+    type DesktopCaptureSourceDescriptor,
+    type DesktopMediaPermissionKind,
+    type DesktopSystemPreferencesPane,
     type DisplayBounds,
     type ElectronBrowserWindow,
     type ElectronIpcInvokeContext,
@@ -44,7 +47,22 @@ import {
     ValidateIpcChannel,
     type DesktopIpcChannel,
 } from '../preload/desktop-preload-bridge.js';
-import type { DesktopAppShell, DesktopNavigationState, TearOffDashboardOptions } from './desktop-app-shell.js';
+import type { DesktopAppShell, DesktopNavigationState, QuickSummonSubmitPayload, TearOffDashboardOptions } from './desktop-app-shell.js';
+import {
+    SerializeCompanionSummaryState,
+    SerializeRealtimeMiniBarState,
+    type CompanionRecentItem,
+    type DesktopCompanionSummaryState,
+    type DesktopRealtimeMiniBarController,
+    type RealtimeMiniBarActionType,
+    type RealtimeMiniBarConnectionStatus,
+    type RealtimeMiniBarState,
+} from './desktop-companion-windows.js';
+import type {
+    DesktopDisplayPickerDismissedPayload,
+    DesktopDisplayPickerRequestPayload,
+    DesktopMediaPermissionsManager,
+} from './desktop-media-permissions.js';
 import type { DesktopNotetakerController, DesktopNotetakerStateSnapshot } from './notetaker-capture-controller.js';
 import {
     ParseMjDeepLink,
@@ -103,6 +121,24 @@ export const DESKTOP_INVOKE_IPC_CHANNELS: readonly DesktopIpcChannel[] = Object.
     DESKTOP_IPC_CHANNELS.NotetakerToggleScratchpadHud,
     DESKTOP_IPC_CHANNELS.NotetakerAddScratchpadAnchor,
     DESKTOP_IPC_CHANNELS.NotetakerStopCapture,
+    DESKTOP_IPC_CHANNELS.MediaGetPermissionStatus,
+    DESKTOP_IPC_CHANNELS.MediaGetAllPermissions,
+    DESKTOP_IPC_CHANNELS.MediaAskPermission,
+    DESKTOP_IPC_CHANNELS.MediaOpenSystemPreferences,
+    DESKTOP_IPC_CHANNELS.MediaListDisplaySources,
+    DESKTOP_IPC_CHANNELS.MediaSelectDisplaySource,
+    DESKTOP_IPC_CHANNELS.MediaCancelDisplaySelection,
+    DESKTOP_IPC_CHANNELS.CompanionToggleQuickSummon,
+    DESKTOP_IPC_CHANNELS.CompanionHideQuickSummon,
+    DESKTOP_IPC_CHANNELS.CompanionSubmitQuickSummon,
+    DESKTOP_IPC_CHANNELS.CompanionStartVoiceCall,
+    DESKTOP_IPC_CHANNELS.CompanionGetState,
+    DESKTOP_IPC_CHANNELS.CompanionUpdateSummary,
+    DESKTOP_IPC_CHANNELS.CompanionShowMiniBar,
+    DESKTOP_IPC_CHANNELS.CompanionHideMiniBar,
+    DESKTOP_IPC_CHANNELS.CompanionUpdateMiniBarState,
+    DESKTOP_IPC_CHANNELS.CompanionMiniBarAction,
+    DESKTOP_IPC_CHANNELS.CompanionQuitApp,
 ]);
 
 /** Allowlisted main-to-renderer event push channels emitted to trusted desktop windows. */
@@ -113,6 +149,12 @@ export const DESKTOP_EVENT_IPC_CHANNELS: readonly DesktopIpcChannel[] = Object.f
     DESKTOP_IPC_CHANNELS.DeepLinkReceived,
     DESKTOP_IPC_CHANNELS.ShellNavigateEvent,
     DESKTOP_IPC_CHANNELS.NotetakerStateChanged,
+    DESKTOP_IPC_CHANNELS.MediaDisplayPickerRequested,
+    DESKTOP_IPC_CHANNELS.MediaDisplayPickerDismissed,
+    DESKTOP_IPC_CHANNELS.CompanionMiniBarStateChanged,
+    DESKTOP_IPC_CHANNELS.CompanionMiniBarActionEvent,
+    DESKTOP_IPC_CHANNELS.CompanionQuickSummonEvent,
+    DESKTOP_IPC_CHANNELS.CompanionStateChanged,
 ]);
 
 const INVOKE_CHANNEL_SET: ReadonlySet<string> = new Set(DESKTOP_INVOKE_IPC_CHANNELS);
@@ -127,6 +169,8 @@ export interface DesktopIpcRouterOptions {
     readonly DeepLinkRouter: DesktopDeepLinkRouter;
     readonly TrayController: DesktopTrayController;
     readonly PinnedWidgetsManager: PinnedDesktopWidgetsManager;
+    readonly MiniBarController?: DesktopRealtimeMiniBarController;
+    readonly MediaPermissionsManager?: DesktopMediaPermissionsManager;
     readonly NotetakerController?: DesktopNotetakerController;
     readonly OnWidgetIntent?: (intentName: string, payload: JsonObject) => Promise<JsonValue | void> | JsonValue | void;
     readonly BroadcastToWindows?: (channel: DesktopIpcChannel, payload: JsonValue) => void;
@@ -148,6 +192,11 @@ export interface DesktopIpcRouterHandle {
     EmitNotificationAction(event: DesktopNotificationActionEvent): void;
     EmitDeepLinkReceived(url: string): void;
     EmitNotetakerStateChanged(snapshot: DesktopNotetakerStateSnapshot): void;
+    EmitDisplayPickerRequested(request: DesktopDisplayPickerRequestPayload): void;
+    EmitDisplayPickerDismissed(event: DesktopDisplayPickerDismissedPayload): void;
+    EmitMiniBarStateChanged(state: RealtimeMiniBarState): void;
+    EmitMiniBarAction(action: RealtimeMiniBarActionType): void;
+    EmitCompanionStateChanged(summary: DesktopCompanionSummaryState): void;
     Dispose(): void;
 }
 
@@ -220,6 +269,56 @@ export function RegisterDesktopIpcHandlers(options: DesktopIpcRouterOptions): De
         }
     };
 
+    const emitDisplayPickerRequested = (request: DesktopDisplayPickerRequestPayload): void => {
+        if (disposed) {
+            return;
+        }
+        const payload: JsonObject = {
+            RequestId: request.RequestId,
+            AudioRequested: request.AudioRequested,
+            Sources: request.Sources.map(serializeCaptureSourceDescriptor),
+        };
+        const mainWin = options.AppShell.MainWindow;
+        if (mainWin) {
+            mainWin.Show();
+            mainWin.Focus();
+            mainWin.Send(DESKTOP_IPC_CHANNELS.MediaDisplayPickerRequested, payload);
+            return;
+        }
+        void options.AppShell.EnsureMainWindow().then((win) => {
+            if (!disposed && !win.IsDestroyed()) {
+                win.Send(DESKTOP_IPC_CHANNELS.MediaDisplayPickerRequested, payload);
+            }
+        });
+    };
+
+    const emitDisplayPickerDismissed = (event: DesktopDisplayPickerDismissedPayload): void => {
+        if (!disposed) {
+            broadcast(DESKTOP_IPC_CHANNELS.MediaDisplayPickerDismissed, {
+                RequestId: event.RequestId,
+                Reason: event.Reason,
+            });
+        }
+    };
+
+    const emitMiniBarStateChanged = (state: RealtimeMiniBarState): void => {
+        if (!disposed) {
+            broadcast(DESKTOP_IPC_CHANNELS.CompanionMiniBarStateChanged, SerializeRealtimeMiniBarState(state));
+        }
+    };
+
+    const emitMiniBarAction = (action: RealtimeMiniBarActionType): void => {
+        if (!disposed) {
+            broadcast(DESKTOP_IPC_CHANNELS.CompanionMiniBarActionEvent, action);
+        }
+    };
+
+    const emitCompanionStateChanged = (summary: DesktopCompanionSummaryState): void => {
+        if (!disposed) {
+            broadcast(DESKTOP_IPC_CHANNELS.CompanionStateChanged, SerializeCompanionSummaryState(summary));
+        }
+    };
+
     const unsubUpdate = options.UpdateAdapter.Subscribe(emitUpdateSnapshot);
 
     return {
@@ -250,6 +349,11 @@ export function RegisterDesktopIpcHandlers(options: DesktopIpcRouterOptions): De
         EmitNotificationAction: emitNotificationAction,
         EmitDeepLinkReceived: emitDeepLinkReceived,
         EmitNotetakerStateChanged: emitNotetakerStateChanged,
+        EmitDisplayPickerRequested: emitDisplayPickerRequested,
+        EmitDisplayPickerDismissed: emitDisplayPickerDismissed,
+        EmitMiniBarStateChanged: emitMiniBarStateChanged,
+        EmitMiniBarAction: emitMiniBarAction,
+        EmitCompanionStateChanged: emitCompanionStateChanged,
         Dispose: (): void => {
             if (disposed) {
                 return;
@@ -404,7 +508,149 @@ function buildInvokeHandlerMap(options: DesktopIpcRouterOptions): Map<DesktopIpc
         return options.NotetakerController.GetSerializableState();
     });
 
+    registerMediaIpcHandlers(handlers, options);
+    registerCompanionIpcHandlers(handlers, options);
+
     return handlers;
+}
+
+function registerMediaIpcHandlers(
+    handlers: Map<DesktopIpcChannel, DesktopIpcInvokeHandler>,
+    options: DesktopIpcRouterOptions
+): void {
+    handlers.set(DESKTOP_IPC_CHANNELS.MediaGetPermissionStatus, (payload) => {
+        const kind = parseMediaPermissionKind(payload);
+        return options.MediaPermissionsManager?.GetMediaAccessStatus(kind) ?? 'unknown';
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.MediaGetAllPermissions, (payload) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.MediaGetAllPermissions);
+        const snap = options.MediaPermissionsManager?.GetAllMediaPermissions();
+        return snap
+            ? {
+                  Platform: snap.Platform,
+                  Microphone: snap.Microphone,
+                  Camera: snap.Camera,
+                  Screen: snap.Screen,
+              }
+            : { Platform: 'linux', Microphone: 'unknown', Camera: 'unknown', Screen: 'unknown' };
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.MediaAskPermission, async (payload) => {
+        const kind = parseAskMediaPermissionKind(payload);
+        if (!options.MediaPermissionsManager) {
+            return false;
+        }
+        return options.MediaPermissionsManager.AskForMediaAccess(kind);
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.MediaOpenSystemPreferences, async (payload) => {
+        const pane = parseSystemPreferencesPane(payload);
+        if (!options.MediaPermissionsManager) {
+            return false;
+        }
+        return options.MediaPermissionsManager.OpenSystemPreferences(pane);
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.MediaListDisplaySources, async (payload) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.MediaListDisplaySources);
+        if (!options.MediaPermissionsManager) {
+            return [];
+        }
+        const sources = await options.MediaPermissionsManager.ListDisplaySources();
+        return sources.map(serializeCaptureSourceDescriptor);
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.MediaSelectDisplaySource, (payload) => {
+        if (!options.MediaPermissionsManager) {
+            throw new DesktopSecurityError('MediaPermissionsManager is not configured on this desktop shell.');
+        }
+        const parsed = parseSelectDisplaySourcePayload(payload);
+        return options.MediaPermissionsManager.ResolveDisplaySelection(
+            parsed.RequestId,
+            parsed.SourceId,
+            parsed.IncludeAudio
+        );
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.MediaCancelDisplaySelection, (payload) => {
+        const requestId = expectNonEmptyString(payload, 'RequestId');
+        return options.MediaPermissionsManager?.CancelDisplaySelection(requestId) ?? false;
+    });
+}
+
+function registerCompanionIpcHandlers(
+    handlers: Map<DesktopIpcChannel, DesktopIpcInvokeHandler>,
+    options: DesktopIpcRouterOptions
+): void {
+    const broadcast =
+        options.BroadcastToWindows ?? ((ch, payload) => broadcastToShellWindows(options.AppShell, ch, payload));
+
+    handlers.set(DESKTOP_IPC_CHANNELS.CompanionToggleQuickSummon, async (payload) => {
+        const voiceActive =
+            IsPlainObject(payload) && typeof Reflect.get(payload, 'VoiceSessionActive') === 'boolean'
+                ? Boolean(Reflect.get(payload, 'VoiceSessionActive'))
+                : false;
+        const win = await options.AppShell.ToggleQuickSummon(voiceActive);
+        return win.IsVisible();
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.CompanionHideQuickSummon, (payload) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.CompanionHideQuickSummon);
+        options.AppShell.HideQuickSummon();
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.CompanionSubmitQuickSummon, async (payload) => {
+        await options.AppShell.SubmitQuickSummon(parseQuickSummonSubmitPayload(payload));
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.CompanionStartVoiceCall, async (payload) => {
+        const parsed = parseStartVoiceCallPayload(payload);
+        await options.AppShell.StartVoiceCall(parsed);
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.CompanionGetState, (payload) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.CompanionGetState);
+        const summary = options.MiniBarController?.CompanionSummary;
+        const miniBar = options.MiniBarController?.CurrentState;
+        return {
+            ...(summary ? { Summary: SerializeCompanionSummaryState(summary) } : {}),
+            ...(miniBar ? { MiniBar: SerializeRealtimeMiniBarState(miniBar) } : {}),
+            UnreadBadgeCount: options.NotificationManager.UnreadBadgeCount,
+        };
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.CompanionUpdateSummary, (payload) => {
+        const patch = parseCompanionSummaryPatch(payload);
+        if (!options.MiniBarController) {
+            return {};
+        }
+        const updated = options.MiniBarController.UpdateCompanionSummary(patch);
+        const serialized = SerializeCompanionSummaryState(updated);
+        broadcast(DESKTOP_IPC_CHANNELS.CompanionStateChanged, serialized);
+        return serialized;
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.CompanionShowMiniBar, async (payload) => {
+        if (!options.MiniBarController) {
+            throw new DesktopSecurityError('MiniBarController is not configured on this desktop shell.');
+        }
+        const patch = parseMiniBarStatePatch(payload);
+        await options.MiniBarController.Show(patch);
+        return SerializeRealtimeMiniBarState(options.MiniBarController.CurrentState);
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.CompanionHideMiniBar, (payload) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.CompanionHideMiniBar);
+        options.MiniBarController?.Hide();
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.CompanionUpdateMiniBarState, async (payload) => {
+        if (!options.MiniBarController) {
+            throw new DesktopSecurityError('MiniBarController is not configured on this desktop shell.');
+        }
+        const patch = parseMiniBarStatePatch(payload);
+        const updated = await options.MiniBarController.UpdateState(patch);
+        return SerializeRealtimeMiniBarState(updated);
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.CompanionMiniBarAction, async (payload) => {
+        if (!options.MiniBarController) {
+            throw new DesktopSecurityError('MiniBarController is not configured on this desktop shell.');
+        }
+        const action = parseMiniBarAction(payload);
+        const updated = await options.MiniBarController.DispatchAction(action);
+        return SerializeRealtimeMiniBarState(updated);
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.CompanionQuitApp, (payload) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.CompanionQuitApp);
+        options.AppShell.QuitApp();
+    });
 }
 
 async function dispatchWidgetIntent(
@@ -468,6 +714,12 @@ function broadcastToShellWindows(shell: DesktopAppShell, channel: DesktopIpcChan
     }
     if (shell.QuickSummonWindow) {
         targets.push(shell.QuickSummonWindow);
+    }
+    if (shell.TrayPopoverWindow) {
+        targets.push(shell.TrayPopoverWindow);
+    }
+    if (shell.MiniBarWindow) {
+        targets.push(shell.MiniBarWindow);
     }
     for (const win of shell.OpenDashboardWindows.values()) {
         if (!win.IsDestroyed()) {
@@ -931,6 +1183,273 @@ function serializeNotificationActionEvent(event: DesktopNotificationActionEvent)
         out.ActionItem = itemObj;
     }
     return out;
+}
+
+function serializeCaptureSourceDescriptor(source: DesktopCaptureSourceDescriptor): JsonObject {
+    const out: JsonObject = {
+        Id: source.Id,
+        Name: source.Name,
+        Kind: source.Kind,
+        ThumbnailDataUrl: source.ThumbnailDataUrl,
+    };
+    if (source.DisplayId !== undefined) {
+        out.DisplayId = source.DisplayId;
+    }
+    if (source.AppIconDataUrl !== undefined) {
+        out.AppIconDataUrl = source.AppIconDataUrl;
+    }
+    return out;
+}
+
+function parseMediaPermissionKind(value: RuntimeValue): DesktopMediaPermissionKind {
+    if (value === 'microphone' || value === 'camera' || value === 'screen') {
+        return value;
+    }
+    throw new DesktopSecurityError('Invalid IPC payload: MediaPermissionKind must be microphone, camera, or screen.');
+}
+
+function parseAskMediaPermissionKind(value: RuntimeValue): 'microphone' | 'camera' {
+    if (value === 'microphone' || value === 'camera') {
+        return value;
+    }
+    throw new DesktopSecurityError('Invalid IPC payload: AskForMediaAccess only supports microphone or camera.');
+}
+
+function parseSystemPreferencesPane(value: RuntimeValue): DesktopSystemPreferencesPane {
+    if (value === 'screen' || value === 'accessibility' || value === 'microphone' || value === 'camera') {
+        return value;
+    }
+    throw new DesktopSecurityError(
+        'Invalid IPC payload: SystemPreferencesPane must be screen, accessibility, microphone, or camera.'
+    );
+}
+
+function parseSelectDisplaySourcePayload(
+    payload: RuntimeValue
+): { readonly RequestId: string; readonly SourceId: string; readonly IncludeAudio: boolean } {
+    if (!IsPlainObject(payload)) {
+        throw new DesktopSecurityError('Invalid IPC payload: MediaSelectDisplaySource requires an object.');
+    }
+    return {
+        RequestId: expectNonEmptyString(Reflect.get(payload, 'RequestId'), 'RequestId'),
+        SourceId: expectNonEmptyString(Reflect.get(payload, 'SourceId'), 'SourceId'),
+        IncludeAudio: expectOptionalBoolean(payload, 'IncludeAudio', 'IncludeAudio') ?? false,
+    };
+}
+
+function parseQuickSummonSubmitPayload(payload: RuntimeValue): QuickSummonSubmitPayload {
+    if (!IsPlainObject(payload)) {
+        throw new DesktopSecurityError('Invalid IPC payload: CompanionSubmitQuickSummon requires an object.');
+    }
+    const routeRaw = Reflect.get(payload, 'Route');
+    const route = routeRaw === undefined ? undefined : parsePrimaryRoute(routeRaw);
+    return {
+        PromptText: expectOptionalString(payload, 'PromptText', 'PromptText'),
+        AgentId: expectOptionalString(payload, 'AgentId', 'AgentId'),
+        AgentName: expectOptionalString(payload, 'AgentName', 'AgentName'),
+        StartVoice: expectOptionalBoolean(payload, 'StartVoice', 'StartVoice'),
+        ConversationId: expectOptionalString(payload, 'ConversationId', 'ConversationId'),
+        EntityName: expectOptionalString(payload, 'EntityName', 'EntityName'),
+        RecordKey: expectOptionalString(payload, 'RecordKey', 'RecordKey'),
+        ...(route ? { Route: route } : {}),
+    };
+}
+
+function parseStartVoiceCallPayload(
+    payload: RuntimeValue
+): { readonly AgentId?: string; readonly AgentName?: string } {
+    if (payload === undefined || payload === null) {
+        return {};
+    }
+    if (!IsPlainObject(payload)) {
+        throw new DesktopSecurityError('Invalid IPC payload: CompanionStartVoiceCall requires an object.');
+    }
+    return {
+        AgentId: expectOptionalString(payload, 'AgentId', 'AgentId'),
+        AgentName: expectOptionalString(payload, 'AgentName', 'AgentName'),
+    };
+}
+
+function parseMiniBarStatus(value: RuntimeValue): RealtimeMiniBarConnectionStatus | undefined {
+    if (value === undefined) {
+        return undefined;
+    }
+    if (value === 'connecting' || value === 'connected' || value === 'reconnecting' || value === 'disconnected') {
+        return value;
+    }
+    throw new DesktopSecurityError(
+        'Invalid IPC payload: MiniBar Status must be connecting, connected, reconnecting, or disconnected.'
+    );
+}
+
+function parseMiniBarStatePatch(payload: RuntimeValue): Partial<RealtimeMiniBarState> {
+    if (payload === undefined || payload === null) {
+        return {};
+    }
+    if (!IsPlainObject(payload)) {
+        throw new DesktopSecurityError('Invalid IPC payload: MiniBar state update requires an object.');
+    }
+    const audioLevel = Reflect.get(payload, 'AudioLevel');
+    if (audioLevel !== undefined && (typeof audioLevel !== 'number' || !Number.isFinite(audioLevel))) {
+        throw new DesktopSecurityError('Invalid IPC payload: "AudioLevel" must be a finite number.');
+    }
+    const startedAt = Reflect.get(payload, 'StartedAtEpochMs');
+    if (startedAt !== undefined && (typeof startedAt !== 'number' || !Number.isFinite(startedAt) || startedAt < 0)) {
+        throw new DesktopSecurityError('Invalid IPC payload: "StartedAtEpochMs" must be a non-negative finite number.');
+    }
+    const status = parseMiniBarStatus(Reflect.get(payload, 'Status'));
+    return {
+        ...(expectOptionalBoolean(payload, 'Active', 'Active') !== undefined
+            ? { Active: expectOptionalBoolean(payload, 'Active', 'Active') }
+            : {}),
+        ...(status ? { Status: status } : {}),
+        ...(expectOptionalString(payload, 'RoomName', 'RoomName') !== undefined
+            ? { RoomName: expectOptionalString(payload, 'RoomName', 'RoomName') }
+            : {}),
+        ...(expectOptionalString(payload, 'AgentName', 'AgentName') !== undefined
+            ? { AgentName: expectOptionalString(payload, 'AgentName', 'AgentName') }
+            : {}),
+        ...(expectOptionalBoolean(payload, 'MicrophoneEnabled', 'MicrophoneEnabled') !== undefined
+            ? { MicrophoneEnabled: expectOptionalBoolean(payload, 'MicrophoneEnabled', 'MicrophoneEnabled') }
+            : {}),
+        ...(expectOptionalBoolean(payload, 'CameraEnabled', 'CameraEnabled') !== undefined
+            ? { CameraEnabled: expectOptionalBoolean(payload, 'CameraEnabled', 'CameraEnabled') }
+            : {}),
+        ...(expectOptionalBoolean(payload, 'ScreenShareEnabled', 'ScreenShareEnabled') !== undefined
+            ? { ScreenShareEnabled: expectOptionalBoolean(payload, 'ScreenShareEnabled', 'ScreenShareEnabled') }
+            : {}),
+        ...(expectOptionalString(payload, 'ActiveSpeakerName', 'ActiveSpeakerName') !== undefined
+            ? { ActiveSpeakerName: expectOptionalString(payload, 'ActiveSpeakerName', 'ActiveSpeakerName') }
+            : {}),
+        ...(typeof audioLevel === 'number' ? { AudioLevel: audioLevel } : {}),
+        ...(expectOptionalBoolean(payload, 'DesktopControlActive', 'DesktopControlActive') !== undefined
+            ? { DesktopControlActive: expectOptionalBoolean(payload, 'DesktopControlActive', 'DesktopControlActive') }
+            : {}),
+        ...(expectOptionalBoolean(payload, 'DesktopControlAvailable', 'DesktopControlAvailable') !== undefined
+            ? {
+                  DesktopControlAvailable: expectOptionalBoolean(
+                      payload,
+                      'DesktopControlAvailable',
+                      'DesktopControlAvailable'
+                  ),
+              }
+            : {}),
+        ...(typeof startedAt === 'number' ? { StartedAtEpochMs: startedAt } : {}),
+    };
+}
+
+function parseMiniBarAction(payload: RuntimeValue): RealtimeMiniBarActionType {
+    if (
+        payload === 'toggle-mic' ||
+        payload === 'toggle-camera' ||
+        payload === 'toggle-screen-share' ||
+        payload === 'toggle-desktop-control' ||
+        payload === 'expand-main' ||
+        payload === 'hang-up'
+    ) {
+        return payload;
+    }
+    throw new DesktopSecurityError(`Invalid IPC payload: unsupported MiniBar action "${String(payload)}".`);
+}
+
+function parseCompanionSummaryPatch(payload: RuntimeValue): Partial<DesktopCompanionSummaryState> {
+    if (!IsPlainObject(payload)) {
+        throw new DesktopSecurityError('Invalid IPC payload: CompanionUpdateSummary requires an object.');
+    }
+    const connRaw = Reflect.get(payload, 'ConnectionStatus');
+    let connectionStatus: DesktopCompanionSummaryState['ConnectionStatus'] | undefined;
+    if (connRaw !== undefined) {
+        if (
+            connRaw === 'disconnected' ||
+            connRaw === 'discovering' ||
+            connRaw === 'connecting' ||
+            connRaw === 'connected' ||
+            connRaw === 'offline'
+        ) {
+            connectionStatus = connRaw;
+        } else {
+            throw new DesktopSecurityError('Invalid IPC payload: invalid ConnectionStatus.');
+        }
+    }
+    const themeRaw = Reflect.get(payload, 'Theme');
+    let theme: 'light' | 'dark' | undefined;
+    if (themeRaw !== undefined) {
+        if (themeRaw === 'light' || themeRaw === 'dark') {
+            theme = themeRaw;
+        } else {
+            throw new DesktopSecurityError('Invalid IPC payload: invalid Theme.');
+        }
+    }
+    const unreadRaw = Reflect.get(payload, 'UnreadNotificationCount');
+    const unread =
+        unreadRaw === undefined ? undefined : parseNonNegativeInteger(unreadRaw, 'UnreadNotificationCount');
+    const agentsRaw = Reflect.get(payload, 'AvailableAgents');
+    const threadsRaw = Reflect.get(payload, 'RecentThreads');
+    const notificationsRaw = Reflect.get(payload, 'RecentNotifications');
+    return {
+        ...(connectionStatus ? { ConnectionStatus: connectionStatus } : {}),
+        ...(theme ? { Theme: theme } : {}),
+        ...(expectOptionalString(payload, 'ServerUrl', 'ServerUrl') !== undefined
+            ? { ServerUrl: expectOptionalString(payload, 'ServerUrl', 'ServerUrl') }
+            : {}),
+        ...(expectOptionalString(payload, 'UserName', 'UserName') !== undefined
+            ? { UserName: expectOptionalString(payload, 'UserName', 'UserName') }
+            : {}),
+        ...(expectOptionalString(payload, 'SelectedAgentId', 'SelectedAgentId') !== undefined
+            ? { SelectedAgentId: expectOptionalString(payload, 'SelectedAgentId', 'SelectedAgentId') }
+            : {}),
+        ...(expectOptionalString(payload, 'SelectedAgentName', 'SelectedAgentName') !== undefined
+            ? { SelectedAgentName: expectOptionalString(payload, 'SelectedAgentName', 'SelectedAgentName') }
+            : {}),
+        ...(agentsRaw !== undefined ? { AvailableAgents: parseCompanionAgentList(agentsRaw) } : {}),
+        ...(threadsRaw !== undefined ? { RecentThreads: parseCompanionRecentItems(threadsRaw, 'RecentThreads') } : {}),
+        ...(notificationsRaw !== undefined
+            ? { RecentNotifications: parseCompanionRecentItems(notificationsRaw, 'RecentNotifications') }
+            : {}),
+        ...(unread !== undefined ? { UnreadNotificationCount: unread } : {}),
+    };
+}
+
+function parseCompanionAgentList(raw: RuntimeValue): Array<{ readonly Id: string; readonly Name: string }> {
+    if (!Array.isArray(raw)) {
+        throw new DesktopSecurityError('Invalid IPC payload: "AvailableAgents" must be an array.');
+    }
+    return raw.map((item, idx) => {
+        if (!IsPlainObject(item)) {
+            throw new DesktopSecurityError(`Invalid IPC payload: "AvailableAgents[${idx}]" must be an object.`);
+        }
+        return {
+            Id: expectNonEmptyString(Reflect.get(item, 'Id'), `AvailableAgents[${idx}].Id`),
+            Name: expectNonEmptyString(Reflect.get(item, 'Name'), `AvailableAgents[${idx}].Name`),
+        };
+    });
+}
+
+function parseCompanionRecentItems(raw: RuntimeValue, label: string): CompanionRecentItem[] {
+    if (!Array.isArray(raw)) {
+        throw new DesktopSecurityError(`Invalid IPC payload: "${label}" must be an array.`);
+    }
+    return raw.map((item, idx) => {
+        if (!IsPlainObject(item)) {
+            throw new DesktopSecurityError(`Invalid IPC payload: "${label}[${idx}]" must be an object.`);
+        }
+        const kind = Reflect.get(item, 'Kind');
+        if (kind !== 'thread' && kind !== 'record' && kind !== 'notification' && kind !== 'approval') {
+            throw new DesktopSecurityError(
+                `Invalid IPC payload: "${label}[${idx}].Kind" must be thread, record, notification, or approval.`
+            );
+        }
+        return {
+            Id: expectNonEmptyString(Reflect.get(item, 'Id'), `${label}[${idx}].Id`),
+            Kind: kind,
+            Title: expectNonEmptyString(Reflect.get(item, 'Title'), `${label}[${idx}].Title`),
+            Subtitle: expectOptionalString(item, 'Subtitle', `${label}[${idx}].Subtitle`),
+            EntityName: expectOptionalString(item, 'EntityName', `${label}[${idx}].EntityName`),
+            RecordKey: expectOptionalString(item, 'RecordKey', `${label}[${idx}].RecordKey`),
+            ConversationId: expectOptionalString(item, 'ConversationId', `${label}[${idx}].ConversationId`),
+            DeepLinkUrl: expectOptionalString(item, 'DeepLinkUrl', `${label}[${idx}].DeepLinkUrl`),
+        };
+    });
 }
 
 /** Ensures every JSON array field helper remains strongly typed if needed by callers. */

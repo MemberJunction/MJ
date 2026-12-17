@@ -78,6 +78,29 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
           </button>
         }
 
+        @if (State.IsElectron && !State.IsTearOffWindow) {
+          <button
+            type="button"
+            class="mj-desk-pill-btn mj-desk-talk-pill"
+            title="1-Click Talk to Agent"
+            data-testid="desktop-talk-btn"
+            (click)="StartVoiceClicked.emit()"
+          >
+            <i class="fa-solid fa-microphone" aria-hidden="true"></i>
+            <span>Talk</span>
+          </button>
+          <button
+            type="button"
+            class="mj-desk-pill-btn"
+            [title]="State.Platform === 'darwin' ? 'Quick Summon (Option+Space)' : 'Quick Summon (Alt+Space)'"
+            data-testid="desktop-quick-summon-btn"
+            (click)="QuickSummonClicked.emit()"
+          >
+            <i class="fa-solid fa-bolt" aria-hidden="true"></i>
+            <span>{{ State.Platform === 'darwin' ? '⌥Space' : 'Alt+Space' }}</span>
+          </button>
+        }
+
         <button
           type="button"
           class="mj-desk-icon-btn"
@@ -273,6 +296,17 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
       color: var(--mj-brand-on-primary);
     }
 
+    .mj-desk-talk-pill {
+      background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
+      border-color: color-mix(in srgb, var(--mj-brand-primary) 35%, transparent);
+      color: var(--mj-brand-primary);
+      font-weight: 600;
+    }
+
+    .mj-desk-talk-pill:hover {
+      background: color-mix(in srgb, var(--mj-brand-primary) 22%, var(--mj-bg-surface));
+    }
+
     .mj-desk-win-controls {
       display: inline-flex;
       align-items: center;
@@ -310,6 +344,8 @@ export class DesktopTitlebarComponent {
   @Output() ThemeToggled = new EventEmitter<void>();
   @Output() SignOutClicked = new EventEmitter<void>();
   @Output() ApplyUpdateClicked = new EventEmitter<void>();
+  @Output() StartVoiceClicked = new EventEmitter<void>();
+  @Output() QuickSummonClicked = new EventEmitter<void>();
   @Output() MinimizeClicked = new EventEmitter<void>();
   @Output() MaximizeClicked = new EventEmitter<void>();
   @Output() CloseClicked = new EventEmitter<void>();
