@@ -347,4 +347,32 @@ describe('TeamsMessagingExtension', () => {
             }),
         ).toThrow(/clientId does not match ExternalAppID/);
     });
+
+    it('ignores fileConsent/invoke activities from non-Teams channels', async () => {
+        const { app, routes } = createMockApp();
+        const source = new FakeMessagingAppSource().WithTeamsMainAndSage();
+        const ext = new TestTeamsExtension(source);
+        await ext.Initialize(app, createConfig());
+
+        const handleConsentSpy = vi.spyOn(ext.Host.MainApp!.Adapter, 'HandleFileConsent').mockResolvedValue(undefined);
+        const sendActivity = vi.fn().mockResolvedValue(undefined);
+        mocks.cloudAdapterProcess.mockImplementationOnce(async (_req: unknown, _res: unknown, logic: (ctx: unknown) => Promise<void>) => {
+            await logic({
+                activity: {
+                    type: 'invoke',
+                    name: 'fileConsent/invoke',
+                    channelId: 'webchat',
+                    value: { action: 'accept', context: { mjFileId: 'file-1' } },
+                    conversation: { id: 'conv-1' },
+                },
+                sendActivity,
+            });
+        });
+
+        const mainRoute = routes.find((r) => r.path === '/webhook/teams')!;
+        const res = { status: vi.fn().mockReturnThis(), send: vi.fn() } as unknown as Response;
+        await mainRoute.handler({ params: {} } as unknown as Request, res);
+
+        expect(handleConsentSpy).not.toHaveBeenCalled();
+    });
 });

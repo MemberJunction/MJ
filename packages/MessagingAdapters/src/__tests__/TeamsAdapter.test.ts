@@ -196,7 +196,7 @@ const aliceUser = { ID: 'user-alice', Email: 'alice@example.com', Name: 'Alice',
 const aliceIncomingReference: Partial<ConversationReference> = {
     activityId: 'activity-1',
     channelId: 'msteams',
-    serviceUrl: 'https://smba.example.net/amer/',
+    serviceUrl: 'https://smba.trafficmanager.net/amer/',
     conversation: { id: 'a:dm-alice', conversationType: 'personal', tenantId: TRUSTED_TENANT_ID, isGroup: false, name: '' },
     bot: { id: '28:ms-app-id-123', name: 'MJ' },
     user: { id: '29:alice', name: 'Alice', aadObjectId: 'aad-alice' },
@@ -879,7 +879,7 @@ describe('TeamsAdapter', () => {
                     context: { mjFileId: fileId },
                     uploadInfo: {
                         name: 'Actions.csv',
-                        uploadUrl: 'https://upload.example/session',
+                        uploadUrl: 'https://contoso-my.sharepoint.com/personal/alice/_api/v2.0/drives/1/items/2/uploadSession',
                         contentUrl: 'https://contoso-my.sharepoint.com/Actions.csv',
                         uniqueId: 'unique-1',
                         fileType: 'csv',
@@ -1062,7 +1062,7 @@ describe('TeamsAdapter', () => {
 
             await adapter.HandleFileConsent(uploadClick('accept', fileId));
 
-            expect(upload).toHaveBeenCalledWith('https://upload.example/session', expect.objectContaining({
+            expect(upload).toHaveBeenCalledWith('https://contoso-my.sharepoint.com/personal/alice/_api/v2.0/drives/1/items/2/uploadSession', expect.objectContaining({
                 method: 'PUT',
                 headers: expect.objectContaining({ 'Content-Range': `bytes 0-${file.Data.length - 1}/${file.Data.length}` }),
                 body: file.Data,
@@ -1517,7 +1517,7 @@ describe('TeamsAdapter', () => {
 
             expect(await store.Load(aliceUser)).toEqual({
                 channelId: 'msteams',
-                serviceUrl: 'https://smba.example.net/amer/',
+                serviceUrl: 'https://smba.trafficmanager.net/amer/',
                 conversation: { id: 'a:dm-alice', conversationType: 'personal', tenantId: TRUSTED_TENANT_ID, isGroup: false, name: '' },
                 bot: { id: '28:ms-app-id-123', name: 'MJ' },
                 user: { id: '29:alice', name: 'Alice', aadObjectId: 'aad-alice' },
@@ -1592,6 +1592,29 @@ describe('TeamsAdapter', () => {
 
             const sent = await adapter.SendDirectMessage(aliceUser, 'Job failed');
 
+            expect(sent).toBe(false);
+            expect(continueConversationAsync).not.toHaveBeenCalled();
+        });
+
+        it('refuses to save or send a conversation reference with an untrusted serviceUrl', async () => {
+            mocks.getMember.mockResolvedValueOnce({ email: 'alice@example.com' });
+            mocks.getConversationReference.mockReturnValueOnce({
+                ...aliceIncomingReference,
+                serviceUrl: 'https://evil.example/bot/',
+            });
+            const store = new InMemoryReferenceStore();
+            const continueConversationAsync = vi.fn();
+            const adapter = await createInitializedAdapter({}, undefined, {
+                ReferenceStore: store,
+                BotAdapter: { continueConversationAsync } as unknown as TeamsAdapterOptions['BotAdapter'],
+            });
+
+            await adapter.RememberConversation(aliceDirectMessageTurn());
+            expect(await store.Load(aliceUser)).toBeNull();
+
+            // Even if a stored row holds an untrusted serviceUrl, SendDirectMessage refuses to use it.
+            await store.Save(aliceUser, { ...aliceIncomingReference, serviceUrl: 'http://smba.trafficmanager.net/amer/' });
+            const sent = await adapter.SendDirectMessage(aliceUser, 'Job failed');
             expect(sent).toBe(false);
             expect(continueConversationAsync).not.toHaveBeenCalled();
         });

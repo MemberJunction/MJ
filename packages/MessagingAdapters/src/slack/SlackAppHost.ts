@@ -325,7 +325,7 @@ export class SlackAppHost extends MessagingAppHost<SlackAppEntry> {
     private checkSignature(entry: SlackAppEntry, req: Request, res: Response): boolean {
         if (!entry.SigningSecret || !VerifySlackSignature(req, entry.SigningSecret)) {
             if (IsWellFormedSlackRequest(req)) {
-                this.ReportSignatureFailure(entry.Record.WebhookPath);
+                LogStatus(`Slack: rejected request for app "${entry.Record.Name}" due to invalid signature`);
             }
             res.status(401).send('Invalid signature');
             return false;

@@ -25,6 +25,42 @@ const FILE_INFO_CARD_TYPE = 'application/vnd.microsoft.teams.card.file.info';
  */
 const UPLOAD_PART_BYTES = 25 * 320 * 1024;
 
+/** Maximum time allowed for uploading a single part to OneDrive/SharePoint. */
+const UPLOAD_PART_TIMEOUT_MS = 30_000;
+
+/** Host suffixes allowed for Teams OneDrive/SharePoint file consent upload URLs. */
+const ALLOWED_TEAMS_UPLOAD_HOST_SUFFIXES = [
+    'sharepoint.com',
+    'sharepoint.us',
+    'sharepoint-mil.us',
+    'sharepoint.de',
+    'sharepoint.cn',
+    'onedrive.com',
+    '1drv.com',
+    'storage.live.com',
+] as const;
+
+/**
+ * Returns true when `rawUrl` is a valid HTTPS SharePoint or OneDrive upload URL on a supported cloud
+ * with no embedded credentials or non-standard port.
+ */
+export function IsAllowedTeamsUploadUrl(rawUrl: string): boolean {
+    let parsed: URL;
+    try {
+        parsed = new URL(rawUrl);
+    } catch {
+        return false;
+    }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+        return false;
+    }
+    if (parsed.port !== '' && parsed.port !== '443') {
+        return false;
+    }
+    const host = parsed.hostname.toLowerCase();
+    return ALLOWED_TEAMS_UPLOAD_HOST_SUFFIXES.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+}
+
 /** An upload URL and the file details Teams gives when the user clicks Allow. */
 export type TeamsUploadInfo = Required<Pick<FileUploadInfo, 'name' | 'uploadUrl' | 'contentUrl' | 'uniqueId' | 'fileType'>>;
 
@@ -158,7 +194,15 @@ export function ReadFileConsentClick(value: FileConsentCardResponse | undefined)
  * OneDrive already has a file with the name, it keeps that file and gives its earlier time.
  * @throws When the upload URL refuses a part.
  */
-export async function UploadFileToTeams(uploadInfo: TeamsUploadInfo, data: Uint8Array, partBytes: number = UPLOAD_PART_BYTES): Promise<Date | null> {
+export async function UploadFileToTeams(
+    uploadInfo: TeamsUploadInfo,
+    data: Uint8Array,
+    partBytes: number = UPLOAD_PART_BYTES,
+    timeoutMs: number = UPLOAD_PART_TIMEOUT_MS,
+): Promise<Date | null> {
+    if (!IsAllowedTeamsUploadUrl(uploadInfo.uploadUrl)) {
+        throw new Error(`Refused Teams upload URL for ${uploadInfo.name}: host is not an allowed SharePoint or OneDrive endpoint`);
+    }
     let lastResponse: Response | null = null;
     for (let start = 0; start < data.length; start += partBytes) {
         const part = data.slice(start, Math.min(start + partBytes, data.length));
@@ -166,6 +210,8 @@ export async function UploadFileToTeams(uploadInfo: TeamsUploadInfo, data: Uint8
             method: 'PUT',
             headers: { 'Content-Range': `bytes ${start}-${start + part.length - 1}/${data.length}` },
             body: part,
+            redirect: 'error',
+            signal: AbortSignal.timeout(timeoutMs),
         });
         if (!lastResponse.ok) {
             throw new Error(`The upload of ${uploadInfo.name} failed: HTTP ${lastResponse.status}`);

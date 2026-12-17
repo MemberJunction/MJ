@@ -128,4 +128,52 @@ describe('ConvertMarkdownToPrintableHtml', () => {
         expect(html).toContain('<h3>Members</h3>');
         expect(html).toContain('<thead><tr><th>Member Name</th><th>City</th></tr></thead><tbody><tr><td>Ana &lt;A&gt;</td><td>Oslo</td></tr></tbody>');
     });
+
+    it('projects frozen entity snapshots for the viewer and omits restricted fields', async () => {
+        const block: DocumentBlockSpec = {
+            BlockID: 'blk-fls-1',
+            Kind: 'EntityView',
+            Mode: 'Frozen',
+            Title: 'Members',
+            EntityName: 'Members',
+            FrozenSnapshot: {
+                FrozenAt: '2026-11-30T10:00:00.000Z',
+                FrozenByUserID: 'user-admin',
+                FrozenByUserName: 'Admin',
+                EntityName: 'Members',
+                Columns: [
+                    { Name: 'Name', DisplayName: 'Member Name' },
+                    { Name: 'SecretCode', DisplayName: 'Secret Code' },
+                ],
+                Rows: [{ Name: 'Ana', SecretCode: 'TOP-SECRET-42' }],
+                TotalRowCount: 1,
+                SecurityWarningAcknowledged: true,
+            },
+        };
+        const viewer = { ID: 'user-ui', Name: 'Viewer', UserRoles: [{ Role: 'UI', RoleID: 'role-ui' }] } as never;
+        const membersEntity = {
+            Name: 'Members',
+            FieldLevelSecurityApplies: true,
+            GetDeniedReadFields: () => new Set(['SecretCode']),
+            Fields: [
+                { Name: 'Name', DisplayName: 'Member Name', GetUserPermissions: () => ({ CanRead: true }) },
+                { Name: 'SecretCode', DisplayName: 'Secret Code', GetUserPermissions: () => ({ CanRead: false }) },
+            ],
+            GetUserPermisions: () => ({ CanRead: true }),
+            GetUserPermissions: () => ({ CanRead: true }),
+        };
+        const provider = {
+            Entities: [membersEntity],
+            EntityByName: (name: string) => (name === 'Members' ? membersEntity : undefined),
+        } as never;
+
+        const html = await ConvertMarkdownToPrintableHtml(blockDirective(block), 'Members', {
+            ContextUser: viewer,
+            Provider: provider,
+        });
+
+        expect(html).toContain('Ana');
+        expect(html).not.toContain('TOP-SECRET-42');
+        expect(html).not.toContain('Secret Code');
+    });
 });

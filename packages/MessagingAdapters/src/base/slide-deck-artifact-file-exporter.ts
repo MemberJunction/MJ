@@ -53,7 +53,7 @@ export class SlideDeckArtifactFileExporter extends BaseArtifactFileExporter {
             return { FileName: `${baseName}.pptx`, Data: pptx.Bytes, Description: 'The presentation in PowerPoint format.' };
         }
         if (fileType.Key === PDF_FILE_TYPE.Key) {
-            const data = await printDeck(deck, exportedBy);
+            const data = await printDeck(deck, exportedBy, contextUser, source.Latest.Artifact.ID);
             return data ? { FileName: `${baseName}.pdf`, Data: data, Description: 'The presentation as a PDF.' } : null;
         }
         return null;
@@ -65,7 +65,14 @@ function noBlockResults(): ReadonlyMap<string, DocumentBlockExecutionResult> {
     return new Map<string, DocumentBlockExecutionResult>();
 }
 
-function printDeck(deck: SlideDeckSpec, exportedBy: SlideDeckExportUser): Promise<Uint8Array | null> {
-    const html = BuildPrintableSlideDeckHtml(deck, noBlockResults(), { LiveBlockNote: LIVE_BLOCK_NOTE, ExportedBy: exportedBy, IncludeSpeakerNotes: true });
+function printDeck(deck: SlideDeckSpec, exportedBy: SlideDeckExportUser, contextUser: UserInfo, hostArtifactID: string): Promise<Uint8Array | null> {
+    const html = BuildPrintableSlideDeckHtml(deck, noBlockResults(), {
+        LiveBlockNote: LIVE_BLOCK_NOTE,
+        ExportedBy: exportedBy,
+        IncludeSpeakerNotes: true,
+        ContextUser: contextUser,
+        Provider: contextUser.OwningProvider ?? Metadata.Provider,
+        HostArtifactID: hostArtifactID,
+    });
     return HeadlessPdfPrinter.Instance.PrintHtml(html);
 }

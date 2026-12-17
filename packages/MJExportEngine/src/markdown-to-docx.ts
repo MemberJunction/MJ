@@ -17,13 +17,15 @@ import {
   ParseMarkdownListItem,
   ReadFencedCode,
   ReadMarkdownTable,
+  ResolveExportFrozenSnapshot,
   SplitInlineMarkdown,
   type BlockRows,
+  type FrozenSnapshotViewerOptions,
   type InlineMarkdownToken,
 } from './markdown-document-parts';
 
 /** Options for pictures, live block rows, snapshot checks and live block notes in a `.docx` export. */
-export interface DocxExportOptions {
+export interface DocxExportOptions extends FrozenSnapshotViewerOptions {
   /** Supplies the PNG bytes of a chart or whiteboard block. Without it, or when it returns nothing, a built-in drawing is used. */
   RasterizeBlockToPng?: (block: DocumentBlockSpec) => Promise<Uint8Array | null>;
   /** Live execution results keyed by `BlockID`, so live blocks include their current rows. */
@@ -120,11 +122,16 @@ async function buildBlockChildren(docx: Docx, block: DocumentBlockSpec, options?
   if (picture) {
     children.push(picture);
   }
-  const table = buildBlockTable(docx, block, options);
-  if (table) {
-    children.push(table);
-  } else if (block.Mode !== 'Frozen' && options?.LiveBlockNote) {
-    children.push(new Paragraph({ children: [new TextRun({ text: options.LiveBlockNote, italics: true })], spacing: { after: 120 } }));
+  const resolved = ResolveExportFrozenSnapshot(block, options);
+  if (resolved.Restricted) {
+    children.push(new Paragraph({ children: [new TextRun({ text: 'Frozen snapshot restricted.', italics: true })], spacing: { after: 120 } }));
+  } else {
+    const table = buildBlockTable(docx, block, resolved.Snapshot, options);
+    if (table) {
+      children.push(table);
+    } else if (block.Mode !== 'Frozen' && options?.LiveBlockNote) {
+      children.push(new Paragraph({ children: [new TextRun({ text: options.LiveBlockNote, italics: true })], spacing: { after: 120 } }));
+    }
   }
   return children;
 }
@@ -174,9 +181,13 @@ async function buildBlockPicture(
   });
 }
 
-/** The rows of a frozen snapshot, or of a live result, as a table. `null` when there are none. */
-function buildBlockTable(docx: Docx, block: DocumentBlockSpec, options?: DocxExportOptions): DocxModule.Table | null {
-  const snapshot = block.FrozenSnapshot;
+/** The rows of a projected frozen snapshot, or of a live result, as a table. `null` when there are none. */
+function buildBlockTable(
+  docx: Docx,
+  block: DocumentBlockSpec,
+  snapshot: DocumentBlockSpec['FrozenSnapshot'] | null,
+  options?: DocxExportOptions,
+): DocxModule.Table | null {
   if (snapshot && Array.isArray(snapshot.Columns) && snapshot.Columns.length > 0) {
     const rows = Array.isArray(snapshot.Rows) ? snapshot.Rows : [];
     return buildDocxTable(docx, snapshot.Columns.map((c) => sanitizeXmlText(c.Name)), rows);

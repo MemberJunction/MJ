@@ -14,6 +14,7 @@ import {
   type SlideSpec,
 } from '@memberjunction/core-entities';
 import { IsVisualDiagramOrChartBlock, RasterizeBlockDiagramToPng } from './diagram-png-encoder';
+import { ResolveExportFrozenSnapshot } from './markdown-document-parts';
 
 /** The user recorded as the person who froze live blocks during an export. */
 export interface SlideDeckExportUser {
@@ -196,7 +197,7 @@ export function BuildPrintableSlideDeckParts(
   const includeSpeakerNotes = options?.IncludeSpeakerNotes ?? true;
   const visibleSlides = frozenDeck.Slides.filter((s) => !s.Hidden);
   const sections = visibleSlides.map((slide, idx) =>
-    buildPrintableSlideSection(frozenDeck, slide, idx, visibleSlides.length, includeSpeakerNotes),
+    buildPrintableSlideSection(frozenDeck, slide, idx, visibleSlides.length, includeSpeakerNotes, options),
   );
   return {
     Title: frozenDeck.Title,
@@ -499,8 +500,9 @@ function buildPrintableSlideSection(
   idx: number,
   total: number,
   includeSpeakerNotes: boolean,
+  options?: PrintableSlideDeckOptions,
 ): string {
-  const regionsHtml = slide.Regions.map((r) => renderPrintableRegionHtml(r)).join('\n');
+  const regionsHtml = slide.Regions.map((r) => renderPrintableRegionHtml(r, options)).join('\n');
   const notesHtml =
     includeSpeakerNotes && slide.SpeakerNotes
       ? `<div class="print-speaker-notes"><strong>Speaker Notes:</strong> ${escapeHtml(slide.SpeakerNotes)}</div>`
@@ -651,10 +653,10 @@ function buildPrintableCss(deck: SlideDeckSpec): string {
     }`;
 }
 
-function renderPrintableRegionHtml(region: SlideRegionSpec): string {
+function renderPrintableRegionHtml(region: SlideRegionSpec, options?: PrintableSlideDeckOptions): string {
   const block = SlideDeckEngine.Instance.ExtractRegionBlockSpec(region);
   if (block) {
-    return renderPrintableBlockHtml(block, region);
+    return renderPrintableBlockHtml(block, region, options);
   }
   switch (region.Kind) {
     case 'big-number':
@@ -677,10 +679,17 @@ function renderPrintableRegionHtml(region: SlideRegionSpec): string {
   }
 }
 
-function renderPrintableBlockHtml(block: DocumentBlockSpec, region: SlideRegionSpec): string {
-  if (block.FrozenSnapshot && Array.isArray(block.FrozenSnapshot.Columns) && block.FrozenSnapshot.Columns.length > 0) {
-    const cols = block.FrozenSnapshot.Columns;
-    const rows = Array.isArray(block.FrozenSnapshot.Rows) ? block.FrozenSnapshot.Rows : [];
+function renderPrintableBlockHtml(block: DocumentBlockSpec, region: SlideRegionSpec, options?: PrintableSlideDeckOptions): string {
+  const resolved = ResolveExportFrozenSnapshot(block, options);
+  if (resolved.Restricted) {
+    return `<div class="print-region-card">
+          <h4>${escapeHtml(block.Title || region.Label)} (Frozen Snapshot)</h4>
+          <p>Frozen snapshot restricted.</p>
+        </div>`;
+  }
+  if (resolved.Snapshot && Array.isArray(resolved.Snapshot.Columns) && resolved.Snapshot.Columns.length > 0) {
+    const cols = resolved.Snapshot.Columns;
+    const rows = Array.isArray(resolved.Snapshot.Rows) ? resolved.Snapshot.Rows : [];
     const ths = cols.map((c) => `<th>${escapeHtml(c.DisplayName || c.Name)}</th>`).join('');
     const trs = rows.map((row) => {
       const tds = cols.map((c) => `<td>${escapeHtml(String(row[c.Name] ?? ''))}</td>`).join('');

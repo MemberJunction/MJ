@@ -27,6 +27,7 @@ import {
     TeamsUploadInfo, UploadFileToTeams,
 } from './teams-file-consent.js';
 import { LocalDate, TeamsFileNames } from './teams-file-names.js';
+import { IsAllowedTeamsServiceUrl } from './TeamsConversationReferenceStore.js';
 
 /**
  * Time a finished file waits for the user to click Allow. The file is made after the user clicked a
@@ -376,8 +377,13 @@ export class TeamsAdapter extends BaseMessagingAdapter {
         try {
             const user = await this.findMappedUser(turnContext);
             if (user) {
+                const reference = this.directMessageReference(turnContext);
+                if (!IsAllowedTeamsServiceUrl(reference.serviceUrl)) {
+                    LogError(`Teams: refused to remember DM conversation with invalid serviceUrl for user ${user.ID}`);
+                    return;
+                }
                 const platformUserID = activity.from?.aadObjectId ?? activity.from?.id ?? null;
-                await this.referenceStore.Save(user, this.directMessageReference(turnContext), platformUserID);
+                await this.referenceStore.Save(user, reference, platformUserID);
             }
         } catch (error) {
             LogError('Teams: could not save the DM conversation reference', undefined, error);
@@ -423,6 +429,10 @@ export class TeamsAdapter extends BaseMessagingAdapter {
                 message: `Teams: cannot send a DM to user ${user.ID}: ${reference ? 'no bot adapter' : 'no saved DM conversation'}`,
                 verboseOnly: true,
             });
+            return false;
+        }
+        if (!IsAllowedTeamsServiceUrl(reference.serviceUrl)) {
+            LogError(`Teams: refused to send DM to user ${user.ID}: stored serviceUrl is not an allowed Bot Framework host`);
             return false;
         }
         try {
@@ -782,6 +792,10 @@ export class TeamsAdapter extends BaseMessagingAdapter {
         if (!reference) {
             const botName = turnContext.activity.recipient?.name?.trim() || 'this bot';
             await turnContext.sendActivity(`${name}, to get files, open a 1:1 chat with ${botName} in Teams, then select the button again.`);
+            return;
+        }
+        if (!IsAllowedTeamsServiceUrl(reference.serviceUrl)) {
+            LogError(`Teams: refused to send file offer in 1:1 chat for user ${user.ID}: stored serviceUrl is not an allowed Bot Framework host`);
             return;
         }
         const request = this.fileRequest(turnContext, click, user, message.SenderID);

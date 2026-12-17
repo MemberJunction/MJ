@@ -620,6 +620,78 @@ describe('presentations', () => {
             vi.unstubAllEnvs();
         }
     });
+
+    it('projects frozen entity snapshots for restricted viewers across Word, Markdown, document PDF, and presentation PDF', async () => {
+        const membersEntity = {
+            Name: 'Members',
+            FieldLevelSecurityApplies: true,
+            GetDeniedReadFields: () => new Set(['SecretCode']),
+            Fields: [
+                { Name: 'Name', DisplayName: 'Member Name', GetUserPermissions: () => ({ CanRead: true }) },
+                { Name: 'SecretCode', DisplayName: 'Secret Code', GetUserPermissions: () => ({ CanRead: false }) },
+            ],
+            GetUserPermisions: () => ({ CanRead: true }),
+            GetUserPermissions: () => ({ CanRead: true }),
+        };
+        const restrictedUser = {
+            ...sender,
+            UserRoles: [{ Role: 'UI', RoleID: 'role-ui' }],
+            OwningProvider: {
+                Entities: [membersEntity],
+                EntityByName: (name: string) => (name === 'Members' ? membersEntity : undefined),
+            },
+        } as unknown as UserInfo;
+        const frozenBlock: DocumentBlockSpec = {
+            BlockID: 'blk-fls-chat',
+            Kind: 'EntityView',
+            Mode: 'Frozen',
+            Title: 'Members Snapshot',
+            EntityName: 'Members',
+            FrozenSnapshot: {
+                FrozenAt: '2026-12-01T00:00:00.000Z',
+                FrozenByUserID: sender.ID,
+                FrozenByUserName: sender.Name,
+                EntityName: 'Members',
+                Columns: [
+                    { Name: 'Name', DisplayName: 'Member Name', Type: 'nvarchar' },
+                    { Name: 'SecretCode', DisplayName: 'Secret Code', Type: 'nvarchar' },
+                ],
+                Rows: [{ Name: 'Visible Alice', SecretCode: 'TOP-SECRET-99' }],
+                TotalRowCount: 1,
+                SecurityWarningAcknowledged: true,
+            },
+        };
+
+        const markdownDoc = ['# Members', '', DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(frozenBlock)].join('\n');
+        useArtifact('type-md', markdownDoc, 'Members Doc');
+
+        const docxFile = await BuildArtifactFile('art-1', 'docx', restrictedUser);
+        const docxXml = zipEntryText(docxFile!.Data, 'word/document.xml') ?? '';
+        expect(docxXml).toContain('Visible Alice');
+        expect(docxXml).not.toContain('TOP-SECRET-99');
+
+        const mdFile = await BuildArtifactFile('art-1', 'md', restrictedUser);
+        const mdText = fileText(mdFile!.Data);
+        expect(mdText).toContain('Visible Alice');
+        expect(mdText).not.toContain('TOP-SECRET-99');
+
+        state.printedHtml.length = 0;
+        await BuildArtifactFile('art-1', 'pdf', restrictedUser);
+        expect(state.printedHtml[0]).toContain('Visible Alice');
+        expect(state.printedHtml[0]).not.toContain('TOP-SECRET-99');
+
+        const deck = SlideDeckEngine.Instance.CreateDefaultDeck('Q3 Review', 'deck-1');
+        deck.Slides[2] = {
+            ...deck.Slides[2],
+            Regions: [{ RegionID: 'frozen', Label: 'Members Snapshot', Kind: 'mj-block', MarkdownContent: '', BlockSpec: frozenBlock }],
+        };
+        useArtifact('type-slides', JSON.stringify(deck), 'Q3 Review');
+
+        state.printedHtml.length = 0;
+        await BuildArtifactFile('art-1', 'pdf', restrictedUser);
+        expect(state.printedHtml[0]).toContain('Visible Alice');
+        expect(state.printedHtml[0]).not.toContain('TOP-SECRET-99');
+    });
 });
 
 describe('reports', () => {

@@ -11,6 +11,46 @@ import { EscapeSQLString, NormalizeUUID } from '@memberjunction/global';
 
 const USER_CONVERSATIONS_ENTITY = 'MJ: Messaging App User Conversations';
 
+/** Exact hostnames allowed for Microsoft Teams / Bot Framework service URLs. */
+const ALLOWED_TEAMS_SERVICE_EXACT_HOSTS = new Set(['smba.trafficmanager.net']);
+
+/** Hostname suffixes allowed for Microsoft Teams / Bot Framework service URLs. */
+const ALLOWED_TEAMS_SERVICE_HOST_SUFFIXES = [
+    'botframework.com',
+    'botframework.azure.us',
+    'botframework.azure.cn',
+    'teams.microsoft.com',
+    'teams.microsoft.us',
+    'teams.microsoft.cn',
+] as const;
+
+/**
+ * Returns true when `rawUrl` is a valid HTTPS Microsoft Bot Framework / Teams service URL
+ * with no embedded credentials or non-standard port.
+ */
+export function IsAllowedTeamsServiceUrl(rawUrl: string | null | undefined): boolean {
+    if (!rawUrl || typeof rawUrl !== 'string') {
+        return false;
+    }
+    let parsed: URL;
+    try {
+        parsed = new URL(rawUrl);
+    } catch {
+        return false;
+    }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+        return false;
+    }
+    if (parsed.port !== '' && parsed.port !== '443') {
+        return false;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (ALLOWED_TEAMS_SERVICE_EXACT_HOSTS.has(host)) {
+        return true;
+    }
+    return ALLOWED_TEAMS_SERVICE_HOST_SUFFIXES.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+}
+
 /** Saves and loads the reference to a user's Teams DM with a MessagingApp. */
 export interface TeamsConversationReferenceStore {
     /** Returns the user's active saved DM reference, or `null` when there is none. */
@@ -51,6 +91,10 @@ export class MessagingAppUserConversationStore implements TeamsConversationRefer
         reference: Partial<ConversationReference>,
         platformUserID?: string | null,
     ): Promise<boolean> {
+        if (!IsAllowedTeamsServiceUrl(reference.serviceUrl)) {
+            LogError(`Teams: refused to save DM conversation reference with invalid serviceUrl for user ${user.ID}`);
+            return false;
+        }
         try {
             const serialized = JSON.stringify(reference);
             const resolvedPlatformUserID = resolvePlatformUserID(reference, platformUserID);

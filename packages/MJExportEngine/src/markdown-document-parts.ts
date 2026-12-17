@@ -9,7 +9,42 @@ import {
   ValidateFrozenBlockSnapshot,
   type DocumentBlockSpec,
   type ParsedDocumentSegment,
+  type SlideDeckPptxExportOptions,
 } from '@memberjunction/core-entities';
+
+/** Viewer identity and metadata provider used to project frozen snapshots for export. */
+export interface FrozenSnapshotViewerOptions {
+  /** Viewer user context for frozen entity snapshot field-level projection. */
+  ContextUser?: SlideDeckPptxExportOptions['ContextUser'];
+  /** Optional metadata provider for resolving entity field permissions. */
+  Provider?: SlideDeckPptxExportOptions['Provider'];
+}
+
+/**
+ * Projects a block's frozen snapshot for the requesting viewer when viewer context is supplied.
+ * Fails closed (`Restricted: true, Snapshot: null`) when the viewer is denied access.
+ */
+export function ResolveExportFrozenSnapshot(
+  block: DocumentBlockSpec,
+  options?: FrozenSnapshotViewerOptions,
+): { Restricted: boolean; Snapshot: DocumentBlockSpec['FrozenSnapshot'] | null } {
+  const snapshot = block.FrozenSnapshot;
+  if (!snapshot) {
+    return { Restricted: false, Snapshot: null };
+  }
+  if (!options?.ContextUser && !options?.Provider) {
+    return { Restricted: false, Snapshot: snapshot };
+  }
+  const projection = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+    block,
+    options.ContextUser ?? null,
+    options.Provider,
+  );
+  if (!projection.Allowed || !projection.Snapshot) {
+    return { Restricted: true, Snapshot: null };
+  }
+  return { Restricted: false, Snapshot: projection.Snapshot };
+}
 
 /** The rows of a frozen snapshot or a live block result. */
 export type BlockRows = NonNullable<DocumentBlockSpec['FrozenSnapshot']>['Rows'];

@@ -171,7 +171,9 @@ export class TeamsMessagingExtension extends BaseServerExtension {
     }
 
     private isFileConsent(activity: Activity): boolean {
-        return activity.type === ActivityTypes.Invoke && activity.name === 'fileConsent/invoke';
+        return activity.channelId === 'msteams'
+            && activity.type === ActivityTypes.Invoke
+            && activity.name === 'fileConsent/invoke';
     }
 
     private isAppInstall(activity: Activity): boolean {

@@ -16,15 +16,17 @@ import {
   ParseMarkdownListItem,
   ReadFencedCode,
   ReadMarkdownTable,
+  ResolveExportFrozenSnapshot,
   SplitInlineMarkdown,
   type BlockRows,
+  type FrozenSnapshotViewerOptions,
   type InlineMarkdownToken,
   type MarkdownLineRead,
   type MarkdownTable,
 } from './markdown-document-parts';
 
 /** Options for the printable HTML page of a Markdown document. */
-export interface PrintableHtmlOptions {
+export interface PrintableHtmlOptions extends FrozenSnapshotViewerOptions {
   /** Text shown under the title of a live MJ block, which has no data on the server. */
   LiveBlockNote?: string;
   /** Page orientation of the A4 pages. Default 'portrait'. */
@@ -213,9 +215,11 @@ function buildBlockHtml(block: DocumentBlockSpec, options?: PrintableHtmlOptions
   if (picture) {
     parts.push(picture);
   }
-  const snapshot = block.Kind !== 'Artifact' ? block.FrozenSnapshot : null;
-  if (snapshot && Array.isArray(snapshot.Columns) && snapshot.Columns.length > 0) {
-    parts.push(blockRowsTableHtml(snapshot.Columns, Array.isArray(snapshot.Rows) ? snapshot.Rows : []));
+  const resolved = block.Kind !== 'Artifact' ? ResolveExportFrozenSnapshot(block, options) : { Restricted: false, Snapshot: null };
+  if (resolved.Restricted) {
+    parts.push('<p><em>Frozen snapshot restricted.</em></p>');
+  } else if (resolved.Snapshot && Array.isArray(resolved.Snapshot.Columns) && resolved.Snapshot.Columns.length > 0) {
+    parts.push(blockRowsTableHtml(resolved.Snapshot.Columns, Array.isArray(resolved.Snapshot.Rows) ? resolved.Snapshot.Rows : []));
   } else if (block.Mode !== 'Frozen' && options?.LiveBlockNote) {
     parts.push(`<p><em>${escapeHtml(options.LiveBlockNote)}</em></p>`);
   }

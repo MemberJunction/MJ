@@ -3,6 +3,8 @@
  * the MJ document editor keeps for itself.
  */
 import { StripDocRecordLinksToPlainText } from '@memberjunction/ai-core-plus';
+import { DocumentLiveBlockEngine } from '@memberjunction/core-entities';
+import { ResolveExportFrozenSnapshot, type FrozenSnapshotViewerOptions } from './markdown-document-parts';
 
 /** The mark that opens or closes a fenced code block. */
 const CODE_FENCE = /^\s*(```|~~~)/;
@@ -15,12 +17,16 @@ export function IsHtmlCommentLine(line: string): boolean {
 
 /**
  * The document Markdown for a `.md` file. Record links become their labels, and lines that hold only
- * an HTML comment are left out. Lines in fenced code blocks stay as they are.
+ * an HTML comment are left out. Lines in fenced code blocks stay as they are. When viewer options are
+ * supplied, frozen entity snapshots inside `:::mj-block` directives are projected for that viewer.
  */
-export function CleanMarkdownForExport(markdown: string): string {
+export function CleanMarkdownForExport(markdown: string, options?: FrozenSnapshotViewerOptions): string {
+    const projected = options?.ContextUser || options?.Provider
+        ? projectMarkdownFrozenBlocks(markdown, options)
+        : markdown;
     const kept: string[] = [];
     let openFence: string | null = null;
-    for (const line of StripDocRecordLinksToPlainText(markdown).split('\n')) {
+    for (const line of StripDocRecordLinksToPlainText(projected).split('\n')) {
         const fence = CODE_FENCE.exec(line)?.[1];
         if (fence && (openFence === null || openFence === fence)) {
             openFence = openFence === null ? fence : null;
@@ -30,4 +36,38 @@ export function CleanMarkdownForExport(markdown: string): string {
         }
     }
     return kept.join('\n');
+}
+
+function projectMarkdownFrozenBlocks(markdown: string, options: FrozenSnapshotViewerOptions): string {
+    const normalized = (markdown ?? '').replace(/\r\n?/g, '\n');
+    const segments = DocumentLiveBlockEngine.Instance.ParseMarkdownDirectives(normalized);
+    const blockByStartLine = new Map(
+        segments.filter((s) => s.Type === 'mj-block' && s.BlockSpec?.FrozenSnapshot).map((s) => [s.StartLine, s]),
+    );
+    if (blockByStartLine.size === 0) {
+        return normalized;
+    }
+    const lines = normalized.split('\n');
+    const output: string[] = [];
+    let lineIdx = 0;
+    while (lineIdx < lines.length) {
+        const seg = blockByStartLine.get(lineIdx + 1);
+        if (seg?.BlockSpec?.FrozenSnapshot) {
+            const resolved = ResolveExportFrozenSnapshot(seg.BlockSpec, options);
+            const scrubbedSnapshot = resolved.Restricted || !resolved.Snapshot
+                ? { ...seg.BlockSpec.FrozenSnapshot, Columns: [], Rows: [], TotalRowCount: 0 }
+                : resolved.Snapshot;
+            output.push(
+                DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective({
+                    ...seg.BlockSpec,
+                    FrozenSnapshot: scrubbedSnapshot,
+                }),
+            );
+            lineIdx = seg.EndLine;
+            continue;
+        }
+        output.push(lines[lineIdx]);
+        lineIdx++;
+    }
+    return output.join('\n');
 }

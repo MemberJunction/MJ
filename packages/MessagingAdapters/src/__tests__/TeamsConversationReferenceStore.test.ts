@@ -33,7 +33,7 @@ const appID = '11111111-2222-3333-4444-555555555555';
 
 const reference: Partial<ConversationReference> = {
     channelId: 'msteams',
-    serviceUrl: 'https://smba.example.net/amer/',
+    serviceUrl: 'https://smba.trafficmanager.net/amer/',
     conversation: { id: 'a:dm-alice', conversationType: 'personal', tenantId: 'tenant-1', isGroup: false, name: '' },
     bot: { id: '28:bot-app-id', name: 'MJ' },
     user: { id: '29:alice', aadObjectId: 'aad-alice-123', name: 'Alice' },
@@ -90,6 +90,22 @@ describe('MessagingAppUserConversationStore', () => {
             }),
             systemUser,
         );
+    });
+
+    it('refuses to save a DM conversation reference with a non-HTTPS or untrusted serviceUrl', async () => {
+        const store = new MessagingAppUserConversationStore(appID, systemUser);
+        const badUrls = [
+            '',
+            'http://smba.trafficmanager.net/amer/',
+            'https://evil.example/amer/',
+            'https://attacker.trafficmanager.net/amer/',
+            'https://127.0.0.1/amer/',
+        ];
+        for (const serviceUrl of badUrls) {
+            expect(await store.Save(user, { ...reference, serviceUrl })).toBe(false);
+        }
+        expect(data.runView).not.toHaveBeenCalled();
+        expect(data.getEntityObject).not.toHaveBeenCalled();
     });
 
     it('reactivates and updates an existing Blocked row instead of creating a duplicate', async () => {

@@ -4,7 +4,7 @@
  * Export menu does, and the HTML file of a document that is a whole HTML page.
  */
 
-import type { UserInfo } from '@memberjunction/core';
+import { Metadata, type UserInfo } from '@memberjunction/core';
 import { CleanMarkdownForExport, ConvertMarkdownToDocxBytes, ConvertMarkdownToPrintableHtml } from '@memberjunction/export-engine';
 import { RegisterClass } from '@memberjunction/global';
 import {
@@ -43,26 +43,39 @@ export class MarkdownArtifactFileExporter extends BaseArtifactFileExporter {
         return IsHtmlPage(markdown) ? [HTML_FILE_TYPE] : [WORD_FILE_TYPE, MARKDOWN_FILE_TYPE, PDF_FILE_TYPE];
     }
 
-    public async BuildFile(source: ArtifactFileSource, fileType: ArtifactFileType, _contextUser: UserInfo): Promise<ArtifactFile | null> {
+    public async BuildFile(source: ArtifactFileSource, fileType: ArtifactFileType, contextUser: UserInfo): Promise<ArtifactFile | null> {
         const markdown = ArtifactText(source);
         if (!markdown) {
             return null;
         }
         const title = ArtifactTitle(source.Latest);
         const baseName = ArtifactFileBaseName(title);
+        const provider = contextUser.OwningProvider ?? Metadata.Provider;
         if (fileType.Key === HTML_FILE_TYPE.Key) {
             return IsHtmlPage(markdown) ? buildHtmlFile(baseName, markdown) : null;
         }
         if (fileType.Key === WORD_FILE_TYPE.Key) {
-            const data = await ConvertMarkdownToDocxBytes(markdown, title || 'Document', { LiveBlockNote: LIVE_BLOCK_NOTE });
+            const data = await ConvertMarkdownToDocxBytes(markdown, title || 'Document', {
+                LiveBlockNote: LIVE_BLOCK_NOTE,
+                ContextUser: contextUser,
+                Provider: provider,
+            });
             return { FileName: `${baseName}.docx`, Data: data, Description: 'The document in Word format.' };
         }
         if (fileType.Key === MARKDOWN_FILE_TYPE.Key) {
-            const data = new TextEncoder().encode(CleanMarkdownForExport(markdown));
+            const data = new TextEncoder().encode(CleanMarkdownForExport(markdown, {
+                ContextUser: contextUser,
+                Provider: provider,
+            }));
             return { FileName: `${baseName}.md`, Data: data, Description: 'The document in Markdown format.' };
         }
         if (fileType.Key === PDF_FILE_TYPE.Key) {
-            const html = await ConvertMarkdownToPrintableHtml(markdown, title || 'Document', { LiveBlockNote: LIVE_BLOCK_NOTE, Orientation: 'portrait' });
+            const html = await ConvertMarkdownToPrintableHtml(markdown, title || 'Document', {
+                LiveBlockNote: LIVE_BLOCK_NOTE,
+                Orientation: 'portrait',
+                ContextUser: contextUser,
+                Provider: provider,
+            });
             const data = await HeadlessPdfPrinter.Instance.PrintHtml(html);
             return data ? { FileName: `${baseName}.pdf`, Data: data, Description: 'The document as a PDF.' } : null;
         }

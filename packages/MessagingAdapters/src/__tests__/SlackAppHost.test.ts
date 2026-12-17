@@ -94,14 +94,16 @@ describe('SlackAppHost', () => {
         expect(res.status).toBe(401);
     });
 
-    it('a bad signature marks the app Failed with the reason; a good one clears it', async () => {
+    it('returns 401 for a well-formed request with a bad signature without marking the app Failed', async () => {
         const host = await startHost(new FakeMessagingAppSource().WithSlackMainAndSage());
 
-        await post('/apps/sage', EVENT_BODY, sign('wrong', EVENT_BODY));
-        expect(host.Status.find((app) => app.Name === 'Sage')).toMatchObject({ State: 'Failed', Reason: SLACK_SIGNATURE_FAILURE });
+        const bad = await post('/apps/sage', EVENT_BODY, sign('wrong', EVENT_BODY));
+        expect(bad.status).toBe(401);
+        expect(host.Status.find((app) => app.Name === 'Sage')).toMatchObject({ State: 'Running' });
         expect(host.Find('sage')).toBeDefined();
 
-        await post('/apps/sage', EVENT_BODY, sign('sage-secret', EVENT_BODY));
+        const good = await post('/apps/sage', EVENT_BODY, sign('sage-secret', EVENT_BODY));
+        expect(good.status).toBe(200);
         expect(host.Status.find((app) => app.Name === 'Sage')).toMatchObject({ State: 'Running' });
         expect(SLACK_SIGNATURE_FAILURE).toBe('Slack requests fail the signature check. Check the signing secret.');
     });

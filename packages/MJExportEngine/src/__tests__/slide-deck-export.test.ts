@@ -193,4 +193,47 @@ describe('BuildPrintableSlideDeckHtml', () => {
     const html = BuildPrintableSlideDeckHtml(deck, noResults);
     expect(html).toContain('Member Snapshot');
   });
+
+  it('projects frozen entity snapshots for the viewer in printable HTML and omits restricted fields', () => {
+    const restrictedBlock: DocumentBlockSpec = {
+      ...frozenBlock,
+      FrozenSnapshot: {
+        ...frozenBlock.FrozenSnapshot!,
+        EntityName: 'Members',
+        Columns: [
+          { Name: 'Name', DisplayName: 'Member Name', Type: 'nvarchar' },
+          { Name: 'SecretCode', DisplayName: 'Secret Code', Type: 'nvarchar' },
+        ],
+        Rows: [{ Name: 'Saved Member Row', SecretCode: 'TOP-SECRET-42' }],
+        SecurityWarningAcknowledged: true,
+      },
+    };
+    const deck = buildDeck();
+    deck.Slides[2] = { ...deck.Slides[2], Regions: [blockRegion('frozen', restrictedBlock)] };
+    const viewer = { ID: 'user-ui', Name: 'Viewer', UserRoles: [{ Role: 'UI', RoleID: 'role-ui' }] } as unknown as NonNullable<SlideDeckPptxExportOptions['ContextUser']>;
+    const membersEntity = {
+      Name: 'Members',
+      FieldLevelSecurityApplies: true,
+      GetDeniedReadFields: () => new Set(['SecretCode']),
+      Fields: [
+        { Name: 'Name', DisplayName: 'Member Name', GetUserPermissions: () => ({ CanRead: true }) },
+        { Name: 'SecretCode', DisplayName: 'Secret Code', GetUserPermissions: () => ({ CanRead: false }) },
+      ],
+      GetUserPermisions: () => ({ CanRead: true }),
+      GetUserPermissions: () => ({ CanRead: true }),
+    };
+    const provider = {
+      Entities: [membersEntity],
+      EntityByName: (name: string) => (name === 'Members' ? membersEntity : undefined),
+    } as unknown as NonNullable<SlideDeckPptxExportOptions['Provider']>;
+
+    const html = BuildPrintableSlideDeckHtml(deck, noResults, {
+      ContextUser: viewer,
+      Provider: provider,
+    });
+
+    expect(html).toContain('Saved Member Row');
+    expect(html).not.toContain('TOP-SECRET-42');
+    expect(html).not.toContain('Secret Code');
+  });
 });
