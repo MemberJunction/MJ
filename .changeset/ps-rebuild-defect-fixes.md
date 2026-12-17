@@ -17,5 +17,7 @@ Fix the Predictive Studio defects found while rebuilding the MoreCheese models.
   - A decision-date column holding one day dates nothing.
   - A windowed unit dated on such a column is drafted on that fixed day.
   - A draft whose rows all fall out, or whose records were all created after its decision dates, is refused before approval. The refusal names the exclusions, or the snapshot repair worded as values a merging payload update can set.
-- **Profile step:** it excludes a plan feature that is the unit's label.
+  - A unit on an entity that does not track Record Changes, decided in the past, is refused before approval and names the snapshot repair.
+- **Training:** an assembly that leaves every row uncovered by change history is refused as `decision-date-before-change-history`, naming the snapshot repair, rather than failing later at the split.
+- **Profile step:** it excludes a plan feature that is the unit's label. It also excludes, with a note, a feature training cannot read: an `llm-derived` or `decision-derived` feature that no Feature Pipeline persists, or an `embedding`. The plan the person approves is now the plan that is built.
 - **Prompts:** the Data Scout and Experiment Designer prompts are updated to match.
