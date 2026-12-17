@@ -14,7 +14,7 @@ class FakeFinalOnlyClient extends BaseRealtimeClient {
         FakeFinalOnlyClient.Latest = this;
     }
     public async Connect(): Promise<void> {}
-    public SendText(): void {}
+    public SendText(): false | void {}
     public CancelActiveResponse(): void {}
     public SendContextNote(): void {}
     public RequestSpokenUpdate(): void {}
@@ -339,6 +339,20 @@ describe('RealtimeSessionRuntime per-turn timing: the user speech start keeps it
         await vi.waitFor(() => expect(provider.Relayed).toHaveLength(3));
 
         expect(provider.Relayed[2]).toEqual({ role: 'user', utteranceStartMs: null, utteranceEndMs: 30000 });
+    });
+
+    it('keeps listening and relays no user turn when a voice-only driver rejects typed input', async () => {
+        const { runtime, provider, client } = await startRecorded();
+        client.GoLive();
+        const send = vi.spyOn(client, 'SendText').mockReturnValue(false);
+        const states: string[] = [];
+        const subscription = runtime.ConnectionState$.subscribe(state => states.push(state));
+        runtime.SendText('Cannot be delivered');
+        subscription.unsubscribe();
+
+        expect(send).toHaveBeenCalledWith('Cannot be delivered');
+        expect(states).toEqual(['listening']);
+        expect(provider.Relayed).toEqual([]);
     });
 
     it('leaves a held onset for the spoken transcript when the user types in between', async () => {

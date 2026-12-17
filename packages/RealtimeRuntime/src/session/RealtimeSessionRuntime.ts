@@ -2633,7 +2633,10 @@ export class RealtimeSessionRuntime {
     if (!client || !this.isSessionLive()) {
       return;
     }
-    client.SendText(trimmed);
+    // Voice-only sessions cannot accept typed turns. Never persist a message the agent did not receive.
+    if (client.SendText(trimmed) === false) {
+      return;
+    }
     if (this._connectionState$.value === 'listening') {
       this.setConnectionState('thinking');
     }
