@@ -223,7 +223,20 @@ describe('M6 rebuild: a unit whose records were all created after its decision d
     expect(out.Kind).toBe('refused');
     const problem = out.Kind === 'refused' && out.Refusal.kind === 'draft-invalid' ? out.Refusal.problems.join(' ') : '';
     expect(problem).toContain('every Years record was created on or after 2026-12-15, after the latest decision date');
-    expect(problem).toContain('draft a snapshot unit decided today (omit DecisionDateColumn, LabelWindowDays and Censoring), or a decision date on or after 2026-12-15.');
+    expect(problem).toContain('Keep the entity; set TargetDefinition.Unit.DecisionDateColumn to "" and Unit.LabelWindowDays to 0');
+    expect(problem).toContain('or name a decision date on or after 2026-12-15.');
+  });
+
+  it('the repair the refusal names, applied as a merging payload update, drafts a snapshot', async () => {
+    // A merging update keeps every key it leaves out (MoreCheese M4/M6: "omit" left the old date in place), so the
+    // repair is worded as values: an empty column name and a zero window, which the draft reads as absent.
+    const repaired = { ...VALID_PROPOSAL, DecisionDateColumn: '', LabelWindowDays: 0 };
+    // Every record entered today (NOW, 2026-11-27): after every dated decision, but not after a snapshot decided today.
+    const dates = datesBy({ Earliest: '2026-11-27', Latest: '2026-11-27' });
+    const out = await DraftPredictionUnitAction.Draft(target(repaired), { ...unitDeps(), Today: NOW, CountDatedRows: async () => 40, ReadDateRange: dates });
+    expect(out.Kind === 'refused' ? out.Refusal : out.Kind).toBe('draft');
+    const draft = out.Kind === 'draft' ? out.Draft : null;
+    expect(draft?.UnitRows).toMatchObject({ decisionDate: { kind: 'fixed', date: '2026-11-27' } });
   });
 
   it('drafts when some record was created on or before the latest decision date', async () => {

@@ -22,6 +22,7 @@ import {
 
 import { AgentReadScope, type AgentRowSet } from '../agent/agent-read-scope';
 import type { UnitRow } from '../prediction-unit/unit-row-reader';
+import { ProtocolDefaults } from '../protocol/protocol-defaults';
 import { PredictiveStudioPipelineBuilder } from '../agent/pipeline-builder';
 import { BasePredictiveStudioAction } from './base-predictive-studio.action';
 export { DRAFT_PREDICTION_UNIT_DRIVER_CLASS } from './driver-classes';
@@ -73,7 +74,7 @@ type TaskOutcome = { readonly Ok: true; readonly Task: TaskType } | { readonly O
 /** The defaults a proposal leaves to the Action. */
 const DEFAULT_LABEL_WINDOW_DAYS = 1; // the legacy mapping's window: the outcome is the row's stored value
 /** The refusal text of {@link DraftPredictionUnitAction.WindowWithoutDecisionDate}, worded as the fix. */
-const WINDOW_NEEDS_DATE = 'LabelWindowDays is set but DecisionDateColumn is not: with no decision-date column every row is decided today, so no outcome window has closed and every row is censored. Set TargetDefinition.Unit.DecisionDateColumn to a date column of the grain entity (when each row\'s prediction is made), or omit LabelWindowDays and Censoring to predict the stored outcome column as it stands.';
+const WINDOW_NEEDS_DATE = 'LabelWindowDays is set but DecisionDateColumn is not: with no decision-date column every row is decided today, so no outcome window has closed and every row is censored. Set TargetDefinition.Unit.DecisionDateColumn to a date column of the grain entity (when each row\'s prediction is made), or ' + ProtocolDefaults.SNAPSHOT_REPAIR + '.';
 const DEFAULT_DECISION: UnitDraft['DecisionSpec'] = { action: 'review', actorRole: 'analyst', capacityPerPeriod: null, period: 'month' };
 
 /** Draft-only Prediction Unit tool. */
@@ -182,8 +183,7 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
     if (created === null || created.Earliest <= latestDecision) return null;
     return `every ${grainEntity} record was created on or after ${created.Earliest}, after the latest decision date of the unit's ` +
       `${rows.length} development rows (${latestDecision}), so as of each row's decision date nothing about it was recorded and every ` +
-      `feature would be empty. Keep the entity; draft a snapshot unit decided today (omit DecisionDateColumn, LabelWindowDays and ` +
-      `Censoring), or a decision date on or after ${created.Earliest}.`;
+      `feature would be empty. Keep the entity; ${ProtocolDefaults.SNAPSHOT_REPAIR}, or name a decision date on or after ${created.Earliest}.`;
   }
 
   /**

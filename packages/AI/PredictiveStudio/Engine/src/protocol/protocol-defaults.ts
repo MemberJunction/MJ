@@ -20,6 +20,15 @@ export type ProtocolDefaultsReadDeps = Pick<UnitReadDeps, 'DataAccess' | 'Metada
 
 /** A unit's default holdout and the defaults behind it. */
 export class ProtocolDefaults {
+  /**
+   * The snapshot repair, worded as edits a planning sub-agent can make. Its payload changes merge (`updateElements`),
+   * so a key it leaves out keeps its old value: told to "omit" the decision date, the MoreCheese M4 and M6 Goal Analyst
+   * re-sent the unit without it and the old date stayed. An empty name and a zero window are read as absent
+   * ({@link DraftPredictionUnitAction.NormalizedProposal}), and with neither the unit's censoring falls away too.
+   */
+  public static readonly SNAPSHOT_REPAIR = 'set TargetDefinition.Unit.DecisionDateColumn to "" and Unit.LabelWindowDays to 0 to predict the stored ' +
+    'outcome column as it stands, decided today (an empty name and a zero window are read as absent, and censoring falls away with them; ' +
+    'a key left out of a payload update keeps its old value)';
   /** Rolling origins of a forecast's default holdout: the fewest the protocol rules accept. */
   public static readonly ROLLING_ORIGINS = 5;
   /** Periods every rolling origin trains on at least (one year of monthly periods). */
@@ -94,7 +103,7 @@ export class ProtocolDefaults {
     if (excluded.length === 0) return `${head}: none of the ${counts.rowsRead} rows read matches the unit's row filter. Widen or remove TargetDefinition.Unit.Filter.`;
     return `${head}: all ${counts.rowsRead} rows read were excluded — ${excluded.join(', ')}. ` +
       'Keep the entity; move the decision date earlier, shorten the label window or move the censoring cutoff later so outcomes close before it, ' +
-      'or omit DecisionDateColumn, LabelWindowDays and Censoring to predict the stored outcome column as it stands.';
+      `or ${ProtocolDefaults.SNAPSHOT_REPAIR}.`;
   }
 
   /**
@@ -108,6 +117,6 @@ export class ProtocolDefaults {
     const span = first === last ? `on ${first}` : `between ${first} and ${last}`;
     return `Prediction Unit "${unit.name}" cannot carve an out-of-time holdout: all ${days.length} resolved rows are decided ${span}, ` +
       'and the holdout cuts at 1 January, so no row would be left to train on. Name a decision-date column whose dates span more than one year, ' +
-      'or omit DecisionDateColumn, LabelWindowDays and Censoring to predict the stored outcome column as it stands.';
+      `or ${ProtocolDefaults.SNAPSHOT_REPAIR}.`;
   }
 }

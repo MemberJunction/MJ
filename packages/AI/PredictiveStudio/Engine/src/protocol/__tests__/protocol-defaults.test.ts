@@ -47,7 +47,7 @@ describe('ProtocolDefaults', () => {
       carve.mockRestore();
     }
     expect(ProtocolDefaults.OneYearProblem(unit, ['2026-06-20', '2026-06-20'])).toContain('all 2 resolved rows are decided on 2026-06-20');
-    expect(ProtocolDefaults.OneYearProblem(unit, ['2026-06-20'])).toContain('omit DecisionDateColumn, LabelWindowDays and Censoring');
+    expect(ProtocolDefaults.OneYearProblem(unit, ['2026-06-20'])).toContain(ProtocolDefaults.SNAPSHOT_REPAIR);
   });
 
   it('M1 rebuild: a unit whose read rows were all excluded names the exclusions and keeps the entity, rather than retargeting it', () => {
