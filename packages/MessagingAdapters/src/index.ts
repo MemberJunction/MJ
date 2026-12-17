@@ -43,12 +43,65 @@
 // Base adapter and types
 export { BaseMessagingAdapter } from './base/BaseMessagingAdapter.js';
 export type { UploadableFile, ResolveAgentResult } from './base/BaseMessagingAdapter.js';
+export { LoadReportArtifact, REPORT_VIEWER_DRIVER_CLASS } from './base/report-artifact.js';
+export type { ReportArtifact } from './base/report-artifact.js';
+export { LoadArtifactPreview, DATA_VIEWER_DRIVER_CLASS, DataArtifactPreviewer } from './base/artifact-preview.js';
+export { BaseArtifactPreviewer } from './base/artifact-previewer.js';
+export {
+    SlideDeckArtifactPreviewer,
+    DocxArtifactPreviewer,
+    PdfArtifactPreviewer,
+    WhiteboardArtifactPreviewer,
+} from './base/document-artifact-previewers.js';
+export {
+    HtmlArtifactPreviewer,
+    ImageArtifactPreviewer,
+    SvgArtifactPreviewer,
+    AudioArtifactPreviewer,
+    VideoArtifactPreviewer,
+    BinaryArtifactPreviewer,
+} from './base/media-artifact-previewers.js';
+export {
+    CsvArtifactPreviewer,
+    SpreadsheetArtifactPreviewer,
+} from './base/table-artifact-previewers.js';
+export {
+    MarkdownArtifactPreviewer,
+    CodeArtifactPreviewer,
+    JsonArtifactPreviewer,
+    MLExperimentResultsArtifactPreviewer,
+    VideoProductionArtifactPreviewer,
+    PlainTextArtifactPreviewer,
+} from './base/text-artifact-previewers.js';
+export { BaseArtifactFileExporter } from './base/artifact-file-exporter.js';
+export { ComponentArtifactFileExporter } from './base/component-artifact-file-exporter.js';
+export { DataArtifactFileExporter } from './base/data-artifact-file-exporter.js';
+export { MarkdownArtifactFileExporter } from './base/markdown-artifact-file-exporter.js';
+export { SlideDeckArtifactFileExporter } from './base/slide-deck-artifact-file-exporter.js';
+export { SpreadsheetArtifactFileExporter } from './base/spreadsheet-artifact-file-exporter.js';
+export { StoredFileArtifactFileExporter } from './base/stored-file-artifact-file-exporter.js';
+export {
+    JsonArtifactFileExporter,
+    HtmlArtifactFileExporter,
+    SvgArtifactFileExporter,
+    CodeArtifactFileExporter,
+} from './base/text-artifact-file-exporters.js';
+export { ReportImageRenderer } from './base/report-image-renderer.js';
+export { ReadImageSize } from './base/image-size.js';
+export type { ImageSize } from './base/image-size.js';
 export {
     MessagingAdapterSettings,
     IncomingMessage,
     FormattedResponse,
     AgentIdentity,
     AgentResponseMetadata,
+    ReportSummary,
+    ArtifactPreview,
+    DataPreview,
+    TextPreview,
+    SummaryPreview,
+    PicturePreview,
+    PreviewPicture,
     ThreadHistoryResult,
     MarkdownSection,
     RequestWithRawBody,
@@ -65,8 +118,22 @@ export {
 // Slack adapter
 export { SlackMessagingExtension } from './slack/SlackMessagingExtension.js';
 export { SlackAdapter } from './slack/SlackAdapter.js';
+export type { SlackAdapterOptions } from './slack/SlackAdapter.js';
+export * from './slack/SlackAppHost.js';
+export * from './base/messaging-app-host.js';
+export * from './base/messaging-app-source.js';
+export * from './base/MessagingNotificationSender.js';
 export { MarkdownToBlocks, markdownToBlocks } from './slack/slack-formatter.js';
 export { VerifySlackSignature, verifySlackSignature } from './slack/slack-routes.js';
+export {
+    AgentIconBaseURL,
+    AgentIconURL,
+    AgentIconRequestFor,
+    CreateAgentIconHandler,
+    AGENT_ICON_MAX_AGE_SECONDS,
+    AGENT_ICON_ROUTE_SEGMENT,
+} from './slack/slack-agent-icon-route.js';
+export type { AgentIconAgent, AgentIconRouteDeps } from './slack/slack-agent-icon-route.js';
 export { HandleSlackInteraction, handleSlackInteraction, RegisterActiveForm, registerActiveForm } from './slack/slack-interactivity.js';
 export {
     BuildRichResponse, buildRichResponse,
@@ -82,15 +149,33 @@ export {
     BuildFormModal, buildFormModal,
     BuildNotificationBlocks, buildNotificationBlocks,
     GetFullResponseText, getFullResponseText,
+    BuildReportSummaryBlock,
+    BuildDataPreviewBlocks,
+    BuildArtifactPreviewBlocks,
+    BuildTextPreviewBlocks,
+    BuildSummaryPreviewBlocks,
+    BuildPicturePreviewBlocks,
 } from './slack/slack-block-builder.js';
 export type { BuildRichResponseOptions } from './slack/slack-block-builder.js';
 
 // Teams adapter
 export { TeamsMessagingExtension } from './teams/TeamsMessagingExtension.js';
 export { TeamsAdapter } from './teams/TeamsAdapter.js';
+export type { TeamsAdapterOptions, TeamsBotAdapter, TeamsChannelThread } from './teams/TeamsAdapter.js';
+export {
+    FindActiveMessagingAppIDsForUser,
+    MessagingAppUserConversationStore,
+} from './teams/TeamsConversationReferenceStore.js';
+export type { TeamsConversationReferenceStore } from './teams/TeamsConversationReferenceStore.js';
 export { MarkdownToAdaptiveCard, markdownToAdaptiveCard } from './teams/teams-formatter.js';
 export {
     BuildRichAdaptiveCard, buildRichAdaptiveCard,
+    BuildReportSummary as BuildTeamsReportSummary,
+    BuildDataPreview as BuildTeamsDataPreview,
+    BuildArtifactPreview as BuildTeamsArtifactPreview,
+    BuildTextPreview as BuildTeamsTextPreview,
+    BuildSummaryPreview as BuildTeamsSummaryPreview,
+    BuildPicturePreview as BuildTeamsPicturePreview,
     buildAgentHeader as buildTeamsAgentHeader,
     buildTextBody as buildTeamsTextBody,
     buildArtifactCard as buildTeamsArtifactCard,
@@ -102,6 +187,9 @@ export {
     buildUnopenableResourceNotes as buildTeamsUnopenableResourceNotes,
 } from './teams/teams-card-builder.js';
 export type { BuildRichCardOptions } from './teams/teams-card-builder.js';
+export { BuildDataTableMarkdown as BuildTeamsDataTableMarkdown } from './teams/teams-data-table.js';
+export * from './teams/teams-app-settings.js';
+export * from './teams/TeamsAppHost.js';
 
 // Email utility mailbox adapter
 export {

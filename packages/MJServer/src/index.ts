@@ -358,6 +358,7 @@ export * from './resolvers/CacheStatsResolver.js';
 export * from './resolvers/MetadataOverrideResolver.js';
 export * from './resolvers/EntityCommunicationsResolver.js';
 export * from './operations/CommsAdminOperations.js';
+export * from './operations/MessagingAppOperations.js';
 export * from './resolvers/FeedbackResolver.js';
 export * from './resolvers/EntityResolver.js';
 export * from './resolvers/ISAEntityResolver.js';
@@ -443,11 +444,42 @@ import { LoadArtifactComplianceAuditOperation } from './operations/ArtifactCompl
 import { LoadArtifactEvaluateAiFormulaOperation } from './operations/ArtifactEvaluateAiFormulaServerOperation.js';
 import { LoadArtifactGuestShareOperations } from './operations/ArtifactGuestShareServerOperations.js';
 import { LoadCommsAdminOperations } from './operations/CommsAdminOperations.js';
+import { LoadMessagingAppOperations } from './operations/MessagingAppOperations.js';
+import { MessagingAppServerContext } from './operations/messaging-app-server-context.js';
+import {
+  FindSlackExtension,
+  FindTeamsExtension,
+  RefreshExtensionApps,
+  SLACK_EXTENSION_DRIVER_CLASS,
+  TEAMS_EXTENSION_DRIVER_CLASS,
+} from './operations/messaging-app-operation-helpers.js';
 LoadSynthesizeArtifactFromSourcesOperation();
 LoadArtifactComplianceAuditOperation();
 LoadArtifactEvaluateAiFormulaOperation();
 LoadArtifactGuestShareOperations();
 LoadCommsAdminOperations();
+LoadMessagingAppOperations();
+MessagingAppServerContext.Instance.Configure({
+  GetTeamsExtension: () => FindTeamsExtension(configInfo.serverExtensions ?? [], { MJ_EXPLORER_BASE_URL: process.env.MJ_EXPLORER_BASE_URL }),
+  EndpointURL: (subpath) => ApiRoute(subpath, { absolute: true }),
+  GetTeamsHealth: async () => {
+    const teams = GetServerExtensionLoader()?.Extensions.find((extension) => extension.DriverClass === TEAMS_EXTENSION_DRIVER_CLASS);
+    return teams ? teams.Instance.HealthCheck() : null;
+  },
+  RefreshTeamsApps: async () => {
+    const teams = GetServerExtensionLoader()?.Extensions.find((extension) => extension.DriverClass === TEAMS_EXTENSION_DRIVER_CLASS);
+    await RefreshExtensionApps(teams?.Instance);
+  },
+  GetSlackExtension: () => FindSlackExtension(configInfo.serverExtensions ?? []),
+  GetSlackHealth: async () => {
+    const slack = GetServerExtensionLoader()?.Extensions.find((extension) => extension.DriverClass === SLACK_EXTENSION_DRIVER_CLASS);
+    return slack ? slack.Instance.HealthCheck() : null;
+  },
+  RefreshSlackApps: async () => {
+    const slack = GetServerExtensionLoader()?.Extensions.find((extension) => extension.DriverClass === SLACK_EXTENSION_DRIVER_CLASS);
+    await RefreshExtensionApps(slack?.Instance);
+  },
+});
 import type { RequestHandler, ErrorRequestHandler } from 'express';
 import type { ApolloServerPlugin } from '@apollo/server';
 import { execute, subscribe, type GraphQLSchema } from 'graphql';

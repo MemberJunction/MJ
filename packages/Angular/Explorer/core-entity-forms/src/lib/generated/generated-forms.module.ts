@@ -392,6 +392,9 @@ import { MJMeetingProviderAccountFormComponent } from "./Entities/MJMeetingProvi
 import { MJMeetingProviderFormComponent } from "./Entities/MJMeetingProvider/mjmeetingprovider.form.component";
 import { MJMeetingRecordingSegmentFormComponent } from "./Entities/MJMeetingRecordingSegment/mjmeetingrecordingsegment.form.component";
 import { MJMeetingWaitingRoomEntryFormComponent } from "./Entities/MJMeetingWaitingRoomEntry/mjmeetingwaitingroomentry.form.component";
+import { MJMessagingAppAgentFormComponent } from "./Entities/MJMessagingAppAgent/mjmessagingappagent.form.component";
+import { MJMessagingAppFormComponent } from "./Entities/MJMessagingApp/mjmessagingapp.form.component";
+import { MJMessagingAppUserConversationFormComponent } from "./Entities/MJMessagingAppUserConversation/mjmessagingappuserconversation.form.component";
 import { MJMetadataOverrideFormComponent } from "./Entities/MJMetadataOverride/mjmetadataoverride.form.component";
 import { MJNotetakerNoteFormComponent } from "./Entities/MJNotetakerNote/mjnotetakernote.form.component";
 import { MJNotetakerRecordingShardFormComponent } from "./Entities/MJNotetakerRecordingShard/mjnotetakerrecordingshard.form.component";
@@ -474,6 +477,7 @@ import { MJScheduledJobRunFormComponent } from "./Entities/MJScheduledJobRun/mjs
 import { MJScheduledJobTypeFormComponent } from "./Entities/MJScheduledJobType/mjscheduledjobtype.form.component";
 import { MJSchemaInfoFormComponent } from "./Entities/MJSchemaInfo/mjschemainfo.form.component";
 import { MJScopedNotificationConfigFormComponent } from "./Entities/MJScopedNotificationConfig/mjscopednotificationconfig.form.component";
+import { MJScopedNotificationTargetFormComponent } from "./Entities/MJScopedNotificationTarget/mjscopednotificationtarget.form.component";
 import { MJScopedPromptConfigFormComponent } from "./Entities/MJScopedPromptConfig/mjscopedpromptconfig.form.component";
 import { MJScopedPromptPartFormComponent } from "./Entities/MJScopedPromptPart/mjscopedpromptpart.form.component";
 import { MJSearchExecutionLogFormComponent } from "./Entities/MJSearchExecutionLog/mjsearchexecutionlog.form.component";
@@ -661,6 +665,7 @@ declarations: [
     MJEntityFormComponent,
     MJIntegrationSourceTypeFormComponent,
     MJMLEvaluationProtocolFormComponent,
+    MJMessagingAppFormComponent,
     MJPageWidgetTypeFormComponent,
     MJScopedPromptPartFormComponent,
     MJSearchScopePermissionFormComponent,
@@ -806,6 +811,7 @@ declarations: [
     MJDataContextFormComponent,
     MJEntityAlternateBaseViewFormComponent,
     MJJurisdictionMemberFormComponent,
+    MJMessagingAppUserConversationFormComponent,
     MJOAuthAuthServerMetadataCacheFormComponent,
     MJResourcePermissionFormComponent,
     MJRubricVersionFormComponent
@@ -1172,6 +1178,7 @@ declarations: [
     MJMLModelFormComponent,
     MJMagicLinkRedemptionFormComponent,
     MJScheduledJobTypeFormComponent,
+    MJScopedNotificationTargetFormComponent,
     MJSignatureRequestDocumentFormComponent,
     MJUserViewFormComponent
 ],
@@ -1665,6 +1672,7 @@ declarations: [
     MJGraphExtractionEvaluationItemFormComponent,
     MJIntegrationURLFormatFormComponent,
     MJMCPServerConnectionPermissionFormComponent,
+    MJMessagingAppAgentFormComponent,
     MJQuerySQLFormComponent,
     MJRecommendationRunFormComponent,
     MJResourceLinkFormComponent,

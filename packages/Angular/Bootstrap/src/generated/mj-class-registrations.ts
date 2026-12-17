@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (636 classes)
+// @memberjunction/core-entities (641 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -470,6 +470,10 @@ import {
     MJMeetingProviderEntity,
     MJMeetingRecordingSegmentEntity,
     MJMeetingWaitingRoomEntryEntity,
+    MJMessagingAppAgentEntity,
+    MJMessagingAppEntity,
+    MJMessagingAppEntityExtended,
+    MJMessagingAppUserConversationEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -555,6 +559,7 @@ import {
     MJScheduledJobTypeEntity,
     MJSchemaInfoEntity,
     MJScopedNotificationConfigEntity,
+    MJScopedNotificationTargetEntity,
     MJScopedPromptConfigEntity,
     MJScopedPromptPartEntity,
     MJSearchExecutionLogEntity,
@@ -935,7 +940,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (162 classes)
+// @memberjunction/ng-dashboards (164 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -965,6 +970,8 @@ import {
     AdminUsageContentComponent,
     AdminUsageMembersComponent,
     AgentConfigurationComponent,
+    AgentRelaySlackResourceComponent,
+    AgentRelayTeamsResourceComponent,
     AgentRequestsResourceComponent,
     AnalyticsResourceComponent,
     AppStateInspectorComponent,
@@ -1579,6 +1586,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMeetingProviderEntity,
     MJMeetingRecordingSegmentEntity,
     MJMeetingWaitingRoomEntryEntity,
+    MJMessagingAppAgentEntity,
+    MJMessagingAppEntity,
+    MJMessagingAppEntityExtended,
+    MJMessagingAppUserConversationEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -1664,6 +1675,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJScheduledJobTypeEntity,
     MJSchemaInfoEntity,
     MJScopedNotificationConfigEntity,
+    MJScopedNotificationTargetEntity,
     MJScopedPromptConfigEntity,
     MJScopedPromptPartEntity,
     MJSearchExecutionLogEntity,
@@ -1729,15 +1741,15 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJUserApplicationEntityEntity,
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_3: any[] = [
     MJUserConnectedAccountTokenEntity,
     MJUserConnectedAccountTypeEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
     MJUserNotificationPreferenceEntity,
     MJUserNotificationTypeEntity,
     MJUserRecordLogEntity,
@@ -1933,15 +1945,15 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJRubricScaleFormComponentExtended,
     MJRubricScaleLevelFormComponentExtended,
     MJRubricVersionFormComponentExtended,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     MJSplitTestFormComponentExtended,
     MJSplitTestFormPolicy,
     MJTemplateFormComponentExtended,
     MJTestFormComponentExtended,
     MJTestRubricFormComponentExtended,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     MJTestRunFeedbackFormComponentExtended,
     MJTestRunFormComponentExtended,
     MJTestSuiteFormComponentExtended,
@@ -2002,6 +2014,8 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AdminUsageContentComponent,
     AdminUsageMembersComponent,
     AgentConfigurationComponent,
+    AgentRelaySlackResourceComponent,
+    AgentRelayTeamsResourceComponent,
     AgentRequestsResourceComponent,
     AnalyticsResourceComponent,
     AppStateInspectorComponent,
@@ -2151,6 +2165,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     OmnibarSearchProvider,
     QueryResource,
     SearchResultsResource,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     UserViewResource,
 ];
 
@@ -2168,7 +2186,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1006;
+export const CLASS_REGISTRATIONS_COUNT = 1013;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
