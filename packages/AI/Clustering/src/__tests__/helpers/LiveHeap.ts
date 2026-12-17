@@ -55,7 +55,8 @@ export class HeapSampledVectorSource implements IClusterVectorSource {
       yield chunk;
       if (streamed >= nextSampleAt) {
         this.peakMB = Math.max(this.peakMB, LiveHeapMB() - this.baselineMB);
-        nextSampleAt += sampleEvery;
+        // Skip past everything already streamed, so a chunk larger than `sampleEvery` is sampled once.
+        nextSampleAt = (Math.floor(streamed / sampleEvery) + 1) * sampleEvery;
       }
     }
   }

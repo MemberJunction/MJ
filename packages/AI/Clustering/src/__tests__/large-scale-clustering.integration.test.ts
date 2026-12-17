@@ -964,7 +964,8 @@ describe('Large-Scale Clustering: Sampled UMAP, Centroid-Nearest Naming & 100K+ 
 
       const engine = new ClusteringEngine();
       const provider = new InMemoryPersistenceStore();
-      const source100K = new HeapSampledVectorSource(new LazyMultiDomainVectorSource(100_000, 16, 2026, MULTI_DOMAIN_COHORTS));
+      const corpus100K = new LazyMultiDomainVectorSource(100_000, 16, 2026, MULTI_DOMAIN_COHORTS);
+      const source100K = new HeapSampledVectorSource(corpus100K);
 
       // Mock ClusterNamer prompt execution to verify representative domain labels across >=3 entities
       let receivedRepresentativeBatches: Array<{ clusterIndex: number; memberCount: number; sampleLabels: string[] }> = [];
@@ -1063,7 +1064,7 @@ describe('Large-Scale Clustering: Sampled UMAP, Centroid-Nearest Naming & 100K+ 
       // About 6 MB with the smaller UMAP sample, against about 40 MB when all vectors are kept.
       expect(source100K.PeakMB).toBeGreaterThan(0);
       expect(source100K.PeakMB).toBeLessThan(20);
-      const replayB = await engine.RunPipeline(replayConfig, source100K, mockUser);
+      const replayB = await engine.RunPipeline(replayConfig, corpus100K, mockUser);
       expect(replayA.Metrics.ClusterCount).toBe(5);
       expect(replayA.Clusters).toEqual(replayB.Clusters);
       expect(replayA.Points).toEqual(replayB.Points);
