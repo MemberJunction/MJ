@@ -46,131 +46,145 @@ const DOC_PIP_DEFAULT_HEIGHT = 220; // Compact floating window height accommodat
   imports: [CommonModule, MJButtonDirective],
   template: `
     @if (Session && !Hidden) {
-      <aside
-        class="mj-meet-pip"
-        role="region"
-        aria-label="Active meeting picture-in-picture"
-        data-testid="mj-meet-floating-pip"
-      >
-        <div class="mj-meet-pip__header">
-          <div class="mj-meet-pip__live-dot" aria-hidden="true"></div>
-          <div class="mj-meet-pip__titles">
-            <span class="mj-meet-pip__title" data-testid="mj-meet-pip-title">{{ Session.Title }}</span>
-            <span class="mj-meet-pip__meta" data-testid="mj-meet-pip-meta">
-              {{ ElapsedLabel }} · {{ Session.ParticipantCount }} {{ Session.ParticipantCount === 1 ? 'participant' : 'participants' }}
-            </span>
+      @if (Session.PreviewVideoStream) {
+        <!-- Video mode: a compact preview card with Mic, Cam, Return and Leave. -->
+        <aside
+          class="mj-meet-pip mj-meet-pip--video"
+          role="region"
+          aria-label="Active meeting picture-in-picture"
+          data-testid="mj-meet-floating-pip"
+          data-mode="video"
+        >
+          <div class="mj-meet-pip__stage">
+            <video #pipVideo class="mj-meet-pip__video" autoplay playsinline muted data-testid="mj-meet-pip-video"></video>
+            <div class="mj-meet-pip__overlay">
+              <span class="mj-meet-pip__live-dot" aria-hidden="true"></span>
+              <span class="mj-meet-pip__title" data-testid="mj-meet-pip-title">{{ Session.Title }}</span>
+              <span class="mj-meet-pip__elapsed" data-testid="mj-meet-pip-elapsed">{{ ElapsedLabel }}</span>
+            </div>
+            @if (Session.ActiveSpeakerName) {
+              <div class="mj-meet-pip__speaker-pill" data-testid="mj-meet-pip-speaker">
+                <i class="fa-solid fa-volume-high" aria-hidden="true"></i>
+                <span>{{ Session.ActiveSpeakerName }}</span>
+              </div>
+            }
           </div>
-          @if (SupportsDocumentPip) {
+          <div class="mj-meet-pip__actions">
+            <ng-container *ngTemplateOutlet="micButton"></ng-container>
             <button
               type="button"
               mjButton
-              Variant="icon"
+              [Variant]="Session.CameraEnabled ? 'secondary' : 'outline'"
               Size="sm"
-              data-testid="mj-meet-pip-popout"
-              [AriaLabel]="Session.DocumentPipOpen ? 'Focus pop-out window' : 'Pop out meeting window'"
-              [title]="Session.DocumentPipOpen ? 'Close browser pop-out' : 'Pop out browser PiP'"
-              (click)="OnToggleDocumentPip()"
+              data-testid="mj-meet-pip-cam"
+              [AriaLabel]="Session.CameraEnabled ? 'Turn off camera' : 'Turn on camera'"
+              (click)="OnToggleCamera()"
             >
-              <i [class]="Session.DocumentPipOpen ? 'fa-solid fa-compress' : 'fa-solid fa-up-right-from-square'" aria-hidden="true"></i>
+              <i [class]="Session.CameraEnabled ? 'fa-solid fa-video' : 'fa-solid fa-video-slash'" aria-hidden="true"></i>
             </button>
-          }
-        </div>
+            <span class="mj-meet-pip__spacer"></span>
+            <ng-container *ngTemplateOutlet="popoutButton"></ng-container>
+            <ng-container *ngTemplateOutlet="returnButton"></ng-container>
+            <ng-container *ngTemplateOutlet="leaveButton"></ng-container>
+          </div>
+        </aside>
+      } @else {
+        <!-- Audio-first mode: one sleek pill (live dot, title, timer, status, Mic, Return, Leave) — no blank stage box. -->
+        <aside
+          class="mj-meet-pip mj-meet-pip--pill"
+          role="region"
+          aria-label="Active meeting picture-in-picture"
+          data-testid="mj-meet-floating-pip"
+          data-mode="pill"
+        >
+          <span class="mj-meet-pip__live-dot" aria-hidden="true"></span>
+          <div class="mj-meet-pip__titles">
+            <span class="mj-meet-pip__title" data-testid="mj-meet-pip-title">{{ Session.Title }}</span>
+            <span class="mj-meet-pip__meta" data-testid="mj-meet-pip-meta">
+              <span data-testid="mj-meet-pip-elapsed">{{ ElapsedLabel }}</span> · <span data-testid="mj-meet-pip-status">{{ StatusLine }}</span>
+            </span>
+          </div>
+          <ng-container *ngTemplateOutlet="micButton"></ng-container>
+          <ng-container *ngTemplateOutlet="popoutButton"></ng-container>
+          <ng-container *ngTemplateOutlet="returnButton"></ng-container>
+          <ng-container *ngTemplateOutlet="leaveButton"></ng-container>
+        </aside>
+      }
 
-        <div class="mj-meet-pip__stage">
-          @if (Session.PreviewVideoStream) {
-            <video
-              #pipVideo
-              class="mj-meet-pip__video"
-              autoplay
-              playsinline
-              muted
-              data-testid="mj-meet-pip-video"
-            ></video>
-          } @else {
-            <div class="mj-meet-pip__audio-card">
-              <i class="fa-solid fa-wave-square" aria-hidden="true"></i>
-              <span>{{ Session.ActiveSpeakerName ? Session.ActiveSpeakerName + ' speaking' : 'Call active in background' }}</span>
-            </div>
-          }
-          @if (Session.ActiveSpeakerName && Session.PreviewVideoStream) {
-            <div class="mj-meet-pip__speaker-pill" data-testid="mj-meet-pip-speaker">
-              <i class="fa-solid fa-volume-high" aria-hidden="true"></i>
-              <span>{{ Session.ActiveSpeakerName }}</span>
-            </div>
-          }
-        </div>
-
-        <div class="mj-meet-pip__actions">
+      <ng-template #micButton>
+        <button
+          type="button"
+          mjButton
+          [Variant]="Session.MicrophoneEnabled ? 'secondary' : 'danger'"
+          Size="sm"
+          data-testid="mj-meet-pip-mic"
+          [AriaLabel]="Session.MicrophoneEnabled ? 'Mute microphone' : 'Unmute microphone'"
+          (click)="OnToggleMicrophone()"
+        >
+          <i [class]="Session.MicrophoneEnabled ? 'fa-solid fa-microphone' : 'fa-solid fa-microphone-slash'" aria-hidden="true"></i>
+        </button>
+      </ng-template>
+      <ng-template #popoutButton>
+        @if (SupportsDocumentPip) {
           <button
             type="button"
             mjButton
-            [Variant]="Session.MicrophoneEnabled ? 'secondary' : 'danger'"
+            Variant="icon"
             Size="sm"
-            data-testid="mj-meet-pip-mic"
-            [AriaLabel]="Session.MicrophoneEnabled ? 'Mute microphone' : 'Unmute microphone'"
-            (click)="OnToggleMicrophone()"
+            data-testid="mj-meet-pip-popout"
+            [AriaLabel]="Session.DocumentPipOpen ? 'Close browser pop-out' : 'Pop out meeting window'"
+            [title]="Session.DocumentPipOpen ? 'Close browser pop-out' : 'Pop out browser PiP'"
+            (click)="OnToggleDocumentPip()"
           >
-            <i [class]="Session.MicrophoneEnabled ? 'fa-solid fa-microphone' : 'fa-solid fa-microphone-slash'" aria-hidden="true"></i>
+            <i [class]="Session.DocumentPipOpen ? 'fa-solid fa-compress' : 'fa-solid fa-up-right-from-square'" aria-hidden="true"></i>
           </button>
-          <button
-            type="button"
-            mjButton
-            [Variant]="Session.CameraEnabled ? 'secondary' : 'outline'"
-            Size="sm"
-            data-testid="mj-meet-pip-cam"
-            [AriaLabel]="Session.CameraEnabled ? 'Turn off camera' : 'Turn on camera'"
-            (click)="OnToggleCamera()"
-          >
-            <i [class]="Session.CameraEnabled ? 'fa-solid fa-video' : 'fa-solid fa-video-slash'" aria-hidden="true"></i>
-          </button>
-          <button
-            type="button"
-            mjButton
-            Variant="primary"
-            Size="sm"
-            data-testid="mj-meet-pip-return"
-            (click)="OnReturn()"
-          >
-            <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
-            <span>Return</span>
-          </button>
-          <button
-            type="button"
-            mjButton
-            Variant="danger"
-            Size="sm"
-            data-testid="mj-meet-pip-leave"
-            AriaLabel="Leave meeting"
-            (click)="OnLeave()"
-          >
-            <i class="fa-solid fa-phone-slash" aria-hidden="true"></i>
-          </button>
-        </div>
-      </aside>
+        }
+      </ng-template>
+      <ng-template #returnButton>
+        <button type="button" mjButton Variant="primary" Size="sm" data-testid="mj-meet-pip-return" (click)="OnReturn()">
+          <span>Return</span>
+        </button>
+      </ng-template>
+      <ng-template #leaveButton>
+        <button type="button" mjButton Variant="danger" Size="sm" data-testid="mj-meet-pip-leave" AriaLabel="Leave meeting" (click)="OnLeave()">
+          <i class="fa-solid fa-phone-slash" aria-hidden="true"></i>
+        </button>
+      </ng-template>
     }
   `,
   styles: [
     `
       .mj-meet-pip {
         position: fixed;
-        right: var(--mj-space-5);
+        right: calc(var(--mj-space-5) + 68px);
         bottom: var(--mj-space-5);
-        width: 300px;
         z-index: 1050;
         background: var(--mj-bg-surface-elevated, var(--mj-bg-surface));
-        border: 1px solid var(--mj-border-default);
-        border-radius: var(--mj-radius-lg);
+        border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 45%, var(--mj-border-default));
         box-shadow: var(--mj-shadow-lg);
-        padding: var(--mj-space-3);
-        display: flex;
-        flex-direction: column;
-        gap: var(--mj-space-2);
         color: var(--mj-text-primary);
       }
-      .mj-meet-pip__header {
+      @media (max-width: 640px) {
+        .mj-meet-pip {
+          right: var(--mj-space-4);
+          bottom: calc(var(--mj-space-5) + 64px);
+        }
+      }
+      .mj-meet-pip--pill {
         display: flex;
         align-items: center;
         gap: var(--mj-space-2);
+        max-width: min(440px, calc(100vw - 2 * var(--mj-space-5)));
+        padding: var(--mj-space-2) var(--mj-space-2) var(--mj-space-2) var(--mj-space-3);
+        border-radius: var(--mj-radius-full);
+      }
+      .mj-meet-pip--video {
+        width: 300px;
+        display: flex;
+        flex-direction: column;
+        gap: var(--mj-space-2);
+        padding: var(--mj-space-2);
+        border-radius: var(--mj-radius-lg);
       }
       .mj-meet-pip__live-dot {
         width: 8px;
@@ -184,6 +198,7 @@ const DOC_PIP_DEFAULT_HEIGHT = 220; // Compact floating window height accommodat
         min-width: 0;
         display: flex;
         flex-direction: column;
+        line-height: 1.25;
       }
       .mj-meet-pip__title {
         font-size: var(--mj-text-sm);
@@ -191,35 +206,48 @@ const DOC_PIP_DEFAULT_HEIGHT = 220; // Compact floating window height accommodat
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
+        min-width: 0;
       }
       .mj-meet-pip__meta {
         font-size: var(--mj-text-xs);
         color: var(--mj-text-muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
       .mj-meet-pip__stage {
         position: relative;
-        height: 112px;
+        aspect-ratio: 16 / 9;
         border-radius: var(--mj-radius-md);
         overflow: hidden;
         background: var(--mj-bg-surface-sunken);
-        border: 1px solid var(--mj-border-subtle);
-        display: flex;
-        align-items: center;
-        justify-content: center;
       }
       .mj-meet-pip__video {
         width: 100%;
         height: 100%;
         object-fit: cover;
+        display: block;
       }
-      .mj-meet-pip__audio-card {
+      .mj-meet-pip__overlay {
+        position: absolute;
+        left: var(--mj-space-2);
+        right: var(--mj-space-2);
+        top: var(--mj-space-2);
         display: flex;
         align-items: center;
         gap: var(--mj-space-2);
+        padding: 2px var(--mj-space-2);
+        border-radius: var(--mj-radius-full);
+        background: color-mix(in srgb, var(--mj-bg-surface) 85%, transparent);
         font-size: var(--mj-text-xs);
-        color: var(--mj-text-secondary);
-        padding: 0 var(--mj-space-2);
-        text-align: center;
+      }
+      .mj-meet-pip__overlay .mj-meet-pip__title {
+        flex: 1 1 auto;
+        font-size: var(--mj-text-xs);
+      }
+      .mj-meet-pip__elapsed {
+        color: var(--mj-text-muted);
+        font-variant-numeric: tabular-nums;
       }
       .mj-meet-pip__speaker-pill {
         position: absolute;
@@ -238,8 +266,10 @@ const DOC_PIP_DEFAULT_HEIGHT = 220; // Compact floating window height accommodat
       .mj-meet-pip__actions {
         display: flex;
         align-items: center;
-        justify-content: space-between;
         gap: var(--mj-space-2);
+      }
+      .mj-meet-pip__spacer {
+        flex: 1 1 auto;
       }
     `,
   ],
@@ -274,6 +304,25 @@ export class MeetFloatingPipComponent implements OnInit, OnDestroy {
   public Session: MeetActiveSessionSnapshot | null = null;
   /** Formatted elapsed call time (`MM:SS` or `H:MM:SS`). */
   public ElapsedLabel = '00:00';
+
+  /**
+   * The compact PiP's status line: the AI agent's live status when there is one, else who is speaking, else how many
+   * people are in the call.
+   */
+  public get StatusLine(): string {
+    const session = this.Session;
+    if (!session) {
+      return '';
+    }
+    const aiStatus = session.AiAgentStatus?.trim();
+    if (aiStatus) {
+      return aiStatus;
+    }
+    if (session.ActiveSpeakerName) {
+      return `${session.ActiveSpeakerName} speaking`;
+    }
+    return `${session.ParticipantCount} in call`;
+  }
 
   /** True when the current browser exposes the Document Picture-in-Picture API. */
   public get SupportsDocumentPip(): boolean {
@@ -417,7 +466,7 @@ export class MeetFloatingPipComponent implements OnInit, OnDestroy {
     wrapper.appendChild(heading);
 
     const status = doc.createElement('div');
-    status.textContent = `${this.ElapsedLabel} · ${session.ParticipantCount} in call`;
+    status.textContent = `${this.ElapsedLabel} · ${this.StatusLine}`;
     status.style.fontSize = '12px';
     status.style.margin = '4px 0 10px';
     wrapper.appendChild(status);

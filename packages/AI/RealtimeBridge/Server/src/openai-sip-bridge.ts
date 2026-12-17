@@ -3,6 +3,7 @@ import { RegisterClass } from '@memberjunction/global';
 import {
     BaseRealtimeBridge,
     BaseDetachedMediaBridge,
+    BridgeConfigurationRecord,
     RealtimeBridgeContext,
     BridgeConnectResult,
     BridgeDisconnectReason,
@@ -183,36 +184,52 @@ export class OpenAISipBridge extends BaseDetachedMediaBridge {
     }
 
     public async Connect(ctx: RealtimeBridgeContext): Promise<BridgeConnectResult> {
-        this.applyDetachedContext(ctx);
+        const generation = this.beginConnectAttempt();
+        try {
+            this.applyDetachedContext(ctx);
 
-        const config = ctx.Configuration ?? {};
-        const sessionId = (config['InboundCallId'] ?? config['session_id']) as string | undefined;
-        if (!sessionId) {
-            throw new Error('OpenAISipBridge.Connect: missing required session id (InboundCallId / session_id).');
+            const config = ctx.Configuration ?? {};
+            const sessionId = (config['InboundCallId'] ?? config['session_id']) as string | undefined;
+            if (!sessionId) {
+                throw new Error('OpenAISipBridge.Connect: missing required session id (InboundCallId / session_id).');
+            }
+
+            this._sessionId = sessionId;
+            this.externalCallId = sessionId;
+            this.callerNumber = (config['fromNumber'] ?? config['from'] ?? ctx.Address) as string;
+            this.agentNumber = (config['toNumber'] ?? config['to']) as string;
+
+            // Accept the inbound SIP call if an accept session config is provided and not yet accepted
+            const acceptSession = config['session'] as BridgeConfigurationRecord | undefined;
+            if (acceptSession && !this._accepted) {
+                await this._restClient.accept(sessionId, acceptSession);
+                this._accepted = true;
+            }
+
+            if (!this.completeConnectAttempt(generation)) {
+                throw new Error('OpenAISipBridge connection attempt was superseded by disconnect');
+            }
+            return {
+                BotParticipantId: this.botParticipantId,
+                ExternalConnectionId: this.externalCallId,
+            };
+        } catch (err) {
+            const error = err instanceof Error ? err : new Error(String(err));
+            this.endConnectAttempt(error, generation);
+            throw err;
         }
-
-        this._sessionId = sessionId;
-        this.externalCallId = sessionId;
-        this.callerNumber = (config['fromNumber'] ?? config['from'] ?? ctx.Address) as string;
-        this.agentNumber = (config['toNumber'] ?? config['to']) as string;
-
-        // Accept the inbound SIP call if an accept session config is provided and not yet accepted
-        const acceptSession = config['session'] as Record<string, unknown> | undefined;
-        if (acceptSession && !this._accepted) {
-            await this._restClient.accept(sessionId, acceptSession);
-            this._accepted = true;
-        }
-
-        return {
-            BotParticipantId: this.botParticipantId,
-            ExternalConnectionId: this.externalCallId,
-        };
     }
 
     public async Disconnect(_reason: BridgeDisconnectReason): Promise<void> {
-        if (this._sessionId) {
+        this.endConnectAttempt(
+            this.IsReady ? 'OpenAISipBridge disconnected' : 'OpenAISipBridge disconnected before becoming ready',
+        );
+        const sessionId = this._sessionId;
+        this._sessionId = '';
+        this._accepted = false;
+        if (sessionId) {
             try {
-                await this._restClient.hangup(this._sessionId);
+                await this._restClient.hangup(sessionId);
             } catch {
                 // Ignore failure on hangup if session is already closed
             }

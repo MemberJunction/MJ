@@ -3,6 +3,7 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
+  ContentChild,
   ElementRef,
   EventEmitter,
   HostListener,
@@ -18,6 +19,21 @@ import {
   InjectionToken,
 } from '@angular/core';
 import {
+  CreateMeetOverlayState,
+  FormatMeetingElapsed,
+  HasOpenMeetOverlay,
+  ParseMeetingDate,
+  ReduceMeetOverlayState,
+  ResolveMeetAgentPresenceStatus,
+  GetMeetAgentBehaviorPreset,
+  type MeetAgentBehaviorMode,
+  type MeetAgentPresenceStatus,
+  type MeetDrawerTab,
+  type MeetModal,
+  type MeetOverlayAction,
+  type MeetOverlayCoordinatorState,
+  type MeetPopover,
+  type MeetStageMode,
   DEFAULT_GALLERY_PAGE_SIZE,
   GALLERY_PAGE_SIZES,
   IsAgentStateTopic,
@@ -73,6 +89,7 @@ import {
   MediaStagePipActionsDirective,
   MediaStageSurfaceDirective,
   MediaTileComponent,
+  MediaTilePlaceholderDirective,
   SelfViewComponent,
   SharePanelDirective,
   SharePanelRegistry,
@@ -114,12 +131,14 @@ import { LiveKitParticipantsPanelComponent } from './components/livekit-particip
 import { LiveKitParticipantAudioComponent } from './components/livekit-participant-audio.component';
 import type { LiveKitPreJoinChoices } from './components/livekit-prejoin.component';
 import type { LiveKitAgentVisualState } from './components/livekit-agent-state.component';
+import { WhiteboardState } from '@memberjunction/ng-whiteboard';
 import { LiveKitWhiteboardSurfaceComponent } from './components/livekit-whiteboard-surface.component';
 import { LiveKitDiagnosticsDrawerComponent } from './diagnostics/livekit-diagnostics-drawer.component';
 import { LiveKitShortcutsOverlayComponent } from './shortcuts/livekit-shortcuts-overlay.component';
-import { ResolveMeetingShortcut } from './shortcuts/meeting-shortcuts';
+import { IsElementRendered, ResolveMeetingShortcut } from './shortcuts/meeting-shortcuts';
 import { MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
 import { LiveKitRoomTileDirective, type LiveKitTilePlace } from './livekit-room-tile.directive';
+import { LiveKitDrawerMemoryDirective } from './livekit-room-slots';
 import { DeriveAgentState, IsAgentVisualState, SelectAllParticipants } from './livekit-room-logic';
 import {
   LIVEKIT_CHAT_TOPIC,
@@ -187,6 +206,7 @@ export interface LiveKitLayoutOption {
     FormsModule,
     NgTemplateOutlet,
     MediaTileComponent,
+    MediaTilePlaceholderDirective,
     MediaMoveMenuComponent,
     MediaStageComponent,
     MediaStageSurfaceDirective,
@@ -332,6 +352,22 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   @Input() public ShowDiagnostics = true;
   /** Enable focus-guarded meeting keyboard shortcuts (`M`, `V`, hold-`Space` PTT, `H`, `S`, `C`, `?`). */
   @Input() public EnableShortcuts = true;
+  /**
+   * Whether this room is the foreground meeting surface right now. A host that keeps the room mounted while it is
+   * hidden (minimized to a PiP, a background Explorer tab) sets this `false`: every window-level shortcut is ignored
+   * and an in-flight hold-`Space` push-to-talk is released at once, so typing elsewhere never opens the microphone.
+   */
+  @Input()
+  public set ShortcutsActive(value: boolean) {
+    this._shortcutsActive = value;
+    if (!value) {
+      this.ReleasePushToTalk();
+    }
+  }
+  public get ShortcutsActive(): boolean {
+    return this._shortcutsActive;
+  }
+  private _shortcutsActive = true;
   /** Show the agent-state visualizer (listening/thinking/speaking) for the agent participant. */
   @Input() public ShowAgentState = false;
   /** Enable the collaborative whiteboard surface (data-channel-synced; agent co-authoring supported). */
@@ -491,6 +527,17 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   @Output() public ChatAttachmentDownload = new EventEmitter<LiveKitChatAttachment>();
   /** Fired when the user clicks Save to MJ Artifact on the whiteboard toolbar. */
   @Output() public SaveWhiteboardArtifact = new EventEmitter<LiveKitWhiteboardArtifactSaveRequest>();
+  /**
+   * The local board changed (a JSON snapshot; remote snapshots applied here never emit). A host that persists the
+   * board (e.g. auto-save to the meeting's memory) debounces on this.
+   */
+  @Output() public WhiteboardDirty = new EventEmitter<string>();
+  /**
+   * Awaited by {@link Leave} (the dock's Leave included) AFTER pending whiteboard edits are flushed and BEFORE the room
+   * disconnects, so a host can persist the last board revision while the call is still intact. A rejection is logged
+   * and never blocks leaving.
+   */
+  @Input() public BeforeLeave: (() => Promise<void>) | null = null;
   /** Fired when a host lowers a participant's raised hand from the queue. */
   @Output() public HandLowered = new EventEmitter<string>();
   /** Fired when a host clears the entire FIFO raise-hand queue. */
@@ -499,6 +546,153 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   @Output() public ReactionSent = new EventEmitter<string>();
   /** Fired when an ephemeral `mj.vision.attachment` byte stream upload is sent for the AI agent. */
   @Output() public VisionAttachmentUploaded = new EventEmitter<File>();
+
+  // ── MJ Meet 2.0 chrome: floating top bar, dock, coordinated overlays, AI presence ─────────────────────────────────
+  /** Show the `← Explorer` pill at the top-left of the top bar (emits {@link ExplorerBackRequested}). */
+  @Input() public ShowExplorerBack = false;
+  /** The label of the top bar's back pill. */
+  @Input() public ExplorerBackLabel = 'Explorer';
+  /**
+   * When the call started, for the top bar's elapsed timer. When `null` the timer counts from the moment this room
+   * connected. Accepts a `Date` or an ISO string.
+   */
+  @Input() public CallStartedAt: Date | string | null = null;
+  /** Show the `Invite` pill in the top bar (emits {@link InvitePeopleRequested} and opens the `invite` modal state). */
+  @Input() public ShowInvite = false;
+  /** Show the AI Memory tab in the right drawer and its dock button. */
+  @Input() public ShowMemoryDrawerTab = true;
+  /**
+   * Whether the host projected AI Memory content (`[lkDrawerMemory]`). When neither this nor a detected
+   * {@link LiveKitDrawerMemoryDirective} is present, the tab shows a built-in empty state.
+   */
+  @Input() public HasMemoryContent = false;
+  /** Pending AI action proposals awaiting approval: shown on the top-bar AI pill and the dock's AI Memory button. */
+  @Input() public MemoryProposalCount = 0;
+  /**
+   * Overrides the status segment of the top-bar AI presence pill (e.g. `Capturing notes`). When `null` the status is
+   * derived with `ResolveMeetAgentPresenceStatus` from the agent's behavior mode, pause state and live state.
+   */
+  @Input() public AgentPresenceLabel: string | null = null;
+  /**
+   * Identities of agents whose voice the local user muted (their tile shows `Voice muted` and offers Unmute). Muting is
+   * LOCAL: this room stops playing the agent's audio; the agent keeps listening and taking notes for everyone.
+   */
+  @Input() public PausedAgentIdentities: string[] = [];
+  /**
+   * Agents the host lists in its own People & AI roster (`[lkDrawerPeopleAi]`), by identity or name. The built-in
+   * participants panel leaves them out so each AI participant appears once.
+   */
+  @Input() public ProjectedAgentKeys: readonly string[] = [];
+  /** Each agent's behavior mode (`on_cue` / `silent_scribe` / `co_host`), keyed by participant identity. */
+  @Input() public AgentBehaviorModes: Record<string, MeetAgentBehaviorMode> = {};
+  /** Show the dock's More button and popover (secondary controls, keyboard shortcuts, host-projected controls). */
+  @Input() public ShowMoreMenu = true;
+  /** Show the Pause / Tune quick buttons on AI presence tiles. */
+  @Input() public ShowAgentQuickActions = true;
+  /**
+   * The whiteboard Studio's auto-save badge text, or `null` to hide it (for a host that does not persist the board on
+   * its own, so the badge never claims a save that does not happen).
+   */
+  @Input() public WhiteboardAutoSaveLabel: string | null = 'Auto-saved to Meeting Memory';
+
+  /** The user clicked the top bar's `← Explorer` pill. */
+  @Output() public ExplorerBackRequested = new EventEmitter<void>();
+  /** The user clicked the top bar's `Invite` pill. The room also opens the coordinated `invite` modal state. */
+  @Output() public InvitePeopleRequested = new EventEmitter<void>();
+  /** The user paused (`Paused: true`) or resumed an agent from its AI presence tile. The host applies it. */
+  @Output() public AgentPauseToggled = new EventEmitter<{ Identity: string; Paused: boolean }>();
+  /** The user asked to tune an agent from its AI presence tile. The room also opens the People & AI drawer tab. */
+  @Output() public AgentTuneRequested = new EventEmitter<{ Identity: string }>();
+  /** The right drawer's tab changed through the room's own controls or {@link DispatchOverlay}. */
+  @Output() public ActiveDrawerChange = new EventEmitter<MeetDrawerTab>();
+  /** The open dock popover changed through the room's own controls or {@link DispatchOverlay}. */
+  @Output() public ActivePopoverChange = new EventEmitter<MeetPopover>();
+  /** The open modal changed through the room's own controls or {@link DispatchOverlay}. */
+  @Output() public ActiveModalChange = new EventEmitter<MeetModal>();
+  /** The stage mode (`video` / `whiteboard`) changed through the room's own controls or {@link DispatchOverlay}. */
+  @Output() public StageModeChange = new EventEmitter<MeetStageMode>();
+
+  /**
+   * The open right-drawer tab (`none` / `memory` / `people` / `chat`). Setting it from the host applies it without
+   * echoing {@link ActiveDrawerChange}; the room's own controls emit.
+   */
+  @Input()
+  public set ActiveDrawer(tab: MeetDrawerTab) {
+    this.applyHostOverlay({ ActiveDrawer: tab });
+  }
+  public get ActiveDrawer(): MeetDrawerTab {
+    return this.overlay.ActiveDrawer;
+  }
+
+  /** The open dock popover (`none` / `devices` / `share` / `more` / `layout`). Host-set values apply without echo. */
+  @Input()
+  public set ActivePopover(popover: MeetPopover) {
+    this.applyHostOverlay({ ActivePopover: popover });
+  }
+  public get ActivePopover(): MeetPopover {
+    return this.overlay.ActivePopover;
+  }
+
+  /**
+   * The open modal (`none` / `invite` / `schedule`). The room renders no modal itself: the host renders its modal for
+   * this state and closes it with `DispatchOverlay({ Type: 'CloseModal' })`. Host-set values apply without echo.
+   */
+  @Input()
+  public set ActiveModal(modal: MeetModal) {
+    this.applyHostOverlay({ ActiveModal: modal });
+  }
+  public get ActiveModal(): MeetModal {
+    return this.overlay.ActiveModal;
+  }
+
+  /** What the stage shows: `video` (participants) or `whiteboard` (the Studio). Host-set values apply without echo. */
+  @Input()
+  public set StageMode(mode: MeetStageMode) {
+    this.applyHostOverlay({ StageMode: mode });
+  }
+  public get StageMode(): MeetStageMode {
+    return this.overlay.StageMode;
+  }
+
+  /** The coordinated overlay state: the one drawer tab, popover, modal and stage mode. */
+  public get OverlayState(): Readonly<MeetOverlayCoordinatorState> {
+    return this.overlay;
+  }
+
+  /**
+   * Advances the coordinated overlay state: opening a popover closes the others and any modal; opening a drawer tab
+   * swaps the one right drawer's content; opening a modal closes every popover; `Escape` closes the top-most layer.
+   * Emits the matching `*Change` output for each part that changed, and runs the side effects of what opened (device
+   * lists load for Devices, the unread chat count clears for Chat, a late-joiner sync is requested for the whiteboard).
+   */
+  public DispatchOverlay(action: MeetOverlayAction): void {
+    const previous = this.overlay;
+    const next = ReduceMeetOverlayState(previous, action);
+    if (next === previous) {
+      return;
+    }
+    this.overlay = next;
+    this.runOverlaySideEffects(previous, next);
+    this.emitOverlayChanges(previous, next);
+    this.cdr.markForCheck();
+  }
+
+  /** The coordinated overlay state (one drawer tab, one popover, one modal, the stage mode). */
+  private overlay: MeetOverlayCoordinatorState = CreateMeetOverlayState();
+  /** Host-projected AI Memory content, when the host imported {@link LiveKitDrawerMemoryDirective}. */
+  @ContentChild(LiveKitDrawerMemoryDirective) private memoryContent?: LiveKitDrawerMemoryDirective;
+  /** When this room connected (epoch ms), for the elapsed timer when the host gives no {@link CallStartedAt}. */
+  private connectedAt: number | null = null;
+  /** Ticks the elapsed timer once a second while connected. */
+  private elapsedTimer: ReturnType<typeof setInterval> | null = null;
+  /** The top bar's elapsed-time label (`MM:SS` / `H:MM:SS`), or `''` before the call starts. */
+  public ElapsedLabel = '';
+  private static readonly ELAPSED_TICK_MS = 1000; // The elapsed timer shows whole seconds, so it ticks once a second
+  /**
+   * Rooms with this many participants or fewer hide the permanent gallery toolbar: their view options live in the
+   * dock's layout popover, so the stage keeps the height. Larger rooms keep it for paging and filters.
+   */
+  private static readonly SMALL_ROOM_MAX_PARTICIPANTS = 4; // MJ Meet 2.0 spec: ≤ 4 people fit one view with no paging
 
   /** Available gallery page sizes (`9 | 16 | 25`). */
   public readonly GalleryPageSizeOptions = GALLERY_PAGE_SIZES;
@@ -542,16 +736,70 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   private sentChatMessageIds = new Set<string>();
   /** The unread chat count (since the chat panel was last open). */
   public UnreadChatCount = 0;
-  /** Which side panel is currently open. */
-  public SidePanel: LiveKitSidePanel = 'none';
-  /** Whether the device menu popover is open. */
-  public DeviceMenuOpen = false;
-  /** Whether the layout switcher popover is open. */
-  public LayoutMenuOpen = false;
-  /** Whether the whiteboard surface is currently shown (replaces the participant stage). */
-  public WhiteboardActive = false;
+  /**
+   * Which legacy side panel is open, derived from the coordinated drawer ({@link ActiveDrawer}): `chat` for the Chat tab,
+   * `participants` for People & AI, else `none` (the AI Memory tab included). Setting it opens that drawer tab, or
+   * closes the drawer for `none`. Kept for backwards compatibility; new code uses {@link ActiveDrawer}.
+   */
+  public get SidePanel(): LiveKitSidePanel {
+    switch (this.overlay.ActiveDrawer) {
+      case 'chat':
+        return 'chat';
+      case 'people':
+        return 'participants';
+      default:
+        return 'none';
+    }
+  }
+  public set SidePanel(panel: LiveKitSidePanel) {
+    if (panel === 'chat') {
+      this.DispatchOverlay({ Type: 'OpenDrawer', Tab: 'chat' });
+    } else if (panel === 'participants') {
+      this.DispatchOverlay({ Type: 'OpenDrawer', Tab: 'people' });
+    } else {
+      this.DispatchOverlay({ Type: 'CloseDrawer' });
+    }
+  }
+  /** Whether the Devices popover is open (the coordinated `devices` popover). Setting it opens or closes it. */
+  public get DeviceMenuOpen(): boolean {
+    return this.overlay.ActivePopover === 'devices';
+  }
+  public set DeviceMenuOpen(open: boolean) {
+    this.setPopoverOpen('devices', open);
+  }
+  /** Whether the layout popover is open (the coordinated `layout` popover). Setting it opens or closes it. */
+  public get LayoutMenuOpen(): boolean {
+    return this.overlay.ActivePopover === 'layout';
+  }
+  public set LayoutMenuOpen(open: boolean) {
+    this.setPopoverOpen('layout', open);
+  }
+  /** Whether the More popover is open (the coordinated `more` popover). */
+  public get MoreMenuOpen(): boolean {
+    return this.overlay.ActivePopover === 'more';
+  }
+  /**
+   * Whether the whiteboard Studio is on stage ({@link StageMode} `'whiteboard'`; it replaces the participant stage with
+   * a compact filmstrip above the board). Setting it switches the stage mode.
+   */
+  public get WhiteboardActive(): boolean {
+    return this.overlay.StageMode === 'whiteboard';
+  }
+  public set WhiteboardActive(active: boolean) {
+    this.DispatchOverlay({ Type: 'SetStageMode', Mode: active ? 'whiteboard' : 'video' });
+  }
   /** A whiteboard snapshot received before the surface was rendered, applied once it mounts. */
   private pendingWhiteboardSnapshot: string | null = null;
+  /**
+   * The room's ONE board, owned here (not by the whiteboard surface) so switching Stage ↔ Whiteboard — which destroys
+   * and recreates the surface — never loses the drawing, even for a participant alone in the room.
+   */
+  public readonly WhiteboardState = new WhiteboardState();
+
+  /** The current board as a JSON snapshot (what a host saves on leave), or `null` when nothing was drawn or synced. */
+  public GetWhiteboardSnapshot(): string | null {
+    return this.lastWhiteboardSnapshot;
+  }
   /** Most recent local or remote whiteboard snapshot, used to answer `mj.whiteboard.syncReq`. */
   private lastWhiteboardSnapshot: string | null = null;
   /** Active floating reaction removal timers cleared when unsubscribing. */
@@ -563,6 +811,7 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   /** Whether the live captions panel dock is visible. */
   public CaptionsOpen = false;
   @ViewChild(LiveKitWhiteboardSurfaceComponent) private whiteboardSurface?: LiveKitWhiteboardSurfaceComponent;
+  @ViewChild(LiveKitControlBarComponent) private controlBar?: LiveKitControlBarComponent;
   /** The split-view ratio (left/screen pane fraction, 0.2–0.8). */
   public SplitRatio = 0.62;
   private splitDragging = false;
@@ -668,8 +917,10 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   }
 
   public ngOnDestroy(): void {
+    this.ReleasePushToTalk();
     this.closeLobby();
     this.stopDiagnosticsPolling();
+    this.stopElapsedTimer();
     if (this.hotSwapToastTimer) {
       clearTimeout(this.hotSwapToastTimer);
       this.hotSwapToastTimer = null;
@@ -801,9 +1052,30 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
     return undefined;
   }
 
-  /** Leaves the room. */
+  /**
+   * Leaves the room: flushes whiteboard edits still inside the sync debounce (so they reach {@link WhiteboardDirty}),
+   * awaits the host's {@link BeforeLeave} (e.g. saving the board), then disconnects.
+   */
   public async Leave(): Promise<void> {
+    this.FlushWhiteboardSync();
+    if (this.BeforeLeave) {
+      try {
+        await this.BeforeLeave();
+      } catch (err) {
+        // Never block leaving: report the failure (e.g. the board save) as a recoverable data error.
+        const message = err instanceof Error ? err.message : String(err);
+        this.ErrorOccurred.emit({ Kind: 'data', Message: `Saving before leaving failed: ${message}`, Cause: err instanceof Error ? err : message });
+      }
+    }
     await this.controller.Disconnect(true);
+  }
+
+  /**
+   * Emits whiteboard edits still waiting on the sync debounce right now (broadcast + {@link WhiteboardDirty}); returns
+   * that snapshot, or `null` when nothing was pending or no board is mounted.
+   */
+  public FlushWhiteboardSync(): string | null {
+    return this.whiteboardSurface?.FlushPendingChanges() ?? null;
   }
 
   /** True when a hold-music bot participant (`hold-*`) is present in the room. */
@@ -880,32 +1152,88 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
     this.SelfViewHidden = false;
     this.SelfViewHiddenChange.emit(false);
   }
-  /** Toggles the chat panel and clears the unread count when opening. */
+  /** Toggles the drawer's Chat tab (clearing the unread count when it opens). */
   public OnToggleChat(): void {
-    this.SidePanel = this.SidePanel === 'chat' ? 'none' : 'chat';
-    if (this.SidePanel === 'chat') {
-      this.UnreadChatCount = 0;
-    }
+    this.DispatchOverlay({ Type: 'ToggleDrawer', Tab: 'chat' });
   }
 
   /** @deprecated Use {@link OnToggleChat}. */
   public onToggleChat(): void {
     return this.OnToggleChat();
   }
-  /** Toggles the participants panel. */
+  /** Toggles the drawer's People & AI tab. */
   public OnToggleParticipants(): void {
-    this.SidePanel = this.SidePanel === 'participants' ? 'none' : 'participants';
+    this.DispatchOverlay({ Type: 'ToggleDrawer', Tab: 'people' });
+  }
+
+  /** Toggles the drawer's AI Memory tab. */
+  public OnToggleMemory(): void {
+    this.DispatchOverlay({ Type: 'ToggleDrawer', Tab: 'memory' });
+  }
+
+  /** Switches the open drawer to a tab (the drawer's tab strip). */
+  public OnSelectDrawerTab(tab: Exclude<MeetDrawerTab, 'none'>): void {
+    this.DispatchOverlay({ Type: 'OpenDrawer', Tab: tab });
+  }
+
+  /** Closes the right drawer. */
+  public OnCloseDrawer(): void {
+    this.DispatchOverlay({ Type: 'CloseDrawer' });
+  }
+
+  /** Toggles the dock's More popover. */
+  public OnToggleMoreMenu(): void {
+    this.DispatchOverlay({ Type: 'TogglePopover', Popover: 'more' });
+  }
+
+  /** Closes whichever dock popover is open (a popover's outside-click backdrop). */
+  public OnClosePopover(): void {
+    this.DispatchOverlay({ Type: 'ClosePopover' });
+  }
+
+  /** The top bar's `Invite` pill: opens the coordinated `invite` modal state and tells the host. */
+  public OnInviteRequested(): void {
+    this.DispatchOverlay({ Type: 'OpenModal', Modal: 'invite' });
+    this.InvitePeopleRequested.emit();
+  }
+
+  /** The top bar's `← Explorer` pill. */
+  public OnExplorerBack(): void {
+    this.ExplorerBackRequested.emit();
+  }
+
+  /** The top bar's `Stage | Whiteboard` switcher. */
+  public OnSetStageMode(mode: MeetStageMode): void {
+    this.DispatchOverlay({ Type: 'SetStageMode', Mode: mode });
+  }
+
+  /** The top bar's AI presence pill: opens the AI Memory drawer tab (or People & AI when the Memory tab is off). */
+  public OnAgentPresencePillClicked(): void {
+    this.DispatchOverlay({ Type: 'OpenDrawer', Tab: this.ShowMemoryDrawerTab ? 'memory' : 'people' });
+  }
+
+  /** An AI tile's Pause / Resume: tells the host the agent's new pause state. */
+  public OnToggleAgentPause(identity: string): void {
+    this.AgentPauseToggled.emit({ Identity: identity, Paused: !this.IsAgentPaused(identity) });
+  }
+
+  /** An AI tile's Tune: tells the host, and opens the People & AI drawer tab where agents are tuned. */
+  public OnTuneAgent(identity: string): void {
+    this.AgentTuneRequested.emit({ Identity: identity });
+    if (this.ShowParticipantsPanel) {
+      this.DispatchOverlay({ Type: 'OpenDrawer', Tab: 'people' });
+    }
   }
 
   /** @deprecated Use {@link OnToggleParticipants}. */
   public onToggleParticipants(): void {
     return this.OnToggleParticipants();
   }
-  /** Opens the device menu and (re)loads device lists. */
+  /** Toggles the Devices popover (closing any other popover or modal); device lists (re)load when it opens. */
   public async OnOpenDeviceSettings(): Promise<void> {
-    this.DeviceMenuOpen = !this.DeviceMenuOpen;
+    this.DispatchOverlay({ Type: 'TogglePopover', Popover: 'devices' });
     if (this.DeviceMenuOpen) {
-      await this.loadDevices();
+      await this.devicesLoading;
     }
   }
 
@@ -917,6 +1245,9 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   public OnCloseDeviceMenu(): void {
     this.DeviceMenuOpen = false;
   }
+
+  /** The device lists' load started by the latest opening of the Devices popover. */
+  private devicesLoading: Promise<void> = Promise.resolve();
 
   /** @deprecated Use {@link OnCloseDeviceMenu}. */
   public onCloseDeviceMenu(): void {
@@ -1066,9 +1397,9 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   public onTogglePin(identity: string): void {
     return this.OnTogglePin(identity);
   }
-  /** Toggles the layout switcher popover. */
+  /** Toggles the layout popover (layouts, plus the gallery's view options). */
   public OnToggleLayoutMenu(): void {
-    this.LayoutMenuOpen = !this.LayoutMenuOpen;
+    this.DispatchOverlay({ Type: 'TogglePopover', Popover: 'layout' });
   }
 
   /** @deprecated Use {@link OnToggleLayoutMenu}. */
@@ -1095,12 +1426,9 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   public onToggleRecording(): void {
     return this.OnToggleRecording();
   }
-  /** Toggles the collaborative whiteboard surface and requests late-joiner sync via `mj.whiteboard.syncReq`. */
+  /** Toggles the whiteboard Studio stage mode; opening it requests a late-joiner sync via `mj.whiteboard.syncReq`. */
   public OnToggleWhiteboard(): void {
     this.WhiteboardActive = !this.WhiteboardActive;
-    if (this.WhiteboardActive) {
-      void this.controller.RequestWhiteboardSync?.();
-    }
   }
 
   /** Toggles the local participant's raised hand (`H` shortcut or control bar) via chronological FIFO queue. */
@@ -1315,23 +1643,52 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
     this.controller.DismissMutedSpeechAlert?.();
   }
 
-  /** Toggles the keyboard shortcuts overlay (`?`). */
+  /**
+   * Toggles the keyboard shortcuts overlay (`?`). It is one more coordinated surface: opening it closes the open
+   * drawer, popover (including the Share menu) or modal, and opening any of those closes it.
+   */
   public OnToggleShortcutsHelp(): void {
-    this.ShortcutHelpOpen = !this.ShortcutHelpOpen;
+    const opening = !this.ShortcutHelpOpen;
+    if (opening) {
+      this.controlBar?.CloseShareMenu();
+      this.DispatchOverlay({ Type: 'CloseAll' });
+    }
+    this.ShortcutHelpOpen = opening;
+    this.cdr.markForCheck();
+  }
+
+  /** The dock's Share menu opened: it is the active popover (closing the shortcuts overlay and any other surface). */
+  public OnShareMenuOpened(): void {
+    this.ShortcutHelpOpen = false;
+    this.DispatchOverlay({ Type: 'OpenPopover', Popover: 'share' });
+  }
+
+  /** The dock's Share menu closed. */
+  public OnShareMenuClosed(): void {
+    if (this.overlay.ActivePopover === 'share') {
+      this.DispatchOverlay({ Type: 'ClosePopover' });
+    }
   }
 
   /** Handles focus-guarded meeting keyboard shortcuts (`M`, `V`, hold-`Space` PTT, `H`, `S`, `C`, `?`). */
   @HostListener('window:keydown', ['$event'])
   public OnWindowKeyDown(event: KeyboardEvent): void {
+    if (!this.CanHandleWindowShortcuts()) {
+      // Hidden or background: never act on keys typed elsewhere, and never leave push-to-talk open.
+      this.ReleasePushToTalk();
+      return;
+    }
+    if (event.defaultPrevented) {
+      return; // a control, dialog or overlay already handled this key
+    }
+    if (event.key === 'Escape' && this.handleEscape()) {
+      return;
+    }
     if (!this.EnableShortcuts) {
       return;
     }
-    if (event.key === 'Escape' && this.ShortcutHelpOpen) {
-      this.ShortcutHelpOpen = false;
-      this.cdr.markForCheck();
-      return;
-    }
-    const action = ResolveMeetingShortcut(event);
+    // Only keys aimed at the page or at this room's surface — never a focused button, link, field or foreign overlay.
+    const action = ResolveMeetingShortcut(event, this.hostElement);
     if (!action) {
       return;
     }
@@ -1346,17 +1703,55 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   /** Releases hold-`Space` push-to-talk when `Space` is released. */
   @HostListener('window:keyup', ['$event'])
   public OnWindowKeyUp(event: KeyboardEvent): void {
-    if (this.PushToTalkActive && (event.code === 'Space' || event.key === ' ')) {
-      this.releasePushToTalk();
+    if (!this.CanHandleWindowShortcuts() || event.code === 'Space' || event.key === ' ') {
+      this.ReleasePushToTalk();
     }
   }
 
   /** Releases hold-`Space` push-to-talk if the window loses focus so the microphone does not stay open. */
   @HostListener('window:blur')
   public OnWindowBlur(): void {
+    this.ReleasePushToTalk();
+  }
+
+  /** Releases push-to-talk when the browser tab is hidden (switching tabs never leaves the microphone open). */
+  @HostListener('document:visibilitychange')
+  public OnDocumentVisibilityChange(): void {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      this.ReleasePushToTalk();
+    }
+  }
+
+  /** Ends an in-flight hold-`Space` push-to-talk (no-op when none is active). */
+  public ReleasePushToTalk(): void {
     if (this.PushToTalkActive) {
       this.releasePushToTalk();
     }
+  }
+
+  /**
+   * Whether window-level shortcuts may act: the host says the room is in the foreground (`ShortcutsActive`) and the
+   * room is actually rendered (no `display: none` / `visibility: hidden` on it or an ancestor, and still attached).
+   */
+  public CanHandleWindowShortcuts(): boolean {
+    return this._shortcutsActive && IsElementRendered(this.hostElement);
+  }
+
+  /**
+   * Escape closes the top-most layer only: the shortcuts overlay, then (through the coordinator) a modal, a popover,
+   * and last the drawer. Returns whether anything closed.
+   */
+  private handleEscape(): boolean {
+    if (this.ShortcutHelpOpen) {
+      this.ShortcutHelpOpen = false;
+      this.cdr.markForCheck();
+      return true;
+    }
+    if (!HasOpenMeetOverlay(this.overlay)) {
+      return false;
+    }
+    this.DispatchOverlay({ Type: 'Escape' });
+    return true;
   }
 
   private executeShortcutAction(action: 'toggle-mic' | 'toggle-camera' | 'toggle-hand' | 'toggle-screen-share' | 'toggle-chat' | 'toggle-help'): void {
@@ -1424,6 +1819,7 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   /** Broadcasts a full whiteboard snapshot without manual chunking over `mj.whiteboard` Text Streams. */
   public OnWhiteboardChanged(json: string): void {
     this.lastWhiteboardSnapshot = json;
+    this.WhiteboardDirty.emit(json);
     if (this.controller.SendWhiteboardSnapshot) {
       void this.controller.SendWhiteboardSnapshot(json);
     } else {
@@ -1722,6 +2118,248 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
     return ToMediaParticipant(p);
   }
 
+  // ── MJ Meet 2.0 chrome helpers (template-bound) ────────────────────────────────────
+
+  /** The title the top bar shows: the host's title, else the room's name. */
+  public get MeetingTitle(): string {
+    return this.Title || this.State.RoomName || 'Live Room';
+  }
+
+  /** Whether the right drawer is open on a tab this room offers. */
+  public get DrawerOpen(): boolean {
+    switch (this.overlay.ActiveDrawer) {
+      case 'memory':
+        return this.ShowMemoryDrawerTab;
+      case 'people':
+        return this.ShowParticipantsPanel;
+      case 'chat':
+        return this.ShowChat;
+      default:
+        return false;
+    }
+  }
+
+  /** The open drawer's heading. */
+  public get DrawerTitle(): string {
+    switch (this.overlay.ActiveDrawer) {
+      case 'memory':
+        return 'Meeting Memory';
+      case 'people':
+        return 'People & AI';
+      default:
+        return 'Chat';
+    }
+  }
+
+  /** Whether the AI Memory tab shows its built-in empty state (the host projected no memory content). */
+  public get ShowMemoryEmptyState(): boolean {
+    return !this.HasMemoryContent && !this.memoryContent;
+  }
+
+  /**
+   * Whether the permanent gallery toolbar shows: only in the grid of a larger room (more than
+   * {@link SMALL_ROOM_MAX_PARTICIPANTS} people) or when the gallery has more than one page. Smaller rooms find the same
+   * view options in the dock's layout popover, so the stage keeps its height.
+   */
+  public get ShowGalleryToolbar(): boolean {
+    if (!this.EnableGalleryToolbar || this.Layout !== 'grid' || this.AllParticipants.length === 0) {
+      return false;
+    }
+    return this.AllParticipants.length > LiveKitRoomComponent.SMALL_ROOM_MAX_PARTICIPANTS || this.GalleryResult.TotalPages > 1;
+  }
+
+  /** Whether the layout popover carries the gallery's view options (gallery size, self-view, non-video filter). */
+  public get ShowGalleryOptionsInPopover(): boolean {
+    return this.EnableGalleryToolbar && this.Layout === 'grid' && !this.ShowGalleryToolbar;
+  }
+
+  /** Whether the dock offers its layout button: the layout switcher, or the gallery's view options. */
+  public get ShowLayoutButton(): boolean {
+    return this.EnableLayoutSwitcher || this.ShowGalleryOptionsInPopover;
+  }
+
+  /** Whether the room has an agent to show the top bar's AI presence pill for. */
+  public get ShowAgentPresencePill(): boolean {
+    return this.AgentParticipant !== null;
+  }
+
+  /** The top bar's AI presence pill: `<Agent> · <status>` plus ` · N proposals` while any wait for approval. */
+  public get AgentPresencePillText(): string {
+    const agent = this.AgentParticipant;
+    if (!agent) {
+      return '';
+    }
+    const status = this.AgentPresenceLabel || this.AgentPresenceStatusFor(agent);
+    const proposals = this.MemoryProposalCount > 0
+      ? ` · ${this.MemoryProposalCount} proposal${this.MemoryProposalCount === 1 ? '' : 's'}`
+      : '';
+    return `${agent.DisplayName} · ${status}${proposals}`;
+  }
+
+  /** Whether the host has paused the agent with this identity (identities compare case-insensitively). */
+  public IsAgentPaused(identity: string): boolean {
+    const wanted = identity.trim().toLowerCase();
+    return this.PausedAgentIdentities.some((id) => id.trim().toLowerCase() === wanted);
+  }
+
+  /** The host-supplied behavior mode for an agent identity (exact key first, then case-insensitive). */
+  private agentBehaviorModeFor(identity: string): MeetAgentBehaviorMode | undefined {
+    const exact = this.AgentBehaviorModes[identity];
+    if (exact) {
+      return exact;
+    }
+    const wanted = identity.trim().toLowerCase();
+    const key = Object.keys(this.AgentBehaviorModes).find((k) => k.trim().toLowerCase() === wanted);
+    return key ? this.AgentBehaviorModes[key] : undefined;
+  }
+
+  /**
+   * Whether this room plays an agent's voice muted: the user muted it, or it runs as a Silent Scribe (whose preset
+   * mutes voice output). Only agents are ever muted here, and only in this user's room.
+   */
+  public IsAgentAudioMuted(p: LiveKitParticipantView): boolean {
+    if (p.Role !== 'agent' && !p.Identity.toLowerCase().startsWith('agent-')) {
+      return false;
+    }
+    if (this.IsAgentPaused(p.Identity)) {
+      return true;
+    }
+    const mode = this.agentBehaviorModeFor(p.Identity);
+    return Boolean(mode) && GetMeetAgentBehaviorPreset(mode).VoiceOutput === 'Muted';
+  }
+
+  /** An agent's live presence status for its AI tile and the top bar (`On Cue`, `Listening`, `Speaking`, `Paused`…). */
+  public AgentPresenceStatusFor(p: LiveKitParticipantView): MeetAgentPresenceStatus {
+    return ResolveMeetAgentPresenceStatus(this.agentBehaviorModeFor(p.Identity), this.IsAgentPaused(p.Identity), this.agentLiveState(p));
+  }
+
+  /** Whether a participant is shown as an AI presence tile. */
+  public IsAgentTile(p: LiveKitParticipantView): boolean {
+    return p.Role === 'agent';
+  }
+
+  /** A participant's initials, for the Studio filmstrip. */
+  public InitialsFor(p: LiveKitParticipantView): string {
+    const parts = (p.DisplayName || p.Identity).trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) {
+      return '?';
+    }
+    return (parts[0][0] + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase();
+  }
+
+  /** A participant's one-word status in the Studio filmstrip. */
+  public StudioStatusFor(p: LiveKitParticipantView): string {
+    if (this.IsAgentTile(p)) {
+      return this.AgentPresenceStatusFor(p);
+    }
+    if (p.IsSpeaking) {
+      return 'Speaking';
+    }
+    if (p.IsScreenSharing) {
+      return 'Sharing';
+    }
+    return p.HasAudio ? 'Viewing board' : 'Muted';
+  }
+
+  /** The raw live state of an agent for the presence status: its own speech, else the room's agent signal. */
+  private agentLiveState(p: LiveKitParticipantView): string {
+    if (p.IsSpeaking) {
+      return 'speaking';
+    }
+    return this.AgentParticipant?.Identity === p.Identity ? this.AgentState : 'listening';
+  }
+
+  // ── overlay coordination internals ──────────────────────────────────────────────
+
+  /** Applies host-set overlay inputs without echoing their `*Change` outputs, keeping the exclusion invariants. */
+  private applyHostOverlay(changes: Partial<MeetOverlayCoordinatorState>): void {
+    const previous = this.overlay;
+    const next = CreateMeetOverlayState({ ...previous, ...changes });
+    if (
+      next.ActiveDrawer === previous.ActiveDrawer &&
+      next.ActivePopover === previous.ActivePopover &&
+      next.ActiveModal === previous.ActiveModal &&
+      next.StageMode === previous.StageMode
+    ) {
+      return;
+    }
+    this.overlay = next;
+    this.runOverlaySideEffects(previous, next);
+    this.cdr.markForCheck();
+  }
+
+  /** Opens or closes one popover, leaving a different open popover alone when asked to close this one. */
+  private setPopoverOpen(popover: Exclude<MeetPopover, 'none'>, open: boolean): void {
+    if (open) {
+      this.DispatchOverlay({ Type: 'OpenPopover', Popover: popover });
+    } else if (this.overlay.ActivePopover === popover) {
+      this.DispatchOverlay({ Type: 'ClosePopover' });
+    }
+  }
+
+  /** What opening a layer does beyond showing it. */
+  private runOverlaySideEffects(previous: MeetOverlayCoordinatorState, next: MeetOverlayCoordinatorState): void {
+    if (HasOpenMeetOverlay(next)) {
+      this.ShortcutHelpOpen = false; // one coordinated surface at a time
+    }
+    if (previous.ActivePopover === 'share' && next.ActivePopover !== 'share') {
+      this.controlBar?.CloseShareMenu();
+    }
+    if (next.ActivePopover === 'devices' && previous.ActivePopover !== 'devices') {
+      this.devicesLoading = this.loadDevices();
+    }
+    if (next.ActiveDrawer === 'chat') {
+      this.UnreadChatCount = 0;
+    }
+    if (next.StageMode === 'whiteboard' && previous.StageMode !== 'whiteboard') {
+      void this.controller.RequestWhiteboardSync?.();
+    }
+  }
+
+  /** Emits the `*Change` output of each overlay part that changed. */
+  private emitOverlayChanges(previous: MeetOverlayCoordinatorState, next: MeetOverlayCoordinatorState): void {
+    if (next.ActiveDrawer !== previous.ActiveDrawer) {
+      this.ActiveDrawerChange.emit(next.ActiveDrawer);
+    }
+    if (next.ActivePopover !== previous.ActivePopover) {
+      this.ActivePopoverChange.emit(next.ActivePopover);
+    }
+    if (next.ActiveModal !== previous.ActiveModal) {
+      this.ActiveModalChange.emit(next.ActiveModal);
+    }
+    if (next.StageMode !== previous.StageMode) {
+      this.StageModeChange.emit(next.StageMode);
+    }
+  }
+
+  // ── elapsed timer ───────────────────────────────────────────────────────────────
+
+  /** Starts the top bar's elapsed timer when the room connects, and stops it when the room leaves `connected`. */
+  private syncElapsedTimer(state: LiveKitRoomState): void {
+    if (state.Status === 'connected') {
+      this.connectedAt ??= Date.now();
+      if (!this.elapsedTimer) {
+        this.elapsedTimer = setInterval(() => this.runInZone(() => this.refreshElapsedLabel()), LiveKitRoomComponent.ELAPSED_TICK_MS);
+      }
+      this.refreshElapsedLabel();
+    } else {
+      this.stopElapsedTimer();
+    }
+  }
+
+  /** Recomputes {@link ElapsedLabel} from {@link CallStartedAt}, else from when this room connected. */
+  private refreshElapsedLabel(): void {
+    const started = ParseMeetingDate(this.CallStartedAt)?.getTime() ?? this.connectedAt;
+    this.ElapsedLabel = started == null ? '' : FormatMeetingElapsed(Math.max(0, Date.now() - started));
+  }
+
+  private stopElapsedTimer(): void {
+    if (this.elapsedTimer) {
+      clearInterval(this.elapsedTimer);
+      this.elapsedTimer = null;
+    }
+  }
+
   // ── internals ────────────────────────────────────────────────────────────────────
 
   /** Connects automatically once initialized and both connection inputs are present. */
@@ -1811,6 +2449,7 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
         }
       }
       this.State = state;
+      this.syncElapsedTimer(state);
       this.StateChanged.emit(state);
     });
   }

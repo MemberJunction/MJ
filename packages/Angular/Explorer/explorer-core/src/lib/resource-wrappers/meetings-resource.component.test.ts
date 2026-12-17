@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { BehaviorSubject, Subject } from 'rxjs';
 import type { MeetingInfo } from '@memberjunction/graphql-dataprovider';
 import { ResourceData } from '@memberjunction/core-entities';
 
@@ -24,7 +25,26 @@ const mockLoadMeetAgentCatalog = vi.fn().mockResolvedValue({ CoAgentID: null, Ta
 const mockResolveCanPick = vi.fn().mockResolvedValue(false);
 const mockLoadRealtimeModels = vi.fn().mockResolvedValue([]);
 
-vi.mock('@memberjunction/ng-mj-livekit-room', () => ({
+const mockTriggerIcsDownload = vi.fn();
+const mockReadScheduledBehavior = vi.fn((_meetingId: string): 'on_cue' | 'silent_scribe' | 'co_host' | null => null);
+
+vi.mock('@memberjunction/ng-mj-livekit-room', async () => ({
+  // The pure Meet Home row builders are framework-free: use the real ones (built dist) so badges stay honest here too.
+  ...(await vi.importActual<typeof import('@memberjunction/ng-mj-livekit-room/dist/lib/widgets/meet-home-rows.js')>(
+    '@memberjunction/ng-mj-livekit-room/dist/lib/widgets/meet-home-rows.js',
+  )),
+  // Real start-settings mapping; the saved-behavior read is driven per test (no UserInfoEngine here).
+  ...(await vi.importActual<typeof import('@memberjunction/ng-mj-livekit-room/dist/lib/meetings/meet-scheduled-behavior.js')>(
+    '@memberjunction/ng-mj-livekit-room/dist/lib/meetings/meet-scheduled-behavior.js',
+  )),
+  ReadMeetScheduledAgentBehavior: (...args: [string]) => mockReadScheduledBehavior(...args),
+  ...(await vi.importActual<typeof import('@memberjunction/ng-mj-livekit-room/dist/lib/widgets/meet-pending-instant-meetings.js')>(
+    '@memberjunction/ng-mj-livekit-room/dist/lib/widgets/meet-pending-instant-meetings.js',
+  )),
+  ...(await vi.importActual<typeof import('@memberjunction/ng-mj-livekit-room/dist/lib/meetings/meet-memory-feed.js')>(
+    '@memberjunction/ng-mj-livekit-room/dist/lib/meetings/meet-memory-feed.js',
+  )),
+  TriggerIcsFileDownload: (...args: [string, string]) => mockTriggerIcsDownload(...args),
   LoadMeetAgentCatalog: (...args: [object]) => mockLoadMeetAgentCatalog(...args),
   // The real pure helpers live in the Angular package (whose decorators this file mocks away); same contracts here.
   MeetVoiceAvatarId: (voice: { AvatarID?: string | null } | null | undefined) => voice?.AvatarID?.trim() || null,
@@ -63,7 +83,10 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
       }
     },
     RunView: {
-      FromMetadataProvider: () => ({ RunView: mockRunView }),
+      FromMetadataProvider: () => ({
+        RunView: mockRunView,
+        RunViews: (params: object[]) => Promise.all(params.map((p) => mockRunView(p))),
+      }),
     },
   };
 });
@@ -73,6 +96,14 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
   return {
     ...actual,
     RegisterClass: () => (target: Function) => target,
+  };
+});
+
+vi.mock('@memberjunction/ng-base-application', async () => {
+  const fakes = await import('./__tests__/fake-meet-session');
+  return {
+    MEET_APPLICATION_ID: '4FBD1C76-BE86-448D-815F-42100DCEC010',
+    CreateMeetSessionOwnerToken: fakes.FakeCreateMeetSessionOwnerToken,
   };
 });
 
@@ -86,6 +117,11 @@ vi.mock('@memberjunction/ng-shared', () => ({
       GetEntityObject: mockGetEntityObject,
     };
     protected navigationService = { OpenEntityRecord: mockOpenEntityRecord };
+    protected destroy$ = new Subject<void>();
+    public getTabId(): string {
+      return (this.Data?.Configuration?.['tabId'] as string | undefined) ?? '';
+    }
+    protected onTabIdRebound(_tabId: string): void {}
     protected NotifyLoadComplete(): void {}
     protected GetQueryParams(): Record<string, string> { return {}; }
     protected UpdateQueryParams(params: Record<string, string | null>): void { mockUpdateQueryParams(params); }
@@ -111,7 +147,18 @@ vi.mock('@memberjunction/graphql-dataprovider', () => {
   };
 });
 
-import { LoadMeetingsResource, MeetingsResource } from './meetings-resource.component';
+import { MJGlobal } from '@memberjunction/global';
+import { FakeMeetSession } from './__tests__/fake-meet-session';
+import { GraphQLMeetingClient } from '@memberjunction/graphql-dataprovider';
+import { MeetPendingInstantMeetings } from '@memberjunction/ng-mj-livekit-room';
+import {
+  LoadMeetingsResource,
+  MEET_LIBRARY_NAV_ITEM,
+  MeetingsResource,
+  ResolveMeetResourceView,
+  type MeetConnectedCallSession,
+} from './meetings-resource.component';
+import { MeetLibraryResource } from './meet-library-resource.component';
 import {
   BIZAPPS_MEETINGS_ENTITY_NAME,
   BuildBizAppsUpcomingMeetingsFilter,
@@ -148,6 +195,22 @@ describe('MeetingsResource', () => {
     resource = new MeetingsResource();
   });
 
+  /** A connected-call snapshot for a meeting (what OnJoinConfirmed captures). */
+  const connectedCallFor = (meeting: MeetingInfo): MeetConnectedCallSession => ({
+    Meeting: meeting,
+    RoomName: meeting.RoomName,
+    RoomMode: 'join',
+    AgentID: null,
+    TargetAgentID: null,
+    AgentName: null,
+    BehaviorMode: null,
+    ModelId: null,
+    Voice: null,
+    AvatarId: null,
+    IsPrimaryHost: true,
+    IsCoHost: false,
+  });
+
   it('starts in list phase and notifies load completion on init', async () => {
     const notifySpy = vi.spyOn(resource as unknown as { NotifyLoadComplete: () => void }, 'NotifyLoadComplete');
     expect(resource.Phase).toBe('list');
@@ -159,6 +222,38 @@ describe('MeetingsResource', () => {
 
     expect(notifySpy).toHaveBeenCalled();
     expect(resource.Phase).toBe('list');
+  });
+
+  it('opens the Library nav item onto past meetings & recaps', async () => {
+    resource.Data = new ResourceData({
+      Configuration: { View: 'library' },
+    });
+
+    resource.ngOnInit();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(resource.View).toBe('library');
+    expect(resource.MemoryFilter).toBe('all');
+    expect(resource.Phase).toBe('list');
+  });
+
+  it('keeps the Meetings nav item on the full Meet Home hub', async () => {
+    resource.Data = new ResourceData({
+      Configuration: { View: 'home' },
+    });
+
+    resource.ngOnInit();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(resource.View).toBe('home');
+    expect(resource.Phase).toBe('list');
+  });
+
+  it('resolves the Meet view from configuration, defaulting unknown values to home', () => {
+    expect(ResolveMeetResourceView({ View: 'library' })).toBe('library');
+    expect(ResolveMeetResourceView({ View: ' Library ' })).toBe('library');
+    expect(ResolveMeetResourceView({ View: 'something-else' })).toBe('home');
+    expect(ResolveMeetResourceView(undefined)).toBe('home');
   });
 
   it('resolves deep-link meeting and transitions to lobby phase', async () => {
@@ -189,13 +284,14 @@ describe('MeetingsResource', () => {
     expect(resource.EditingMeeting).toEqual(sampleMeeting);
   });
 
-  it('handles meeting saved from schedule form', () => {
+  it('confirms an edited meeting instead of forcing the Green Room', () => {
     resource.Phase = 'schedule';
     resource.EditingMeeting = sampleMeeting;
 
     resource.OnMeetingSaved(sampleMeeting);
 
-    expect(resource.Phase).toBe('lobby');
+    expect(resource.Phase).toBe('scheduled');
+    expect(resource.ScheduledConfirmation?.IsEdit).toBe(true);
     expect(resource.ActiveMeeting).toEqual(sampleMeeting);
     expect(resource.EditingMeeting).toBeNull();
   });
@@ -241,7 +337,8 @@ describe('MeetingsResource', () => {
 
       await resource.OnJoinConfirmed({ startWithAudio: true, startWithVideo: false });
 
-      expect(mockStartMeeting).toHaveBeenCalledWith('mtg-100');
+      // No scheduled agents on this meeting: the start carries no agent turn settings.
+      expect(mockStartMeeting).toHaveBeenCalledWith('mtg-100', null);
       expect(resource.ActiveMeeting).toEqual(live);
       expect(resource.Phase).toBe('live');
       expect(resource.IsHostOrCoHost).toBe(true);
@@ -256,7 +353,8 @@ describe('MeetingsResource', () => {
 
       await resource.OnJoinConfirmed({ startWithAudio: true, startWithVideo: false });
 
-      expect(mockStartMeeting).toHaveBeenCalledWith('mtg-100');
+      // No scheduled agents on this meeting: the start carries no agent turn settings.
+      expect(mockStartMeeting).toHaveBeenCalledWith('mtg-100', null);
       expect(resource.Phase).toBe('live');
     });
 
@@ -318,26 +416,38 @@ describe('MeetingsResource', () => {
     expect(resource.ActiveMeeting).toBeNull();
   });
 
-  it('returns to list and resets room name when disconnected from live call', () => {
+  it('goes to the post-call recap and resets the room when the call ends', () => {
     resource.ActiveMeeting = sampleMeeting;
     resource.LiveRoomName = 'mj-mtg-sample-123';
+    resource.LiveCallActive = true;
     resource.Phase = 'live';
 
     resource.OnLiveRoomLeft();
 
-    expect(resource.Phase).toBe('list');
-    expect(resource.ActiveMeeting).toBeNull();
+    expect(resource.Phase).toBe('replay');
+    expect(resource.ActiveMeeting).toEqual(sampleMeeting);
+    expect(resource.LiveCallActive).toBe(false);
     expect(resource.LiveRoomName).toBe('');
+    expect(mockUpdateQueryParams).toHaveBeenCalledWith({ meetingId: sampleMeeting.ID, phase: 'replay' });
   });
 
-  it("shows why 'End meeting for everyone' failed once the user is back on the list (#7091)", () => {
+  it('returns to Meet Home when a call with no meeting ends', () => {
+    resource.ActiveMeeting = null;
+    resource.LiveCallActive = true;
+    resource.Phase = 'live';
+    resource.OnLiveRoomLeft();
+    expect(resource.Phase).toBe('list');
+  });
+
+  it("shows why 'End meeting for everyone' failed once the user is on the recap (#7091)", () => {
     resource.ActiveMeeting = sampleMeeting;
+    resource.LiveCallActive = true;
     resource.Phase = 'live';
 
     resource.OnLiveRoomError({ Kind: 'end-meeting', Message: "Couldn't end the meeting: Unauthorized." });
     resource.OnLiveRoomLeft();
 
-    expect(resource.Phase).toBe('list');
+    expect(resource.Phase).toBe('replay');
     expect(resource.EndError).toBe("Couldn't end the meeting: Unauthorized.");
   });
 
@@ -349,7 +459,8 @@ describe('MeetingsResource', () => {
   it('computes display name and icon based on active meeting state', async () => {
     const dummyData = new ResourceData({});
 
-    expect(await resource.GetResourceDisplayName(dummyData)).toBe('Meet Home');
+    expect(await resource.GetResourceDisplayName(dummyData)).toBe('Meetings');
+    expect(await resource.GetResourceDisplayName(new ResourceData({ Configuration: { View: 'library' } }))).toBe('Library');
     expect(await resource.GetResourceIconClass(dummyData)).toBe('fa-solid fa-video');
 
     resource.ActiveMeeting = sampleMeeting;
@@ -417,56 +528,12 @@ describe('MeetingsResource', () => {
     resource.ActiveMeeting = { ...sampleMeeting, ScreenSharePolicy: 'Disabled' };
     expect(resource.EffectiveInitialSharePolicy).toBe('Disabled');
 
+    // A share-policy change from the room updates the CONNECTED call's meeting (and the browsed one when it is the same).
+    resource.ConnectedCall = { ...connectedCallFor(resource.ActiveMeeting) };
     resource.OnRoomSharePolicyChanged('HostOnly');
+    expect(resource.LiveMeeting?.ScreenSharePolicy).toBe('HostOnly');
+    expect(resource.LiveSharePolicy).toBe('HostOnly');
     expect(resource.ActiveMeeting.ScreenSharePolicy).toBe('HostOnly');
-  });
-
-  it('binds InvitePeopleRequested to CreateMeetingGuestInvite and exposes the redemption URL', async () => {
-    resource.ActiveMeeting = sampleMeeting;
-    mockCreateMeetingGuestInvite.mockResolvedValueOnce({
-      Success: true,
-      InviteID: 'inv-1',
-      RedemptionUrl: 'https://meet.example.com/invite/abc',
-    });
-
-    mockDetectChanges.mockClear();
-    await resource.OnInvitePeopleRequested(sampleMeeting.RoomName);
-    expect(mockCreateMeetingGuestInvite).toHaveBeenCalledWith({ MeetingID: sampleMeeting.ID });
-    // The toast paints as soon as the async invite completes, not on the next unrelated event.
-    expect(mockDetectChanges).toHaveBeenCalled();
-    expect(resource.GeneratedInviteUrl).toBe('https://meet.example.com/invite/abc');
-    // The toast states the outcome; it never prints the raw link (which carries a long redemption token).
-    expect(resource.InviteNotice).toMatch(/^Invitation link (copied to clipboard|ready)$/);
-    expect(resource.InviteError).toBeNull();
-
-    // Switching back to a meeting list/join resets any stale invite link
-    resource.OnLiveRoomLeft();
-    expect(resource.GeneratedInviteUrl).toBeNull();
-    expect(resource.InviteNotice).toBeNull();
-  });
-
-  it('never runs detectChanges for an invite that completes after the resource is destroyed', async () => {
-    resource.ActiveMeeting = sampleMeeting;
-    let resolveInvite: (v: { Success: boolean; InviteID: string; RedemptionUrl: string }) => void = () => undefined;
-    mockCreateMeetingGuestInvite.mockReturnValueOnce(new Promise((r) => (resolveInvite = r)));
-    const pending = resource.OnInvitePeopleRequested(sampleMeeting.RoomName);
-    resource.ngOnDestroy();
-    mockDetectChanges.mockClear();
-    resolveInvite({ Success: true, InviteID: 'inv-late', RedemptionUrl: 'https://meet.example.com/invite/late' });
-    await pending;
-    expect(mockDetectChanges).not.toHaveBeenCalled();
-  });
-
-  it('surfaces errors cleanly when CreateMeetingGuestInvite fails', async () => {
-    resource.ActiveMeeting = sampleMeeting;
-    mockCreateMeetingGuestInvite.mockResolvedValueOnce({
-      Success: false,
-      ErrorMessage: 'Guest invitations are disabled.',
-    });
-
-    await resource.OnInvitePeopleRequested(sampleMeeting.RoomName);
-    expect(resource.GeneratedInviteUrl).toBeNull();
-    expect(resource.InviteError).toBe('Guest invitations are disabled.');
   });
 
   it('forwards non-root ExplorerBaseUrl and <base href> for subpath invite URL generation', () => {
@@ -556,9 +623,9 @@ describe('MeetingsResource', () => {
     it('exports LoadMeetingsResource tree-shake guard and defaults Meet Home tabs', () => {
       expect(typeof LoadMeetingsResource).toBe('function');
       expect(() => LoadMeetingsResource()).not.toThrow();
-      expect(resource.ActiveHubTab).toBe('all');
-      resource.SetHubTab('past');
-      expect(resource.ActiveHubTab).toBe('past');
+      expect(resource.MemoryFilter).toBe('all');
+      resource.SetMemoryFilter('video_recap');
+      expect(resource.MemoryFilter).toBe('video_recap');
     });
 
     it('deduplicates Core MJ: Meetings with BizApps Meetings by CoreMeetingID and legacy VideoMeetingID fallback', () => {
@@ -762,7 +829,7 @@ describe('MeetingsResource', () => {
         { ID: 'agent-coach', Name: 'Writing Coach', Description: null },
       ],
     };
-    const instantMeeting: MeetingInfo = { ...sampleMeeting, ID: 'mtg-instant', Title: "Amith Nagarajan's Instant Meeting", RoomName: 'mj-mtg-7df4bd1f', Status: 'Live' };
+    const instantMeeting: MeetingInfo = { ...sampleMeeting, ID: 'mtg-instant', Title: "Elena Vance's Instant Meeting", RoomName: 'mj-mtg-7df4bd1f', Status: 'Live' };
 
     afterEach(() => {
       vi.unstubAllGlobals();
@@ -778,60 +845,66 @@ describe('MeetingsResource', () => {
         expect(resource.RealtimeCoAgentID).toBe('co-agent-1');
       });
 
-      it('starts the agent room with the co-agent as AgentID and the chosen agent as the target', async () => {
-        mockLoadMeetAgentCatalog.mockResolvedValueOnce(CATALOG);
-        await resource.LoadMeetHomeData();
-        resource.OnAgentSelected('agent-sage');
+      /** Start meeting → Green Room → Join with the Green Room's AI co-host choice. */
+      const startAndJoin = async (agentID: string | null, extra: Record<string, string | null> = {}) => {
         mockCreateInstantMeeting.mockResolvedValueOnce({ Success: true, Meeting: instantMeeting, RoomName: instantMeeting.RoomName });
+        await resource.StartMeeting();
+        expect(resource.Phase).toBe('lobby');
+        await resource.OnJoinConfirmed({
+          startWithAudio: true,
+          startWithVideo: false,
+          AgentID: agentID,
+          BehaviorMode: 'co_host',
+          ModelId: null,
+          Voice: null,
+          ...extra,
+        } as Parameters<MeetingsResource['OnJoinConfirmed']>[0]);
+      };
 
-        await resource.StartInstantMeetWithOptionalAgent();
+      it('starts the agent room with the co-agent as AgentID and the Green Room agent as the target', async () => {
+        mockLoadMeetAgentCatalog.mockResolvedValue(CATALOG);
+        await resource.LoadMeetHomeData();
 
-        expect(mockCreateInstantMeeting).toHaveBeenCalledWith({ Title: 'Meet with Sage' });
+        await startAndJoin('agent-sage');
+
+        expect(mockCreateInstantMeeting).toHaveBeenCalledWith({ Title: 'Instant Meeting' });
         expect(resource.Phase).toBe('live');
         expect(resource.LiveRoomMode).toBe('agent');
         expect(resource.LiveAgentID).toBe('co-agent-1');
         expect(resource.SelectedAgentID).toBe('agent-sage');
         expect(resource.SelectedAgentName).toBe('Sage');
+        expect(resource.SelectedBehaviorMode).toBe('co_host');
       });
 
       it('loads the co-agent before going live when Meet Home had not loaded it yet', async () => {
         resource.AvailableAgents = CATALOG.Targets;
-        resource.SelectedAgentID = 'agent-coach';
-        mockLoadMeetAgentCatalog.mockResolvedValueOnce(CATALOG);
-        mockCreateInstantMeeting.mockResolvedValueOnce({ Success: true, Meeting: instantMeeting, RoomName: instantMeeting.RoomName });
+        mockLoadMeetAgentCatalog.mockResolvedValue(CATALOG);
 
-        await resource.StartInstantMeetWithOptionalAgent();
+        await startAndJoin('agent-coach');
 
-        expect(mockLoadMeetAgentCatalog).toHaveBeenCalledTimes(1);
         expect(resource.LiveAgentID).toBe('co-agent-1');
         expect(resource.LiveRoomMode).toBe('agent');
       });
 
       it('still sends an AgentID (the chosen agent) when no Realtime co-agent is configured', async () => {
         resource.AvailableAgents = CATALOG.Targets;
-        resource.SelectedAgentID = 'agent-coach';
-        mockLoadMeetAgentCatalog.mockResolvedValueOnce({ CoAgentID: null, Targets: CATALOG.Targets });
-        mockCreateInstantMeeting.mockResolvedValueOnce({ Success: true, Meeting: instantMeeting, RoomName: instantMeeting.RoomName });
+        mockLoadMeetAgentCatalog.mockResolvedValue({ CoAgentID: null, Targets: CATALOG.Targets });
 
-        await resource.StartInstantMeetWithOptionalAgent();
+        await startAndJoin('agent-coach');
 
         expect(resource.LiveAgentID).toBe('agent-coach');
       });
 
       it('starts a people-only meeting in join mode, keeping the co-agent ready for agents added mid-call', async () => {
-        mockLoadMeetAgentCatalog.mockResolvedValueOnce(CATALOG);
+        mockLoadMeetAgentCatalog.mockResolvedValue(CATALOG);
         await resource.LoadMeetHomeData();
-        mockCreateInstantMeeting.mockResolvedValueOnce({ Success: true, Meeting: instantMeeting, RoomName: instantMeeting.RoomName });
 
-        await resource.StartInstantMeetWithOptionalAgent();
+        await startAndJoin(null);
 
-        expect(mockCreateInstantMeeting).toHaveBeenCalledWith({ Title: 'Instant Meeting' });
         expect(resource.LiveRoomMode).toBe('join');
         expect(resource.SelectedAgentID).toBeNull();
         expect(resource.SelectedAgentName).toBeNull();
         expect(resource.LiveAgentID).toBe('co-agent-1');
-        // No extra catalog load for a people-only start.
-        expect(mockLoadMeetAgentCatalog).toHaveBeenCalledTimes(1);
       });
 
       it('drops a chosen agent that is no longer offered after a refresh', async () => {
@@ -842,82 +915,35 @@ describe('MeetingsResource', () => {
       });
     });
 
-    describe('Bug 5: the invitation link toast', () => {
-      const LONG_URL = `https://meet.example.com/meet/redeem?token=mj_ml_${'x'.repeat(300)}`;
-      const createInvite = async () => {
-        resource.ActiveMeeting = instantMeeting;
-        mockCreateMeetingGuestInvite.mockResolvedValueOnce({ Success: true, InviteID: 'inv-1', RedemptionUrl: LONG_URL });
-        await resource.OnInvitePeopleRequested(instantMeeting.RoomName);
-      };
-
-      it('copies the new link to the clipboard and says so, without printing the token', async () => {
-        const writeText = vi.fn().mockResolvedValue(undefined);
-        vi.stubGlobal('navigator', { clipboard: { writeText } });
-        await createInvite();
-        expect(writeText).toHaveBeenCalledWith(LONG_URL);
-        expect(resource.InviteNotice).toBe('Invitation link copied to clipboard');
-        expect(resource.InviteNotice).not.toContain('token');
-        expect(resource.GeneratedInviteUrl).toBe(LONG_URL);
-      });
-
-      it('says the link is ready when the browser blocks the clipboard', async () => {
-        vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn().mockRejectedValue(new Error('NotAllowedError')) } });
-        await createInvite();
-        expect(resource.InviteNotice).toBe('Invitation link ready');
-      });
-
-      it('re-copies the link from the toast and flashes "Copied!" briefly', async () => {
-        const writeText = vi.fn().mockResolvedValue(undefined);
-        vi.stubGlobal('navigator', { clipboard: { writeText } });
-        await createInvite();
-        vi.useFakeTimers();
-        await resource.CopyInviteLink();
-        expect(writeText).toHaveBeenCalledTimes(2);
-        expect(resource.InviteLinkCopied).toBe(true);
-        vi.advanceTimersByTime(2000);
-        expect(resource.InviteLinkCopied).toBe(false);
-      });
-
-      it('dismisses the toast but keeps the link for the room', async () => {
-        vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } });
-        await createInvite();
-        await resource.CopyInviteLink();
-        resource.DismissInviteNotice();
-        expect(resource.InviteNotice).toBeNull();
-        expect(resource.InviteLinkCopied).toBe(false);
-        expect(resource.GeneratedInviteUrl).toBe(LONG_URL);
-      });
-    });
-
     describe('template contract (the decorator is mocked here, so the bindings are read from the source)', () => {
       const source = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'meetings-resource.component.ts'), 'utf8');
       const liveRoomTag = source.slice(source.indexOf('<mj-livekit-agent-room'), source.indexOf('></mj-livekit-agent-room>'));
 
       it('Bug 1/2: binds AgentID, the target, the agents to add, and turns agent management on in every live room', () => {
-        expect(liveRoomTag).toContain('[AgentID]="LiveAgentID"');
-        expect(liveRoomTag).toContain('[TargetAgentID]="SelectedAgentID"');
-        expect(liveRoomTag).toContain('[AgentName]="SelectedAgentName"');
+        // All from the connected-call snapshot (C1), never the Green Room's mutable selection.
+        expect(liveRoomTag).toContain('[AgentID]="ConnectedCall?.AgentID ?? null"');
+        expect(liveRoomTag).toContain('[TargetAgentID]="ConnectedCall?.TargetAgentID ?? null"');
+        expect(liveRoomTag).toContain('[AgentName]="ConnectedCall?.AgentName ?? null"');
         expect(liveRoomTag).toContain('[AvailableAgents]="AvailableAgents"');
         expect(liveRoomTag).toContain('[EnableAgentManagement]="true"');
       });
 
-      it('Bug 3: Meet Home uses the searchable agent picker, not a native select', () => {
-        expect(source).toContain('<mj-meet-agent-picker');
-        expect(source).toMatch(/<mj-meet-agent-picker[^>]*data-testid="meet-home-agent-select"/);
-        expect(source).toContain('(SelectedAgentIDChange)="OnAgentSelected($event)"');
+      it('Bug 3: the AI co-host is picked in the Green Room (searchable picker inside the lobby), not a native select', () => {
+        const lobbyTag = source.slice(source.indexOf('<mj-meeting-lobby'), source.indexOf('></mj-meeting-lobby>'));
+        expect(lobbyTag).toContain('[AgentOptions]="AvailableAgents"');
+        expect(lobbyTag).toContain('(SelectedAgentIDChange)="OnAgentSelected($event)"');
+        expect(lobbyTag).toContain('(BehaviorModeChange)="OnBehaviorSelected($event)"');
         expect(source).not.toMatch(/<select[\s>]/);
       });
 
-      it('Bug 5: the invitation toast floats over the room with Copy Link and dismiss, and never shows the URL', () => {
-        expect(source).toContain('data-testid="meet-invite-copy-btn"');
-        expect(source).toContain('(click)="CopyInviteLink()"');
-        expect(source).toContain('(click)="DismissInviteNotice()"');
-        expect(source).not.toContain('[Message]="InviteNotice"');
-        expect(source).toMatch(/\.mj-mtg-toast-stack \{\s*position: absolute;/);
+      it('Bug 5: no header-toast hack: the room handles Invite with its own dialog', () => {
+        expect(source).not.toContain('meet-invite-copy-btn');
+        expect(source).not.toContain('mj-mtg-toast-stack');
+        expect(liveRoomTag).not.toContain('InvitePeopleRequested');
       });
 
       it("Bug 6: the room header gets the meeting's title", () => {
-        expect(liveRoomTag).toContain('[Title]="ActiveMeeting?.Title || null"');
+        expect(liveRoomTag).toContain('[Title]="LiveMeeting?.Title || null"');
       });
     });
   });
@@ -1012,22 +1038,765 @@ describe('MeetingsResource', () => {
     describe('template contract', () => {
       const source = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'meetings-resource.component.ts'), 'utf8');
       const liveRoomTag = source.slice(source.indexOf('<mj-livekit-agent-room'), source.indexOf('></mj-livekit-agent-room>'));
-      const agentCard = source.slice(source.indexOf('data-testid="meet-home-agent-picker"'), source.indexOf('data-testid="meet-home-start-with-agent-btn"'));
+      const lobbyTag = source.slice(source.indexOf('<mj-meeting-lobby'), source.indexOf('></mj-meeting-lobby>'));
 
-      it('hands the live room the model, voice, avatar, authorization and models', () => {
-        expect(liveRoomTag).toContain('[RealtimeModelID]="SelectedModelId"');
-        expect(liveRoomTag).toContain('[RealtimeVoice]="SelectedVoice"');
-        expect(liveRoomTag).toContain('[PreferredAvatarId]="SelectedAvatarId"');
+      it('hands the live room the CONNECTED call model, voice and avatar, plus authorization and models', () => {
+        expect(liveRoomTag).toContain('[RealtimeModelID]="ConnectedCall?.ModelId ?? null"');
+        expect(liveRoomTag).toContain('[RealtimeVoice]="ConnectedCall?.Voice ?? null"');
+        expect(liveRoomTag).toContain('[PreferredAvatarId]="ConnectedCall?.AvatarId ?? null"');
         expect(liveRoomTag).toContain('[CanPickModelVoice]="CanPickModelVoice"');
         expect(liveRoomTag).toContain('[AvailableModels]="RealtimeModels"');
       });
 
-      it('renders the model/voice picker in the agent card, only once an agent is chosen, above the start button', () => {
-        expect(agentCard).toMatch(/@if \(SelectedAgentID\) \{\s*<mj-meet-model-voice-picker/);
-        expect(agentCard).toContain('[ShowModelPicker]="ShowModelPicker"');
-        expect(agentCard).toContain('[Voice]="SelectedVoiceOption"');
-        expect(agentCard).toContain('(VoiceChange)="OnVoicePicked($event)"');
-        expect(agentCard).toContain('(ModelIdChange)="OnModelPicked($event)"');
+      it('hands the Green Room the models, authorization and current model/voice choice', () => {
+        expect(lobbyTag).toContain('[RealtimeModels]="RealtimeModels"');
+        expect(lobbyTag).toContain('[CanPickModelVoice]="CanPickModelVoice"');
+        expect(lobbyTag).toContain('[ModelId]="SelectedModelId"');
+        expect(lobbyTag).toContain('[Voice]="SelectedVoiceOption"');
+        expect(lobbyTag).toContain('(VoiceChange)="OnVoicePicked($event)"');
+        expect(lobbyTag).toContain('(ModelIdChange)="OnModelPicked($event)"');
+      });
+    });
+  });
+
+  describe('MJ Meet 2.0: unified launch, Green Room, honest memory, confirmation, immersive + PiP', () => {
+    const STORE_KEY = '___SINGLETON__MeetActiveSessionService';
+    let session: FakeMeetSession;
+    const liveMeeting: MeetingInfo = { ...sampleMeeting, ID: 'mtg-live', Status: 'Live', RoomName: 'mj-mtg-live' };
+
+    beforeEach(() => {
+      session = new FakeMeetSession();
+      const store = MJGlobal.Instance.GetGlobalObjectStore();
+      if (store) {
+        store[STORE_KEY] = session;
+      }
+    });
+    afterEach(() => {
+      const store = MJGlobal.Instance.GetGlobalObjectStore();
+      if (store) {
+        Reflect.deleteProperty(store, STORE_KEY);
+      }
+      vi.unstubAllGlobals();
+    });
+
+    const goLive = async (meeting: MeetingInfo = liveMeeting) => {
+      resource.ActiveMeeting = meeting;
+      resource.Phase = 'lobby';
+      await resource.OnJoinConfirmed({ startWithAudio: true, startWithVideo: false });
+    };
+    type LiveState = Parameters<MeetingsResource['OnLiveRoomStateSync']>[0];
+    type LiveRoom = Parameters<MeetingsResource['OnLiveRoomStateSync']>[1];
+    type Participant = LiveState['Remote'][number];
+    const fakeParticipant = (Identity: string, DisplayName: string, Role: Participant['Role'], IsLocal: boolean): Participant => ({
+      Identity,
+      DisplayName,
+      IsLocal,
+      Role,
+      IsSpeaking: false,
+      AudioLevel: 0,
+      HasAudio: true,
+      HasVideo: false,
+      IsScreenSharing: false,
+      ConnectionQuality: 'excellent',
+      Raw: {} as Participant['Raw'],
+    });
+    const connectedState = (roomName: string): LiveState => ({
+      Status: 'connected',
+      RoomName: roomName,
+      Local: fakeParticipant('me', 'Elena Vance', 'participant', true),
+      Remote: [fakeParticipant('agent-sage', 'Sage', 'agent', false)],
+      ActiveSpeakerIdentities: [],
+      LocalMedia: { MicrophoneEnabled: true, CameraEnabled: false, ScreenShareEnabled: false },
+      AudioPlaybackBlocked: false,
+      NoiseFilterEnabled: false,
+      BackgroundEffect: { Kind: 'none' },
+      E2EEEnabled: false,
+    });
+    const fakeRoom = { ToggleMicrophone: vi.fn(), ToggleCamera: vi.fn(), LeaveRoom: vi.fn() } as Pick<LiveRoom, 'ToggleMicrophone' | 'ToggleCamera' | 'LeaveRoom'> as LiveRoom;
+
+    describe('unified launch bar', () => {
+      it('Start meeting always opens the Green Room, never the call', async () => {
+        mockCreateInstantMeeting.mockResolvedValueOnce({ Success: true, Meeting: liveMeeting, RoomName: liveMeeting.RoomName });
+        await resource.StartMeeting();
+        expect(resource.Phase).toBe('lobby');
+        expect(resource.LiveCallActive).toBe(false);
+        expect(resource.ActiveMeeting?.ID).toBe('mtg-live');
+        expect(session.ImmersiveHistory).toEqual([]);
+        expect(session.HasActiveSession()).toBe(false);
+      });
+
+      it('Start meeting reports a failure on Meet Home', async () => {
+        mockCreateInstantMeeting.mockResolvedValueOnce({ Success: false, ErrorMessage: 'No LiveKit server configured.' });
+        await resource.StartMeeting();
+        expect(resource.Phase).toBe('list');
+        expect(resource.JoinError).toBe('No LiveKit server configured.');
+      });
+
+      it('Join with a meeting code resolves it and opens the Green Room', async () => {
+        mockResolveGuestMeetingPreview.mockResolvedValueOnce({ Success: true, MeetingID: sampleMeeting.ID });
+        mockGetMeeting.mockResolvedValueOnce(sampleMeeting);
+        resource.JoinCodeInput = 'q4-renew 2026';
+        await resource.JoinByCode();
+        expect(mockResolveGuestMeetingPreview).toHaveBeenCalledWith({ joinCode: 'Q4RENEW2026' });
+        expect(resource.Phase).toBe('lobby');
+        expect(resource.JoinCodeInput).toBe('');
+      });
+
+      it('an unknown meeting code stays on Meet Home with the reason', async () => {
+        mockResolveGuestMeetingPreview.mockResolvedValueOnce({ Success: false, ErrorMessage: 'Meeting not found for code.' });
+        resource.JoinCodeInput = 'NOPE';
+        await resource.JoinByCode();
+        expect(resource.Phase).toBe('list');
+        expect(resource.JoinError).toBe('Meeting not found for code.');
+        expect(resource.JoinCodeInput).toBe('NOPE');
+      });
+
+      it('Schedule opens the schedule form with the invite sender and agent options bound', () => {
+        resource.OnScheduleRequested();
+        expect(resource.Phase).toBe('schedule');
+        const source = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'meetings-resource.component.ts'), 'utf8');
+        const panel = source.slice(source.indexOf('<mj-meet-schedule-panel'), source.indexOf('></mj-meet-schedule-panel>'));
+        expect(panel).toContain('[InviteSender]="IcsInviteSender"');
+        // Empty catalog → null, so the form loads the catalog itself instead of showing an empty picker (M4-R2).
+        expect(panel).toContain('[AgentOptions]="ScheduleAgentOptions"');
+        expect(resource.ScheduleAgentOptions).toBeNull();
+        resource.AvailableAgents = [{ ID: 'agent-sage', Name: 'Sage' }];
+        expect(resource.ScheduleAgentOptions).toEqual([{ ID: 'agent-sage', Name: 'Sage' }]);
+        expect(panel).toContain('[ShowJoinAfterSave]="false"');
+      });
+    });
+
+    describe('Green Room → live', () => {
+      it("forwards the Green Room's agent, behavior, model, voice and avatar into the room", async () => {
+        resource.AvailableAgents = [{ ID: 'agent-sage', Name: 'Sage' }];
+        resource.RealtimeCoAgentID = 'co-agent-1';
+        resource.ActiveMeeting = liveMeeting;
+        resource.Phase = 'lobby';
+        await resource.OnJoinConfirmed({
+          startWithAudio: true,
+          startWithVideo: true,
+          AgentID: 'agent-sage',
+          BehaviorMode: 'silent_scribe',
+          ModelId: 'model-a',
+          Voice: { ID: 'Puck', Name: 'Ben', AvatarID: 'ben-avatar' },
+        } as Parameters<MeetingsResource['OnJoinConfirmed']>[0]);
+        expect(resource.Phase).toBe('live');
+        expect(resource.LiveRoomMode).toBe('agent');
+        expect(resource.SelectedBehaviorMode).toBe('silent_scribe');
+        expect(resource.SelectedModelId).toBe('model-a');
+        expect(resource.SelectedVoice).toBe('Puck');
+        expect(resource.SelectedAvatarId).toBe('ben-avatar');
+      });
+
+      it('binds recording, Explorer back, behavior and call start into the live room', () => {
+        const source = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'meetings-resource.component.ts'), 'utf8');
+        const liveRoomTag = source.slice(source.indexOf('<mj-livekit-agent-room'), source.indexOf('></mj-livekit-agent-room>'));
+        expect(liveRoomTag).toContain('[EnableRecording]="LiveRecordingEnabled"');
+        expect(liveRoomTag).toContain('[ShowExplorerBack]="true"');
+        expect(liveRoomTag).toContain('(ExplorerBackRequested)="OnExplorerBackRequested()"');
+        expect(liveRoomTag).toContain('[BehaviorMode]="ConnectedCall?.BehaviorMode ?? null"');
+        expect(liveRoomTag).toContain('[MeetingID]="LiveMeeting?.ID ?? null"');
+        expect(liveRoomTag).toContain('[ShortcutsActive]="LiveShortcutsActive"');
+        expect(liveRoomTag).toContain('[ProposedActionExecutor]="ProposedActionExecutor"');
+        // The room stays mounted while minimized: it renders outside the phase switch.
+        expect(source.indexOf('<mj-livekit-agent-room')).toBeLessThan(source.indexOf('@switch (Phase)'));
+      });
+
+      it('turns recording off only when the meeting policy is Off', () => {
+        resource.ActiveMeeting = { ...sampleMeeting, RecordingPolicy: 'Off' };
+        expect(resource.EnableRecording).toBe(false);
+        resource.ActiveMeeting = { ...sampleMeeting, RecordingPolicy: 'Automatic' };
+        expect(resource.EnableRecording).toBe(true);
+      });
+    });
+
+    describe('immersive mode and the compact PiP', () => {
+      it('enters immersive mode when the call goes live', async () => {
+        await goLive();
+        expect(resource.LiveCallActive).toBe(true);
+        expect(session.ImmersiveModeActive).toBe(true);
+        // The session is owned before the room renders (C1-R2).
+        expect(session.Current?.MeetingId).toBe('mtg-live');
+      });
+
+      it('refuses to go live while another resource owns the connected call, and never hijacks its PiP (C1-R2)', async () => {
+        session.RegisterSession(
+          {
+            SessionId: 'room-x', RoomName: 'room-x', MeetingId: null, Title: 'Live Room', SourceDriverClass: 'LiveKitRoomResource',
+            MicrophoneEnabled: false, CameraEnabled: false, ScreenShareEnabled: false, ActiveSpeakerName: null, ParticipantCount: 1,
+            PreviewVideoStream: null,
+          },
+          'livekit-owner',
+        );
+        await goLive();
+        expect(resource.Phase).toBe('lobby');
+        expect(resource.LiveCallActive).toBe(false);
+        expect(resource.ConnectedCall).toBeNull();
+        expect(resource.StartError).toContain('Live Room');
+        // A stray state sync can neither patch the other call nor keep a second room open.
+        resource.OnLiveRoomStateSync(connectedState('mj-mtg-live'), fakeRoom);
+        expect(session.Current?.Title).toBe('Live Room');
+        expect(session.Current?.MicrophoneEnabled).toBe(false);
+        expect(fakeRoom.LeaveRoom).toHaveBeenCalled();
+        resource.ngOnDestroy();
+        expect(session.Current?.Title).toBe('Live Room');
+      });
+
+      it('← Explorer minimizes to the PiP: immersive off, Meet Home shown, call and session kept', async () => {
+        await goLive();
+        resource.OnLiveRoomStateSync(connectedState('mj-mtg-live'), fakeRoom);
+
+        resource.OnExplorerBackRequested();
+
+        expect(resource.Phase).toBe('list');
+        expect(resource.LiveCallActive).toBe(true);
+        expect(session.ImmersiveModeActive).toBe(false);
+        expect(session.HasActiveSession()).toBe(true);
+      });
+
+      it("the PiP's Return restores the live stage and immersive mode", async () => {
+        await goLive();
+        resource.OnLiveRoomStateSync(connectedState('mj-mtg-live'), fakeRoom);
+        resource.OnExplorerBackRequested();
+
+        await session.ReturnToCall();
+
+        expect(resource.Phase).toBe('live');
+        expect(session.ImmersiveModeActive).toBe(true);
+      });
+
+      it('registers the session with its nav item and AI status line', async () => {
+        resource.AvailableAgents = [{ ID: 'agent-sage', Name: 'Sage' }];
+        resource.SelectedAgentID = 'agent-sage';
+        resource.SelectedBehaviorMode = 'co_host';
+        await goLive();
+        resource.OnLiveRoomStateSync(connectedState('mj-mtg-live'), fakeRoom);
+        expect(session.Current?.SourceNavItemName).toBe('Meetings');
+        expect(session.Current?.AiAgentStatus).toBe('Sage · Co-Host');
+      });
+
+      it('leaving the call clears immersive mode and the session', async () => {
+        await goLive();
+        resource.OnLiveRoomStateSync(connectedState('mj-mtg-live'), fakeRoom);
+        resource.OnLiveRoomLeft();
+        expect(session.ImmersiveModeActive).toBe(false);
+        expect(session.HasActiveSession()).toBe(false);
+        expect(resource.Phase).toBe('replay');
+      });
+
+      it('destroying the tab mid-call clears immersive mode', async () => {
+        await goLive();
+        resource.ngOnDestroy();
+        expect(session.ImmersiveModeActive).toBe(false);
+        expect(session.HasActiveSession()).toBe(false);
+      });
+
+      it('a tab with no call never touches immersive mode (e.g. the Library tab)', () => {
+        resource.Phase = 'lobby';
+        resource.Phase = 'list';
+        resource.ngOnDestroy();
+        expect(session.ImmersiveHistory).toEqual([]);
+      });
+
+      it('keeps the connected meeting when browsing another recap', async () => {
+        await goLive();
+        resource.OnExplorerBackRequested();
+
+        resource.OnOpenReplayForMeeting({
+          ...sampleMeeting,
+          ID: 'mtg-other',
+          Status: 'Ended',
+        });
+
+        resource.RestoreLiveCall();
+
+        expect(resource.LiveRoomName).toBe(liveMeeting.RoomName);
+        expect(resource.ActiveMeeting?.ID).toBe(liveMeeting.ID);
+      });
+
+      it('never retargets the live room while browsing: recap, schedule and another Green Room leave ConnectedCall alone (C1)', async () => {
+        await goLive();
+        resource.OnLiveRoomStateSync(connectedState('mj-mtg-live'), fakeRoom);
+        resource.OnExplorerBackRequested();
+        resource.OnOpenReplayForMeeting({ ...sampleMeeting, ID: 'mtg-other', RoomName: 'mj-mtg-other', Status: 'Ended' });
+        expect(resource.LiveMeeting?.ID).toBe('mtg-live');
+        resource.OnEditMeetingRequested({ ...sampleMeeting, ID: 'mtg-edit' });
+        resource.OnJoinMeetingFromList({ ...sampleMeeting, ID: 'mtg-third', RoomName: 'mj-mtg-third' });
+        expect(resource.Phase).toBe('lobby');
+        expect(resource.ConnectedCall?.Meeting.ID).toBe('mtg-live');
+        expect(resource.ConnectedCall?.RoomName).toBe('mj-mtg-live');
+        expect(resource.LiveRoomName).toBe('mj-mtg-live');
+        // A second join is refused until the current call is left.
+        await resource.OnJoinConfirmed({ startWithAudio: true, startWithVideo: false });
+        expect(resource.StartError).toContain('already in');
+        expect(resource.ConnectedCall?.Meeting.ID).toBe('mtg-live');
+        // The PiP's Return restores exactly the connected call.
+        await session.ReturnToCall();
+        expect(resource.Phase).toBe('live');
+        expect(resource.ActiveMeeting?.ID).toBe('mtg-live');
+      });
+
+      it('leaving after browsing another recap recaps the CONNECTED meeting, not the browsed one (C1)', async () => {
+        await goLive();
+        resource.OnExplorerBackRequested();
+        resource.OnOpenReplayForMeeting({ ...sampleMeeting, ID: 'mtg-other', Status: 'Ended' });
+        mockGetMeeting.mockResolvedValueOnce({ ...liveMeeting, Status: 'Ended', TranscriptID: 'tr-1' });
+        resource.OnLiveRoomLeft();
+        expect(resource.Phase).toBe('replay');
+        expect(resource.ActiveMeeting?.ID).toBe('mtg-live');
+        await new Promise((r) => setTimeout(r, 0));
+        // H9: the recap reloads the ended meeting so the new transcript shows.
+        expect(mockGetMeeting).toHaveBeenCalledWith('mtg-live');
+        expect(resource.ActiveMeeting?.TranscriptID).toBe('tr-1');
+      });
+
+      it('joining the meeting already connected just restores it', async () => {
+        await goLive();
+        resource.OnExplorerBackRequested();
+        resource.OnJoinMeetingFromList(liveMeeting);
+        expect(resource.Phase).toBe('live');
+      });
+
+      it('shortcuts are active only while the call is on screen AND the tab is in front (C2)', async () => {
+        await goLive();
+        expect(resource.LiveShortcutsActive).toBe(true);
+        resource.SetTabForeground(false);
+        expect(resource.LiveShortcutsActive).toBe(false);
+        resource.SetTabForeground(true);
+        resource.OnExplorerBackRequested();
+        expect(resource.LiveShortcutsActive).toBe(false);
+        resource.RestoreLiveCall();
+        expect(resource.LiveShortcutsActive).toBe(true);
+      });
+
+      it('follows the workspace active tab through NavigationService.ObserveTabActive (C2)', () => {
+        const active = new BehaviorSubject<boolean>(true);
+        const observe = vi.fn(() => active.asObservable());
+        Reflect.set(Reflect.get(resource, 'navigationService') as object, 'ObserveTabActive', observe);
+        resource.Data = new ResourceData({ Configuration: { tabId: 'tab-meet-1' } });
+        resource.ngOnInit();
+        expect(observe).toHaveBeenCalledWith('tab-meet-1');
+        expect(resource.IsTabForeground).toBe(true);
+        active.next(false);
+        expect(resource.IsTabForeground).toBe(false);
+      });
+
+      it('registers the exact tab hosting the call so the PiP Return never picks the Library tab (H1)', async () => {
+        resource.Data = new ResourceData({ Configuration: { tabId: 'tab-meetings' } });
+        await goLive();
+        resource.OnLiveRoomStateSync(connectedState('mj-mtg-live'), fakeRoom);
+        expect(session.Current?.SourceDriverClass).toBe('MeetingsResource');
+        expect(session.Current?.SourceTabId).toBe('tab-meetings');
+      });
+
+      it('Explorer back is ignored when no call is running', () => {
+        resource.Phase = 'replay';
+        resource.OnExplorerBackRequested();
+        expect(resource.Phase).toBe('replay');
+      });
+    });
+
+    describe('Green Room join cancellation and instant-meeting lifecycle (H2)', () => {
+      it('does not join after the lobby was cancelled', async () => {
+        mockStartMeeting.mockResolvedValueOnce({
+          Success: true,
+          Meeting: liveMeeting,
+        });
+
+        resource.OnJoinMeetingFromList(sampleMeeting);
+
+        const pending = resource.OnJoinConfirmed({
+          startWithAudio: true,
+          startWithVideo: true,
+        });
+
+        resource.OnLobbyCancelled();
+        await pending;
+
+        expect(resource.LiveCallActive).toBe(false);
+        expect(resource.Phase).toBe('list');
+      });
+
+      it('does not join when the user opened another recap while the start was in flight', async () => {
+        let settle: (r: { Success: boolean }) => void = () => undefined;
+        mockStartMeeting.mockReturnValueOnce(new Promise((resolve) => (settle = resolve)));
+        resource.OnJoinMeetingFromList(sampleMeeting);
+        const pending = resource.OnJoinConfirmed({ startWithAudio: true, startWithVideo: true });
+        resource.OnOpenReplayForMeeting({ ...sampleMeeting, ID: 'mtg-other', Status: 'Ended' });
+        settle({ Success: true });
+        await pending;
+        expect(resource.LiveCallActive).toBe(false);
+        expect(resource.ConnectedCall).toBeNull();
+        expect(resource.Phase).toBe('replay');
+        expect(resource.ActiveMeeting?.ID).toBe('mtg-other');
+      });
+
+      it('stays in the Green Room with the reason when the start fails', async () => {
+        mockStartMeeting.mockResolvedValueOnce({ Success: false, ErrorMessage: 'No LiveKit server.' });
+        resource.OnJoinMeetingFromList(sampleMeeting);
+        await resource.OnJoinConfirmed({ startWithAudio: true, startWithVideo: true });
+        expect(resource.Phase).toBe('lobby');
+        expect(resource.StartError).toBe('No LiveKit server.');
+        expect(resource.ConnectedCall).toBeNull();
+      });
+
+      it('ends an unused instant meeting when its Green Room is abandoned, but keeps one that sent invites', async () => {
+        const mockEndMeeting = vi.fn().mockResolvedValue({ Success: true });
+        Reflect.set(GraphQLMeetingClient.prototype, 'EndMeeting', mockEndMeeting);
+        try {
+          mockCreateInstantMeeting.mockResolvedValueOnce({ Success: true, Meeting: liveMeeting, RoomName: liveMeeting.RoomName });
+          await resource.StartMeeting();
+          resource.OnLobbyCancelled();
+          expect(mockEndMeeting).toHaveBeenCalledWith('mtg-live');
+
+          mockEndMeeting.mockClear();
+          mockCreateInstantMeeting.mockResolvedValueOnce({ Success: true, Meeting: { ...liveMeeting, ID: 'mtg-shared' }, RoomName: 'r' });
+          await resource.StartMeeting();
+          resource.OnGreenRoomInviteDelivered();
+          resource.OnLobbyCancelled();
+          expect(mockEndMeeting).not.toHaveBeenCalled();
+        } finally {
+          Reflect.deleteProperty(GraphQLMeetingClient.prototype, 'EndMeeting');
+        }
+      });
+
+      it('Back (every Meet param removed) cancels a pending start: the call never goes live (H1-R2)', async () => {
+        let settle: (r: { Success: boolean }) => void = () => undefined;
+        mockStartMeeting.mockReturnValueOnce(new Promise((resolve) => (settle = resolve)));
+        resource.OnJoinMeetingFromList(sampleMeeting);
+        const joining = resource.OnJoinConfirmed({ startWithAudio: true, startWithVideo: true });
+        expect(resource.JoinInFlight).toBe(true);
+        Reflect.apply(Reflect.get(resource, 'OnQueryParamsChanged') as (p: Record<string, string>, s: string) => void, resource, [{}, 'popstate']);
+        settle({ Success: true });
+        await joining;
+        expect(resource.Phase).toBe('list');
+        expect(resource.LiveCallActive).toBe(false);
+        expect(resource.ConnectedCall).toBeNull();
+        expect(resource.JoinInFlight).toBe(false);
+      });
+
+      it('moving the tab to the back cancels a pending start (H1-R2)', async () => {
+        let settle: (r: { Success: boolean }) => void = () => undefined;
+        mockStartMeeting.mockReturnValueOnce(new Promise((resolve) => (settle = resolve)));
+        resource.OnJoinMeetingFromList(sampleMeeting);
+        const joining = resource.OnJoinConfirmed({ startWithAudio: true, startWithVideo: true });
+        resource.SetTabForeground(false);
+        settle({ Success: true });
+        await joining;
+        expect(resource.LiveCallActive).toBe(false);
+        expect(resource.Phase).toBe('lobby');
+        expect(resource.StartError).toContain('left this tab');
+      });
+
+      it('starts scheduled agents with the host\'s saved behavior (H3-R2)', async () => {
+        mockReadScheduledBehavior.mockReturnValueOnce('silent_scribe');
+        mockStartMeeting.mockResolvedValueOnce({ Success: true });
+        const withAgent: MeetingInfo = {
+          ...sampleMeeting,
+          ID: 'mtg-agent',
+          Participants: [{ ID: 'p-a', MeetingID: 'mtg-agent', AgentID: 'agent-sage', Role: 'Agent', InviteStatus: 'Accepted' }],
+        };
+        resource.OnJoinMeetingFromList(withAgent);
+        expect(resource.SelectedBehaviorMode).toBe('silent_scribe');
+        await resource.OnJoinConfirmed({ startWithAudio: true, startWithVideo: false });
+        expect(mockStartMeeting).toHaveBeenCalledWith('mtg-agent', { AgentTurnMode: 'Passive', AgentTurnAddressing: 'Regex' });
+      });
+
+      it('ends a Quick Launch instant meeting whose Green Room is abandoned (H2-R2)', async () => {
+        const mockEndMeeting = vi.fn().mockResolvedValue({ Success: true });
+        Reflect.set(GraphQLMeetingClient.prototype, 'EndMeeting', mockEndMeeting);
+        try {
+          MeetPendingInstantMeetings.Instance.Register('mtg-quick');
+          resource.OnJoinMeetingFromList({ ...liveMeeting, ID: 'mtg-quick' });
+          expect(MeetPendingInstantMeetings.Instance.Has('mtg-quick')).toBe(false); // adopted by this Green Room
+          resource.OnLobbyCancelled();
+          expect(mockEndMeeting).toHaveBeenCalledWith('mtg-quick');
+        } finally {
+          Reflect.deleteProperty(GraphQLMeetingClient.prototype, 'EndMeeting');
+        }
+      });
+
+      it('a FAILED invite never keeps an instant meeting; a real share (delivered / link created or copied) does (H2-R2)', async () => {
+        const mockEndMeeting = vi.fn().mockResolvedValue({ Success: true });
+        Reflect.set(GraphQLMeetingClient.prototype, 'EndMeeting', mockEndMeeting);
+        try {
+          mockCreateInstantMeeting.mockResolvedValueOnce({ Success: true, Meeting: { ...liveMeeting, ID: 'mtg-fail' }, RoomName: 'r' });
+          await resource.StartMeeting();
+          resource.OnGreenRoomInviteDelivered({ Status: 'failed' });
+          resource.OnLobbyCancelled();
+          expect(mockEndMeeting).toHaveBeenCalledWith('mtg-fail');
+
+          mockEndMeeting.mockClear();
+          mockCreateInstantMeeting.mockResolvedValueOnce({ Success: true, Meeting: { ...liveMeeting, ID: 'mtg-link' }, RoomName: 'r' });
+          await resource.StartMeeting();
+          resource.OnGreenRoomInviteShared();
+          resource.OnLobbyCancelled();
+          expect(mockEndMeeting).not.toHaveBeenCalled();
+        } finally {
+          Reflect.deleteProperty(GraphQLMeetingClient.prototype, 'EndMeeting');
+        }
+      });
+
+      it('ends an instant meeting whose create finishes after the tab was closed (H2-R2)', async () => {
+        const mockEndMeeting = vi.fn().mockResolvedValue({ Success: true });
+        Reflect.set(GraphQLMeetingClient.prototype, 'EndMeeting', mockEndMeeting);
+        try {
+          let finish: (r: { Success: boolean; Meeting: MeetingInfo }) => void = () => undefined;
+          mockCreateInstantMeeting.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+          const starting = resource.StartMeeting();
+          resource.ngOnDestroy();
+          finish({ Success: true, Meeting: { ...liveMeeting, ID: 'mtg-late' } });
+          await starting;
+          expect(mockEndMeeting).toHaveBeenCalledWith('mtg-late');
+          expect(resource.Phase).not.toBe('lobby');
+        } finally {
+          Reflect.deleteProperty(GraphQLMeetingClient.prototype, 'EndMeeting');
+        }
+      });
+
+      it('never ends an instant meeting once it was joined', async () => {
+        const mockEndMeeting = vi.fn().mockResolvedValue({ Success: true });
+        Reflect.set(GraphQLMeetingClient.prototype, 'EndMeeting', mockEndMeeting);
+        try {
+          mockCreateInstantMeeting.mockResolvedValueOnce({ Success: true, Meeting: liveMeeting, RoomName: liveMeeting.RoomName });
+          await resource.StartMeeting();
+          await resource.OnJoinConfirmed({ startWithAudio: true, startWithVideo: false });
+          resource.ngOnDestroy();
+          expect(mockEndMeeting).not.toHaveBeenCalled();
+        } finally {
+          Reflect.deleteProperty(GraphQLMeetingClient.prototype, 'EndMeeting');
+        }
+      });
+
+      it('starts a different meeting\'s Green Room from clean AI co-host selections (H3)', () => {
+        resource.OnJoinMeetingFromList(sampleMeeting);
+        resource.SelectedAgentID = 'agent-sage';
+        resource.SelectedBehaviorMode = 'silent_scribe';
+        resource.SelectedModelId = 'model-a';
+        resource.OnJoinMeetingFromList({ ...sampleMeeting, ID: 'mtg-200' });
+        expect(resource.SelectedAgentID).toBeNull();
+        expect(resource.SelectedBehaviorMode).toBe('on_cue');
+        expect(resource.SelectedModelId).toBeNull();
+      });
+    });
+
+    describe('deep links and shared links (M5)', () => {
+      it('phase=schedule&meetingId opens the Edit form, not the Green Room', async () => {
+        mockGetMeeting.mockResolvedValueOnce({ ...sampleMeeting, HostUserID: 'USER-HOST' });
+        Reflect.set(resource, 'GetQueryParams', () => ({ phase: 'schedule', meetingId: 'mtg-100' }));
+        resource.ngOnInit();
+        await new Promise((r) => setTimeout(r, 10));
+        expect(resource.Phase).toBe('schedule');
+        expect(resource.EditingMeeting?.ID).toBe('mtg-100');
+      });
+
+      it('builds shared join links on the absolute origin + base path, never a relative /meet/...', () => {
+        vi.stubGlobal('window', { location: { origin: 'https://mj.example.com' } });
+        resource.ExplorerBaseUrl = '/explorer/';
+        expect(resource.PublicMeetBaseUrl).toBe('https://mj.example.com/explorer');
+        resource.OnSchedulePanelSaved({ Meeting: { ...sampleMeeting, JoinCode: 'Q4RENEW' }, IcsContent: 'BEGIN:VCALENDAR', InviteSent: false, SourceEntityID: null, SourceRecordID: null, CoHost: null } as Parameters<MeetingsResource['OnSchedulePanelSaved']>[0]);
+        expect(resource.ScheduledConfirmation?.JoinUrl).toBe('https://mj.example.com/explorer/meet/Q4RENEW');
+      });
+
+      it('keeps the .ics download after an edit', () => {
+        resource.OnScheduleFormSaved({ Meeting: sampleMeeting, IcsContent: 'BEGIN:VCALENDAR', InviteSent: false, SourceEntityID: null, SourceRecordID: null, CoHost: null } as Parameters<MeetingsResource['OnScheduleFormSaved']>[0]);
+        expect(resource.ScheduledConfirmation?.IsEdit).toBe(true);
+        expect(resource.ScheduledConfirmation?.IcsContent).toBe('BEGIN:VCALENDAR');
+      });
+    });
+
+    describe('AI Memory and recap wiring (H5, H10, L1)', () => {
+      it('binds a real executor and the recap Ask handler', () => {
+        const source = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'meetings-resource.component.ts'), 'utf8');
+        const replayTag = source.slice(source.indexOf('<mj-meeting-replay'), source.indexOf('></mj-meeting-replay>'));
+        expect(replayTag).toContain('[AskAgentHandler]="RecapAskHandler"');
+        expect(replayTag).toContain('(RecordOpened)="OnRecapRecordOpened($event)"');
+        expect(typeof resource.ProposedActionExecutor).toBe('function');
+      });
+
+      it('opens linked records and recap decisions through NavigationService', async () => {
+        await resource.OnLinkedRecordOpened({ EntityName: 'MJ_BizApps_Tasks: Meetings', RecordID: 'biz-1', Label: 'Acme' });
+        await resource.OnRecapRecordOpened({ ID: 'd1', Title: 'Task', EntityName: 'MJ_BizApps_Tasks: Meetings', RecordID: 'biz-2' });
+        expect(mockOpenEntityRecord).toHaveBeenCalledTimes(2);
+        expect(mockOpenEntityRecord.mock.calls[0][0]).toBe('MJ_BizApps_Tasks: Meetings');
+      });
+
+      it('the recap Ask handler refuses a question for a recap that is no longer open', async () => {
+        resource.ActiveMeeting = { ...sampleMeeting, ID: 'mtg-now' };
+        const res = await resource.RecapAskHandler({ MeetingID: 'mtg-then', Question: 'x' });
+        expect(res.Success).toBe(false);
+      });
+
+      it('compares the BizApps saving id UUID-safely', () => {
+        resource.SavingBizAppsMeetingID = 'ABC-123';
+        expect(resource.IsSavingToBizApps({ CoreMeeting: { ...sampleMeeting, ID: 'abc-123' } } as Parameters<MeetingsResource['IsSavingToBizApps']>[0])).toBe(true);
+      });
+    });
+
+    describe('distinct Library identity (H1)', () => {
+      it('the Library resource always shows the Library, under its own driver class', async () => {
+        const library = new MeetLibraryResource();
+        library.Data = new ResourceData({ Configuration: { View: 'home', tabId: 'tab-library' } });
+        library.ngOnInit();
+        await new Promise((r) => setTimeout(r, 10));
+        expect(library.View).toBe('library');
+        expect(Reflect.get(library, 'SourceDriverClass')).toBe('MeetLibraryResource');
+        expect(await library.GetResourceDisplayName(new ResourceData({}))).toBe('Library');
+        expect(Reflect.get(resource, 'SourceDriverClass')).toBe('MeetingsResource');
+      });
+
+      it('metadata gives Meetings and Library distinct driver classes, and both load lazily', () => {
+        const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../../..');
+        const app = JSON.parse(readFileSync(resolve(root, 'metadata/applications/.meet-application.json'), 'utf8')) as Array<{
+          fields: { DefaultNavItems: Array<{ Label: string; DriverClass: string; isDefault: boolean }> };
+        }>;
+        const nav = app[0].fields.DefaultNavItems.map((n) => [n.Label, n.DriverClass, n.isDefault]);
+        expect(nav).toEqual([
+          ['Meetings', 'MeetingsResource', true],
+          ['Library', 'MeetLibraryResource', false],
+        ]);
+        const lazy = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'livekit-lazy-config.ts'), 'utf8');
+        expect(lazy).toContain("'BaseResourceComponent::MeetLibraryResource'");
+        expect(lazy).toContain("'BaseResourceComponent::MeetingsResource'");
+      });
+    });
+
+    describe('schedule confirmation (never forces the Green Room)', () => {
+      const scheduled: MeetingInfo = {
+        ...sampleMeeting,
+        ID: 'mtg-future',
+        JoinCode: 'Q4RENEW',
+        ScheduledStartAt: '2026-12-18T15:00:00.000Z',
+        ScheduledEndAt: '2026-12-18T15:45:00.000Z',
+      };
+      const saved = (inviteSent: boolean) =>
+        ({ Meeting: scheduled, IcsContent: 'BEGIN:VCALENDAR', InviteSent: inviteSent, SourceEntityID: null, SourceRecordID: null, CoHost: null }) as Parameters<
+          MeetingsResource['OnSchedulePanelSaved']
+        >[0];
+
+      it('stays on the confirmation with the time, invite status, join link and .ics', () => {
+        resource.OnSchedulePanelSaved(saved(false));
+        expect(resource.Phase).toBe('scheduled');
+        expect(resource.ScheduledConfirmation?.WhenLabel).toMatch(/Dec 18/);
+        expect(resource.ScheduledConfirmation?.InviteStatus).toContain('not emailed');
+        expect(resource.ScheduledConfirmation?.JoinUrl).toContain('/meet/Q4RENEW');
+        resource.DownloadConfirmationIcs();
+        expect(mockTriggerIcsDownload).toHaveBeenCalledWith('BEGIN:VCALENDAR', 'Architecture-Review.ics');
+      });
+
+      it('says invites were emailed when the sender delivered them', () => {
+        resource.OnSchedulePanelSaved(saved(true));
+        expect(resource.ScheduledConfirmation?.InviteStatus).toContain('emailed to your guests');
+      });
+
+      it('Done returns to Meet Home; Open Green Room opens the lobby', () => {
+        resource.OnSchedulePanelSaved(saved(true));
+        resource.OnConfirmationDone();
+        expect(resource.Phase).toBe('list');
+        expect(resource.ScheduledConfirmation).toBeNull();
+
+        resource.OnSchedulePanelSaved(saved(true));
+        resource.OnConfirmationOpenGreenRoom();
+        expect(resource.Phase).toBe('lobby');
+        expect(resource.ActiveMeeting?.ID).toBe('mtg-future');
+      });
+
+      it('copies the join link and flashes Copied', async () => {
+        const writeText = vi.fn().mockResolvedValue(undefined);
+        vi.stubGlobal('navigator', { clipboard: { writeText } });
+        resource.OnSchedulePanelSaved(saved(true));
+        await resource.CopyConfirmationJoinLink();
+        expect(writeText).toHaveBeenCalledWith(expect.stringContaining('/meet/Q4RENEW'));
+        expect(resource.JoinLinkCopied).toBe(true);
+      });
+    });
+
+    describe('Meet Home agenda + Recent Meeting Memory with honest badges', () => {
+      const ended = (id: string, title: string, startedAt: string, extra: Partial<MeetingInfo> = {}): MeetingInfo => ({
+        ...sampleMeeting,
+        ID: id,
+        Title: title,
+        Status: 'Ended',
+        StartedAt: startedAt,
+        EndedAt: startedAt,
+        ...extra,
+      });
+
+      beforeEach(() => {
+        mockMyMeetings.mockResolvedValueOnce([
+          { ...sampleMeeting, ID: 'up-1', Title: 'Weekly Customer Success Sync', ScheduledStartAt: '2099-01-01T16:00:00.000Z', ScheduledEndAt: '2099-01-01T16:30:00.000Z' },
+          { ...sampleMeeting, ID: 'live-1', Title: 'Acme Corp Renewal', Status: 'Live', StartedAt: '2026-12-16T15:00:00.000Z' },
+          ended('rec-1', 'Northstar Onboarding Kickoff', '2026-12-15T15:40:00.000Z'),
+          ended('notes-1', 'Quick Pricing Huddle', '2026-12-14T11:15:00.000Z', { TranscriptID: 'tr-1' }),
+          ended('none-1', 'Vendor Intro Call', '2026-12-13T14:00:00.000Z'),
+        ]);
+        mockRunView.mockImplementation(async (params: { EntityName: string }) =>
+          params.EntityName === 'MJ: Meeting Recording Segments'
+            ? { Success: true, Results: [{ MeetingID: 'rec-1', Status: 'Ready', FileID: 'file-1' }] }
+            : { Success: true, Results: [] },
+        );
+      });
+      afterEach(() => {
+        mockRunView.mockReset();
+        mockRunView.mockResolvedValue({ Success: true, Results: [] });
+      });
+
+      it('lists live then upcoming meetings on the agenda', async () => {
+        await resource.LoadMeetHomeData();
+        expect(resource.AgendaRows.map((r) => r.Title)).toEqual(['Acme Corp Renewal', 'Weekly Customer Success Sync']);
+        expect(resource.AgendaRows[0].IsLive).toBe(true);
+        expect(resource.TodaySummary).toBe('2 meetings on your agenda');
+      });
+
+      it('loads recording readiness in one query and never offers a replay without a recording', async () => {
+        await resource.LoadMeetHomeData();
+        const segmentQueries = mockRunView.mock.calls.filter(([p]) => (p as { EntityName: string }).EntityName === 'MJ: Meeting Recording Segments');
+        expect(segmentQueries).toHaveLength(1);
+        const byTitle = new Map(resource.MemoryRows.map((r) => [r.Title, r]));
+        expect(byTitle.get('Northstar Onboarding Kickoff')?.Badge.Label).toBe('Video + Recap');
+        expect(byTitle.get('Northstar Onboarding Kickoff')?.ActionLabel).toBe('Open Recap');
+        expect(byTitle.get('Quick Pricing Huddle')?.Badge.Label).toBe('Notes only');
+        expect(byTitle.get('Quick Pricing Huddle')?.ActionLabel).toBe('Read Notes');
+        expect(byTitle.get('Vendor Intro Call')?.Badge.Label).toBe('No recording');
+        // Never a replay without a recording — but the meeting still opens (saved boards / chat, or "nothing captured").
+        expect(byTitle.get('Vendor Intro Call')?.ActionLabel).toBe('View details');
+      });
+
+      it('filters the Library by badge and title', async () => {
+        await resource.LoadMeetHomeData();
+        resource.SetMemoryFilter('notes_only');
+        expect(resource.FilteredMemoryRows.map((r) => r.Title)).toEqual(['Quick Pricing Huddle']);
+        resource.SetMemoryFilter('all');
+        const searchEvent = new Event('input');
+        Object.defineProperty(searchEvent, 'target', { value: { value: 'vendor' } });
+        resource.OnMemorySearchInput(searchEvent);
+        expect(resource.FilteredMemoryRows.map((r) => r.Title)).toEqual(['Vendor Intro Call']);
+      });
+
+      it('View all opens the Library nav item', async () => {
+        const switchToApp = vi.fn().mockResolvedValue(undefined);
+        Reflect.set(Reflect.get(resource, 'navigationService') as object, 'SwitchToApp', switchToApp);
+        await resource.OpenLibrary();
+        expect(switchToApp).toHaveBeenCalledWith('4FBD1C76-BE86-448D-815F-42100DCEC010', MEET_LIBRARY_NAV_ITEM);
+      });
+
+      it('moves business-meeting actions into one overflow menu per row', async () => {
+        await resource.LoadMeetHomeData();
+        resource.BizAppsInstalled = true;
+        const key = resource.UnifiedMeetings[0].Key;
+        expect(resource.OverflowActionsFor(key)).toMatchObject({ CanSaveToBizApps: true, CanOpenBusinessMeeting: false });
+        resource.ToggleOverflow(key);
+        expect(resource.OpenOverflowKey).toBe(key);
+        resource.ToggleOverflow(key);
+        expect(resource.OpenOverflowKey).toBeNull();
+        const source = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'meetings-resource.component.ts'), 'utf8');
+        expect(source.match(/data-testid="meet-save-to-bizapps-btn"/g)).toHaveLength(1);
+      });
+
+      it('lets only the host or a co-host edit a scheduled meeting', () => {
+        expect(resource.CanEditMeeting({ ...sampleMeeting, HostUserID: 'user-host' })).toBe(true);
+        expect(resource.CanEditMeeting({ ...sampleMeeting, HostUserID: 'someone-else' })).toBe(false);
+        expect(resource.CanEditMeeting({ ...sampleMeeting, HostUserID: 'user-host', Status: 'Live' })).toBe(false);
       });
     });
   });

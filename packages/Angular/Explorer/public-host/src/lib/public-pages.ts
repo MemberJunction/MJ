@@ -1,4 +1,16 @@
 import type { Type } from '@angular/core';
+import {
+  BuildLoginScreenURL as CoreBuildLoginScreenURL,
+  BuildLowercaseSlugPath as CoreBuildLowercaseSlugPath,
+  BuildSignInURL as CoreBuildSignInURL,
+  IsPublicPagePath as CoreIsPublicPagePath,
+  IsValidPageSlug,
+  ParsePublicPagePath as CoreParsePublicPagePath,
+  PUBLIC_PAGE_PATH_PREFIX as CORE_PUBLIC_PAGE_PATH_PREFIX,
+  ResolvePublicMJAPIURL as CoreResolvePublicMJAPIURL,
+  type PublicHostEnvironmentLike,
+  type PublicPagePath as CorePublicPagePath,
+} from '@memberjunction/public-pages-core';
 
 /** One public page from an installed Open App, as listed in the host's generated `PUBLIC_PAGES`. */
 export interface PublicPage {
@@ -27,8 +39,8 @@ export interface PublicErrorPage {
 /** An element of the host's generated `PUBLIC_PAGES`. */
 export type PublicPageEntry = PublicPage | PublicErrorPage;
 
-/** The part of the host app's environment that the public host reads. */
-export interface PublicHostEnvironment {
+/** The part of the host app's environment that the public host reads (compatible with the core `PublicHostEnvironmentLike`). */
+export interface PublicHostEnvironment extends PublicHostEnvironmentLike {
   GRAPHQL_URI: string;
   MJAPI_URI?: string;
 }
@@ -39,40 +51,29 @@ export interface PublicHostConfig {
   PublicPages: readonly PublicPageEntry[];
 }
 
-/** Every public page lives under this path. Explorer never uses it. */
-export const PUBLIC_PAGE_PATH_PREFIX = '/p/';
+/**
+ * Every public page lives under this path. Explorer never uses it. The value (and every path, slug
+ * and URL helper below) comes from `@memberjunction/public-pages-core`, the same L0 library
+ * MJServer's `PagesEdgeRouter` uses, so browser and server can never disagree.
+ */
+export const PUBLIC_PAGE_PATH_PREFIX: string = CORE_PUBLIC_PAGE_PATH_PREFIX;
 
-/** The parts of a public page address (`/p/<slug>/<sub-path>`). */
-export interface PublicPagePath {
-  /** The page slug in lower case, or null when the address has none or it cannot be decoded. */
-  Slug: string | null;
-  /** The path after the slug, without leading or trailing slashes. */
-  SubPath: string;
-}
+/** The parts of a public page address (`/p/<slug>/<sub-path>`). Same shape as the shared core type. */
+export type PublicPagePath = CorePublicPagePath;
 
 /** True when the path belongs to a public page and not to Explorer. */
 export function IsPublicPagePath(pathname: string): boolean {
-  return pathname.startsWith(PUBLIC_PAGE_PATH_PREFIX);
+  return CoreIsPublicPagePath(pathname);
 }
 
 /** Reads the slug and the sub-path from a public page address. */
 export function ParsePublicPagePath(pathname: string): PublicPagePath {
-  if (!IsPublicPagePath(pathname)) {
-    return { Slug: null, SubPath: '' };
-  }
-  const [first = '', ...rest] = pathname.slice(PUBLIC_PAGE_PATH_PREFIX.length).split('/');
-  return { Slug: decodeSlug(first), SubPath: rest.filter(Boolean).join('/') };
+  return CoreParsePublicPagePath(pathname);
 }
 
-/** The form of a slug: lower case letters and digits, words joined by single hyphens. */
-const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-
-function decodeSlug(segment: string): string | null {
-  try {
-    return decodeURIComponent(segment).toLowerCase() || null;
-  } catch {
-    return null;
-  }
+/** True when the slug is well formed: lower case letters and digits, words joined by single hyphens. */
+export function IsValidPublicPageSlug(slug: string | null | undefined): slug is string {
+  return IsValidPageSlug(slug);
 }
 
 /** True for an error page entry. */
@@ -123,15 +124,7 @@ export function FindPublicErrorPage(pages: readonly PublicPageEntry[], path: Pub
  * The web host's rules match lower case slugs only.
  */
 export function BuildLowercaseSlugPath(pathname: string): string | null {
-  if (!IsPublicPagePath(pathname)) {
-    return null;
-  }
-  const [first = '', ...rest] = pathname.slice(PUBLIC_PAGE_PATH_PREFIX.length).split('/');
-  const slug = decodeSlug(first);
-  if (!slug || slug === first || !SLUG_PATTERN.test(slug)) {
-    return null;
-  }
-  return PUBLIC_PAGE_PATH_PREFIX + [slug, ...rest].join('/');
+  return CoreBuildLowercaseSlugPath(pathname);
 }
 
 /** Loads the component of a page or an error page. Rejects when its package does not export it. */
@@ -149,30 +142,24 @@ export async function LoadPublicPageComponent(page: PublicPageEntry): Promise<Ty
  * Matches how Explorer's login-screen loader finds MJAPI before sign-in.
  */
 export function ResolvePublicMJAPIURL(environment: PublicHostEnvironment): string {
-  let configured = environment.MJAPI_URI?.trim() ?? '';
-  while (configured.endsWith('/')) {
-    configured = configured.slice(0, -1);
-  }
-  if (configured) {
-    return configured;
-  }
-  return new URL(environment.GRAPHQL_URI).origin;
+  return CoreResolvePublicMJAPIURL(environment);
 }
 
 /** The public route that returns the default theme's published sign-in page design. */
 export function BuildLoginScreenURL(environment: PublicHostEnvironment): string {
-  return `${ResolvePublicMJAPIURL(environment)}/auth/login-screen`;
+  return CoreBuildLoginScreenURL(environment);
 }
 
 /** Explorer's root. A visitor with no session sees the sign-in screen there. */
 export function BuildSignInURL(): string {
-  return '/';
+  return CoreBuildSignInURL();
 }
 
 /**
  * Starts the public host when the address is a public page (`/p/<slug>`). When it returns true,
  * the caller must not start Explorer. An address with capital letters in its slug is sent to its
- * lowercase form. It has no static dependency on Angular or MJ packages.
+ * lowercase form. Its only static dependency is the zero-dependency, side-effect-free
+ * `@memberjunction/public-pages-core` path helpers (tree-shaken to a few hundred bytes).
  */
 export async function TryStartPublicPage(config: PublicHostConfig): Promise<boolean> {
   if (!IsPublicPagePath(window.location.pathname)) {

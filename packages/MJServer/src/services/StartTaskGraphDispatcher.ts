@@ -17,7 +17,12 @@
  * @module @memberjunction/server
  */
 import { UserInfo } from '@memberjunction/core';
-import { LoadTaskGraphOperations, TaskGraphDispatcher } from '@memberjunction/task-graph';
+import {
+    CombineTaskGraphObservers,
+    LoadTaskGraphOperations,
+    TaskGraphDispatcher,
+    WorkflowEnrollmentTaskGraphObserver,
+} from '@memberjunction/task-graph';
 import { TaskGraphPromptRunner } from './TaskGraphPromptRunner.js';
 import sql from 'mssql';
 import { DurableEntityActionRegistry } from '@memberjunction/actions-base';
@@ -87,9 +92,14 @@ export async function StartTaskGraphDispatcher(
         // Without this the dispatcher had nowhere to deliver: a finished graph logged its outcome,
         // marked itself delivered, and said nothing to the conversation that asked for it.
         new TaskGraphContinuationDeliverer(providerFactory, contextUser, pubSub),
-        // Live signal. Supplied only when a PubSub engine exists — in a worker or a test there is
-        // nobody to publish to, and the dispatcher runs identically without one.
-        pubSub ? new TaskGraphFrameBroadcaster(pubSub, true) : undefined,
+        // Live signal. The broadcaster is supplied only when a PubSub engine exists — in a worker or
+        // a test there is nobody to publish to. The workflow-enrollment observer is always present:
+        // it keeps `MJ: Workflow Enrollments` (current step, Waiting/Active, settled status) in step
+        // with the graphs journeys run, and costs nothing for graphs no enrollment owns.
+        CombineTaskGraphObservers(
+            pubSub ? new TaskGraphFrameBroadcaster(pubSub, true) : undefined,
+            new WorkflowEnrollmentTaskGraphObserver(providerFactory, contextUser),
+        ),
         // Action nodes — the third execution shape, beside agents and people. Durable After* entity
         // actions land as these.
         new TaskGraphActionRunner(),
@@ -99,6 +109,9 @@ export async function StartTaskGraphDispatcher(
         new TaskGraphPromptRunner(),
     );
     await dispatcher.Start();
+    // Idempotent. Also registered on EVERY node by StartWorkflowEnrollmentLifecycle (server startup),
+    // together with the EngagementEvent goal-exit listener — API-only and PostgreSQL hosts accept
+    // enrollments and save engagement events too, so neither may depend on this dispatcher booting.
     RegisterTaskGraphWorkQueueBridge();
     void RecoverQueuedGraphCallerNotifications(await providerFactory.CreateProvider(), contextUser).catch((err) => {
         console.warn(`[TaskGraphWorkQueue] Notification recovery skipped: ${err instanceof Error ? err.message : String(err)}`);

@@ -41,10 +41,15 @@ class StubAgentRoom {
   @Input() EnablePinning = false;
   @Input() TurnMode: TurnModeChoice | null = null;
   @Input() TurnAddressing: TurnAddressingChoice | null = null;
+  @Input() EnableRecording = true;
+  @Input() ShortcutsActive = true;
+  @Input() ShowExplorerBack = false;
+  @Input() ExplorerBackLabel = 'Explorer';
   @Output() Connected = new EventEmitter<void>();
   @Output() Disconnected = new EventEmitter<void>();
   @Output() ErrorOccurred = new EventEmitter<void>();
   @Output() InvitePeopleRequested = new EventEmitter<string | null>();
+  @Output() ExplorerBackRequested = new EventEmitter<void>();
 }
 
 @Component({ selector: 'mj-dialog', standalone: true, template: '<ng-content></ng-content>' })

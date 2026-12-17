@@ -8,6 +8,9 @@ export * from './lib/flow-editor.module';
 // Interfaces
 export * from './lib/interfaces/flow-types';
 
+// Domain step preset extension seam
+export * from './lib/presets/flow-step-domain-preset';
+
 // Services
 export * from './lib/services/flow-state.service';
 export * from './lib/services/flow-layout.service';
