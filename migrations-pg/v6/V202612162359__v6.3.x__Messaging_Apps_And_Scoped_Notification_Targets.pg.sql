@@ -1,5 +1,5 @@
 -- ============================================================================
--- MemberJunction PostgreSQL Migration — V202612152030__v6.3.x__Messaging_Apps_And_Scoped_Notification_Targets.sql
+-- MemberJunction PostgreSQL Migration — V202612162359__v6.3.x__Messaging_Apps_And_Scoped_Notification_Targets.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
 -- (AST dialect), metadata DML inline, and CodeGen objects (views/sprocs/triggers/grants)
 -- baked natively from `mj codegen`. Applies standalone via `mj migrate` — no deploy codegen.
