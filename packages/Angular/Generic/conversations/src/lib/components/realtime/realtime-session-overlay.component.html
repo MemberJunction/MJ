@@ -10,6 +10,9 @@
   }
   <div class="call-overlay"
        [class.floating-call]="floating"
+       [class.compact-call]="floating && SmallOrb && ShowHero && !ShowConnectingScreen(state)
+                            && !PresenterOnStage && !ChannelFocusMode && !ComposerOpen && !CameraOn
+                            && !PreviewOpened && !MicrophoneNotice && !AvatarNotice"
        [class.call-overlay--hidden]="Hidden"
        [class.call-overlay--review]="IsReviewing"
        [class.call-overlay--surface-only]="Ui.surfaceOnly"
@@ -295,7 +298,9 @@
                        (click)="TabControl.SetEnabled(allowControl.checked, $event)" />
                 <span>
                   {{ controlLabel }}
-                  <span class="tab-control-message" role="status">{{ control.Message }}</span>
+                  @if (!floating || !control.Enabled) {
+                    <span class="tab-control-message" role="status">{{ control.Message }}</span>
+                  }
                 </span>
               </label>
               @if (control.Enabled && !floating) {

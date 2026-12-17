@@ -87,6 +87,7 @@
         @let callId = onCall ? RealtimeSession.ActiveConversationId : null;
         <div class="chat-overlay-panel"
              [class.chat-overlay-panel--call]="ShowingCall"
+             [style.--call-height-delta.px]="ShowingCall ? CallHeightDelta : null"
              [attr.data-mj-tab-control-exclude]="ShowingCall ? '' : null"
              [class.maximized]="State === 'maximized'"
              [style.width.px]="State === 'maximized' ? null : VisibleWidth"

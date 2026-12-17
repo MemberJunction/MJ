@@ -297,6 +297,11 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
         return this.ShowingCall ? this.callSize?.Width ?? ChatAgentsOverlayComponent.DEFAULT_WIDTH : this.PanelWidth;
     }
 
+    /** Apply the user's vertical drag to the compact layout as well as the full orb. */
+    public get CallHeightDelta(): number {
+        return this.VisibleHeight - ChatAgentsOverlayComponent.CALL_HEIGHT;
+    }
+
     public get VisibleHeight(): number {
         return this.ShowingCall ? this.callSize?.Height ?? ChatAgentsOverlayComponent.CALL_HEIGHT : this.PanelHeight;
     }

@@ -212,6 +212,7 @@ describe('Chat overlay live call control', () => {
         document.dispatchEvent(new MouseEvent('mouseup'));
         expect(panel()?.style.height).toBe('560px');
         expect(panel()?.style.width).toBe('480px');
+        expect(panel()?.style.getPropertyValue('--call-height-delta')).toBe('60px');
         host.Collapse();
         expect(pill()).not.toBeNull();
         expect(voice.IsActive).toBe(true);

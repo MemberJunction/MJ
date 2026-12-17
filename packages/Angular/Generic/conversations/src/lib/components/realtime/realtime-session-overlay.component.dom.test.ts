@@ -798,7 +798,7 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       await settle();
       expect(query(f, '.hero__sub')?.textContent).toBe('Speaking');
       await pick(f, '.floating-call-header', 'Compact view');
-      expect(query(f, '.small-orb')).not.toBeNull();
+      expect(query(f, '.compact-call .small-orb')).not.toBeNull();
       await pick(f, '.floating-call-header', 'Maximize');
       expect(host.ToggleMaximize).toHaveBeenCalledOnce();
       click(f, '.floating-dock .captions');
@@ -806,6 +806,7 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       expect(query(f, '.floating-dock .captions')?.getAttribute('aria-pressed')).toBe('true');
       await pick(f, '.floating-call-header', 'Type a message');
       expect(query(f, '.dock__input')).not.toBeNull();
+      expect(query(f, '.compact-call')).toBeNull();
       expect(queryAll(f, '.floating-dock button')).toHaveLength(4);
       click(f, '.floating-dock button:nth-child(2)');
       expect(calls).toEqual(['StartScreenShare:any']);
@@ -836,6 +837,8 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       click(f, restoreShare);
       await settle();
       expect(permission.checked).toBe(true);
+      expect(query(f, '.floating-share .tab-control-message')).toBeNull();
+      expect(permission.getAttribute('aria-description')).toBe('Agent control is on.');
       click(f, minimizeShare);
       await settle();
       click(f, '.floating-call-header [aria-label=Minimize]');
