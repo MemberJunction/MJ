@@ -7,6 +7,7 @@ const state = vi.hoisted(() => ({
     entities: [] as Array<Record<string, unknown>>,
     queries: [] as Array<Record<string, unknown>>,
     dashboard: undefined as unknown,
+    userSettings: new Map<string, string>(),
     runView: (_p: { EntityName: string }): { Success: boolean; Results?: unknown[] } => ({ Success: true, Results: [] }),
 }));
 
@@ -64,7 +65,19 @@ vi.mock('@memberjunction/core-entities', () => ({
             },
         },
     },
+    UserInfoEngine: {
+        Instance: {
+            Config: async () => undefined,
+            GetSetting: (key: string) => state.userSettings.get(key),
+            SetSetting: async (key: string, value: string) => {
+                state.userSettings.set(key, value);
+                return true;
+            },
+        },
+    },
 }));
+
+import { BuildCardGridOverridesStorageKey, BuildDashboardConfig } from '@memberjunction/dashboards-core';
 
 import {
     LoadEntities,
@@ -81,6 +94,7 @@ beforeEach(() => {
     state.entities = [];
     state.queries = [];
     state.dashboard = undefined;
+    state.userSettings.clear();
     state.runView = () => ({ Success: true, Results: [] });
 });
 
@@ -203,6 +217,36 @@ describe('LoadDashboard', () => {
     it('returns null when the dashboard fails to load', async () => {
         state.dashboard = { ID: 'd1', Name: 'x', Description: null, UIConfigDetails: '', Load: async () => false };
         expect(await LoadDashboard('d1')).toBeNull();
+    });
+
+    it('P1-4: loads and applies UserInfoEngine Card Grid UserOverrides (hiding placements & applying overrides)', async () => {
+        const uiConfig = BuildDashboardConfig(
+            [
+                { Title: 'Panel 1', QueryID: 'q-1', PlacementID: 'p-1' },
+                { Title: 'Panel 2', QueryID: 'q-2', PlacementID: 'p-2' },
+            ],
+            { LayoutMode: 'card-grid' },
+        );
+        const key = BuildCardGridOverridesStorageKey('d1');
+        expect(key).toBeTruthy();
+        if (key) {
+            state.userSettings.set(
+                key,
+                JSON.stringify({
+                    placements: {
+                        'p-1': { placementId: 'p-1', hidden: true },
+                        'p-2': { placementId: 'p-2', title: 'Renamed By User', colSpan: 8 },
+                    },
+                }),
+            );
+        }
+        state.dashboard = dashboardEntity(uiConfig);
+
+        const loaded = await LoadDashboard('d1');
+        expect(loaded?.Parts).toHaveLength(1);
+        expect(loaded?.Parts[0].PlacementId).toBe('p-2');
+        expect(loaded?.Parts[0].title).toBe('Renamed By User');
+        expect(loaded?.Parts[0].ColSpan).toBe(8);
     });
 });
 

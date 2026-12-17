@@ -60,22 +60,26 @@ export function UsePushRegistration(): void {
     const handleNotificationResponse = useCallback(
         (response: Notifications.NotificationResponse | null | undefined) => {
             if (!response) return;
-            const requestId = response.notification?.request?.identifier;
-            if (requestId && handledResponseIdsRef.current.has(requestId)) {
-                return;
-            }
-            const rawData = response.notification?.request?.content?.data as RuntimeValue;
-            const deepLink = ExtractDeepLinkFromNotificationData(rawData);
-            const target = ResolveMobileRouteFromDeepLink(deepLink);
-            if (!target) return;
+            try {
+                const requestId = response.notification?.request?.identifier;
+                if (requestId && handledResponseIdsRef.current.has(requestId)) {
+                    return;
+                }
+                const rawData = response.notification?.request?.content?.data as RuntimeValue;
+                const deepLink = ExtractDeepLinkFromNotificationData(rawData);
+                const target = ResolveMobileRouteFromDeepLink(deepLink);
+                if (!target) return;
 
-            if (requestId) {
-                handledResponseIdsRef.current.add(requestId);
-            }
-            if (statusRef.current === 'ready') {
-                navigateToDeepLinkTarget(target);
-            } else {
-                pendingTargetRef.current = target;
+                if (requestId) {
+                    handledResponseIdsRef.current.add(requestId);
+                }
+                if (statusRef.current === 'ready') {
+                    navigateToDeepLinkTarget(target);
+                } else {
+                    pendingTargetRef.current = target;
+                }
+            } catch (error) {
+                console.warn('[push] failed to handle notification response:', error);
             }
         },
         [],

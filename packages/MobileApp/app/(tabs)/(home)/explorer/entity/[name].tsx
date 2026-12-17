@@ -1,5 +1,5 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icons } from '@/components/Icon';
@@ -23,12 +23,9 @@ export default function EntityRecordsScreen() {
     const [search, setSearch] = useState('');
     const { data, loading, loadingMore, hasMore, error, refresh, loadMore } = useEntityRecords(entityName, search);
 
-    const filtered = useMemo(() => {
-        if (!data) return [];
-        const q = search.trim().toLowerCase();
-        if (!q) return data.Rows;
-        return data.Rows.filter((r) => r.title.toLowerCase().includes(q) || r.subtitle.toLowerCase().includes(q));
-    }, [data, search]);
+    // Server-side `UserSearchString` via `ViewerQueryPlanner` searches across all searchable
+    // columns — render the returned page directly without re-filtering to title/subtitle.
+    const rows = data?.Rows ?? [];
 
     const displayName = data?.entity.DisplayName || entityName;
     const countLabel = !data
@@ -72,10 +69,10 @@ export default function EntityRecordsScreen() {
                 {loading && !data ? (
                     <View style={styles.loadingBlock}><ActivityIndicator color={Colors.brand} /></View>
                 ) : null}
-                {data && filtered.length === 0 && !loading ? (
+                {data && rows.length === 0 && !loading ? (
                     <Text style={styles.empty}>No records{search ? ` match "${search}"` : ''}.</Text>
                 ) : null}
-                {filtered.map((row) => <RecordCard key={row.id} row={row} entityName={entityName} />)}
+                {rows.map((row) => <RecordCard key={row.id} row={row} entityName={entityName} />)}
                 {hasMore ? (
                     <Pressable
                         style={styles.loadMoreBtn}

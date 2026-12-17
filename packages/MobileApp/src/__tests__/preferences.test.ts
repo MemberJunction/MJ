@@ -41,11 +41,13 @@ vi.mock('@memberjunction/core-entities', () => ({
     },
 }));
 
+import type { UserInfo } from '@memberjunction/core';
 import {
     PrefsStorage,
     PrefKeys,
     APPEARANCE_CYCLE,
     USER_SETTING_KEYS,
+    ClearUserScopedPreferences,
     GetAppearance,
     SetAppearance,
     CycleAppearance,
@@ -157,6 +159,57 @@ describe('preferences (MMKV cache + UserInfoEngine sync)', () => {
 
         it('returns false gracefully when signed out', async () => {
             expect(await SyncPreferenceToUserSettings(USER_SETTING_KEYS.appearance, 'dark')).toBe(false);
+        });
+    });
+
+    describe('P1-3 cross-user preference isolation on sign-out / user switch', () => {
+        it('does not leak User A default agent into User B session when User B has no server setting', async () => {
+            SetDefaultAgent('agent-user-a', 'Restricted Agent A');
+            SetAppearance('dark');
+            SetVoiceResponses(true);
+
+            // User B signs in with empty MJ: User Settings (exact 1-arg call from mj-provider.tsx):
+            await HydratePreferencesFromUserSettings({ ID: 'user-b' } as UserInfo);
+
+            expect(GetDefaultAgentId()).toBeUndefined();
+            expect(GetDefaultAgentName()).toBeUndefined();
+            expect(GetAppearance()).toBe('system');
+            expect(GetVoiceResponses()).toBe(false);
+        });
+
+        it('hydrates defaultAgentName asynchronously and clears stale agent name if unresolved', async () => {
+            SetDefaultAgent('agent-old', 'Old Agent');
+            userSettingsState.settings.set(USER_SETTING_KEYS.defaultAgentId, 'agent-new');
+
+            await HydratePreferencesFromUserSettings(
+                { ID: 'user-c' } as UserInfo,
+                async (id) => (id === 'agent-new' ? 'Async Resolved Agent' : undefined),
+            );
+            expect(GetDefaultAgentId()).toBe('agent-new');
+            expect(GetDefaultAgentName()).toBe('Async Resolved Agent');
+
+            // If a subsequent user has an ID whose name cannot be resolved, never retain prior name:
+            userSettingsState.settings.set(USER_SETTING_KEYS.defaultAgentId, 'agent-unknown');
+            await HydratePreferencesFromUserSettings({ ID: 'user-d' } as UserInfo, async () => undefined);
+            expect(GetDefaultAgentId()).toBe('agent-unknown');
+            expect(GetDefaultAgentName()).toBeUndefined();
+        });
+
+        it('ClearUserScopedPreferences wipes user prefs while preserving device-level prefs', () => {
+            PrefsStorage.set(PrefKeys.pushNotifications, true);
+            PrefsStorage.set(PrefKeys.faceIdLock, true);
+            SetDefaultAgent('agent-x', 'Agent X');
+            SetAppearance('dark');
+            SetVoiceResponses(true);
+
+            ClearUserScopedPreferences();
+
+            expect(GetDefaultAgentId()).toBeUndefined();
+            expect(GetDefaultAgentName()).toBeUndefined();
+            expect(GetAppearance()).toBe('system');
+            expect(GetVoiceResponses()).toBe(false);
+            expect(PrefsStorage.getBoolean(PrefKeys.pushNotifications)).toBe(true);
+            expect(PrefsStorage.getBoolean(PrefKeys.faceIdLock)).toBe(true);
         });
     });
 });

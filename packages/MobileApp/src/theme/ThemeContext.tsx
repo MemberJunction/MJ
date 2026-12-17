@@ -98,6 +98,23 @@ export function DeriveMobileTheme(
 }
 
 const DEFAULT_LIGHT_THEME = DeriveMobileTheme('light', MJ_DEFAULT_SEEDS);
+let mountedMobileThemeSnapshot: ResolvedMobileTheme | null = null;
+
+/**
+ * Returns the live {@link ResolvedMobileTheme} published by a mounted {@link ThemeProvider},
+ * or `null` when running outside a mounted provider (e.g., pure-Node unit tests).
+ */
+export function GetMountedMobileTheme(): ResolvedMobileTheme | null {
+    return mountedMobileThemeSnapshot;
+}
+
+/**
+ * Returns the most recently derived {@link ResolvedMobileTheme} published by {@link ThemeProvider}
+ * (defaults to light `MJ_DEFAULT_SEEDS` before mount or in pure Node unit tests).
+ */
+export function GetActiveMobileTheme(): ResolvedMobileTheme {
+    return mountedMobileThemeSnapshot ?? DEFAULT_LIGHT_THEME;
+}
 
 const FALLBACK_CONTEXT_VALUE: MobileThemeContextValue = {
     ...DEFAULT_LIGHT_THEME,
@@ -142,6 +159,7 @@ export function ThemeProvider({ InitialSeeds, children }: ThemeProviderProps) {
 
     const value = useMemo<MobileThemeContextValue>(() => {
         const resolved = DeriveMobileTheme(effectiveMode, seeds, derived);
+        mountedMobileThemeSnapshot = resolved;
         return {
             ...resolved,
             Appearance: appearance,
@@ -156,7 +174,12 @@ export function ThemeProvider({ InitialSeeds, children }: ThemeProviderProps) {
 
 /** Access the reactive ThemeEngine-backed mobile theme context. */
 export function UseTheme(): MobileThemeContextValue {
-    return useContext(ThemeContext);
+    try {
+        return useContext(ThemeContext);
+    } catch {
+        // Pure-Node unit tests sometimes invoke function components directly outside a React render.
+        return { ...GetActiveMobileTheme(), ...FALLBACK_CONTEXT_VALUE, ...GetActiveMobileTheme() };
+    }
 }
 
 /** @deprecated Use {@link UseTheme}. */
@@ -171,8 +194,14 @@ export function useTheme(): MobileThemeContextValue {
 export function UseThemedStyles<T>(
     factory: (colors: MobileColorPalette, chatColors: MobileChatColorPalette) => T,
 ): T {
-    const { Colors: colors, ChatColors: chatColors } = UseTheme();
-    return useMemo(() => factory(colors, chatColors), [factory, colors, chatColors]);
+    try {
+        const { Colors: colors, ChatColors: chatColors } = useContext(ThemeContext);
+        return useMemo(() => factory(colors, chatColors), [factory, colors, chatColors]);
+    } catch {
+        // Pure-Node unit tests sometimes invoke function components directly outside a React render.
+        const active = GetActiveMobileTheme();
+        return factory(active.Colors, active.ChatColors);
+    }
 }
 
 /** @deprecated Use {@link UseThemedStyles}. */

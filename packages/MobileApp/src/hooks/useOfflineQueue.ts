@@ -13,8 +13,9 @@
  * and offers the manual `SyncNow()` affordance. It is foreground + manual, not
  * instant reconnect.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
+import { Metadata } from '@memberjunction/core';
 import { count as queueCount, subscribe } from '@/data/offline-queue';
 import { SyncNow as runSync, type ReplayResult } from '@/data/offline-sync';
 import { UseMJ } from '@/providers/mj-provider';
@@ -31,9 +32,15 @@ export type OfflineQueueState = {
 
 /**
  * Track the pending offline-queue count and drive replay on foreground / manual sync.
- * @returns `{ count, syncing, SyncNow }` for a badge or settings row to consume.
+ * Guards replay on `status === 'ready'` so signed-out or booting sessions never replay
+ * mutations against a stale or unauthenticated provider.
+ * @returns `{ Count, Syncing, SyncNow }` for a badge or settings row to consume.
  */
 export function UseOfflineQueue(): OfflineQueueState {
+    const { status } = UseMJ();
+    const statusRef = useRef(status);
+    statusRef.current = status;
+
     const [count, setCount] = useState<number>(() => queueCount());
     const [syncing, setSyncing] = useState(false);
 
@@ -44,9 +51,13 @@ export function UseOfflineQueue(): OfflineQueueState {
     }, []);
 
     const SyncNow = useCallback(async (): Promise<ReplayResult> => {
+        if (statusRef.current !== 'ready') {
+            return { synced: 0, failed: 0 };
+        }
         setSyncing(true);
         try {
-            return await runSync();
+            const currentUserId = Metadata.Provider?.CurrentUser?.ID;  // global-provider-ok: single-provider mobile client
+            return await runSync(currentUserId);
         } finally {
             setSyncing(false);
             setCount(queueCount());
@@ -54,10 +65,13 @@ export function UseOfflineQueue(): OfflineQueueState {
     }, []);
 
     // Opportunistic replay when the app returns to the foreground (best available
-    // reconnect signal without a network-state native module). Skip when empty.
+    // reconnect signal without a network-state native module). Never fires unless
+    // the provider is authenticated (`status === 'ready'`) and entries exist.
     useEffect(() => {
         const sub = AppState.addEventListener('change', (next: AppStateStatus) => {
-            if (next === 'active' && queueCount() > 0) void SyncNow();
+            if (next === 'active' && statusRef.current === 'ready' && queueCount() > 0) {
+                void SyncNow();
+            }
         });
         return () => sub.remove();
     }, [SyncNow]);

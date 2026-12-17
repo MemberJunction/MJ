@@ -7,6 +7,7 @@
 
 import { Metadata, RunView, RunQuery, CompositeKey, FormatDateOnly, IsDateOnlySQLType, type UserInfo, type EntityInfo, type EntityFieldInfo } from '@memberjunction/core';
 import { QueryEngine, type MJDashboardEntity } from '@memberjunction/core-entities';
+import { LoadCardGridUserOverrides } from '@memberjunction/dashboards-core';
 import { EscapeSQLString } from '@memberjunction/global';
 import type { JsonObject, WidgetSurface } from '@memberjunction/interactive-component-types';
 import type { ComponentSpec } from '@memberjunction/react-runtime';
@@ -606,13 +607,18 @@ export async function LoadDashboard(dashboardId: string, contextUser?: UserInfo)
     const loaded = await dashboard.Load(dashboardId);
     if (!loaded) return null;
 
-    const partTypeNameById = await loadPartTypeNames(currentUser);
+    const provider = Metadata.Provider;  // global-provider-ok: single-provider mobile client
+    const [partTypeNameById, userOverrides] = await Promise.all([
+        loadPartTypeNames(currentUser),
+        LoadCardGridUserOverrides(dashboard.ID || dashboardId, provider).catch(() => undefined),
+    ]);
     const userRoleIds = Array.isArray(currentUser?.UserRoles)
         ? currentUser.UserRoles.map((r) => r.RoleID).filter((roleId): roleId is string => Boolean(roleId))
         : undefined;
     const parsedConfig = ParseDashboardConfig(dashboard.UIConfigDetails ?? '', {
         PartTypeNameById: partTypeNameById,
         UserRoleIds: userRoleIds,
+        UserOverrides: userOverrides,
     });
 
     const parts: DashboardPart[] = parsedConfig.Panels.map((panel) => ({

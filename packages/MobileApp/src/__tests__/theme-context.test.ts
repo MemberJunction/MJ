@@ -4,6 +4,10 @@ import {
     DeriveMobileTheme,
     ResolveEffectiveColorScheme,
 } from '@/theme/ThemeContext';
+import { BuildMobileComponentStyles } from '@/interactive/component-styles';
+import { ResolveNativeButtonStyle, ResolveNativeEmptyStateStyle } from '@/interactive/rn-primitives';
+import { HighlightCode } from '@/components/markdown/highlight';
+import { ChartColorAt } from '@/components/charts/chart-spec';
 import {
     BuildColorPaletteFromThemeTokens,
     BuildNativeTokenThemeFromTokens,
@@ -55,5 +59,30 @@ describe('ThemeEngine & Reactive Dark Mode (Slice 2B)', () => {
 
         const native = BuildNativeTokenThemeFromTokens({}, 'dark');
         expect(native.BgSurface).toBe(ColorsDark.surface);
+    });
+
+    describe('P1-1 dark mode propagation to interactive component styles, primitives, highlight & charts', () => {
+        it('builds dark surface and text styles when dark theme tokens are active', () => {
+            const dark = DeriveMobileTheme('dark');
+            const styles = BuildMobileComponentStyles(null, dark.Derived.tokens.dark);
+            expect(styles.colors.background).toBe(dark.Colors.bg);
+            expect(styles.colors.text).toBe(dark.Colors.ink);
+            expect(styles.colors.surface).toBe(dark.Colors.surface);
+        });
+
+        it('propagates dark NativeTokenTheme to RN primitives and dark MobileColorPalette to syntax highlight & charts', () => {
+            const dark = DeriveMobileTheme('dark');
+            const emptyStyle = ResolveNativeEmptyStateStyle({ Title: 'Empty' }, dark.NativeTokens);
+            expect(emptyStyle.ContainerStyle.backgroundColor).toBe(dark.NativeTokens.BgSurfaceSunken);
+            expect(emptyStyle.TitleColor).toBe(dark.NativeTokens.TextPrimary);
+
+            const btnStyle = ResolveNativeButtonStyle({ Label: 'Save', Variant: 'primary' }, dark.NativeTokens);
+            expect(btnStyle.ContainerStyle.backgroundColor).toBe(dark.NativeTokens.BorderSelected);
+            expect(btnStyle.LabelStyle.color).toBe(dark.NativeTokens.BgSurface);
+
+            const runs = HighlightCode('const x = 1;', 'ts', dark.Colors);
+            expect(runs.some((r) => r.Color === dark.Colors.agentResearch)).toBe(true);
+            expect(ChartColorAt(0, dark.Colors)).toBe(dark.Colors.brand);
+        });
     });
 });

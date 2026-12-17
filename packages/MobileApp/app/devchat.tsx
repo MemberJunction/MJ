@@ -3,7 +3,8 @@ import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { useMJ } from '@/providers/mj-provider';
 import { CreateConversation } from '@/data/services/agents';
-import { Colors, Spacing, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /** Fixed QA prompt that exercises markdown rendering (heading + fenced TS code + a table). */
 const PROMPT = 'Reply in markdown ONLY (no preamble). Include: a "## Demo" heading, a one-sentence intro, then a TypeScript fenced code block showing a small function with types, then a 2-row markdown table with columns Name and Value.';
@@ -23,6 +24,8 @@ const PROMPT = 'Reply in markdown ONLY (no preamble). Include: a "## Demo" headi
  * Mockup: none (dev harness).
  */
 export default function DevChat() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const { status } = useMJ();
     const [msg, setMsg] = useState('waiting for MJ…');
     useEffect(() => {
@@ -50,7 +53,7 @@ export default function DevChat() {
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     c: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: Colors.bg, padding: Spacing.xl },
     t: { marginTop: Spacing.md, color: Colors.ink2, fontSize: Type.body, textAlign: 'center' },
 });

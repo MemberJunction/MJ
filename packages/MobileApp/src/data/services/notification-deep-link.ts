@@ -92,9 +92,77 @@ export function ExtractDeepLinkFromNotificationData(
     return IsOSNotificationDeepLink(candidate as RuntimeValue) ? candidate : null;
 }
 
+function readConfigString(config: JsonObject | undefined, ...keys: string[]): string | undefined {
+    if (!config) return undefined;
+    for (const key of keys) {
+        const val = config[key];
+        if (typeof val === 'string' && val.trim().length > 0) {
+            return val.trim();
+        }
+    }
+    return undefined;
+}
+
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+
+function isSafeRouteSegment(segment: string): boolean {
+    if (!segment || segment === '.' || segment === '..') {
+        return false;
+    }
+    if (CONTROL_CHAR_PATTERN.test(segment) || segment.includes('/') || segment.includes('\\')) {
+        return false;
+    }
+    return true;
+}
+
+function decodeSafePathSegments(pathname: string): string[] | null {
+    const rawSegments = pathname.split('/').filter(Boolean);
+    const decoded: string[] = [];
+    for (const raw of rawSegments) {
+        if (raw === '.' || raw === '..' || CONTROL_CHAR_PATTERN.test(raw)) {
+            return null;
+        }
+        let value: string;
+        try {
+            value = decodeURIComponent(raw).trim();
+        } catch {
+            return null;
+        }
+        if (!isSafeRouteSegment(value)) {
+            return null;
+        }
+        decoded.push(value);
+    }
+    return decoded;
+}
+
+function readSafeQueryParam(query: URLSearchParams, ...keys: string[]): string | undefined {
+    for (const key of keys) {
+        const raw = query.get(key)?.trim();
+        if (raw && isSafeRouteSegment(raw)) {
+            return raw;
+        }
+    }
+    return undefined;
+}
+
+const KNOWN_ROUTE_HEADS = new Set([
+    'chat',
+    'conversations',
+    'conversation',
+    'dashboard',
+    'dashboards',
+    'record',
+    'records',
+    'apps',
+    'app',
+    'explorer',
+    'resource',
+]);
+
 function normalizePathAndQuery(rawPathOrUrl: string): { Path: string; Query: URLSearchParams } | null {
     const trimmed = rawPathOrUrl.trim();
-    if (!trimmed) return null;
+    if (!trimmed || CONTROL_CHAR_PATTERN.test(trimmed)) return null;
 
     if (trimmed.includes('://')) {
         try {
@@ -115,73 +183,168 @@ function normalizePathAndQuery(rawPathOrUrl: string): { Path: string; Query: URL
     return { Path: normalizedPath, Query: new URLSearchParams(queryPart) };
 }
 
+function unwrapPrefixSegments(segments: string[]): string[] {
+    let cursor = segments;
+    if (cursor.length >= 3 && cursor[0].toLowerCase() === 'app' && KNOWN_ROUTE_HEADS.has(cursor[1].toLowerCase())) {
+        cursor = cursor.slice(1);
+    }
+    if (
+        cursor.length >= 3 &&
+        (cursor[0].toLowerCase() === 'explorer' || cursor[0].toLowerCase() === 'resource') &&
+        KNOWN_ROUTE_HEADS.has(cursor[1].toLowerCase())
+    ) {
+        cursor = cursor.slice(1);
+    }
+    return cursor;
+}
+
 function matchPathRoute(
     pathAndQuery: { Path: string; Query: URLSearchParams },
     fallbackEntity?: string,
 ): MobileDeepLinkTarget | null {
-    const segments = pathAndQuery.Path.split('/').filter(Boolean).map((s) => decodeURIComponent(s));
-    if (segments.length < 2) {
+    const rawSegments = decodeSafePathSegments(pathAndQuery.Path);
+    if (!rawSegments || rawSegments.length === 0) {
         return null;
     }
 
-    // Strip optional leading `/app` or `/explorer` prefix for canonical matching.
-    let offset = 0;
-    if (segments[0].toLowerCase() === 'app' || segments[0].toLowerCase() === 'explorer') {
-        offset = 1;
-    }
-
-    const head = segments[offset]?.toLowerCase();
-    const id = segments[offset + 1];
-    if (!head || !IsNonEmptyString(id)) {
+    const segments = unwrapPrefixSegments(rawSegments);
+    const head = segments[0]?.toLowerCase();
+    const rest = segments.slice(1);
+    if (!head) {
         return null;
     }
 
     if (head === 'chat' || head === 'conversations' || head === 'conversation') {
-        return { Pathname: '/chat/[id]', Params: { Id: id } };
+        if (rest.length === 0 || (head === 'chat' && rest.length === 1 && rest[0].toLowerCase() === 'conversations')) {
+            const convId = readSafeQueryParam(pathAndQuery.Query, 'conversationId', 'ConversationID');
+            return convId ? { Pathname: '/chat/[id]', Params: { Id: convId } } : null;
+        }
+        return rest.length === 1 && IsNonEmptyString(rest[0])
+            ? { Pathname: '/chat/[id]', Params: { Id: rest[0] } }
+            : null;
     }
     if (head === 'dashboard' || head === 'dashboards') {
-        return { Pathname: '/explorer/dashboard/[id]', Params: { Id: id } };
+        return rest.length === 1 && IsNonEmptyString(rest[0])
+            ? { Pathname: '/explorer/dashboard/[id]', Params: { Id: rest[0] } }
+            : null;
     }
     if (head === 'record' || head === 'records') {
-        const entity = pathAndQuery.Query.get('entity')?.trim() || fallbackEntity;
-        return {
-            Pathname: '/explorer/record/[id]',
-            Params: entity ? { Id: id, Entity: entity } : { Id: id },
-        };
+        if (rest.length === 2 && IsNonEmptyString(rest[0]) && IsNonEmptyString(rest[1])) {
+            return {
+                Pathname: '/explorer/record/[id]',
+                Params: { Id: rest[1], Entity: rest[0] },
+            };
+        }
+        if (rest.length === 1 && IsNonEmptyString(rest[0])) {
+            const entity = readSafeQueryParam(pathAndQuery.Query, 'entity', 'Entity') || fallbackEntity;
+            return {
+                Pathname: '/explorer/record/[id]',
+                Params: entity ? { Id: rest[0], Entity: entity } : { Id: rest[0] },
+            };
+        }
+        return null;
     }
     if (head === 'apps' || head === 'app') {
-        return { Pathname: '/apps/[appId]', Params: { AppId: id } };
+        return rest.length === 1 && IsNonEmptyString(rest[0])
+            ? { Pathname: '/apps/[appId]', Params: { AppId: rest[0] } }
+            : null;
     }
 
     return null;
 }
 
+function resolveFromResourceTypeName(
+    resourceTypeName: string | undefined,
+    recordId: string | undefined,
+    entityName: string | undefined,
+    configConvId: string | undefined,
+    configDashId: string | undefined,
+    configAppId: string | undefined,
+    configEntity: string | undefined,
+): MobileDeepLinkTarget | null {
+    const normalized = resourceTypeName?.trim().toLowerCase();
+    if (!normalized) {
+        return null;
+    }
+    if (normalized === 'dashboards' || normalized === 'dashboard') {
+        const id = recordId ?? configDashId;
+        return id ? { Pathname: '/explorer/dashboard/[id]', Params: { Id: id } } : null;
+    }
+    if (normalized === 'conversations' || normalized === 'conversation') {
+        const id = configConvId ?? recordId;
+        return id ? { Pathname: '/chat/[id]', Params: { Id: id } } : null;
+    }
+    if (normalized === 'applications' || normalized === 'application' || normalized === 'apps' || normalized === 'app') {
+        const appId = recordId ?? configAppId;
+        return appId ? { Pathname: '/apps/[appId]', Params: { AppId: appId } } : null;
+    }
+    if (normalized === 'lists' || normalized === 'list') {
+        return recordId ? { Pathname: '/explorer/record/[id]', Params: { Id: recordId, Entity: 'MJ: Lists' } } : null;
+    }
+    if (normalized === 'collections' || normalized === 'collection') {
+        return recordId ? { Pathname: '/explorer/record/[id]', Params: { Id: recordId, Entity: 'MJ: Collections' } } : null;
+    }
+    if (normalized === 'records' || normalized === 'record') {
+        if (!recordId) return null;
+        const effectiveEntity = entityName?.trim() || configEntity;
+        return {
+            Pathname: '/explorer/record/[id]',
+            Params: effectiveEntity ? { Id: recordId, Entity: effectiveEntity } : { Id: recordId },
+        };
+    }
+    return null;
+}
+
 function resolveFromEntityAndRecord(
     entityName: string | undefined,
+    resourceTypeId: string | undefined,
     recordId: string | undefined,
     config: JsonObject | undefined,
 ): MobileDeepLinkTarget | null {
     const cleanEntity = entityName?.trim().toLowerCase() ?? '';
-    const configConvId = config && typeof config['conversationId'] === 'string' ? config['conversationId'].trim() : undefined;
-    const configDashId = config && typeof config['dashboardId'] === 'string' ? config['dashboardId'].trim() : undefined;
-    const configAppId = config && typeof config['appId'] === 'string' ? config['appId'].trim() : undefined;
-    const configEntity = config && typeof config['entityName'] === 'string' ? config['entityName'].trim() : undefined;
+    const configConvId = readConfigString(config, 'conversationId', 'ConversationID', 'ConversationId');
+    const configDashId = readConfigString(config, 'dashboardId', 'DashboardID', 'DashboardId');
+    const configAppId = readConfigString(config, 'appId', 'AppID', 'AppId');
+    const configEntity = readConfigString(config, 'Entity', 'entity', 'EntityName', 'entityName');
+    const configResourceTypeName = readConfigString(
+        config,
+        'ResourceTypeName',
+        'resourceTypeName',
+        'DomainName',
+        'domainName',
+        'type',
+        'Type',
+    );
+    const effectiveRecordId = recordId ?? readConfigString(config, 'ResourceRecordID', 'resourceRecordId');
 
     if (cleanEntity === 'mj: conversations' || cleanEntity === 'conversations') {
-        const id = recordId ?? configConvId;
+        const id = effectiveRecordId ?? configConvId;
         return id ? { Pathname: '/chat/[id]', Params: { Id: id } } : null;
     }
     if (cleanEntity === 'mj: conversation details' || cleanEntity === 'conversation details') {
-        const id = configConvId ?? recordId;
+        const id = configConvId ?? effectiveRecordId;
         return id ? { Pathname: '/chat/[id]', Params: { Id: id } } : null;
     }
     if (cleanEntity === 'mj: dashboards' || cleanEntity === 'dashboards') {
-        const id = recordId ?? configDashId;
+        const id = effectiveRecordId ?? configDashId;
         return id ? { Pathname: '/explorer/dashboard/[id]', Params: { Id: id } } : null;
     }
     if (cleanEntity === 'mj: applications' || cleanEntity === 'applications') {
-        const appId = recordId ?? configAppId;
+        const appId = effectiveRecordId ?? configAppId;
         return appId ? { Pathname: '/apps/[appId]', Params: { AppId: appId } } : null;
+    }
+
+    const byResourceType = resolveFromResourceTypeName(
+        configResourceTypeName,
+        effectiveRecordId,
+        entityName,
+        configConvId,
+        configDashId,
+        configAppId,
+        configEntity,
+    );
+    if (byResourceType) {
+        return byResourceType;
     }
 
     if (configConvId) {
@@ -194,11 +357,15 @@ function resolveFromEntityAndRecord(
         return { Pathname: '/apps/[appId]', Params: { AppId: configAppId } };
     }
 
-    if (recordId) {
+    if (effectiveRecordId) {
         const effectiveEntity = entityName?.trim() || configEntity;
+        // Fail closed when a non-record ResourceTypeId was supplied without an identifiable entity or resource type.
+        if (resourceTypeId && !effectiveEntity) {
+            return null;
+        }
         return {
             Pathname: '/explorer/record/[id]',
-            Params: effectiveEntity ? { Id: recordId, Entity: effectiveEntity } : { Id: recordId },
+            Params: effectiveEntity ? { Id: effectiveRecordId, Entity: effectiveEntity } : { Id: effectiveRecordId },
         };
     }
 
@@ -218,9 +385,7 @@ export function ResolveMobileRouteFromDeepLink(
 
     const fallbackEntity =
         deepLink.EntityName ??
-        (deepLink.Config && typeof deepLink.Config['entityName'] === 'string'
-            ? deepLink.Config['entityName'].trim()
-            : undefined);
+        readConfigString(deepLink.Config, 'Entity', 'entity', 'EntityName', 'entityName');
 
     if (deepLink.Route) {
         const parsed = normalizePathAndQuery(deepLink.Route);
@@ -234,5 +399,10 @@ export function ResolveMobileRouteFromDeepLink(
         if (target) return target;
     }
 
-    return resolveFromEntityAndRecord(deepLink.EntityName, deepLink.ResourceRecordId, deepLink.Config);
+    return resolveFromEntityAndRecord(
+        deepLink.EntityName,
+        deepLink.ResourceTypeId,
+        deepLink.ResourceRecordId,
+        deepLink.Config,
+    );
 }

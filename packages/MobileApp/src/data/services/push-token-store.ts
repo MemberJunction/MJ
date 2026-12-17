@@ -91,12 +91,12 @@ async function resolveUser(contextUser?: UserInfo): Promise<{ md: Metadata; user
     return { md, user: currentUser };
 }
 
-async function findExistingPushDevice(
+async function findExistingPushDevices(
     userId: string,
     installationId: string,
     token: string | null,
     currentUser: UserInfo,
-): Promise<MJUserPushDeviceEntity | null> {
+): Promise<MJUserPushDeviceEntity[]> {
     const rv = new RunView();
     const filterParts = [
         `UserID='${EscapeSQLString(userId)}'`,
@@ -108,15 +108,15 @@ async function findExistingPushDevice(
         {
             EntityName: USER_PUSH_DEVICES_ENTITY,
             ExtraFilter: filterParts.join(' AND '),
-            MaxRows: 1,
+            OrderBy: '__mj_UpdatedAt DESC',
             ResultType: 'entity_object',
         },
         currentUser,
     );
     if (!result.Success || !result.Results || result.Results.length === 0) {
-        return null;
+        return [];
     }
-    return result.Results[0];
+    return result.Results;
 }
 
 async function savePushTokenToEntity(
@@ -127,7 +127,15 @@ async function savePushTokenToEntity(
     platform: string,
     appSlug?: string | null,
 ): Promise<boolean> {
-    const existing = await findExistingPushDevice(currentUser.ID, installationId, token, currentUser);
+    const candidates = await findExistingPushDevices(currentUser.ID, installationId, token, currentUser);
+    // Prefer exact DeviceToken match first to avoid UQ_UserPushDevice_User_Provider_Token
+    // collisions when an app reinstall generates a new InstallationID for the same Expo token.
+    const existing =
+        candidates.find((row) => row.Provider === 'Expo' && row.DeviceToken === token) ??
+        candidates.find((row) => row.DeviceToken === token) ??
+        candidates.find((row) => row.InstallationID === installationId) ??
+        candidates[0] ??
+        null;
     const device = existing ?? (await md.GetEntityObject<MJUserPushDeviceEntity>(USER_PUSH_DEVICES_ENTITY, currentUser));
     if (!existing) {
         device.NewRecord();
@@ -141,6 +149,7 @@ async function savePushTokenToEntity(
     device.IsActive = true;
     device.LastSeenAt = new Date();
     device.LastError = null;
+    device.LastErrorAt = null;
 
     const saved = await device.Save();
     if (!saved) {
@@ -155,18 +164,23 @@ async function deactivatePushDeviceEntity(
     currentUser: UserInfo,
     installationId: string,
 ): Promise<boolean> {
-    const existing = await findExistingPushDevice(currentUser.ID, installationId, null, currentUser);
-    if (!existing || !existing.IsActive) {
+    const candidates = await findExistingPushDevices(currentUser.ID, installationId, null, currentUser);
+    const activeRows = candidates.filter((row) => row.IsActive);
+    if (activeRows.length === 0) {
         return true;
     }
-    existing.IsActive = false;
-    const saved = await existing.Save();
-    if (!saved) {
-        console.warn(
-            `[push-token-store] failed to deactivate MJ: User Push Devices row: ${existing.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-        );
+    let allOk = true;
+    for (const row of activeRows) {
+        row.IsActive = false;
+        const saved = await row.Save();
+        if (!saved) {
+            allOk = false;
+            console.warn(
+                `[push-token-store] failed to deactivate MJ: User Push Devices row: ${row.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+        }
     }
-    return saved;
+    return allOk;
 }
 
 async function saveLegacyPushToken(

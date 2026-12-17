@@ -1,6 +1,7 @@
 import { Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { DefaultAgentResolver } from '@memberjunction/conversations-runtime';
 import { UserInfoEngine } from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
 import { MMKV } from 'react-native-mmkv';
 
 /**
@@ -24,6 +25,7 @@ export const PrefKeys = {
   voiceResponses: 'pref.voiceResponses',
   pushNotifications: 'pref.pushNotifications',
   faceIdLock: 'pref.faceIdLock',
+  ownerUserId: 'pref.ownerUserId',
 } as const;
 
 /**
@@ -58,6 +60,26 @@ function resolveSignedInUser(contextUser?: UserInfo, provider?: IMetadataProvide
 }
 
 /**
+ * Reads the user ID that last hydrated user-scoped preferences into `PrefsStorage`.
+ */
+export function GetLastPreferenceOwnerUserId(): string | undefined {
+  return PrefsStorage.getString(PrefKeys.ownerUserId);
+}
+
+/**
+ * Clears all user-scoped keys from `PrefsStorage` (`defaultAgentId`, `defaultAgentName`,
+ * `appearance`, `voiceResponses`, `ownerUserId`) while preserving device-level settings
+ * (`deviceId`, `pushNotifications`, `faceIdLock`).
+ */
+export function ClearUserScopedPreferences(): void {
+  PrefsStorage.delete(PrefKeys.defaultAgentId);
+  PrefsStorage.delete(PrefKeys.defaultAgentName);
+  PrefsStorage.delete(PrefKeys.appearance);
+  PrefsStorage.delete(PrefKeys.voiceResponses);
+  PrefsStorage.delete(PrefKeys.ownerUserId);
+}
+
+/**
  * Persists a single user setting into `MJ: User Settings` via `UserInfoEngine.Instance`.
  * Safe to invoke when signed out or offline (returns `false` without throwing).
  */
@@ -78,27 +100,40 @@ export async function SyncPreferenceToUserSettings(
 }
 
 /**
- * Hydrates locally cached preferences (`defaultAgentId`, `appearance`, `voiceResponses`)
- * from `UserInfoEngine.Instance` (`MJ: User Settings`) after sign-in / provider boot.
+ * Hydrates locally cached preferences (`defaultAgentId`, `defaultAgentName`, `appearance`,
+ * `voiceResponses`) from `UserInfoEngine.Instance` (`MJ: User Settings`) after sign-in /
+ * provider boot. Always clears stale user-scoped keys when switching users or when the
+ * signed-in user has no server setting so preferences never leak across accounts.
  */
 export async function HydratePreferencesFromUserSettings(
   contextUser?: UserInfo,
-  resolveAgentName?: (agentId: string) => string | undefined,
+  resolveAgentName?: (agentId: string) => string | undefined | Promise<string | undefined>,
 ): Promise<void> {
   const user = resolveSignedInUser(contextUser);
   if (!user) return;
   try {
-    await UserInfoEngine.Instance.Config(false, user);
+    const previousOwnerId = GetLastPreferenceOwnerUserId();
+    const isDifferentUser = !previousOwnerId || !UUIDsEqual(previousOwnerId, user.ID);
+    if (isDifferentUser) {
+      ClearUserScopedPreferences();
+    }
+
+    await UserInfoEngine.Instance.Config(isDifferentUser, user);
 
     const serverDefaultAgentId =
       UserInfoEngine.Instance.GetSetting(USER_SETTING_KEYS.defaultAgentId)?.trim() ||
       UserInfoEngine.Instance.GetSetting(DefaultAgentResolver.LEGACY_USER_SETTING_NAME)?.trim();
     if (serverDefaultAgentId) {
       PrefsStorage.set(PrefKeys.defaultAgentId, serverDefaultAgentId);
-      const resolvedName = resolveAgentName?.(serverDefaultAgentId)?.trim();
+      const resolvedName = (await resolveAgentName?.(serverDefaultAgentId))?.trim();
       if (resolvedName) {
         PrefsStorage.set(PrefKeys.defaultAgentName, resolvedName);
+      } else {
+        PrefsStorage.delete(PrefKeys.defaultAgentName);
       }
+    } else {
+      PrefsStorage.delete(PrefKeys.defaultAgentId);
+      PrefsStorage.delete(PrefKeys.defaultAgentName);
     }
 
     const serverAppearance = parseAppearanceMode(
@@ -106,12 +141,18 @@ export async function HydratePreferencesFromUserSettings(
     );
     if (serverAppearance) {
       PrefsStorage.set(PrefKeys.appearance, serverAppearance);
+    } else if (isDifferentUser) {
+      PrefsStorage.delete(PrefKeys.appearance);
     }
 
     const serverVoice = UserInfoEngine.Instance.GetSetting(USER_SETTING_KEYS.voiceResponses)?.trim().toLowerCase();
     if (serverVoice === 'true' || serverVoice === 'false') {
       PrefsStorage.set(PrefKeys.voiceResponses, serverVoice === 'true');
+    } else if (isDifferentUser) {
+      PrefsStorage.delete(PrefKeys.voiceResponses);
     }
+
+    PrefsStorage.set(PrefKeys.ownerUserId, user.ID);
   } catch (error) {
     console.warn('[preferences] failed to hydrate preferences from MJ: User Settings:', error);
   }

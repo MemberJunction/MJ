@@ -37,7 +37,9 @@ import {
     type WidgetUserSettingsSaveRequestedArgs,
 } from '@memberjunction/interactive-component-types';
 import { Icons } from '@/components/Icon';
-import { Colors, Radius, Spacing, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles, type ResolvedColorMode } from '@/theme/ThemeContext';
+import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
+import type { NativeTokenTheme } from '@memberjunction/ui-primitives-core/react-native';
 import { GetInteractiveRuntime, type InteractiveRuntime } from './runtime-loader';
 import { ShimReact } from './react-native-shim';
 import { BuildMobileComponentStyles } from './component-styles';
@@ -126,6 +128,9 @@ export function InteractiveComponentRenderer({
     onActionRequested,
     componentProps,
 }: InteractiveComponentRendererProps): React.ReactElement {
+    const { Colors, Mode, NativeTokens, Derived } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
+    const activeThemeTokens = Mode === 'dark' ? Derived.tokens.dark : Derived.tokens.light;
     const [notice, setNotice] = useState<ComponentNotice | null>(null);
 
     const notify = useRef((message: string, style: string) => {
@@ -156,7 +161,15 @@ export function InteractiveComponentRenderer({
     }, [widgetHost, sizeClass, placementId, surfaceKind, settings, onRecordOpenRequested, onActionRequested]);
 
     const dismiss = useCallback(() => setNotice(null), []);
-    const state = useCompiledComponent(spec, notify, mergedWidgetHost, componentProps);
+    const state = useCompiledComponent(
+        spec,
+        notify,
+        mergedWidgetHost,
+        componentProps,
+        activeThemeTokens,
+        NativeTokens,
+        Mode,
+    );
 
     if (state.status === 'loading') {
         return (
@@ -204,7 +217,16 @@ export function InteractiveComponentRenderer({
 }
 
 function ComponentNoticeBanner({ Notice, OnDismiss }: { Notice: ComponentNotice; OnDismiss: () => void }) {
-    const tone = NOTICE_TONES[Notice.Style] ?? NOTICE_TONES.info;
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
+    const noticeTones: Readonly<Record<string, { Background: string; Border: string; Text: string }>> = {
+        success: { Background: Colors.positiveSoft, Border: Colors.positive, Text: Colors.positive },
+        error: { Background: Colors.dangerSoft, Border: Colors.danger, Text: Colors.danger },
+        warning: { Background: Colors.warnSoft, Border: Colors.warn, Text: Colors.warn },
+        info: { Background: Colors.brandSoft, Border: Colors.line2, Text: Colors.ink },
+        none: { Background: Colors.surface2, Border: Colors.line2, Text: Colors.ink2 },
+    };
+    const tone = noticeTones[Notice.Style] ?? noticeTones.info;
     return (
         <Pressable
             style={[styles.notice, { backgroundColor: tone.Background, borderColor: tone.Border }]}
@@ -218,25 +240,20 @@ function ComponentNoticeBanner({ Notice, OnDismiss }: { Notice: ComponentNotice;
     );
 }
 
-const NOTICE_TONES: Readonly<Record<string, { Background: string; Border: string; Text: string }>> = {
-    success: { Background: Colors.positiveSoft, Border: Colors.positive, Text: Colors.positive },
-    error: { Background: Colors.dangerSoft, Border: Colors.danger, Text: Colors.danger },
-    warning: { Background: Colors.warnSoft, Border: Colors.warn, Text: Colors.warn },
-    info: { Background: Colors.brandSoft, Border: Colors.line2, Text: Colors.ink },
-    none: { Background: Colors.surface2, Border: Colors.line2, Text: Colors.ink2 },
-};
-
 function useCompiledComponent(
     spec: ComponentSpec,
     notify: (message: string, style: string) => void,
     widgetHost: MobileWidgetHostProps | undefined,
     componentProps: JsonObject | undefined,
+    themeTokens: Readonly<Record<string, string>>,
+    nativeTokens: NativeTokenTheme,
+    themeMode: ResolvedColorMode,
 ): LoadState {
     const [state, setState] = useState<LoadState>({ status: 'loading' });
 
     useEffect(() => {
         let active = true;
-        void compileSpec(spec, notify, widgetHost, componentProps).then((next) => {
+        void compileSpec(spec, notify, widgetHost, componentProps, themeTokens, nativeTokens, themeMode).then((next) => {
             if (active) {
                 setState(next);
             }
@@ -244,7 +261,7 @@ function useCompiledComponent(
         return () => {
             active = false;
         };
-    }, [spec, notify, widgetHost, componentProps]);
+    }, [spec, notify, widgetHost, componentProps, themeTokens, nativeTokens, themeMode]);
 
     return state;
 }
@@ -254,6 +271,9 @@ async function compileSpec(
     notify: (message: string, style: string) => void,
     widgetHost: MobileWidgetHostProps | undefined,
     componentProps: JsonObject | undefined,
+    themeTokens: Readonly<Record<string, string>>,
+    nativeTokens: NativeTokenTheme,
+    themeMode: ResolvedColorMode,
 ): Promise<LoadState> {
     try {
         const user = Metadata.Provider?.CurrentUser;
@@ -271,7 +291,7 @@ async function compileSpec(
                 status: 'dom-delegate',
                 Spec: resolvedSpec,
                 Libraries: libraries,
-                Styles: BuildMobileComponentStyles(spec),
+                Styles: BuildMobileComponentStyles(spec, themeTokens),
                 SavedUserSettings: savedUserSettings,
                 OnSaveUserSettings: saveSettingsFn,
             };
@@ -284,7 +304,7 @@ async function compileSpec(
                 status: 'dom-delegate',
                 Spec: resolvedSpec,
                 Libraries: libraries,
-                Styles: BuildMobileComponentStyles(spec),
+                Styles: BuildMobileComponentStyles(spec, themeTokens),
                 SavedUserSettings: savedUserSettings,
                 OnSaveUserSettings: saveSettingsFn,
             };
@@ -332,14 +352,18 @@ async function compileSpec(
             utilitiesWithOps,
             buildCallbacks(notify, resolvedWidgetHost),
             result.components ?? {},
-            BuildMobileComponentStyles(resolvedSpec),
+            BuildMobileComponentStyles(resolvedSpec, themeTokens),
         );
 
         const props: MobileRuntimeProps = {
             ...builtProps,
             ...(componentProps ?? {}),
             libraries: runtime.Libraries,
-            primitives: CreateMobileUIPrimitiveRegistry({ CoarsePointer: true }),
+            primitives: CreateMobileUIPrimitiveRegistry({
+                Theme: nativeTokens,
+                Mode: themeMode,
+                CoarsePointer: true,
+            }),
             savedUserSettings,
             onSaveUserSettings: saveSettingsFn,
         };
@@ -468,6 +492,8 @@ function ComponentErrorFallback({ Captured }: { Captured: CapturedData }): React
  * Fallback card shown when a component can't or shouldn't render on-device.
  */
 export function DesktopFallback({ reason }: { reason?: string }): React.ReactElement {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     return (
         <View style={styles.card}>
             <Icons.Sparkle size={22} color={Colors.brand} strokeWidth={2} />
@@ -477,7 +503,7 @@ export function DesktopFallback({ reason }: { reason?: string }): React.ReactEle
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     center: { paddingVertical: Spacing.xxxl, alignItems: 'center', justifyContent: 'center' },
     notice: {
         flexDirection: 'row',

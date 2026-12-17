@@ -70,8 +70,8 @@ export default function HomeScreen() {
                 // dozens of those — they belong in the full list, not at the top of Home.
                 .filter((c) => c.messageCount > 0)
                 .slice(0, 3)
-                .map(AdaptConversationToSummary),
-        [conversations],
+                .map((item) => AdaptConversationToSummary(item, Colors)),
+        [conversations, Colors],
     );
     const topAgents = useMemo(() => (agents ?? []).slice(0, 6), [agents]);
 

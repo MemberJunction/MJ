@@ -6,30 +6,39 @@
  * Returns a flat list of colored text runs whose concatenated text always equals
  * the input source verbatim.
  */
-import { Colors } from '@/theme/tokens';
+import { Colors, type MobileColorPalette } from '@/theme/tokens';
 
 /** A contiguous run of source text rendered in a single color. */
 export type HighlightRun = { Text: string; Color: string };
 
-/** Base color for plain, un-tokenized source text. */
-const PLAIN_COLOR = Colors.ink;
+type TokenKind =
+    | 'comment'
+    | 'property'
+    | 'tag'
+    | 'boolean'
+    | 'number'
+    | 'string'
+    | 'keyword'
+    | 'function'
+    | 'punctuation'
+    | 'variable'
+    | 'attrName';
 
-/** Token category to design-token color map (high contrast on `Colors.surface2`). */
-const TOKEN_COLORS = {
-    comment: Colors.ink3,
-    property: Colors.brand,
-    tag: Colors.brand,
-    boolean: Colors.warn,
-    number: Colors.agentAnalyst,
-    string: Colors.agentForecaster,
-    keyword: Colors.agentResearch,
-    function: Colors.brand,
-    punctuation: Colors.ink2,
-    variable: Colors.agentAnalyst,
-    attrName: Colors.agentAnalyst,
-} as const;
-
-type TokenKind = keyof typeof TOKEN_COLORS;
+function buildTokenColors(palette: MobileColorPalette): Readonly<Record<TokenKind, string>> {
+    return {
+        comment: palette.ink3,
+        property: palette.brand,
+        tag: palette.brand,
+        boolean: palette.warn,
+        number: palette.agentAnalyst,
+        string: palette.agentForecaster,
+        keyword: palette.agentResearch,
+        function: palette.brand,
+        punctuation: palette.ink2,
+        variable: palette.agentAnalyst,
+        attrName: palette.agentAnalyst,
+    };
+}
 
 type LanguageId = 'json' | 'typescript' | 'javascript' | 'sql' | 'python' | 'bash' | 'yaml' | 'markup' | 'css';
 
@@ -168,7 +177,12 @@ function appendRun(runs: HighlightRun[], text: string, color: string): void {
     runs.push({ Text: text, Color: color });
 }
 
-function tokenizeWithRules(code: string, rules: readonly TokenRule[]): HighlightRun[] {
+function tokenizeWithRules(
+    code: string,
+    rules: readonly TokenRule[],
+    tokenColors: Readonly<Record<TokenKind, string>>,
+    plainColor: string,
+): HighlightRun[] {
     const runs: HighlightRun[] = [];
     let index = 0;
     const length = code.length;
@@ -179,7 +193,7 @@ function tokenizeWithRules(code: string, rules: readonly TokenRule[]): Highlight
             rule.Pattern.lastIndex = index;
             const match = rule.Pattern.exec(code);
             if (match && match[0].length > 0) {
-                appendRun(runs, match[0], TOKEN_COLORS[rule.Kind]);
+                appendRun(runs, match[0], tokenColors[rule.Kind]);
                 index += match[0].length;
                 matched = true;
                 break;
@@ -191,10 +205,10 @@ function tokenizeWithRules(code: string, rules: readonly TokenRule[]): Highlight
             if (/[A-Za-z_$]/.test(ch)) {
                 let end = index + 1;
                 while (end < length && /[\w$]/.test(code[end])) end += 1;
-                appendRun(runs, code.slice(index, end), PLAIN_COLOR);
+                appendRun(runs, code.slice(index, end), plainColor);
                 index = end;
             } else {
-                appendRun(runs, ch, PLAIN_COLOR);
+                appendRun(runs, ch, plainColor);
                 index += 1;
             }
         }
@@ -209,22 +223,32 @@ function tokenizeWithRules(code: string, rules: readonly TokenRule[]): Highlight
  *
  * @param code     The raw source text.
  * @param language A language hint (e.g. `ts`, `python`, `json`); may be empty.
+ * @param palette  Optional active mobile color palette (defaults to light `Colors`).
  * @returns        Ordered colored runs whose concatenated text equals `code`.
  */
-export function HighlightCode(code: string, language: string | undefined): HighlightRun[] {
-    if (code.length === 0) return [{ Text: '', Color: PLAIN_COLOR }];
+export function HighlightCode(
+    code: string,
+    language: string | undefined,
+    palette: MobileColorPalette = Colors,
+): HighlightRun[] {
+    const plainColor = palette.ink;
+    if (code.length === 0) return [{ Text: '', Color: plainColor }];
     const grammarId = resolveLanguageId(language);
     const rules = grammarId ? GRAMMARS[grammarId] : undefined;
-    if (!rules) return [{ Text: code, Color: PLAIN_COLOR }];
+    if (!rules) return [{ Text: code, Color: plainColor }];
     try {
-        const runs = tokenizeWithRules(code, rules);
-        return runs.length > 0 ? runs : [{ Text: code, Color: PLAIN_COLOR }];
+        const runs = tokenizeWithRules(code, rules, buildTokenColors(palette), plainColor);
+        return runs.length > 0 ? runs : [{ Text: code, Color: plainColor }];
     } catch {
-        return [{ Text: code, Color: PLAIN_COLOR }];
+        return [{ Text: code, Color: plainColor }];
     }
 }
 
 /** @deprecated Use {@link HighlightCode}. */
-export function highlightCode(code: string, language: string | undefined): HighlightRun[] {
-    return HighlightCode(code, language);
+export function highlightCode(
+    code: string,
+    language: string | undefined,
+    palette: MobileColorPalette = Colors,
+): HighlightRun[] {
+    return HighlightCode(code, language, palette);
 }

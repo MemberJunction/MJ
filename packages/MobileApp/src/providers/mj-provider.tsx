@@ -1,6 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import * as SecureStore from 'expo-secure-store';
-import { LocalCacheManager, Metadata, type ILocalStorageProvider } from '@memberjunction/core';
+import { LocalCacheManager, type ILocalStorageProvider } from '@memberjunction/core';
+import { ConversationsRuntime, MentionAutocomplete } from '@memberjunction/conversations-runtime';
+import { UUIDsEqual } from '@memberjunction/global';
 import {
     GraphQLDataProvider,
     GraphQLProviderConfigData,
@@ -23,7 +25,12 @@ import {
     type MJAuthTokens,
 } from '@/auth/msal';
 import { ResetMentionCaches } from '@/data/mention-display';
-import { HydratePreferencesFromUserSettings } from '@/data/preferences';
+import { Clear as clearOfflineQueue } from '@/data/offline-queue';
+import {
+    ClearUserScopedPreferences,
+    GetLastPreferenceOwnerUserId,
+    HydratePreferencesFromUserSettings,
+} from '@/data/preferences';
 import { ResetModalityCache } from '@/data/services/attachment-storage';
 import { UnregisterDeviceToken } from '@/data/services/notifications';
 import { MMKVStorageProvider } from '@/providers/mmkv-storage-provider';
@@ -58,6 +65,35 @@ function getMobileGraphQLProvider(): MobileGraphQLDataProvider {
         mobileGraphQLProviderSingleton = new MobileGraphQLDataProvider();
     }
     return mobileGraphQLProviderSingleton;
+}
+
+/**
+ * Drops every per-user cache, pending offline queue entry, user-scoped preference,
+ * and runtime subscription so state never bleeds across users on a shared device
+ * (on explicit sign-out or when a different user authenticates after token expiry).
+ */
+async function clearUserSessionState(teardownProvider: boolean): Promise<void> {
+    clearOfflineQueue();
+    ClearUserScopedPreferences();
+    ResetMentionCaches();
+    ResetModalityCache();
+    try {
+        ConversationsRuntime.Instance.Dispose();
+    } catch {
+        // Ignore teardown errors when runtime was never initialized.
+    }
+    if (LocalCacheManager.Instance.IsInitialized) {
+        await LocalCacheManager.Instance.ClearAll().catch(() => undefined);
+    }
+    if (teardownProvider && mobileGraphQLProviderSingleton) {
+        try {
+            mobileGraphQLProviderSingleton.disposeWebSocketResources();
+            mobileGraphQLProviderSingleton.ResetCacheSequenceState();
+        } catch {
+            // Best-effort socket teardown.
+        }
+        mobileGraphQLProviderSingleton = null;
+    }
 }
 
 /**
@@ -195,8 +231,28 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                     setTimeout(() => reject(new Error(`Connection to ${Env.graphqlUrl} timed out after ${SETUP_TIMEOUT_MS}ms`)), SETUP_TIMEOUT_MS),
                 ),
             ]);
-            // Sync user settings (default agent, appearance, voice prefs) from MJ: User Settings.
-            void HydratePreferencesFromUserSettings(mobileProvider.CurrentUser);
+            // Detect silent account switches (e.g., refresh token expired and a different user
+            // signed in without going through signOut()) and wipe prior-user caches before hydrating.
+            const previousOwnerId = GetLastPreferenceOwnerUserId();
+            const currentUser = mobileProvider.CurrentUser;
+            if (previousOwnerId && currentUser?.ID && !UUIDsEqual(previousOwnerId, currentUser.ID)) {
+                await clearUserSessionState(false);
+            }
+
+            // Sync user settings (default agent ID + resolved name, appearance, voice prefs) from MJ: User Settings.
+            const resolveAgentName = async (agentId: string): Promise<string | undefined> => {
+                if (!currentUser) return undefined;
+                try {
+                    await MentionAutocomplete.Instance.initialize(currentUser);
+                    const matched = MentionAutocomplete.Instance.getAvailableAgents().find((a) =>
+                        UUIDsEqual(a.ID, agentId),
+                    );
+                    return matched?.Name ?? undefined;
+                } catch {
+                    return undefined;
+                }
+            };
+            void HydratePreferencesFromUserSettings(currentUser, resolveAgentName);
             setAuthMethod(method);
             setStatus('ready');
         } catch (e) {
@@ -344,17 +400,9 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         await clearMsalTokens();
         await SecureStore.deleteItemAsync(DEV_TOKEN_KEY).catch(() => undefined);
 
-        // Drop every per-user cache along with the credentials. These are process-wide singletons
-        // that survive a sign-out on their own, and two of them hold PERMISSION-FILTERED data: the
-        // mention engine's agent/skill rosters, and the user-settings cache. On a shared or demo
-        // device the next person to sign in would otherwise open the `@` picker and be served the
-        // previous user's run-permitted agents, because the engine short-circuits when it believes
-        // it is already initialized.
-        ResetMentionCaches();
-        ResetModalityCache();
-        if (LocalCacheManager.Instance.IsInitialized) {
-            await LocalCacheManager.Instance.ClearAll().catch(() => undefined);
-        }
+        // Drop every per-user cache, offline queue entry, user-scoped preference, and
+        // provider socket along with the credentials so nothing leaks across accounts.
+        await clearUserSessionState(true);
 
         setAuthMethod(null);
         setError(null);

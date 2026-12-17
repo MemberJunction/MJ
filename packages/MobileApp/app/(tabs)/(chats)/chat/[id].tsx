@@ -111,7 +111,26 @@ export default function ChatThreadScreen() {
         },
     });
 
-    const view = useMemo(() => (data ? AdaptConversation(data) : null), [data]);
+    const view = useMemo(() => (data ? AdaptConversation(data, Colors) : null), [data, Colors]);
+
+    // Reset per-thread transient UI state when switching threads in-place via RecentsStrip.
+    const autoSentRef = useRef(false);
+    useEffect(() => {
+        setSending(false);
+        setStalled(false);
+        setProgress(null);
+        setPendingUserText(null);
+        setSendError(null);
+        autoSentRef.current = false;
+    }, [id]);
+
+    // Attach streaming/completion tracking if we open or return to a thread with an already In-Progress AI reply.
+    useEffect(() => {
+        const activeReply = view?.messages.find((m) => m.kind === 'agent' && m.Status === 'In-Progress');
+        if (activeReply) {
+            trackStreamingMessage(activeReply.id);
+        }
+    }, [view, trackStreamingMessage]);
 
     const handleSend = useCallback(async (text: string, attachment: CapturedAttachment | null = null) => {
         if (!id || !text.trim()) return;
@@ -187,7 +206,6 @@ export default function ChatThreadScreen() {
     // Optional deep-link auto-send: /chat/<id>?autosend=<text> sends once on open,
     // running the full send flow (working indicator + agent run + refresh). Useful for
     // deep links / QA without manual typing.
-    const autoSentRef = useRef(false);
     useEffect(() => {
         if (autosend && !autoSentRef.current && view && !sending) {
             autoSentRef.current = true;
@@ -208,11 +226,11 @@ export default function ChatThreadScreen() {
     // Recents strip = top 5 most recent conversations excluding the active one
     const recentChips = useMemo(() => {
         if (!allConversations) return [];
-        const summaries = allConversations.map(AdaptConversationToSummary);
+        const summaries = allConversations.map((c) => AdaptConversationToSummary(c, Colors));
         return summaries
             .filter((s) => s.Id !== id)
             .slice(0, 5);
-    }, [allConversations, id]);
+    }, [allConversations, id, Colors]);
 
     if (!view) {
         const stillLoading = loading;

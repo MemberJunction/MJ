@@ -90,4 +90,94 @@ describe('Notification Tap Deep Link Routing (Slice 2B)', () => {
         expect(ExtractDeepLinkFromNotificationData({ DeepLink: { Route: '//attacker.example/chat/1' } })).toBeNull();
         expect(ResolveMobileRouteFromDeepLink({ Url: 'file:///etc/passwd' })).toBeNull();
     });
+
+    describe('P1-2 notification deep-link edge cases & server contract parity', () => {
+        it('fails closed (null) instead of throwing URIError on malformed percent-encoding', () => {
+            expect(() => ResolveMobileRouteFromDeepLink({ Route: '/chat/%E0%A4%A' })).not.toThrow();
+            expect(ResolveMobileRouteFromDeepLink({ Route: '/chat/%E0%A4%A' })).toBeNull();
+            expect(ResolveMobileRouteFromDeepLink({ Url: 'mj://chat/%ZZ' })).toBeNull();
+        });
+
+        it('rejects path traversal and null-byte segments fail-closed', () => {
+            expect(ResolveMobileRouteFromDeepLink({ Route: '/chat/..' })).toBeNull();
+            expect(ResolveMobileRouteFromDeepLink({ Route: '/chat/%2e%2e' })).toBeNull();
+            expect(ResolveMobileRouteFromDeepLink({ Route: '/record/Contacts/rec%001' })).toBeNull();
+        });
+
+        it('routes /app/<appId> and memberjunction://app/<appId>', () => {
+            expect(ResolveMobileRouteFromDeepLink({ Route: '/app/northstar-ops' })).toEqual({
+                Pathname: '/apps/[appId]',
+                Params: { AppId: 'northstar-ops' },
+            });
+            expect(ResolveMobileRouteFromDeepLink({ Url: 'memberjunction://app/northstar-ops' })).toEqual({
+                Pathname: '/apps/[appId]',
+                Params: { AppId: 'northstar-ops' },
+            });
+            expect(ResolveMobileRouteFromDeepLink({ Route: '/app/chat/conv-55' })).toEqual({
+                Pathname: '/chat/[id]',
+                Params: { Id: 'conv-55' },
+            });
+            expect(
+                ResolveMobileRouteFromDeepLink({ Route: '/app/chat/conversations?conversationId=conv-88' }),
+            ).toEqual({
+                Pathname: '/chat/[id]',
+                Params: { Id: 'conv-88' },
+            });
+        });
+
+        it('routes canonical 2-segment mj://record/<EntityName>/<RecordID> and /record/<Entity>/<Id>', () => {
+            expect(ResolveMobileRouteFromDeepLink({ Url: 'mj://record/Contacts/rec-303' })).toEqual({
+                Pathname: '/explorer/record/[id]',
+                Params: { Id: 'rec-303', Entity: 'Contacts' },
+            });
+            expect(ResolveMobileRouteFromDeepLink({ Route: '/record/Contacts/rec-303' })).toEqual({
+                Pathname: '/explorer/record/[id]',
+                Params: { Id: 'rec-303', Entity: 'Contacts' },
+            });
+            expect(
+                ResolveMobileRouteFromDeepLink({ Route: '/resource/record/MJ%3A%20Lists/list-42' }),
+            ).toEqual({
+                Pathname: '/explorer/record/[id]',
+                Params: { Id: 'list-42', Entity: 'MJ: Lists' },
+            });
+        });
+
+        it('routes NotificationEngine share payloads carrying resourceTypeId + ResourceTypeName or Config.Entity', () => {
+            const dashLink = ExtractDeepLinkFromNotificationData({
+                resourceTypeId: 'rt-dashboards',
+                resourceRecordId: 'dash-77',
+                resourceConfiguration: { ResourceTypeName: 'Dashboards' },
+            });
+            expect(ResolveMobileRouteFromDeepLink(dashLink)).toEqual({
+                Pathname: '/explorer/dashboard/[id]',
+                Params: { Id: 'dash-77' },
+            });
+
+            const domainDashLink = ExtractDeepLinkFromNotificationData({
+                resourceTypeId: 'rt-dashboards',
+                resourceRecordId: 'dash-88',
+                resourceConfiguration: { DomainName: 'Dashboard' },
+            });
+            expect(ResolveMobileRouteFromDeepLink(domainDashLink)).toEqual({
+                Pathname: '/explorer/dashboard/[id]',
+                Params: { Id: 'dash-88' },
+            });
+
+            const recordShareLink = ExtractDeepLinkFromNotificationData({
+                resourceTypeId: 'rt-records',
+                resourceRecordId: 'rec-99',
+                resourceConfiguration: { Entity: 'Contacts' },
+            });
+            expect(ResolveMobileRouteFromDeepLink(recordShareLink)).toEqual({
+                Pathname: '/explorer/record/[id]',
+                Params: { Id: 'rec-99', Entity: 'Contacts' },
+            });
+
+            const unknownResourceType = ExtractDeepLinkFromNotificationData({
+                resourceTypeId: 'rt-unknown',
+                resourceRecordId: 'x-1',
+            });
+            expect(ResolveMobileRouteFromDeepLink(unknownResourceType)).toBeNull();
+        });
+    });
 });

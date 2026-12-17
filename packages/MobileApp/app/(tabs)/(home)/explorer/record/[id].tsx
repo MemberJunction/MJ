@@ -3,7 +3,8 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icons } from '@/components/Icon';
 import { useRecordDetail } from '@/hooks/useExplorer';
-import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * Record detail screen.
@@ -21,6 +22,8 @@ import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
  * Mockup: `plans/mobile-app-react-native/html/record-detail.html`.
  */
 export default function RecordDetailScreen() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const { id, entity } = useLocalSearchParams<{ id: string; entity: string }>();
     const { data, loading, error } = useRecordDetail(entity, id);
 
@@ -76,7 +79,9 @@ export default function RecordDetailScreen() {
             {data ? (
                 <View style={styles.askBar}>
                     <Pressable style={styles.askBtn} onPress={() => router.push('/new-conversation')}>
-                        <View style={styles.askAv}><Text style={styles.askAvText}>S</Text></View>
+                        <View style={styles.askAv}>
+                            <Icons.Sparkle size={12} color={Colors.inverse} strokeWidth={2.2} />
+                        </View>
                         <Text style={styles.askText}>Ask about this {data.entity.DisplayName?.toLowerCase() ?? 'record'}</Text>
                     </Pressable>
                 </View>
@@ -85,7 +90,7 @@ export default function RecordDetailScreen() {
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     safe: { flex: 1, backgroundColor: Colors.bg },
     header: { height: 56, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Colors.line2 },
     iconBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: Radius.md },
