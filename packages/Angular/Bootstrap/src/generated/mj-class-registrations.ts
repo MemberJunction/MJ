@@ -11,12 +11,13 @@
 
 /* eslint-disable @typescript-eslint/no-unused-vars */
 
-// @memberjunction/ai-realtime-client (10 classes)
+// @memberjunction/ai-realtime-client (11 classes)
 import {
     AssemblyAIRealtimeClient,
     AssemblyAIVoiceRealtimeClient,
     ElevenLabsRealtimeClient,
     ElevenRealtimeClient,
+    GeminiDuplexClient,
     GeminiEnterpriseRealtimeClient,
     GeminiRealtimeClient,
     HuggingFaceRealtimeClient,
@@ -1137,6 +1138,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     AssemblyAIVoiceRealtimeClient,
     ElevenLabsRealtimeClient,
     ElevenRealtimeClient,
+    GeminiDuplexClient,
     GeminiEnterpriseRealtimeClient,
     GeminiRealtimeClient,
     HuggingFaceRealtimeClient,
@@ -1332,11 +1334,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJCollectionPermissionEntityExtended,
     MJCommentEntity,
     MJCommentTypeEntity,
-    MJCommunicationActivityEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJCommunicationActivityEntity,
     MJCommunicationBaseMessageTypeEntity,
     MJCommunicationComplianceRegimeEntity,
     MJCommunicationComplianceRegimeJurisdictionEntity,
@@ -1536,11 +1538,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJKnowledgeHubSavedSearchEntity,
     MJLibraryEntity,
     MJLibraryItemEntity,
-    MJListCategoryEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJListCategoryEntity,
     MJListDetailEntity,
     MJListDetailEntityExtended,
     MJListEntity,
@@ -1740,11 +1742,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJUserApplicationEntity,
     MJUserApplicationEntityEntity,
     MJUserConnectedAccountBindingEntity,
-    MJUserConnectedAccountEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
     MJUserConnectedAccountTypeEntity,
     MJUserEntity,
@@ -1944,11 +1946,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJRubricFormComponentExtended,
     MJRubricScaleFormComponentExtended,
     MJRubricScaleLevelFormComponentExtended,
-    MJRubricVersionFormComponentExtended,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    MJRubricVersionFormComponentExtended,
     MJSplitTestFormComponentExtended,
     MJSplitTestFormPolicy,
     MJTemplateFormComponentExtended,
@@ -2148,11 +2150,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     WebStudioVisitorsWidgetComponent,
     WorkQueueDashboardComponent,
     WorkflowRunsResourceComponent,
-    WorkflowsDashboardComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    WorkflowsDashboardComponent,
     WorkflowsResourceComponent,
     ConnectedAccountOAuthConsentCommandHandler,
     DashboardResource,
@@ -2182,7 +2184,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1013;
+export const CLASS_REGISTRATIONS_COUNT = 1014;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

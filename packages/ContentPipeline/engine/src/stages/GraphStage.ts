@@ -65,6 +65,7 @@ import {
     type PersistItemOutcomeResult,
 } from './GraphStageItemState.js';
 import { ResolveLiveExtractionPromptFingerprint } from './GraphStagePromptFingerprint.js';
+import { ApplyExtractionPassesToFingerprint, ResolveGraphExtractionPasses } from './MultiPassGraphExtractor.js';
 import { ExecuteMultiTargetExtraction } from './GraphStageMultiTarget.js';
 import {
     AugmentPromptFingerprintWithModels,
@@ -432,7 +433,7 @@ export class GraphStage extends BasePipelineStage {
             TargetGraphs: targetConfigs,
         };
 
-        const extractor = ResolveGraphModelExtractor(primaryOverlayConfig, context.Configuration);
+        const extractor = ResolveGraphModelExtractor(primaryOverlayConfig, context.Configuration, sourceConfig, typeConfig);
         if (!extractor) {
             return this.persistTerminalOutcome(record, store, context, Outcome.Skipped(`GraphStage skipped: no model-backed extractor resolved for SynthesizerKey '${primaryOverlayConfig.SynthesizerKey}'`));
         }
@@ -459,13 +460,13 @@ export class GraphStage extends BasePipelineStage {
             return ExecuteMultiTargetExtraction({
                 Record: record, Chunks: chunks, TargetConfigs: targetConfigs, ExplicitThresholdByGraphID: explicitThresholds,
                 AuthorityTiers: authorityTiers, Store: store, VectorAdapter: vectorAdapter, Extractor: extractor,
-                SourceID: sourceID, ItemState: itemState, Context: context,
+                SourceID: sourceID, TypeConfig: typeConfig, SourceConfig: sourceConfig, ItemState: itemState, Context: context,
             });
         }
 
         return this.executeExtractionOverSections(
             record, chunks, primaryOverlayConfig, authorityTiers, store, vectorAdapter, extractor, sourceID, itemState,
-            explicitThresholds.Get(primaryOverlayConfig.GraphID!), context,
+            explicitThresholds.Get(primaryOverlayConfig.GraphID!), typeConfig, sourceConfig, context,
         );
     }
 
@@ -480,6 +481,8 @@ export class GraphStage extends BasePipelineStage {
         sourceID: string | null,
         itemState: GraphItemState,
         conceptMatchMinScoreOverride: number | undefined,
+        typeConfig: StageContext['Configuration'] | undefined,
+        sourceConfig: StageContext['Configuration'] | undefined,
         context: StageContext,
     ): Promise<StageOutcome> {
         const targetGraphID = overlayConfig.GraphID!;
@@ -514,12 +517,15 @@ export class GraphStage extends BasePipelineStage {
         }
         const { Shared: shared, CachedHashes: cachedHashes, LegacyInMemoryConcepts: legacyConcepts } = loaded;
         const basePromptFingerprint = await ResolveExtractionPromptFingerprint(overlayConfig.ExtractionPromptName, context);
-        const promptFingerprint = await ResolveLiveExtractionPromptFingerprint(
-            basePromptFingerprint,
-            overlayConfig.ExtractionPromptName,
-            overlayConfig.AIConfigurationID,
-            context,
-            AugmentPromptFingerprintWithModels,
+        const promptFingerprint = ApplyExtractionPassesToFingerprint(
+            await ResolveLiveExtractionPromptFingerprint(
+                basePromptFingerprint,
+                overlayConfig.ExtractionPromptName,
+                overlayConfig.AIConfigurationID,
+                context,
+                AugmentPromptFingerprintWithModels,
+            ),
+            ResolveGraphExtractionPasses(typeConfig, sourceConfig, context.Configuration),
         );
         const sections = BuildGraphSectionInputs(record, chunks, overlayConfig, promptFingerprint);
 
@@ -565,6 +571,8 @@ export class GraphStage extends BasePipelineStage {
             SkippedOverLimitCount: 0,
             LastSkipReason: null,
             ...(conceptMatchMinScoreOverride !== undefined ? { ConceptMatchMinScoreOverride: conceptMatchMinScoreOverride } : {}),
+            TypeConfig: typeConfig,
+            SourceConfig: sourceConfig,
         };
 
         let interruption: StageOutcome | null = null;

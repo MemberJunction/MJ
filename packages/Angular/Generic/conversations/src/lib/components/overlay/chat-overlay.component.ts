@@ -24,9 +24,9 @@ import {
     ChangeDetectorRef,
     inject
 } from '@angular/core';
-import { Subject } from 'rxjs';
+import { interval, Subject } from 'rxjs';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { takeUntil } from 'rxjs/operators';
+import { map, startWith, takeUntil } from 'rxjs/operators';
 import { UserInfo, CompositeKey } from '@memberjunction/core';
 import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -41,6 +41,8 @@ import type { ExecuteAgentResult } from '@memberjunction/ai-core-plus';
 import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { ClientToolResultEvent } from '@memberjunction/ai-agent-client';
 import type { AppContextSnapshot } from '@memberjunction/ai-core-plus';
+import { RealtimeSessionService } from '../../services/realtime-session.service';
+import { RealtimeTabControlService } from '../../services/realtime-tab-control.service';
 import { ConversationBridgeService, ConversationSwitchEvent } from '../../services/conversation-bridge.service';
 import {
     NavigationRequest,
@@ -155,6 +157,18 @@ interface OverlayPrefs {
 export class ChatAgentsOverlayComponent extends BaseAngularComponent implements OnInit, OnDestroy  {
     private cdr = inject(ChangeDetectorRef);
     private bridge = inject(ConversationBridgeService);
+    public readonly RealtimeSession = inject(RealtimeSessionService);
+    public readonly TabControl = inject(RealtimeTabControlService);
+    /** The async pipe subscribes only while the pill is visible. Read the call clock on each
+     * tick so route changes and background-tab throttling cannot reset or skew the timer. */
+    public readonly CallElapsed$ = interval(1000).pipe(
+        startWith(0),
+        map(() => {
+            const seconds = Math.floor(this.RealtimeSession.ActiveSessionElapsedMs / 1000);
+            const minutes = Math.floor(seconds / 60);
+            return String(minutes).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
+        })
+    );
     private agentClient = inject(AgentClientService);
     private destroy$ = new Subject<void>();
 
@@ -186,6 +200,7 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
     set IsVisible(value: boolean) {
         const prev = this._isVisible;
         this._isVisible = value;
+        if (!value) this.callDrag = null;
         if (!value && prev && this.State !== 'collapsed') {
             this.Collapse();
         }
@@ -349,12 +364,22 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
     /** Element that captured the pointer; needed to release capture on end/cancel. */
     private bubbleCaptureTarget: HTMLElement | null = null;
 
+    /** Temporary viewport coordinates belong to this call, independent of the saved launcher. */
+    public CallPosition: { Left: number; Top: number } | null = null;
+    private callDrag: { PointerId: number; OffsetX: number; OffsetY: number } | null = null;
+
     // --- Lifecycle ---
 
     ngOnInit(): void {
         this.initialized = true;
         this.resolveDefaults();
         this.loadPreferences();
+        this.RealtimeSession.Active$.pipe(takeUntil(this.destroy$)).subscribe(active => {
+            if (!active) {
+                this.CallPosition = null;
+                this.callDrag = null;
+            }
+        });
         this.subscribeToBridgeEvents();
         this.subscribeToToolEvents();
         this.unregisterArtifactAiHandler = RegisterArtifactAiAssistantHandler((request) =>
@@ -383,15 +408,22 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
         }
     }
 
+    /** Reveal the runtime's existing call, including when the in-chat call UI was minimized. */
+    public OpenLiveCall(): void {
+        if (!this.RealtimeSession.IsActive) return;
+        this.RealtimeSession.SetMinimized(false);
+        this.Expand();
+    }
+
     /** Expand the overlay to show the chat panel */
     public Expand(): void {
-        // Expanding implies the user wants the chat visible — clear any hidden
-        // state so collapse returns to the bubble, not back to the sliver.
-        if (this.IsHidden) {
+        // Opening a temporary call control must leave the user's dock preference intact.
+        if (this.IsHidden && !this.RealtimeSession.IsActive) {
             this.IsHidden = false;
             this.savePreferences();
         }
         void this.syncActiveRecordBinding();
+        this.callDrag = null;
         this.State = 'expanded';
         this.UnreadCount = 0;
         this.bridge.NotifyOverlayActive(true);
@@ -421,8 +453,9 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
 
     /** Handle the user requesting to open full chat workspace */
     public OnOpenFullChatWorkspace(): void {
-        this.OpenFullChatWorkspace.emit(this._conversationId);
-        this.bridge.SwitchToWorkspace(this._conversationId);
+        const id = this.RealtimeSession.ActiveConversationId ?? this._conversationId;
+        this.OpenFullChatWorkspace.emit(id);
+        this.bridge.SwitchToWorkspace(id);
         this.Collapse();
     }
 
@@ -799,6 +832,51 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
 
     // --- Render Position Getters ---
 
+    /** Keep the toolbar clear on first display. Dragging can use the full space below the header. */
+    public get LiveCallTopPx(): number {
+        return this.topReservedPx + 60;
+    }
+
+    public StartCallDrag(event: PointerEvent, pill: HTMLElement, grip: HTMLButtonElement): void {
+        if (event.button !== 0 || this.callDrag) return;
+        const bounds = pill.getBoundingClientRect();
+        grip.setPointerCapture(event.pointerId);
+        this.callDrag = {
+            PointerId: event.pointerId,
+            OffsetX: event.clientX - bounds.left,
+            OffsetY: event.clientY - bounds.top
+        };
+    }
+
+    public MoveCallDrag(event: PointerEvent, pill: HTMLElement): void {
+        if (this.callDrag?.PointerId !== event.pointerId) return;
+        this.positionCall(pill, event.clientX - this.callDrag.OffsetX, event.clientY - this.callDrag.OffsetY);
+    }
+
+    /** Pointer up and cancellation implicitly release native pointer capture. */
+    public EndCallDrag(event: PointerEvent): void {
+        if (this.callDrag?.PointerId === event.pointerId) this.callDrag = null;
+    }
+
+    public MoveCallByKey(event: KeyboardEvent, pill: HTMLElement): void {
+        const step = event.shiftKey ? 40 : 10;
+        const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0;
+        const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
+        if (!dx && !dy) return;
+        event.preventDefault();
+        const bounds = pill.getBoundingClientRect();
+        this.positionCall(pill, bounds.left + dx, bounds.top + dy);
+    }
+
+    private positionCall(pill: HTMLElement, left: number, top: number): void {
+        const bounds = pill.getBoundingClientRect();
+        const gap = 8; // Allow room for the keyboard focus outline on every edge.
+        this.CallPosition = {
+            Left: Math.max(gap, Math.min(left, window.innerWidth - bounds.width - gap)),
+            Top: Math.max(Math.max(0, this.TopBoundaryPx) + gap, Math.min(top, window.innerHeight - bounds.height - gap))
+        };
+    }
+
     /** Effective `bottom` (px) for the floating bubble, clamped to the current viewport. */
     public get BubbleBottomPx(): number {
         const ideal = ChatAgentsOverlayComponent.BASE_BOTTOM_PX + this.BubbleOffsetY;
@@ -1096,7 +1174,9 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
         this._conversationId = event.ConversationID;
         this.IsNewConversation = event.ConversationID === null;
         this.Conversation = null; // Will be reloaded by chat area
-        this.Expand();
+        // Explorer hands off the conversation before leaving Chat. While on a call, leave
+        // the destination unobstructed and let the user bring the call back with the pill.
+        if (!this.RealtimeSession.IsActive) this.Expand();
         this.emitConversationSwitched(prevId, event.ConversationID);
     }
 

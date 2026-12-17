@@ -1,6 +1,6 @@
 # @memberjunction/ai-realtime-client
 
-Framework-agnostic **browser-side** abstraction for provider-direct realtime (voice and video) sessions: the `BaseRealtimeClient` contract plus the provider drivers (`OpenAIRealtimeClient`, `OpenAILiveClient`, `GeminiRealtimeClient`, `GeminiEnterpriseRealtimeClient`, `ElevenLabsRealtimeClient`, `AssemblyAIRealtimeClient`, `xAIRealtimeClient`, `HuggingFaceRealtimeClient`), the shared PCM audio plane (`src/audio/`) the websocket drivers build on, the browser media code in the `/media` entry (capture, video playout, the media stage) and the video conformance kit in the `/testing` entry.
+Framework-agnostic **browser-side** abstraction for provider-direct realtime (voice and video) sessions: the `BaseRealtimeClient` contract plus the provider drivers (`OpenAIRealtimeClient`, `OpenAILiveClient`, `GeminiRealtimeClient`, `GeminiDuplexClient`, `GeminiEnterpriseRealtimeClient`, `ElevenLabsRealtimeClient`, `AssemblyAIRealtimeClient`, `xAIRealtimeClient`, `HuggingFaceRealtimeClient`), the shared PCM audio plane (`src/audio/`) the websocket drivers build on, the browser media code in the `/media` entry (capture, video playout, the media stage) and the video conformance kit in the `/testing` entry.
 
 This package is the **client-side mirror** of the server's `BaseRealtimeModel` pattern (`@memberjunction/ai`). In the **client-direct topology**, the MJ server mints a session config (`ClientRealtimeSessionConfig`) through its server driver, and the browser resolves the matching *client* driver through the MemberJunction `ClassFactory` using the config's `Provider` string as the registration key. The browser owns the provider socket (lowest audio latency — frames never transit the MJ server), or, for a provider with no browser-safe credential, a socket to MJAPI's realtime relay. Either way **prompt and tool authority stay server-side**: the client applies the server-built `SessionConfig` verbatim, and a relay session's setup is written by the server.
 
@@ -12,7 +12,7 @@ For the full architecture — topologies, the co-agent model, channels, narratio
 npm install @memberjunction/ai-realtime-client
 ```
 
-Dependencies are intentionally tiny: `@memberjunction/global` (ClassFactory), `@memberjunction/ai` (the shared `ClientRealtimeSessionConfig` / `RealtimeVideoFrame` / `JSONObject` types), `rxjs`, and `@google/genai` (the Gemini Live SDK). **No Angular, no DOM framework** — the package is plain TypeScript so it can be consumed by any browser host and unit-tested in plain Node. A consumer that imports only `/media` bundles no driver and no `@google/genai`.
+The browser drivers use `@memberjunction/global`, `@memberjunction/ai`, `rxjs`, and `@google/genai`. They share `@memberjunction/ai-gemini-live-protocol` and `@memberjunction/ai-openai-live-protocol` with the corresponding server drivers. **No Angular, no DOM framework** — the package is plain TypeScript so it can be consumed by any browser host and unit-tested in plain Node. A consumer that imports only `/media` bundles no driver and no `@google/genai`.
 
 ## Entry points
 
@@ -35,7 +35,7 @@ BaseRealtimeModel driver                   BaseRealtimeClient driver
         │  ClientRealtimeSessionConfig             │ ClassFactory.CreateInstance(
         │  { Provider, Model,                      │   BaseRealtimeClient,
         │    EphemeralToken, ExpiresAt,  ────────► │   config.Provider)
-        │    Transport?, RelayUrl?,                │   // 'openai' | 'openai-live' | 'gemini' | 'gemini-enterprise'
+        │    Transport?, RelayUrl?,                │   // 'openai' | 'openai-live' | 'gemini' | 'gemini-duplex' | 'gemini-enterprise'
         │    SessionConfig (opaque),               │   // | 'elevenlabs' | 'assemblyai' | 'xai' | 'huggingface'
         │    AvatarStatus? }                       │
 ```
@@ -111,6 +111,10 @@ Every driver calls `AssertTransportSupported(config)` first in `Connect` (obliga
 - **Inbound video**: `maxInboundVideoStreams` and `maxInboundVideoRate` come from the minted `SessionConfig` (the model profile: Gemini 3.8 Live and Extended Thinking take one stream at 1 frame per second; a model without video input takes none). `negotiateTracks` keys requested tracks by direction + modality + `SourceID` and marks streams beyond the model's maximum `'unsupported'` with the reason. Frames reach the model only through the session's `VideoSourceArbiter`; a camera passed to `Connect` becomes its `'camera'` source.
 - **Resumption**: when Google announces the connection is ending (`goAway`; on Vertex AI it came about 9 minutes into a connection, with 30 s left) or the socket drops, the session moves to a new connection with Google's resumption handle (`ResumptionHandle`). The avatar's player, its element and the last frame shown carry over.
 - **Agent video (a live avatar)**: when the minted config grants an avatar (its `avatar` block: `output`, `encoding`, `audioMuxed`) and the host shows it (the outbound video track is live), the client creates a player through the `CreateVideoPlayout(options)` seam and hands its `Source` to the host at connect. Model parts are routed by type: a `video/*` part, or one whose bytes open with an MP4 box (`ftyp`, `moov`, `moof`, `styp`) whatever type it names, goes to the player as a `RealtimeVideoFrame`; PCM goes to the voice; anything else is dropped and reported once. The session's first init segment decides whether the MP4 carries the voice; when it does, PCM never plays the voice twice (the turn's first video part flushes the PCM the turn queued, and later PCM in the turn is dropped), and the player's audio is routed into the PCM playback's graph so the meter and the recording carry it. `generationComplete` ends the turn's video (`turnComplete` as the fallback); `interrupted` flushes it and drops the turn's late parts until its `turnComplete`. The seconds of video generated are reported per turn in `OnUsage` updates of their own (`OutputTokenDetails.VideoSeconds`). A host that shows no agent video, or a browser that can't play the avatar's type, gets an audio-only session and one log line (reason `host` or `browser`).
+
+### `GeminiDuplexClient` — `@RegisterClass(BaseRealtimeClient, 'gemini-duplex')`
+
+Gemini Live Duplex 1 uses a WebRTC audio connection and an `events` data channel. MJAPI configures the interaction before handing the client its ID and scoped token. The client keeps independent user and model captions, sends asynchronous tool results, and accepts one inbound JPEG per second. Mid-call typed input returns `false` so the host can avoid recording a message that never reached the model. Use Gemini Live 1 for typed turns. The existing `LoadGeminiRealtimeClient()` call retains both clients.
 
 ### `GeminiEnterpriseRealtimeClient` — `@RegisterClass(BaseRealtimeClient, 'gemini-enterprise')`
 

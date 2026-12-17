@@ -1,21 +1,18 @@
+import { OpenAILiveEventProcessor, type OpenAILiveUsage } from '@memberjunction/ai-openai-live-protocol';
 import { RegisterClass } from '@memberjunction/global';
-import { ClientRealtimeSessionConfig, JSONObject, MapRealtimeUsageModalityDetail, RealtimeContextNoteOptions, RealtimeToolBatchBarrier, RenderLateToolResultNote, RenderRealtimeMemorySeedAsContextNote } from '@memberjunction/ai';
+import { ClientRealtimeSessionConfig, JSONObject, RealtimeTranscript, RealtimeContextNoteOptions, RealtimeToolBatchBarrier, RenderLateToolResultNote, RenderRealtimeMemorySeedAsContextNote } from '@memberjunction/ai';
 import { RealtimeAudioMeter } from '../audio/audioMeter';
 import {
     BaseRealtimeClient,
-    RealtimeClientError,
     RealtimeClientReconnectContext,
     RealtimeClientState,
-    RealtimeClientToolCall,
-    RealtimeClientTranscript,
-    RealtimeClientUsage,
 } from '../generic/baseRealtimeClient';
 import {
     IRealtimeAudioSink,
     IRealtimeDataChannel,
     IRealtimePeerConnection,
     IRealtimeRtpSender,
-} from './openAIRealtimeClient';
+} from '../generic/realtimeWebRTC';
 
 /**
  * Extended peer connection interface for OpenAILiveClient to support non-trickle ICE gathering.
@@ -71,25 +68,35 @@ export class OpenAILiveClient extends BaseRealtimeClient {
     private audioPlaying = false;
     private pendingNarration = false;
     private totalDurationSeconds = OpenAILiveClient.PREBILL_DURATION_SECONDS;
-    private pendingUserText = '';
-    private pendingAssistantText = '';
     private lastOutputTranscriptTime = 0;
     private drainSilenceStartTime: number | null = null;
     private playbackDrainInterval: ReturnType<typeof setInterval> | null = null;
     private assistantSafetyBackstopTimer: ReturnType<typeof setTimeout> | null = null;
     private clientDelegationCallIds = new Set<string>();
-    /**
-     * Shared lifetime rule: emittedToolCallIds lives exactly as long as the open tool batch.
-     * It tracks function call IDs emitted to the application to prevent duplicate execution
-     * (e.g. from redundant server output_item.done events).
-     * It is cleared at exactly three sites:
-     *   1. Normal batch completion (when the final tool result is recorded in SendToolResult)
-     *   2. Batch timeout flush (when toolBatchBarrier times out and synthesizes response.create)
-     *   3. Response completion if and only if the barrier is empty (no batch pending)
-     * It is intentionally NOT cleared on CancelActiveResponse, because wire cancellations
-     * do not exist on WebRTC and delayed server tool completion frames could otherwise double-emit.
-     */
-    private emittedToolCallIds = new Set<string>();
+    private readonly events = new OpenAILiveEventProcessor({
+        OnStarted: () => this.setState('listening'),
+        OnClosed: () => {
+            this.setState('closed');
+            void this.Disconnect();
+        },
+        OnTranscript: transcript => this.receiveTranscript(transcript),
+        OnToolCall: call => this.handleToolCallItem(call.CallID, call.ToolName, call.Arguments),
+        OnDelegation: call => {
+            this.events.Flush();
+            this.finishPlayback();
+            // On the remote reasoning plane this only announces that reasoning has begun.
+            if (call && !this.isResponsesDelegation()) {
+                this.clientDelegationCallIds.add(call.CallID);
+                this.emitToolCall({ CallID: call.CallID, ToolName: call.ToolName, ArgumentsJson: call.Arguments });
+            }
+        },
+        OnResponseCompleted: () => {
+            if (this.toolBatchBarrier.IsEmpty) this.events.EndToolBatch();
+            this.finishPlayback();
+        },
+        OnUsage: usage => this.receiveUsage(usage),
+        OnError: (message, code) => this.receiveProviderError(message, code),
+    });
     private toolBatchBarrier = new RealtimeToolBatchBarrier();
     private outboundQueue: Array<Record<string, unknown>> = [];
 
@@ -166,8 +173,8 @@ export class OpenAILiveClient extends BaseRealtimeClient {
      */
     public async Disconnect(): Promise<void> {
         this.DisposeReconnectTimers();
-        this.finalizeUserTranscript();
-        this.finalizeAssistantTranscript();
+        this.events.Flush();
+        this.finishPlayback();
 
         this.closeAudioMeters();
         this.micStream?.getTracks().forEach((t) => t.stop());
@@ -205,10 +212,8 @@ export class OpenAILiveClient extends BaseRealtimeClient {
         this.audioPlaying = false;
         this.pendingNarration = false;
         this.stopPlaybackDrainMonitoring();
-        this.pendingUserText = '';
-        this.pendingAssistantText = '';
+        this.events.Reset();
         this.clientDelegationCallIds.clear();
-        this.emittedToolCallIds.clear();
         this.toolBatchBarrier.Clear();
         this.outboundQueue = [];
 
@@ -284,7 +289,7 @@ export class OpenAILiveClient extends BaseRealtimeClient {
         };
         nextDc.onmessage = (e: MessageEvent) => {
             if (this.dataChannel === nextDc) {
-                this.handleDataChannelMessage(String(e.data));
+                this.events.Receive(String(e.data));
             }
         };
         nextDc.onerror = (e: Event) => {
@@ -391,11 +396,10 @@ export class OpenAILiveClient extends BaseRealtimeClient {
      */
     public CancelActiveResponse(): void {
         this.stopPlaybackDrainMonitoring();
-        this.pendingAssistantText = '';
-        // Note: emittedToolCallIds is intentionally NOT cleared here.
+        this.events.CancelAssistant();
+        // Keep the open batch's tool IDs.
         // GPT-Live has no wire response.cancel event, so the server may continue
         // delivering output_item.done / function_call_arguments.done for this turn.
-        // Keeping emittedToolCallIds intact prevents double tool emission on cancel.
         // toolBatchBarrier also deliberately survives a cancel so pending tool outputs
         // can be submitted without triggering 'function_call_outputs_required'.
         if (this.responseActive || this.audioPlaying) {
@@ -481,7 +485,7 @@ export class OpenAILiveClient extends BaseRealtimeClient {
                 delegation_id: null,
             });
             if (this.toolBatchBarrier.RecordResult(callID)) {
-                this.emittedToolCallIds.clear();
+                this.events.EndToolBatch();
                 this.sendDataChannelFrame({ type: 'response.create' });
             }
             return;
@@ -498,8 +502,7 @@ export class OpenAILiveClient extends BaseRealtimeClient {
 
         const isBatchComplete = this.toolBatchBarrier.RecordResult(callID);
         if (isBatchComplete) {
-            // Lifetime rule (Site 1): clear dedupe set when the tool batch finishes
-            this.emittedToolCallIds.clear();
+            this.events.EndToolBatch();
             this.sendDataChannelFrame({
                 type: 'response.create',
             });
@@ -674,7 +677,7 @@ export class OpenAILiveClient extends BaseRealtimeClient {
         };
 
         channel.onmessage = (e: MessageEvent) => {
-            this.handleDataChannelMessage(String(e.data));
+            this.events.Receive(String(e.data));
         };
 
         channel.onerror = (e: Event) => this.handleChannelError(channel, e);
@@ -707,38 +710,43 @@ export class OpenAILiveClient extends BaseRealtimeClient {
         this.setState('closed');
     }
 
-    private finalizeAssistantTranscript(): void {
-        this.stopPlaybackDrainMonitoring();
-        if (this.pendingAssistantText.trim().length > 0) {
-            this.emitTranscript({
-                Role: 'Assistant',
-                Text: this.pendingAssistantText,
-                IsFinal: true,
-                Kind: this.pendingNarration ? 'narration' : 'normal',
-            });
-            this.pendingAssistantText = '';
+    private receiveTranscript(transcript: RealtimeTranscript): void {
+        const assistant = transcript.Role === 'assistant';
+        if (assistant && !transcript.IsFinal) {
+            this.responseActive = true;
+            if (!this.IsListenOnly) {
+                this.audioPlaying = true;
+                if (this.currentState !== 'speaking') this.setState('speaking');
+            }
         }
-        this.pendingNarration = false;
-        this.responseActive = false;
-        this.audioPlaying = false;
-        if (this.currentState === 'speaking') {
-            this.setState('listening');
+        this.emitTranscript({
+            Role: assistant ? 'Assistant' : 'User',
+            Text: transcript.Text,
+            IsFinal: transcript.IsFinal,
+            Kind: assistant && this.pendingNarration ? 'narration' : 'normal',
+        });
+        if (!assistant) return;
+        if (transcript.IsFinal) {
+            this.finishPlayback();
+        } else {
+            this.lastOutputTranscriptTime = Date.now();
+            this.drainSilenceStartTime = null;
+            this.startPlaybackDrainMonitoring();
+            this.scheduleAssistantSafetyBackstop();
         }
     }
 
-    private finalizeUserTranscript(): void {
-        try {
-            if (this.pendingUserText.trim().length > 0) {
-                this.emitTranscript({
-                    Role: 'User',
-                    Text: this.pendingUserText,
-                    IsFinal: true,
-                    Kind: 'normal',
-                });
-            }
-        } finally {
-            this.pendingUserText = '';
-        }
+    private finalizeAssistantTranscript(): void {
+        this.events.FinishAssistant();
+        this.finishPlayback();
+    }
+
+    private finishPlayback(): void {
+        this.stopPlaybackDrainMonitoring();
+        this.pendingNarration = false;
+        this.responseActive = false;
+        this.audioPlaying = false;
+        if (this.currentState === 'speaking') this.setState('listening');
     }
 
     private startPlaybackDrainMonitoring(): void {
@@ -773,7 +781,7 @@ export class OpenAILiveClient extends BaseRealtimeClient {
     }
 
     private checkPlaybackDrain(): void {
-        if (!this.pendingAssistantText && !this.audioPlaying) {
+        if (!this.events.HasAssistantText && !this.audioPlaying) {
             this.stopPlaybackDrainMonitoring();
             return;
         }
@@ -799,63 +807,21 @@ export class OpenAILiveClient extends BaseRealtimeClient {
     }
 
     private handleToolCallItem(callId: string, name: string, argsJson: string): void {
-        if (!callId || !name) {
-            return;
-        }
-        if (this.emittedToolCallIds.has(callId)) {
-            return;
-        }
-        this.emittedToolCallIds.add(callId);
-
-        this.finalizeAssistantTranscript();
-        this.responseActive = false;
-        this.audioPlaying = false;
+        this.finishPlayback();
         this.toolBatchBarrier.TrackPendingCall(callId, () => {
-            // Lifetime rule (Site 2): clear dedupe set when the tool batch times out
-            this.emittedToolCallIds.clear();
+            this.events.EndToolBatch();
             this.sendDataChannelFrame({
                 type: 'response.create',
             });
         });
-        const call: RealtimeClientToolCall = {
-            CallID: callId,
-            ToolName: name,
-            ArgumentsJson: argsJson,
-        };
-        this.emitToolCall(call);
+        this.emitToolCall({ CallID: callId, ToolName: name, ArgumentsJson: argsJson });
     }
 
-    private handleOutputItemDone(item: Record<string, unknown> | undefined): void {
-        if (item?.type === 'function_call') {
-            const callId = String(item.call_id ?? '');
-            const name = String(item.name ?? '');
-            const args = String(item.arguments ?? '{}');
-            this.handleToolCallItem(callId, name, args);
+    private receiveUsage({ Source, DurationSeconds, ...usage }: OpenAILiveUsage): void {
+        if (DurationSeconds !== undefined) {
+            this.totalDurationSeconds = Math.max(OpenAILiveClient.PREBILL_DURATION_SECONDS, DurationSeconds);
         }
-    }
-
-    private handleResponseCompleted(respOrUsage: Record<string, unknown> | undefined): void {
-        // Lifetime rule (Site 3): clear dedupe set on turn completion only if no tool batch is pending
-        if (this.toolBatchBarrier.IsEmpty) {
-            this.emittedToolCallIds.clear();
-        }
-        this.finalizeAssistantTranscript();
-        const usage = (respOrUsage?.usage as Record<string, unknown> | undefined) ?? respOrUsage;
-        const seconds = typeof usage?.seconds === 'number' ? usage.seconds : undefined;
-        const duration = seconds !== undefined ? Math.max(OpenAILiveClient.PREBILL_DURATION_SECONDS, seconds) : this.totalDurationSeconds;
-        this.totalDurationSeconds = duration;
-
-        // The per-modality split is per response, like the token totals; only the completed response carries it.
-        const inputDetails = MapRealtimeUsageModalityDetail(usage?.['input_token_details']);
-        const outputDetails = MapRealtimeUsageModalityDetail(usage?.['output_token_details']);
-        this.emitUsage({
-            InputTokens: typeof usage?.input_tokens === 'number' ? usage.input_tokens : 0,
-            OutputTokens: typeof usage?.output_tokens === 'number' ? usage.output_tokens : 0,
-            DurationSeconds: duration,
-            ...(inputDetails ? { InputTokenDetails: inputDetails } : {}),
-            ...(outputDetails ? { OutputTokenDetails: outputDetails } : {}),
-            Raw: usage,
-        });
+        this.emitUsage({ ...usage, DurationSeconds: this.totalDurationSeconds });
     }
 
     private isResponsesDelegation(): boolean {
@@ -866,149 +832,14 @@ export class OpenAILiveClient extends BaseRealtimeClient {
         return false;
     }
 
-    private handleDataChannelMessage(raw: string): void {
-        let event: Record<string, unknown>;
-        try {
-            event = JSON.parse(raw) as Record<string, unknown>;
-        } catch {
-            return;
+    private receiveProviderError(message: string, code?: string): void {
+        const fatal = !this.isActive() || code === 'session_expired' || code === 'unauthorized';
+        if (this.responseActive || this.audioPlaying) {
+            this.emitInterruption();
+            this.CancelActiveResponse();
         }
-
-        const type = typeof event.type === 'string' ? event.type : '';
-
-        switch (type) {
-            case 'session.started': {
-                this.setState('listening');
-                break;
-            }
-
-            case 'session.input_transcript.delta': {
-                const delta = typeof event.delta === 'string' ? event.delta : typeof event.text === 'string' ? event.text : '';
-                if (!delta) {
-                    break;
-                }
-                if (this.pendingAssistantText) {
-                    this.finalizeAssistantTranscript();
-                }
-                this.pendingUserText += delta;
-                this.emitTranscript({
-                    Role: 'User',
-                    Text: delta,
-                    IsFinal: false,
-                    Kind: 'normal',
-                });
-                break;
-            }
-
-            case 'session.output_transcript.delta': {
-                const delta = typeof event.delta === 'string' ? event.delta : typeof event.text === 'string' ? event.text : '';
-                if (!delta) {
-                    break;
-                }
-                if (this.pendingUserText) {
-                    this.finalizeUserTranscript();
-                }
-                this.responseActive = true;
-                if (!this.IsListenOnly) {
-                    this.audioPlaying = true;
-                    if (this.currentState !== 'speaking') {
-                        this.setState('speaking');
-                    }
-                }
-                this.pendingAssistantText += delta;
-                this.emitTranscript({
-                    Role: 'Assistant',
-                    Text: delta,
-                    IsFinal: false,
-                    Kind: this.pendingNarration ? 'narration' : 'normal',
-                });
-                this.lastOutputTranscriptTime = Date.now();
-                this.drainSilenceStartTime = null;
-                this.startPlaybackDrainMonitoring();
-                this.scheduleAssistantSafetyBackstop();
-                break;
-            }
-
-            case 'response.event': {
-                const inner = event.event as Record<string, unknown> | undefined;
-                if (inner?.type === 'response.output_item.done') {
-                    this.handleOutputItemDone(inner.item as Record<string, unknown> | undefined);
-                } else if (inner?.type === 'response.function_call_arguments.done') {
-                    const callId = String(inner.call_id ?? '');
-                    const name = String(inner.name ?? '');
-                    const args = String(inner.arguments ?? '{}');
-                    this.handleToolCallItem(callId, name, args);
-                } else if (inner?.type === 'response.completed' || inner?.type === 'response.done') {
-                    this.handleResponseCompleted((inner.response as Record<string, unknown> | undefined) ?? inner);
-                }
-                break;
-            }
-
-            case 'session.delegation.created': {
-                this.finalizeAssistantTranscript();
-                this.finalizeUserTranscript();
-                this.responseActive = false;
-                this.audioPlaying = false;
-                // In responses delegation mode (remote reasoning), session.delegation.created marks the start
-                // of reasoning on the responses model (e.g. gpt-4o). Tool calls are emitted individually
-                // via response.event (response.output_item.done) with their real function names.
-                // Only emit 'backend_delegation' when in client delegation mode (local plane).
-                if (!this.isResponsesDelegation()) {
-                    const delegationId = String(event.delegation_id ?? '');
-                    if (delegationId) {
-                        this.clientDelegationCallIds.add(delegationId);
-                        const call: RealtimeClientToolCall = {
-                            CallID: delegationId,
-                            ToolName: 'backend_delegation',
-                            ArgumentsJson: JSON.stringify({ delegation_id: delegationId }),
-                        };
-                        this.emitToolCall(call);
-                    }
-                }
-                break;
-            }
-
-            case 'session.usage.updated': {
-                const usage = event.usage as Record<string, unknown> | undefined;
-                const seconds = typeof usage?.seconds === 'number' ? usage.seconds : undefined;
-                const duration = seconds !== undefined ? Math.max(OpenAILiveClient.PREBILL_DURATION_SECONDS, seconds) : this.totalDurationSeconds;
-                this.totalDurationSeconds = duration;
-
-                this.emitUsage({
-                    InputTokens: typeof usage?.input_tokens === 'number' ? usage.input_tokens : 0,
-                    OutputTokens: typeof usage?.output_tokens === 'number' ? usage.output_tokens : 0,
-                    DurationSeconds: duration,
-                    Raw: usage,
-                });
-                break;
-            }
-
-            case 'error': {
-                const err = event.error as Record<string, unknown> | undefined;
-                const message = typeof err?.message === 'string' ? err.message : 'Unknown OpenAI Live error';
-                const code = typeof err?.code === 'string' ? err.code : undefined;
-                const isFatal = !this.isActive() || code === 'session_expired' || code === 'unauthorized';
-                // Provider cut-off signal (moderation or provider abort mid-speech)
-                if (this.responseActive || this.audioPlaying) {
-                    this.emitInterruption();
-                    this.CancelActiveResponse();
-                }
-                this.emitError({ Message: message, Code: code, Fatal: isFatal });
-                if (isFatal) {
-                    this.setState('error');
-                }
-                break;
-            }
-
-            case 'session.closed': {
-                this.setState('closed');
-                void this.Disconnect();
-                break;
-            }
-
-            default:
-                break;
-        }
+        this.emitError({ Message: message, Code: code, Fatal: fatal });
+        if (fatal) this.setState('error');
     }
 
     private isActive(): boolean {

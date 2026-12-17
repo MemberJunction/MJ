@@ -1,7 +1,7 @@
 /**
  * @fileoverview Per-model Live API profiles — which features are LEGAL on a given Gemini Live model.
  *
- * Gemini's three Live models share one protocol and differ in what they accept. Sending a key a
+ * Gemini's BidiGenerateContent models share one protocol and differ in what they accept. Sending a key a
  * model has retired is not a degraded session, it is a **hard error at session mint** — the same
  * failure class as an illegal tool name, and upstream of every line of UI code. So the rules have to
  * be applied before the config is built, not discovered at connect time.
@@ -84,6 +84,8 @@ export interface GeminiLiveModelProfile {
      * `<id>-001`, `<id>-2026…`), never another model whose id merely starts with it ({@link ResolveGeminiLiveProfile}).
      */
     MatchPrefix: string;
+    /** Live Interactions has a distinct handshake and event protocol from BidiGenerateContent. */
+    UsesDuplexInteractions?: boolean;
 
     /**
      * Whether `thinkingConfig.thinkingLevel` may be sent at all.
@@ -130,6 +132,15 @@ export interface GeminiLiveModelProfile {
      * preference.
      */
     ProactiveAudioAlwaysOn: boolean;
+
+    /** Whether the model owns overlapping speech. Older profiles inferred this from proactive audio. */
+    FullDuplex?: boolean;
+
+    /** Bidi accepts only user turns when restoring history, with no setup.history_config. */
+    UserOnlyHistory?: boolean;
+
+    /** Transcription deltas can arrive without a finished marker. Finalize each speaker at speech boundaries. */
+    FinalizeTranscriptsAtBoundary?: boolean;
 
     /**
      * The model's OWN turn-coverage default, i.e. what we get if we say nothing, as the Developer API documents it. MJ
@@ -205,36 +216,62 @@ export function ResolveGeminiMaxInboundVideoStreams(profile: GeminiLiveModelProf
     return ResolveMaxInboundVideoStreams(profile.SupportsInboundVideo, profile.MaxInboundVideoStreams);
 }
 
+/** Gemini 4 Live and Live 1 share the same Bidi thinking, tool and video settings. */
+const GEMINI_4_LIVE_PROFILE: GeminiLiveModelProfile = {
+    // Probed on 2026-12-02. All four thinking levels open, but thinkingBudget, enableAffectiveDialog and
+    // proactiveAudio:false are refused. No thought parts came back even at HIGH.
+    MatchPrefix: 'gemini-4-live',
+    SupportsThinkingLevel: true,
+    AllowedThinkingLevels: ['minimal', 'low', 'medium', 'high'],
+    SupportsThoughtSummaries: false,
+    Tooling: { SupportsBlockingExecution: true, SupportsScheduling: true },
+    IdleSignal: 'turnComplete',
+    DeepThinking: {
+        // Above minimal, blocking tools and response scheduling are rejected. Speech may finish before reasoning.
+        Tooling: { SupportsBlockingExecution: false, SupportsScheduling: false },
+        IdleSignal: 'interactionStatus',
+    },
+    AffectiveDialogRemoved: true,
+    ProactiveAudioAlwaysOn: true,
+    ProviderDefaultTurnCoverage: 'audioActivityAndAllVideo',
+    SupportsInboundVideo: true,
+    SupportsTextOnlyResponseModality: false,
+    MaxInboundVideoRate: 1,
+    MaxInboundVideoStreams: 1,
+};
+
 /**
  * The known Live models. Order is irrelevant: a model id takes the row whose id it is, or is a version of
  * ({@link GeminiLiveModelProfile.MatchPrefix}), so `gemini-3.8-live-extended-thinking` is never `gemini-3.8-live`.
  */
 export const GEMINI_LIVE_MODEL_PROFILES: readonly GeminiLiveModelProfile[] = [
     {
-        // Probed against the live Developer API on 2026-12-02. thinkingLevel MINIMAL (Google's default), LOW, MEDIUM and
-        // HIGH all open; thinkingBudget is refused. enableAffectiveDialog and proactiveAudio:false each close the setup
-        // with 1007. Video input (JPEG at most 1 fps) is from Google's model page.
-        MatchPrefix: 'gemini-4-live',
+        // https://aistudio.google.com/docs/models/gemini-live-1#upgrade-bidi
+        ...GEMINI_4_LIVE_PROFILE,
+        MatchPrefix: 'gemini-live-1',
+        FullDuplex: false,
+        UserOnlyHistory: true,
+        FinalizeTranscriptsAtBoundary: true,
+    },
+    {
+        MatchPrefix: 'gemini-live-duplex-1',
+        UsesDuplexInteractions: true,
+        FullDuplex: true,
         SupportsThinkingLevel: true,
-        AllowedThinkingLevels: ['minimal', 'low', 'medium', 'high'],
-        // includeThoughts is accepted, but no thought parts came back at HIGH, so MJ does not ask for them.
+        AllowedThinkingLevels: ['low', 'medium', 'high'],
+        DefaultThinkingLevel: 'medium',
         SupportsThoughtSummaries: false,
-        Tooling: { SupportsBlockingExecution: true, SupportsScheduling: true },
-        IdleSignal: 'turnComplete',
-        DeepThinking: {
-            // "BLOCKING function calls are not supported for this model." (1007) at HIGH; Google's page says deeper
-            // thinking takes no function response scheduling either.
-            Tooling: { SupportsBlockingExecution: false, SupportsScheduling: false },
-            IdleSignal: 'interactionStatus',
-        },
+        Tooling: { SupportsBlockingExecution: false, SupportsScheduling: false },
+        IdleSignal: 'interactionStatus',
         AffectiveDialogRemoved: true,
         ProactiveAudioAlwaysOn: true,
         ProviderDefaultTurnCoverage: 'audioActivityAndAllVideo',
         SupportsInboundVideo: true,
-        SupportsTextOnlyResponseModality: false,
         MaxInboundVideoRate: 1,
         MaxInboundVideoStreams: 1,
+        SupportsTextOnlyResponseModality: false,
     },
+    GEMINI_4_LIVE_PROFILE,
     {
         MatchPrefix: 'gemini-3.8-live-extended-thinking',
         SupportsThinkingLevel: true,

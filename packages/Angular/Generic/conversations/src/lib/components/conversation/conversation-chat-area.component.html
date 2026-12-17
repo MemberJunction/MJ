@@ -517,6 +517,7 @@
               <div class="message-input-container-wrapper">
                 <mj-message-input
                   #emptyStateInput
+                  [PreserveRealtimeSessionOnDestroy]="OverlayMode"
                   [emptyStateMode]="true"
                   [initialDraft]="GetInitialDraftFor(null)"
                   (initialDraftApplied)="OnComposerDraftApplied()"
@@ -716,6 +717,7 @@
                 @for (inputRef of getCachedInputs(); track NormalizeCachedInputId(inputRef.conversationId)) {
                   <mj-message-input
                     #messageInput
+                    [PreserveRealtimeSessionOnDestroy]="OverlayMode"
                     [hidden]="inputRef.conversationId !== conversationId"
                     [initialDraft]="GetInitialDraftFor(inputRef.conversationId)"
                     (DraftStateChanged)="OnDraftStateChanged(inputRef.conversationId, $event)"
