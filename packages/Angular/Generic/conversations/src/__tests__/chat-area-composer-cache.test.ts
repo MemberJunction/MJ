@@ -334,6 +334,16 @@ describe('MessageInputComponent & ConversationChatAreaComponent realtime voice t
     expect(harness.realtimeSession.EndRealtimeSession).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps a call alive when minimizing either a populated or an empty floating composer', () => {
+    for (const id of ['conv-on-call', null]) {
+      const { input, harness } = createMessageInputHarness(id, 'conv-on-call');
+      input.PreserveRealtimeSessionOnDestroy = true;
+      harness.startedRealtimeSession = true;
+      input.ngOnDestroy();
+      expect(harness.realtimeSession.EndRealtimeSession).not.toHaveBeenCalled();
+    }
+  });
+
   it('does NOT end a minimized call when an unrelated or minted empty-state composer unmounts', () => {
     // Case 1: call started on conv-1, user opens "+ New Conversation" then navigates away
     const unrelatedEmpty = createMessageInputHarness(null, 'conv-1', null);
@@ -363,8 +373,12 @@ describe('MessageInputComponent & ConversationChatAreaComponent realtime voice t
     expect(activeVoice.input.HasActiveWork).toBe(true);
   });
 
-  it('ends any live voice call when ConversationChatAreaComponent itself is destroyed', () => {
+  it.each([
+    { overlay: false, hangups: 1 },
+    { overlay: true, hangups: 0 },
+  ])('handles chat area teardown according to call ownership (overlay=$overlay)', ({ overlay, hangups }) => {
     const { component, open } = createState();
+    component.OverlayMode = overlay;
     const endSpy = vi.fn().mockResolvedValue(undefined);
     open.RealtimeSession = {
       IsActive: true,
@@ -383,6 +397,6 @@ describe('MessageInputComponent & ConversationChatAreaComponent realtime voice t
     destroyHarness.stopSendSlotTicker = vi.fn();
 
     component.ngOnDestroy();
-    expect(endSpy).toHaveBeenCalledTimes(1);
+    expect(endSpy).toHaveBeenCalledTimes(hangups);
   });
 });

@@ -1,5 +1,5 @@
 import { RegisterClass } from '@memberjunction/global';
-import { BaseCliHarnessAdapter, HarnessCliRawEvent } from './BaseCliHarnessAdapter.js';
+import { BaseCliHarnessAdapter, ExceedsInlinePromptArgLimit, HarnessCliRawEvent } from './BaseCliHarnessAdapter.js';
 import { BaseHarnessAdapter } from './BaseHarnessAdapter.js';
 import { NormalizeAntigravityEnvironment, StripHarnessApiKeyEnvironment } from '../HarnessCredentialResolver.js';
 import { HarnessCapabilities, HarnessPermissionPolicy, HarnessSessionConfig, HarnessTurnEvent } from '../types.js';
@@ -125,13 +125,37 @@ export class AntigravityCliAdapter extends BaseCliHarnessAdapter {
             NormalizeAntigravityEnvironment(normalizedEnv);
         }
 
-        return config.Executor.Run({
+        const args = this.BuildTurnArgs(input, isFirstTurn);
+        const stdinPayload = this.BuildTurnStdin(input, isFirstTurn);
+        const proc = config.Executor.Run({
             Command: this.ExecutablePath,
-            Args: this.BuildTurnArgs(input, isFirstTurn),
+            Args: args,
             Environment: normalizedEnv,
             WorkingDirectory: config.WorkspacePath,
             CancellationToken: config.CancellationToken,
         });
+        this.deliverTurnStdin(proc, stdinPayload);
+        return proc;
+    }
+
+    /** Applies the first-turn system prompt envelope (agy has no separate system-prompt flag). */
+    private buildEffectivePrompt(input: string, isFirstTurn: boolean): string {
+        return isFirstTurn && this.systemPrompt && !input.includes(this.systemPrompt)
+            ? `<system_instructions>\n${this.systemPrompt}\n</system_instructions>\n\n${input}`
+            : input;
+    }
+
+    /**
+     * Delivers an oversized prompt as a single stream-json user message on stdin
+     * (`{"event":"user","message":{"content":...}}`) instead of argv, so a large slice diff can never
+     * overflow the OS argument limit and fail the launch with `spawn E2BIG`. Normal prompts stay inline.
+     */
+    protected override BuildTurnStdin(input: string, isFirstTurn: boolean): string | null {
+        const content = this.buildEffectivePrompt(input, isFirstTurn);
+        if (!ExceedsInlinePromptArgLimit(content)) {
+            return null;
+        }
+        return `${JSON.stringify({ event: 'user', message: { content } })}\n`;
     }
 
     protected BuildTurnArgs(input: string, isFirstTurn: boolean): string[] {
@@ -140,12 +164,12 @@ export class AntigravityCliAdapter extends BaseCliHarnessAdapter {
             this.didResume = true;
         }
 
-        const effectivePrompt =
-            isFirstTurn && this.systemPrompt && !input.includes(this.systemPrompt)
-                ? `<system_instructions>\n${this.systemPrompt}\n</system_instructions>\n\n${input}`
-                : input;
-
-        const args: string[] = ['-p', effectivePrompt, '--output-format', 'stream-json'];
+        const effectivePrompt = this.buildEffectivePrompt(input, isFirstTurn);
+        // Oversized prompts: `-p ""` selects print mode and `--input-format stream-json` reads the prompt
+        // from stdin (see BuildTurnStdin); agy requires stream-json output with stream-json input.
+        const args: string[] = ExceedsInlinePromptArgLimit(effectivePrompt)
+            ? ['-p', '', '--input-format', 'stream-json', '--output-format', 'stream-json']
+            : ['-p', effectivePrompt, '--output-format', 'stream-json'];
 
         const seenDirs = new Set<string>();
         if (this.config?.WorkspacePath && !this.config.WorkspacePath.startsWith('cloud://')) {

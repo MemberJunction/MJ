@@ -1,5 +1,343 @@
 # @memberjunction/ng-artifacts
 
+## 6.3.0-edge.5
+
+### Minor Changes
+
+- 0dff249: The entity data grid accepts only plain CSS colours from a saved view's column styles. Every value that the grid's cell renderer writes into an HTML attribute (link, image source, title, data attribute, style) is escaped, and `HighlightUtil.EscapeHtml` now escapes `&`, `<`, `>`, `"` and `'` in every environment. A URL cell links with `http:` or `https:` only. The composition token tooltip in the code editor shows the query category as text. The Component artifact viewer and the Preview tab of the component version compare view ask before they run any component spec from a version that a different user wrote, and name that user; `IsArtifactVersionWrittenByUser` is exported from `@memberjunction/ng-artifacts`. The realtime interactive component channel loads only Component artifact versions that the signed-in user wrote. `CoerceImageSrc` removes the tab, line feed, carriage return and leading control characters that a browser ignores before it checks the scheme, and returns the cleaned value.
+- 20fe755: Final UX polish, bug-fix, and platform integration pass for Data Explorer, User Views, Query SQL composition, and agent notifications:
+  - Fixed field comments popover mounting in `RichRecordInspectorDrawerComponent` (read-only & Quick Edit), upgraded Summary fields to collapsible Form-Section grouping, and fixed URL `record` / `recordId` drawer restoration on browser refresh (`ViewWorkspaceComponent`, `DataExplorer`, `UserViewResource`).
+  - Fixed `ViewTypeSwitcherComponent` dropdown overlay stacking (`position: fixed`, viewport-clamped z-index above grid toolbar) and unified AG Grid sort indicator restoration with header-click sort state.
+  - Added `ResolveSmartViewDefaults` (with optional `EntityInfo.Configuration.viewing` JSON hints) in `@memberjunction/viewing-core`, upgraded all view property-sheet dropdowns to searchable `<mj-dropdown [Filterable]="true">`, and added interactive `<mj-entity-data-grid>` drill-down with "Open as Grid Filter" and persisted state to Chart and Pivot renderers.
+  - Evolved `<mj-ai-filter-bar>` into the LLM-powered "Just Ask" View AI Bar routing every request through `AIPromptRunner` (`Smart Filter Generation` with `Gemini 3.5 Flash-Lite` & `GPT-OSS-120B (Cerebras)`) with context-aware current view state, additive/subtractive column mutations (`AddColumns`/`RemoveColumns`), `ClearFilter`, `OrderBy`, `ViewTypeName`, `GroupByField`, strict deterministic FLS & SQL injection validation (zero natural-language regex parsing), per-entity `UserInfoEngine` prompt history popover (last 20 prompts), and a translucent view-updating canvas overlay.
+  - Wired `User Views` sharing into the unified `CreateShareNotification` pipeline (`MJ: User Notifications` + `/resource/view/:viewId`), extended `DataArtifactViewerComponent` to render `userViewId` Data artifacts inline live via `<mj-entity-viewer>`, and updated Query Builder prompts accordingly.
+  - Added unified reusable `<mj-query-sql-viewer>` (`@memberjunction/ng-query-viewer`) with clickable parameterized `{{query:"..."}}` inline nested inspection and record navigation across Data/Query Artifact SQL tabs, Query Info Panel, Query Browser, and Query Form.
+  - Fixed duplicate agent-completion toast notifications (UUID-normalized `dedupeKey`, case-insensitive `ShouldSuppressToast`) and wired toast click-through navigation back to the exact Chat conversation.
+  - Fixed Query Builder live inline View artifacts by adding `userViewId`, `userViewEntityName`, `userViewExtraFilter`, and `userViewType` to `PayloadSelfWritePaths` and validation schema and updating the prompt example with required `plan` + `newElements`, decluttered `UserViewResource` toolbar (`Pin to Home` / `Add to Dashboard`), and fixed `ResourcePermissionsComponent` `OnPush` change detection (`markForCheck()` in `ngAfterViewInit`) when hosted inside `ViewSharingPanelComponent`.
+
+- 8894a30: World-class User Views v2 across all 10 built-in ViewTypes, unified L0/L1 Kanban, Next-Gen Pivot & Chart Studio, Universal Live/Frozen Embeds in MJ Docs/Sheets/Slides, strongly-typed Agent Actions, Just Ask multi-view intelligence, and general-purpose ComponentSpec API documentation:
+  - **L0 `@memberjunction/viewing-core`**: Added strongly-typed `ViewDisplayState` config contracts (`*ViewConfigSpec`), `VIEW_TYPE_CONFIG_SCHEMAS`, `ValidateTypedViewConfig()`, `EmbedContractSpec`, Kanban swimlanes/summaries/optimistic move state machine, Pivot multi-level hierarchies/subtotals/`% of Row|Col|Total`/heatmap bounds/matrix export, Chart dual-axis Combo Bar+Line + Scatter OLS trendlines, Calendar continuous multi-day span-bar lane packing & Agenda mode, Timeline Gantt engine, Grid conditional formatting & footer summaries, TagCloud aggregator, Cluster 2D convex hull & k-NN geometry, and Map spatial lasso utilities.
+  - **Unified Kanban (`@memberjunction/ng-kanban` + `KanbanViewRenderer`)**: Upgraded `<mj-kanban-board>` with `ng-template` slots, calm-surface stage dots, WIP limits, column summaries, 44px collapsed rails, horizontal collapsible swimlanes, hover multi-select + Shift+click range, keyboard moves, inline quick-add, and cancelable `BeforeCardMove`/`AfterCardMove` (paired with `bizapps-tasks` migration).
+  - **Next-Gen Pivot & Chart Studio (`@memberjunction/ng-charts` + `ng-entity-viewer`)**: Added L1 `<mj-combo-chart>` and `<mj-scatter-chart>`, 9-type visual Chart Gallery, floating Studio popover, interactive legend series toggling, PNG/SVG export, Pivot multi-level collapsible hierarchies, Heatmap/Data Bars, Excel/CSV matrix export, collapsible Field Wells drawer, and compact Home Dashboard card mode.
+  - **Universal Live & Frozen Embeds (`DocumentLiveBlockEngine` + `@memberjunction/ng-artifacts`)**: Built `<mj-artifact-embed-frame>` and `<mj-universal-embed-picker>` wired into MJ Docs (`/embed` + live blocks), MJ Sheets (floating widgets + Saved View live tables), and MJ Slides (16:9 canvas + auto-freeze in Presentation Mode) with HMAC-signed `ViewTypeID + DisplayState` snapshots, viewer-scoped FLS scrubbing, and cycle protection.
+  - **All 7 Remaining ViewTypes (10/10 Registry Coverage) & Unified Gantt**: Registered new `TagCloudViewType` (`<mj-word-cloud>` + drill-down), enabled `Cards` configuration (`SupportsConfiguration: 1`, Magazine/Masonry/Compact + field-role mapping), upgraded Map (floating mode bar, spatial lasso drill-down, geocoding health), Grid (sticky totals footer, conditional formatting, inline quick-add, column pinning, TSV copy), Timeline (unified onto `@memberjunction/ng-gantt` `<mj-gantt-chart>` shared with `bizapps-tasks`, DST-safe drag reschedule, `cursor: pointer`), Calendar (Agenda mode, multi-day spanning bars, `+N more` popover, mini-month, DST-safe drag), and Cluster (convex hulls, semantic labels, 2-sigma outliers, Save Cluster as List).
+  - **Metadata-Driven `MJ: View Types.Configuration` Studio & Overview Previews**: Added `ViewType.Configuration` (`NVARCHAR(MAX) NULL`, `JSONType: ViewTypeConfiguration`, SQL Server + PostgreSQL migrations), upgraded `<mj-view-config-panel>` to support unified metadata-driven tab lists, per-tab pluggable `DriverClass` components, full custom prop-sheet takeover (`PropertySheetMode: 'custom'`), non-destructive ViewType switching, and `RequiresVisibleColumns` validation, and replaced hardcoded Data Explorer Overview card motifs with metadata-driven tokenized SVGs sanitized via strict allowlist `SanitizePreviewSvg`.
+  - **Actions, Just Ask, Query Builder & Docs**: Added `ViewTypeConfigJson` validation to `Create/Update User View`, added `Get View Type Schema` action, extended `PreviewSmartFilter` Just Ask + Query Builder prompts across all 10 ViewTypes, and published `guides/VIEWING_COMPONENTS_API_GUIDE.md` + updated `guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md`.
+
+### Patch Changes
+
+- fa3c8ef: Add Excel-style formula cell/range click-and-drag pointing (including cross-sheet tab switching, `F4` relative/absolute `$` lock cycling, unmatched `(` auto-closing, and dashed range highlight) and fix formula bar / inline editor `Enter`/`Shift+Enter`/`Ctrl+Enter`/`Tab`/`Escape` commit, blur, cell advance, and grid focus handoff in `SpreadsheetArtifactViewerComponent`.
+- ed2e38b: Eliminate SQL Server query compilation spikes, RLS scalar UDF cascades, and redundant client/engine waterfalls when loading conversations and data artifacts:
+  - Parameterize SQL Server small UUID `IN`/`NOT IN` filters using scalar `=`/`<>` (1 UUID) and power-of-2 padded scalar parameter buckets (`2, 4, 8, 16, 32`) instead of `OPENJSON`, preserving `OPENJSON` only above 32 distinct UUIDs, plus reversed comparisons (`'<uuid>' = col`) and `CAST`/`CONVERT` UUID literals.
+  - Gate MSTVF role branches (`fn_mj_rls_user_effective_principals`) behind `RoleMatchExpr` and lazy `CASE WHEN` barrier UDFs so non-member roles short-circuit with zero `#temp` scans, unify Strategy 1 parent wrappers into a single `EXISTS`, promote compact `< 6 SELECT` disjuncts inline within per-entity budgets, and bump `RLS_RULE_HASH_FORMAT_VERSION` to `v9-ss-inline-compact-rolematch`.
+  - Narrow `ConversationEngine` window peripheral reads (`MJ: AI Agent Runs`, `MJ: Conversation Detail Ratings`, `MJ: Conversation Detail Artifacts`, `MJ: Artifact Versions`, `MJ: Artifacts`) to explicit `Fields` with `ResultType: 'simple'`, parallelize independent window/chat/artifact-viewer fetches, and skip redundant full-Content version preloads when scoped `VisibleVersionNumbers` are already supplied.
+
+- 5158cc2: Improve responsive UX across User Views and Data Explorer:
+  - Add CSS container-query responsive toolbar layout (`grid-toolbar`, `entity-viewer`, `workspace-toolbar`) with `white-space: nowrap` and progressive compact breakpoints so grid toolbar buttons and Recycle Bin chips never wrap onto multiple lines at narrow widths.
+  - Redesign `ResourcePermissionsComponent` with a horizontal CSS Grid add-permission bar, filterable User/Role dropdowns, pill badges, a polished empty state, `DirtyChange` tracking, and `try/finally` loading-state cleanup in `SavePermissions()` (fixing `NG0100` in `ngAfterViewInit`).
+  - Polish View Studio tabs (Sorting, Sharing, Properties, Display, and footer Chat-FAB clearance) so `Apply Access Changes` only appears when permission edits are dirty and every tab shares consistent card chrome.
+  - Deduplicate and compact inline `DataArtifactViewerComponent` User View chrome via container queries (`artifact-view`) and `EntityViewerConfig` grid-toolbar overrides, eliminating duplicate Recycle Bin, Refresh, and row-count bars in narrow Chat artifact panes while preserving full labels on wide displays.
+  - Refresh all 10 User Views guide screenshots under a generic demo user account.
+
+- Updated dependencies [d1ee189]
+- Updated dependencies [0d6674c]
+- Updated dependencies [cdbe74b]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [c3d8b49]
+- Updated dependencies [8d98e72]
+- Updated dependencies [a5ca48e]
+- Updated dependencies [583550d]
+- Updated dependencies [8bd7a1d]
+- Updated dependencies [0dff249]
+- Updated dependencies [1084584]
+- Updated dependencies [8032d59]
+- Updated dependencies [dfbd950]
+- Updated dependencies [26f4e93]
+- Updated dependencies [b2d3c8e]
+- Updated dependencies [f1a1e37]
+- Updated dependencies [a49cb28]
+- Updated dependencies [57852d7]
+- Updated dependencies [deac234]
+- Updated dependencies [1ec9030]
+- Updated dependencies [ff4f26e]
+- Updated dependencies [30e7f45]
+- Updated dependencies [c61bb75]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [f683a69]
+- Updated dependencies [e8ca954]
+- Updated dependencies [e566359]
+- Updated dependencies [f06203a]
+- Updated dependencies [d445f8c]
+- Updated dependencies [7ba0ca6]
+- Updated dependencies [c72a3e3]
+- Updated dependencies [8ac2001]
+- Updated dependencies [3d22d7c]
+- Updated dependencies [5623123]
+- Updated dependencies [706e28f]
+- Updated dependencies [ed2e38b]
+- Updated dependencies [0d6674c]
+- Updated dependencies [69ab07b]
+- Updated dependencies [529da2b]
+- Updated dependencies [57852d7]
+- Updated dependencies [20fe755]
+- Updated dependencies [5158cc2]
+- Updated dependencies [57852d7]
+- Updated dependencies [8894a30]
+  - @memberjunction/core@6.3.0-edge.5
+  - @memberjunction/ng-entity-viewer@6.3.0-edge.5
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/core-entities@6.3.0-edge.5
+  - @memberjunction/ng-query-viewer@6.3.0-edge.5
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.5
+  - @memberjunction/ng-base-forms@6.3.0-edge.5
+  - @memberjunction/ng-ui-components@6.3.0-edge.5
+  - @memberjunction/interactive-component-types@6.3.0-edge.5
+  - @memberjunction/ng-react@6.3.0-edge.5
+  - @memberjunction/viewing-core@6.3.0-edge.5
+  - @memberjunction/ng-code-editor@6.3.0-edge.5
+  - @memberjunction/actions-base@6.3.0-edge.5
+  - @memberjunction/ai-core-plus@6.3.0-edge.5
+  - @memberjunction/ng-notifications@6.3.0-edge.5
+  - @memberjunction/ng-base-types@6.3.0-edge.5
+  - @memberjunction/ng-composer@6.3.0-edge.5
+  - @memberjunction/ng-export-service@6.3.0-edge.5
+  - @memberjunction/ng-media-player@6.3.0-edge.5
+  - @memberjunction/ng-shared-generic@6.3.0-edge.5
+  - @memberjunction/ng-trees@6.3.0-edge.5
+  - @memberjunction/excel-addin@6.3.0-edge.5
+  - @memberjunction/ng-markdown@6.3.0-edge.5
+  - @memberjunction/ai-diagrams@6.3.0-edge.5
+  - @memberjunction/video-studio-core@6.3.0-edge.5
+  - @memberjunction/ng-pagination@6.3.0-edge.5
+
+## 6.3.0-edge.4
+
+### Minor Changes
+
+- 0cea10e: Implement Slice 4 core polymorphic RLS cutover and RecordAccessGrant projection across SQL Server and PostgreSQL:
+  - Add computed UUID columns (`LinkedRecordUUID`, `DelegateRecordUUID`, `RecordUUID`), denormalized `CollectionArtifact.ArtifactID`, unified `RecordAccessGrant` backfill, and polymorphic anchor `RecordGrant` cutover across Conversations, Comments, Field Suggestions, Agent Channels, Transcripts, Notetaker Sessions, Artifacts, Collections, Files, and Projects.
+  - Extend `GeneratePolymorphicAttachmentFilter` and `CompileRecordGrantAccessPredicate` with nested attachment branches, multi-hop owner chains, catalog read checks, required readable target gates, LegacyRowFilter target inlining, `mj rls reconcile --verify-anchor-cutover`, and compile-barrier `fn_mj_rls_user_effective_principals` MSTVF app-layer parameter rewriting in `SQLServerDataProvider`.
+  - Add SQL Server and PostgreSQL server-hook/engine cutover, anonymous-user fail-closed guards across SQL and app layers, parameterized key/RLS binding in `GenericDatabaseProvider`, and updated dual-DB RLS integration coverage.
+
+### Patch Changes
+
+- d0fb2e8: Filled `mjButton` labels, and solid status badges and chips, now pass WCAG AA (4.5:1) in both themes at rest, hover and press (MJ#3372). New tokens `--mj-status-on-success`, `--mj-status-on-error` and `--mj-status-on-info` are near-black in both themes, like the existing `--mj-status-on-warning`. They replace `--mj-text-inverse` and literal `white` labels on solid `--mj-status-*` fills; together with brand fills that had a literal white label, 140 rules now use their fill's own on-color. `--mj-brand-on-primary` is now near-black in dark mode, because the dark primary fill gets lighter on hover and press. New `--mj-status-{success,warning,error}-hover` fills make status buttons lighter on hover; 29 hover and press rules that darkened a fill under its label now use the paired hover fill. The stock press no longer composites through `opacity: .9`. ThemeEngine's contrast report checks every button label at 4.5:1 instead of 3:1. A new `check:on-color-pairing` gate rejects a label that is not paired with its solid status or brand fill, in CSS, SCSS, TS styles and `.html` inline styles, including `-hover` fills, gradients and `var()` fallbacks, and a hover that darkens a brand or status fill with `color-mix(..., black)`. Skill chips with a custom color (composer and saved messages) now pick a white or near-black label from the fill's luminance through the new ThemeEngine helper `ReadableLabelOnFill` and `ResolveSkillChipColors` in `ng-composer`. The `MJDialogService` danger button has a hover fill. `BuildContrastReport` skips the new pairs when a partial token map does not carry them, instead of throwing.
+- Updated dependencies [7df23fc]
+- Updated dependencies [5ef6e11]
+- Updated dependencies [7bbef32]
+- Updated dependencies [662eb16]
+- Updated dependencies [5a7e203]
+- Updated dependencies [b1d94ee]
+- Updated dependencies [2206a9d]
+- Updated dependencies [e0a9b18]
+- Updated dependencies [89d161b]
+- Updated dependencies [63a0a01]
+- Updated dependencies [44c3aa4]
+- Updated dependencies [2ae81c7]
+- Updated dependencies [d9e5bb0]
+- Updated dependencies [432accc]
+- Updated dependencies [029bb81]
+- Updated dependencies [8600c9c]
+- Updated dependencies [24fdcd5]
+- Updated dependencies [1b0908b]
+- Updated dependencies [0d74614]
+- Updated dependencies [27ecc39]
+- Updated dependencies [e75d0be]
+- Updated dependencies [825c48c]
+- Updated dependencies [9ccfb50]
+- Updated dependencies [bed927d]
+- Updated dependencies [f7bacaf]
+- Updated dependencies [9c7c6f9]
+- Updated dependencies [8d49a6c]
+- Updated dependencies [8953400]
+- Updated dependencies [879b310]
+- Updated dependencies [b09a7c5]
+- Updated dependencies [05b3c73]
+- Updated dependencies [23f0b1d]
+- Updated dependencies [dbba158]
+- Updated dependencies [8092e61]
+- Updated dependencies [67d5c39]
+- Updated dependencies [6e30e7a]
+- Updated dependencies [2226ab6]
+- Updated dependencies [eb9ec88]
+- Updated dependencies [480934f]
+- Updated dependencies [c42ab64]
+- Updated dependencies [1cab9bb]
+- Updated dependencies [145b3d3]
+- Updated dependencies [5dbb9bf]
+- Updated dependencies [d0fb2e8]
+- Updated dependencies [e384333]
+- Updated dependencies [b122654]
+- Updated dependencies [d764d60]
+- Updated dependencies [5553c61]
+- Updated dependencies [87241a9]
+- Updated dependencies [6c35549]
+- Updated dependencies [b770f6c]
+- Updated dependencies [7b42200]
+- Updated dependencies [7394157]
+- Updated dependencies [8a333a1]
+- Updated dependencies [6f3880c]
+- Updated dependencies [01848f5]
+- Updated dependencies [41f9a49]
+- Updated dependencies [1aa7a89]
+- Updated dependencies [31b3b9c]
+- Updated dependencies [a337cd9]
+- Updated dependencies [2e2c80e]
+- Updated dependencies [14efaa9]
+- Updated dependencies [7bbc70e]
+- Updated dependencies [a6ae336]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [de0e568]
+- Updated dependencies [f0e2e42]
+- Updated dependencies [312ea76]
+- Updated dependencies [1b9337e]
+- Updated dependencies [f208eb1]
+- Updated dependencies [a02f882]
+- Updated dependencies [311bca9]
+- Updated dependencies [4200141]
+- Updated dependencies [8e8b713]
+- Updated dependencies [8b89d4c]
+- Updated dependencies [f97a902]
+- Updated dependencies [590017c]
+- Updated dependencies [35a7a9b]
+- Updated dependencies [cb62cb6]
+- Updated dependencies [68b4778]
+- Updated dependencies [f0cea80]
+- Updated dependencies [8755efd]
+- Updated dependencies [b063e05]
+- Updated dependencies [10e23d3]
+- Updated dependencies [e7dcc1d]
+- Updated dependencies [611f4a4]
+- Updated dependencies [8d1a878]
+- Updated dependencies [c8d0121]
+- Updated dependencies [9745fa2]
+- Updated dependencies [25291eb]
+- Updated dependencies [8713092]
+- Updated dependencies [272c84c]
+- Updated dependencies [29f39b5]
+- Updated dependencies [569a39a]
+- Updated dependencies [eed908a]
+- Updated dependencies [4ba07bc]
+- Updated dependencies [7f8082b]
+- Updated dependencies [286b142]
+- Updated dependencies [35eb436]
+- Updated dependencies [aec9c43]
+- Updated dependencies [0cea10e]
+- Updated dependencies [d2c20d6]
+- Updated dependencies [33cdef4]
+- Updated dependencies [f58e880]
+- Updated dependencies [87c7784]
+- Updated dependencies [7ae044e]
+- Updated dependencies [b9cb4a1]
+- Updated dependencies [b3f7d63]
+- Updated dependencies [f4d0a03]
+- Updated dependencies [bf49056]
+- Updated dependencies [3ffb4e4]
+- Updated dependencies [93c92f6]
+- Updated dependencies [4abeff5]
+  - @memberjunction/core@6.3.0-edge.4
+  - @memberjunction/core-entities@6.3.0-edge.4
+  - @memberjunction/ai-core-plus@6.3.0-edge.4
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.4
+  - @memberjunction/ng-base-forms@6.3.0-edge.4
+  - @memberjunction/ng-ui-components@6.3.0-edge.4
+  - @memberjunction/ng-composer@6.3.0-edge.4
+  - @memberjunction/ng-shared-generic@6.3.0-edge.4
+  - @memberjunction/ng-markdown@6.3.0-edge.4
+  - @memberjunction/video-studio-core@6.3.0-edge.4
+  - @memberjunction/actions-base@6.3.0-edge.4
+  - @memberjunction/ng-base-types@6.3.0-edge.4
+  - @memberjunction/ng-code-editor@6.3.0-edge.4
+  - @memberjunction/ng-export-service@6.3.0-edge.4
+  - @memberjunction/ng-media-player@6.3.0-edge.4
+  - @memberjunction/ng-notifications@6.3.0-edge.4
+  - @memberjunction/ng-query-viewer@6.3.0-edge.4
+  - @memberjunction/ng-react@6.3.0-edge.4
+  - @memberjunction/ng-trees@6.3.0-edge.4
+  - @memberjunction/interactive-component-types@6.3.0-edge.4
+  - @memberjunction/excel-addin@6.3.0-edge.4
+  - @memberjunction/ai-diagrams@6.3.0-edge.4
+  - @memberjunction/ng-pagination@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+
+## 6.3.0-edge.3
+
+### Minor Changes
+
+- 77de7d0: Add the `[__mj].[RecordArtifact]` polymorphic join table (SQL Server + deterministic PostgreSQL parity), register `EntityIDFieldName='EntityID'` on `MJ: Record Artifacts.RecordID`, update `spDeleteEntityWithCoreDependencies`, generate `MJRecordArtifactEntity` with synchronized server resolvers, Explorer form registrations, and bootstrap class-registration manifests, add default entity-level Read/Update permission delegation fallback and batched `DelegateEntityID` permission filtering (`FilterArtifactsByPermissionBatch` / `FilterReadableArtifactIDsBatch`) in `ArtifactPermissionEngine`, add `PromoteNoteToArtifact` / `LinkArtifactToRecord` in `@memberjunction/core-entities`, add the `DocRecordLink` ↔ `MessageCitation` / `MJ: Artifact Uses` citation unification bridge (`doc-citation-bridge.ts`) in `@memberjunction/ai-core-plus`, and add reusable `@memberjunction/ng-artifacts` primitives (`MJArtifactSlideoverService`, `<mj-artifact-slideover>`, `<mj-record-docs-list>`, and `<mj-embedded-doc-panel Mode="compact" | "full">`).
+
+### Patch Changes
+
+- 2e5ff2f: Emit `DraftContentChanged` from `MarkdownArtifactViewerComponent` on local markdown and `contenteditable` DOM edits, flush pending viewer edits before working-state autosave and explicit version saves in `MJEmbeddedDocPanelComponent`, disable `Save Version` when no changes are pending, and surface server autosave failures cleanly instead of reporting a synced draft.
+- be86b49: Upgrade MJ Docs with shared document design presets, paginated layout, atomic agent batch/preflight tools, and lossless `.docx` Track Changes, Comments, and `:::mj-block` round-trip, and fix overflow-menu clipping across Docs, Sheets, and Slides:
+  - **Shared Document Design Presets & Paginated Sheet View (`@memberjunction/core-entities`, `@memberjunction/ng-artifacts`)**: Added five presets (`modern-clean`, `executive-memo`, `technical-spec`, `client-proposal`, `editorial`) shared across canvas, `.docx`, and PDF print via YAML frontmatter (`designPreset`, `pageSize`, `orientation`, `watermark`, `runningHeader`, `runningFooter`), hidden raw frontmatter prose on canvas/print, added `Cmd/Ctrl+K` design/layout/export commands, and added a 28px status footer with a clickable Words / Characters / Characters (no spaces) cycler persisted via `UserInfoEngine`.
+  - **Agent Document Tool Ergonomics (`@memberjunction/ai-agents`)**: Added `get_design_options`, `set_design_preset`, `export_preflight`, and atomic `batch` (transactional rollback, nested-batch guard, revision-hash & lock checks) to `DocumentToolLibrary`, registered `set_design_preset` and `batch` in `MUTATING_ARTIFACT_TOOL_NAMES`, and added a hostile-parameter fuzz test suite.
+  - **Pragmatic `.docx` Interop & Export Studio (`@memberjunction/ng-artifacts`)**: Added zip-bomb-bounded OOXML inspection (`docProps/custom.xml`, native Word Track Changes `<w:ins>`/`<w:del>`, Margin Comments `word/comments.xml`, fidelity counters), preset-styled Clean vs. Markup `.docx` & PDF export, lossless `:::mj-block` and preset rehydration on `.docx` re-import with an Import Fidelity Banner, and a native `<dialog closedby="any">` Export & Preflight Studio with wide-table quick-fix and strict preflight mode.
+  - **Docs, Sheets & Slides Overflow Menu Clipping Fix (`@memberjunction/ng-artifacts`)**: Rendered `.mj-docs-more-menu`, `.mj-sheets-more-menu`, and `.mj-slides-more-menu` outside their `overflow-x: auto` toolbars at `z-index: 200` so the `...` Tools & View menu always floats cleanly above content.
+
+- Updated dependencies [574531f]
+- Updated dependencies [a7b17a7]
+- Updated dependencies [00cb061]
+- Updated dependencies [746f69d]
+- Updated dependencies [1be3deb]
+- Updated dependencies [f1c190c]
+- Updated dependencies [bed80a1]
+- Updated dependencies [e7a45da]
+- Updated dependencies [0dafd1c]
+- Updated dependencies [3a1d657]
+- Updated dependencies [66c73a9]
+- Updated dependencies [3d45d8d]
+- Updated dependencies [c1bcf3e]
+- Updated dependencies [27fb947]
+- Updated dependencies [082de8a]
+- Updated dependencies [c0a0ef2]
+- Updated dependencies [ee1eeae]
+- Updated dependencies [313d7a2]
+- Updated dependencies [8b16556]
+- Updated dependencies [0c36252]
+- Updated dependencies [290aa17]
+- Updated dependencies [a944b44]
+- Updated dependencies [bd20bab]
+- Updated dependencies [77de7d0]
+- Updated dependencies [be86b49]
+- Updated dependencies [5e2a660]
+- Updated dependencies [ac297da]
+- Updated dependencies [f386d68]
+- Updated dependencies [b7c0b8d]
+- Updated dependencies [35d99bb]
+- Updated dependencies [5f12dcd]
+- Updated dependencies [b628e28]
+- Updated dependencies [44fb6a6]
+- Updated dependencies [71817de]
+- Updated dependencies [497b754]
+- Updated dependencies [619fbbd]
+- Updated dependencies [005b4e6]
+- Updated dependencies [09041a8]
+  - @memberjunction/core-entities@6.3.0-edge.3
+  - @memberjunction/ai-core-plus@6.3.0-edge.3
+  - @memberjunction/core@6.3.0-edge.3
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/actions-base@6.3.0-edge.3
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.3
+  - @memberjunction/ng-notifications@6.3.0-edge.3
+  - @memberjunction/interactive-component-types@6.3.0-edge.3
+  - @memberjunction/ng-react@6.3.0-edge.3
+  - @memberjunction/ng-base-forms@6.3.0-edge.3
+  - @memberjunction/ng-base-types@6.3.0-edge.3
+  - @memberjunction/ng-code-editor@6.3.0-edge.3
+  - @memberjunction/ng-query-viewer@6.3.0-edge.3
+  - @memberjunction/ng-shared-generic@6.3.0-edge.3
+  - @memberjunction/ng-trees@6.3.0-edge.3
+  - @memberjunction/ng-composer@6.3.0-edge.3
+  - @memberjunction/ng-export-service@6.3.0-edge.3
+  - @memberjunction/ng-media-player@6.3.0-edge.3
+  - @memberjunction/excel-addin@6.3.0-edge.3
+  - @memberjunction/ng-markdown@6.3.0-edge.3
+  - @memberjunction/ng-ui-components@6.3.0-edge.3
+  - @memberjunction/ai-diagrams@6.3.0-edge.3
+  - @memberjunction/video-studio-core@6.3.0-edge.3
+  - @memberjunction/ng-pagination@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Minor Changes

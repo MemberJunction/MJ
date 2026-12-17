@@ -1166,5 +1166,85 @@
       "lastModified": "2026-11-24T20:26:51.698Z",
       "checksum": "20853dc5641158aa9d95bc3158818f6bc7523007698f31ca33a79ab324e507a9"
     }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Live",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Puck",
+      "Sequence": 1,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "7D116910-CC9B-4E19-8FD2-9901F4665A3D"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:32.227Z",
+      "checksum": "04d4be9d432ea0a2a55d9542d0dcee528150e25a2fb6e7f8b3dac3b2d9b2f4a7"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Live",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Charon",
+      "Sequence": 2,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "3A7BDA3A-55DC-4D90-B063-36AB4A26A6F0"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:32.237Z",
+      "checksum": "ab855a520e825026d6fa0a1e3ab507f459673cfd1c75b3ea1182f7adb242710d"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Live",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Kore",
+      "Sequence": 3,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "19190EFC-A2D4-486A-BA46-BC5CE6C8C7AA"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:32.247Z",
+      "checksum": "be61595421220f817702f368e8743d488bd80b36bede53b391bb94aa1d251f65"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Live",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Fenrir",
+      "Sequence": 4,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "CB551D64-C78E-4E9D-A760-5E08B8713A8F"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:32.256Z",
+      "checksum": "b472ffd27994728c39e8135737890b35eca86ff0c09ed828c5a83cf0c7b4cde0"
+    }
+  },
+  {
+    "fields": {
+      "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Live",
+      "PersonaID": "@lookup:MJ: AI Personas.Name=Aoede",
+      "Sequence": 5,
+      "IsSupported": true
+    },
+    "relatedEntities": {},
+    "primaryKey": {
+      "ID": "1C5E9A59-0EF2-44B9-9CF3-82273B5F06EB"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:32.265Z",
+      "checksum": "a59ec105381d39da4d9ba7af478b8d9d81f4e7bf2a30718c30f82171ff660a48"
+    }
   }
 ]

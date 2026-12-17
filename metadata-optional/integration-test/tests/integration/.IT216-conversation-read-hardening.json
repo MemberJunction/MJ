@@ -1,0 +1,28 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT216 - Conversation Read Authorization",
+    "Description": "Verifies per-user conversation read authorization across Conversation Details, child entities, feedback queries, single-record loads, count/paging results, role permissions and Support & Compliance audit logging, mention gating, anchored thread write rules, and caller-SQL session-mutator refusal.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All 9 CRH1-CRH9 checks pass on SQL Server and PostgreSQL."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "conversation-read-hardening"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "7C94B2D0-8E4F-4A13-9F21-6C8E3D5B2A19"
+  },
+  "sync": {
+    "lastModified": "2026-12-02T16:25:53.888Z",
+    "checksum": "01f5c15e974d45bae3150196c3cd4febeb8c0f1f8e4fd336ecd3adfae433b186"
+  }
+}

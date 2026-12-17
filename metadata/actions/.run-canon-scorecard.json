@@ -1,0 +1,170 @@
+[
+  {
+    "fields": {
+      "Name": "Run Canon Scorecard",
+      "Description": "Computes and persists the U6 Canon Scorecard (Wave 7 Slice 7.1 / Decisions D47, D50, D67, A55-A57, A62, A68) for one named graph or all active Canon graphs the caller has Read permission on. Persists MJ: Graph Scorecard Runs and MJ: Graph Scorecard Measures only for privileged callers (System, Owner, Graph Admin, or graph Approve holders); read-only callers receive a non-persisted caller-scoped report. External D50 measures (answer eval, load test, visibility leaks) remain null unless supplied programmatically.",
+      "DriverClass": "Run Canon Scorecard",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-gauge-high",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional name or ID of an active graph to score. When omitted, scores all active Canon graphs the caller can Read.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E17A4B90-7C11-4F2A-8B53-1D6E9F0A2C11"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:52.702Z",
+            "checksum": "6258bbd08e1c1d6290e618352403f3ebdeaf73d2f96e609b947472ae2ef269c7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WindowDays",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Trailing lookback window in days for usage, proposals, and gap alerts (default 30).",
+            "IsRequired": false,
+            "DefaultValue": "30"
+          },
+          "primaryKey": {
+            "ID": "E17A4B90-7C11-4F2A-8B53-1D6E9F0A2C12"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:52.711Z",
+            "checksum": "ff2361508887f0e731b38ddf8ecab6551cc2334846e695352b2ba813a274a33f"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PersistRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Whether to persist MJ: Graph Scorecard Runs and MJ: Graph Scorecard Measures rows (default true; requires System, Owner, Graph Admin, or graph Approve permission).",
+            "IsRequired": false,
+            "DefaultValue": "true"
+          },
+          "primaryKey": {
+            "ID": "E17A4B90-7C11-4F2A-8B53-1D6E9F0A2C13"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:52.724Z",
+            "checksum": "52ec0c0357e6a4196f86930311424b6cdce0178ac09b9b0b9fade80c59372c5f"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ScheduledJobRunID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Scheduled Job Runs ID to link onto persisted scorecard run rows.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E17A4B90-7C11-4F2A-8B53-1D6E9F0A2C17"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:52.733Z",
+            "checksum": "aecf5147d68b928ffecfb8a751a551d980c1a90fb17d2b40661712202570c8c6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExtractionEvaluationRunID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional explicit MJ: Graph Extraction Evaluation Runs ID to link onto the scorecard run (must belong to the same graph or be corpus-wide per A62).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E17A4B90-7C11-4F2A-8B53-1D6E9F0A2C18"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:52.745Z",
+            "checksum": "990fafc3f3af247ef9d54aec71f4b4260dcc076ae38c8c742ffa2286f47f671f"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphsScoredCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of active graphs scored during this invocation.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E17A4B90-7C11-4F2A-8B53-1D6E9F0A2C14"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:52.759Z",
+            "checksum": "bc29003b28eb3f9fcb60c221c2d43df61591a979895a114b719f93c64d227aa3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ScorecardsJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON array of per-graph Canon scorecard reports.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E17A4B90-7C11-4F2A-8B53-1D6E9F0A2C15"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:52.771Z",
+            "checksum": "ecfddc92cdcdaf10c6c12820780c6c0c979668592d725a51b28f33764f42190b"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FleetSummaryJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Read-time fleet summary JSON aggregated strictly across graphs the caller has Read permission on (A56).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E17A4B90-7C11-4F2A-8B53-1D6E9F0A2C16"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:52.784Z",
+            "checksum": "0f522fb529941f74f6d36feb522a4f4fe91bc85f43231196e9e6c6abc94576d1"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "E17A4B90-7C11-4F2A-8B53-1D6E9F0A2C10"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:52.692Z",
+      "checksum": "bd3289358451c84ca66bc5b44a47c72bed852c46b72cfcf5e3cf40be77e6c690"
+    }
+  }
+]

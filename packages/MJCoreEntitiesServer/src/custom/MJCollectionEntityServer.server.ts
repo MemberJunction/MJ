@@ -18,7 +18,6 @@ import {
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
-    EscapeSQLString,
     IsValidUUID,
     NormalizeUUID,
     RegisterClass,
@@ -27,6 +26,7 @@ import {
 import {
     BuildSqlCollectionReadablePredicateAsync,
     ChunkUuidList,
+    COLLECTIONS_NATIVE_RLS_BYPASS_GATE,
     EmptyPostRunViewResult,
     EnsureHooksRegistered,
     ExtractSingleUuidFieldFromFilter,
@@ -110,7 +110,8 @@ export const CollectionPreRunViewHook: PreRunViewHook = async (
                     prov,
                     user,
                     { precomputedCollectionCache: collectionCache }
-                )
+                ),
+            NativeRlsBypassGate: COLLECTIONS_NATIVE_RLS_BYPASS_GATE
         },
         contextUser,
         provider
@@ -131,7 +132,8 @@ export const CollectionPostRunViewHook: PostRunViewHook = async (
         GetGlobalWeakSet(GLOBAL_KEY_INTERNAL_PARAMS),
         GetGlobalOriginalFieldsMap(GLOBAL_KEY_ORIGINAL_FIELDS),
         contextUser,
-        provider
+        provider,
+        COLLECTIONS_NATIVE_RLS_BYPASS_GATE
     );
     if (bypass) {
         sqlScopedSet.delete(params);
@@ -250,7 +252,8 @@ async function isActorOwnerInAncestry(
 
         const colParams: RunViewParams = {
             EntityName: ENTITY_NAME,
-            ExtraFilter: `ID='${EscapeSQLString(currentId)}'`,
+            ExtraFilter: 'ID=@id',
+            Parameters: { id: currentId },
             Fields: ['ID', 'OwnerID', 'ParentID'],
             MaxRows: 1,
             SkipTotalRowCount: true,
@@ -317,7 +320,8 @@ async function verifyParentAndComputeMaxGrants(
 
         const colParams: RunViewParams = {
             EntityName: ENTITY_NAME,
-            ExtraFilter: `ID='${EscapeSQLString(currentId)}'`,
+            ExtraFilter: 'ID=@id',
+            Parameters: { id: currentId },
             Fields: ['ID', 'OwnerID', 'ParentID'],
             MaxRows: 1,
             SkipTotalRowCount: true,
@@ -357,10 +361,10 @@ async function verifyParentAndComputeMaxGrants(
 
     const maxGrants: CollectionMaxGrants = { CanEdit: false, CanDelete: false, CanShare: false };
     for (const chunk of ChunkUuidList(chainIds, IN_CLAUSE_CHUNK)) {
-        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
         const permParams: RunViewParams = {
             EntityName: 'MJ: Collection Permissions',
-            ExtraFilter: `CollectionID IN (${inList})`,
+            ExtraFilter: 'CollectionID IN (@collectionIds)',
+            Parameters: { collectionIds: chunk },
             Fields: ['CollectionID', 'CanEdit', 'CanDelete', 'CanShare'],
             SkipTotalRowCount: true,
             ResultType: 'simple'
@@ -402,10 +406,10 @@ async function collectDescendantArtifactIdsForCollection(
     for (let depth = 0; depth < MAX_ANCESTRY_DEPTH && frontier.length > 0; depth++) {
         const nextFrontier: string[] = [];
         for (const chunk of ChunkUuidList(frontier, IN_CLAUSE_CHUNK)) {
-            const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
             const childParams: RunViewParams = {
                 EntityName: ENTITY_NAME,
-                ExtraFilter: `ParentID IN (${inList})`,
+                ExtraFilter: 'ParentID IN (@parentIds)',
+                Parameters: { parentIds: chunk },
                 Fields: ['ID'],
                 SkipTotalRowCount: true,
                 ResultType: 'simple'
@@ -433,10 +437,10 @@ async function collectDescendantArtifactIdsForCollection(
     const versionIds: string[] = [];
     const seenVersions = new Set<string>();
     for (const chunk of ChunkUuidList(collectionIds, IN_CLAUSE_CHUNK)) {
-        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
         const linkParams: RunViewParams = {
             EntityName: 'MJ: Collection Artifacts',
-            ExtraFilter: `CollectionID IN (${inList})`,
+            ExtraFilter: 'CollectionID IN (@collectionIds)',
+            Parameters: { collectionIds: chunk },
             Fields: ['ArtifactVersionID'],
             SkipTotalRowCount: true,
             ResultType: 'simple'
@@ -464,10 +468,10 @@ async function collectDescendantArtifactIdsForCollection(
     const artifactIds: string[] = [];
     const seenArtifacts = new Set<string>();
     for (const chunk of ChunkUuidList(versionIds, IN_CLAUSE_CHUNK)) {
-        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
         const verParams: RunViewParams = {
             EntityName: 'MJ: Artifact Versions',
-            ExtraFilter: `ID IN (${inList})`,
+            ExtraFilter: 'ID IN (@ids)',
+            Parameters: { ids: chunk },
             Fields: ['ID', 'ArtifactID'],
             SkipTotalRowCount: true,
             ResultType: 'simple'

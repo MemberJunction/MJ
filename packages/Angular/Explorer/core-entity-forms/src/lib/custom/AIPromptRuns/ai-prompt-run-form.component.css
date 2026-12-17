@@ -455,7 +455,7 @@
 
 .panel-badge.error {
     background: var(--mj-status-error);
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-error);
 }
 
 .panel-count {
@@ -912,7 +912,7 @@ mj-accordion-panel {
     margin-top: 8px;
     padding: 2px 8px;
     background: var(--mj-status-error);
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-error);
     border-radius: 12px;
     font-size: 0.75em;
     font-weight: 500;
@@ -1042,7 +1042,7 @@ mj-accordion-panel {
 /* Panel badge styles */
 .panel-badge.success {
     background: var(--mj-status-success);
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-success);
 }
 
 /* Full-screen overlay */

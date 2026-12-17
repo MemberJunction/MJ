@@ -245,4 +245,23 @@ describe("ExecuteAgentAction — inside an agent run, the nested run keeps the c
     it('does not declare audience support: the engine refuses it under an audience before it runs', () => {
         expect((new ExecuteAgentAction() as unknown as { SupportsAudience?: boolean }).SupportsAudience).not.toBe(true);
     });
+
+    it('refuses Disabled agents with AGENT_NOT_ACTIVE without starting an AgentRun', async () => {
+        agents.length = 0;
+        agents.push({
+            ID: '6C350E8D-5005-43C5-968C-D535202192CC',
+            Name: 'Betty',
+            ParentID: null,
+            ExposeAsAction: true,
+            Status: 'Disabled',
+        });
+
+        const r = await run(new ExecuteAgentAction(), {
+            Params: [{ Name: 'AgentName', Type: 'Input', Value: 'Betty' }] as Param[],
+            ContextUser: { ID: 'u-1' },
+        });
+
+        expect(r).toMatchObject({ Success: false, ResultCode: 'AGENT_NOT_ACTIVE' });
+        expect(runAgentMock).not.toHaveBeenCalled();
+    });
 });

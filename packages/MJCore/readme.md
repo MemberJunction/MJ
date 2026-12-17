@@ -2174,6 +2174,11 @@ For detailed guides on specific topics, see the [docs/](./docs/) folder:
 - **`ComputeRRF(rankedLists, k?)`** — Reciprocal Rank Fusion for combining ranked result lists from different retrieval methods. Score-scale independent — works on ordinal position, making it ideal for fusing vector similarity results with full-text search results. Located in `@memberjunction/core` (exported from `src/generic/scoring/ReciprocalRankFusion.ts`).
 - **`ScoredCandidate`** — Interface for RRF input/output: `{ ID: string, Score: number, Metadata?: Record<string, unknown> }`
 
+### Form Chrome Configuration (`entityConfiguration.ts`)
+
+- **`DEFAULT_AUTO_LEFT_NAV_AT = 2`** — Default threshold of non-More first-class rail groups at which `'auto'` form layout switches from `'accordion'` to `'left-nav'` (`ResolveFormLayout`). Single-section entities with collapsed `More` items (`Details + More`, 1 non-More group) remain `'accordion'`.
+- **`IEntityFormConfiguration.DefaultWidthMode`** — Optional `'centered' | 'full-width'` default content width mode configured under `Entity.Configuration.UI.Form.DefaultWidthMode` (consumed by `BaseFormComponent` and `<mj-record-form-container>` when the user has not persisted an explicit width preference via `UserInfoEngine`).
+
 ## Support
 
 For support, documentation, and examples, visit [MemberJunction.com](https://www.memberjunction.com).

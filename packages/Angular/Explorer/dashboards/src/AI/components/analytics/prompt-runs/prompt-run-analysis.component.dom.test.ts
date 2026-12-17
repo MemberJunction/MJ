@@ -4,6 +4,7 @@ import { RunViewParams } from '@memberjunction/core';
 import type { MJAIPromptRunEntity } from '@memberjunction/core-entities';
 import { createFakeProvider, useFakeGlobalProvider, query, queryAll, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import { MJClickableDirective, MJViewToggleComponent } from '@memberjunction/ng-ui-components';
+import { MJBadgeComponent, MJCardComponent, MJSurfaceComponent } from '@memberjunction/ui-primitives-core/angular';
 import { AnalyticsPromptRunsComponent } from './prompt-run-analysis.component';
 
 /**
@@ -32,7 +33,7 @@ const RUNS: PromptRunFixture[] = [
 async function render(rows: unknown[], usageRows: unknown[] = []): Promise<ComponentFixture<AnalyticsPromptRunsComponent>> {
   TestBed.configureTestingModule({
     declarations: [AnalyticsPromptRunsComponent],
-    imports: [StubLoadingComponent, StubEmptyStateComponent, MJViewToggleComponent, MJClickableDirective],
+    imports: [StubLoadingComponent, StubEmptyStateComponent, MJViewToggleComponent, MJClickableDirective, MJSurfaceComponent, MJCardComponent, MJBadgeComponent],
   });
   const fixture = TestBed.createComponent(AnalyticsPromptRunsComponent);
   fixture.componentRef.setInput('Provider', createFakeProvider({ runViewResults: (_p: RunViewParams) => rows, RunQueryResults: usageRows }));

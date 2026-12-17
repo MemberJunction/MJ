@@ -29,6 +29,18 @@ export interface ExternalLibraryConfig {
 
   /** Optional CDN URL for library CSS */
   cdnCssUrl?: string;
+
+  /** Optional Subresource Integrity hash (sha256-/sha384-/sha512-) for Gate G10 verification */
+  integrity?: string;
+
+  /** Optional crossorigin mode required when SRI integrity verification is active */
+  crossOrigin?: 'anonymous' | 'use-credentials';
+
+  /** Marks legacy/pruned libraries without breaking existing consumers */
+  deprecated?: boolean;
+
+  /** Guidance message explaining why the library is deprecated and what replaces it */
+  deprecationMessage?: string;
   
   /** Library description */
   description: string;

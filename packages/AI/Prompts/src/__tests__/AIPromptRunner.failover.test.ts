@@ -108,7 +108,7 @@ vi.mock('@memberjunction/credentials', async (importOriginal) => {
 import { AIPromptRunner } from '../AIPromptRunner';
 import { GetToolCallingMode } from '../nativeToolCallingGate';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { MJGlobal } from '@memberjunction/global';
+import { StubLLMCreation } from './__fixtures__/llm-class-factory';
 import type { ChatResult, AIPromptConfiguration } from '@memberjunction/ai'; // real types — the mock only replaces GetAIAPIKey
 import { TestLLM, makeFailedChatResult } from '@memberjunction/unit-testing';
 import { buildRealisticCatalog, DEFAULT_CONFIGURED_DRIVERS, MODEL_TYPE, VENDOR, makeModel, makeModelVendor, type AICatalog } from './__fixtures__/ai-metadata.fixtures';
@@ -219,6 +219,7 @@ class FakePromptRun {
   public Inserted: Record<string, unknown> = {};
   [k: string]: unknown;
   NewRecord(): boolean { this.ID = `pr-${++prSeq}`; return true; }
+  GetFieldByName(): null { return null; }
   async Save(): Promise<boolean> {
     this.saveCount++;
     const sent = this.fields();
@@ -288,7 +289,7 @@ beforeEach(() => {
   testLLM.Reset(); lastPromptRun = null; FakePromptRun.InsertDelayMS = 0;
   loadCatalog(buildRealisticCatalog(), [...DEFAULT_CONFIGURED_DRIVERS, ...DIRECT_DRIVE_DRIVERS]);
   vi.spyOn(AIEngineBase.Instance, 'EnsureLoaded').mockResolvedValue(undefined as never);
-  vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation(() => testLLM as never);
+  StubLLMCreation(testLLM);
   runner = new AIPromptRunner();
 });
 
@@ -1132,6 +1133,20 @@ describe('ExecutePrompt — caller cancellation stops failover', () => {
 
     expect(result.success).toBe(true);
     expect(result.result).toBe('answered after the timeout');
+    expect(testLLM.CalledModels).toHaveLength(2);
+  });
+
+  it('fails over to the next candidate when the primary model returns empty text (even in Warn mode)', async () => {
+    testLLM.Script(
+      { kind: 'succeed', content: '' },
+      { kind: 'succeed', content: 'recovered on failover model' },
+    );
+    const result = await runner.ExecutePrompt(
+      makeE2EParams(makeE2EPrompt({ FailoverStrategy: 'NextBestModel', ValidationBehavior: 'Warn', MaxRetries: 0 })) as never
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.result).toBe('recovered on failover model');
     expect(testLLM.CalledModels).toHaveLength(2);
   });
 });

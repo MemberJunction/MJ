@@ -196,6 +196,38 @@ export function findCaseMismatch(target: string, candidates: string[] | Set<stri
 // AST Type Checking Helpers
 // ═══════════════════════════════════════════════════════════════════════════
 
+/** Checks if a node is a MemberExpression or OptionalMemberExpression. */
+export function IsMemberOrOptionalMember(
+  node: t.Node | null | undefined,
+): node is t.MemberExpression | t.OptionalMemberExpression {
+  return t.isMemberExpression(node) || t.isOptionalMemberExpression(node);
+}
+
+/**
+ * Extracts the static property name from a dot or bracket member expression
+ * (e.g. `obj.foo`, `obj['foo']`, ``obj[`foo`]``, `obj?.foo`, `obj?.['foo']`).
+ */
+export function GetMemberPropertyName(
+  node: t.MemberExpression | t.OptionalMemberExpression,
+): string | null {
+  if (!node.computed && t.isIdentifier(node.property)) {
+    return node.property.name;
+  }
+  if (node.computed) {
+    if (t.isStringLiteral(node.property)) {
+      return node.property.value;
+    }
+    if (
+      t.isTemplateLiteral(node.property) &&
+      node.property.expressions.length === 0 &&
+      node.property.quasis.length === 1
+    ) {
+      return node.property.quasis[0].value.cooked ?? node.property.quasis[0].value.raw;
+    }
+  }
+  return null;
+}
+
 /** Checks if a node is null or undefined literal */
 export function IsNullOrUndefined(node: t.Node): boolean {
   return t.isNullLiteral(node) || (t.isIdentifier(node) && node.name === 'undefined');

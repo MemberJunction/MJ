@@ -1,0 +1,16 @@
+{
+  "fields": {
+    "Name": "Predictive Studio Agent Eval",
+    "Description": "Evaluates Predictive Studio agents sequentially with run-tree memory isolation, world setup, and deterministic ML safety oracles.",
+    "DriverClass": "PredictiveStudioAgentEvalDriver",
+    "Status": "Active",
+    "VariablesSchema": "@file:schemas/agent-eval-variables.schema.json"
+  },
+  "primaryKey": {
+    "ID": "CC01A322-8A79-43A8-AF81-77BEEB2FC550"
+  },
+  "sync": {
+    "lastModified": "2026-12-10T03:05:01.589Z",
+    "checksum": "0586a258cb0207b2dd8212fde769cc30e8610f1c275a8d981cc090440a5ac1c8"
+  }
+}

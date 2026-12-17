@@ -29,6 +29,7 @@ import {
     MJDialogActionsComponent,
     MJButtonDirective
 } from '@memberjunction/ng-ui-components';
+import { MJBadgeComponent, MJCardComponent } from '@memberjunction/ui-primitives-core/angular';
 
 // Main Component
 import { DashboardViewerComponent } from './dashboard-viewer/dashboard-viewer.component';
@@ -125,7 +126,9 @@ import { DashboardCardComponent } from './dashboard-card/dashboard-card.componen
         MJAccordionModule,
         MJDialogComponent,
         MJDialogActionsComponent,
-        MJButtonDirective
+        MJButtonDirective,
+        MJBadgeComponent,
+        MJCardComponent
     ],
     exports: [
         // Main Component

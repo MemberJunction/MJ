@@ -470,6 +470,7 @@ fine; having neither is not.
 | `packages/Angular/Generic/trees` | L1 | A clean `Before*`/`After*` event module (`events/tree-events.ts`) with tests. |
 | `packages/Angular/Generic/entity-viewer` | L2 | Data-reading widget done right — `ProviderToUse` throughout, grid events as cancelable pairs. |
 | `packages/Angular/Generic/task-graph-editor` | L1 + L2 | Run view is paint-only; `<mj-task-graph-debugger>` is the session-owning wrap (`RouteOperation` + frames) so Explorer Runs and the test harness stay zero-code. |
+| `packages/Angular/Generic/dashboard-viewer` | L2 | Unified 1-Platform / 2-Canvas dashboard viewer (`Card Grid` + `Golden Layout`), all 5 part runtimes (`View`, `Query`, `Artifact`, `WebURL`, `Component` compiled + runtime via `DriverClass` + `ClassFactory.GetRegistrationAsync`), `<mj-dashboard-part-dialog>` (`PartInputsEditor`), and `<mj-dashboard-properties-dialog>` — zero Router/Explorer coupling. Reusable app dashboard parts (`BaseDashboardPart`) live at L2, read through `ProviderToUse`, emit `NavigationRequested`/`PartEvent`, and register in `MJ: Components` (`metadata/applications/` `relatedEntities["MJ: Components"]`). |
 | `packages/Angular/Explorer/shared` | L3 | `BaseResourceComponent`, `NavigationService`, the query-param round-trip. |
 
 ---

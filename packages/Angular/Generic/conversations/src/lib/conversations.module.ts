@@ -29,6 +29,7 @@ import {
 } from '@memberjunction/ng-ui-components';
 
 // MemberJunction modules
+import { AvatarStudioModule } from '@memberjunction/ng-avatar-studio';
 import { ContainerDirectivesModule } from '@memberjunction/ng-container-directives';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
 import { ArtifactsModule } from '@memberjunction/ng-artifacts';
@@ -51,6 +52,8 @@ import { LoadComposerPlugins } from './composer-plugins/load-composer-plugins';
 
 // Components
 import { MessageItemComponent } from './components/message/message-item.component';
+import { CitedSourcesBarComponent } from './components/message/cited-sources-bar.component';
+import { AgentApprovalCardComponent } from './components/message/agent-approval-card.component';
 import { AgentHandoffCardComponent } from './components/message/agent-handoff-card.component';
 import { MessageListComponent } from './components/message/message-list.component';
 import { MessageInputComponent } from './components/message/message-input.component';
@@ -91,7 +94,6 @@ import { AgentProcessPanelComponent } from './components/agent/agent-process-pan
 import { ActiveAgentIndicatorComponent } from './components/agent/active-agent-indicator.component';
 import { AgentInstanceEditorModalComponent } from './components/agent/agent-instance-editor-modal.component';
 import { ActiveTasksPanelComponent } from './components/active-tasks/active-tasks-panel.component';
-import { ShareModalComponent } from './components/share/share-modal.component';
 import { MembersModalComponent } from './components/members/members-modal.component';
 import { ExportModalComponent } from './components/export/export-modal.component';
 import { SearchPanelComponent } from './components/search/search-panel.component';
@@ -125,8 +127,10 @@ import { RealtimeMediaSurfaceComponent } from './components/realtime/media/realt
 import { LoadRealtimeInteractiveComponentChannel } from './components/realtime/interactive-component/interactive-component-channel';
 import { RealtimeInteractiveComponentSurfaceComponent } from './components/realtime/interactive-component/realtime-interactive-component-surface.component';
 import { LoadRealtimeArtifactWorkspaceChannel } from './components/realtime/artifact-workspace/artifact-workspace-channel';
+import { LoadRealtimeCardsChannel } from './components/realtime/cards/realtime-cards-channel';
 import { RealtimeArtifactWorkspaceSurfaceComponent } from './components/realtime/artifact-workspace/realtime-artifact-workspace-surface.component';
 import { RealtimeEvidencePlaybackComponent } from './components/realtime/evidence-playback/realtime-evidence-playback.component';
+import { NotetakerStudioComponent } from './notetaker/notetaker-studio.component';
 
 // Directives
 import { SearchShortcutDirective } from './directives/search-shortcut.directive';
@@ -156,6 +160,8 @@ LoadRealtimeMediaChannel();
 LoadRealtimeInteractiveComponentChannel();
 // Artifact Workspace channel plugin — ClientPluginClass 'RealtimeArtifactWorkspaceChannel'.
 LoadRealtimeArtifactWorkspaceChannel();
+// Live Cards channel plugin — ClientPluginClass 'CardsChannel'.
+LoadRealtimeCardsChannel();
 LoadClientContextChannel();
 LoadIdentityVerificationChannel();
 // The Camera and Screen Share channel plugins (ClientPluginClass 'RealtimeCameraChannel' / 'RealtimeScreenShareChannel').
@@ -209,7 +215,6 @@ const COMPONENTS = [
   ActiveAgentIndicatorComponent,
   AgentInstanceEditorModalComponent,
   ActiveTasksPanelComponent,
-  ShareModalComponent,
   MembersModalComponent,
   ExportModalComponent,
   SearchPanelComponent,
@@ -258,6 +263,7 @@ const COMPONENTS = [
     MJStatBadgeComponent,
     MJRefreshButtonComponent,
     ContainerDirectivesModule,
+    AvatarStudioModule,
     CodeEditorModule,
     ArtifactsModule,
     TestingModule,
@@ -290,7 +296,10 @@ const COMPONENTS = [
     RealtimeInteractiveComponentSurfaceComponent,
     RealtimeArtifactWorkspaceSurfaceComponent,
     RealtimeEvidencePlaybackComponent,
-    AgentHandoffCardComponent
+    NotetakerStudioComponent,
+    AgentApprovalCardComponent,
+    AgentHandoffCardComponent,
+    CitedSourcesBarComponent
   ],
   exports: [
     ...COMPONENTS,
@@ -315,7 +324,10 @@ const COMPONENTS = [
     RemoteBrowserSurfaceComponent,
     RealtimeMediaSurfaceComponent,
     RealtimeEvidencePlaybackComponent,
-    AgentHandoffCardComponent
+    NotetakerStudioComponent,
+    AgentApprovalCardComponent,
+    AgentHandoffCardComponent,
+    CitedSourcesBarComponent
   ]
 })
 export class ConversationsModule {}

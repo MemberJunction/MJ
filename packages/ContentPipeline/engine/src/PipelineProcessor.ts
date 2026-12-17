@@ -75,11 +75,41 @@ interface StageBudget {
     Dispose(): void;
 }
 
+/**
+ * Maps each {@link PipelineProcessor} run's `Configuration` copy and every per-record budget
+ * `AbortSignal` it creates back to one stable per-run token object (Findings 137 & 139).
+ * Weakly held so run-scoped caches and warning deduplication sets are GC'd as soon as the run ends.
+ */
+const PIPELINE_RUN_SCOPE_BY_HANDLE = new WeakMap<object, object>();
+
+/**
+ * Resolves the stable per-run scope token registered by {@link PipelineProcessor} for a per-record
+ * `Signal` or run `Configuration`, so caches and warning deduplication span ALL records in one run
+ * and reset cleanly on the next run (even when callers reuse the same input `Configuration` object).
+ * Outside `PipelineProcessor` (e.g. direct unit tests), falls back to `primary ?? fallback ?? null`.
+ */
+export function ResolvePipelineRunScope(primary?: object | null, fallback?: object | null): object | null {
+    if (primary) {
+        const mapped = PIPELINE_RUN_SCOPE_BY_HANDLE.get(primary);
+        if (mapped) return mapped;
+    }
+    if (fallback) {
+        const mapped = PIPELINE_RUN_SCOPE_BY_HANDLE.get(fallback);
+        if (mapped) return mapped;
+    }
+    return primary ?? fallback ?? null;
+}
+
 /** Runs the configured stages over one record at a time. Built once per run. */
 export class PipelineProcessor implements IRecordProcessor {
+    private static readonly MIN_GRAPH_POSTGRES_MAJOR_VERSION = 16; // PostgreSQL 16 introduced pg_input_is_valid() used by Graph ScopeFilter
     private readonly stages: BasePipelineStage[];
     /** How long a record left ready by a Retry waits before its next attempt. */
     private readonly retryBackoff: RetryBackoff;
+    /** Stable per-run identity token shared by every record processed in this PipelineProcessor instance. */
+    private readonly runScopeToken: object = {};
+    /** Shallow per-run Configuration clone bound to `runScopeToken` so two runs never collide even if they pass the same config object. */
+    private readonly runConfiguration: Record<string, unknown>;
 
     /** Present only when the last stage has a `Finalize`; Record Set Processing checks for it. */
     public ProcessBatch?: (records: RecordRef[], context: RecordProcessorContext) => Promise<Map<string, RecordResult>>;
@@ -89,6 +119,8 @@ export class PipelineProcessor implements IRecordProcessor {
         private readonly storage: StorageFactories = DefaultStorageFactories,
         private readonly progress?: ProgressReporter,
     ) {
+        this.runConfiguration = { ...config.Configuration };
+        PIPELINE_RUN_SCOPE_BY_HANDLE.set(this.runConfiguration, this.runScopeToken);
         this.stages = config.Stages.map((name) => {
             const stage = BasePipelineStage.Resolve(name);
             if (!stage) {
@@ -102,7 +134,7 @@ export class PipelineProcessor implements IRecordProcessor {
         if (this.stages.length === 0) {
             throw new Error('A pipeline Record Process must name at least one stage in its configuration.');
         }
-        const tuning = ResolveTuning(this.config.Configuration);
+        const tuning = ResolveTuning(this.runConfiguration);
         this.retryBackoff = { RetryBackoffBaseMs: tuning.RetryBackoffBaseMs, RetryBackoffMaxMs: tuning.RetryBackoffMaxMs };
         if (typeof this.lastStage.Finalize === 'function' || typeof this.stages[0].Prepare === 'function') {
             this.ProcessBatch = (records, context) => this.processBatch(records, context);
@@ -112,6 +144,31 @@ export class PipelineProcessor implements IRecordProcessor {
     /** The resolved stages, in run order. */
     public get Stages(): readonly BasePipelineStage[] {
         return this.stages;
+    }
+
+    /**
+     * Run-level readiness check invoked by `RecordSetProcessor` BEFORE `ScopeFilter` executes (Finding 170).
+     * When running the `Graph` stage against PostgreSQL < 16 (whose `ScopeFilter` relies on PG 16's
+     * `pg_input_is_valid`), refuses the run upfront with a clear message so it never fails with
+     * `"function pg_input_is_valid does not exist"` and selects zero items.
+     */
+    public async Preflight(context: RecordProcessorContext): Promise<void> {
+        if (!this.stages.some((s) => s.Name === 'Graph')) {
+            return;
+        }
+        const provider = context.Provider as IMetadataProvider & {
+            readonly PlatformKey?: string;
+            readonly ServerMajorVersion?: number | null;
+        };
+        if (
+            provider?.PlatformKey === 'postgresql' &&
+            typeof provider.ServerMajorVersion === 'number' &&
+            provider.ServerMajorVersion < PipelineProcessor.MIN_GRAPH_POSTGRES_MAJOR_VERSION
+        ) {
+            const msg = `graph building needs PostgreSQL 16 or later (connected PostgreSQL major version: ${provider.ServerMajorVersion})`;
+            LogError(`PipelineProcessor.Preflight: ${msg}`);
+            throw new Error(msg);
+        }
     }
 
     private get lastStage(): BasePipelineStage {
@@ -136,7 +193,9 @@ export class PipelineProcessor implements IRecordProcessor {
     /** Run the stages over a hydrated record, commit children then the record (unless a test), return the outcome. */
     private async processHydrated(working: WorkingRecord, record: RecordRef, context: RecordProcessorContext, started: number): Promise<RecordResult> {
         try {
-            let outcome = await this.runStages(working, context, record.RecordID);
+            const stageRun = await this.runStages(working, context, record.RecordID);
+            let outcome = stageRun.Outcome;
+            const producingStage = stageRun.Stage;
             let syncOrphans: Orphan[] = [];
             if (outcome.Status === 'Complete' && working.Entity === 'Content Source' && IsSyncMode(this.config.Configuration)) {
                 const syncCheck = await this.evaluateSyncWalk(working, context);
@@ -145,6 +204,9 @@ export class PipelineProcessor implements IRecordProcessor {
                 } else {
                     syncOrphans = syncCheck.Orphans;
                 }
+            }
+            if (this.shouldSuppressCommitForAbort(context)) {
+                return this.toRecordResult(Outcome.Retry(`${producingStage.Name} stopped: ${reasonOf(context.Signal!)}`), started, null);
             }
             // Children before the parent: the parent's commit says "done" (Discover clears ForceDiscovery),
             // so a child that failed must leave the parent to be retried. Child commits are idempotent.
@@ -164,7 +226,10 @@ export class PipelineProcessor implements IRecordProcessor {
             } else if (outcome.Status === 'Skipped') {
                 await this.sweepOrphans(working, context);
             }
-            const committed = await this.persist(working, outcome, context);
+            if (this.shouldSuppressCommitForAbort(context)) {
+                return this.toRecordResult(Outcome.Retry(`${producingStage.Name} stopped: ${reasonOf(context.Signal!)}`), started, null);
+            }
+            const committed = await this.persist(working, outcome, context, producingStage);
             await this.settleOwningItems([working], context);
             return this.toRecordResult(outcome, started, committed, children, working.Children.length);
         } catch (error) {
@@ -186,36 +251,103 @@ export class PipelineProcessor implements IRecordProcessor {
                 if (context.Signal?.aborted) {
                     break; // the rest are left out of the results, unreached and still ready
                 }
-                results.set(Record.RecordID, await this.processHydrated(Working, Record, context, Started));
+                const recordCtx = this.recordContextFor(context, Record);
+                const resultKey = this.batchResultKey(Record);
+                if (recordCtx.Signal?.aborted) {
+                    results.set(resultKey, this.toRecordResult(Outcome.Retry('record signal aborted before stage ran'), Started, null));
+                    continue;
+                }
+                results.set(resultKey, await this.processHydrated(Working, Record, recordCtx, Started));
             }
             return results;
         }
-        const ready = new UUIDMap<{ RecordID: string; Working: WorkingRecord }>();
-        const worked: WorkingRecord[] = [];
-        for (const { Record: record, Working: working, Started: started } of page) {
+        // Partition into waves with unique RecordIDs so duplicate deliveries for the same RecordID never overwrite each other in Finalize.
+        const waves = this.partitionUniqueRecordWaves(page);
+        for (const wave of waves) {
             if (context.Signal?.aborted) {
-                break; // the rest are left out of the results, unreached and still ready
+                break;
             }
-            try {
-                const outcome = await this.runStages(working, context, record.RecordID);
-                worked.push(working);
-                if (outcome.Status === 'Complete') {
-                    ready.Set(record.RecordID, { RecordID: record.RecordID, Working: working });
-                } else {
-                    // Commit the non-Complete outcome too: a status, or for a Retry the wait before the next attempt.
-                    // Left alone, the record would be selected again by every run.
-                    results.set(record.RecordID, this.toRecordResult(outcome, started, await this.persist(working, outcome, context)));
+            const ready = new UUIDMap<{ Record: RecordRef; RecordID: string; ResultKey: string; Working: WorkingRecord; Context: RecordProcessorContext }>();
+            const worked: Array<{ Working: WorkingRecord; Context: RecordProcessorContext }> = [];
+            for (const { Record: record, Working: working, Started: started } of wave) {
+                if (context.Signal?.aborted) {
+                    break; // the rest are left out of the results, unreached and still ready
                 }
-            } catch (error) {
-                results.set(record.RecordID, this.toRecordResult(this.classify(error), started, null));
+                const recordCtx = this.recordContextFor(context, record);
+                const resultKey = this.batchResultKey(record);
+                if (recordCtx.Signal?.aborted) {
+                    // Per-record signal already aborted (e.g. lease lost / cancelled); skip without DB mutation or stopping the page.
+                    results.set(resultKey, this.toRecordResult(Outcome.Retry('record signal aborted before stage ran'), started, null));
+                    continue;
+                }
+                try {
+                    const { Outcome: outcome, Stage: producingStage } = await this.runStages(working, recordCtx, record.RecordID);
+                    if (this.shouldSuppressCommitForAbort(recordCtx)) {
+                        // Lease lost or cancelled during stage execution: never mutate DB state.
+                        results.set(resultKey, this.toRecordResult(Outcome.Retry(`${producingStage.Name} stopped: ${reasonOf(recordCtx.Signal!)}`), started, null));
+                        continue;
+                    }
+                    worked.push({ Working: working, Context: recordCtx });
+                    if (outcome.Status === 'Complete') {
+                        ready.Set(record.RecordID, { Record: record, RecordID: record.RecordID, ResultKey: resultKey, Working: working, Context: recordCtx });
+                    } else {
+                        if (outcome.Status === 'Skipped') {
+                            await this.sweepOrphans(working, recordCtx);
+                        }
+                        // Commit the non-Complete outcome too: a status, or for a Retry the wait before the next attempt.
+                        // Left alone, the record would be selected again by every run.
+                        results.set(resultKey, this.toRecordResult(outcome, started, await this.persist(working, outcome, recordCtx, producingStage)));
+                    }
+                } catch (error) {
+                    results.set(resultKey, this.toRecordResult(this.classify(error), started, null));
+                }
             }
+            // Stopped before Finalize: its records are left out of the results, still ready for the next run.
+            if (ready.Size > 0 && !context.Signal?.aborted) {
+                await this.finalizeBatch(ready, results, context);
+            }
+            const committableWorked = worked
+                .filter((w) => !this.shouldSuppressCommitForAbort(w.Context))
+                .map((w) => w.Working);
+            await this.settleOwningItems(committableWorked, context);
         }
-        // Stopped before Finalize: its records are left out of the results, still ready for the next run.
-        if (ready.Size > 0 && !context.Signal?.aborted) {
-            await this.finalizeBatch(ready, results, context);
-        }
-        await this.settleOwningItems(worked, context);
         return results;
+    }
+
+    /**
+     * Returns true when a record's abort signal revokes ownership of the record and DB writes must be suppressed.
+     * Graceful run-level stops (`DeliveryID` absent and non-lease reason like `'shutting down'`) still allow an
+     * already-completed stage outcome to commit, preserving existing stop-signal semantics.
+     */
+    private shouldSuppressCommitForAbort(context: RecordProcessorContext): boolean {
+        if (!context.Signal?.aborted) {
+            return false;
+        }
+        if (context.DeliveryID) {
+            return true;
+        }
+        const reason = reasonOf(context.Signal);
+        return reason === 'LeaseLost' || reason === 'Cancelled' || reason === 'NoProgress';
+    }
+
+    /** Key used in the batch results map: DeliveryID when present (prevents collisions on duplicate RecordIDs), else RecordID. */
+    private batchResultKey(record: RecordRef): string {
+        return record.DeliveryID ?? record.RecordID;
+    }
+
+    /** Splits a hydrated page into waves where each wave contains at most one entry per RecordID. */
+    private partitionUniqueRecordWaves<T extends { Record: RecordRef }>(page: T[]): T[][] {
+        const waves: T[][] = [];
+        const nextWaveForId = new UUIDMap<number>();
+        for (const item of page) {
+            const waveIdx = nextWaveForId.Get(item.Record.RecordID) ?? 0;
+            nextWaveForId.Set(item.Record.RecordID, waveIdx + 1);
+            if (!waves[waveIdx]) {
+                waves[waveIdx] = [];
+            }
+            waves[waveIdx].push(item);
+        }
+        return waves;
     }
 
     /** Hydrate each record of a page; a record that cannot be hydrated, or is pending delete, gets its result here. */
@@ -231,15 +363,16 @@ export class PipelineProcessor implements IRecordProcessor {
                 break; // the rest are left out of the results, unreached and still ready
             }
             const started = Date.now();
+            const resultKey = this.batchResultKey(record);
             try {
                 const working = await hydrator.Hydrate(this.stages[0].Entity, record.RecordID);
                 if (this.isPendingDelete(working)) {
-                    results.set(record.RecordID, this.toRecordResult(Outcome.Skipped('record is pending delete'), started, null));
+                    results.set(resultKey, this.toRecordResult(Outcome.Skipped('record is pending delete'), started, null));
                     continue;
                 }
                 page.push({ Record: record, Working: working, Started: started });
             } catch (error) {
-                results.set(record.RecordID, this.toRecordResult(this.classify(error), started, null));
+                results.set(resultKey, this.toRecordResult(this.classify(error), started, null));
             }
         }
         return page;
@@ -262,39 +395,109 @@ export class PipelineProcessor implements IRecordProcessor {
     }
 
     private async finalizeBatch(
-        ready: UUIDMap<{ RecordID: string; Working: WorkingRecord }>,
+        ready: UUIDMap<{ Record: RecordRef; RecordID: string; ResultKey: string; Working: WorkingRecord; Context: RecordProcessorContext }>,
         results: Map<string, RecordResult>,
         context: RecordProcessorContext,
     ): Promise<void> {
         const started = Date.now();
         const budget = this.startBudget(context.Signal);
+        // Forward batch Finalize progress to every ready record's queue progress buffer so leases stay fresh.
+        const batchContext: RecordProcessorContext = {
+            ...context,
+            ReportProgress: (report) => {
+                context.ReportProgress?.(report);
+                for (const entry of ready.Values()) {
+                    entry.Record.ReportProgress?.(report);
+                }
+            },
+        };
         try {
             const workingList = [...ready.Values()].map((entry) => entry.Working);
-            const finalized = await this.lastStage.Finalize!(workingList, this.buildContext(this.lastStage, context, 'batch', budget.Signal));
+            const finalized = await this.lastStage.Finalize!(workingList, this.buildContext(this.lastStage, batchContext, 'batch', budget.Signal));
             for (const { Key, Outcome: rawOutcome } of finalized) {
                 const entry = ready.Get(Key);
-                const outcome =
+                const recordCtx = entry?.Context ?? context;
+                const resultKey = entry?.ResultKey ?? Key;
+                // Lost lease or cancelled record: never mutate the DB (another worker may already own or have completed the row).
+                if (this.shouldSuppressCommitForAbort(recordCtx)) {
+                    results.set(
+                        resultKey,
+                        this.toRecordResult(Outcome.Retry(`${this.lastStage.Name} stopped: ${reasonOf(recordCtx.Signal!)}`), started, null),
+                    );
+                    continue;
+                }
+                let outcome =
                     budget.Expired && rawOutcome.Status === 'Complete'
                         ? Outcome.Retry(`${this.lastStage.Name} ran out of its ${this.config.StageBudgetMs}ms budget`)
                         : rawOutcome;
                 try {
-                    const committed = entry ? await this.persist(entry.Working, outcome, context) : null;
-                    results.set(entry?.RecordID ?? Key, this.toRecordResult(outcome, started, committed));
+                    let children = 0;
+                    if (entry && outcome.Status === 'Complete' && entry.Working.Children.length > 0) {
+                        const persisted = await this.persistChildren(entry.Working, entry.Record, recordCtx);
+                        children = persisted.Committed;
+                        if (persisted.Failed > 0) {
+                            const detail = persisted.FirstError ? `: ${persisted.FirstError}` : '';
+                            outcome = Outcome.Retry(
+                                `${persisted.Failed} of ${entry.Working.Children.length} produced record(s) could not be committed${detail}`,
+                            );
+                        }
+                    } else if (entry && outcome.Status === 'Skipped') {
+                        await this.sweepOrphans(entry.Working, recordCtx);
+                    }
+                    if (this.shouldSuppressCommitForAbort(recordCtx)) {
+                        results.set(
+                            resultKey,
+                            this.toRecordResult(Outcome.Retry(`${this.lastStage.Name} stopped: ${reasonOf(recordCtx.Signal!)}`), started, null),
+                        );
+                        continue;
+                    }
+                    const committed = entry ? await this.persist(entry.Working, outcome, recordCtx) : null;
+                    results.set(
+                        resultKey,
+                        this.toRecordResult(outcome, started, committed, children, entry?.Working.Children.length ?? 0),
+                    );
                 } catch (commitError) {
                     const failedOutcome = this.classify(commitError);
-                    const committed = entry ? await this.persist(entry.Working, failedOutcome, context).catch(() => null) : null;
-                    results.set(entry?.RecordID ?? Key, this.toRecordResult(failedOutcome, started, committed));
+                    const committed = entry && !this.shouldSuppressCommitForAbort(recordCtx)
+                        ? await this.persist(entry.Working, failedOutcome, recordCtx).catch(() => null)
+                        : null;
+                    results.set(resultKey, this.toRecordResult(failedOutcome, started, committed));
                 }
             }
         } catch (error) {
             const outcome = this.classify(error);
             for (const entry of ready.Values()) {
-                const committed = await this.persist(entry.Working, outcome, context).catch(() => null);
-                results.set(entry.RecordID, this.toRecordResult(outcome, started, committed));
+                if (this.shouldSuppressCommitForAbort(entry.Context)) {
+                    results.set(
+                        entry.ResultKey,
+                        this.toRecordResult(Outcome.Retry(`${this.lastStage.Name} stopped: ${reasonOf(entry.Context.Signal!)}`), started, null),
+                    );
+                    continue;
+                }
+                const committed = await this.persist(entry.Working, outcome, entry.Context).catch(() => null);
+                results.set(entry.ResultKey, this.toRecordResult(outcome, started, committed));
             }
         } finally {
             budget.Dispose();
         }
+    }
+
+    /** Enriches a batch-level context with a record's queue-supplied Signal, Attempt, MaxAttempts, DeliveryID, and ReportProgress. */
+    private recordContextFor(base: RecordProcessorContext, record: RecordRef): RecordProcessorContext {
+        if (!record.Signal && record.Attempt == null && record.MaxAttempts == null && !record.DeliveryID && !record.ReportProgress) {
+            return base;
+        }
+        const signal = base.Signal && record.Signal
+            ? AbortSignal.any([base.Signal, record.Signal])
+            : (record.Signal ?? base.Signal);
+        return {
+            ...base,
+            Signal: signal,
+            Attempt: record.Attempt ?? base.Attempt,
+            MaxAttempts: record.MaxAttempts ?? base.MaxAttempts,
+            DeliveryID: record.DeliveryID ?? base.DeliveryID,
+            ReportProgress: record.ReportProgress ?? base.ReportProgress,
+        };
     }
 
     /**
@@ -302,24 +505,30 @@ export class PipelineProcessor implements IRecordProcessor {
      * the in-place record (or its expanded same-entity children for archives/multi-block items); a stage on a
      * different entity runs over the children produced by earlier stages.
      */
-    private async runStages(working: WorkingRecord, context: RecordProcessorContext, key: string): Promise<StageOutcome> {
+    private async runStages(
+        working: WorkingRecord,
+        context: RecordProcessorContext,
+        key: string,
+    ): Promise<{ Outcome: StageOutcome; Stage: BasePipelineStage }> {
         let last: StageOutcome = Outcome.Complete();
+        let producingStage: BasePipelineStage = this.stages[0];
         let current: WorkingRecord[] = [working];
         for (const stage of this.stages) {
             const targets = current.filter((c) => c.Entity === stage.Entity && !c.IsComplete);
             if (targets.length === 0) {
-                return last; // nothing of this entity was produced — not a failure
+                return { Outcome: last, Stage: producingStage }; // nothing of this entity was produced — not a failure
             }
+            producingStage = stage;
             await this.openStatus(key, stage.Name);
             last = await this.runStageOver(stage, targets, context, key);
             if (last.Status !== 'Complete') {
-                return last;
+                return { Outcome: last, Stage: stage };
             }
             current = targets.flatMap((t) =>
                 t.Children.some((c) => c.Entity === t.Entity) ? [...t.Children] : [t, ...t.Children],
             );
         }
-        return last;
+        return { Outcome: last, Stage: producingStage };
     }
 
     /**
@@ -371,6 +580,7 @@ export class PipelineProcessor implements IRecordProcessor {
         const controller = new AbortController();
         const ms = this.config.StageBudgetMs;
         const signal = runSignal ? AbortSignal.any([controller.signal, runSignal]) : controller.signal;
+        PIPELINE_RUN_SCOPE_BY_HANDLE.set(signal, this.runScopeToken);
         const budget: StageBudget = { Signal: signal, Expired: false, Dispose: () => clearTimeout(timer) };
         const timer = ms && ms > 0
             ? setTimeout(() => {
@@ -397,8 +607,20 @@ export class PipelineProcessor implements IRecordProcessor {
      * until the backoff has passed. A record the run was stopped on is not committed at all: it did not fail,
      * so it is ready for the next run straight away.
      */
-    private async persist(working: WorkingRecord, outcome: StageOutcome, context: RecordProcessorContext): Promise<string[] | null> {
+    private async persist(
+        working: WorkingRecord,
+        outcome: StageOutcome,
+        context: RecordProcessorContext,
+        producingStage: BasePipelineStage = this.lastStage,
+    ): Promise<string[] | null> {
         if (this.config.IsTest) {
+            return null;
+        }
+        // Finding 133: check whether the stage that produced this outcome isolates retry state
+        // (and when every stage in the chain isolates retry state), rather than only checking
+        // `lastStage`, so mixed chains neither drop a normal stage's failure/retry nor overwrite
+        // RetryCount/RetryAfter for an isolated stage's outcome.
+        if (producingStage.IsolatesRetryState || this.stages.every((s) => s.IsolatesRetryState)) {
             return null;
         }
         if (working.GetExtension<boolean>('Pipeline', 'purged')) {
@@ -407,13 +629,23 @@ export class PipelineProcessor implements IRecordProcessor {
         if (outcome.Status !== 'Complete' && context.Signal?.aborted) {
             return null;
         }
-        const status = this.statusFor(outcome);
+        const statusStage = this.lastStage.IsolatesRetryState ? producingStage : this.lastStage;
+        const isFinalAttempt =
+            typeof context.Attempt === 'number' &&
+            typeof context.MaxAttempts === 'number' &&
+            context.Attempt >= context.MaxAttempts;
+        // On the final attempt of a delivery-tracked source (e.g. Work Queue), a Retry will be
+        // dead-lettered by the queue rather than retried, so stamp the record Failed now.
+        const status =
+            outcome.Status === 'Retry' && isFinalAttempt
+                ? statusStage.StatusForOutcome('Failed')
+                : this.statusFor(outcome, statusStage);
         const retry = status === null && outcome.Status !== 'Complete' ? this.retryBackoff : undefined;
         if (status === null && !retry) {
             return null;
         }
         const committer = this.storage.Committer(context.Provider, context.ContextUser);
-        const result = await committer.Commit(working, this.lastStage.StatusField, status, outcome.Status === 'Complete', retry);
+        const result = await committer.Commit(working, statusStage.StatusField, status, outcome.Status === 'Complete', retry);
         return [...result.ColumnsWritten];
     }
 
@@ -774,16 +1006,16 @@ export class PipelineProcessor implements IRecordProcessor {
      * The status to commit for the last stage, or `null` to leave it alone. A Retry leaves it alone: the record
      * stays ready for the stage, and its retry schedule decides when it runs again. Only a Fatal outcome is Failed.
      */
-    private statusFor(outcome: StageOutcome): string | null {
+    private statusFor(outcome: StageOutcome, stage: BasePipelineStage = this.lastStage): string | null {
         switch (outcome.Status) {
             case 'Complete':
-                return this.lastStage.CompleteStatus;
+                return stage.CompleteStatus;
             case 'Skipped':
-                return this.lastStage.StatusForOutcome('Skipped');
+                return stage.StatusForOutcome('Skipped');
             case 'Retry':
                 return null;
             default:
-                return this.lastStage.StatusForOutcome('Failed');
+                return stage.StatusForOutcome('Failed');
         }
     }
 
@@ -797,7 +1029,7 @@ export class PipelineProcessor implements IRecordProcessor {
             context.Provider,
             context.ContextUser,
             new ContentSourceConfigurationResolver(context.Provider, context.ContextUser),
-            this.config.Configuration,
+            this.runConfiguration,
         );
         return this._access;
     }
@@ -813,10 +1045,13 @@ export class PipelineProcessor implements IRecordProcessor {
         return {
             ContextUser: context.ContextUser,
             Provider: context.Provider,
-            Configuration: this.config.Configuration,
+            Configuration: this.runConfiguration,
             IsTest: this.config.IsTest,
             Signal: signal,
-            ReportProgress: (message: string) => this.progress?.ReportProgress(key, message),
+            ReportProgress: (message: string) => {
+                this.progress?.ReportProgress(key, message);
+                context.ReportProgress?.({ Message: message });
+            },
             Log: logger,
             ResolveAccess: (contentSourceID: string) => this.access(context).Artifact(contentSourceID, DEFAULT_ACCESS_ROLE),
         };
@@ -841,10 +1076,17 @@ export class PipelineProcessor implements IRecordProcessor {
         childrenProduced = 0,
     ): RecordResult {
         const status = outcome.Status === 'Complete' ? 'Succeeded' : outcome.Status === 'Skipped' ? 'Skipped' : 'Failed';
+        const failureKind =
+            status === 'Failed'
+                ? outcome.Status === 'Retry'
+                    ? ('Transient' as const)
+                    : ('Fatal' as const)
+                : undefined;
         return {
             Status: status,
             DurationMs: Date.now() - started,
             AttemptCount: 1,
+            ...(failureKind ? { FailureKind: failureKind } : {}),
             ErrorMessage: status === 'Failed' ? (outcome.Message ?? undefined) : undefined,
             ResultPayload: {
                 Stage: this.lastStage.Name,

@@ -155,4 +155,22 @@ describe('SurfaceContextTracker', () => {
 
     expect(carried(tracker)).toEqual(SALES);
   });
+
+  it('does not throw when detaching or reattaching a component without getTabId', () => {
+    const tracker = new SurfaceContextTracker();
+    tracker.Report(component('tab-1'), SALES);
+    const nonResourceComponent = {} as AgentContextReporter;
+    const anotherNonResourceComponent = {} as AgentContextReporter;
+
+    expect(tracker.Detach(nonResourceComponent)).toBe(false);
+    expect(carried(tracker)).toEqual(SALES);
+
+    // Reattaching a component that was never detached does not throw and preserves current context
+    expect(tracker.Reattach(anotherNonResourceComponent)).toBe(false);
+    expect(carried(tracker)).toEqual(SALES);
+
+    // Reattaching the detached non-resource component does not throw and clears context (it reported none)
+    expect(tracker.Reattach(nonResourceComponent)).toBe(true);
+    expect(carried(tracker)).toBeUndefined();
+  });
 });

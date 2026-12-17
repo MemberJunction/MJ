@@ -1,4 +1,4 @@
-import { BaseEntity, EntitySaveOptions, IMetadataProvider, LogError, LogStatus, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
+import { BaseEntity, CompositeKey, EntitySaveOptions, IMetadataProvider, LogError, LogStatus, ValidationErrorInfo, ValidationErrorType, ValidationResult } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import {
     ArtifactMetadataEngine,
@@ -9,6 +9,7 @@ import {
     BuildUnregisteredMimeError,
     DecideInlineStorage,
 } from '@memberjunction/core-entities';
+import { EnforceConversationEntityRecordReadAccess } from './ConversationSingleRecordReadHelper';
 
 /**
  * Server-side hook for `MJ: Conversation Detail Attachments` that:
@@ -31,6 +32,17 @@ import {
  */
 @RegisterClass(BaseEntity, 'MJ: Conversation Detail Attachments')
 export class MJConversationDetailAttachmentEntityServer extends MJConversationDetailAttachmentEntity {
+
+    public override async Load(ID: string, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        return this.InnerLoad(CompositeKey.FromID(ID), EntityRelationshipsToLoad);
+    }
+
+    public override async InnerLoad(compositeKey: CompositeKey, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        if (!(await super.InnerLoad(compositeKey, EntityRelationshipsToLoad))) {
+            return false;
+        }
+        return EnforceConversationEntityRecordReadAccess(this, 'MJ: Conversation Detail Attachments');
+    }
 
     public override get DefaultSkipAsyncValidation(): boolean {
         return false;

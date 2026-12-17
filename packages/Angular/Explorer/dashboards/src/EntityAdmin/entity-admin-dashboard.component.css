@@ -3,6 +3,22 @@
  * Reference implementation for MJ design token usage
  */
 
+:host {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  height: 100%;
+  width: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+mj-page-layout {
+  flex: 1 1 0%;
+  min-height: 0;
+  height: 100%;
+}
+
 /* Loading and Error Containers */
 .loading-container,
 .error-container {
@@ -31,10 +47,11 @@
 /* Dashboard Content */
 .dashboard-content {
   overflow: hidden;
-  flex: 1;
+  flex: 1 1 0%;
   display: flex;
   flex-direction: column;
   min-height: 0;
+  height: 100%;
 }
 
 /* Loading Spinner */

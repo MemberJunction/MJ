@@ -4,7 +4,7 @@
  */
 
 import { ComponentSpec, ComponentObject } from '@memberjunction/interactive-component-types';
-import { ComponentCompiler } from '../compiler';
+import { ComponentCompiler, ResolveSpecCodeLanguage } from '../compiler';
 import { RuntimeContext } from '../types';
 import { 
   RegistryProvider, 
@@ -308,6 +308,7 @@ export class ComponentRegistryService {
       compilationResult = await this.compiler.compile({
         componentName: component.Name,
         componentCode: spec.code,
+        codeLanguage: ResolveSpecCodeLanguage(spec),
         libraries: spec.libraries,
         allLibraries
       });
@@ -479,6 +480,7 @@ export class ComponentRegistryService {
       const compilationResult = await this.compiler.compile({
         componentName: spec.name,
         componentCode: spec.code || '',
+        codeLanguage: ResolveSpecCodeLanguage(spec),
         allLibraries: allLibraries
       });
       

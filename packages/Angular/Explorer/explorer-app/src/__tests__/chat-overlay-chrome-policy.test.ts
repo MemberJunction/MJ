@@ -30,7 +30,7 @@ function appWith(shell: ShellFlags | undefined, instanceConfigOverlay: boolean):
 const resolved = (chatOverlay: boolean): ShellFlags => ({
   ChromeFlags: {
     searchBar: true, searchPreview: true, notifications: true, appSwitcher: true,
-    appSwitcherStyle: 'auto', appNav: true, chatOverlay, recordOpenStyle: 'records',
+    appSwitcherStyle: 'auto', navBarApps: true, appNav: true, chatOverlay, recordOpenStyle: 'records',
   },
 });
 
@@ -74,5 +74,11 @@ describe('MJExplorerAppComponent.ShowChatOverlay follows the shell chrome policy
     };
     expect(app.IsChatOverlaySuppressedBySurface).toBe(false);
   });
-});
 
+  it('suppresses the floating chat FAB while the shell is in MJ Meet immersive mode (the shell narrows chatOverlay)', () => {
+    // ShellComponent.ChromeFlags returns chatOverlay: false while a live call is on screen immersive.
+    expect(appWith(resolved(false), true).ShowChatOverlay).toBe(false);
+    // Minimizing to the PiP restores the shell's resolved flags, so the FAB returns.
+    expect(appWith(resolved(true), true).ShowChatOverlay).toBe(true);
+  });
+});

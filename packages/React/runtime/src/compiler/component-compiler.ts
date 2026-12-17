@@ -13,7 +13,15 @@ import {
   ComponentError,
   RuntimeContext
 } from '../types';
-import { ComponentStyles, ComponentObject } from '@memberjunction/interactive-component-types';
+import { ComponentStyles, ComponentObject, ComponentLanguage, ComponentLibraryDependency, RuntimeValue } from '@memberjunction/interactive-component-types';
+import { ResolveBabelFilename, ResolveBabelPresetsForLanguage } from './babel-config';
+
+/**
+ * Symbol attached (non-enumerably) to compiled pure-TS utility module export objects
+ * so parent components and hierarchy loaders preserve module exports verbatim without
+ * wrapping them in React `<div>` elements or trying to extract `.component`.
+ */
+export const UTILITY_MODULE_MARKER = Symbol.for('mj.component.utility');
 import { LibraryRegistry } from '../utilities/library-registry';
 import {
   FindDomSubresourceByUrl,
@@ -53,7 +61,14 @@ export class ComponentCompiler {
    * @param config - Optional compiler configuration
    */
   constructor(config?: Partial<CompilerConfig>) {
-    this.config = { ...DEFAULT_COMPILER_CONFIG, ...config };
+    this.config = {
+      ...DEFAULT_COMPILER_CONFIG,
+      ...config,
+      babel: {
+        presets: config?.babel?.presets ?? DEFAULT_COMPILER_CONFIG.babel.presets,
+        plugins: config?.babel?.plugins ?? DEFAULT_COMPILER_CONFIG.babel.plugins,
+      },
+    };
     this.compilationCache = new Map();
   }
 
@@ -81,7 +96,7 @@ export class ComponentCompiler {
     try {
       // Check cache first if enabled
       if (this.config.cache) {
-        const cached = this.getCachedComponent(options.componentName, options.componentCode);
+        const cached = this.getCachedComponent(options.componentName, options.componentCode, options.codeLanguage);
         if (cached) {
           return {
             success: true,
@@ -124,7 +139,7 @@ export class ComponentCompiler {
 
       // Cache if enabled
       if (this.config.cache) {
-        this.cacheComponent(compiledComponent, options.componentCode);
+        this.cacheComponent(compiledComponent, options.componentCode, options.codeLanguage);
       }
 
       return {
@@ -165,13 +180,23 @@ export class ComponentCompiler {
       throw new Error('Babel instance not set. Call setBabelInstance() first.');
     }
 
+    const language: ComponentLanguage = options.codeLanguage ?? 'jsx';
+    if (language === 'ts') {
+      return this.transpileUtilityModule(code, componentName, options);
+    }
+
     const wrappedCode = this.wrapComponentCode(code, componentName, options.libraries, options.dependencies);
+    const basePresets = options.babelPresets || this.config.babel.presets;
+    const presets = language === 'tsx'
+      ? ResolveBabelPresetsForLanguage('tsx', basePresets)
+      : basePresets;
+    const filename = ResolveBabelFilename(componentName, language);
 
     try {
       const result = this.babelInstance.transform(wrappedCode, {
-        presets: options.babelPresets || this.config.babel.presets,
+        presets,
         plugins: options.babelPlugins || this.config.babel.plugins,
-        filename: `${componentName}.jsx`,
+        filename,
         sourceMaps: this.config.sourceMaps,
         minified: this.config.minify
       });
@@ -179,6 +204,43 @@ export class ComponentCompiler {
       return { code: result.code, map: result.map };
     } catch (error: any) {
       throw new Error(`Transpilation failed: ${error.message}`);
+    }
+  }
+
+  /**
+   * Transpiles a pure TypeScript utility module (`language: 'ts'`) without JSX or `<div>` wrapping.
+   * Strips TypeScript syntax and transforms ESM exports into CommonJS assignments captured by
+   * `createUtilityFactory`.
+   */
+  private transpileUtilityModule(
+    code: string,
+    componentName: string,
+    options: CompileOptions
+  ): { code: string; map?: object | null } {
+    if (!this.babelInstance) {
+      throw new Error('Babel instance not set. Call setBabelInstance() first.');
+    }
+
+    const basePresets = options.babelPresets || this.config.babel.presets;
+    const presets = ResolveBabelPresetsForLanguage('ts', basePresets);
+    const basePlugins = options.babelPlugins || this.config.babel.plugins || [];
+    const hasCjsPlugin = basePlugins.some((p) => (Array.isArray(p) ? p[0] : p) === 'transform-modules-commonjs');
+    const plugins = hasCjsPlugin ? basePlugins : ['transform-modules-commonjs', ...basePlugins];
+    const filename = ResolveBabelFilename(componentName, 'ts');
+
+    try {
+      const result = this.babelInstance.transform(code, {
+        presets,
+        plugins,
+        filename,
+        sourceMaps: this.config.sourceMaps,
+        minified: this.config.minify,
+      });
+
+      return { code: result.code, map: result.map };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`TypeScript utility transpilation failed: ${message}`);
     }
   }
 
@@ -193,7 +255,12 @@ export class ComponentCompiler {
   // Core libraries that are passed as parameters to createComponent and should not be destructured
   private readonly CORE_LIBRARIES = new Set(['React', 'ReactDOM']);
 
-  private wrapComponentCode(componentCode: string, componentName: string, libraries?: any[], dependencies?: Array<{ name: string }>): string {
+  private wrapComponentCode(
+    componentCode: string,
+    componentName: string,
+    libraries?: ComponentLibraryDependency[],
+    dependencies?: Array<{ name: string; language?: ComponentLanguage; type?: string }>
+  ): string {
     const debug = this.config.debug;
     // Generate library declarations if libraries are provided
     // Skip core libraries as they're passed as parameters to createComponent
@@ -214,7 +281,7 @@ export class ComponentCompiler {
     // Filter out the component being compiled to avoid naming conflicts
     // Also detect and warn about duplicates
     const seenDependencies = new Set<string>();
-    const uniqueDependencies: Array<{ name: string; code?: string }> = [];
+    const uniqueDependencies: Array<{ name: string; code?: string; language?: ComponentLanguage; type?: string }> = [];
     const duplicates: string[] = [];
     
     if (dependencies && dependencies.length > 0) {
@@ -239,9 +306,18 @@ export class ComponentCompiler {
           .join('\n        ')
       : '';
     
+    const tsUtilityHoistDeclarations = uniqueDependencies
+      .filter(dep => dep.language === 'ts' || dep.type === 'utility')
+      .map(dep => `let ${dep.name} = components?.['${dep.name}'];`)
+      .join('\n        ');
+
     const componentDeclarations = uniqueDependencies.length > 0
       ? uniqueDependencies
-          .map(dep => `const ${dep.name}Raw = componentsOuter['${dep.name}'];
+          .map(dep => {
+            if (dep.language === 'ts' || dep.type === 'utility') {
+              return `if (!${dep.name} && componentsOuter?.['${dep.name}']) { ${dep.name} = componentsOuter['${dep.name}']; }`;
+            }
+            return `const ${dep.name}Raw = componentsOuter['${dep.name}'];
         ${debug ? `console.log('[React-Runtime-JS] Extracting ${dep.name}:');
         console.log('  - Raw value type:', typeof ${dep.name}Raw);
         console.log('  - Raw value:', ${dep.name}Raw);
@@ -250,13 +326,16 @@ export class ComponentCompiler {
           console.log('  - .component type:', typeof ${dep.name}Raw.component);
         }` : ''}
         const ${dep.name}Unwrapped = ${dep.name}Raw?.component || ${dep.name}Raw;
-        const ${dep.name} = (props) => React.createElement(
-          'div',
-          { 'data-mj-component': '${dep.name}', style: { display: 'contents' } },
-          React.createElement(${dep.name}Unwrapped, props)
-        );
+        const ${dep.name} = (${dep.name}Raw && ${dep.name}Raw[Symbol.for('mj.component.utility')])
+          ? ${dep.name}Raw
+          : (props) => React.createElement(
+              'div',
+              { 'data-mj-component': '${dep.name}', style: { display: 'contents' } },
+              React.createElement(${dep.name}Unwrapped, props)
+            );
         ${debug ? `console.log('  - Final ${dep.name} type:', typeof ${dep.name});
-        console.log('  - Final ${dep.name} is function:', typeof ${dep.name} === 'function');` : ''}`)
+        console.log('  - Final ${dep.name} is function:', typeof ${dep.name} === 'function');` : ''}`;
+          })
           .join('\n        ')
       : '';
     
@@ -283,7 +362,7 @@ export class ComponentCompiler {
         const unwrapComponent = unwrapLibraryComponent;
         const unwrapComponents = unwrapLibraryComponents;
         const unwrapAllComponents = unwrapAllLibraryComponents;
-        
+        ${tsUtilityHoistDeclarations ? `// Pre-bind pure-TS utility module dependencies\n        ${tsUtilityHoistDeclarations}\n` : ''}
         // Code for ${componentName}
         ${componentCode}
         
@@ -762,12 +841,132 @@ export class ComponentCompiler {
    * @param options - Compile options containing spec and other metadata
    * @returns Component factory function
    */
+  private mergeContextLibraries(
+    contextLibraries: Record<string, RuntimeValue> | undefined,
+    loadedLibraries: Map<string, RuntimeValue>,
+    options: CompileOptions
+  ): Record<string, RuntimeValue> {
+    const mergedLibraries: Record<string, RuntimeValue> = { ...(contextLibraries || {}) };
+    const specLibraryNames = new Set(
+      (options.libraries || []).map((lib: ComponentLibraryDependency) => lib.globalVariable).filter(Boolean)
+    );
+    loadedLibraries.forEach((value, key) => {
+      if (specLibraryNames.has(key)) {
+        mergedLibraries[key] = value;
+      } else if (this.config.debug) {
+        console.log(`⚠️ Filtering out dependency-only library: ${key}`);
+      }
+    });
+    return mergedLibraries;
+  }
+
+  /**
+   * Builds a pure-TS utility module factory that evaluates CommonJS-transpiled module
+   * exports and returns them verbatim without any React or DOM wrapper.
+   */
+  private createUtilityFactory(
+    transpiledCode: string,
+    componentName: string,
+    loadedLibraries: Map<string, RuntimeValue>,
+    options: CompileOptions
+  ): (context: RuntimeContext, styles?: ComponentStyles, components?: Record<string, RuntimeValue>) => ComponentObject {
+    const validIdentifierPattern = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+    const reservedParamNames = new Set(['module', 'exports', 'libraries', 'components', 'console']);
+    const libraryNames = Array.from(
+      new Set(
+        (options.libraries || [])
+          .map((lib) => lib.globalVariable)
+          .filter(
+            (g): g is string =>
+              typeof g === 'string' &&
+              validIdentifierPattern.test(g) &&
+              !this.CORE_LIBRARIES.has(g) &&
+              !reservedParamNames.has(g)
+          )
+      )
+    );
+    const libraryNameSet = new Set(libraryNames);
+    const depNames = Array.from(
+      new Set(
+        (options.dependencies || [])
+          .map((dep) => dep.name)
+          .filter(
+            (name): name is string =>
+              typeof name === 'string' &&
+              validIdentifierPattern.test(name) &&
+              name !== componentName &&
+              !reservedParamNames.has(name) &&
+              !libraryNameSet.has(name)
+          )
+      )
+    );
+
+    // Pass validated library and dependency names as formal parameters instead of interpolating
+    // them into the compiled code string, preventing code injection via metadata names.
+    const moduleRunner = new Function(
+      'module',
+      'exports',
+      'libraries',
+      'components',
+      'console',
+      ...libraryNames,
+      ...depNames,
+      transpiledCode
+    );
+
+    return (context: RuntimeContext, _styles: ComponentStyles = {} as ComponentStyles, components: Record<string, RuntimeValue> = {}) => {
+      const mergedLibraries = this.mergeContextLibraries(context?.libraries, loadedLibraries, options);
+      const safeComponents = components || {};
+      const moduleEnvelope: { exports: Record<string, RuntimeValue> | ((...args: never[]) => RuntimeValue) } = {
+        exports: {},
+      };
+      const libArgs = libraryNames.map((g) => mergedLibraries[g]);
+      const depArgs = depNames.map((name) => safeComponents[name]);
+      moduleRunner(moduleEnvelope, moduleEnvelope.exports, mergedLibraries, safeComponents, console, ...libArgs, ...depArgs);
+
+      const rawExports = moduleEnvelope.exports;
+      interface UtilityExportsEnvelope {
+        component?: Function;
+        [exportName: string]: RuntimeValue;
+      }
+      let resolvedValue: UtilityExportsEnvelope;
+      if (typeof rawExports === 'function') {
+        resolvedValue = { default: rawExports };
+        if (rawExports.name) {
+          resolvedValue[rawExports.name] = rawExports;
+        }
+      } else {
+        const cleanExports: UtilityExportsEnvelope = {};
+        if (rawExports && typeof rawExports === 'object') {
+          for (const key of Object.keys(rawExports)) {
+            if (key !== '__esModule') {
+              cleanExports[key] = rawExports[key];
+            }
+          }
+        }
+        resolvedValue = cleanExports;
+      }
+
+      Object.defineProperty(resolvedValue, UTILITY_MODULE_MARKER, {
+        value: true,
+        enumerable: false,
+        configurable: true,
+      });
+
+      return resolvedValue as ComponentObject;
+    };
+  }
+
   private createComponentFactory(
     transpiledCode: string, 
     componentName: string,
     loadedLibraries: Map<string, any>,
     options: CompileOptions
   ): (context: RuntimeContext, styles?: ComponentStyles) => ComponentObject {
+    if (options.codeLanguage === 'ts') {
+      return this.createUtilityFactory(transpiledCode, componentName, loadedLibraries, options);
+    }
+
     try {
       // Create the factory function with all React hooks and utility functions
       const factoryCreator = new Function(
@@ -798,25 +997,7 @@ export class ComponentCompiler {
           console.error('useEffect:', typeof React?.useEffect);
         }
         
-        // Merge loaded libraries with context libraries
-        // IMPORTANT: Only include libraries that are NOT dependency-only
-        // We need to filter based on the libraries array from options
-        const mergedLibraries = { ...libraries };
-        
-        // Only add libraries that are explicitly requested in the component
-        // This prevents dependency-only libraries from being accessible
-        const specLibraryNames = new Set(
-          (options.libraries || []).map((lib: any) => lib.globalVariable).filter(Boolean)
-        );
-        
-        loadedLibraries.forEach((value, key) => {
-          // Only add if this library is in the spec (not just a dependency)
-          if (specLibraryNames.has(key)) {
-            mergedLibraries[key] = value;
-          } else if (this.config.debug) {
-            console.log(`⚠️ Filtering out dependency-only library: ${key}`);
-          }
-        });
+        const mergedLibraries = this.mergeContextLibraries(libraries, loadedLibraries, options);
 
         // Create bound versions of unwrap functions with debug flag
         const boundUnwrapLibraryComponent = (lib: any, name: string) => UnwrapLibraryComponent(lib, name, this.config.debug);
@@ -941,8 +1122,8 @@ export class ComponentCompiler {
       );
     }
 
-    // Basic syntax check
-    if (!options.componentCode.includes(options.componentName)) {
+    // Pure-TS utility modules export named/default helpers and need not reference their spec name.
+    if (options.codeLanguage !== 'ts' && !options.componentCode.includes(options.componentName)) {
       throw new Error(
         `Component compilation failed: Component code must define a component named "${options.componentName}".\n` +
         'The function/component name in the code must match the componentName property.\n' +
@@ -967,9 +1148,9 @@ export class ComponentCompiler {
    * @param code - Component source code
    * @returns Cached component or undefined
    */
-  private getCachedComponent(componentName: string, code: string): CompiledComponent | undefined {
+  private getCachedComponent(componentName: string, code: string, codeLanguage?: ComponentLanguage): CompiledComponent | undefined {
     // Create cache key based on name AND content hash
-    const cacheKey = this.createCacheKey(componentName, code);
+    const cacheKey = this.createCacheKey(componentName, code, codeLanguage);
     return this.compilationCache.get(cacheKey);
   }
 
@@ -979,7 +1160,7 @@ export class ComponentCompiler {
    * @param code - Component source code
    * @returns Cache key
    */
-  private createCacheKey(componentName: string, code: string): string {
+  private createCacheKey(componentName: string, code: string, codeLanguage?: ComponentLanguage): string {
     // Simple hash function for code content
     let hash = 0;
     for (let i = 0; i < code.length; i++) {
@@ -987,7 +1168,8 @@ export class ComponentCompiler {
       hash = ((hash << 5) - hash) + char;
       hash = hash & hash; // Convert to 32-bit integer
     }
-    return `${componentName}_${hash.toString(36)}`;
+    const langPrefix = codeLanguage === 'tsx' ? 'tsx_' : codeLanguage === 'ts' ? 'ts_' : '';
+    return `${componentName}_${langPrefix}${hash.toString(36)}`;
   }
 
   /**
@@ -995,7 +1177,7 @@ export class ComponentCompiler {
    * @param component - Component to cache
    * @param code - Original source code
    */
-  private cacheComponent(component: CompiledComponent, code: string): void {
+  private cacheComponent(component: CompiledComponent, code: string, codeLanguage?: ComponentLanguage): void {
     // Enforce cache size limit
     if (this.compilationCache.size >= this.config.maxCacheSize) {
       // Remove oldest entry (first in map)
@@ -1004,7 +1186,7 @@ export class ComponentCompiler {
         this.compilationCache.delete(firstKey);
     }
 
-    const cacheKey = this.createCacheKey(component.name, code);
+    const cacheKey = this.createCacheKey(component.name, code, codeLanguage);
     this.compilationCache.set(cacheKey, component);
   }
 

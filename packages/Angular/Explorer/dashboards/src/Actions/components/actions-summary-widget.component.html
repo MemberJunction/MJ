@@ -1,0 +1,73 @@
+<div class="asw-widget">
+  <mj-surface class="asw-kpi-strip" Level="base" Padding="sm" Radius="surface" aria-label="Actions summary metrics">
+    <div class="asw-kpi-grid">
+      <mj-stat-tile
+        class="asw-kpi-tile"
+        Label="Total Actions"
+        [Value]="TotalActions"
+        IconName="activity"
+        IconTone="info"
+        Size="sm"
+        Level="elevated"
+        Elevation="sm"
+        [Interactive]="true"
+        [BadgeText]="ActiveActions + ' active'"
+        BadgeTone="success"
+        BadgeVariant="subtle"
+        (AfterActivate)="OnOpenActionsOverview()" />
+      <mj-stat-tile
+        class="asw-kpi-tile"
+        Label="Success Rate"
+        [Value]="SuccessRatePercent + '%'"
+        [IconName]="SuccessRatePercent >= 80 ? 'check' : 'alert-triangle'"
+        [IconTone]="SuccessRatePercent >= 80 ? 'success' : 'warning'"
+        Size="sm"
+        Level="elevated"
+        Elevation="sm"
+        [BadgeText]="ExecutionCount + ' runs'"
+        BadgeTone="neutral"
+        BadgeVariant="outline" />
+    </div>
+  </mj-surface>
+
+  @if (ErrorMessage) {
+    <mj-card class="asw-empty" Level="sunken" Padding="sm" Gap="none" Tone="error">
+      <mj-row Density="sm">
+        <span mjRowLeading aria-hidden="true">
+          <mj-icon Name="alert-triangle" Size="sm" Tone="error" [Decorative]="true" />
+        </span>
+        <span mjRowContent>{{ ErrorMessage }}</span>
+      </mj-row>
+    </mj-card>
+  } @else if (RecentActions.length > 0) {
+    <mj-card class="asw-list" Level="base" Padding="xs" Gap="xs">
+      @for (item of RecentActions; track item.ID) {
+        <mj-row
+          class="asw-row"
+          Density="sm"
+          [Interactive]="true"
+          (AfterSelect)="OnOpenAction(item)">
+          <span mjRowLeading aria-hidden="true">
+            <mj-icon Name="activity" Size="sm" [Tone]="item.Tone" [Decorative]="true" />
+          </span>
+          <span mjRowContent class="asw-row-body">
+            <span class="asw-row-title">{{ item.Name }}</span>
+            <span class="asw-row-meta">{{ item.Type }}</span>
+          </span>
+          <span mjRowTrailing class="asw-row-trailing">
+            <mj-badge [Tone]="item.Tone" Variant="subtle" Size="xs" Pill>{{ item.Status }}</mj-badge>
+          </span>
+        </mj-row>
+      }
+    </mj-card>
+  } @else {
+    <mj-card class="asw-empty" Level="sunken" Padding="md" Gap="none">
+      <mj-row Density="sm">
+        <span mjRowLeading aria-hidden="true">
+          <mj-icon Name="info" Size="sm" Tone="neutral" [Decorative]="true" />
+        </span>
+        <span mjRowContent>No actions configured yet.</span>
+      </mj-row>
+    </mj-card>
+  }
+</div>

@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="commentDetails"
         SectionName="Comment Details"
-        Icon="fa fa-comment"
+        Icon="fa-solid fa-comment"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -33,17 +33,25 @@
     <mj-collapsible-panel
         SectionKey="details"
         SectionName="Details"
-        Icon="fa fa-align-left"
+        Icon="fa-solid fa-align-left"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
-            [ShowLabel]="false"
+            [ShowLabel]="true"
             FieldName="ParentID"
             Type="textbox"
             [EditMode]="EditMode"
             [FormContext]="formContext"
             LinkType="Record"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="LinkedRecordUUID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
         ></mj-form-field>
 
     </mj-collapsible-panel>
@@ -52,7 +60,7 @@
     <mj-collapsible-panel
         SectionKey="conversationDetails"
         SectionName="Conversation Details"
-        Icon="fa fa-comments"
+        Icon="fa-solid fa-comments"
         Variant="inherited"
         InheritedFromEntity="MJ: Conversations"
         [Form]="this"
@@ -300,7 +308,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 

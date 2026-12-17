@@ -1,7 +1,7 @@
 import { Component, OnInit, OnDestroy, ChangeDetectorRef } from '@angular/core';
 import { ResourceData, MJCommunicationRunEntity } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { RunView } from '@memberjunction/core';
 @RegisterClass(BaseResourceComponent, 'CommunicationRunsResource')
 @Component({
@@ -212,6 +212,9 @@ import { RunView } from '@memberjunction/core';
   `]
 })
 export class CommunicationRunsResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
+    private static readonly PREFS_SETTING = 'mj.communication.runs.prefs.v1';
+
+    public StatusFilter = '';
     public Runs: MJCommunicationRunEntity[] = [];
 
     /** @deprecated Use {@link Runs}. */
@@ -244,12 +247,38 @@ export class CommunicationRunsResourceComponent extends BaseResourceComponent im
 
     async ngOnInit(): Promise<void> {
         super.ngOnInit();
+        const prefs = ReadUserJsonSetting<{ StatusFilter?: string }>(
+            CommunicationRunsResourceComponent.PREFS_SETTING,
+            {},
+            (raw) => {
+                const s = raw['StatusFilter'];
+                return typeof s === 'string' ? { StatusFilter: s } : {};
+            },
+        );
+        if (prefs.StatusFilter) {
+            this.StatusFilter = prefs.StatusFilter;
+        }
+        const params = this.GetQueryParams();
+        if ('status' in params) {
+            this.StatusFilter = params['status'] ?? '';
+        }
         await this.loadData();
         this.NotifyLoadComplete();
     }
 
     ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(CommunicationRunsResourceComponent.PREFS_SETTING);
         super.ngOnDestroy();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        if ('status' in params && params['status'] !== this.StatusFilter) {
+            this.StatusFilter = params['status'] ?? '';
+            WriteUserJsonSettingDebounced(CommunicationRunsResourceComponent.PREFS_SETTING, {
+                StatusFilter: this.StatusFilter,
+            });
+            void this.loadData();
+        }
     }
 
     public async loadData(): Promise<void> {

@@ -40,4 +40,16 @@ describe('Home stylesheet', () => {
   it("darkens a pin's picture under its Open button with the overlay token, which stays dark in the dark theme", () => {
     expect(declared('.pin-overlay', 'background')).toBe('var(--mj-bg-overlay)');
   });
+
+  it('uses zero hardcoded hex/rgb/hsl color literals and zero .mj-btn overrides in Widget Catalog Picker & Card Grid CSS/HTML', () => {
+    const css = readFileSync(join(__dirname, 'home-dashboard.component.css'), 'utf8');
+    const html = readFileSync(join(__dirname, 'home-dashboard.component.html'), 'utf8');
+    const cardGridCssSection = css.slice(css.indexOf('CORE HOME LAYERED CARD GRID MODE'));
+
+    expect(cardGridCssSection).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(cardGridCssSection).not.toMatch(/\brgba?\s*\(/i);
+    expect(cardGridCssSection).not.toMatch(/\bhsla?\s*\(/i);
+    expect(css).not.toMatch(/\.mj-btn(?:\b|-)/);
+    expect(html).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+  });
 });

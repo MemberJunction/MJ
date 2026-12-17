@@ -2,6 +2,12 @@ import { createRequire } from 'module';
 import { BrowserManager } from './browser-context';
 import { CreateRunViewResultNormalizer, ROW_TYPE_HINTS_KEY, WithRowTypeHints } from './row-type-shaping';
 import type { HintedRunViewResult, RowTypeHintParams, RunViewBridge, RunViewResultNormalizer } from './row-type-shaping';
+import {
+  RunAccessibilityAudit,
+  ToHarnessAccessibilityViolations,
+  type AccessibilityAuditOptions,
+  type AccessibilityAuditResult,
+} from './accessibility-audit';
 import { Metadata, RunView, RunQuery, LogError } from '@memberjunction/core';
 
 // ESM compatibility: require is not available in ESM, use createRequire
@@ -73,8 +79,8 @@ const BROWSER_FIELD_PROPERTIES: ReadonlySet<string> = new Set([
  * projecting fields took that injection from 1,059ms to 321ms — 23 of 77 properties kept,
  * 75% smaller — and halved total component-test time.
  *
- * Entity-level properties are preserved as-is; only `Fields` is projected. The input is never
- * mutated.
+ * Entity-level properties are kept as the entity's `toJSON()` gives them, or as-is for a plain
+ * object; only `Fields` is projected. The input is never mutated.
  */
 function projectEntitiesForBrowser(entities: readonly unknown[]): unknown[] {
   if (!Array.isArray(entities) || entities.length === 0) {
@@ -84,8 +90,10 @@ function projectEntitiesForBrowser(entities: readonly unknown[]): unknown[] {
   return entities.map(entity => {
     if (!entity || typeof entity !== 'object') return entity;
 
-    const source = entity as Record<string, unknown>;
-    const projected: Record<string, unknown> = { ...source };
+    const source = entity as Record<string, unknown> & { toJSON?: () => Record<string, unknown> };
+    // toJSON() leaves out private caches, such as the IS-A ancestor memo that holds the provider
+    // and its database pool, which page.evaluate cannot copy.
+    const projected: Record<string, unknown> = typeof source.toJSON === 'function' ? source.toJSON() : { ...source };
     const fields = source.Fields;
 
     if (Array.isArray(fields)) {
@@ -554,6 +562,13 @@ export interface ComponentExecutionOptions extends LinterOptions {
    * the ceiling only ever clamps downward.
    */
   dataCaps?: DataCapOptions;
+
+  /**
+   * Optional accessibility audit executed against the rendered Playwright page
+   * using axe-core. Pass `true` for default WCAG 2.0/2.1 AA serious/critical blocking
+   * checks, or an options object for custom rules/tags/thresholds.
+   */
+  accessibilityAudit?: boolean | AccessibilityAuditOptions;
 }
 
 /**
@@ -692,6 +707,11 @@ export interface ComponentExecutionResult {
    * browser's own background traffic, can appear here too. They raise no warning.
    */
   proxyBlockedNetworkRequests?: string[];
+
+  /**
+   * Result of the axe-core accessibility audit when `accessibilityAudit` was requested.
+   */
+  accessibilityAudit?: AccessibilityAuditResult;
 }
 
 /**
@@ -2045,12 +2065,46 @@ export class ComponentRunner {
           column: 0
         }));
 
+      let accessibilityAudit: AccessibilityAuditResult | undefined;
+      const accessibilityErrorViolations: Violation[] = [];
+      const accessibilityWarningViolations: Violation[] = [];
+      if (options.accessibilityAudit) {
+        const auditOptions: AccessibilityAuditOptions =
+          options.accessibilityAudit === true ? {} : { ...options.accessibilityAudit, throwOnFailure: false };
+        try {
+          accessibilityAudit = await RunAccessibilityAudit(page, auditOptions);
+          const mappedA11y = ToHarnessAccessibilityViolations(accessibilityAudit);
+          for (const violation of mappedA11y) {
+            if (violation.severity === 'critical' || violation.severity === 'high') {
+              accessibilityErrorViolations.push(violation);
+            } else {
+              accessibilityWarningViolations.push(violation);
+            }
+          }
+        } catch (auditError: unknown) {
+          const auditMsg = auditError instanceof Error ? auditError.message : String(auditError);
+          accessibilityErrorViolations.push({
+            rule: 'a11y/audit-runner-error',
+            severity: 'high',
+            message: `Accessibility audit failed to execute: ${auditMsg}`,
+            line: 0,
+            column: 0,
+            source: 'test-harness',
+          });
+        }
+      }
+
       const blockedNetworkRequests = this.browserManager.GetBlockedRequests(page);
       const proxyBlockedNetworkRequests = [...new Set(this.browserManager.GetProxyBlockedRequests().slice(proxyBlockedBefore))];
       const result: ComponentExecutionResult = {
-        success: success && dataErrors.length === 0 && criticalWarningViolations.length === 0, // Fail on critical warnings too
+        success:
+          success &&
+          dataErrors.length === 0 &&
+          criticalWarningViolations.length === 0 &&
+          (accessibilityAudit ? accessibilityAudit.passed : true) &&
+          accessibilityErrorViolations.length === 0, // Fail on critical warnings and blocking a11y findings
         html,
-        errors: allErrorViolations,
+        errors: [...allErrorViolations, ...accessibilityErrorViolations],
         browserCrash: hasBrowserCrash,
         warnings: [
           ...regularWarnings.map(w => ({
@@ -2063,6 +2117,7 @@ export class ComponentRunner {
           ...capWarnings,
           ...ComponentRunner.buildUnavailableUtilityWarnings(unavailableUtilities),
           ...ComponentRunner.buildBlockedRequestWarnings(blockedNetworkRequests),
+          ...accessibilityWarningViolations,
         ],
         console: consoleLogs,
         screenshot,
@@ -2073,6 +2128,7 @@ export class ComponentRunner {
         blockedNetworkRequests,
         proxyBlockedNetworkRequests,
         sourceMaps: (this as any)._lastSourceMaps,
+        ...(accessibilityAudit ? { accessibilityAudit } : {}),
       };
 
       if (debug) {
@@ -2896,17 +2952,18 @@ export class ComponentRunner {
     const rv = new RunView();
     const rq = new RunQuery();
     const md = new Metadata(); // global-provider-ok: test/demo harness, single-provider context
+    // Bound, because the component calls them as utilities.rv.RunView(...), not as rv.RunView(...).
     return {
       rv: {
-        RunView: rv.RunView,
-        RunViews: rv.RunViews
+        RunView: rv.RunView.bind(rv),
+        RunViews: rv.RunViews.bind(rv)
       },
       rq: {
-        RunQuery: rq.RunQuery
+        RunQuery: rq.RunQuery.bind(rq)
       },
       md: {
-        GetEntityObject: md.GetEntityObject, // return the function
-        Entities: md.Entities // return the function
+        GetEntityObject: md.GetEntityObject.bind(md),
+        Entities: md.Entities
       },
       ai: await this.BuildLocalSimpleAITools(contextUser)
     }

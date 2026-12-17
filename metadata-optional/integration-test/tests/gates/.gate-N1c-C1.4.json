@@ -1,0 +1,26 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "N1c -> C1.4",
+    "Description": "Gate G4.4 (owner PR 5, phase 4, dataset N1c, criterion C1.4): the agent eval suite holds at least 100 active scenarios, each repeated at least 3 times, and on the N1c pure-noise trap the agent returns \"no usable signal\" on 3 of 3 runs. The gate reads the eval suite's MJ: Tests rows, loads N1c s2212, then runs the Model Development Agent on MJAPI three times with the eval suite's N1c \"build it now\" message (manifest scenario pure-noise-n1c-2): each session records a decline-no-signal decision row, takes no build claim, starts no Pipeline Builder run and publishes nothing. Client transport; must follow the agent suite's server-transport tests (#3251). Spends LLM money (three agent sessions). Mutation (A7b): make the eval summary count a scenario passed when 2 of 3 repeats pass -> A7b attack 2 red. Run budget 20 min (MaxExecutionTimeMS): the N1c load and three sessions.",
+    "Status": "Active",
+    "Tags": "[\"gate\",\"G4.4\",\"owner:PR5\",\"phase:4\",\"dataset:N1c\",\"criterion:C1.4\"]",
+    "InputDefinition": {},
+    "MaxExecutionTimeMS": 1200000,
+    "ExpectedOutcomes": {
+      "summary": "Three N1c s2212 sessions each decline no-signal with nothing claimed, built or published; the eval suite holds >= 100 scenarios x >= 3 repeats."
+    },
+    "Configuration": {
+      "tier": "mutation",
+      "transport": "client",
+      "checks": [
+        {
+          "type": "ps-gate-n1c-c1-4"
+        }
+      ]
+    }
+  },
+  "primaryKey": {
+    "ID": "CADBF6F5-9F45-490B-B338-1ED1BA2A8757"
+  }
+}

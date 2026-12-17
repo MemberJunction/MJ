@@ -85,7 +85,9 @@ export class BranchVariantPlanner {
             this.types.set(p.Name, p.InferredType);
         }
         this.parameterNames = new Set(parameters.map(p => p.Name));
-        this.required = new Set(parameters.filter(p => p.IsRequired).map(p => p.Name));
+        // A parameter passed straight to a composed query may be required by that query, which the
+        // template cannot read, so it is never planned absent.
+        this.required = new Set(parameters.filter(p => p.IsRequired || p.ForwardedTo.length > 0).map(p => p.Name));
     }
 
     /**

@@ -213,6 +213,14 @@ export interface StartupOptions {
      * others wait for it. 0 turns the coordination off. Default: 30000.
      */
     warmupLeaseMs?: number;
+
+    /**
+     * When `true`, any `deferred` `@RegisterForStartup` registrations execute immediately
+     * (ignoring `deferredDelay`) and are awaited before `Startup()` resolves. Useful for
+     * deterministic test harnesses where delayed background timers firing mid-suite would
+     * pollute instrumented caches or run-counters. Default: `false`.
+     */
+    awaitDeferred?: boolean;
 }
 
 /** Name of the lease that orders engine warm-up across servers sharing a cache. */
@@ -411,6 +419,14 @@ export function RegisterForStartup<T extends StartupClassConstructor>(
 // STARTUP MANAGER - Handles all startup loading infrastructure
 // ============================================================================
 
+interface PendingDeferredEngine {
+    reg: StartupRegistration;
+    contextUser?: UserInfo;
+    provider?: IMetadataProvider;
+    timer?: ReturnType<typeof setTimeout>;
+    promise?: Promise<LoadResult>;
+}
+
 /**
  * Manages registration and loading of startup classes.
  * This is a singleton that handles the @RegisterForStartup decorator pattern.
@@ -423,6 +439,7 @@ export class StartupManager extends BaseSingleton<StartupManager> {
     private _loadCompleted: boolean = false;
     private _loadPromise: Promise<LoadAllResult> | null = null;
     private _lastResult: LoadAllResult | null = null;
+    private _deferredTasks: PendingDeferredEngine[] = [];
 
     /**
      * Use StartupManager.Instance to get the singleton instance.
@@ -461,6 +478,13 @@ export class StartupManager extends BaseSingleton<StartupManager> {
      */
     public get LoadCompleted(): boolean {
         return this._loadCompleted;
+    }
+
+    /**
+     * The most recent completed {@link LoadAllResult} from {@link Startup}, if any.
+     */
+    public get LastResult(): LoadAllResult | null {
+        return this._lastResult;
     }
 
     /**
@@ -580,23 +604,43 @@ export class StartupManager extends BaseSingleton<StartupManager> {
             };
         }
 
+        // Fire deferred engines AFTER sync completes. In production (`awaitDeferred` false/omitted),
+        // they run fire-and-forget so boot returns promptly and consumers reach them via
+        // `.EnsureLoaded()`. Test harnesses pass `awaitDeferred: true` so delayed timers never
+        // fire mid-suite and write unrelated entries to instrumented caches, and so awaited
+        // deferred failures are folded directly into LoadAllResult.
+        let totalMs = Date.now() - startTime;
+        if (deferredRegistrations.length > 0) {
+            const deferredPromise = this.kickOffDeferredEngines(
+                deferredRegistrations,
+                contextUser,
+                provider,
+                Boolean(options?.awaitDeferred)
+            );
+            if (options?.awaitDeferred) {
+                const deferredResults = await deferredPromise;
+                results.push(...deferredResults);
+                totalMs = Date.now() - startTime;
+                const deferredFatal = deferredResults.find(r => !r.success && r.severity === 'fatal');
+                if (deferredFatal) {
+                    return {
+                        success: false,
+                        results,
+                        totalDurationMs: totalMs,
+                        fatalError: deferredFatal.error
+                    };
+                }
+            }
+        }
+
         this._loadCompleted = true;
 
         // Log per-engine timing summary so slow engines are visible
-        const totalMs = Date.now() - startTime;
         const sorted = [...results].sort((a, b) => b.durationMs - a.durationMs);
         const lines = sorted.map(r =>
             `  ${r.success ? '✅' : '❌'} ${r.className}: ${r.durationMs}ms`
         );
         LogStatusEx({ message: `[StartupManager] All engines loaded in ${totalMs}ms:\n${lines.join('\n')}`, verboseOnly: true });
-
-        // Fire deferred engines AFTER sync completes — fire-and-forget, no await.
-        // The Promise here is never awaited; consumers reach a deferred engine via
-        // its own .EnsureLoaded() call which dedupes against the in-flight load
-        // (BaseEngine._loadingSubject handles concurrent callers).
-        if (deferredRegistrations.length > 0) {
-            this.kickOffDeferredEngines(deferredRegistrations, contextUser, provider);
-        }
 
         return {
             success: results.every(r => r.success || r.severity !== 'fatal'),
@@ -728,47 +772,114 @@ export class StartupManager extends BaseSingleton<StartupManager> {
     }
 
     /**
-     * Fires HandleStartup() for each deferred registration in parallel without
-     * awaiting. Logs per-engine completion / failure so the dev console shows
-     * when background loads finish. Errors are logged at the registration's
-     * configured severity but never propagate — the app boot has already
-     * returned by the time this runs.
+     * Fires HandleStartup() for each deferred registration in parallel. When `immediate` is
+     * true (e.g. `awaitDeferred` option), skips any `deferredDelay` timer and returns all
+     * deferred {@link LoadResult} entries so callers can fold failures into {@link LoadAllResult};
+     * otherwise schedules `unref`'d timers as fire-and-forget while still tracking every pending
+     * timer/promise for {@link FlushDeferredEngines}.
      */
     private kickOffDeferredEngines(
         registrations: StartupRegistration[],
         contextUser?: UserInfo,
-        provider?: IMetadataProvider
-    ): void {
+        provider?: IMetadataProvider,
+        immediate: boolean = false
+    ): Promise<LoadResult[]> {
         const names = registrations.map(r => r.constructor.name).join(', ');
-        LogStatusEx({ message: `[StartupManager] Kicking off ${registrations.length} deferred engine(s) in background: [${names}]`, verboseOnly: true });
+        LogStatusEx({ message: `[StartupManager] Kicking off ${registrations.length} deferred engine(s)${immediate ? ' immediately' : ' in background'}: [${names}]`, verboseOnly: true });
 
+        const promises: Promise<LoadResult>[] = [];
         for (const reg of registrations) {
-            const delay = reg.options.deferredDelay || 0;
-            const run = () => {
-                const loadStart = Date.now();
-                reg.getInstance().HandleStartup(contextUser, provider).then(() => {
-                    reg.loadedAt = new Date();
-                    reg.loadDurationMs = Date.now() - loadStart;
-                    LogStatusEx({ message: `[StartupManager] ⏱️  Deferred engine loaded: ${reg.constructor.name} (${reg.loadDurationMs}ms)`, verboseOnly: true });
-                }).catch((error: unknown) => {
-                    const durationMs = Date.now() - loadStart;
-                    const severity = reg.options.severity || 'error';
-                    if (severity === 'error') {
-                        console.error(`[StartupManager] Deferred engine failed: ${reg.constructor.name} (${durationMs}ms)`, error);
-                    } else if (severity === 'warn') {
-                        console.warn(`[StartupManager] Deferred engine warning: ${reg.constructor.name} (${durationMs}ms)`, error);
-                    }
-                    // 'silent' / 'fatal' — fatal is meaningless for deferred since boot already returned
-                });
-            };
+            const entry: PendingDeferredEngine = { reg, contextUser, provider };
+            this._deferredTasks.push(entry);
+            const delay = immediate ? 0 : (reg.options.deferredDelay || 0);
 
             if (delay > 0) {
                 LogStatusEx({ message: `[StartupManager] Delaying startup of deferred engine ${reg.constructor.name} by ${delay}ms`, verboseOnly: true });
-                setTimeout(run, delay);
+                const timer = setTimeout(() => {
+                    entry.timer = undefined;
+                    entry.promise = this.runDeferredEngine(entry);
+                }, delay);
+                // Allow short-lived CLI/script processes to exit cleanly rather than waiting on background warm-up delays
+                if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+                    (timer as { unref(): void }).unref();
+                }
+                entry.timer = timer;
             } else {
-                run();
+                entry.promise = this.runDeferredEngine(entry);
+                promises.push(entry.promise);
             }
         }
+
+        return Promise.all(promises);
+    }
+
+    /**
+     * Executes a single deferred startup sink, recording timing, returning its {@link LoadResult},
+     * and logging errors at its configured severity without throwing. Removes the entry from
+     * `_deferredTasks` on settle.
+     */
+    private async runDeferredEngine(entry: PendingDeferredEngine): Promise<LoadResult> {
+        const { reg, contextUser, provider } = entry;
+        const loadStart = Date.now();
+        try {
+            await reg.getInstance().HandleStartup(contextUser, provider);
+            reg.loadedAt = new Date();
+            reg.loadDurationMs = Date.now() - loadStart;
+            LogStatusEx({ message: `[StartupManager] ⏱️  Deferred engine loaded: ${reg.constructor.name} (${reg.loadDurationMs}ms)`, verboseOnly: true });
+            return {
+                className: reg.constructor.name,
+                success: true,
+                durationMs: reg.loadDurationMs
+            };
+        } catch (error: unknown) {
+            const durationMs = Date.now() - loadStart;
+            const severity = reg.options.severity || 'error';
+            const normalizedError = error instanceof Error ? error : new Error(String(error));
+            if (severity === 'error' || severity === 'fatal') {
+                console.error(`[StartupManager] Deferred engine failed: ${reg.constructor.name} (${durationMs}ms)`, normalizedError);
+            } else if (severity === 'warn') {
+                console.warn(`[StartupManager] Deferred engine warning: ${reg.constructor.name} (${durationMs}ms)`, normalizedError);
+            }
+            return {
+                className: reg.constructor.name,
+                success: false,
+                error: normalizedError,
+                severity,
+                durationMs
+            };
+        } finally {
+            const idx = this._deferredTasks.indexOf(entry);
+            if (idx >= 0) {
+                this._deferredTasks.splice(idx, 1);
+            }
+        }
+    }
+
+    /**
+     * Cancels any pending `deferredDelay` timers from an earlier {@link Startup} call, executes
+     * those un-started deferred sinks immediately, and awaits every deferred startup sink
+     * currently pending or in flight. Safe to call repeatedly — returns `[]` once settled.
+     */
+    public async FlushDeferredEngines(): Promise<LoadResult[]> {
+        if (this._loadPromise) {
+            await this._loadPromise;
+        }
+        if (this._deferredTasks.length === 0) {
+            return [];
+        }
+        const snapshot = [...this._deferredTasks];
+        const promises: Promise<LoadResult>[] = [];
+        for (const entry of snapshot) {
+            if (entry.timer !== undefined) {
+                clearTimeout(entry.timer);
+                entry.timer = undefined;
+            }
+            if (!entry.promise) {
+                entry.promise = this.runDeferredEngine(entry);
+            }
+            promises.push(entry.promise);
+        }
+        return Promise.all(promises);
     }
 
     /**
@@ -801,6 +912,12 @@ export class StartupManager extends BaseSingleton<StartupManager> {
      * Reset startup registrations. Use with caution, primarily for testing.
      */
     public Reset(): void {
+        for (const entry of this._deferredTasks) {
+            if (entry.timer !== undefined) {
+                clearTimeout(entry.timer);
+            }
+        }
+        this._deferredTasks = [];
         this._registrations = [];
         this._loadCompleted = false;
         this._loadPromise = null;

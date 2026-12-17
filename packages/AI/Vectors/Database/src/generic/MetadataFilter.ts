@@ -30,6 +30,8 @@ export interface SharedIndexFilterOptions {
     Tags?: string[];
     /** Restrict to specific Entity Document IDs */
     EntityDocumentIDs?: string[];
+    /** Additional provider-agnostic metadata filter conditions appended after standard fields */
+    ExtraConditions?: MetadataFilterCondition[];
 }
 
 /**
@@ -101,6 +103,18 @@ export class VectorMetadataFilter {
                 Operator: 'in',
                 Value: options.EntityDocumentIDs,
             });
+        }
+
+        if (options.ExtraConditions && options.ExtraConditions.length > 0) {
+            for (const condition of options.ExtraConditions) {
+                if (condition.Field && condition.Field.trim().length > 0) {
+                    conditions.push({
+                        Field: condition.Field,
+                        Operator: condition.Operator,
+                        Value: condition.Value,
+                    });
+                }
+            }
         }
 
         return conditions;

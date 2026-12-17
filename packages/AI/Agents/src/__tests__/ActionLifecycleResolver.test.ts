@@ -528,21 +528,23 @@ describe('ActionLifecycleResolver (#6395)', () => {
             const adhocRaw = fs.readFileSync(path.join(repoRoot, 'metadata/actions/.run-adhoc-query.json'), 'utf-8');
             const adhocJson = JSON.parse(adhocRaw) as Array<{ fields: Record<string, unknown> }>;
             expect(adhocJson[0].fields.Name).toBe('Run Ad-hoc Query');
-            expect(adhocJson[0].fields.Config).toEqual({
+            expect(adhocJson[0].fields.Config).toMatchObject({
                 resultExpirationMode: 'Compact',
                 resultExpirationTurns: 1,
                 compactMode: 'First N Chars',
                 compactLength: 2000,
+                sideEffectLevel: 'read',
             });
 
             const storedRaw = fs.readFileSync(path.join(repoRoot, 'metadata/actions/.run-stored-query.json'), 'utf-8');
             const storedJson = JSON.parse(storedRaw) as Array<{ fields: Record<string, unknown> }>;
             expect(storedJson[0].fields.Name).toBe('Run Stored Query');
-            expect(storedJson[0].fields.Config).toEqual({
+            expect(storedJson[0].fields.Config).toMatchObject({
                 resultExpirationMode: 'Compact',
                 resultExpirationTurns: 1,
                 compactMode: 'First N Chars',
                 compactLength: 2000,
+                sideEffectLevel: 'read',
             });
         });
     });

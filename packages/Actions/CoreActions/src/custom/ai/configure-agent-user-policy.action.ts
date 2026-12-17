@@ -156,10 +156,15 @@ export class ConfigureAgentUserPolicyAction extends BaseAction {
                 };
             }
 
+            const agentSchema =
+                typeof AIEngine.Instance.GetEffectiveAgentUserPolicySettingsSchema === 'function'
+                    ? AIEngine.Instance.GetEffectiveAgentUserPolicySettingsSchema(agent.ID)
+                    : null;
+
             policy.AgentID = agent.ID;
             policy.UserID = contextUser.ID;
             if (!existing) {
-                ApplyDefaultAgentUserPolicyValues(policy);
+                ApplyDefaultAgentUserPolicyValues(policy, { agentSchema });
             }
 
             this.applyPersonalizationAndStatus(policy, params);
@@ -195,7 +200,9 @@ export class ConfigureAgentUserPolicyAction extends BaseAction {
             }
 
             AgentUserPolicyEngine.Instance.SetCachedPolicy(policy);
-            const summary = AgentUserPolicyEngine.Instance.BuildPromptPolicyContextBlock(policy, contextUser);
+            const summary = AgentUserPolicyEngine.Instance.BuildPromptPolicyContextBlock(policy, contextUser, {
+                agentSchema,
+            });
 
             this.setOutputParam(params, 'PolicyID', policy.ID);
             this.setOutputParam(params, 'OnboardingStatus', policy.OnboardingStatus);

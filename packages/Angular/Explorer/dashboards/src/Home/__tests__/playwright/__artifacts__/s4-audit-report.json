@@ -1,0 +1,36 @@
+{
+  "schemaVersion": "sf-browser-smoke/v1",
+  "pillar": "browserSmoke",
+  "passed": true,
+  "exitCode": 0,
+  "pageErrors": [],
+  "consoleErrors": [],
+  "httpErrors": [],
+  "accessibilityViolations": [],
+  "diagnostics": {
+    "kpiTiles": 4,
+    "browserCards": 2,
+    "browserBadges": 2,
+    "swSurfacePresent": true,
+    "swBadge": "v6.3.1",
+    "kbdColor": "rgb(71, 85, 105)",
+    "kbdBg": "rgb(241, 245, 249)",
+    "iconFontLoaded": true,
+    "brokenImagesCount": 0
+  },
+  "screenshots": [
+    {
+      "theme": "light",
+      "path": "packages/Angular/Explorer/dashboards/src/Home/__tests__/playwright/__artifacts__/s4-primitives-light.png",
+      "bytes": 167540,
+      "sha256": "4e27714caf915aef385cfcc4091dba3b5502c373c6f021f2c32aaea9404091d3"
+    },
+    {
+      "theme": "dark",
+      "path": "packages/Angular/Explorer/dashboards/src/Home/__tests__/playwright/__artifacts__/s4-primitives-dark.png",
+      "bytes": 170388,
+      "sha256": "f10e7850a5d8a431b97eac7adffd34cf792c71a8abff627e9bc3eaa9ee15a2da"
+    }
+  ],
+  "durationMs": 4439
+}

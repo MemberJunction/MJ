@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT212 - Canon Wave 4: Search Scope Graphs Lane and ExplainScope (Slice 4.1 / U4 / D8)",
+    "Description": "Real-database deterministic verification for Canon Factory Run Wave 4 Slice 4.1 (U4 / D8 / F10): empty MJ: Search Scope Graphs reaches no graph, governed rows activate the Graph lane and appear in ExplainScope, and legacy ScopeConfig.graphNames acts only as fallback.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "W4S1 passes against SQL Server and PostgreSQL with clean teardown."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave4-scope-graphs"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "5C694772-04EC-40FC-8D72-47BEE79BBE2A"
+  }
+}

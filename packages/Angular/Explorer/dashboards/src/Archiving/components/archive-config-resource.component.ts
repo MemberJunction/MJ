@@ -19,7 +19,7 @@
  * via direct user interaction with the inner admin UI.
  */
 
-import { Component, AfterViewInit, OnDestroy, ViewChild } from '@angular/core';
+import { Component, AfterViewInit, OnInit, OnDestroy, ViewChild } from '@angular/core';
 import { ResourceData } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 import { RunView } from '@memberjunction/core';
@@ -47,15 +47,21 @@ const DISABLED_STATUS = 'disabled';
                 Subtitle="Configure entity archiving policies and schedules">
             </mj-page-header>
             <mj-page-body [Flex]="true" [Padding]="false">
-                <mj-archive-config-admin></mj-archive-config-admin>
+                <mj-archive-config-admin
+                    [SelectedConfigId]="SelectedConfigId"
+                    (SelectedConfigIdChange)="OnSelectedConfigIdChange($event)">
+                </mj-archive-config-admin>
             </mj-page-body>
         </mj-page-layout>
     `,
     styles: [`:host { display: block; height: 100%; width: 100%; }`],
 })
-export class ArchiveConfigResourceComponent extends BaseResourceComponent implements AfterViewInit, OnDestroy {
+export class ArchiveConfigResourceComponent extends BaseResourceComponent implements OnInit, AfterViewInit, OnDestroy {
     /** Reference to the inner admin component — used to read its public load state. */
     @ViewChild(ArchiveConfigAdminComponent) private configAdmin?: ArchiveConfigAdminComponent;
+
+    /** Currently selected archive configuration ID synced to URL query params. */
+    public SelectedConfigId: string | null = null;
 
     /** Wrapper-owned summary counts (queried directly across all policies). */
     private policyCount = 0;
@@ -64,6 +70,14 @@ export class ArchiveConfigResourceComponent extends BaseResourceComponent implem
     /** Bounded policy + archived-entity names for the agent context. */
     private policyNames: string[] = [];
     private archivedEntityNames: string[] = [];
+
+    override async ngOnInit(): Promise<void> {
+        super.ngOnInit();
+        const params = this.GetQueryParams();
+        if (params['policy']) {
+            this.SelectedConfigId = params['policy'];
+        }
+    }
 
     async ngAfterViewInit(): Promise<void> {
         await this.loadSummaryCounts();
@@ -74,6 +88,20 @@ export class ArchiveConfigResourceComponent extends BaseResourceComponent implem
 
     override ngOnDestroy(): void {
         super.ngOnDestroy();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        const nextPolicy = params['policy'] || null;
+        if (nextPolicy !== this.SelectedConfigId) {
+            this.SelectedConfigId = nextPolicy;
+            void this.configAdmin?.SelectConfigById(nextPolicy);
+        }
+    }
+
+    public OnSelectedConfigIdChange(configId: string | null): void {
+        if (configId === this.SelectedConfigId) return;
+        this.SelectedConfigId = configId;
+        this.UpdateQueryParams({ policy: configId });
     }
 
     async GetResourceDisplayName(_data: ResourceData): Promise<string> {

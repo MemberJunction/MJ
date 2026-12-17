@@ -35,7 +35,7 @@ export interface SettlePollSignals {
  * Returns the {@link SettleReason} to exit with, or `null` to keep polling.
  *
  * Priority: the adaptive floor gates everything; a declared+present beacon wins
- * over heuristics; otherwise the page must be non-busy AND hash-stable, and the
+ * over frame stability but not over a visible busy marker; otherwise the page must be non-busy AND hash-stable, and the
  * reason distinguishes "markers cleared" (we saw it busy, then it settled) from
  * a plain "stable"/"networkidle" quiescence.
  */
@@ -44,8 +44,9 @@ export function ResolveSettleExit(s: SettlePollSignals): SettleReason | null {
     if (s.elapsedMs < s.floorMs) {
         return null;
     }
-    // Declared readiness beacon is the strongest signal.
-    if (s.beaconDeclared && s.beaconPresent) {
+    // A declared readiness beacon ends the settle, unless a busy marker is visible:
+    // the beacon reports that the route loaded, not that work inside the page ended.
+    if (s.beaconDeclared && s.beaconPresent && !s.busy) {
         return 'beacon-ready';
     }
     // Otherwise require quiescence: nothing busy and two stable frames.

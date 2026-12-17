@@ -9,6 +9,8 @@
  * @module @memberjunction/content-pipeline-base
  */
 
+import { UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+
 /**
  * Seeded `MJ: Graph Types` names (`Canon`, `Knowledge`, `Network`, `Custom`) plus any
  * organization-configured graph type defined in `MJ: Graph Types`.
@@ -20,6 +22,9 @@ export type SemanticGraphType = 'Canon' | 'Knowledge' | 'Network' | 'Custom' | (
  * plus any organization-configured concept type defined in `MJ: Graph Concept Types`.
  */
 export type GraphConceptType = 'Policy' | 'Metric' | 'Process' | 'Role' | 'Domain' | 'Term' | (string & {});
+
+/** Governance lifecycle status of a `MJ: Graph Concepts` row (`CK_GraphConcept_Status`). */
+export type GraphConceptStatus = 'Draft' | 'Proposed' | 'Provisional' | 'Approved' | 'Deprecated' | 'Rejected';
 
 /** Descriptor for a row in `MJ: Graph Types` (`__mj.GraphType`). */
 export interface GraphTypeDescriptor {
@@ -145,7 +150,11 @@ export type ConceptTaxonomyMode =
     | 'constrained'
     /** Match existing concepts and propose new `GraphConcept`s / `GraphEdge`s with `Status = 'Proposed'`. */
     | 'propose-only'
-    /** Automatically create/merge `GraphConcept`s and `GraphEdge`s with `Status = 'Approved'` (GraphRAG default). */
+    /**
+     * Same writes as `'propose-only'`: model-extracted concepts and edges are written `Status = 'Proposed'`
+     * and wait for review. Nothing the model returns is ever written `Approved` (D56); the mode only marks
+     * a non-Canon graph as one that is expected to grow from its sources.
+     */
     | 'auto-grow';
 
 /**
@@ -160,14 +169,33 @@ export type GraphGroundingMode =
     | 'full-canon';
 
 /**
+ * Per-target graph configuration entry stored under `ContentSource.Configuration.GraphOverlay.TargetGraphs`.
+ * Mirrors `GraphTargetConfig` in the Explorer Content Source configuration panel (D60).
+ */
+export interface GraphOverlayTargetConfig {
+    readonly GraphID: string;
+    readonly AuthorityTier?: GraphAuthorityTier;
+    readonly AuthorityTierID?: string | null;
+    readonly ConceptTaxonomyMode?: ConceptTaxonomyMode;
+    readonly GroundingMode?: GraphGroundingMode;
+    readonly ConceptMatchThreshold?: number;
+    readonly MaxNewConceptsPerRun?: number | null;
+}
+
+/**
  * Per-source or per-run Graph Overlay configuration stored under `ContentSource.Configuration.GraphOverlay`.
+ * Canonical shape (Finding 141): `{ GraphOverlay: { Enabled: boolean, GraphID?: string | null, TargetGraphs?: ... } }`.
  * Every field is optional; what a source leaves unset comes from the target graph's `MJ: Graph Types` row.
  */
 export interface ContentSourceGraphOverlayConfig {
-    /** When true, runs concept & graph-edge synthesis over ingested Content Items and Chunks. */
+    /** Canonical strict boolean opt-in flag: when `true`, runs concept & graph-edge synthesis over ingested Content Items and Chunks. */
+    Enabled?: boolean;
+    /** Resolved mirror of `Enabled` kept on merged/resolved configs for typed consumers; NEVER read from persisted JSON (use `Enabled`). */
     EnableGraphOverlay?: boolean;
     /** Target `MJ: Graphs` ID. Overrides or supplements `ContentSource.GraphID`. */
     GraphID?: string | null;
+    /** Ordered target graphs with optional per-graph overrides (`ContentSource.GraphID` always comes first). */
+    TargetGraphs?: readonly GraphOverlayTargetConfig[];
     /** Informational graph type name. The real type is read from the target graph's `GraphTypeID`. */
     TargetGraphType?: SemanticGraphType;
     /** Used only when the target graph's type is not known; the graph type's `IsCanon` always wins. */
@@ -184,14 +212,25 @@ export interface ContentSourceGraphOverlayConfig {
     ConceptMatchThreshold?: number;
     /** Maximum new `GraphConcept`s that may be proposed/created in a single pipeline run. `null` = unlimited. */
     MaxNewConceptsPerRun?: number | null;
-    /** Registration key of the `BaseConceptSynthesizer` implementation to use. Defaults to `'Deterministic'`. */
+    /** Registration key of the `BaseConceptSynthesizer` implementation to use. Defaults to `'ManagedPrompt'`. */
     SynthesizerKey?: string;
+    /** Per-source / per-run USD spend ceiling for model extraction calls. Defaults to {@link DEFAULT_GRAPH_OVERLAY_MAX_COST_USD}. */
+    MaxCostPerRunUSD?: number;
+    /** Optional `MJ: AI Configurations` ID passed to `AIPromptRunner` for model selection. */
+    AIConfigurationID?: string | null;
+    /** Optional `MJ: AI Prompts` name overriding {@link DEFAULT_GRAPH_EXTRACTION_PROMPT_NAME}. */
+    ExtractionPromptName?: string;
 }
 
 /** Fully-resolved Graph Overlay settings. */
 export interface ResolvedGraphOverlayConfig {
+    /** Canonical boolean opt-in flag (`true` iff `GraphOverlay.Enabled === true`). */
+    readonly Enabled: boolean;
+    /** Mirror of {@link Enabled} retained for existing typed consumers. */
     readonly EnableGraphOverlay: boolean;
     readonly GraphID: string | null;
+    /** Ordered, deduplicated per-target resolved configs (`ContentSource.GraphID` first). Empty on leaf target entries. */
+    readonly TargetGraphs: readonly ResolvedGraphOverlayConfig[];
     /** The target graph's type name, or the configured name when the type is not known; `null` when neither is. */
     readonly TargetGraphType: SemanticGraphType | null;
     readonly IsCanon: boolean;
@@ -204,7 +243,29 @@ export interface ResolvedGraphOverlayConfig {
     readonly ConceptMatchThreshold: number;
     readonly MaxNewConceptsPerRun: number | null;
     readonly SynthesizerKey: string;
+    /** Per-source / per-run USD spend cap before stopping further model extraction calls. */
+    readonly MaxCostPerRunUSD: number;
+    /** Optional `MJ: AI Configurations` ID used when resolving the extraction model. */
+    readonly AIConfigurationID: string | null;
+    /** Prompt name resolved via `AIEngine` for section concept extraction. */
+    readonly ExtractionPromptName: string;
 }
+
+/**
+ * Default per-source / per-run USD spend ceiling for model-backed GraphStage extraction.
+ * Caps unattended ingestion runs over large corpora before runaway prompt spend occurs while
+ * permitting roughly several hundred to a few thousand sections depending on model pricing.
+ */
+export const DEFAULT_GRAPH_OVERLAY_MAX_COST_USD = 5.0; // Safety budget ceiling per content source run
+
+/** Default `MJ: AI Prompts` record name used for structured concept and edge extraction. */
+export const DEFAULT_GRAPH_EXTRACTION_PROMPT_NAME = 'Graph Concept Extraction';
+
+/** Default `BaseConceptSynthesizer` registration key (model-backed ManagedPrompt). */
+export const DEFAULT_GRAPH_SYNTHESIZER_KEY = 'ManagedPrompt';
+
+/** Default minimum similarity score required to match a candidate against an existing concept. */
+const DEFAULT_CONCEPT_MATCH_THRESHOLD = 0.82; // High precision threshold avoiding spurious concept merges
 
 /** Metadata used to fill in what a source's configuration leaves unset. */
 export interface GraphOverlayMetadata {
@@ -287,12 +348,135 @@ export function FinalizeGraphOverlayConfig(
     merged: ContentSourceGraphOverlayConfig,
     metadata: GraphOverlayMetadata = {},
 ): ResolvedGraphOverlayConfig {
+    const metadataByGraphID = new UUIDMap<GraphOverlayMetadata>();
+    if (merged.GraphID?.trim()) {
+        metadataByGraphID.Set(merged.GraphID.trim(), metadata);
+    }
+    const targetGraphs = ResolveTargetGraphConfigs(merged.GraphID ?? null, merged, metadataByGraphID, metadata.AuthorityTiers);
+    const primary = targetGraphs[0];
+    if (primary) {
+        return {
+            ...primary,
+            TargetGraphs: targetGraphs,
+        };
+    }
+    return finalizeSingleTarget(merged, metadata, []);
+}
+
+/** Lookup container accepted by {@link ResolveTargetGraphConfigs} for per-graph metadata. */
+export type GraphOverlayMetadataLookup =
+    | UUIDMap<GraphOverlayMetadata>
+    | ReadonlyMap<string, GraphOverlayMetadata>
+    | Readonly<Record<string, GraphOverlayMetadata>>;
+
+/**
+ * Resolves the ordered, deduplicated list of target graph configurations for a Content Source (D60):
+ *   1. `explicitGraphID` (`ContentSource.GraphID`), if set, is ALWAYS placed first, preserving any
+ *      matching per-target overrides from `merged.TargetGraphs`.
+ *   2. Remaining entries from `merged.TargetGraphs` follow in declared order, deduplicated
+ *      case-insensitively via {@link UUIDSet} / {@link UUIDsEqual}.
+ *   3. Each target is finalized against its own `GraphType` metadata and per-target overrides
+ *      (`AuthorityTier`, `AuthorityTierID`, `ConceptTaxonomyMode`, `GroundingMode`,
+ *      `ConceptMatchThreshold`, `MaxNewConceptsPerRun`).
+ *
+ * Explicit `EnableGraphOverlay: false` (or `Enabled: false`) always wins even when `explicitGraphID`
+ * or `TargetGraphs` is set.
+ *
+ * @throws {UnknownAuthorityTierError} when tiers are supplied and any target's configured tier matches none.
+ */
+export function ResolveTargetGraphConfigs(
+    explicitGraphID: string | null | undefined,
+    merged: ContentSourceGraphOverlayConfig,
+    metadataByGraphID?: GraphOverlayMetadataLookup,
+    fallbackAuthorityTiers?: readonly GraphAuthorityTierDescriptor[],
+): ResolvedGraphOverlayConfig[] {
+    const primaryID = explicitGraphID?.trim() || merged.GraphID?.trim() || null;
+    const storedTargets = Array.isArray(merged.TargetGraphs) ? merged.TargetGraphs : [];
+    const seen = new UUIDSet();
+    const orderedEntries: GraphOverlayTargetConfig[] = [];
+
+    if (primaryID) {
+        const matchingStored = storedTargets.find(
+            (t) => typeof t.GraphID === 'string' && UUIDsEqual(t.GraphID, primaryID),
+        );
+        orderedEntries.push(matchingStored ? { ...matchingStored, GraphID: primaryID } : { GraphID: primaryID });
+        seen.Add(primaryID);
+    }
+
+    for (const target of storedTargets) {
+        const id = typeof target?.GraphID === 'string' ? target.GraphID.trim() : '';
+        if (!id || seen.Has(id)) {
+            continue;
+        }
+        orderedEntries.push({ ...target, GraphID: id });
+        seen.Add(id);
+    }
+
+    const enabled = merged.Enabled === true;
+    return orderedEntries.map((entry) => {
+        const targetMerged = buildTargetMergedConfig(merged, entry, enabled);
+        const rawMeta = lookupGraphMetadata(metadataByGraphID, entry.GraphID);
+        const effectiveMeta: GraphOverlayMetadata = {
+            GraphType: rawMeta?.GraphType ?? null,
+            AuthorityTiers: rawMeta?.AuthorityTiers ?? fallbackAuthorityTiers,
+        };
+        return finalizeSingleTarget(targetMerged, effectiveMeta, []);
+    });
+}
+
+function buildTargetMergedConfig(
+    base: ContentSourceGraphOverlayConfig,
+    entry: GraphOverlayTargetConfig,
+    enabled: boolean,
+): ContentSourceGraphOverlayConfig {
+    const target: ContentSourceGraphOverlayConfig = {
+        ...base,
+        Enabled: enabled,
+        EnableGraphOverlay: enabled,
+        GraphID: entry.GraphID,
+        TargetGraphs: undefined,
+    };
+
+    if (entry.AuthorityTierID !== undefined || entry.AuthorityTier !== undefined) {
+        target.AuthorityTierID = entry.AuthorityTierID ?? undefined;
+        target.AuthorityTier = entry.AuthorityTier ?? undefined;
+        // Explicit `AuthorityTierID: null` with no name clears any inherited source-level tier so
+        // the target falls back to its own GraphType default.
+        if (entry.AuthorityTierID === null && entry.AuthorityTier === undefined) {
+            target.AuthorityTierID = null;
+            target.AuthorityTier = undefined;
+        }
+    }
+    if (entry.ConceptTaxonomyMode !== undefined) {
+        target.ConceptTaxonomyMode = entry.ConceptTaxonomyMode;
+    }
+    if (entry.GroundingMode !== undefined) {
+        target.GroundingMode = entry.GroundingMode;
+    }
+    if (entry.ConceptMatchThreshold !== undefined) {
+        target.ConceptMatchThreshold = entry.ConceptMatchThreshold;
+    }
+    if (entry.MaxNewConceptsPerRun !== undefined) {
+        target.MaxNewConceptsPerRun = entry.MaxNewConceptsPerRun;
+    }
+
+    return target;
+}
+
+function finalizeSingleTarget(
+    merged: ContentSourceGraphOverlayConfig,
+    metadata: GraphOverlayMetadata,
+    targetGraphs: readonly ResolvedGraphOverlayConfig[],
+): ResolvedGraphOverlayConfig {
     const graphType = metadata.GraphType ?? null;
     const isCanon = graphType ? graphType.IsCanon : (merged.IsCanon ?? false);
     const tier = resolveConfiguredTier(merged, graphType, metadata.AuthorityTiers ?? []);
+    const enabled = merged.Enabled === true;
     return {
-        EnableGraphOverlay: merged.EnableGraphOverlay ?? merged.GraphID != null,
+        Enabled: enabled,
+        EnableGraphOverlay: enabled,
         GraphID: merged.GraphID ?? null,
+        TargetGraphs: targetGraphs,
         TargetGraphType: graphType?.Name ?? merged.TargetGraphType ?? null,
         IsCanon: isCanon,
         ConceptTaxonomyMode:
@@ -300,10 +484,47 @@ export function FinalizeGraphOverlayConfig(
         AuthorityTier: tier.Name,
         AuthorityTierID: tier.ID,
         GroundingMode: merged.GroundingMode ?? graphType?.DefaultGroundingMode ?? 'none',
-        ConceptMatchThreshold: merged.ConceptMatchThreshold ?? 0.82,
+        ConceptMatchThreshold: merged.ConceptMatchThreshold ?? DEFAULT_CONCEPT_MATCH_THRESHOLD,
         MaxNewConceptsPerRun: merged.MaxNewConceptsPerRun ?? null,
-        SynthesizerKey: merged.SynthesizerKey ?? 'Deterministic',
+        SynthesizerKey: merged.SynthesizerKey ?? DEFAULT_GRAPH_SYNTHESIZER_KEY,
+        MaxCostPerRunUSD: merged.MaxCostPerRunUSD ?? DEFAULT_GRAPH_OVERLAY_MAX_COST_USD,
+        AIConfigurationID: merged.AIConfigurationID ?? null,
+        ExtractionPromptName: merged.ExtractionPromptName ?? DEFAULT_GRAPH_EXTRACTION_PROMPT_NAME,
     };
+}
+
+function lookupGraphMetadata(
+    lookup: GraphOverlayMetadataLookup | undefined,
+    graphID: string,
+): GraphOverlayMetadata | undefined {
+    if (!lookup) {
+        return undefined;
+    }
+    if (lookup instanceof UUIDMap) {
+        return lookup.Get(graphID);
+    }
+    if (lookup instanceof Map) {
+        const direct = lookup.get(graphID);
+        if (direct !== undefined) {
+            return direct;
+        }
+        for (const [k, v] of lookup.entries()) {
+            if (UUIDsEqual(k, graphID)) {
+                return v;
+            }
+        }
+        return undefined;
+    }
+    const record = lookup as Readonly<Record<string, GraphOverlayMetadata>>;
+    if (Object.prototype.hasOwnProperty.call(record, graphID)) {
+        return record[graphID];
+    }
+    for (const [k, v] of Object.entries(record)) {
+        if (UUIDsEqual(k, graphID)) {
+            return v;
+        }
+    }
+    return undefined;
 }
 
 /**
@@ -343,24 +564,37 @@ function resolveConfiguredTier(
 }
 
 /**
- * Reads one configuration layer. Accepts both the pipeline keys (`EnableGraphOverlay`, `AuthorityTier`)
- * and the documented `IContentSourceGraphOverlayConfig` JSON keys (`Enabled`, `DefaultAuthorityTier`,
- * `DefaultAuthorityTierID`), so either spelling configures the same thing.
+ * Reads one configuration layer strictly from the canonical `cfg.GraphOverlay` object
+ * (Finding 141). Never reads top-level `EnableGraphOverlay`, `Options.GraphOverlay`,
+ * `GraphOverlay.EnableGraphOverlay`, or non-boolean `Enabled` values (e.g. string `"true"`).
  */
 function readOverlayLayer(cfg: Readonly<Record<string, unknown>>): Record<string, unknown> {
-    const optionsObj = cfg.Options as Record<string, unknown> | undefined;
-    const overlay = (cfg.GraphOverlay ?? optionsObj?.GraphOverlay ?? cfg) as Record<string, unknown>;
+    const rawOverlay = cfg.GraphOverlay;
+    if (!rawOverlay || typeof rawOverlay !== 'object' || Array.isArray(rawOverlay)) {
+        return {};
+    }
+    const overlay = rawOverlay as Record<string, unknown>;
+    const resolvedEnabled = typeof overlay.Enabled === 'boolean' ? overlay.Enabled : undefined;
     return {
         ...overlay,
-        EnableGraphOverlay: overlay.EnableGraphOverlay ?? overlay.Enabled,
+        Enabled: resolvedEnabled,
+        EnableGraphOverlay: resolvedEnabled,
         AuthorityTier: overlay.AuthorityTier ?? overlay.DefaultAuthorityTier,
         AuthorityTierID: overlay.AuthorityTierID ?? overlay.DefaultAuthorityTierID,
+        MaxCostPerRunUSD: overlay.MaxCostPerRunUSD ?? overlay.CostCapUSD,
     };
 }
 
 function mergeOverlayLayer(merged: ContentSourceGraphOverlayConfig, overlay: Record<string, unknown>): void {
-    if (typeof overlay.EnableGraphOverlay === 'boolean') merged.EnableGraphOverlay = overlay.EnableGraphOverlay;
+    if (typeof overlay.Enabled === 'boolean') {
+        merged.Enabled = overlay.Enabled;
+        merged.EnableGraphOverlay = overlay.Enabled;
+    }
     if (isNonEmptyString(overlay.GraphID)) merged.GraphID = overlay.GraphID.trim();
+    if (Array.isArray(overlay.TargetGraphs)) {
+        const parsedTargets = parseTargetGraphs(overlay.TargetGraphs);
+        merged.TargetGraphs = parsedTargets;
+    }
     if (isNonEmptyString(overlay.TargetGraphType)) merged.TargetGraphType = overlay.TargetGraphType.trim();
     if (typeof overlay.IsCanon === 'boolean') merged.IsCanon = overlay.IsCanon;
     if (isValidTaxonomyMode(overlay.ConceptTaxonomyMode)) merged.ConceptTaxonomyMode = overlay.ConceptTaxonomyMode;
@@ -371,6 +605,48 @@ function mergeOverlayLayer(merged: ContentSourceGraphOverlayConfig, overlay: Rec
     if (overlay.MaxNewConceptsPerRun === null) merged.MaxNewConceptsPerRun = null;
     else if (isNonNegativeNumber(overlay.MaxNewConceptsPerRun)) merged.MaxNewConceptsPerRun = overlay.MaxNewConceptsPerRun;
     if (isNonEmptyString(overlay.SynthesizerKey)) merged.SynthesizerKey = overlay.SynthesizerKey.trim();
+    if (isNonNegativeNumber(overlay.MaxCostPerRunUSD)) merged.MaxCostPerRunUSD = overlay.MaxCostPerRunUSD;
+    if (overlay.AIConfigurationID === null) merged.AIConfigurationID = null;
+    else if (isNonEmptyString(overlay.AIConfigurationID)) merged.AIConfigurationID = overlay.AIConfigurationID.trim();
+    if (isNonEmptyString(overlay.ExtractionPromptName)) merged.ExtractionPromptName = overlay.ExtractionPromptName.trim();
+}
+
+function parseTargetGraphs(rawTargets: readonly unknown[]): GraphOverlayTargetConfig[] {
+    const deduped: GraphOverlayTargetConfig[] = [];
+    const seen = new UUIDSet();
+    for (const item of rawTargets) {
+        if (!item || typeof item !== 'object') {
+            continue;
+        }
+        const raw = item as Record<string, unknown>;
+        if (!isNonEmptyString(raw.GraphID)) {
+            continue;
+        }
+        const graphID = raw.GraphID.trim();
+        if (seen.Has(graphID)) {
+            continue;
+        }
+        seen.Add(graphID);
+        const target: {
+            GraphID: string;
+            AuthorityTier?: GraphAuthorityTier;
+            AuthorityTierID?: string | null;
+            ConceptTaxonomyMode?: ConceptTaxonomyMode;
+            GroundingMode?: GraphGroundingMode;
+            ConceptMatchThreshold?: number;
+            MaxNewConceptsPerRun?: number | null;
+        } = { GraphID: graphID };
+        if (isNonEmptyString(raw.AuthorityTier)) target.AuthorityTier = raw.AuthorityTier.trim();
+        if (raw.AuthorityTierID === null) target.AuthorityTierID = null;
+        else if (isNonEmptyString(raw.AuthorityTierID)) target.AuthorityTierID = raw.AuthorityTierID.trim();
+        if (isValidTaxonomyMode(raw.ConceptTaxonomyMode)) target.ConceptTaxonomyMode = raw.ConceptTaxonomyMode;
+        if (isValidGroundingMode(raw.GroundingMode)) target.GroundingMode = raw.GroundingMode;
+        if (isUnitInterval(raw.ConceptMatchThreshold)) target.ConceptMatchThreshold = raw.ConceptMatchThreshold;
+        if (raw.MaxNewConceptsPerRun === null) target.MaxNewConceptsPerRun = null;
+        else if (isNonNegativeNumber(raw.MaxNewConceptsPerRun)) target.MaxNewConceptsPerRun = raw.MaxNewConceptsPerRun;
+        deduped.push(target);
+    }
+    return deduped;
 }
 
 function isNonEmptyString(val: unknown): val is string {

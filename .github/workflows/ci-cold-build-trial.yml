@@ -1,0 +1,87 @@
+name: Cold build trial
+
+# Four standard runners. Compare the serial and aggregate summaries, which
+# include checkout, install, and (for the split) transfer and runner queue time.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [next]
+    paths:
+      - '.github/workflows/ci-cold-build-trial.yml'
+
+concurrency:
+  group: cold-build-trial-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  # This experiment requires a cold local cache even on dispatch. No remote credentials.
+  TURBO_CACHE: local:rw
+  TURBO_CACHE_DIR: .turbo/cold-trial
+  MJ_CI_MANIFEST_CONCURRENCY: '3'
+
+jobs:
+  control:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - run: echo "STARTED=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/mj-setup
+      - run: node .github/scripts/ci-build-split.mjs serial
+      - name: Verify regenerated manifests
+        run: |
+          node .github/scripts/check-browser-manifest-leakage.mjs
+          git diff --exit-code HEAD -- '*mj-class-registrations.ts' '*class-registrations-manifest.ts' '*lazy-feature-config.ts'
+
+  cold:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [angular, server]
+    steps:
+      - run: echo "STARTED=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/mj-setup
+      - run: node .github/scripts/ci-build-split.mjs ${{ matrix.leg }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ci-build-${{ matrix.leg }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-build-${{ matrix.leg }}
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  aggregate:
+    needs: cold
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - run: echo "STARTED=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/mj-setup
+      - uses: actions/download-artifact@v8
+        with:
+          name: ci-build-server-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-build-server
+      - uses: actions/download-artifact@v8
+        with:
+          name: ci-build-angular-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-build-angular
+      - run: node .github/scripts/ci-build-split.mjs aggregate
+      - name: Verify regenerated manifests
+        run: |
+          node .github/scripts/check-browser-manifest-leakage.mjs
+          git diff --exit-code HEAD -- '*mj-class-registrations.ts' '*class-registrations-manifest.ts' '*lazy-feature-config.ts'

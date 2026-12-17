@@ -231,7 +231,7 @@ function dialectFilterImplementations(dialect: Pick<QueryDialect, 'Writer'>): Re
             const items = values.map(v => typeof v === 'number' ? String(v) : v === null || v === undefined ? 'NULL' : textLiteral(v, dialect));
             return `(${items.join(', ')})`;
         },
-        sqlBoolean: (value: unknown) => writer.BooleanLiteral(Boolean(value)),
+        sqlBoolean: (value: unknown) => writer.BooleanLiteral(booleanFilterValue(value)),
         sqlDate: (value: unknown) => dateLiteral(value, dialect),
         sqlIdentifier: (value: unknown) => {
             if (!value) throw new Error('Identifier cannot be empty');
@@ -298,6 +298,39 @@ function dateLiteral(value: unknown, dialect: Pick<QueryDialect, 'Writer'>): str
     const date = value instanceof Date ? value : new Date(typeof value === 'number' ? value : String(value));
     if (isNaN(date.getTime())) throw new Error(`Invalid date: ${String(value)}`);
     return dialect.Writer.QuoteStringLiteral(date.toISOString());
+}
+
+/** Text forms {@link ParseQueryBooleanValue} reads, lower-cased, and the value each stands for. */
+const BOOLEAN_TEXT_VALUES: ReadonlyMap<string, boolean> = new Map([
+    ['true', true],
+    ['false', false],
+    ['1', true],
+    ['0', false],
+]);
+
+/**
+ * The boolean a query parameter value stands for: a boolean as is, the numbers 1 and 0, or the text
+ * `true`, `false`, `1` or `0` (any case, surrounding spaces ignored). `null` for any other value, so
+ * a caller can refuse it rather than guess: text such as `"false"` is truthy in JavaScript, and a
+ * plain truthiness test would read it as true.
+ */
+export function ParseQueryBooleanValue(value: unknown): boolean | null {
+    if (typeof value === 'boolean') return value;
+    if (typeof value === 'number') return value === 1 ? true : value === 0 ? false : null;
+    if (typeof value !== 'string') return null;
+    return BOOLEAN_TEXT_VALUES.get(value.trim().toLowerCase()) ?? null;
+}
+
+/**
+ * The boolean the `sqlBoolean` filter renders for `value`: a missing value (`null`, `undefined` or
+ * blank text, as an unset form field sends) renders false, and a value {@link ParseQueryBooleanValue}
+ * cannot read throws.
+ */
+function booleanFilterValue(value: unknown): boolean {
+    if (value === null || value === undefined || (typeof value === 'string' && value.trim() === '')) return false;
+    const parsed = ParseQueryBooleanValue(value);
+    if (parsed === null) throw new Error(`Invalid boolean: ${String(value)} (expected true, false, 1 or 0)`);
+    return parsed;
 }
 
 function textLiteral(value: unknown, dialect: Pick<QueryDialect, 'Writer'>): string {

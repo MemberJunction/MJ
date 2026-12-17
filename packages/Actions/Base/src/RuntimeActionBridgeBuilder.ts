@@ -1,9 +1,21 @@
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { BaseSingleton } from '@memberjunction/global';
-import { BridgeHandlerMap } from '@memberjunction/code-execution';
 import { MJActionEntity, MJActionEntity_IRuntimeActionConfiguration } from '@memberjunction/core-entities';
 import type { ActionRunScope } from './ActionEngine-Base';
 import type { ActionRunAudience } from './ActionAudience';
+
+/**
+ * Host-side bridge handler function invoked when sandboxed Runtime-action code calls
+ * `__bridgeCall(name, args)`. Structurally identical to `BridgeHandler` in `@memberjunction/code-execution`,
+ * kept here so `@memberjunction/actions-base` remains isomorphic without pulling in Node/isolated-vm deps.
+ */
+export type BridgeHandler = (args: unknown) => Promise<unknown> | unknown;
+
+/**
+ * Name -> handler map returned by {@link RuntimeActionBridgeBuilder.BuildHandlers} and passed
+ * to `CodeExecutionService.Execute()`.
+ */
+export type BridgeHandlerMap = Record<string, BridgeHandler>;
 
 /**
  * Shared context passed to `RuntimeActionBridgeBuilder.BuildHandlers` at

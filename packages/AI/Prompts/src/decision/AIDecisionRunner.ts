@@ -199,7 +199,7 @@ export class AIDecisionRunner extends BaseModelRunner {
       const run = await this.runDecision(prompt, params, candidates, selection, state, promptRun);
       const endTime = new Date();
       const executionTimeMS = endTime.getTime() - startTime.getTime();
-      await this.finalizeDecisionRun(promptRun, run, endTime, executionTimeMS);
+      await this.finalizeDecisionRun(promptRun, run, endTime, executionTimeMS, params);
       return this.buildRunResult(run, promptRun, selectionInfo, executionTimeMS, params);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
@@ -548,9 +548,13 @@ export class AIDecisionRunner extends BaseModelRunner {
     promptRun: MJAIPromptRunEntityExtended,
     decisionRun: DecisionRun,
     endTime: Date,
-    executionTimeMS: number
+    executionTimeMS: number,
+    params: AIDecisionParams
   ): Promise<void> {
     const decisionResult = decisionRun.Result;
+    const isCallerCancelled =
+      !decisionResult.success &&
+      (params.cancellationToken?.aborted === true || this.IsCallerCancellation(decisionResult.errorInfo));
     await this.FinalizeRunRecord(promptRun, decisionResult.success, endTime, executionTimeMS, run => {
       run.Result = JSON.stringify(decisionResult.Answers ?? {});
       if (decisionResult.ResolvedModel) {
@@ -559,6 +563,11 @@ export class AIDecisionRunner extends BaseModelRunner {
       this.applyUsage(run, decisionRun);
       if (!decisionResult.success && decisionResult.errorMessage) {
         run.ErrorMessage = decisionResult.errorMessage;
+      }
+      if (isCallerCancelled) {
+        run.Status = 'Cancelled';
+        run.Cancelled = true;
+        run.CancellationReason = 'user_requested';
       }
     });
   }

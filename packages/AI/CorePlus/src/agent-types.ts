@@ -14,8 +14,13 @@ import { MJAIAgentTypeEntity,  } from '@memberjunction/core-entities';
 import { ChatMessage, ChatReasoningBlock, ChatToolCall } from '@memberjunction/ai';
 import {  } from '@memberjunction/core-entities';
 import { CODE_FALLBACK_LIMITS, LimitsConfigResolver, UserInfo, IMetadataProvider, type MJLimitsOverride } from '@memberjunction/core';
-import type { MJAIAgentUserPolicyEntity } from '@memberjunction/core-entities';
+import type {
+    CanonAsOfDateParseOptions,
+    CanonClarifiedTermsMap,
+    MJAIAgentUserPolicyEntity,
+} from '@memberjunction/core-entities';
 import type { LimitsDiagnosticsSnapshot } from './limits-diagnostics';
+import type { RealtimeToolPolicy } from './realtime-host-narrowing';
 import type { WorkflowBudgetBreachDiagnostic } from './workflow-budget';
 import type {
     BudgetBreachDetail,
@@ -39,6 +44,7 @@ import type { TaskSecurityEnvelope } from './task-graph/task-security-envelope';
 import { MJAIAgentEntityExtended } from './MJAIAgentEntityExtended';
 import { MJAIPromptEntityExtended } from './MJAIPromptEntityExtended';
 import { MediaModality } from './prompt.types';
+import type { AgentHelperPluginEntry } from './agent-instantiation';
 
 /**
  * Value type for secondary scope dimensions.
@@ -361,6 +367,11 @@ export interface ClientToolMetadata {
     DefaultTimeoutMs?: number;
     /** Optional output trust classification; when 'Untrusted' or 'SemiTrusted', tool output is wrapped in <untrusted_external_data> */
     TrustLevel?: ActionOutputTrustLevel;
+    /**
+     * Authoritative side-effect declaration for client-executed tools. Defaults to `false` (fail-closed)
+     * when omitted so `'read-only'` sessions only admit client tools explicitly declared read-only.
+     */
+    ReadOnly?: boolean;
 }
 
 /**
@@ -442,6 +453,11 @@ export interface ClientToolResultSummary {
     ErrorMessage?: string;
     /** Optional output trust classification; when 'Untrusted' or 'SemiTrusted', tool output is wrapped in <untrusted_external_data> */
     TrustLevel?: ActionOutputTrustLevel;
+    /**
+     * Authoritative side-effect declaration for client-executed tools. Defaults to `false` (fail-closed)
+     * when omitted so `'read-only'` sessions only admit client tools explicitly declared read-only.
+     */
+    ReadOnly?: boolean;
 }
 
 /**
@@ -688,6 +704,55 @@ export type AgentHandoffResult = {
  *                      This ensures type safety when passing context to sub-agents.
  *                      Defaults to any for backward compatibility.
  */
+/**
+ * All 14 built-in next-step keys recognized by `BaseAgent` and `AgentStepTypeRegistry`.
+ * Combines the terminal `MJAIAgentRun.FinalStep` values with non-terminal control steps.
+ */
+export type BuiltInAgentNextStepKey =
+    | NonNullable<MJAIAgentRunEntityExtended['FinalStep']>
+    | 'Skill'
+    | 'Plan'
+    | 'Tasks'
+    | 'Handoff'
+    | 'ClientTools'
+    | 'Decision';
+
+/**
+ * Next-step key emitted by an agent type or custom pluggable step handler.
+ * Preserves IDE autocomplete for all 14 built-in keys while accepting OpenApp step keys
+ * registered in `MJ: AI Agent Step Types` / `AgentStepTypeRegistry` without cast hacks.
+ */
+export type AgentNextStepKey = BuiltInAgentNextStepKey | (string & {});
+
+/**
+ * Converts a runtime {@link AgentNextStepKey} into a valid schema-backed
+ * `MJAIAgentRun.FinalStep` value (`null` for custom/non-terminal step keys).
+ */
+export function ToAgentRunFinalStep(
+    step: AgentNextStepKey | null | undefined
+): MJAIAgentRunEntityExtended['FinalStep'] {
+    switch (step) {
+        case 'Actions':
+            return 'Actions';
+        case 'Chat':
+            return 'Chat';
+        case 'Failed':
+            return 'Failed';
+        case 'ForEach':
+            return 'ForEach';
+        case 'Retry':
+            return 'Retry';
+        case 'Sub-Agent':
+            return 'Sub-Agent';
+        case 'Success':
+            return 'Success';
+        case 'While':
+            return 'While';
+        default:
+            return null;
+    }
+}
+
 export type BaseAgentNextStep<P = any, TContext = any> = {
     /** Whether to terminate the agent execution after this step */
     terminate: boolean;
@@ -718,7 +783,11 @@ export type BaseAgentNextStep<P = any, TContext = any> = {
      * and optionally set expandReason to explain why expansion is needed. The framework will expand the message
      * and then continue with the retry.
      */
-    step: MJAIAgentRunEntityExtended['FinalStep']
+    step: AgentNextStepKey;
+    /** Optional foreign key referencing `MJ: AI Agent Step Types` when executing a registered/custom step type. */
+    stepTypeID?: string;
+    /** Optional structured input payload carried for custom pluggable step handlers. */
+    customStepData?: Record<string, unknown>;
     /** Result from the prior step, useful for retry or sub-agent context */
     priorStepResult?: any;
     /** 
@@ -769,6 +838,13 @@ export type BaseAgentNextStep<P = any, TContext = any> = {
     };
     /** On the payload-only Retry, the call id of the `payload_change_request` being answered. */
     payloadToolCallId?: string;
+    /**
+     * When a native loop step-transition tool (`run_foreach`, `run_while`, `run_pipeline`,
+     * `activate_skill`, `submit_task_graph`, `handoff_conversation`, `submit_plan`,
+     * `run_client_tools`, `expand_message`) initiated this step, carries the tool call's
+     * identity so step execution answers it with a `tool_result` block rather than leaving it unanswered.
+     */
+    stepToolCall?: { toolCallId: string; toolName: string };
     /**
      * Native calls to the agent's own tools on this turn, in the order the model made them. The
      * loop runs them before the step itself, each as a `Tool` run step, and answers each call with
@@ -874,6 +950,12 @@ export type BaseAgentNextStep<P = any, TContext = any> = {
      * artifactToolCalls duplicates ArtifactToolCall above.
      */
     conversationToolCalls?: { tool: string; input: Record<string, unknown> }[];
+    /**
+     * In-flight memory search & graph expansion tool calls from the agent's response.
+     * Processed inline (zero turn cost) alongside conversation tool calls; only honored
+     * when the agent has `AllowInFlightMemorySearch` enabled (Wave 6 / Slice 6.3).
+     */
+    memoryToolCalls?: { tool: string; input: Record<string, unknown> }[];
     /**
      * Durable memory writes from the agent's response. Each entry records a
      * fact/preference that persists across runs as a provisional agent note.
@@ -1676,6 +1758,14 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      */
     policyCeilingAgentIDs?: readonly string[];
     /**
+     * Authoritative execution tool policy ceiling for this run (`'full'` or `'read-only'`).
+     * Propagates monotonically to every child sub-agent (`'read-only'` is sticky and can never
+     * widen back to `'full'`). When `'read-only'`, non-read actions are pruned from prompts,
+     * refused at execution time with `POLICY_DENIED`, and enforced via a virtual `'ReadOnly'`
+     * `AgentUserPolicy` ceiling across `TypedActionPolicyGuard` and `AgentDataPolicyGuard`.
+     */
+    ToolPolicy?: RealtimeToolPolicy;
+    /**
      * Set when the PARENT run was tainted (had read untrusted content) when it invoked this sub-agent and
      * runs outside any task graph. It starts this run tainted, so its memory writes land `Pending` and any
      * graph it submits carries the taint, but unlike a tainted {@link SecurityEnvelope} it does not turn on
@@ -1683,6 +1773,13 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      * is. Set by `ExecuteSubAgent`; hosts need not. It only ever adds a constraint.
      */
     ParentRunTainted?: boolean;
+    /**
+     * Set when the turn originated from an unverified external sender (`senderTrustLevel === 'untrusted_external'`)
+     * or observed third-party content. Enforced in code (never prompt text alone): governed, outbound,
+     * and state-mutating actions are refused without explicit owner approval regardless of channel mode,
+     * and the flag propagates monotonically to child sub-agents.
+     */
+    UntrustedExternalSender?: boolean;
     /**
      * Optional data for template rendering and prompt execution, passed to the agent's prompt as well as all sub-agents.
      *
@@ -2189,6 +2286,66 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
     testRunId?: string;
 
     /**
+     * Optional per-run helper plugin overrides (Extension Point #3).
+     * Merged after any admin-configured `helperPlugins` on the agent's configuration JSON.
+     * Code-only security/invariant seams (`limits`, `actionPolicy`, `setup`, `steps`, `actions`, `subAgents`)
+     * are always rejected regardless of source.
+     */
+    helperPlugins?: ReadonlyArray<AgentHelperPluginEntry>;
+
+    /**
+     * Optional per-run opt-out for the unified `CanonContextResolver` (Wave 4, Slice 4.3 / Findings 485 & 504).
+     * May ONLY turn the resolver OFF (`false`); setting `true` or omitting it defers to the single
+     * host setting `canon.contextResolver.enabled` (Knowledge Hub application setting or
+     * `MJ_CANON_CONTEXT_RESOLVER_ENABLED`, **OFF by default**).
+     */
+    useCanonContextResolver?: boolean;
+
+    /**
+     * Optional settings forwarded to `CanonContextResolver` when enabled.
+     */
+    canonContextOptions?: {
+        graphName?: string;
+        graphNames?: readonly string[];
+        /**
+         * SERVER-CALLER-ONLY explicit graph seed references. Never expose as a model-facing tool
+         * input or populate from test/fixture answer keys; question-driven runs must omit `seeds`.
+         */
+        seeds?: ReadonlyArray<{ entityName: string; recordId: string; entityId?: string }>;
+        maxDepth?: number;
+        maxNodes?: number;
+        includeProposed?: boolean;
+        asOfDate?: Date | string;
+        /**
+         * When `true` and `asOfDate` is omitted, deterministically parse explicit time intent from
+         * the user's input via `ParseCanonAsOfDate` before D16 effective-date filtering (default `false`).
+         */
+        autoParseAsOfDate?: boolean;
+        /** Optional parser settings (`Now`, `FiscalYearStartMonth`, `RangeAnchor`) used when `autoParseAsOfDate` is `true`. */
+        asOfDateParseOptions?: CanonAsOfDateParseOptions;
+        /**
+         * Conversation-scoped disambiguation memory (`term -> chosen ConceptID + optional PolicyHint`).
+         * Re-verified per turn against `usableGraphIds`, `FilterNodesForUser`, FLS, `IncludeProposed`, and `AsOfDate`.
+         */
+        clarifiedTerms?: CanonClarifiedTermsMap;
+        /**
+         * When `true`, verified `clarifiedTerms` remain active on follow-up turns even when the term
+         * is not repeated verbatim (default `false`).
+         */
+        stickyClarifiedTerms?: boolean;
+        includeSynonymsInPrompt?: boolean;
+        recordRetrievedTelemetry?: boolean;
+        emitGapAlerts?: boolean;
+        gapAlertPolicy?: 'all-unknown' | 'hidden-only';
+        maxTotalItems?: number;
+        maxTotalChars?: number;
+        maxConcepts?: number;
+        maxNotes?: number;
+        maxExamples?: number;
+        maxSearchResults?: number;
+    };
+
+    /**
      * Optional flag to convert UI markup (@{...} syntax) in user messages to plain text
      * before passing to the agent.
      *
@@ -2469,6 +2626,13 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
      * legitimate long iteration; tighten per-run for anything interactive.
      */
     maxExecutionTimeMs?: number;
+
+    /**
+     * When true, signals that `conversationId` was just created for this run and therefore has no
+     * prior turns, stopped runs, or persisted conversation-scoped skills. `BaseAgent` uses this
+     * hint to skip unnecessary prior-turn DB lookups on turn 1.
+     */
+    isNewConversation?: boolean;
 
     /**
      * Shared cumulative budget and live usage counters across an entire root-to-leaf
@@ -2844,6 +3008,12 @@ export type AgentChatMessageMetadata = {
     parentId?: string | null;
     /** Un-prefixed `ConversationDetail.Message` text when speaker attribution formatted `content` */
     rawContent?: string;
+    /** True when this persisted message originated from an unverified/untrusted external sender (P1b). */
+    isUntrustedExternal?: boolean;
+    /** Preserved sender trust level for persisted inbound messages (`'verified_owner'` | `'untrusted_external'`). */
+    senderTrustLevel?: 'verified_owner' | 'untrusted_external';
+    /** True when raw untrusted external content was withheld from a subsequent trusted turn's LLM history (P1b-2). */
+    contentWithheld?: boolean;
     /**
      * Alpha-sequence artifact IDs (e.g. `['A']`, `['A', 'B']`) registered in `ArtifactToolManager`
      * for this action/tool result message's large or expirable outputs. Preserved across message

@@ -19,6 +19,13 @@ function pendingKey(name: string, applicationId?: string | null): string {
   return `${applicationId ?? ''}::${name}`;
 }
 
+/** The result of {@link ApplicationSettingEngine.SaveSetting}. */
+export interface ApplicationSettingSaveResult {
+  Success: boolean;
+  /** Why the save failed; null after a good save or when the reason is not known. */
+  ErrorMessage: string | null;
+}
+
 /**
  * ApplicationSettingEngine is a singleton engine that provides centralized, cached access to
  * application configuration settings stored in the `MJ: Application Settings` entity
@@ -239,6 +246,18 @@ export class ApplicationSettingEngine extends BaseEngine<ApplicationSettingEngin
    * @returns true if successful, false otherwise
    */
   public async SetSetting(name: string, value: string, applicationId?: string, contextUser?: UserInfo): Promise<boolean> {
+    return (await this.SaveSetting(name, value, applicationId, contextUser)).Success;
+  }
+
+  /**
+   * Same as {@link SetSetting}, but a failure also gives the reason (for example a missing permission).
+   *
+   * @param name - The setting name
+   * @param value - The setting value (string, typically JSON for complex data)
+   * @param applicationId - Optional application scope; omit for a GLOBAL setting
+   * @param contextUser - Optional user context for server-side use
+   */
+  public async SaveSetting(name: string, value: string, applicationId?: string, contextUser?: UserInfo): Promise<ApplicationSettingSaveResult> {
     const md = this.ProviderToUse;
 
     try {
@@ -261,14 +280,15 @@ export class ApplicationSettingEngine extends BaseEngine<ApplicationSettingEngin
         if (!this._applicationSettings.some((s) => UUIDsEqual(s.ID, setting!.ID))) {
           this._applicationSettings.push(setting);
         }
-        return true;
-      } else {
-        console.error('ApplicationSettingEngine.SetSetting: Failed to save:', setting.LatestResult?.CompleteMessage);
-        return false;
+        return { Success: true, ErrorMessage: null };
       }
+      const message = setting.LatestResult?.CompleteMessage || null;
+      console.error('ApplicationSettingEngine.SaveSetting: Failed to save:', message);
+      return { Success: false, ErrorMessage: message };
     } catch (error) {
-      console.error('ApplicationSettingEngine.SetSetting: Error:', error instanceof Error ? error.message : String(error));
-      return false;
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('ApplicationSettingEngine.SaveSetting: Error:', message);
+      return { Success: false, ErrorMessage: message };
     }
   }
 

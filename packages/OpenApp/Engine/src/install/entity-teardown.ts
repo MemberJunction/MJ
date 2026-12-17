@@ -55,25 +55,145 @@ export interface TeardownPlan {
 }
 
 /**
+ * Nullable FK edges (`parentTable.childTable.childCol`) whose referencing rows must be deleted
+ * rather than unlinked via `SET NULL` on teardown to preserve table-level CHECK constraints and
+ * avoid orphaned provenance/scope records.
+ */
+const DELETE_ON_NULLABLE_FK: ReadonlySet<string> = new Set([
+  'Entity.PrincipalGroupMember.SourceEntityID',
+  'Entity.RecordAccessGrant.SourceEntityID',
+  'Entity.EntityAccessPolicy.SourceEntityID',
+  'EntityField.EntityIndexField.EntityFieldID',
+  'Entity.AIAgentContextItem.ItemEntityID',
+  'Entity.AIAgentLearningCycleProposalSource.SourceEntityID',
+  'Entity.AIAgentLearningCycleProposal.PrimaryScopeEntityID',
+  'Entity.ScopedNotificationConfig.PrimaryScopeEntityID',
+  'Entity.EntityAction.ScopeEntityID',
+  'Entity.EntityFormContribution.RelatedEntityID',
+  'Entity.FormChromeRule.RelatedEntityID',
+  'CommunicationPrincipalPreference.CommunicationConsentAuditLog.CommunicationPrincipalPreferenceID',
+  'CommunicationSuppression.CommunicationConsentAuditLog.CommunicationSuppressionID',
+  'GraphEdge.AIAgentLearningCycleProposalSource.SourceGraphEdgeID',
+]);
+
+/**
+ * Companion columns that must be cleared alongside a nullable FK column on unlink to satisfy
+ * table-level CHECK constraints (e.g. `CK_Conversation_LinkBinding`, `CK_AIAgentSession_LinkBinding`,
+ * `CK_RubricEvaluation_ContextPair`).
+ */
+const PAIRED_NULL_COLUMNS_ON_UNLINK: Readonly<Record<string, readonly string[]>> = {
+  'Entity.AIAgentLearningCycleProposal.AppliedEntityID': ['AppliedRecordID'],
+  'Entity.AIAgentSession.LinkedEntityID': ['LinkedRecordID'],
+  'Entity.Artifact.DelegateEntityID': ['DelegateRecordID'],
+  'Entity.CommunicationLog.EntityID': ['RecordID'],
+  'Entity.CommunicationSuppression.EntityID': ['RecordID'],
+  'Entity.Conversation.LinkedEntityID': ['LinkedRecordID', 'AnchorType', 'AnchorKey', 'AnchorMetadata'],
+  'Entity.ConversationDetail.SourceEntityID': ['SourceRecordID'],
+  'Entity.FieldSuggestion.EvidenceEntityID': ['EvidenceRecordID', 'EvidencePassageRef'],
+  'Entity.NotetakerSession.HostEntityID': ['HostRecordID'],
+  'Entity.NotetakerSessionParticipant.ParticipantEntityID': ['ParticipantRecordID'],
+  'Entity.RubricEvaluation.ContextEntityID': ['ContextRecordID'],
+  'Entity.Transcript.HostEntityID': ['HostRecordID'],
+  'Entity.TranscriptSegment.SpeakerEntityID': ['SpeakerRecordID'],
+  'Entity.WorkActivity.SourceEntityID': ['SourceRecordID'],
+};
+
+interface UnlinkAssignment {
+  column: string;
+  valueSql: (dialect: SQLDialect) => string;
+}
+
+/**
+ * Additional column assignments applied when unlinking a nullable FK (for example, marking
+ * `MetadataOverride` rows as `Orphaned` when their target entity is removed).
+ */
+const EXTRA_UNLINK_ASSIGNMENTS: Readonly<Record<string, readonly UnlinkAssignment[]>> = {
+  'Entity.MetadataOverride.EntityID': [
+    { column: 'Status', valueSql: (d) => d.QuoteStringLiteral('Orphaned') },
+    { column: 'ValidationErrorMessage', valueSql: (d) => d.QuoteStringLiteral('Target entity was retired.') },
+    { column: 'LastCoreChangeDetectedAt', valueSql: (d) => (d.PlatformKey === 'postgresql' ? 'NOW()' : d.CurrentTimestampUTC()) },
+  ],
+};
+
+function hasTableColumn(
+  existingTableColumns: ReadonlyMap<string, ReadonlySet<string>> | undefined,
+  table: string,
+  column: string,
+): boolean {
+  if (!existingTableColumns) {
+    return true;
+  }
+  const tableCols = existingTableColumns.get(table) ?? existingTableColumns.get(table.toLowerCase());
+  if (!tableCols) {
+    return true;
+  }
+  return tableCols.has(column) || tableCols.has(column.toLowerCase());
+}
+
+function buildUnlinkSetClause(
+  parentTable: string,
+  edge: FkEdge,
+  dialect: SQLDialect,
+  existingTableColumns?: ReadonlyMap<string, ReadonlySet<string>>,
+): string {
+  const key = `${parentTable}.${edge.childTable}.${edge.childCol}`;
+  const col = (c: string): string => dialect.QuoteIdentifier(c);
+  const companions = PAIRED_NULL_COLUMNS_ON_UNLINK[key] ?? [];
+  const validCompanions = companions.filter((c) => hasTableColumn(existingTableColumns, edge.childTable, c));
+  const assignments = [edge.childCol, ...validCompanions].map((name) => `${col(name)} = NULL`);
+
+  const extras = EXTRA_UNLINK_ASSIGNMENTS[key] ?? [];
+  for (const extra of extras) {
+    if (hasTableColumn(existingTableColumns, edge.childTable, extra.column)) {
+      assignments.push(`${col(extra.column)} = ${extra.valueSql(dialect)}`);
+    }
+  }
+  return assignments.join(', ');
+}
+
+function commsAuditEraseStatements(dialect: SQLDialect): { enable: string; clear: string } {
+  if (dialect.PlatformKey === 'postgresql') {
+    return {
+      enable: `SELECT set_config('mj.comms_audit_erase', '1', true)`,
+      clear: `SELECT set_config('mj.comms_audit_erase', '', true)`,
+    };
+  }
+  return {
+    enable: `EXEC sp_set_session_context @key = N'MJ.CommsAuditErase', @value = 1`,
+    clear: `EXEC sp_set_session_context @key = N'MJ.CommsAuditErase', @value = NULL`,
+  };
+}
+
+function shouldDeleteChildEdge(parentTable: string, edge: FkEdge): boolean {
+  if (!edge.childNullable) {
+    return true;
+  }
+  return DELETE_ON_NULLABLE_FK.has(`${parentTable}.${edge.childTable}.${edge.childCol}`);
+}
+
+/**
  * Builds the FULL FK-dependent teardown for the doomed `Entity` rows, deepest-first. PURE — no DB.
  *
- * Recursively clears all of `Entity`'s FK-dependents via set-based DELETE (NOT-NULL FK → the row
- * can't exist without the entity → delete + recurse into ITS dependents) or UPDATE … SET NULL
- * (nullable FK → the row stands alone → unlink, no recursion, so shared objects like
- * Conversation/User survive). Then the `Entity` rows, then `SchemaInfo`. Each level is scoped by
- * a nested subquery rooted at the doomed entities. Self-refs (nullable → unlink; NOT NULL →
- * covered by the table's own set-delete) and cross-table cycles (path guard) are handled.
+ * Recursively clears all of `Entity`'s FK-dependents via set-based DELETE (NOT-NULL FK or
+ * provenance `SourceEntityID` FK -> the row can't exist meaningfully without the source entity ->
+ * delete + recurse into ITS dependents) or UPDATE … SET NULL (nullable reference FK -> the row
+ * stands alone -> unlink, no recursion, so shared objects like Conversation/User survive). Then
+ * the `Entity` rows, then `SchemaInfo`. Each level is scoped by a nested subquery rooted at the
+ * doomed entities. Self-refs (nullable → unlink; NOT NULL → covered by the table's own set-delete)
+ * and cross-table cycles (path guard) are handled.
  *
  * @param fkEdges the single-column FK edges of the MJ core schema (from {@link EnumerateMjEntityFkGraph})
  * @param dialect the provider's {@link SQLDialect}, used to quote identifiers (`[x]` vs. `"x"`)
  * @param mjSchema the MJ core schema name (e.g. `__mj`)
  * @param rootDoomedPredicate the predicate selecting the doomed `Entity` rows (already dialect-quoted)
+ * @param existingTableColumns optional table -> column-name lookup used to omit paired companion columns that do not exist on older MJ schemas
  */
 export function BuildEntityTeardownPlan(
   fkEdges: FkEdge[],
   dialect: SQLDialect,
   mjSchema: string,
   rootDoomedPredicate: string,
+  existingTableColumns?: ReadonlyMap<string, ReadonlySet<string>>,
 ): TeardownPlan {
   const byParent = new Map<string, FkEdge[]>();
   for (const e of fkEdges) {
@@ -89,26 +209,58 @@ export function BuildEntityTeardownPlan(
   const push = (sql: string, op: 'delete' | 'setnull', table: string, colName: string | null, where: string): void => {
     if (emitted.has(sql)) return;
     emitted.add(sql);
-    statements.push(sql);
+    if (op === 'delete' && table === 'CommunicationConsentAuditLog') {
+      const { enable, clear } = commsAuditEraseStatements(dialect);
+      statements.push(enable, sql, clear);
+    } else {
+      statements.push(sql);
+    }
     plan.push({ op, table, col: colName, where });
   };
   const walk = (parentTable: string, parentDoomed: string, path: Set<string>): void => {
-    const children = byParent.get(parentTable) ?? [];
+    const rawChildren = byParent.get(parentTable) ?? [];
+    // Execute DELETE provenance edges before nullable SET NULL unlinks on the same parent/child
+    // table (e.g. PrincipalGroupMember.SourceEntityID DELETE before PrincipalHierarchyEntityID NULL).
+    const children = [...rawChildren].sort(
+      (a, b) => Number(shouldDeleteChildEdge(parentTable, b)) - Number(shouldDeleteChildEdge(parentTable, a)),
+    );
     for (const c of children) {
       const where = `${col(c.childCol)} IN (SELECT ${col(c.parentRefCol)} FROM ${q(parentTable)} WHERE ${parentDoomed})`;
-      const setNull = `UPDATE ${q(c.childTable)} SET ${col(c.childCol)} = NULL WHERE ${where}`;
+      const setNullClause = buildUnlinkSetClause(parentTable, c, dialect, existingTableColumns);
+      const setNull = `UPDATE ${q(c.childTable)} SET ${setNullClause} WHERE ${where}`;
       const del = `DELETE FROM ${q(c.childTable)} WHERE ${where}`;
+
+      // CommunicationSuppression rows that also target an endpoint survive with their principal
+      // link cleared; principal-only rows are deleted along with their consent audit entries.
+      if (
+        parentTable === 'Entity' &&
+        c.childTable === 'CommunicationSuppression' &&
+        c.childCol === 'EntityID' &&
+        hasTableColumn(existingTableColumns, 'CommunicationSuppression', 'CommunicationEndpointID')
+      ) {
+        const endpointCol = col('CommunicationEndpointID');
+        const unlinkWhere = `${where} AND ${endpointCol} IS NOT NULL`;
+        const deleteWhere = `${where} AND ${endpointCol} IS NULL`;
+        push(`UPDATE ${q(c.childTable)} SET ${setNullClause} WHERE ${unlinkWhere}`, 'setnull', c.childTable, c.childCol, unlinkWhere);
+        const next = new Set(path);
+        next.add(c.childTable);
+        walk(c.childTable, deleteWhere, next);
+        push(`DELETE FROM ${q(c.childTable)} WHERE ${deleteWhere}`, 'delete', c.childTable, c.childCol, deleteWhere);
+        continue;
+      }
+
+      const deleteEdge = shouldDeleteChildEdge(parentTable, c);
       if (c.childTable === parentTable) {
-        if (c.childNullable) push(setNull, 'setnull', c.childTable, c.childCol, where);
+        if (!deleteEdge) push(setNull, 'setnull', c.childTable, c.childCol, where);
         continue; // self-ref; NOT NULL covered by the table's own set-delete
       }
       if (path.has(c.childTable)) {
         warnings.push(`FK cycle at ${c.childTable} via ${parentTable}.${c.childCol} — cleared edge without recursing`);
-        if (c.childNullable) push(setNull, 'setnull', c.childTable, c.childCol, where);
-        else push(del, 'delete', c.childTable, c.childCol, where);
+        if (deleteEdge) push(del, 'delete', c.childTable, c.childCol, where);
+        else push(setNull, 'setnull', c.childTable, c.childCol, where);
         continue;
       }
-      if (c.childNullable) {
+      if (!deleteEdge) {
         push(setNull, 'setnull', c.childTable, c.childCol, where); // row survives -> no recursion
       } else {
         const next = new Set(path);
@@ -174,7 +326,12 @@ export async function EnumerateMjEntityFkGraph(
   callbacks?: AppInstallCallbacks,
 ): Promise<FkEdge[]> {
   const sql = dbProvider.Dialect.ForeignKeyGraphSQL(mjSchema);
-  const rows = await dbProvider.ExecuteSQL<Record<string, unknown>>(sql);
+  const rows = await dbProvider.ExecuteSQL<Record<string, unknown>>(
+    sql,
+    undefined,
+    { description: 'OpenApp enumerate FK graph' },
+    dbProvider.CurrentUser,
+  );
   const edges: FkEdge[] = [];
   const composite = new Set<string>();
   for (const r of rows ?? []) {
@@ -218,6 +375,9 @@ export async function ReportTeardownPlan(
     try {
       const rows = await dbProvider.ExecuteSQL<Record<string, unknown>>(
         `SELECT COUNT(*) AS n FROM ${dialect.QuoteSchema(mjSchema, p.table)} WHERE ${p.where}`,
+        undefined,
+        { description: `OpenApp teardown count ${p.table}` },
+        dbProvider.CurrentUser,
       );
       const n = rows && rows[0] ? Number(rows[0].n) : 0;
       if (n > 0) {
@@ -262,7 +422,48 @@ export async function ExecTeardownBatch(
 ): Promise<void> {
   const script = BuildTeardownBatchScript(dialect, statements);
   if (!script) return;
-  await dbProvider.ExecuteSQL<Record<string, unknown>>(script);
+  await dbProvider.ExecuteSQL<Record<string, unknown>>(
+    script,
+    undefined,
+    { isMutation: true, description: 'OpenApp entity metadata teardown batch' },
+    dbProvider.CurrentUser,
+  );
+}
+
+/**
+ * Enumerates table -> column names in `mjSchema` via `information_schema.columns` so
+ * paired-column unlink updates only reference columns that exist on the target database.
+ */
+async function enumerateSchemaTableColumns(
+  dbProvider: DatabaseProviderBase,
+  mjSchema: string,
+): Promise<Map<string, Set<string>> | undefined> {
+  try {
+    const schemaLiteral = dbProvider.Dialect.QuoteStringLiteral(mjSchema);
+    const rows = await dbProvider.ExecuteSQL<Record<string, unknown>>(
+      `SELECT table_name, column_name FROM information_schema.columns WHERE LOWER(table_schema) = LOWER(${schemaLiteral})`,
+      undefined,
+      { description: 'OpenApp enumerate schema columns for teardown' },
+      dbProvider.CurrentUser,
+    );
+    const map = new Map<string, Set<string>>();
+    for (const r of rows ?? []) {
+      const table = String(r.table_name ?? r.TABLE_NAME ?? '');
+      const column = String(r.column_name ?? r.COLUMN_NAME ?? '');
+      if (!table || !column) continue;
+      let cols = map.get(table);
+      if (!cols) {
+        cols = new Set<string>();
+        map.set(table, cols);
+        map.set(table.toLowerCase(), cols);
+      }
+      cols.add(column);
+      cols.add(column.toLowerCase());
+    }
+    return map.size > 0 ? map : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -285,7 +486,8 @@ export async function RunFkGraphTeardown(
 ): Promise<void> {
   const dialect = dbProvider.Dialect;
   const fkEdges = await EnumerateMjEntityFkGraph(dbProvider, mjSchema, callbacks);
-  const planned = BuildEntityTeardownPlan(fkEdges, dialect, mjSchema, rootDoomedPredicate);
+  const existingTableColumns = await enumerateSchemaTableColumns(dbProvider, mjSchema);
+  const planned = BuildEntityTeardownPlan(fkEdges, dialect, mjSchema, rootDoomedPredicate, existingTableColumns);
   for (const w of planned.warnings) callbacks?.OnWarn?.('Metadata', `Teardown: ${w}`);
   await ReportTeardownPlan(dbProvider, dialect, mjSchema, planned.plan, callbacks);
   await ExecTeardownBatch(dbProvider, dialect, planned.statements);

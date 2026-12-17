@@ -15,11 +15,53 @@ export interface WorkspacePackageCheck {
     ErrorMessage?: string;
 }
 
+/** Result of {@link DiscoverWorkspacePackages}. */
+export type WorkspacePackageDiscovery =
+    | { Success: true; Names: Set<string>; InstallRoot: string; DevWorkspaceParent?: string }
+    | { Success: false; ErrorMessage: string };
+
 /** Workspace package names, or why they could not be listed. */
 type WorkspaceListing = { Names: Set<string> } | { ErrorMessage: string };
 
 const LIST_TIMEOUT_MS = 60_000;
 const LIST_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Returns the `mj dev workspace` parent directory if `repoRoot` is a member of one, or `undefined`.
+ * Safe to call when `package-manager.js` is partially mocked in unit tests.
+ */
+export function DetectDevWorkspaceParent(repoRoot: string, packageManager?: PackageManagerType): string | undefined {
+    try {
+        return ResolveInstallRoot(repoRoot, packageManager).DevWorkspaceParent;
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * Discovers all package names present as workspace projects at the effective install root
+ * (the repository root, or the parent of an `mj dev workspace` the repository belongs to).
+ *
+ * Used by `--local-workspace` (and auto-enabled inside a joined `mj dev workspace`) so
+ * manifest packages that are already workspace members install as `workspace:*` and skip
+ * the npm registry preflight, while external packages still resolve from npm.
+ */
+export async function DiscoverWorkspacePackages(
+    repoRoot: string,
+    packageManager?: PackageManagerType,
+): Promise<WorkspacePackageDiscovery> {
+    const root = ResolveInstallRoot(repoRoot, packageManager);
+    const listing = await ListWorkspacePackageNames(root.Root, root.PackageManager);
+    if ('ErrorMessage' in listing) {
+        return { Success: false, ErrorMessage: listing.ErrorMessage };
+    }
+    return {
+        Success: true,
+        Names: listing.Names,
+        InstallRoot: root.Root,
+        DevWorkspaceParent: root.DevWorkspaceParent,
+    };
+}
 
 /**
  * Asks the package manager which projects the workspace has, and reports the packages that are
@@ -38,16 +80,16 @@ export async function CheckWorkspacePackages(
     if (packageNames.length === 0) {
         return { Success: true, Missing: [] };
     }
-    const root = ResolveInstallRoot(repoRoot, packageManager);
-    const listing = await ListWorkspacePackageNames(root.Root, root.PackageManager);
-    if ('ErrorMessage' in listing) {
-        return { Success: false, Missing: [], ErrorMessage: listing.ErrorMessage };
+    const discovered = await DiscoverWorkspacePackages(repoRoot, packageManager);
+    if ('ErrorMessage' in discovered) {
+        return { Success: false, Missing: [], ErrorMessage: discovered.ErrorMessage };
     }
-    const missing = packageNames.filter((name) => !listing.Names.has(name));
+    const missing = packageNames.filter((name) => !discovered.Names.has(name));
     if (missing.length === 0) {
         return { Success: true, Missing: [] };
     }
-    return { Success: false, Missing: missing, ErrorMessage: DescribeMissingPackages(missing, root.Root, root.PackageManager) };
+    const root = ResolveInstallRoot(repoRoot, packageManager);
+    return { Success: false, Missing: missing, ErrorMessage: DescribeMissingPackages(missing, discovered.InstallRoot, root.PackageManager) };
 }
 
 async function ListWorkspacePackageNames(root: string, packageManager: PackageManagerType): Promise<WorkspaceListing> {

@@ -60,7 +60,35 @@
  * }
  * ```
  */
+/**
+ * Visual and behavioral rendering variant for an AgentResponseForm ('default' or 'approval').
+ */
+export type AgentResponseFormVariant = 'default' | 'approval';
+
+/**
+ * Approval card metadata when AgentResponseForm.variant is 'approval'.
+ */
+export interface AgentApprovalFormMetadata {
+    /** Short label describing the gated action (e.g., "Send Email" or "Enable Weekly Review"). */
+    actionLabel?: string;
+
+    /** Concise summary of the target, recipient, or key parameters being approved. */
+    targetSummary?: string;
+
+    /** Custom positive button label (default: "Approve"). */
+    approveLabel?: string;
+
+    /** Custom decline button label (default: "Reject"). */
+    rejectLabel?: string;
+
+    /** Server-stamped MJ: AI Agent Requests ID (set automatically by server — omit when authoring). */
+    agentRequestId?: string;
+}
+
 export interface AgentResponseForm {
+    /** Optional visual variant ('default' for standard inputs or 'approval' for an approval card) */
+    variant?: AgentResponseFormVariant;
+
     /** Optional title shown at top of form */
     title?: string;
 
@@ -69,6 +97,9 @@ export interface AgentResponseForm {
 
     /** Optional custom label for submit button (default: "Submit") */
     submitLabel?: string;
+
+    /** Optional approval card metadata when variant is 'approval' */
+    approval?: AgentApprovalFormMetadata;
 
     /** Array of questions to ask the user */
     questions: FormQuestion[];
@@ -319,4 +350,81 @@ export interface TimeQuestionType {
      * Type identifier for time input.
      */
     type: 'time';
+}
+
+/**
+ * Returns `true` when `form` should be presented as a distinct inline Approval Card
+ * (`variant === 'approval'` or linked to a server-stamped `approval.agentRequestId`).
+ */
+export function IsApprovalResponseForm(form: AgentResponseForm | null | undefined): boolean {
+    if (!form) {
+        return false;
+    }
+    if (form.variant === 'approval') {
+        return true;
+    }
+    return typeof form.approval?.agentRequestId === 'string' && form.approval.agentRequestId.trim().length > 0;
+}
+
+/**
+ * Strips untrusted server-owned fields (specifically any LLM-supplied `approval.agentRequestId`)
+ * and normalizes `questions` into a fresh copy before server persistence or emission.
+ */
+export function SanitizeUntrustedResponseForm(
+    form: AgentResponseForm | null | undefined
+): AgentResponseForm | undefined {
+    if (!form || typeof form !== 'object') {
+        return undefined;
+    }
+
+    const sanitized: AgentResponseForm = {
+        ...form,
+        questions: Array.isArray(form.questions) ? [...form.questions] : [],
+    };
+
+    if (form.variant !== undefined) {
+        if (form.variant === 'approval' || form.variant === 'default') {
+            sanitized.variant = form.variant;
+        } else {
+            delete sanitized.variant;
+        }
+    }
+
+    if (form.approval && typeof form.approval === 'object') {
+        const { agentRequestId: _untrustedRequestId, ...trustedApproval } = form.approval;
+        if (Object.keys(trustedApproval).length > 0) {
+            sanitized.approval = { ...trustedApproval };
+        } else {
+            delete sanitized.approval;
+        }
+    } else {
+        delete sanitized.approval;
+    }
+
+    return sanitized;
+}
+
+/**
+ * Returns a sanitized copy of `form` with the server-verified `MJ: AI Agent Requests.ID`
+ * stamped at `form.approval.agentRequestId`. Any prior untrusted `agentRequestId` is replaced.
+ */
+export function StampResponseFormAgentRequestId(
+    form: AgentResponseForm | null | undefined,
+    agentRequestId: string
+): AgentResponseForm | undefined {
+    const base = SanitizeUntrustedResponseForm(form);
+    if (!base) {
+        return undefined;
+    }
+    const trimmedId = typeof agentRequestId === 'string' ? agentRequestId.trim() : '';
+    if (!trimmedId) {
+        return base;
+    }
+    return {
+        ...base,
+        approval: {
+            ...(base.approval ?? {}),
+            agentRequestId: trimmedId,
+        },
+    };
 }

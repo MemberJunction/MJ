@@ -287,9 +287,9 @@
   opacity: 0.7;
 }
 
-/* On narrow widths the panel stacks out of the way (overlay falls back to single column) */
+/* On narrow widths the side panel stacks out of the way, except in fill/surface-only mode */
 @media (max-width: 860px) {
-  .surface {
+  .surface:not(.surface--fill) {
     display: none;
   }
 }

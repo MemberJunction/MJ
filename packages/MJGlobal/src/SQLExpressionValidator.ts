@@ -450,6 +450,11 @@ export class SQLExpressionValidator extends BaseSingleton<SQLExpressionValidator
     if (isFullQuery) {
       const allowedSet = new Set(FULL_QUERY_ALLOWED_KEYWORDS.map(k => k.toUpperCase()));
       blocked = blocked.filter(kw => !allowedSet.has(kw.toUpperCase()));
+    } else if (options.allowSubqueries) {
+      // Subquery predicates (EXISTS / ANY / ALL / SOME) are required whenever subqueries are explicitly allowed
+      // (e.g. role-based RowLevelSecurityFilter expressions using EXISTS (SELECT 1 FROM ...)).
+      const subqueryKeywords = new Set(['EXISTS', 'ANY', 'ALL', 'SOME']);
+      blocked = blocked.filter(kw => !subqueryKeywords.has(kw.toUpperCase()));
     }
 
     // Add SELECT to blocked unless context allows it (prevents subqueries in expressions)

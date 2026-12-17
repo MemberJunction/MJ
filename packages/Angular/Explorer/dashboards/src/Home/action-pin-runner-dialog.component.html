@@ -1,24 +1,25 @@
-@if (Visible && Pin) {
-  <div class="apr-backdrop" (click)="Close()"></div>
-  <div class="apr-dialog" role="dialog" aria-modal="true">
-    <div class="apr-hero" [style.background]="'linear-gradient(135deg, ' + AccentColor + ' 0%, ' + AccentColor + 'cc 100%)'">
-      <div class="apr-hero-icon">
-        <i [class]="FaIcon"></i>
-      </div>
-      <div class="apr-hero-info">
-        <div class="apr-hero-title">{{ Pin.DisplayName }}</div>
-        <div class="apr-hero-sub">{{ ActionName }}</div>
-      </div>
-      <button class="apr-close" (click)="Close()" [disabled]="IsRunning" aria-label="Close">
-        <i class="fa-solid fa-xmark"></i>
-      </button>
-    </div>
-
+<mj-dialog
+  [Visible]="Visible && !!Pin"
+  [Title]="'Run Action'"
+  [Width]="480"
+  [Closeable]="!IsRunning"
+  (Close)="Close()">
+  @if (Pin) {
     <div class="apr-body">
+      <div class="apr-hero" [style.background]="'linear-gradient(135deg, ' + AccentColor + ' 0%, ' + AccentColor + 'cc 100%)'">
+        <div class="apr-hero-icon" aria-hidden="true">
+          <i [class]="FaIcon"></i>
+        </div>
+        <div class="apr-hero-info">
+          <div class="apr-hero-title">{{ Pin.DisplayName }}</div>
+          <div class="apr-hero-sub">{{ ActionName }}</div>
+        </div>
+      </div>
+
       @if (RunSucceeded === null) {
         @if (RuntimeFields.length === 0) {
           <div class="apr-no-fields">
-            <i class="fa-solid fa-circle-info"></i>
+            <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
             This action runs with all parameters preset — no input needed.
           </div>
         } @else {
@@ -38,8 +39,8 @@
           </div>
         }
       } @else {
-        <div class="apr-result" [class.success]="RunSucceeded" [class.failure]="!RunSucceeded">
-          <div class="apr-result-icon">
+        <div class="apr-result" role="status" [class.success]="RunSucceeded" [class.failure]="!RunSucceeded">
+          <div class="apr-result-icon" aria-hidden="true">
             @if (RunSucceeded) {
               <i class="fa-solid fa-circle-check"></i>
             } @else {
@@ -56,33 +57,40 @@
       }
 
       @if (ErrorMessage) {
-        <div class="apr-error">
-          <i class="fa-solid fa-triangle-exclamation"></i> {{ ErrorMessage }}
+        <div class="apr-error" role="alert">
+          <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> {{ ErrorMessage }}
         </div>
       }
     </div>
+  }
 
-    <div class="apr-footer">
-      @if (RunSucceeded === null) {
-        <button type="button" class="apr-btn primary"
-                [disabled]="!CanRun()"
-                [style.background]="AccentColor"
-                [style.border-color]="AccentColor"
-                (click)="Run()">
-          @if (IsRunning) {
-            <i class="fa-solid fa-spinner fa-spin"></i> Running…
-          } @else {
-            <i class="fa-solid fa-play"></i> Run action
-          }
-        </button>
-        <button type="button" class="apr-btn" [disabled]="IsRunning" (click)="Close()">
-          Cancel
-        </button>
-      } @else {
-        <button type="button" class="apr-btn primary" (click)="Close()">
-          Done
-        </button>
-      }
-    </div>
-  </div>
-}
+  <mj-dialog-actions>
+    @if (RunSucceeded === null) {
+      <button type="button"
+              mjButton
+              Variant="primary"
+              [Disabled]="!CanRun()"
+              (click)="Run()">
+        @if (IsRunning) {
+          <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> Running…
+        } @else {
+          <i class="fa-solid fa-play" aria-hidden="true"></i> Run action
+        }
+      </button>
+      <button type="button"
+              mjButton
+              Variant="secondary"
+              [Disabled]="IsRunning"
+              (click)="Close()">
+        Cancel
+      </button>
+    } @else {
+      <button type="button"
+              mjButton
+              Variant="primary"
+              (click)="Close()">
+        Done
+      </button>
+    }
+  </mj-dialog-actions>
+</mj-dialog>

@@ -113,4 +113,35 @@ describe('BaseEngine connection-fingerprint cache', () => {
         expect(getCachedInstance('mssql://prod:1433/MJ', TestEngineA)).toBeUndefined();
         expect(getCachedInstance('mssql://staging:1433/MJ', TestEngineA)).toBeDefined();
     });
+
+    it('preserves ObserveProperty subjects when GetProviderInstance runs after singleton creation', () => {
+        class ObservableEngine extends BaseEngine<ObservableEngine> {
+            public static get Instance(): ObservableEngine {
+                return super.getInstance<ObservableEngine>();
+            }
+            public NotifyTest(): void {
+                this.emitPropertyChange('_items');
+            }
+        }
+        const g = GetGlobalObjectStore() as Record<string, unknown> | undefined;
+        if (g) delete g['___SINGLETON__ObservableEngine'];
+
+        const emissions: number[] = [];
+        const singleton = ObservableEngine.Instance;
+        const sub = singleton.ObserveProperty('_items').subscribe(items => emissions.push(items.length));
+
+        // Simulates ShellChromePolicyService / AppSwitcher calling GetProviderInstance after
+        // a static subscriber (e.g. MJNotificationService.Notifications$) already subscribed.
+        const resolved = BaseEngine.GetProviderInstance(makeMockProvider(PROD_KEY), ObservableEngine);
+        expect(resolved).toBe(singleton);
+
+        (singleton as unknown as Record<string, unknown>)['_items'] = [{ ID: '1' }];
+        singleton.NotifyTest();
+
+        sub.unsubscribe();
+        BaseEngine.RemoveConnectionInstances(PROD_KEY);
+        if (g) delete g['___SINGLETON__ObservableEngine'];
+
+        expect(emissions).toEqual([0, 1]);
+    });
 });

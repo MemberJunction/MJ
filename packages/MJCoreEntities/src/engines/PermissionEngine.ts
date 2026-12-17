@@ -34,6 +34,7 @@ const DOMAIN_TO_AUDIT_ENTITIES: Record<string, string[]> = {
     'AI Agent Permissions': ['MJ: AI Agent Permissions'],
     'AI Skill Permissions': ['MJ: AI Skill Permissions'],
     'Query Permissions': ['MJ: Query Permissions'],
+    'Graph Permissions': ['MJ: Graph Permissions'],
     'Access Control Rules': ['MJ: Access Control Rules'],
 };
 
@@ -54,6 +55,7 @@ export const PERMISSION_DOMAIN_ICONS: Record<string, string> = {
     'AI Agent Permissions': 'fa-solid fa-robot',
     'AI Skill Permissions': 'fa-solid fa-wand-magic-sparkles',
     'Query Permissions': 'fa-solid fa-magnifying-glass',
+    'Graph Permissions': 'fa-solid fa-diagram-project',
     'Access Control Rules': 'fa-solid fa-lock',
 };
 

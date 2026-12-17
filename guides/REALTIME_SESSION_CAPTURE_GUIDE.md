@@ -158,57 +158,77 @@ token-minting run under the session's authenticated provider — multi-provider 
 
 ## Meeting-Room recording (LiveKit egress → MJStorage)
 
-> **Status: BUILT.** The full loop — egress → register the MP4 as an `MJ: Files` row → stamp the
-> Conversation → play it back in the Meet app — is implemented and unit-tested. The one **deployment**
-> requirement is the storage config (`MJ_MEETING_RECORDING_STORAGE_PROVIDER`, below); without it the
-> recording still stops, it just isn't registered as a Files row.
+> **Deployment configuration:** Setting `MJ_MEETING_RECORDING_STORAGE_PROVIDER` enables automatic
+> registration of completed egress files into `MJ: Files` and playback in the Meet app. When unset,
+> egress stops cleanly without registering a `MJ: Files` row.
 
 The per-session recording above captures *one agent session's* audio. A LiveKit **meeting** is different:
 it maps 1:1 to a **Meeting-Room Conversation** (`ApplicationScope='Application'`, so it stays out of normal
-chat), and a single meeting can span **multiple** agent sessions. The room-level **composite** recording —
-one MP4 that LiveKit egress produces for the whole room — therefore belongs on the **room (the
-Conversation)**, not on any single `AIAgentSession` (which keeps its own per-agent `RecordingFileID`).
+chat), and a single meeting can span **multiple** agent sessions. Room-level composite, audio-only, and
+per-track LiveKit egress recordings can therefore be captured for the room and registered into `MJ: Files`:
 
 - **Schema** (additive + nullable): `Conversation.RecordingFileID` (FK → `MJ: Files`, the composite egress
-  MP4) and `Conversation.EgressID` (the LiveKit egress session id — set when recording starts, used to stop
-  the egress and correlate its completion result back to the conversation).
-- **Egress service** (`LiveKitEgressService`, `packages/LiveKitRoomServer/src/livekit-egress-service.ts`):
-  `StartRoomRecording` starts a composite MP4 egress and returns its `EgressID`; on stop/complete,
-  `RecordingInfo` surfaces the egress's **`OutputLocation`** (the file's path/key in the egress sink),
-  **`OutputSizeBytes`**, and **`OutputDurationMs`** (normalized from the SDK's nanosecond duration),
-  extracted from `EgressInfo.fileResults[0]`. While a recording is still in progress (no `fileResults` yet),
-  those three fields are `undefined`.
-- **Registration** (`packages/MJServer/src/resolvers/meetingRecordingRegistration.ts`, invoked from
-  `RealtimeBridgeResolver`):
-  - **On `StartLiveKitRecording`** — best-effort `correlateRecordingStart(roomName, egressID)` stamps
-    `Conversation.EgressID` onto the room's Meeting-Room Conversation *if it exists*, so a live recording is
-    correlated. If the conversation doesn't exist yet, it's skipped silently (the stop-flow resolves/creates
-    it). The recording start never fails on this.
-  - **On `StopLiveKitRecording`** — after stopping egress, `registerMeetingRecordingFile(...)`:
-    1. **Resolves the Meeting-Room Conversation** — prefer match by `EgressID`, fall back to room name
-       (`ExternalID` + `Type='Meeting Room'`), else create one (scoped `Application`, mirroring the
-       transcript sink).
-    2. **Resolves the storage account** — the `MJStorage` account linked to the configured provider (see
-       config below) whose sink LiveKit egress wrote to.
-    3. **Creates the `MJ: Files` row** — `ProviderID` = that provider, `ProviderKey` = the egress
-       `OutputLocation`, `ContentType='video/mp4'`, `Status='Uploaded'`, `Name='Meeting Recording — <Room> —
-       <date>'`. **v1 points the Files row DIRECTLY at the egress output — no byte copy** — so playback
-       streams straight from the sink.
-    4. **Stamps the Conversation** — `RecordingFileID` (+ `EgressID` if unset) and saves.
-    5. Returns the new file id, which `StopLiveKitRecording` surfaces as `LiveKitRecordingResult.RecordingFileID`.
-  - **All best-effort** — wrapped in try/catch, returns a non-throwing failure result with a clear message
-    (missing config, no account, save failure) and `LogError`s. A failed registration never crashes the
-    stop-recording mutation; the recording still stopped.
+  recording) and `Conversation.EgressID` (the LiveKit egress session id — set when recording starts, used to
+  stop the egress and correlate its completion result back to the conversation).
+- **Pure Egress service** (`LiveKitEgressService`, `packages/LiveKitRoomServer/src/livekit-egress-service.ts`,
+  zero `MJStorage` coupling):
+  - `StartRoomRecording` starts a composite or audio-only egress (supporting canonical `RecordingMode?: MeetingRecordingMode` — `'Composite' | 'AudioOnly' | 'PerTrack'`, optional `FileType?: RecordingFileType` `'MP4' | 'OGG'`, `SegmentIndex?`, and E2EE refusal, alongside `PauseRecording` / `ResumeRecording` for multi-segment capture) written to the caller-supplied `Storage` sink (required: LiveKit Cloud refuses a request with no sink) and returns `{ EgressID, Status, RecordingMode, SegmentIndex, MimeType }`.
+  - `StartTrackRecording(params: StartTrackRecordingParams)` starts a single-track direct file egress
+    (`startTrackEgress` + `DirectFileOutput` with optional `Filepath` and `DisableManifest`) for raw
+    single-track audio capture without compositing, returning `TrackRecordingInfo` (including `TrackID`).
+  - On stop/complete, `RecordingInfo` surfaces the egress's **`OutputLocation`** (the file's path/key in
+    the egress sink), **`OutputSizeBytes`**, and **`OutputDurationMs`** (normalized from the SDK's nanosecond
+    duration), extracted from `EgressInfo.fileResults[0]`. While a recording is still in progress (no
+    `fileResults` yet), those three fields are `undefined`.
+- **Storage & Registration (`packages/MJServer/src/resolvers/meetingRecordingStorage.ts` and
+  `meetingRecordingRegistration.ts`, invoked from `RealtimeBridgeResolver`)**:
+  - **On start**: `StartMeetingRoomRecording` (supports `StartMeetingRecordingOptions`: `RecordingMode?: MeetingRecordingMode`, `FileType?`, `Layout?`, `E2EEEnabled?`, plus `PauseMeetingRoomRecording` and `ResumeMeetingRoomRecording`), `StartAudioOnlyRoomRecording`, and `StartTrackEgressRecording` (all re-exported from `@memberjunction/server`) build the egress sink and driver-aligned object keys from the configured recording storage account (below) so egress writes under the exact key that account's MJStorage driver reads. Best-effort `CorrelateRecordingStart(roomName, egressID)` stamps `Conversation.EgressID` onto the room's Meeting-Room Conversation *if it exists* for room recordings (`StartMeetingRoomRecording` / `StartAudioOnlyRoomRecording`), skipping silently if the conversation does not exist yet; `StartTrackEgressRecording` never correlates onto the Conversation so per-track egress starts never clear `Conversation.RecordingFileID`. Recording start never fails on correlation.
+  - **On stop / completion (`StopAndRegisterEgressRecording` / `RegisterEgressRecordingFile` /
+    `RegisterMeetingRecordingFile`)**:
+    1. `RegisterEgressRecordingFile(egress: EgressRecordingResult, contextUser, options?)` is the shared
+       canonical registration path across `'Composite'`, `'AudioOnly'`, and `'PerTrack'`
+       (`MeetingRecordingMode`) egress outputs. It resolves the target `MJStorage` account, looks up any
+       existing `MJ: Files` row by `(ProviderID, ProviderKey)` for retry safety (and validates any explicit
+       `options.ConversationID` before creating a file row), creates the `MJ: Files` row if absent
+       (`ProviderID`, `ProviderKey` = `OutputLocation`, `Status = 'Uploaded'`, MIME type inferred via
+       `ResolveRecordingContentType` — `'video/mp4'`, `'audio/ogg'`, `'audio/mp4'`, or explicit
+       `ContentType` — pointing directly at the egress output with no byte copy by default), and returns
+       `EgressRecordingRegistrationResult` (`Success`, `RecordingFileID`, `ConversationID`, `ProviderID`,
+       `ProviderKey`, `ContentType`).
+    2. For room recordings (`'Composite'` / `'AudioOnly'`), when `options.ConversationID` is supplied or
+       `options.ResolveMeetingConversation` is `true`, it stamps `RecordingFileID` (and `EgressID`) onto
+       the target `MJ: Conversations` row — resolving by `EgressID`, falling back to room name (`ExternalID`
+       + `Type='Meeting Room'`), or creating one scoped `Application` — and maintains `MJ: Meeting Recording
+       Segments` rows when a parent meeting exists. Per-track (`'PerTrack'`) egresses **never** stamp
+       `MJ: Conversations` and **never** create or mutate `MJ: Meeting Recording Segments`.
+    3. `RegisterMeetingRecordingFile` (invoked by `RealtimeBridgeResolver.StopLiveKitRecording`) delegates
+       directly to `RegisterEgressRecordingFile` with `ResolveMeetingConversation: true`, surfacing
+       `LiveKitRecordingResult.RecordingFileID`.
+  - **All best-effort** — wrapped in try/catch, returning a non-throwing failure result with a clear message
+    (missing config, no account, save failure) and logging via `LogError`. A failed registration never crashes
+    the stop-recording mutation; the recording still stops cleanly.
 
 #### Required storage configuration
 
-The egress sink and the MJStorage account must point at the **same** bucket/container so MJ can read the
-file LiveKit wrote. Configure the provider whose accounts target the sink:
+One MJStorage account serves both sides: the egress sink is built from it when recording starts, and the
+`MJ: Files` row is registered against it when recording stops. It is the first account of the provider named by:
 
 - **env**: `MJ_MEETING_RECORDING_STORAGE_PROVIDER=<MJ: File Storage Providers ID>`
-- **config** (`mj.config.cjs`): `meetingRecordingStorageProviderID: '<provider id>'`
 
-When unset, registration returns a clear, non-throwing failure (the recording stops, but isn't registered).
+| Provider (`ServerDriverKey`) | Egress sink | Credential values the sink needs |
+|---|---|---|
+| `AWS S3 Storage` | S3 | `defaultBucket`, `region`, `accessKeyID`, `secretAccessKey` |
+| `Google Cloud Storage` | GCS | `defaultBucket`, `keyJSON` |
+| `Azure Blob Storage` | Azure Blob | `accountName`, `accountKey`, `defaultContainer` |
+
+The values must be on the account's credential (or the provider's `Configuration`): the driver's `STORAGE_*`
+environment fallbacks are not used for the egress sink. Any other provider, or a missing value, fails the
+recording **start** with a message naming the problem. The object key comes from the account's driver itself, so an
+S3 key prefix applies wherever the driver reads it from (credential, `mj.config`, or `STORAGE_AWS_KEY_PREFIX`).
+
+When the variable is unset, recordings go to the egress server's own storage, as they did before this setting:
+that works only on a self-hosted egress server configured with storage (LiveKit Cloud refuses it), and the file is
+not registered.
 
 #### Point-at-sink (default) vs. copy-to-canonical ("copy into Box")
 
@@ -216,7 +236,7 @@ When unset, registration returns a clear, non-throwing failure (the recording st
   provider. No bytes are moved; playback streams from the sink. Use when the egress sink (S3/Azure/MinIO/GCS)
   is itself an MJStorage-readable provider.
 - **Optional (copy-to-canonical)** — set a **different** canonical provider via
-  `MJ_MEETING_RECORDING_CANONICAL_STORAGE_PROVIDER` (or `meetingRecordingCanonicalStorageProviderID`). When
+  `MJ_MEETING_RECORDING_CANONICAL_STORAGE_PROVIDER`. When
   set and different from the sink, `copyEgressOutputToCanonical(...)` reads the bytes via the sink driver's
   `GetObject({ fullPath })` and re-uploads them into the canonical provider (e.g. **Box**) via
   `FileStorageEngine.UploadFile`, then points the Files row there. **OFF by default.**

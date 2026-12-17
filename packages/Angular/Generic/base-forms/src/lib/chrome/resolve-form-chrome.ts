@@ -412,7 +412,8 @@ export function BuildDefaultChromeSpec(
     groups.push(...MergeChromeGroupsByTitle(relatedGroups));
     appendMoreGroup(groups, moreKeys);
 
-    const layout = ResolveFormLayout(formConfig, groups.length);
+    const nonMoreGroupCount = groups.filter((g) => !g.IsMore).length;
+    const layout = ResolveFormLayout(formConfig, nonMoreGroupCount);
     return {
         Layout: layout,
         Groups: groups,
@@ -963,7 +964,66 @@ function addMissingRelatedGroups(
 
     appendMoreGroup(spec.Groups, spec.MoreSectionKeys);
 
-    spec.Layout = ResolveFormLayout(entity.ConfigurationObject?.UI?.Form ?? null, spec.Groups.length);
+    const nonMoreGroupCount = spec.Groups.filter((g) => !g.IsMore).length;
+    spec.Layout = ResolveFormLayout(entity.ConfigurationObject?.UI?.Form ?? null, nonMoreGroupCount);
+}
+
+/** Input for {@link ResolveInitialChromeActiveGroupKey}. */
+export interface ResolveInitialChromeActiveGroupInput {
+    Groups: readonly FormChromeGroup[];
+    MoreSectionKeys: readonly string[];
+    IsSaved: boolean | null | undefined;
+    PersistedActiveGroupKey?: string | null;
+    UnsavedLeadGroupKey?: string | null;
+    CurrentActiveGroupKey?: string | null;
+    UserSelectedActiveGroup?: boolean;
+}
+
+/**
+ * Resolves the initial active left-nav rail group key.
+ *
+ * - User's explicit tab click in the current session stays selected when still valid.
+ * - Saved records (`IsSaved === true`) honor a valid persisted `activeGroup` first, otherwise open
+ *   on the Lead group (`IsLead === true`) when present, falling back to the first non-More group.
+ * - Unsaved new records (`!IsSaved`) honor an explicit `UnsavedLeadGroupKey` first, otherwise focus
+ *   `DETAILS_SECTION_KEY` when the first group is Lead (`IsLead === true`) and Details exists,
+ *   falling back to the current or first non-More group.
+ */
+export function ResolveInitialChromeActiveGroupKey(
+    input: ResolveInitialChromeActiveGroupInput,
+): string | null {
+    const firstClass = input.Groups.filter((g) => !g.IsMore);
+    const isValid = (key: string | null | undefined): key is string =>
+        !!key && (firstClass.some((g) => g.Key === key) || input.MoreSectionKeys.includes(key));
+
+    if (input.UserSelectedActiveGroup && isValid(input.CurrentActiveGroupKey)) {
+        return input.CurrentActiveGroupKey;
+    }
+
+    if (input.IsSaved === true) {
+        if (isValid(input.PersistedActiveGroupKey)) {
+            return input.PersistedActiveGroupKey;
+        }
+        const leadGroup = firstClass.find((g) => g.IsLead === true);
+        if (leadGroup) {
+            return leadGroup.Key;
+        }
+        if (isValid(input.CurrentActiveGroupKey)) {
+            return input.CurrentActiveGroupKey;
+        }
+        return firstClass[0]?.Key ?? input.MoreSectionKeys[0] ?? null;
+    }
+
+    if (isValid(input.UnsavedLeadGroupKey)) {
+        return input.UnsavedLeadGroupKey;
+    }
+    if (firstClass[0]?.IsLead === true && firstClass.some((g) => g.Key === DETAILS_SECTION_KEY)) {
+        return DETAILS_SECTION_KEY;
+    }
+    if (isValid(input.CurrentActiveGroupKey)) {
+        return input.CurrentActiveGroupKey;
+    }
+    return firstClass[0]?.Key ?? input.MoreSectionKeys[0] ?? null;
 }
 
 function countFirstClass(spec: FormChromeSpec): number {

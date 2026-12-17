@@ -14,7 +14,7 @@ import type { IntegrationCheckContext, FlsFixture } from '@memberjunction/testin
 import {
     SEEDED_FLS_ENTITY, FLS_DENY_READ_FIELD, FLS_UPDATE_DENY_FIELD, FLS_READER_DENIED_FIELD
 } from '@memberjunction/testing-integration';
-import { Q, SchemaOf, FlsEntity, FieldOf, SetRule } from './fls-enforcement.checks';
+import { Q, QuoteIdent, QuoteTable, FlsEntity, FieldOf, SetRule } from './fls-enforcement.checks';
 
 /** A column name no MJ entity has: the "unknown" half of every denied-versus-unknown comparison. */
 export const UNKNOWN_FIELD = 'ZzNoSuchFieldCloseout';
@@ -59,7 +59,7 @@ export async function ApplyCloseoutTightenings(ctx: IntegrationCheckContext, fx:
 /** Reads the fixture employee's denied values from the database (fixture SQL, server transport). */
 export async function ReadCloseoutMarkers(ctx: IntegrationCheckContext, employeeID: string): Promise<CloseoutMarkers> {
     const rows = await Q<{ Email: string; Title: string }>(ctx,
-        `SELECT Email, Title FROM [${SchemaOf(ctx)}].Employee WHERE ID = '${employeeID}'`);
+        `SELECT ${QuoteIdent(ctx, 'Email')}, ${QuoteIdent(ctx, 'Title')} FROM ${QuoteTable(ctx, 'Employee')} WHERE ${QuoteIdent(ctx, 'ID')} = '${employeeID}'`);
     Assert(rows.length === 1 && !!rows[0].Email && !!rows[0].Title, 'the fixture employee must carry an Email and a Title');
     return { Email: rows[0].Email, Title: rows[0].Title };
 }

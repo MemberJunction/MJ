@@ -1,0 +1,242 @@
+[
+  {
+    "_comments": [
+      "Binds JSONType metadata for MetadataJSON on MJ: Transcripts."
+    ],
+    "fields": {
+      "Name": "MJ: Transcripts"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "ITranscriptMetadata",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/ITranscriptMetadata.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Transcripts&Name=MetadataJSON"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.297Z",
+            "checksum": "01283d8906659b08568f15e139600af23bac608f8426a1d15657bab61c796097"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Transcripts"
+    }
+  },
+  {
+    "_comments": [
+      "Binds JSONType metadata for ConfigurationJSON on MJ: Transcription Runs."
+    ],
+    "fields": {
+      "Name": "MJ: Transcription Runs"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "ITranscriptionRunConfiguration",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/ITranscriptionRunConfiguration.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Transcription Runs&Name=ConfigurationJSON"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.315Z",
+            "checksum": "24214bfbb83bb95893d74fb69e8e3a7a64fd9fed5a6938a26aabd973d3e6319a"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Transcription Runs"
+    }
+  },
+  {
+    "_comments": [
+      "High-write table: disables TrackRecordChanges and AllowCaching on MJ: Transcript Segments, and binds WordsJSON JSONType."
+    ],
+    "fields": {
+      "Name": "MJ: Transcript Segments",
+      "TrackRecordChanges": false,
+      "AllowCaching": false
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "ITranscriptSegmentWord",
+            "JSONTypeIsArray": true,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/ITranscriptSegmentWord.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Transcript Segments&Name=WordsJSON"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.344Z",
+            "checksum": "e15cad084a93f39152a184ff4e73d775bf94a5d95cb6889a00640422001df3f7"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Transcript Segments"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:58.254Z",
+      "checksum": "db6a107b41b6e49581be27ee1275e287f6a9443b5c67d6e7b0b1115f968b50d7"
+    }
+  },
+  {
+    "_comments": [
+      "Binds JSONType metadata for DefaultConfiguration on MJ: Notetaker Types."
+    ],
+    "fields": {
+      "Name": "MJ: Notetaker Types"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "INotetakerConfiguration",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/INotetakerConfiguration.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Types&Name=DefaultConfiguration"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.359Z",
+            "checksum": "9ace8ceebe992bf1b2a056191f01ad8631581711552cf4f695e5665e5e9aac3d"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Notetaker Types"
+    }
+  },
+  {
+    "_comments": [
+      "Binds JSONType metadata for SectionsJSON on MJ: Notetaker Templates."
+    ],
+    "fields": {
+      "Name": "MJ: Notetaker Templates"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "INotetakerTemplateSection",
+            "JSONTypeIsArray": true,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/INotetakerTemplateSection.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Templates&Name=SectionsJSON"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.375Z",
+            "checksum": "09b3143a8af460e534dc34e96a068a735879842a4db1e4209f7110b2f52fea61"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Notetaker Templates"
+    }
+  },
+  {
+    "_comments": [
+      "Binds JSONType metadata for ScratchpadAnchorsJSON and ConfigurationJSON on MJ: Notetaker Sessions."
+    ],
+    "fields": {
+      "Name": "MJ: Notetaker Sessions"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "INotetakerScratchpadAnchor",
+            "JSONTypeIsArray": true,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/INotetakerScratchpadAnchor.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Sessions&Name=ScratchpadAnchorsJSON"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.388Z",
+            "checksum": "3efcf83c0887f7db4200bb199ce4a79bf0bfb7b55c8ce9b9d7600c3ad4472f50"
+          }
+        },
+        {
+          "fields": {
+            "JSONType": "INotetakerConfiguration",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/INotetakerConfiguration.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Sessions&Name=ConfigurationJSON"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.398Z",
+            "checksum": "9ace8ceebe992bf1b2a056191f01ad8631581711552cf4f695e5665e5e9aac3d"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Notetaker Sessions"
+    }
+  },
+  {
+    "_comments": [
+      "High-write ephemeral binary audio shard staging table: disables TrackRecordChanges and AllowCaching."
+    ],
+    "fields": {
+      "Name": "MJ: Notetaker Recording Shards",
+      "TrackRecordChanges": false,
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Notetaker Recording Shards"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:58.271Z",
+      "checksum": "16473144ae16908ad69921a0e4af28662ed746c9ed2f25e6ceacc2617978235f"
+    }
+  },
+  {
+    "_comments": [
+      "Binds JSONType metadata for CitationsJSON on MJ: Notetaker Notes."
+    ],
+    "fields": {
+      "Name": "MJ: Notetaker Notes"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "INotetakerNoteCitation",
+            "JSONTypeIsArray": true,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/INotetakerNoteCitation.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Notetaker Notes&Name=CitationsJSON"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:58.412Z",
+            "checksum": "05305232ce8fd303a07bbfeb8413dd1134703e20829d7ab87d8018f280fef163"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Notetaker Notes"
+    }
+  }
+]

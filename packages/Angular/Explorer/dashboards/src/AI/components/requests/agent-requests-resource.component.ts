@@ -84,7 +84,41 @@ export class AgentRequestsResourceComponent extends BaseResourceComponent implem
         await this.loadUserSettings();
         await this.loadData();
         this.autoOpenRequestFromQueryParams();
+        this.applyQueryParams(this.GetQueryParams());
         this.NotifyLoadComplete();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        this.applyQueryParams(params);
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        if (typeof params['status'] === 'string') this.Filters.Status = params['status'];
+        if (typeof params['type'] === 'string') this.Filters.RequestType = params['type'];
+        if (typeof params['priority'] === 'string') this.Filters.Priority = params['priority'];
+        if (typeof params['q'] === 'string') this.Filters.SearchTerm = params['q'];
+        this.applyFilters();
+        const requestId = params['requestId']?.trim();
+        if (requestId) {
+            const match = this.Requests.find(r => UUIDsEqual(r.ID, requestId));
+            if (match && !UUIDsEqual(this.SelectedRequest?.ID ?? '', match.ID)) {
+                this.OnRequestClick(match);
+            }
+        } else if ('requestId' in params && !params['requestId'] && this.ShowRequestPanel) {
+            this.ShowRequestPanel = false;
+            this.SelectedRequest = null;
+            this.cdr.detectChanges();
+        }
+    }
+
+    private syncQueryParams(): void {
+        this.UpdateQueryParams({
+            status: this.Filters.Status || null,
+            type: this.Filters.RequestType || null,
+            priority: this.Filters.Priority || null,
+            q: this.Filters.SearchTerm.trim() ? this.Filters.SearchTerm : null,
+            requestId: this.ShowRequestPanel && this.SelectedRequest ? this.SelectedRequest.ID : null,
+        });
     }
 
     ngOnDestroy(): void {
@@ -110,6 +144,7 @@ export class AgentRequestsResourceComponent extends BaseResourceComponent implem
     public OnRequestClick(request: MJAIAgentRequestEntity): void {
         this.SelectedRequest = request;
         this.ShowRequestPanel = true;
+        this.syncQueryParams();
         this.cdr.detectChanges();
     }
 
@@ -117,6 +152,7 @@ export class AgentRequestsResourceComponent extends BaseResourceComponent implem
     public OnPanelClose(result: AgentRequestPanelResult): void {
         this.ShowRequestPanel = false;
         this.SelectedRequest = null;
+        this.syncQueryParams();
 
         if (result.Success) {
             // Refresh the list to reflect the status change
@@ -134,6 +170,7 @@ export class AgentRequestsResourceComponent extends BaseResourceComponent implem
     public OnFilterChange(): void {
         this.applyFilters();
         this.saveUserSettings();
+        this.syncQueryParams();
     }
 
     /** Clear all filters */
@@ -141,6 +178,7 @@ export class AgentRequestsResourceComponent extends BaseResourceComponent implem
         this.Filters = { SearchTerm: '', Status: '', RequestType: '', Priority: '' };
         this.applyFilters();
         this.saveUserSettings();
+        this.syncQueryParams();
     }
 
     /** Reset only the popover filters (Status/Type/Priority) — leave SearchTerm alone. */
@@ -148,6 +186,7 @@ export class AgentRequestsResourceComponent extends BaseResourceComponent implem
         this.Filters = { ...this.Filters, Status: '', RequestType: '', Priority: '' };
         this.applyFilters();
         this.saveUserSettings();
+        this.syncQueryParams();
     }
 
     /** @deprecated Use {@link ResetPopoverFilters}. */
@@ -230,6 +269,7 @@ export class AgentRequestsResourceComponent extends BaseResourceComponent implem
         };
         this.applyFilters();
         this.saveUserSettings();
+        this.syncQueryParams();
     }
 
     /** @deprecated Use {@link OnFilterValuesChange}. */
@@ -376,6 +416,7 @@ export class AgentRequestsResourceComponent extends BaseResourceComponent implem
             this.Filters.SearchTerm = term;
             this.applyFilters();
             this.saveUserSettings();
+            this.syncQueryParams();
         });
 
         this.settingsPersistSubject.pipe(

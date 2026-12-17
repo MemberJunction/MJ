@@ -1,12 +1,12 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { Request, Response, NextFunction } from 'express';
 import { MJGlobal, RegisterClass } from '@memberjunction/global';
-import { BaseRealtimeModel, RealtimeProxyRegistry, IRealtimeSession, RealtimeSessionParams } from '@memberjunction/ai';
+import { BaseRealtimeModel, RealtimeProxyRegistry, IRealtimeSession, RealtimeSessionParams, type RealtimeConfigRecord } from '@memberjunction/ai';
 import { CreateRealtimeSdpBrokerRouter, createOpenAILiveBrokerRouter, RequireTicket } from '../rest/RealtimeSdpBrokerHandler.js';
 
 @RegisterClass(BaseRealtimeModel, 'MockOpenAILiveForBrokerTest', 10)
 class MockOpenAILiveForBrokerTest extends BaseRealtimeModel {
-    public static LastSessionConfig: Record<string, unknown> | undefined;
+    public static LastSessionConfig: RealtimeConfigRecord | undefined;
 
     public override async StartSession(_params: RealtimeSessionParams): Promise<IRealtimeSession> {
         throw new Error('Not needed in broker test');
@@ -14,7 +14,7 @@ class MockOpenAILiveForBrokerTest extends BaseRealtimeModel {
 
     public override async ExchangeWebRtcSdp(
         offerSdp: string,
-        sessionConfig?: Record<string, unknown>
+        sessionConfig?: RealtimeConfigRecord
     ): Promise<{ answerSdp: string; sessionId: string; prebillSeconds: number }> {
         MockOpenAILiveForBrokerTest.LastSessionConfig = sessionConfig;
         if (offerSdp === 'trigger_error') {

@@ -305,4 +305,79 @@ describe('RuntimeActionExecutor', () => {
             expect(result.message).toBe('boom');
         });
     });
+
+    describe('limits wiring (maxMemoryMB & networkAccess)', () => {
+        it('defaults memoryLimitMB to 128 and networkAccess to false when omitted', async () => {
+            executeMock.mockResolvedValue({ success: true, output: { ok: true } });
+            const action = buildAction();
+
+            await executor.execute({
+                action: action as never,
+                params: [],
+                contextUser: {} as never
+            });
+
+            expect(capturedParams.value?.memoryLimitMB).toBe(128);
+            expect(capturedParams.value?.networkAccess).toBe(false);
+        });
+
+        it('forwards explicit maxMemoryMB, networkAccess, and allowedNetworkHosts to CodeExecutionService', async () => {
+            executeMock.mockResolvedValue({ success: true, output: { ok: true } });
+            const action = buildAction();
+
+            await executor.execute({
+                action: action as never,
+                params: [],
+                contextUser: {} as never,
+                maxMemoryMB: 256,
+                networkAccess: true,
+                allowedNetworkHosts: ['api.example.com']
+            });
+
+            expect(capturedParams.value?.memoryLimitMB).toBe(256);
+            expect(capturedParams.value?.networkAccess).toBe(true);
+            expect(capturedParams.value?.allowedNetworkHosts).toEqual(['api.example.com']);
+        });
+
+        it('rejects networkAccess=true when allowedNetworkHosts is missing or empty', async () => {
+            const action = buildAction();
+            const result = await executor.execute({
+                action: action as never,
+                params: [],
+                contextUser: {} as never,
+                networkAccess: true
+            });
+
+            expect(result.success).toBe(false);
+            expect(result.resultCode).toBe(RuntimeActionResultCode.SECURITY_ERROR);
+            expect(result.message).toContain('allowedNetworkHosts');
+            expect(executeMock).not.toHaveBeenCalled();
+        });
+
+        it('reads limits.maxMemoryMB, limits.networkAccess, and limits.allowedNetworkHosts from action.RuntimeActionConfigurationObject when params omit them', async () => {
+            executeMock.mockResolvedValue({ success: true, output: { ok: true } });
+            const action = {
+                ...buildAction(),
+                RuntimeActionConfigurationObject: {
+                    limits: {
+                        maxMemoryMB: 64,
+                        maxBridgeCalls: 12,
+                        networkAccess: true,
+                        allowedNetworkHosts: ['*.trusted.example']
+                    }
+                }
+            };
+
+            await executor.execute({
+                action: action as never,
+                params: [],
+                contextUser: {} as never
+            });
+
+            expect(capturedParams.value?.memoryLimitMB).toBe(64);
+            expect(capturedParams.value?.maxBridgeCalls).toBe(12);
+            expect(capturedParams.value?.networkAccess).toBe(true);
+            expect(capturedParams.value?.allowedNetworkHosts).toEqual(['*.trusted.example']);
+        });
+    });
 });

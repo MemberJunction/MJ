@@ -35,6 +35,11 @@ export interface ContentCleaningParams<TOptions extends ContentCleaningOptions =
     Content: string;
     /** Mime type of `Content`, when known; lets a cleaner pick its parser. */
     MimeType?: string;
+    /**
+     * Source URL of `Content`, when known. Provides base-URL context for relative links
+     * and site-aware cleaners such as `'AutoHtml'` without performing any network calls.
+     */
+    URL?: string;
     /** Cleaner-specific options. */
     Options?: TOptions;
 }

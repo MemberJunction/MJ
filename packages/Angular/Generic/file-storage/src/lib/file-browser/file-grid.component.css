@@ -294,12 +294,12 @@
 
 .mj-action-btn--danger {
   background-color: var(--mj-status-error, #ef4444);
-  color: var(--mj-text-inverse, #ffffff);
+  color: var(--mj-status-on-error);
   border-color: var(--mj-status-error, #ef4444);
 }
 
 .mj-action-btn--danger:hover:not([disabled]) {
-  background-color: color-mix(in srgb, var(--mj-status-error, #ef4444) 85%, var(--mj-text-primary, #000000));
+  background-color: var(--mj-status-error-hover);
 }
 
 .mj-action-btn[disabled] {

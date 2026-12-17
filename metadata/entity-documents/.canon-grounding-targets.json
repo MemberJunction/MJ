@@ -1,0 +1,145 @@
+[
+  {
+    "_comments": [
+      "Canon Grounding Target Entity Documents (D64/D65).",
+      "Separate from the host's existing Search Entity Documents so existing SVS/local search indexes are untouched.",
+      "VectorDatabaseID, VectorIndexID, and AIModelID are intentionally null and scheduling.enabled is false: nothing",
+      "hardcodes a vector vendor or embedding model in metadata, and with no Canon embedding configuration these documents",
+      "are not synced and nothing is spent. When Canon's writable vector index is configured, CanonVectorSyncService",
+      "vectorizes missing or updated grounding targets into Canon's shared vector space."
+    ],
+    "fields": {
+      "Name": "Canon Grounding — Entities",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Entities",
+      "TypeID": "@lookup:MJ: Entity Document Types.Name=Search",
+      "Status": "Active",
+      "VectorDatabaseID": null,
+      "VectorIndexID": null,
+      "AIModelID": null,
+      "TemplateText": "@file:templates/mj-entities-canon.njk",
+      "PotentialMatchThreshold": 0.7,
+      "AbsoluteMatchThreshold": 0.95,
+      "Configuration": {
+        "vectorIdStrategy": "hash",
+        "scheduling": {
+          "enabled": false
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "467CA2BD-8119-4A35-9390-05B87D9CB1B3"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:01.696Z",
+      "checksum": "c8f17330a7132c945e2f159b88201c588af4765bda93755ff6c6091e3be761b3"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Canon Grounding — Alternate Base Views",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Entity Alternate Base Views",
+      "TypeID": "@lookup:MJ: Entity Document Types.Name=Search",
+      "Status": "Active",
+      "VectorDatabaseID": null,
+      "VectorIndexID": null,
+      "AIModelID": null,
+      "TemplateText": "@file:templates/mj-abv-canon.njk",
+      "PotentialMatchThreshold": 0.7,
+      "AbsoluteMatchThreshold": 0.95,
+      "Configuration": {
+        "vectorIdStrategy": "hash",
+        "scheduling": {
+          "enabled": false
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "3ED714DC-F725-4E48-86EF-EE0480B09F0B"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:03.062Z",
+      "checksum": "d759398259c34c81e80286273c72abb11db0b480f38be4222c9fb3857021a65c"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Canon Grounding — Queries",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Queries",
+      "TypeID": "@lookup:MJ: Entity Document Types.Name=Search",
+      "Status": "Active",
+      "VectorDatabaseID": null,
+      "VectorIndexID": null,
+      "AIModelID": null,
+      "TemplateText": "@file:templates/mj-queries-canon.njk",
+      "PotentialMatchThreshold": 0.7,
+      "AbsoluteMatchThreshold": 0.95,
+      "Configuration": {
+        "vectorIdStrategy": "hash",
+        "scheduling": {
+          "enabled": false
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "F7B57E63-5FEB-4F7C-9A6B-EA6E4EDC1597"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:04.060Z",
+      "checksum": "7048ec971ff94867ae897436457be75a3857a354708799b9435b1e54cc25e1e4"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Canon Grounding — Actions",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Actions",
+      "TypeID": "@lookup:MJ: Entity Document Types.Name=Search",
+      "Status": "Active",
+      "VectorDatabaseID": null,
+      "VectorIndexID": null,
+      "AIModelID": null,
+      "TemplateText": "@file:templates/mj-actions-canon.njk",
+      "PotentialMatchThreshold": 0.7,
+      "AbsoluteMatchThreshold": 0.95,
+      "Configuration": {
+        "vectorIdStrategy": "hash",
+        "scheduling": {
+          "enabled": false
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "075308C7-513F-4727-8992-EF935154055B"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:04.875Z",
+      "checksum": "58ae20fa18c94616a31f6cc36ae8602fde76a4497fb0408b8659d0337049a864"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Canon Grounding — AI Skills",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Skills",
+      "TypeID": "@lookup:MJ: Entity Document Types.Name=Search",
+      "Status": "Active",
+      "VectorDatabaseID": null,
+      "VectorIndexID": null,
+      "AIModelID": null,
+      "TemplateText": "@file:templates/mj-ai-skills-canon.njk",
+      "PotentialMatchThreshold": 0.7,
+      "AbsoluteMatchThreshold": 0.95,
+      "Configuration": {
+        "vectorIdStrategy": "hash",
+        "scheduling": {
+          "enabled": false
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "52B9AD7B-3ECA-4ED1-8970-B1BAA6688ED8"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T00:03:05.807Z",
+      "checksum": "ae7efc429d29610c2f542a6b6ee7fc8d5105f66ec493d38db2dbb55cdc763e15"
+    }
+  }
+]

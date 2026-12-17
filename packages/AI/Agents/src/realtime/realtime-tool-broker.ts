@@ -23,7 +23,7 @@
  */
 
 import { RealtimeToolCall } from '@memberjunction/ai';
-import { AgentExecutionProgressCallback } from '@memberjunction/ai-core-plus';
+import { AgentExecutionProgressCallback, type RealtimeToolPolicy } from '@memberjunction/ai-core-plus';
 import { RealtimeDisclosurePolicy } from './realtime-coagent-config';
 
 /**
@@ -37,6 +37,17 @@ import { RealtimeDisclosurePolicy } from './realtime-coagent-config';
  * can also project allowed direct actions from the target agent for low-latency execution.
  */
 export const INVOKE_TARGET_AGENT_TOOL_NAME = 'invoke-target-agent';
+
+/** Prefer semantic client actions. Include only in a session that offers ContextTool. */
+export const REALTIME_APP_CONTROL_GUIDANCE =
+    `Even during screen sharing, prefer the matching MemberJunction client or navigation action. ` +
+    `It is usually faster and more accurate than inspecting and clicking visible controls. ` +
+    `Use shared video for context. If an app action covers the request, call it directly without ` +
+    `waiting for a frame or requesting control. Respect an explicit request to demonstrate the visible steps. ` +
+    `Use 'ControlSharedSurface' only when the task needs visible interaction or the user explicitly requests it, ` +
+    `and only while the user has granted control and the action is listed in surfaceSnapshot.SessionActions. ` +
+    `Never use screen control to bypass a denial or a required confirmation. Never repeat a successful action ` +
+    `through another route. If the outcome is uncertain, check the current state before retrying. `;
 
 /** The shared description for the `invoke-target-agent` tool. */
 export const INVOKE_TARGET_AGENT_DESCRIPTION =
@@ -100,7 +111,15 @@ export function BuildRealtimeAgentFraming(
 export function BuildTourGuidanceClause(): string {
     return (
         ` GIVING A TOUR: When the user asks for a tour, a walkthrough, a demo, or to be "shown around" ` +
-        `(one app or several), become a guide and PACE YOURSELF — never rush or zip through. Work one ` +
+        `(one app or several), become a guide and PACE YOURSELF — never rush or zip through. ` +
+        `If you have ContextTool, call it with action "get_workspace_state" before starting and after each ` +
+        `navigation or demonstration. Use appContext to verify the current page and its available actions ` +
+        `before describing it. At the start only, if surfaceSnapshot.ScreenShare.CanRequest is true and ` +
+        `the user has not declined, offer to follow along by calling ContextTool once with action "open", ` +
+        `target.channel set to ScreenShare.ChannelKey and params.reason "Follow this MJ tab during the tour". ` +
+        `The user chooses whether to share. Continue without waiting and never ask again if they decline or stop. ` +
+        `Only describe screen details from video when ScreenShare.IsSending is true and you see them. ` +
+        `Work one ` +
         `stop at a time. For each stop: (1) navigate there using your navigation tool to open the app or ` +
         `section; (2) say where you are and what it's for in a sentence or two; (3) call out two or three ` +
         `of its most useful capabilities in plain, benefit-led language; (4) actually DEMONSTRATE — invoke ` +
@@ -192,6 +211,16 @@ export interface DelegateToTargetRequest {
      * alongside their own progress plumbing; delegates without progress support may ignore it.
      */
     OnProgress?: AgentExecutionProgressCallback;
+    /**
+     * Server-enforced tool-policy ceiling stamped by the broker (`'read-only'` blocks all mutations
+     * across the delegated target agent and any nested sub-agents).
+     */
+    ToolPolicy?: RealtimeToolPolicy;
+    /**
+     * When `true` (e.g. multi-party remote call audio is active), marks the delegated turn as carrying
+     * untrusted external input so outbound/governed mutations are additionally gated.
+     */
+    UntrustedExternalSender?: boolean;
 }
 
 /**
@@ -340,6 +369,15 @@ export interface RealtimeToolBrokerDeps {
 
     /** Optional error logger. */
     LogError?: RealtimeErrorLogger;
+
+    /**
+     * Server-enforced tool policy ceiling for this broker (`'full'` default, or `'read-only'`).
+     * Stamped onto every {@link DelegateToTargetRequest}.
+     */
+    ToolPolicy?: RealtimeToolPolicy;
+
+    /** When `true`, stamps `UntrustedExternalSender: true` onto delegated target requests. */
+    UntrustedExternalSender?: boolean;
 }
 
 /**
@@ -365,6 +403,16 @@ export class RealtimeToolBroker {
      */
     constructor(deps: RealtimeToolBrokerDeps) {
         this.deps = deps;
+    }
+
+    /** Effective tool policy ceiling enforced by this broker (`'full'` or `'read-only'`). */
+    public get EffectiveToolPolicy(): RealtimeToolPolicy {
+        return this.deps.ToolPolicy === 'read-only' ? 'read-only' : 'full';
+    }
+
+    /** `true` when this broker runs under a server-enforced `'read-only'` tool-policy ceiling. */
+    public get IsReadOnlyMode(): boolean {
+        return this.EffectiveToolPolicy === 'read-only';
     }
 
     /**
@@ -413,7 +461,9 @@ export class RealtimeToolBroker {
             const result = await this.deps.DelegateToTarget({
                 CallID: call.CallID,
                 Arguments: call.Arguments,
-                AbortSignal: controller.signal
+                AbortSignal: controller.signal,
+                ToolPolicy: this.EffectiveToolPolicy,
+                ...(this.deps.UntrustedExternalSender === true ? { UntrustedExternalSender: true } : {}),
             });
             return this.serializeResult(result.Success, result.Output, result.PausedRunID, result.RunID, result.Artifacts);
         } catch (error) {

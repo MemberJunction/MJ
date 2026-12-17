@@ -23,12 +23,14 @@ Single entry path: **`mj test`** (dispatched from `MJ: Tests` / `MJ: Test Suites
 
 | Tier | Command | Gate? | Cost |
 |---|---|---|---|
-| **Deterministic** (default) | `npm run test:integration` | **Yes — required to pass** | \$0, no LLM |
-| **+ Mutation axis** | `RUN_MUTATION_TESTS=1 npm run test:integration` | Recommended | \$0, self-cleaning writes |
-| **Live-model** | `MJ_INTEGRATION_TEST=1 mj test suite "Integration Tests — Live Model"` | Nightly / on-demand | Real tokens, < \$1/run |
+| **Deterministic** (default) | `pnpm run test:integration` | **Yes — PR CI + local** | \$0, no LLM |
+| **+ Mutation axis** | `RUN_MUTATION_TESTS=1 pnpm run test:integration` | Recommended | \$0, self-cleaning writes |
+| **Live-model** | `MJ_INTEGRATION_TEST=1 RUN_AGENT_TESTS=1 pnpm mj test suite "Integration Tests — Live Model"` | **Yes — ALWAYS on local runs**; nightly CI | Real tokens, < \$1/run |
 | **Predictive Studio** | `PS_INTEGRATION=1 …` | On-demand | Varies |
 
-`npm run test:integration` expands to `MJ_INTEGRATION_TEST=1 mj test suite "Integration Tests — Deterministic"`.
+`pnpm run test:integration` expands to `MJ_INTEGRATION_TEST=1 mj test suite "Integration Tests — Deterministic"`.
+
+**Local vs. CI policy:** While PR CI runs only the `$0` deterministic gate, **local developer and agent integration test runs MUST ALWAYS execute BOTH `"Integration Tests — Deterministic"` AND `"Integration Tests — Live Model"`** (with `MJAPI` running and `AI_VENDOR_API_KEY__*` extracted into both `.env` and `packages/MJAPI/.env` via script without reading or printing secret values).
 
 **Environment flags:** `MJ_INTEGRATION_TEST=1` is **required** on every run (it marks the dedicated process whose instrumented cache must be the first `LocalCacheManager` caller). `RUN_MUTATION_TESTS=1` and `PS_INTEGRATION=1` each opt a tier in — strict `=== '1'`, so `true` does not work.
 

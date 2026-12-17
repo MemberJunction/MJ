@@ -1,0 +1,724 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MemberJunction Desktop Shell Preview</title>
+  <link rel="stylesheet" href="../../../UI/primitives-core/styles/tokens.css" />
+  <link rel="stylesheet" href="../../../UI/primitives-core/styles/primitives.css" />
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      min-height: 100vh;
+      background: var(--mj-bg-canvas);
+      color: var(--mj-text-primary);
+      font-family: var(--mj-font-family);
+      font-size: var(--mj-text-sm);
+      line-height: var(--mj-leading-normal);
+    }
+
+    .mj-desktop-stage {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 390px;
+      gap: var(--mj-space-4);
+      padding: var(--mj-space-4);
+      max-width: 1440px;
+      margin: 0 auto;
+    }
+
+    .mj-app-window {
+      display: flex;
+      flex-direction: column;
+      min-height: 760px;
+      background: var(--mj-bg-page);
+      border: 1px solid var(--mj-border-strong);
+      border-radius: var(--mj-radius-lg);
+      box-shadow: var(--mj-shadow-xl);
+      overflow: hidden;
+    }
+
+    .mj-titlebar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--mj-space-3);
+      height: 44px;
+      padding: 0 var(--mj-space-3);
+      background: var(--mj-bg-surface-sunken);
+      border-bottom: 1px solid var(--mj-border-default);
+      -webkit-app-region: drag;
+      user-select: none;
+    }
+
+    .mj-titlebar-left,
+    .mj-titlebar-center,
+    .mj-titlebar-right {
+      display: flex;
+      align-items: center;
+      gap: var(--mj-space-2);
+    }
+
+    .mj-titlebar-nodrag {
+      -webkit-app-region: no-drag;
+    }
+
+    .mj-traffic-lights {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--mj-space-1-5);
+      padding-right: var(--mj-space-2);
+    }
+
+    .mj-traffic-dot {
+      width: 12px;
+      height: 12px;
+      border-radius: var(--mj-radius-full);
+      border: 1px solid var(--mj-border-strong);
+    }
+
+    .mj-traffic-dot-close {
+      background: var(--mj-status-error-border);
+    }
+
+    .mj-traffic-dot-min {
+      background: var(--mj-status-warning-border);
+    }
+
+    .mj-traffic-dot-max {
+      background: var(--mj-status-success-border);
+    }
+
+    .mj-titlebar-brand {
+      font-weight: var(--mj-font-semibold);
+      font-size: var(--mj-text-sm);
+      color: var(--mj-text-primary);
+    }
+
+    .mj-pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--mj-space-1-5);
+      height: var(--mj-control-height-xs);
+      padding: 0 var(--mj-space-3);
+      border-radius: var(--mj-radius-pill);
+      border: 1px solid var(--mj-border-default);
+      background: var(--mj-bg-surface);
+      color: var(--mj-text-primary);
+      font-family: var(--mj-font-family);
+      font-size: var(--mj-text-xs);
+      font-weight: var(--mj-font-medium);
+      cursor: pointer;
+      -webkit-app-region: no-drag;
+      transition: background-color var(--mj-transition-fast), border-color var(--mj-transition-fast);
+    }
+
+    .mj-pill-btn:hover {
+      background: var(--mj-bg-surface-hover);
+      border-color: var(--mj-border-strong);
+    }
+
+    .mj-pill-btn-update {
+      background: var(--mj-brand-primary);
+      border-color: var(--mj-brand-primary);
+      color: var(--mj-brand-on-primary);
+      font-weight: var(--mj-font-semibold);
+    }
+
+    .mj-pill-btn-update:hover {
+      background: var(--mj-brand-primary-hover);
+      border-color: var(--mj-brand-primary-hover);
+    }
+
+    .mj-shell-body {
+      display: grid;
+      grid-template-columns: 210px minmax(0, 1fr);
+      flex: 1;
+      min-height: 0;
+    }
+
+    .mj-nav-rail {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: var(--mj-space-3);
+      background: var(--mj-bg-surface-sunken);
+      border-right: 1px solid var(--mj-border-default);
+      gap: var(--mj-space-4);
+    }
+
+    .mj-nav-list {
+      display: flex;
+      flex-direction: column;
+      gap: var(--mj-space-1-5);
+    }
+
+    .mj-nav-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      height: var(--mj-control-height-md);
+      padding: 0 var(--mj-space-3);
+      border-radius: var(--mj-radius-md);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--mj-text-secondary);
+      font-family: var(--mj-font-family);
+      font-size: var(--mj-text-sm);
+      font-weight: var(--mj-font-medium);
+      cursor: pointer;
+      text-align: left;
+    }
+
+    .mj-nav-item:hover {
+      background: var(--mj-bg-surface-hover);
+      color: var(--mj-text-primary);
+    }
+
+    .mj-nav-item[aria-current='page'] {
+      background: var(--mj-surface-base-bg-selected);
+      border-color: var(--mj-brand-primary);
+      color: var(--mj-text-primary);
+      font-weight: var(--mj-font-semibold);
+    }
+
+    .mj-nav-item-label {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--mj-space-2);
+    }
+
+    .mj-shortcut-kbd {
+      font-size: var(--mj-text-xs);
+      color: var(--mj-text-muted);
+    }
+
+    .mj-main-pane {
+      display: flex;
+      flex-direction: column;
+      padding: var(--mj-space-5);
+      gap: var(--mj-space-4);
+      overflow-y: auto;
+    }
+
+    .mj-pane-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--mj-space-3);
+    }
+
+    .mj-pane-title {
+      margin: 0;
+      font-size: var(--mj-text-xl);
+      font-weight: var(--mj-font-bold);
+    }
+
+    .mj-pane-subtitle {
+      margin: var(--mj-space-1) 0 0;
+      font-size: var(--mj-text-xs);
+      color: var(--mj-text-muted);
+    }
+
+    .mj-status-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--mj-space-3);
+      padding: var(--mj-space-3) var(--mj-space-4);
+      border-radius: var(--mj-radius-md);
+      background: var(--mj-status-success-bg);
+      color: var(--mj-status-success-text);
+      border: 1px solid var(--mj-status-success-border);
+      font-size: var(--mj-text-xs);
+      font-weight: var(--mj-font-medium);
+    }
+
+    .mj-status-banner[hidden] {
+      display: none;
+    }
+
+    .mj-grid-two {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: var(--mj-space-4);
+    }
+
+    .mj-sandbox-frame-preview {
+      border: 1px dashed var(--mj-border-strong);
+      border-radius: var(--mj-radius-md);
+      padding: var(--mj-space-3);
+      background: var(--mj-bg-surface-sunken);
+      display: flex;
+      flex-direction: column;
+      gap: var(--mj-space-2);
+    }
+
+    .mj-side-column {
+      display: flex;
+      flex-direction: column;
+      gap: var(--mj-space-4);
+    }
+
+    .mj-tray-popover {
+      background: var(--mj-surface-overlay-bg);
+      border: 1px solid var(--mj-surface-overlay-border);
+      border-radius: var(--mj-radius-lg);
+      box-shadow: var(--mj-surface-overlay-shadow);
+      padding: var(--mj-space-4);
+      display: flex;
+      flex-direction: column;
+      gap: var(--mj-space-3);
+    }
+
+    .mj-tray-header,
+    .mj-widget-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--mj-space-2);
+    }
+
+    .mj-tray-title,
+    .mj-widget-title {
+      margin: 0;
+      font-size: var(--mj-text-sm);
+      font-weight: var(--mj-font-semibold);
+      color: var(--mj-text-primary);
+    }
+
+    .mj-desktop-widget-frame {
+      background: color-mix(in srgb, var(--mj-bg-surface-elevated) 84%, transparent);
+      backdrop-filter: blur(16px);
+      border: 1px solid var(--mj-border-strong);
+      border-radius: var(--mj-radius-lg);
+      box-shadow: var(--mj-shadow-lg);
+      padding: var(--mj-space-4);
+      display: flex;
+      flex-direction: column;
+      gap: var(--mj-space-3);
+    }
+
+    .mj-action-link {
+      border: 1px solid var(--mj-border-default);
+      background: var(--mj-bg-surface);
+      color: var(--mj-text-link);
+      border-radius: var(--mj-radius-sm);
+      padding: var(--mj-space-1) var(--mj-space-2-5);
+      font-size: var(--mj-text-xs);
+      font-weight: var(--mj-font-semibold);
+      cursor: pointer;
+    }
+
+    .mj-action-link:hover {
+      background: var(--mj-bg-surface-hover);
+      color: var(--mj-text-link-hover);
+    }
+
+    .mj-tearoff-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--mj-space-1-5);
+      padding: var(--mj-space-1-5) var(--mj-space-3);
+      border-radius: var(--mj-radius-md);
+      background: var(--mj-status-info-bg);
+      color: var(--mj-status-info-text);
+      border: 1px solid var(--mj-status-info-border);
+      font-size: var(--mj-text-xs);
+      font-weight: var(--mj-font-medium);
+    }
+
+    .mj-icon-svg {
+      width: var(--mj-icon-size-sm);
+      height: var(--mj-icon-size-sm);
+      flex-shrink: 0;
+    }
+
+    @media (max-width: 1100px) {
+      .mj-desktop-stage {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="mj-desktop-stage" data-testid="desktop-preview-stage">
+    <section class="mj-app-window" aria-label="MemberJunction Native Desktop Shell">
+      <header class="mj-titlebar" data-testid="custom-titlebar">
+        <div class="mj-titlebar-left">
+          <div class="mj-traffic-lights mj-titlebar-nodrag" aria-label="Window controls">
+            <span class="mj-traffic-dot mj-traffic-dot-close" title="Close"></span>
+            <span class="mj-traffic-dot mj-traffic-dot-min" title="Minimize"></span>
+            <span class="mj-traffic-dot mj-traffic-dot-max" title="Zoom"></span>
+          </div>
+          <span class="mj-titlebar-brand">MemberJunction Desktop</span>
+          <span class="mj-badge mj-badge-subtle" data-testid="offline-protocol-badge">app://mj-libs · P7 Offline</span>
+        </div>
+
+        <div class="mj-titlebar-center">
+          <button
+            type="button"
+            class="mj-pill-btn mj-titlebar-nodrag"
+            data-testid="quick-summon-pill"
+            id="btn-quick-summon">
+            <svg class="mj-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+              <line x1="12" y1="19" x2="12" y2="22" />
+            </svg>
+            Option+Space · Quick Voice &amp; Chat
+          </button>
+        </div>
+
+        <div class="mj-titlebar-right">
+          <button
+            type="button"
+            class="mj-pill-btn mj-titlebar-nodrag"
+            data-testid="theme-toggle-pill"
+            id="btn-theme-toggle">
+            Light / Dark
+          </button>
+          <button
+            type="button"
+            class="mj-pill-btn mj-pill-btn-update mj-titlebar-nodrag"
+            data-testid="update-ready-pill"
+            id="btn-update-ready">
+            Update ready · Restart
+          </button>
+        </div>
+      </header>
+
+      <div class="mj-shell-body">
+        <aside class="mj-nav-rail" aria-label="Primary Navigation">
+          <div class="mj-nav-list" role="navigation">
+            <button type="button" class="mj-nav-item" data-route="chat" aria-current="page" data-testid="nav-chat">
+              <span class="mj-nav-item-label">
+                <svg class="mj-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                </svg>
+                Chat
+              </span>
+              <span class="mj-shortcut-kbd">⌘1</span>
+            </button>
+            <button type="button" class="mj-nav-item" data-route="dashboards" data-testid="nav-dashboards">
+              <span class="mj-nav-item-label">
+                <svg class="mj-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <rect x="3" y="3" width="7" height="7" rx="1" />
+                  <rect x="14" y="3" width="7" height="7" rx="1" />
+                  <rect x="3" y="14" width="7" height="7" rx="1" />
+                  <rect x="14" y="14" width="7" height="7" rx="1" />
+                </svg>
+                Dashboards
+              </span>
+              <span class="mj-shortcut-kbd">⌘2</span>
+            </button>
+            <button type="button" class="mj-nav-item" data-route="explorer" data-testid="nav-explorer">
+              <span class="mj-nav-item-label">
+                <svg class="mj-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <ellipse cx="12" cy="5" rx="9" ry="3" />
+                  <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" />
+                  <path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3" />
+                </svg>
+                Explorer
+              </span>
+              <span class="mj-shortcut-kbd">⌘3</span>
+            </button>
+          </div>
+
+          <div class="mj-surface mj-surface-sunken" style="--mj-surface-padding: var(--mj-space-3); --mj-surface-gap: var(--mj-space-2);">
+            <span class="mj-badge mj-badge-subtle" data-testid="keychain-badge">Keychain · safeStorage</span>
+            <span class="mj-pane-subtitle" style="margin: 0;">PKCE session encrypted in OS keychain (zero localStorage)</span>
+            <button type="button" class="mj-action-link" id="btn-tearoff-dashboard" data-testid="btn-tearoff-dashboard">
+              Tear Off Dashboard Window
+            </button>
+          </div>
+        </aside>
+
+        <section class="mj-main-pane" aria-live="polite">
+          <div class="mj-status-banner" id="shell-status-banner" hidden data-testid="shell-status-banner">
+            <span id="shell-status-text" data-testid="shell-status-text"></span>
+            <button type="button" class="mj-action-link" id="btn-dismiss-banner">Dismiss</button>
+          </div>
+
+          <div id="view-chat" data-view="chat">
+            <div class="mj-pane-header">
+              <div>
+                <h1 class="mj-pane-title">AI Workspace Chat</h1>
+                <p class="mj-pane-subtitle">Active conversation conv-q4-ops · Deep link mj://chat/conv-q4-ops</p>
+              </div>
+              <span class="mj-badge mj-badge-subtle">Skip Agent · Ready</span>
+            </div>
+
+            <div class="mj-surface mj-surface-base" style="margin-top: var(--mj-space-3);">
+              <div class="mj-row">
+                <span class="mj-badge mj-badge-solid">User</span>
+                <span>Summarize Q4 enterprise renewals and open any deals over $150K needing sign-off.</span>
+              </div>
+              <div class="mj-row">
+                <span class="mj-badge mj-badge-subtle">Agent</span>
+                <span>2 enterprise renewals are awaiting executive approval. Interactive artifact rendered in isolated frame below.</span>
+              </div>
+              <div class="mj-sandbox-frame-preview" data-testid="sandbox-iframe-card">
+                <div class="mj-tray-header">
+                  <strong>#5257 Opaque-Origin ComponentSpec Frame</strong>
+                  <span class="mj-badge mj-badge-subtle">sandbox="allow-scripts"</span>
+                </div>
+                <span class="mj-pane-subtitle" style="margin: 0;">
+                  Origin: "null" · connect-src 'none' · window.mjDesktopBridge isolated · P7 assets via app://mj-libs
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div id="view-dashboards" data-view="dashboards" hidden>
+            <div class="mj-pane-header">
+              <div>
+                <h1 class="mj-pane-title">Executive Operations Dashboard</h1>
+                <p class="mj-pane-subtitle">Card Grid Layout · Supports multi-window tear-off</p>
+              </div>
+              <span class="mj-tearoff-chip" id="tearoff-counter-chip" data-testid="tearoff-counter-chip">
+                Torn-off windows: 0
+              </span>
+            </div>
+
+            <div class="mj-grid-two" style="margin-top: var(--mj-space-3);">
+              <article class="mj-stat-tile mj-surface mj-surface-elevated">
+                <span class="mj-stat-tile-label">Quarterly Pipeline</span>
+                <span class="mj-metric-value">$4.82M</span>
+                <span class="mj-badge mj-badge-subtle">+14.2% vs target</span>
+              </article>
+              <article class="mj-stat-tile mj-surface mj-surface-elevated">
+                <span class="mj-stat-tile-label">Pending Approvals</span>
+                <span class="mj-metric-value">5</span>
+                <span class="mj-badge mj-badge-subtle">2 high priority</span>
+              </article>
+            </div>
+          </div>
+
+          <div id="view-explorer" data-view="explorer" hidden>
+            <div class="mj-pane-header">
+              <div>
+                <h1 class="mj-pane-title">Data Explorer</h1>
+                <p class="mj-pane-subtitle" id="explorer-subtitle">Inspecting entity record</p>
+              </div>
+              <span class="mj-badge mj-badge-subtle" id="explorer-entity-badge" data-testid="explorer-entity-badge">MJ: Tasks</span>
+            </div>
+
+            <div class="mj-card mj-surface mj-surface-base" style="margin-top: var(--mj-space-3);" data-testid="explorer-record-card">
+              <div class="mj-tray-header">
+                <strong id="explorer-record-title" data-testid="explorer-record-title">Select a record from Tray or Pinned Desktop Widget</strong>
+                <span class="mj-badge mj-badge-subtle" id="explorer-record-id">ID: —</span>
+              </div>
+              <p class="mj-pane-subtitle" id="explorer-record-detail" style="margin: 0;">
+                Upward RecordOpenRequested intents automatically focus the main window and navigate Data Explorer here.
+              </p>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <aside class="mj-side-column" aria-label="Tray Popover & Tier 1 Pinned Desktop Widget">
+      <section class="mj-tray-popover" data-testid="tray-popover-panel" aria-label="System Tray Card Grid Popover">
+        <div class="mj-tray-header">
+          <div>
+            <h2 class="mj-tray-title">Menu Bar / Tray Popover</h2>
+            <p class="mj-pane-subtitle" style="margin: 0;">surfaceKind: 'tray' · Card Grid</p>
+          </div>
+          <span class="mj-badge mj-badge-subtle">3 widgets</span>
+        </div>
+
+        <article class="mj-card mj-surface mj-surface-base" style="--mj-surface-padding: var(--mj-space-3); --mj-surface-gap: var(--mj-space-2);">
+          <div class="mj-tray-header">
+            <strong>Tasks.GetMyDay</strong>
+            <span class="mj-badge mj-badge-subtle">Due today</span>
+          </div>
+          <div class="mj-row" style="justify-content: space-between;">
+            <span>Finalize Enterprise SLA Renewal</span>
+            <button
+              type="button"
+              class="mj-action-link"
+              data-testid="tray-open-record-btn"
+              data-entity="MJ: Tasks"
+              data-record-id="TASK-4092"
+              data-record-title="Finalize Enterprise SLA Renewal">
+              Open
+            </button>
+          </div>
+        </article>
+
+        <article class="mj-card mj-surface mj-surface-base" style="--mj-surface-padding: var(--mj-space-3); --mj-surface-gap: var(--mj-space-2);">
+          <div class="mj-tray-header">
+            <strong>Approvals waiting on me</strong>
+            <span class="mj-badge mj-badge-subtle">2 pending</span>
+          </div>
+          <div class="mj-row" style="justify-content: space-between;">
+            <span>Q4 Security Audit Sign-off</span>
+            <button
+              type="button"
+              class="mj-action-link"
+              data-testid="tray-open-approval-btn"
+              data-entity="MJ: Approvals"
+              data-record-id="APPR-881"
+              data-record-title="Q4 Security Audit Sign-off">
+              Review
+            </button>
+          </div>
+        </article>
+
+        <article class="mj-card mj-surface mj-surface-sunken" style="--mj-surface-padding: var(--mj-space-3); --mj-surface-gap: var(--mj-space-2);">
+          <div class="mj-tray-header">
+            <strong>Quick add</strong>
+            <span class="mj-badge mj-badge-subtle">mj://</span>
+          </div>
+          <span class="mj-pane-subtitle" style="margin: 0;">Create task, note, or voice memo offline-first</span>
+        </article>
+      </section>
+
+      <section class="mj-desktop-widget-frame" data-testid="pinned-desktop-widget-frame" aria-label="Tier 1 Pinned Desktop Widget">
+        <div class="mj-widget-header">
+          <div>
+            <h2 class="mj-widget-title">Pinned Desktop Widget</h2>
+            <p class="mj-pane-subtitle" style="margin: 0;">surfaceKind: 'desktop-widget' · Display 2 (1960, 48)</p>
+          </div>
+          <button type="button" class="mj-pill-btn" id="btn-toggle-pin-mode" data-testid="btn-toggle-pin-mode">
+            Pin: Floating HUD
+          </button>
+        </div>
+
+        <article class="mj-stat-tile mj-surface mj-surface-elevated" style="--mj-surface-padding: var(--mj-space-3);">
+          <div class="mj-tray-header">
+            <span class="mj-stat-tile-label">Monthly Recurring Revenue</span>
+            <span class="mj-badge mj-badge-subtle">Live KPI</span>
+          </div>
+          <span class="mj-metric-value">$1.42M</span>
+          <div class="mj-row" style="justify-content: space-between; margin-top: var(--mj-space-1);">
+            <span class="mj-pane-subtitle" style="margin: 0;">Northwind Renewal</span>
+            <button
+              type="button"
+              class="mj-action-link"
+              data-testid="pinned-widget-open-record-btn"
+              data-entity="MJ: Opportunities"
+              data-record-id="OPP-2026-17"
+              data-record-title="Northwind Enterprise Renewal ($240K)">
+              Open Record
+            </button>
+          </div>
+        </article>
+      </section>
+    </aside>
+  </main>
+
+  <script>
+    (function () {
+      const rootEl = document.documentElement;
+      const navButtons = Array.from(document.querySelectorAll('.mj-nav-item'));
+      const views = {
+        chat: document.getElementById('view-chat'),
+        dashboards: document.getElementById('view-dashboards'),
+        explorer: document.getElementById('view-explorer'),
+      };
+      const statusBanner = document.getElementById('shell-status-banner');
+      const statusText = document.getElementById('shell-status-text');
+      const dismissBtn = document.getElementById('btn-dismiss-banner');
+      const updateBtn = document.getElementById('btn-update-ready');
+      const themeBtn = document.getElementById('btn-theme-toggle');
+      const summonBtn = document.getElementById('btn-quick-summon');
+      const tearoffBtn = document.getElementById('btn-tearoff-dashboard');
+      const tearoffChip = document.getElementById('tearoff-counter-chip');
+      const pinModeBtn = document.getElementById('btn-toggle-pin-mode');
+      const explorerBadge = document.getElementById('explorer-entity-badge');
+      const explorerTitle = document.getElementById('explorer-record-title');
+      const explorerId = document.getElementById('explorer-record-id');
+      const explorerSubtitle = document.getElementById('explorer-subtitle');
+
+      let tearoffCount = 0;
+      let pinMode = 'floating-hud';
+
+      function showBanner(msg) {
+        if (!statusBanner || !statusText) return;
+        statusText.textContent = msg;
+        statusBanner.hidden = false;
+      }
+
+      function setRoute(route) {
+        for (const btn of navButtons) {
+          const isMatch = btn.getAttribute('data-route') === route;
+          if (isMatch) {
+            btn.setAttribute('aria-current', 'page');
+          } else {
+            btn.removeAttribute('aria-current');
+          }
+        }
+        for (const [key, panel] of Object.entries(views)) {
+          if (panel) {
+            panel.hidden = key !== route;
+          }
+        }
+      }
+
+      for (const btn of navButtons) {
+        btn.addEventListener('click', () => {
+          const route = btn.getAttribute('data-route');
+          if (route) setRoute(route);
+        });
+      }
+
+      dismissBtn?.addEventListener('click', () => {
+        if (statusBanner) statusBanner.hidden = true;
+      });
+
+      themeBtn?.addEventListener('click', () => {
+        const next = rootEl.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        rootEl.setAttribute('data-theme', next);
+        showBanner('Theme switched to ' + next + ' mode via @memberjunction/ui-primitives-core tokens.css.');
+      });
+
+      updateBtn?.addEventListener('click', () => {
+        showBanner('Workspace snapshot saved (Chat + Torn-off Dashboards + Pinned Widgets). Restarting via quitAndInstall()...');
+      });
+
+      summonBtn?.addEventListener('click', () => {
+        setRoute('chat');
+        showBanner('Global shortcut Option+Space / Alt+Space summoned Quick Chat & Realtime Voice.');
+      });
+
+      tearoffBtn?.addEventListener('click', () => {
+        tearoffCount += 1;
+        setRoute('dashboards');
+        if (tearoffChip) {
+          tearoffChip.textContent = 'Torn-off windows: ' + String(tearoffCount);
+        }
+        showBanner('Opened dedicated tear-off Dashboard window #' + String(tearoffCount) + ' (surface: dashboard).');
+      });
+
+      pinModeBtn?.addEventListener('click', () => {
+        pinMode = pinMode === 'floating-hud' ? 'wallpaper' : 'floating-hud';
+        pinModeBtn.textContent = pinMode === 'floating-hud' ? 'Pin: Floating HUD' : 'Pin: Wallpaper';
+        showBanner('Pinned desktop widget mode updated to ' + pinMode + ' and persisted.');
+      });
+
+      const recordOpenButtons = Array.from(document.querySelectorAll('[data-entity][data-record-id]'));
+      for (const btn of recordOpenButtons) {
+        btn.addEventListener('click', () => {
+          const entity = btn.getAttribute('data-entity') || 'MJ: Records';
+          const recordId = btn.getAttribute('data-record-id') || '';
+          const title = btn.getAttribute('data-record-title') || recordId;
+          setRoute('explorer');
+          if (explorerBadge) explorerBadge.textContent = entity;
+          if (explorerTitle) explorerTitle.textContent = title;
+          if (explorerId) explorerId.textContent = 'ID: ' + recordId;
+          if (explorerSubtitle) explorerSubtitle.textContent = 'Opened via RecordOpenRequested (' + entity + ')';
+          showBanner('RecordOpenRequested focused main Desktop shell on ' + entity + ' [' + recordId + '].');
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

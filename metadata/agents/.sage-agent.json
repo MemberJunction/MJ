@@ -12,6 +12,7 @@
       "ContextWindowMaxTokens": 120000,
       "ExecutionOrder": 0,
       "ModelSelectionMode": "Agent",
+      "SearchScopeAccess": "All",
       "ArtifactCreationMode": "System Only",
       "ExposeAsAction": true,
       "IconClass": "fa-brands fa-superpowers",
@@ -1096,8 +1097,8 @@
       "ID": "3AB78346-897F-4238-AA6A-F10A131CC691"
     },
     "sync": {
-      "lastModified": "2026-11-24T20:27:44.118Z",
-      "checksum": "190fd7e64f0ecb58e130664336a337218d64c193f8971635bdfca558327220d6"
+      "lastModified": "2026-12-02T00:02:59.403Z",
+      "checksum": "d6cceb88843ae7feb4e0d093b4ce4ec2135b9ada6bb15619bdaf576b4085c880"
     }
   }
 ]

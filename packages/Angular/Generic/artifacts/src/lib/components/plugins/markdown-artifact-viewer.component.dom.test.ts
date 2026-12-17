@@ -3,7 +3,7 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ComposerModule } from '@memberjunction/ng-composer';
 import { ConversationUtility } from '@memberjunction/ai-core-plus';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   EntityInfo,
   type IMetadataProvider,
@@ -20,8 +20,12 @@ import { MjContextMenuComponent } from '../context-menu/mj-context-menu.componen
 import { ArtifactAgentPresenceBarComponent } from '../presence/artifact-agent-presence-bar.component';
 import { ArtifactCommandPaletteComponent } from './artifact-command-palette.component';
 import { ArtifactAgentRegionIndicatorComponent } from '../presence/artifact-agent-region-indicator.component';
-import { DocumentCollaborationService } from '../../services/document-collaboration.service';
+import { DocumentCollaborationService, DocumentCollaborationSession } from '../../services/document-collaboration.service';
 import { DocumentImportExportService } from '../../services/document-import-export.service';
+import {
+  StubArtifactEmbedFrameComponent,
+  StubUniversalEmbedPickerComponent,
+} from '../artifact-embed-frame/embed-test-stubs';
 
 @Component({
   standalone: true,
@@ -237,7 +241,15 @@ function createDocsMockProvider(opts: MockDocsProviderOptions = {}) {
     RunView: async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
       const extraFilter = String(params.ExtraFilter ?? '');
       if (params.EntityName === 'MJ: Artifacts') {
-        const matchedId = /ID\s*=\s*'([^']+)'/i.exec(extraFilter)?.[1] ?? 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+        const paramIds = params.Parameters?.['ids'];
+        const paramId = Array.isArray(paramIds)
+          ? String(paramIds[0] ?? '')
+          : paramIds != null
+            ? String(paramIds)
+            : '';
+        const matchedId =
+          /ID\s*=\s*'([^']+)'/i.exec(extraFilter)?.[1] ??
+          (paramId || 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
         return okResult([{ ID: matchedId, UserID: artifactOwnerId, EnvironmentID: 'env-doc-1' }]) as RunViewResult<T>;
       }
       if (params.EntityName === 'MJ: Artifact Permissions') {
@@ -319,6 +331,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     content = INITIAL_DOC_CONTENT,
     readonly = false,
     providerOverride?: IMetadataProvider | null,
+    isHistoricalVersion = false,
   ) {
     const mock = providerOverride === undefined ? createDocsMockProvider().provider : providerOverride;
     const f = renderComponentFixture(MarkdownArtifactViewerComponent, {
@@ -328,6 +341,8 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         ComposerModule,
         StubMarkdownComponent,
         StubArtifactTypePluginViewerComponent,
+      StubArtifactEmbedFrameComponent,
+      StubUniversalEmbedPickerComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,
@@ -344,6 +359,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
           Content: content,
         } as Partial<MJArtifactVersionEntity> as MJArtifactVersionEntity,
         readonly,
+        IsHistoricalVersion: isHistoricalVersion,
       },
     });
     await f.whenStable();
@@ -351,6 +367,92 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     f.detectChanges();
     return f;
   }
+
+  it('checks permissions for a historical version without joining the live room, even when the endpoint changes', async () => {
+    const service = DocumentCollaborationService.prototype;
+    const create = vi.spyOn(service, 'CreateSession');
+    const permissions = vi.spyOn(service, 'ResolvePermissionsFromServer');
+    vi.spyOn(service, 'HasCollaborationBackend').mockReturnValue(true);
+    const connect = vi.spyOn(DocumentCollaborationSession.prototype, 'Connect').mockResolvedValue();
+    const f = await renderDocsViewer('Original text', true, undefined, true);
+    const comp = f.componentInstance;
+    f.componentRef.setInput('CollaborationWsUrl', 'wss://example.invalid');
+    f.detectChanges();
+    expect(permissions).toHaveBeenCalledOnce();
+    expect(comp.HasEditPermission).toBe(true);
+    expect(comp.CanUserEdit).toBe(false);
+    expect(create).not.toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
+    expect(comp.CollaborationSession).toBeNull();
+
+    // A read-only viewer of the current version still receives live changes.
+    f.componentRef.setInput('IsHistoricalVersion', false);
+    f.detectChanges();
+    expect(create).toHaveBeenCalledOnce();
+    expect(connect).toHaveBeenCalledOnce();
+    expect(comp.CanUserEdit).toBe(false);
+  });
+
+  it('disconnects a reused Markdown viewer for history and rejoins only on returning to the latest version', async () => {
+    const create = vi.spyOn(DocumentCollaborationService.prototype, 'CreateSession');
+    const f = await renderDocsViewer('Original text', true, undefined, true);
+    const comp = f.componentInstance;
+    const root: HTMLElement = f.nativeElement;
+    const original = comp.artifactVersion;
+    const latest = { ID: 'ver-doc-2', ArtifactID: original.ArtifactID, VersionNumber: 2, Content: 'Latest text' };
+    const showLatest = async () => {
+      f.componentRef.setInput('IsHistoricalVersion', false);
+      f.componentRef.setInput('artifactVersion', latest);
+      f.componentRef.setInput('readonly', false);
+      f.detectChanges();
+      await vi.waitFor(() => expect(comp.CanUserEdit).toBe(true));
+    };
+    await showLatest();
+    const live = comp.CollaborationSession;
+    assert.isNotNull(live);
+    const destroy = vi.spyOn(live, 'Destroy');
+    comp.CreateOrUpdatePendingSuggestion(comp.DocumentSegments[0].SegmentID, 'Latest text', 'Revised text', 'Review');
+    expect(comp.PendingSuggestionsCount).toBe(1);
+
+    f.componentRef.setInput('IsHistoricalVersion', true);
+    f.componentRef.setInput('artifactVersion', original);
+    f.componentRef.setInput('readonly', true);
+    f.detectChanges();
+    await f.whenStable();
+    expect(destroy).toHaveBeenCalledOnce();
+    expect(create).toHaveBeenCalledOnce();
+    expect(comp.CollaborationSession).toBeNull();
+    expect(comp.Collaborators).toEqual([]);
+    expect(comp.PendingSuggestionsCount).toBe(0);
+    expect(comp.ViewMode).toBe('preview');
+    expect(root.querySelector('.markdown-preview')?.textContent).toContain('Original text');
+    expect(root.querySelector('[data-testid="mode-edit-btn"]')).toBeNull();
+
+    await showLatest();
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(comp.CollaborationSession?.GetContent()).toBe('Latest text');
+  });
+
+  it('never saves the selected historical text when a live save is waiting on thumbnail capture', async () => {
+    const mock = createDocsMockProvider();
+    const f = await renderDocsViewer('Current version', false, mock.provider);
+    const comp = f.componentInstance;
+    const commit = vi.spyOn(DocumentCollaborationService.prototype, 'CommitInlineEditOnServer');
+    comp.OnMarkdownChanged('Unsaved draft');
+    const saving = comp.OnSaveDocumentVersion();
+    expect(comp.IsSavingVersion).toBe(true);
+    f.componentRef.setInput('IsHistoricalVersion', true);
+    f.componentRef.setInput('readonly', true);
+    f.componentRef.setInput('artifactVersion', {
+      ID: 'older-version', ArtifactID: comp.artifactVersion.ArtifactID, VersionNumber: 0, Content: 'Historical text',
+    });
+    f.detectChanges();
+    await saving;
+    expect(commit).not.toHaveBeenCalled();
+    expect(mock.savedEntities).toEqual([]);
+    expect(comp.MarkdownContent).toBe('Historical text');
+    expect(comp.HasUnsavedChanges).toBe(false);
+  });
 
   it('defaults HasEditPermission and CanUserShareArtifact to false when permissions are unresolved (B3)', async () => {
     const fNoProvider = await renderDocsViewer('# Protected Doc', false, null);
@@ -1511,6 +1613,18 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     expect(freezeFooterBtns[freezeFooterBtns.length - 1].textContent).toContain('Cancel');
   });
 
+  it('leaves block ID lines out of the Markdown export', async () => {
+    const f = await renderDocsViewer('# Title\n\n<!-- mj-block-id: blk-1 -->\nBody text.');
+    const importExport = f.debugElement.injector.get(DocumentImportExportService);
+    const mdDownload = vi.spyOn(importExport, 'DownloadMarkdownFile').mockImplementation(() => undefined);
+
+    f.componentInstance.OnExportMarkdown();
+
+    const exported = mdDownload.mock.calls[0][0];
+    expect(exported).toContain('Body text.');
+    expect(exported).not.toContain('<!--');
+  });
+
   it('P0-20: flushes unblurred contenteditable edits on HasUnsavedChanges, SetViewMode, Export, and Save', async () => {
     const f = await renderDocsViewer('# Title\n\nOriginal body.');
     const comp = f.componentInstance;
@@ -1543,6 +1657,8 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         ComposerModule,
         StubMarkdownComponent,
         StubArtifactTypePluginViewerComponent,
+      StubArtifactEmbedFrameComponent,
+      StubUniversalEmbedPickerComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,
@@ -1877,6 +1993,8 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         ComposerModule,
         StubMarkdownComponent,
         StubArtifactTypePluginViewerComponent,
+      StubArtifactEmbedFrameComponent,
+      StubUniversalEmbedPickerComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,
@@ -1922,6 +2040,8 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         ComposerModule,
         StubMarkdownComponent,
         StubArtifactTypePluginViewerComponent,
+      StubArtifactEmbedFrameComponent,
+      StubUniversalEmbedPickerComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,
@@ -1959,6 +2079,8 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
         ComposerModule,
         StubMarkdownComponent,
         StubArtifactTypePluginViewerComponent,
+      StubArtifactEmbedFrameComponent,
+      StubUniversalEmbedPickerComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,
@@ -2106,7 +2228,12 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
       expect(mdDownload).toHaveBeenCalledWith('See Pricing Policy and Executive Memo.', expect.any(String));
 
       await comp.ExportPDF();
-      expect(pdfExport).toHaveBeenCalledWith(expect.stringContaining('See Pricing Policy and Executive Memo.'), expect.any(String), 'portrait');
+      expect(pdfExport).toHaveBeenCalledWith(
+        expect.stringContaining('See Pricing Policy and Executive Memo.'),
+        expect.any(String),
+        'portrait',
+        expect.objectContaining({ ExportMode: 'clean' }),
+      );
       expect(pdfExport.mock.calls[0][0]).not.toContain('"_mode":"mention"');
       expect(comp.MarkdownContent).toBe(content);
     } finally {
@@ -2269,5 +2396,122 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     expect(rendered).toContain('"Open Order 7 Line 2"');
     expect(rendered).toContain('[Beta](#mj-doc-link-unreadable/');
     expect(rendered).toContain('[Order 9 Line 1](#mj-doc-link-unreadable/');
+  });
+
+  it('supports Design Presets, Paginated Sheet View, live stats cycling, and Export & Preflight Studio', async () => {
+    const content = [
+      '# Q4 Product Review',
+      '',
+      'Quarterly metrics expanded cleanly across enterprise accounts.',
+      '',
+      '| C1 | C2 | C3 | C4 | C5 | C6 | C7 |',
+      '| --- | --- | --- | --- | --- | --- | --- |',
+      '| 1 | 2 | 3 | 4 | 5 | 6 | 7 |',
+    ].join('\n');
+
+    const f = await renderDocsViewer(content, false);
+    const comp = f.componentInstance;
+    f.detectChanges();
+
+    const root = f.nativeElement as HTMLElement;
+    expect(root.querySelector('[data-testid="docs-status-footer"]')).toBeTruthy();
+
+    // Cycle stats metric: words -> chars -> charsNoSpaces
+    const statsBtn = root.querySelector<HTMLButtonElement>('[data-testid="docs-stats-cycle-btn"]');
+    expect(statsBtn?.textContent).toContain('words');
+    statsBtn?.click();
+    f.detectChanges();
+    expect(statsBtn?.textContent).toContain('chars');
+    statsBtn?.click();
+    f.detectChanges();
+    expect(statsBtn?.textContent).toContain('no spaces');
+
+    // Open Design popover, apply Executive Memo preset, and switch to Paginated Sheet View
+    comp.ToggleDesignPopover();
+    f.detectChanges();
+    expect(root.querySelector('[data-testid="docs-design-popover"]')).toBeTruthy();
+    comp.ApplyDesignPreset('executive-memo');
+    comp.UpdateDesignConfig({ Watermark: 'DRAFT', RunningHeader: 'Executive Briefing' });
+    comp.SetPageLayoutMode('paginated');
+    f.detectChanges();
+
+    const pageEl = root.querySelector<HTMLElement>('[data-testid="docs-canvas-page"]');
+    expect(pageEl?.getAttribute('data-doc-preset')).toBe('executive-memo');
+    expect(pageEl?.classList.contains('mj-docs-page--paginated')).toBe(true);
+    expect(root.querySelector('[data-testid="docs-paginated-watermark"]')?.textContent?.trim()).toBe('DRAFT');
+    expect(root.querySelector('[data-testid="docs-paginated-footer"]')).toBeTruthy();
+
+    // Open Export & Preflight dialog and verify wide portrait table warning + quick Landscape fix
+    comp.OpenExportDialog('docx');
+    f.detectChanges();
+    expect(comp.ExportPreflightReport?.WarningCount).toBeGreaterThanOrEqual(1);
+    expect(comp.ExportPreflightReport?.Issues.some((i) => i.Code === 'wide_table_portrait')).toBe(true);
+    expect(root.querySelector('[data-testid="preflight-issue-wide_table_portrait"]')).toBeTruthy();
+
+    comp.ExportDialogOrientation = 'landscape';
+    comp.RefreshExportPreflight();
+    f.detectChanges();
+    expect(comp.ExportPreflightReport?.Issues.some((i) => i.Code === 'wide_table_portrait')).toBe(false);
+  });
+
+  it('P0 #1: Docs projects frozen snapshot rows/columns through viewer FLS and fails closed when entity metadata is unresolved', async () => {
+    const mock = createDocsMockProvider();
+    const ordersEntity = {
+      ID: 'e-orders-docs',
+      Name: 'Orders',
+      DisplayNameOrName: 'Orders',
+      Fields: [
+        { Name: 'OrderName', DisplayNameOrName: 'Order Name' },
+        { Name: 'TotalAmount', DisplayNameOrName: 'Total Amount' },
+        { Name: 'InternalMargin', DisplayNameOrName: 'Internal Margin' },
+      ],
+      FieldLevelSecurityApplies: true,
+      GetDeniedReadFields: () => new Set(['internalmargin']),
+    };
+    const origEntityByName = mock.provider.EntityByName?.bind(mock.provider);
+    mock.provider.EntityByName = ((name: string) =>
+      name === 'Orders' ? ordersEntity : origEntityByName?.(name)) as typeof mock.provider.EntityByName;
+
+    const frozenSpec = {
+      BlockID: 'blk-docs-fls-1',
+      Kind: 'EntityView' as const,
+      Mode: 'Frozen' as const,
+      EntityName: 'Orders',
+      FrozenSnapshot: {
+        EntityName: 'Orders',
+        FrozenAt: '2026-12-12T10:00:00.000Z',
+        FrozenByUserID: 'u-admin',
+        FrozenByUserName: 'Admin Alice',
+        Columns: [
+          { Name: 'OrderName', DisplayName: 'Order Name', Type: 'string' },
+          { Name: 'TotalAmount', DisplayName: 'Total Amount', Type: 'number' },
+          { Name: 'InternalMargin', DisplayName: 'Internal Margin', Type: 'number' },
+        ],
+        Rows: [{ OrderName: 'Enterprise Deal', TotalAmount: 250000, InternalMargin: 0.51 }],
+        TotalRowCount: 1,
+        SecurityWarningAcknowledged: true,
+      },
+    };
+
+    const md = ['# Frozen FLS Check', '', ':::mj-block', JSON.stringify(frozenSpec), ':::'].join('\n');
+    const f = await renderDocsViewer(md, false, mock.provider);
+    const comp = f.componentInstance;
+
+    const execResult = comp.GetBlockExecutionResult(frozenSpec);
+    expect(execResult.Success).toBe(true);
+    expect(execResult.Columns.map((c) => c.Name)).toEqual(['OrderName', 'TotalAmount']);
+    expect(Object.prototype.hasOwnProperty.call(execResult.Rows[0] ?? {}, 'InternalMargin')).toBe(false);
+
+    const frameSnap = comp.GetFrozenSnapshotForBlock(frozenSpec, execResult);
+    expect(frameSnap?.Columns.map((c) => c.Name)).toEqual(['OrderName', 'TotalAmount']);
+    expect(Object.prototype.hasOwnProperty.call(frameSnap?.Rows[0] ?? {}, 'InternalMargin')).toBe(false);
+
+    // Outer EntityName conflict MUST fail closed
+    const conflictingSpec = { ...frozenSpec, EntityName: 'BogusEntity' };
+    const failedExec = comp.GetBlockExecutionResult(conflictingSpec);
+    expect(failedExec.Success).toBe(false);
+    expect(failedExec.AccessDenied).toBe(true);
+    expect(failedExec.Columns).toEqual([]);
+    expect(failedExec.Rows).toEqual([]);
   });
 });

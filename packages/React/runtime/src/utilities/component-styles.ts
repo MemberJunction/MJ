@@ -203,8 +203,148 @@ const THEME_COLOR_TOKEN_MAP: Record<string, string> = {
   // Borders / focus
   border: '--mj-border-default',
   borderLight: '--mj-border-subtle',
+  borderStrong: '--mj-border-strong',
   borderFocus: '--mj-border-focus',
+  borderError: '--mj-border-error',
+  // Extended surfaces & text contrast
+  surfaceElevated: '--mj-bg-surface-elevated',
+  surfaceCard: '--mj-bg-surface-card',
+  surfaceSunken: '--mj-bg-surface-sunken',
+  surfaceActive: '--mj-bg-surface-active',
+  textDisabled: '--mj-text-disabled',
+  textOnPrimary: '--mj-brand-on-primary',
+  textOnWarning: '--mj-status-on-warning',
+  // Container-scoped surface contrast tokens (DataGrid / SimpleChart)
+  surfaceBaseBg: '--mj-surface-base-bg',
+  surfaceBaseBgHover: '--mj-surface-base-bg-hover',
+  surfaceBaseBgSelected: '--mj-surface-base-bg-selected',
+  surfaceBaseBorder: '--mj-surface-base-border',
+  surfaceBaseBorderSelected: '--mj-surface-base-border-selected',
+  surfaceBaseTextSecondary: '--mj-surface-base-text-secondary',
+  surfaceBaseTextMuted: '--mj-surface-base-text-muted',
+  surfaceBaseTextLink: '--mj-surface-base-text-link',
+  surfaceBaseTextLinkHover: '--mj-surface-base-text-link-hover',
+  surfaceElevatedBg: '--mj-surface-elevated-bg',
+  surfaceElevatedBgHover: '--mj-surface-elevated-bg-hover',
+  surfaceElevatedBgSelected: '--mj-surface-elevated-bg-selected',
+  surfaceElevatedBorder: '--mj-surface-elevated-border',
+  surfaceElevatedBorderSelected: '--mj-surface-elevated-border-selected',
+  surfaceElevatedTextSecondary: '--mj-surface-elevated-text-secondary',
+  surfaceElevatedTextMuted: '--mj-surface-elevated-text-muted',
+  surfaceElevatedTextLink: '--mj-surface-elevated-text-link',
+  surfaceElevatedTextLinkHover: '--mj-surface-elevated-text-link-hover',
+  surfaceSunkenBg: '--mj-surface-sunken-bg',
+  surfaceSunkenBorder: '--mj-surface-sunken-border',
+  surfaceSunkenTextSecondary: '--mj-surface-sunken-text-secondary',
+  surfaceSunkenTextMuted: '--mj-surface-sunken-text-muted',
+  surfaceSunkenTextLink: '--mj-surface-sunken-text-link',
+  surfaceSunkenTextLinkHover: '--mj-surface-sunken-text-link-hover',
+  surfaceOverlayBg: '--mj-surface-overlay-bg',
+  surfaceOverlayBgHover: '--mj-surface-overlay-bg-hover',
+  surfaceOverlayBgSelected: '--mj-surface-overlay-bg-selected',
+  surfaceOverlayBorder: '--mj-surface-overlay-border',
+  surfaceOverlayBorderSelected: '--mj-surface-overlay-border-selected',
+  surfaceOverlayTextSecondary: '--mj-surface-overlay-text-secondary',
+  surfaceOverlayTextMuted: '--mj-surface-overlay-text-muted',
+  surfaceOverlayTextLink: '--mj-surface-overlay-text-link',
+  surfaceOverlayTextLinkHover: '--mj-surface-overlay-text-link-hover',
+  surfaceTextMutedSelected: '--mj-surface-text-muted-selected',
 };
+
+const THEME_SPACING_TOKEN_MAP: Record<string, string> = {
+  xs: '--mj-space-1',
+  sm: '--mj-space-2',
+  md: '--mj-space-4',
+  lg: '--mj-space-6',
+  xl: '--mj-space-8',
+  xxl: '--mj-space-12',
+  xxxl: '--mj-space-16',
+};
+
+const THEME_FONT_SIZE_TOKEN_MAP: Record<string, string> = {
+  xs: '--mj-text-xs',
+  sm: '--mj-text-sm',
+  md: '--mj-text-base',
+  lg: '--mj-text-lg',
+  xl: '--mj-text-xl',
+  xxl: '--mj-text-2xl',
+  xxxl: '--mj-text-3xl',
+};
+
+const THEME_FONT_WEIGHT_TOKEN_MAP: Record<string, string> = {
+  regular: '--mj-font-normal',
+  medium: '--mj-font-medium',
+  semibold: '--mj-font-semibold',
+  bold: '--mj-font-bold',
+};
+
+const THEME_LINE_HEIGHT_TOKEN_MAP: Record<string, string> = {
+  tight: '--mj-leading-tight',
+  normal: '--mj-leading-normal',
+  relaxed: '--mj-leading-relaxed',
+};
+
+const THEME_BORDER_RADIUS_TOKEN_MAP: Record<string, string> = {
+  sm: '--mj-radius-sm',
+  md: '--mj-radius-md',
+  lg: '--mj-radius-lg',
+  xl: '--mj-radius-xl',
+  full: '--mj-radius-full',
+};
+
+const THEME_SHADOW_TOKEN_MAP: Record<string, string> = {
+  sm: '--mj-shadow-sm',
+  md: '--mj-shadow-md',
+  lg: '--mj-shadow-lg',
+  xl: '--mj-shadow-xl',
+  inner: '--mj-shadow-inner',
+};
+
+const SURFACE_LEVEL_CLASSES = ['sunken', 'base', 'elevated', 'overlay'] as const;
+
+function applyTokenMap(
+  target: Record<string, string | undefined>,
+  tokenMap: Readonly<Record<string, string>>,
+  read: ThemeTokenReader,
+): void {
+  for (const [key, token] of Object.entries(tokenMap)) {
+    const value = read(token);
+    if (value) {
+      target[key] = value;
+    }
+  }
+}
+
+function applyContainerSurfaceContrast(
+  colors: ComponentStyles['colors'],
+  source: Element | ThemeStyleSourceElement | ThemeTokenReader | undefined,
+  read: ThemeTokenReader,
+): void {
+  const classList = source && typeof source !== 'function' ? source.classList : undefined;
+  if (!classList) {
+    return;
+  }
+  const activeLevel = SURFACE_LEVEL_CLASSES.find((level) =>
+    classList.contains(`mj-surface-${level}`),
+  );
+  if (!activeLevel) {
+    return;
+  }
+  const prefix = `--mj-surface-${activeLevel}`;
+  const surfaceBg = read(`${prefix}-bg`);
+  const surfaceBorder = read(`${prefix}-border`);
+  const textSecondary = read(`${prefix}-text-secondary`);
+  const textMuted = read(`${prefix}-text-muted`);
+  const textLink = read(`${prefix}-text-link`);
+  const textLinkHover = read(`${prefix}-text-link-hover`);
+
+  if (surfaceBg) colors.surface = surfaceBg;
+  if (surfaceBorder) colors.border = surfaceBorder;
+  if (textSecondary) colors.textSecondary = textSecondary;
+  if (textMuted) colors.textTertiary = textMuted;
+  if (textLink) colors.link = textLink;
+  if (textLinkHover) colors.linkHover = textLinkHover;
+}
 
 /** Number of `--mj-viz-N` categorical tokens the bridge probes for `chartPalette`. */
 const VIZ_TOKEN_COUNT = 10;
@@ -221,11 +361,20 @@ const VIZ_SEQ_TOKEN_COUNT = 7;
 export type ThemeTokenReader = (token: string) => string | undefined;
 
 /**
+ * Minimal structural view of a DOM Element needed for container-scoped token reading.
+ */
+export interface ThemeStyleSourceElement {
+  classList?: {
+    contains(token: string): boolean;
+  };
+}
+
+/**
  * Normalizes the accepted token sources into one reader, or `null` when there is nothing to read.
  *
  * @param source An element, a reader function, or nothing.
  */
-function resolveTokenReader(source?: Element | ThemeTokenReader): ThemeTokenReader | null {
+function resolveTokenReader(source?: Element | ThemeStyleSourceElement | ThemeTokenReader): ThemeTokenReader | null {
   if (typeof source === 'function') {
     return (token: string) => (source(token) ?? '').trim();
   }
@@ -233,7 +382,7 @@ function resolveTokenReader(source?: Element | ThemeTokenReader): ThemeTokenRead
   if (!el || typeof getComputedStyle === 'undefined') {
     return null;
   }
-  const cs = getComputedStyle(el);
+  const cs = getComputedStyle(el as Element);
   return (token: string) => cs.getPropertyValue(token).trim();
 }
 
@@ -260,7 +409,7 @@ function resolveTokenReader(source?: Element | ThemeTokenReader): ThemeTokenRead
  * @param source optional element to read tokens from (defaults to the document root), or a reader
  *   function for hosts that hold their token values outside CSS.
  */
-export function BuildStylesFromTheme(source?: Element | ThemeTokenReader): ComponentStyles {
+export function BuildStylesFromTheme(source?: Element | ThemeStyleSourceElement | ThemeTokenReader): ComponentStyles {
   const base = SetupStyles();
 
   const read = resolveTokenReader(source);
@@ -268,11 +417,26 @@ export function BuildStylesFromTheme(source?: Element | ThemeTokenReader): Compo
     return base;
   }
 
-  for (const [path, token] of Object.entries(THEME_COLOR_TOKEN_MAP)) {
-    const value = read(token);
-    if (value) {
-      base.colors[path] = value;
-    }
+  applyTokenMap(base.colors, THEME_COLOR_TOKEN_MAP, read);
+  applyContainerSurfaceContrast(base.colors, source, read);
+  applyTokenMap(base.spacing, THEME_SPACING_TOKEN_MAP, read);
+
+  const fontFamily = read('--mj-font-family');
+  if (fontFamily) {
+    base.typography.fontFamily = fontFamily;
+  }
+  applyTokenMap(base.typography.fontSize, THEME_FONT_SIZE_TOKEN_MAP, read);
+  if (base.typography.fontWeight) {
+    applyTokenMap(base.typography.fontWeight, THEME_FONT_WEIGHT_TOKEN_MAP, read);
+  }
+  if (base.typography.lineHeight) {
+    applyTokenMap(base.typography.lineHeight, THEME_LINE_HEIGHT_TOKEN_MAP, read);
+  }
+  if (typeof base.borders.radius === 'object' && base.borders.radius !== null) {
+    applyTokenMap(base.borders.radius, THEME_BORDER_RADIUS_TOKEN_MAP, read);
+  }
+  if (base.shadows) {
+    applyTokenMap(base.shadows, THEME_SHADOW_TOKEN_MAP, read);
   }
 
   const palette: string[] = [];

@@ -225,6 +225,9 @@ export abstract class BaseArtifactViewerPluginComponent extends BaseAngularCompo
    */
   @Input() readonly: boolean = true;
 
+  /** A saved revision cannot join the live collaboration room shared by the artifact. */
+  @Input() IsHistoricalVersion = false;
+
   /**
    * Optional: Additional CSS classes to apply
    */
@@ -359,7 +362,7 @@ export abstract class BaseArtifactViewerPluginComponent extends BaseAngularCompo
    * `WhiteboardArtifactViewerComponent` in OLE canvas mode) commits updated serialized
    * content that should be persisted as a new `MJ: Artifact Versions` record.
    */
-  public ContentCommitted = new EventEmitter<string>();
+  @Output() public ContentCommitted = new EventEmitter<string>();
 
   /**
    * Whether this plugin supports inline editing when `[readonly]="false"` ("MS OLE" inline mode, § 3.4.1).

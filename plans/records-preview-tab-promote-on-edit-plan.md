@@ -8,7 +8,7 @@
 
 **Tech Stack:** Angular (non-standalone components, `@Output()` EventEmitters), Vitest (node preset for logic specs that `vi.mock('@angular/core')`, `.dom.test.ts` preset for specs that need real Angular), pnpm workspace.
 
-**Spec:** GitHub issue [MemberJunction/MJ#4345](https://github.com/MemberJunction/MJ/issues/4345), Option 1 ("Promote on first edit"). Background and the design it amends: [`plans/records-temporary-tabs-plan.md`](records-temporary-tabs-plan.md) (PR #4154), decision D1.
+**Spec:** GitHub issue [MemberJunction/MJ#4345](https://github.com/MemberJunction/MJ/issues/4345), Option 1 ("Promote on first edit"). Background and the design it amends: [`plans/complete/records-temporary-tabs-plan.md`](complete/records-temporary-tabs-plan.md) (PR #4154), decision D1.
 
 ## Why Option 1 and not Option 2
 
@@ -950,7 +950,7 @@ Expected: clean build.
 ### Task 6: Docs, changeset, and live verification
 
 **Files:**
-- Modify: `plans/records-temporary-tabs-plan.md` (decision D1 at lines 96–97)
+- Modify: `plans/complete/records-temporary-tabs-plan.md` (decision D1 at lines 96–97)
 - Create: `.changeset/records-preview-tab-promote-on-edit.md`
 
 **Interfaces:** none.

@@ -42,6 +42,22 @@ import { PKCandidate, FKCandidate, KeyVerificationStamp } from '../types/discove
 import { PickBestPKCandidate } from '../discovery/ApplyPrimaryKeys.js';
 import { DetectedOrganicKeysOutput, OrganicKeyConfig } from '../discovery/OrganicKeyTranslator.js';
 import { EnumCandidateGate } from '../discovery/EnumCandidateGate.js';
+import { GetIndexAdvisorData } from '../plugins/index-advisor/IndexAdvisorPlugin.js';
+import { IndexMigrationGenerator } from '../plugins/index-advisor/IndexMigrationGenerator.js';
+import type { IndexProposal } from '../plugins/index-advisor/IndexAdvisorTypes.js';
+import type { AutoDocExporterOptions } from '../plugins/types.js';
+
+/** Database platform a proposed index name is built for. */
+type IndexNameProvider = AutoDocExporterOptions['Provider'];
+
+/** Per-table proposed index entry emitted into `additionalSchemaInfo.json` for CodeGen. */
+export interface ProposedIndexEntry {
+  Name: string;
+  Columns: string[];
+  IncludeColumns?: string[];
+  IsUnique?: boolean;
+  Reason?: string;
+}
 
 /** Post-#6636 column shape carrying `primaryKeySource` without coupling this wave to `types/state.ts`. */
 type ColumnWithOptionalPKSource = ColumnDefinition & { primaryKeySource?: string };
@@ -69,6 +85,22 @@ export interface AdditionalSchemaInfoOptions {
    * writes EntityOrganicKey / EntityOrganicKeyRelatedEntity metadata.
    */
   OrganicKeys?: DetectedOrganicKeysOutput;
+  /**
+   * Index Advisor proposals to emit into each table's `ProposedIndexes[]`.
+   * Defaults to `GetIndexAdvisorData(state)?.Proposed` when omitted.
+   */
+  ProposedIndexes?: IndexProposal[];
+  /**
+   * Platform the proposed index names are built for, so each name matches the index the Index
+   * Advisor migration creates (PostgreSQL names carry a hash suffix). Defaults to the platform the
+   * state file was analyzed on, then `sqlserver`.
+   */
+  Provider?: IndexNameProvider;
+  /**
+   * Fold value-list spellings that differ only by letter case or surrounding whitespace.
+   * Defaults to true when the state contains an active (non-skipped) data quality phase.
+   */
+  FoldSpellingVariants?: boolean;
 }
 
 interface SoftPKEntry {
@@ -112,6 +144,8 @@ interface TableSchemaInfo {
   Fields?: FieldValueListEntry[];
   /** Organic-key configurations consumed by CodeGen's processOrganicKeyConfig */
   OrganicKeys?: OrganicKeyConfig[];
+  /** Proposed indexes from Index Advisor consumed by CodeGen's atomic entity index sync */
+  ProposedIndexes?: ProposedIndexEntry[];
 }
 
 interface SchemaNameInfo {
@@ -128,7 +162,10 @@ interface AdditionalSchemaInfoOutput {
 }
 
 export class AdditionalSchemaInfoGenerator {
-  private readonly enumCandidateGate = new EnumCandidateGate();
+  private readonly plainEnumGate = new EnumCandidateGate({ FoldSpellingVariants: false });
+  private readonly foldingEnumGate = new EnumCandidateGate({ FoldSpellingVariants: true });
+  private activeEnumGate: EnumCandidateGate = this.plainEnumGate;
+  private indexNameProvider: IndexNameProvider = 'sqlserver';
 
   /**
    * Generate additionalSchemaInfo JSON from analysis state.
@@ -148,6 +185,11 @@ export class AdditionalSchemaInfoGenerator {
     state: DatabaseDocumentation,
     options: AdditionalSchemaInfoOptions = {}
   ): string {
+    const foldVariants =
+      options.FoldSpellingVariants ??
+      (state.phases?.dataQuality !== undefined && state.phases.dataQuality.Status !== 'skipped');
+    this.activeEnumGate = foldVariants ? this.foldingEnumGate : this.plainEnumGate;
+    this.indexNameProvider = this.resolveIndexNameProvider(state, options.Provider);
     const result: AdditionalSchemaInfoOutput = {
       Schemas: this.generateSchemaNameInfo(state),
     };
@@ -183,19 +225,32 @@ export class AdditionalSchemaInfoGenerator {
           if (orgKeys.length > 0) {
             tableInfo.OrganicKeys = orgKeys;
           }
+          const proposedIdx = this.getProposedIndexesForTable(
+            options.ProposedIndexes ?? GetIndexAdvisorData(state)?.Proposed,
+            schema.name,
+            table.name
+          );
+          if (proposedIdx.length > 0) {
+            tableInfo.ProposedIndexes = proposedIdx;
+          }
           tables.push(tableInfo);
         }
       }
 
-      // A table may have organic keys even if buildTableInfo returned null (no
-      // soft PK/FK and no value lists). Emit a minimal entry so they aren't lost.
-      if (options.OrganicKeys) {
+      // A table may have organic keys or proposed indexes even if buildTableInfo returned null
+      // (no soft PK/FK and no value lists). Emit a minimal entry so they aren't lost.
+      const allProposals = options.ProposedIndexes ?? GetIndexAdvisorData(state)?.Proposed;
+      if (options.OrganicKeys || (allProposals && allProposals.length > 0)) {
         const emittedTables = new Set(tables.map((t) => t.TableName));
         for (const table of schema.tables) {
           if (emittedTables.has(table.name)) continue;
           const orgKeys = this.getOrganicKeysForTable(options.OrganicKeys, schema.name, table.name);
-          if (orgKeys.length > 0) {
-            tables.push({ TableName: table.name, OrganicKeys: orgKeys });
+          const proposedIdx = this.getProposedIndexesForTable(allProposals, schema.name, table.name);
+          if (orgKeys.length > 0 || proposedIdx.length > 0) {
+            const entry: TableSchemaInfo = { TableName: table.name };
+            if (orgKeys.length > 0) entry.OrganicKeys = orgKeys;
+            if (proposedIdx.length > 0) entry.ProposedIndexes = proposedIdx;
+            tables.push(entry);
           }
         }
       }
@@ -230,6 +285,46 @@ export class AdditionalSchemaInfoGenerator {
     if (!tablesForSchema) return [];
     const entry = tablesForSchema.find((t) => t.TableName === tableName);
     return entry?.OrganicKeys ?? [];
+  }
+
+  /** The platform proposed index names are built for: the explicit option, else the analyzed platform, else SQL Server. */
+  private resolveIndexNameProvider(state: DatabaseDocumentation, explicit: IndexNameProvider | undefined): IndexNameProvider {
+    if (explicit) return explicit;
+    const analyzed = state.database?.provider;
+    return analyzed === 'postgresql' || analyzed === 'mysql' || analyzed === 'sqlserver' ? analyzed : 'sqlserver';
+  }
+
+  /**
+   * Collects Index Advisor proposals for a specific schema.table as `ProposedIndexEntry[]`
+   * for `additionalSchemaInfo.json`.
+   */
+  private getProposedIndexesForTable(
+    proposals: readonly IndexProposal[] | undefined,
+    schemaName: string,
+    tableName: string,
+  ): ProposedIndexEntry[] {
+    if (!proposals || proposals.length === 0) return [];
+    const normSchema = schemaName.trim().toLowerCase();
+    const normTable = tableName.trim().toLowerCase();
+    const matched = proposals.filter(
+      (p) =>
+        p.SchemaName.trim().toLowerCase() === normSchema &&
+        p.TableName.trim().toLowerCase() === normTable &&
+        p.Columns.length > 0
+    );
+    return matched.map((p) => {
+      const entry: ProposedIndexEntry = {
+        Name: IndexMigrationGenerator.IndexName(p, this.indexNameProvider),
+        Columns: [...p.Columns],
+      };
+      if (p.IncludeColumns && p.IncludeColumns.length > 0) {
+        entry.IncludeColumns = [...p.IncludeColumns];
+      }
+      if (p.Reason) {
+        entry.Reason = p.Reason;
+      }
+      return entry;
+    });
   }
 
   /**
@@ -390,7 +485,7 @@ export class AdditionalSchemaInfoGenerator {
 
       const values = col.userApproved
         ? verdict.values
-        : this.enumCandidateGate.FilterVerdictValues(col, table.rowCount, verdict.values);
+        : this.activeEnumGate.FilterVerdictValues(col, table.rowCount, verdict.values);
       if (!values) continue;
 
       // Sort values alphabetically — matches CHECK-constraint pass behavior

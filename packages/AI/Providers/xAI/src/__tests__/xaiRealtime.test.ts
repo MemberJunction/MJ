@@ -1,63 +1,21 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-// Mock @memberjunction/global so @RegisterClass is a no-op decorator (ToJSONSafe rides along for
-// the OpenAI provider's LLM module, which the driver's base-class import chain now loads).
-vi.mock('@memberjunction/global', () => ({
-    RegisterClass: () => (target: unknown) => target,
-    ToJSONSafe: (value: unknown) => value,
-}));
-
-// Mock @memberjunction/ai — the driver now subclasses the OpenAI provider's OpenAIRealtime, and
-// importing `@memberjunction/ai-openai` evaluates that package's whole index (LLM, embeddings,
-// TTS, image, realtime modules), so every base class those modules EXTEND at module-evaluation
-// time must exist here alongside BaseModel/BaseRealtimeModel. The realtime type aliases
-// (RealtimeSessionParams, etc.) are compile-time interfaces and need no runtime mock.
-vi.mock('@memberjunction/ai', async () => {
-    const { BaseModel } = await import('../../../../Core/src/generic/baseModel');
-    const baseRealtime = await import('../../../../Core/src/generic/baseRealtime');
-    const realtimeMemory = await import('../../../../Core/src/generic/realtimeConversationMemory');
-    // Base classes the OpenAI provider's other modules extend during module evaluation.
-    class BaseLLM extends BaseModel {}
-    class BaseEmbeddings extends BaseModel {}
-    class BaseAudioGenerator extends BaseModel {}
-    class BaseTextToSpeech extends BaseModel {}
-    class BaseSpeechToText extends BaseModel {}
-    class BaseImageGenerator extends BaseModel {}
-    class BaseDecision extends BaseModel {}
-    class BaseSystemOneDecision extends BaseDecision {}
-    class ErrorAnalyzer {
-        public static analyzeError(): Record<string, never> {
-            return {};
-        }
-    }
-    const RealtimeDiagLog = () => { /* no-op in tests */ };
-    const { IsTranscriptContinuation } = await import('../../../../Core/src/generic/transcriptContinuation');
-    const { ResolveResponseDoneUsage, MapRealtimeUsageModalityDetail } = await import('../../../../Core/src/generic/realtimeUsage');
-    const { NormalizeTurnDetectionSettings } = await import('../../../../Core/src/generic/turnDetectionSettings');
-    const { RealtimeDroppedInputReporter } = await import('../../../../Core/src/generic/realtimeDroppedInputReporter');
-    const realtimeConnectionSetup = await import('../../../../Core/src/generic/realtimeConnectionSetup');
+// Mock @memberjunction/global so @RegisterClass is a no-op decorator while keeping BaseSingleton intact.
+vi.mock('@memberjunction/global', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/global')>();
     return {
-        BaseModel,
-        ...baseRealtime,
-        ...realtimeMemory,
-        ...realtimeConnectionSetup,
-        BaseLLM,
-        BaseEmbeddings,
-        BaseAudioGenerator,
-        BaseTextToSpeech,
-        BaseSpeechToText,
-        BaseImageGenerator,
-        BaseDecision,
-        BaseSystemOneDecision,
-        ErrorAnalyzer,
-        RealtimeDiagLog,
-        IsTranscriptContinuation,
-        ResolveResponseDoneUsage,
-        MapRealtimeUsageModalityDetail,
-        NormalizeTurnDetectionSettings,
-        RealtimeDroppedInputReporter,
+        ...actual,
+        RegisterClass: () => (target: unknown) => target,
+        ToJSONSafe: (value: unknown) => value,
     };
 });
+
+// The OpenAI provider and its live protocol extend AI base classes at import time.
+// Keep that inheritance chain intact and silence only the diagnostic side effect.
+vi.mock('@memberjunction/ai', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@memberjunction/ai')>(),
+    RealtimeDiagLog: vi.fn(),
+}));
 
 // Mock the SDK WebSocket so importing the driver never touches the network. The driver's
 // createConnection() is overridden in tests, so this constructor is never actually invoked.
@@ -1045,7 +1003,14 @@ describe('xAIRealtime edge coverage (shared-driver surface)', () => {
     it('inherits live Reconfigure with the Grok transcription model', async () => {
         const session = (await driver.StartSession({ Model: 'grok-voice', SystemPrompt: 'sys' })) as xAIRealtimeSession;
         // The session carries xAI's own ceiling, not the OpenAI parent's.
-        expect(session.Capabilities).toEqual({ ProviderMaxSessionSeconds: 7200, SupportedTurnSettings: { Mode: 'exact', Eagerness: 'approximate', SilenceDurationMs: 'exact', Threshold: 'exact' }, CanReconfigureTurnMode: true, SupportsDynamicToolSet: true });
+        expect(session.Capabilities).toEqual({
+            ProviderMaxSessionSeconds: 7200,
+            SupportedTurnSettings: { Mode: 'exact', Eagerness: 'approximate', SilenceDurationMs: 'exact', Threshold: 'exact' },
+            CanReconfigureTurnMode: true,
+            SupportsDynamicToolSet: true,
+            SupportsTextOnlyOutput: true,
+            SupportsSilentAudioMode: true,
+        });
         expect(session.Capabilities?.ProviderMaxSessionSeconds).toBe(xAIRealtime.DriverFacts.ProviderMaxSessionSeconds);
         expect(xAIRealtime.SupportsDynamicToolSet).toBe(true);
         const before = driver.Fake.Sent.length;

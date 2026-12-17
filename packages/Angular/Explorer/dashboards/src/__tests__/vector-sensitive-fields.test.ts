@@ -315,12 +315,13 @@ describe('calibration against MJ core entity field names', () => {
     });
 
     it('drops the whole `tin`-as-substring collision set, derived from the fixture', () => {
-        // `t-i-n` is a substring of ordinary English, so this set is large (43 fields) and
-        // contains no tax identifier at all. `RoutingOrder` is the single member still
-        // refused, and it is refused by `routing` on its own merits, not by `tin`.
+        // `t-i-n` is a substring of ordinary English, so this set is large (43+ fields) and
+        // contains no tax identifier at all. Three members are still refused, each on its own
+        // merits, not by `tin`: `RoutingMode` and `RoutingOrder` by `routing`, and
+        // `ResultingPayloadHash` (MJ: Agent Decision Logs) by the deliberately broad `hash`.
         const collisions = FIELDS.filter((f) => normalizedForFixture(f).includes('tin'));
         expect(collisions.length).toBeGreaterThanOrEqual(40);
-        expect(collisions.filter((f) => IsSensitiveFieldName(f))).toEqual(['RoutingOrder']);
+        expect(collisions.filter((f) => IsSensitiveFieldName(f))).toEqual(['ResultingPayloadHash', 'RoutingMode', 'RoutingOrder']);
     });
 
     it('accepts every plural `Tokens` field, because a count is not a secret', () => {
@@ -359,11 +360,49 @@ describe('calibration against MJ core entity field names', () => {
         // a reference to a permission row), and `MJ: ML Models.SnapshotHash` (matches `hash`: the
         // content hash of the model's training snapshot). None holds a credential.
         //
-        // Raised again for the Comms V2 entities (endpoint ValueHash, tracking and unsubscribe
+        // Raised again for the Communications entities (endpoint ValueHash, tracking and unsubscribe
         // tokens, sender and domain credential references): none holds a credential either.
+        //
+        // Raised to 73 when Predictive Studio met the Canon full-run schema (`MJ: AI Agent
+        // Learning Cycle Proposals`): `ClaimHash` (matches `hash`: the SHA-256 of a
+        // canonicalized claim, for deduplication) and `ProposalType` (matches `salt` inside
+        // `Propo-salt-ype`: a value-list of proposal kinds). Neither holds a credential; they
+        // are counted, not exempted.
+        //
+        // Raised to 75 for Chief of Staff inbound comms security hashes (`VerificationCodeHash` on
+        // CommunicationEndpointPrincipal and `ClientStateHash` on CommunicationSubscription), both
+        // of which genuinely MUST be refused from vector embeddings.
+        //
+        // Raised to 81 for `MJ: Meeting Providers` credential-reference columns (`UserCredentialTypeID`,
+        // `UserCredentialType`, `OrgCredentialTypeID`, `OrgCredentialType`, `OrgCredentialID`, and
+        // `OrgCredential`, all matching `credential`). They are credential-adjacent metadata FKs
+        // counted here rather than exempted.
+        //
+        // Raised to 82 for Canon Waves 6–8 `GraphExtractionEvaluationRun.PromptHash` (matching `hash`).
+        //
+        // Raised to 86 for `MJ: User Connected Account Types` schema metadata columns (`AuthFlow`,
+        // `OAuthConfigJSON`, all matching `auth`, and `OrgAppCredentialID`, `OrgAppCredential`, both
+        // matching `credential`). Neither holds a secret (org OAuth credentials live in `Credential`,
+        // user tokens live in `EncryptedTokenJSON`); they are counted here rather than exempted.
+        //
+        // Raised to 87 for Wave 1A Marketing Core Primitives & MJ Pages security fields
+        // (`Visitor.VisitorKeyHash` matching `hash` and `PageDomain.VerificationToken` matching
+        // `token`, both of which genuinely MUST be refused from vector embeddings).
+        //
+        // The count of 89 includes `MJ: Telemetry Configs.SigningKeyCredentialID` and its name
+        // column `SigningKeyCredential` (both match `credential`): a reference to the `Credential`
+        // row that holds the install's telemetry signing key. Neither holds a secret; they are
+        // counted here rather than exempted.
+        //
+        // Raised to 91 for external meeting access and waiting-room security hash columns
+        // (`MJ: Meetings.PasscodeHash` and `MJ: Meeting Waiting Room Entries.SessionNonceHash`,
+        // both matching `hash`), both of which genuinely MUST be refused from vector embeddings.
+        //
+        // Raised to 92 for `MJ: Messaging Apps.RoutingMode` (matches `routing`); not a secret,
+        // counted here rather than exempted.
         const refused = FIELDS.filter((f) => IsSensitiveFieldName(f));
         expect(refused.length).toBeGreaterThanOrEqual(30);
-        expect(refused.length).toBeLessThanOrEqual(72);
+        expect(refused.length).toBeLessThanOrEqual(92);
         // And as a rate, so the bracket keeps its meaning if the fixture doubles in size.
         // 40/2111 is 1.9%; 3% leaves room for real additions and none for a broad one.
         expect(refused.length / FIELDS.length).toBeLessThan(0.03);
@@ -374,7 +413,8 @@ describe('calibration against MJ core entity field names', () => {
         // stay refused. A recalibration that let one of them through would be the failure
         // the whole guard exists to prevent.
         for (const name of ['PasswordHash', 'AccessToken', 'RefreshToken', 'ClientSecret',
-                            'APIKey', 'TokenHash', 'OAuthClientSecretEncrypted']) {
+                            'APIKey', 'TokenHash', 'OAuthClientSecretEncrypted',
+                            'PasscodeHash', 'SessionNonceHash']) {
             expect(FIELDS, `${name} should be in the fixture`).toContain(name);
             expect(IsSensitiveFieldName(name), `must refuse ${name}`).toBe(true);
         }

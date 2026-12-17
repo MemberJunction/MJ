@@ -48,11 +48,22 @@ export interface EventLoopSample {
  * The heap size is deliberately NOT here: `/healthcheck` is unauthenticated, and a live heap reading
  * on a public endpoint helps someone tune a memory-pressure attack. It goes in the stall warning instead.
  */
+export interface HealthcheckRLSEnforcementStatus {
+  // case-violation-ok-legacy-back-compat: /healthcheck wire format
+  status: 'degraded' | 'misconfigured';
+  // case-violation-ok-legacy-back-compat: /healthcheck wire format
+  mode: 'off' | 'sensitive' | 'all';
+  // case-violation-ok-legacy-back-compat: /healthcheck wire format
+  grantDriftDetected?: boolean;
+}
+
 export interface HealthcheckPayload {
   // case-violation-ok-legacy-back-compat: /healthcheck wire format
-  status: 'ok';
+  status: 'ok' | 'degraded';
   // case-violation-ok-legacy-back-compat: /healthcheck wire format
   eventLoopLagMs?: number;
+  // case-violation-ok-legacy-back-compat: /healthcheck wire format
+  rlsEnforcement?: HealthcheckRLSEnforcementStatus;
 }
 
 const NANOS_PER_MS = 1e6;
@@ -151,9 +162,30 @@ export class EventLoopStallMonitor {
  * closed) it is exactly the body `/healthcheck` has always returned, so existing probes that match
  * on it keep working.
  */
-export function BuildHealthcheckPayload(sample: EventLoopSample | null): HealthcheckPayload {
-  if (!sample) {
-    return { status: 'ok' };
+export function BuildHealthcheckPayload(
+  sample: EventLoopSample | null,
+  rlsStatus?: HealthcheckRLSEnforcementStatus | null
+): HealthcheckPayload {
+  const payload: HealthcheckPayload = {
+    status: rlsStatus ? 'degraded' : 'ok',
+  };
+  if (sample) {
+    payload.eventLoopLagMs = sample.EventLoopLagMs;
   }
-  return { status: 'ok', eventLoopLagMs: sample.EventLoopLagMs };
+  if (rlsStatus) {
+    payload.rlsEnforcement = rlsStatus;
+  }
+  return payload;
+}
+
+let recordAccessGrantDriftReader: (() => boolean) | null = null;
+
+/** Registers a synchronous reader called by `/healthcheck` to report startup/runtime grant drift without pulling heavy entity-server imports into core routing. */
+export function RegisterRecordAccessGrantDriftReader(reader: (() => boolean) | null): void {
+  recordAccessGrantDriftReader = reader;
+}
+
+/** Returns `true` when the active RecordAccess grant drift probe reports missing, orphaned, or stale rows. */
+export function HasRecordAccessGrantDrift(): boolean {
+  return recordAccessGrantDriftReader ? recordAccessGrantDriftReader() : false;
 }

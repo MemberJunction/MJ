@@ -46,6 +46,26 @@ ai-vectors` would make it circular.)
 The ordering in `SuggestSegmenterKey` encodes the quality hierarchy: a real transcript beats document
 structure, which beats uniform windows.
 
+## Built-in content cleaners
+
+| Key | Class | Best for |
+|---|---|---|
+| `Html` | `HtmlContentCleaner` | Curated HTML sources with per-site `IncludeSelectors` / `ExcludeSelectors` (default for `text/html`). |
+| `AutoHtml` | `AutoHtmlContentCleaner` | Untuned web sources without `<main>`/`<article>` landmarks or per-site selectors. Opt-in; runs synchronous `defuddle` + `linkedom` with fallback to `Html`. |
+| `PlainText` | `PlainTextContentCleaner` | Non-HTML text (whitespace normalization while preserving paragraph boundaries). |
+
+### Opt-in `AutoHtml` rollout
+
+`Html` remains the default HTML cleaner so existing curated sources keep identical chunks and
+embeddings. To switch an untuned web source to selector-free cleaning without re-fetching remote
+pages (`HtmlExtractor` retains the raw HTML on `MJ: Content Items.Text`):
+
+1. Configure `AutoHtml` on the target Content Source. Note `SegmentStage`'s cleaner precedence: a per-file-type `Cleaners` entry for `html` on the **Content Type** or **Content Source Type** outranks a Content Source's plain `CleanerKey` column.
+   - If the Content Type and Content Source Type do not set `Cleaners.html`, setting `CleanerKey = 'AutoHtml'` on the Content Source is sufficient.
+   - If either defines `Cleaners.html` (for example `{ "Cleaners": { "html": "Html" } }`), set `{ "Cleaners": { "html": "AutoHtml" } }` in the Content Source's `Configuration` JSON so the source-level file-type mapping wins over the type-level mapping.
+2. Trigger targeted re-segmentation for that source's items by setting `SegmentationStatus = 'Pending'` while leaving `ExtractionStatus = 'Complete'`.
+3. `SegmentStage` re-cleans the stored raw HTML with `AutoHtml`, mints updated chunks, and `DeleteStage` cleans up superseded vectors automatically.
+
 ## Usage
 
 ```typescript
@@ -121,6 +141,39 @@ alone give full semantic search at zero multimodal embedding spend.
 
 See the [Content Segmentation Guide](../../../guides/CONTENT_SEGMENTATION_GUIDE.md) for the full
 rationale and the cross-package picture.
+
+## Pages
+
+Extractors that know where pages end write a form feed (`\f`, `PAGE_BREAK_CHAR`) between pages; the
+PDF extractor does this through `@memberjunction/document-parsing`. That one character survives
+storage and cleaning, so page numbers need no side channel.
+
+**Every segmenter is page-aware.** When `Text` contains a form feed, `BaseSegmenter` splits each raw
+segment at the page breaks inside it *before* the token ceiling and merging run, and gives each piece
+its `PageNumber`. So no segment crosses a page, a structure-aware split keeps exact page numbers, and
+merging never joins two pages. A piece split off a section keeps the section's title and parent, like
+a piece split for the token ceiling; a `ParentIndex` that pointed at a split segment points at its
+first piece. Blank pages produce no segment but still count.
+
+`SegmentationParams.FirstPageNumber` (default 1) is the page the text starts on. Cleaning trims text,
+so a document whose first pages are blank loses those breaks: count them with
+`CountLeadingPageBreaks(text)` before cleaning and pass `1 + count`.
+
+The helpers are exported for callers that need them directly:
+
+| Function | Purpose |
+|---|---|
+| `DetectTextStructure(text)` | `HasMarkdownHeadings`, `HasHtmlHeadings`, `HasPageBreaks`: three regex tests, used to choose a segmenter |
+| `CountLeadingPageBreaks(text)` | Page breaks in the text's leading whitespace |
+| `SplitTextIntoPages(text, firstPageNumber)` | The text as `ContentPage`s; blank pages dropped, the rest keep their true number (what `PagedContent` takes) |
+| `SplitSegmentAtPageBreaks` / `SplitSegmentsAtPageBreaks` | The split `BaseSegmenter` applies |
+
+### Headings in HTML
+
+`HtmlContentCleaner` drops markup, which would drop the headings a structure-aware segmenter needs.
+Set `HeadingsAsMarkdown: true` in its options and each `<h1>`–`<h6>` is rewritten as a Markdown
+heading line first, so `StructuralText` (with `HeadingSyntax: 'markdown'`) can still find the sections.
+The content pipeline does this whenever it segments HTML by structure.
 
 ## Adding a new strategy
 

@@ -1,10 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Component, Input } from '@angular/core';
 import { ComponentFixture } from '@angular/core/testing';
 import { FormsModule } from '@angular/forms';
 import type { DashboardUserPermissions, MJDashboardCategoryEntity, MJDashboardEntity } from '@memberjunction/core-entities';
 import { MJConfirmService, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
 import type { MJConfirmOptions } from '@memberjunction/ng-ui-components';
+import { MJBadgeComponent, MJCardComponent } from '@memberjunction/ui-primitives-core/angular';
 import { RenderComponentFixture, Capture, Click, Query, QueryAll, Text, TypeInto } from '@memberjunction/ng-test-utils';
 import { DashboardBrowserComponent, DashboardOpenEvent } from './dashboard-browser.component';
 import { DashboardBreadcrumbComponent } from '../breadcrumb/dashboard-breadcrumb.component';
@@ -57,7 +60,7 @@ function fakeConfirm(answer: boolean | Promise<boolean> = true) {
 
 function render(inputs: Record<string, unknown> = {}, confirm = fakeConfirm()): ComponentFixture<DashboardBrowserComponent> {
   return RenderComponentFixture(DashboardBrowserComponent, {
-    imports: [FormsModule, MJEmptyStateComponent, LoadingStub],
+    imports: [FormsModule, MJEmptyStateComponent, MJCardComponent, MJBadgeComponent, LoadingStub],
     declarations: [
       DashboardBrowserComponent,
       DashboardBreadcrumbComponent,
@@ -450,6 +453,35 @@ describe('DashboardBrowserComponent (DOM)', () => {
       TypeInto(f, '.search-box input', 'quo');
       f.detectChanges();
       expect(inCard(f, 'Quota', '.dc-name mark').textContent).toBe('Quo');
+    });
+
+    it('renders <mj-card> and <mj-badge> primitives for library cards, folder cards, and count badges with semantic --mj-* CSS tokens', () => {
+      const f = render({
+        FlatMode: false,
+        DashboardPermissions: permissions,
+      });
+
+      const countBadge = Query(f, 'mj-badge.dashboard-count');
+      expect(countBadge).not.toBeNull();
+      expect(countBadge?.textContent?.trim()).toBe('1 dashboards');
+
+      expect(QueryAll(f, 'mj-card.category-card')).toHaveLength(1);
+      expect(QueryAll(f, 'mj-dashboard-card mj-card.dc-card')).toHaveLength(1);
+
+      f.componentRef.setInput('FlatMode', true);
+      f.detectChanges();
+
+      expect(QueryAll(f, 'mj-dashboard-card mj-card.dc-card')).toHaveLength(4);
+      expect(card(f, 'Partner KPIs').querySelector('mj-badge.dc-shared')).not.toBeNull();
+      expect(card(f, 'Funnel').querySelector('mj-badge.dc-category')).not.toBeNull();
+
+      const browserCss = readFileSync(join(__dirname, 'dashboard-browser.component.css'), 'utf8');
+      const cardCss = readFileSync(join(__dirname, '../dashboard-card/dashboard-card.component.css'), 'utf8');
+      for (const css of [browserCss, cardCss]) {
+        expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+        expect(css).not.toMatch(/\brgba?\s*\(/i);
+        expect(css).not.toMatch(/\bhsla?\s*\(/i);
+      }
     });
   });
 });

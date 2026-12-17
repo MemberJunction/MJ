@@ -14,6 +14,7 @@ export default class Analyze extends Command {
   static examples = [
     '$ db-auto-doc analyze',
     '$ db-auto-doc analyze --config ./my-config.json',
+    '$ db-auto-doc analyze --incremental ./output/run-1/state.json',
     '$ db-auto-doc analyze --resume ./output/run-6/run-1/state.json',
     '$ db-auto-doc analyze --resume ./output/run-6/run-1/state.json --max-iterations 3',
     '$ db-auto-doc analyze --resume ./output/run-6/run-1/state.json --reanalyze-below 0.7',
@@ -24,6 +25,11 @@ export default class Analyze extends Command {
     resume: Flags.string({
       char: 'r',
       description: 'Resume from an existing state file. Skips schema introspection and discovery if state already has data.',
+      required: false
+    }),
+    incremental: Flags.string({
+      char: 'i',
+      description: 'Incremental analysis from a prior completed state.json. Diffs live schema changes and updates only affected tables and relationships.',
       required: false
     }),
     config: Flags.string({
@@ -47,6 +53,10 @@ export default class Analyze extends Command {
     'skip-sampling': Flags.boolean({
       description: 'Skip table data sampling pass (useful for large databases or when schema/dictionary is already provided)',
       default: false
+    }),
+    'skip-data-quality': Flags.boolean({
+      description: 'Skip the data quality phase for this run: no probes and no data-quality report. Set analysis.dataQuality in the config to turn single checks off instead.',
+      default: false
     })
   };
 
@@ -57,6 +67,9 @@ export default class Analyze extends Command {
     const spinner = ora();
 
     // Validate flag combinations
+    if (flags.resume && flags.incremental) {
+      this.error('--resume and --incremental cannot be used together (use --resume for interrupted runs, --incremental for schema changes)');
+    }
     if (flags['pruning-only'] && !flags.resume) {
       this.error('--pruning-only requires --resume pointing to an existing state file');
     }
@@ -81,10 +94,14 @@ export default class Analyze extends Command {
       const orchestrator = new AnalysisOrchestrator({
         config,
         resumeFromState: flags.resume,
+        incrementalFromState: flags.incremental,
         reanalyzeBelowConfidence,
         maxIterations,
-        // --pruning-only runs the FK pruning pass alone; sampling would be new work it never asked for
+        // --pruning-only runs the FK pruning pass alone; sampling and new quality probes are skipped,
+        // while stored orphan rates remain active for pruning and findings are re-derived afterward.
         skipSampling: flags['skip-sampling'] || flags['pruning-only'],
+        skipDataQuality: flags['skip-data-quality'],
+        pruningOnly: flags['pruning-only'],
         onProgress: (message, data) => {
           if (data) {
             spinner.succeed(`${message}: ${JSON.stringify(data)}`);
@@ -109,9 +126,17 @@ export default class Analyze extends Command {
         this.log(`    - state.json`);
         this.log(`    - extended-props.sql`);
         this.log(`    - summary.md`);
+        this.log(`    - additionalSchemaInfo.json`);
+        if (result.state.dataQuality) {
+          const counts = result.state.phases.dataQuality?.FindingCounts;
+          this.log(`    - data-quality.md, data-quality.json${counts ? ` (${counts.error} errors, ${counts.warning} warnings, ${counts.info} info)` : ''}`);
+        }
 
         if (flags.resume) {
           this.log(chalk.blue(`\n  Resumed from: ${flags.resume}`));
+        }
+        if (flags.incremental) {
+          this.log(chalk.blue(`\n  Incremental baseline: ${flags.incremental}`));
         }
       } else {
         spinner.fail('Analysis failed');

@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT210 - Canon Wave 2 Slice 2.5: Graph Links (D70 Polymorphic Metadata, Permissions and Parity)",
+    "Description": "Real-database deterministic checks for Canon Factory Run Wave 2 Slice 2.5 (D70 MJ: Graph Links, Findings 264 and 265; W2L1-W2L4) against SQL Server and PostgreSQL. Verifies polymorphic FK metadata, bidirectional lookup, Graph delete cascade, UI RLS read isolation from linked records, MJGraphLinkEntityServer write gate, and zero-side-effect parity across subgraph visibility, concept resolution, and authority ranking.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All four Wave 2 Slice 2.5 Graph Links checks (W2L1-W2L4) pass against SQL Server and PostgreSQL with clean teardown."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave2-graph-links"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "D7000010-0000-4000-B000-000000000210"
+  }
+}

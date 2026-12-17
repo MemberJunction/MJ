@@ -119,7 +119,7 @@ mj-collapsible-panel.mj-dragging .mj-forms-drag-handle {
 /* Row count badge */
 .mj-forms-row-count-badge {
   background: var(--mj-status-success);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-success);
   padding: 2px 8px;
   border-radius: var(--mj-radius-full);
   font-size: 12px;
@@ -173,7 +173,7 @@ mj-collapsible-panel.mj-dragging .mj-forms-drag-handle {
 /* Same colour as the failing field's underline. */
 .mj-forms-panel-error-badge {
   background: var(--mj-status-error);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-error);
 }
 
 .mj-forms-panel-warning-badge {

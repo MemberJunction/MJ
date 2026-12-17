@@ -10,9 +10,19 @@ import { ListManagementModule } from '@memberjunction/ng-list-management';
 import { MapViewModule } from '@memberjunction/ng-map-view';
 import { RecordChangesModule } from '@memberjunction/ng-record-changes';
 import { RecordMergeModule } from '@memberjunction/ng-record-merge';
-import { MjSlidePanelComponent, MJButtonDirective, MJAccordionModule, MJEmptyStateComponent, MJAlertComponent, MJDialogComponent, MJViewToggleComponent } from '@memberjunction/ng-ui-components';
+import { MjSlidePanelComponent, MJSplitPaneComponent, MJButtonDirective, MJAccordionModule, MJEmptyStateComponent, MJAlertComponent, MJDialogComponent, MJDialogActionsComponent, MJViewToggleComponent, MJDropdownComponent, MJComboboxComponent, MJSwitchComponent, MJDatepickerComponent, MJNumericInputComponent } from '@memberjunction/ng-ui-components';
+import { GridContextMenuComponent } from './lib/entity-data-grid/grid-context-menu/grid-context-menu.component';
+import { MjGridFkCellEditorComponent } from './lib/entity-data-grid/grid-fk-cell-editor/grid-fk-cell-editor.component';
+import { MjGridFkPickerComponent } from './lib/entity-data-grid/grid-fk-picker/grid-fk-picker.component';
+import { GridBulkActionBarComponent } from './lib/entity-data-grid/grid-bulk-action-bar/grid-bulk-action-bar.component';
+import { GridBulkEditDialogComponent } from './lib/entity-data-grid/grid-bulk-edit-dialog/grid-bulk-edit-dialog.component';
 import { FilterBuilderModule } from '@memberjunction/ng-filter-builder';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
+import { MjKanbanModule } from '@memberjunction/ng-kanban';
+import { MjGanttChartComponent } from '@memberjunction/ng-gantt';
+import { MJBarChartComponent, MJAreaChartComponent, MJDonutChartComponent } from '@memberjunction/ng-charts';
+import { MJWordCloudComponent } from '@memberjunction/ng-word-cloud';
+import { ResourcePermissionsModule } from '@memberjunction/ng-resource-permissions';
 
 import { EntityCardsComponent } from './lib/entity-cards/entity-cards.component';
 import { EntityViewerComponent } from './lib/entity-viewer/entity-viewer.component';
@@ -32,13 +42,29 @@ import { RecycleBinComponent } from './lib/recycle-bin/recycle-bin.component';
 import { RecycleBinChipComponent } from './lib/recycle-bin/recycle-bin-chip.component';
 import { ViewSelectorComponent } from './lib/view-selector/view-selector.component';
 import { ViewWorkspaceComponent } from './lib/view-workspace/view-workspace.component';
+import { FilterBuilderDialogComponent } from './lib/view-workspace/filter-builder-dialog/filter-builder-dialog.component';
+import { FilterPillBarComponent } from './lib/view-workspace/filter-pill-bar/filter-pill-bar.component';
+import { AiFilterBarComponent } from './lib/view-workspace/ai-filter-bar/ai-filter-bar.component';
 import { ViewTypeSwitcherComponent } from './lib/view-type-switcher/view-type-switcher.component';
 import { CardsViewRendererComponent } from './lib/view-types/renderers/cards-view-renderer.component';
+import { CardsViewPropSheetComponent } from './lib/view-types/renderers/cards-view-prop-sheet.component';
 import { GridViewRendererComponent } from './lib/view-types/renderers/grid-view-renderer.component';
 import { TimelineViewRendererComponent } from './lib/view-types/renderers/timeline-view-renderer.component';
+import { TimelineViewPropSheetComponent } from './lib/view-types/renderers/timeline-view-prop-sheet.component';
 import { MapViewRendererComponent } from './lib/view-types/renderers/map-view-renderer.component';
+import { MapViewPropSheetComponent } from './lib/view-types/renderers/map-view-prop-sheet.component';
 import { CalendarViewRendererComponent } from './lib/view-types/renderers/calendar-view-renderer.component';
 import { CalendarViewPropSheetComponent } from './lib/view-types/renderers/calendar-view-prop-sheet.component';
+import { KanbanViewRendererComponent } from './lib/view-types/renderers/kanban-view-renderer.component';
+import { KanbanViewPropSheetComponent } from './lib/view-types/renderers/kanban-view-prop-sheet.component';
+import { ChartViewRendererComponent } from './lib/view-types/renderers/chart-view-renderer.component';
+import { ChartViewPropSheetComponent } from './lib/view-types/renderers/chart-view-prop-sheet.component';
+import { PivotViewRendererComponent } from './lib/view-types/renderers/pivot-view-renderer.component';
+import { PivotViewPropSheetComponent } from './lib/view-types/renderers/pivot-view-prop-sheet.component';
+import { TagCloudViewRendererComponent } from './lib/view-types/renderers/tag-cloud-view-renderer.component';
+import { TagCloudViewPropSheetComponent } from './lib/view-types/renderers/tag-cloud-view-prop-sheet.component';
+import { DrilldownTabsPaneComponent } from './lib/view-types/renderers/drilldown-tabs-pane.component';
+import { ViewSharingPanelComponent } from './lib/view-config-panel/view-sharing-panel/view-sharing-panel.component';
 import { LoadViewTypeDescriptors } from './lib/view-types';
 import { EntityActionUXHostComponent, LoadEntityActionUX } from '@memberjunction/ng-entity-action-ux';
 
@@ -92,13 +118,29 @@ LoadEntityActionUX();
     RecycleBinChipComponent,
     ViewSelectorComponent,
     ViewWorkspaceComponent,
+    FilterBuilderDialogComponent,
+    FilterPillBarComponent,
+    AiFilterBarComponent,
     ViewTypeSwitcherComponent,
     CardsViewRendererComponent,
+    CardsViewPropSheetComponent,
     GridViewRendererComponent,
     TimelineViewRendererComponent,
+    TimelineViewPropSheetComponent,
     MapViewRendererComponent,
+    MapViewPropSheetComponent,
     CalendarViewRendererComponent,
-    CalendarViewPropSheetComponent
+    CalendarViewPropSheetComponent,
+    KanbanViewRendererComponent,
+    KanbanViewPropSheetComponent,
+    ChartViewRendererComponent,
+    ChartViewPropSheetComponent,
+    PivotViewRendererComponent,
+    PivotViewPropSheetComponent,
+    TagCloudViewRendererComponent,
+    TagCloudViewPropSheetComponent,
+    DrilldownTabsPaneComponent,
+    ViewSharingPanelComponent
   ],
   imports: [
     CommonModule,
@@ -113,14 +155,33 @@ LoadEntityActionUX();
     RecordChangesModule,
     RecordMergeModule,
     MjSlidePanelComponent,
+    MJSplitPaneComponent,
+    GridContextMenuComponent,
+    MjGridFkCellEditorComponent,
+    MjGridFkPickerComponent,
+    GridBulkActionBarComponent,
+    GridBulkEditDialogComponent,
     MJDialogComponent,
+    MJDialogActionsComponent,
     MJButtonDirective,
     MJAccordionModule,
     MJEmptyStateComponent,
     MJAlertComponent,
     MJViewToggleComponent,
+    MJDropdownComponent,
+    MJComboboxComponent,
+    MJSwitchComponent,
+    MJDatepickerComponent,
+    MJNumericInputComponent,
     FilterBuilderModule,
     CodeEditorModule,
+    MjKanbanModule,
+    MjGanttChartComponent,
+    MJBarChartComponent,
+    MJAreaChartComponent,
+    MJDonutChartComponent,
+    MJWordCloudComponent,
+    ResourcePermissionsModule,
     EntityActionUXHostComponent
   ],
   exports: [
@@ -129,6 +190,11 @@ LoadEntityActionUX();
     EntityRecordDetailPanelComponent,
     PillComponent,
     EntityDataGridComponent,
+    GridContextMenuComponent,
+    MjGridFkCellEditorComponent,
+    MjGridFkPickerComponent,
+    GridBulkActionBarComponent,
+    GridBulkEditDialogComponent,
     ViewConfigPanelComponent,
     ViewPropertiesEditorComponent,
     AggregatePanelComponent,
@@ -141,7 +207,12 @@ LoadEntityActionUX();
     RecycleBinComponent,
     ViewSelectorComponent,
     ViewWorkspaceComponent,
-    ViewTypeSwitcherComponent
+    FilterBuilderDialogComponent,
+    FilterPillBarComponent,
+    AiFilterBarComponent,
+    ViewTypeSwitcherComponent,
+    DrilldownTabsPaneComponent,
+    ViewSharingPanelComponent
   ]
 })
 export class EntityViewerModule { }

@@ -45,6 +45,10 @@ onEntitySelected(entity: EntityInfo): void {
 
 ## Agent Context & Client Tools
 
+[Agent-aware widgets](../../../guides/AGENT_AWARE_UI_GUIDE.md) expose shared operations through `ComponentUI`.
+Use the surface API for domain state and additional operations. Register each browser tool once. Explorer
+routes both WebSocket requests and realtime calls through the agent client SDK.
+
 Resource components can report their state to the AI agent and register tools the agent can invoke. See **[packages/AI/Agents/AGENT_CONTEXT_GUIDE.md](../../AI/Agents/AGENT_CONTEXT_GUIDE.md)** for the full guide.
 
 Quick reference:
@@ -52,9 +56,9 @@ Quick reference:
 // Report dashboard state to the agent
 this.navigationService.SetAgentContext(this, { ActiveTab: this.ActiveTab, ItemCount: 42 });
 
-// Register tools the agent can invoke
+// Register an operation specific to this surface
 this.navigationService.SetAgentClientTools(this, [
-    { Name: 'SwitchTab', Description: '...', ParameterSchema: {...}, Handler: async (params) => { ... } }
+    { Name: 'PreviewReport', Description: '...', ParameterSchema: {...}, Handler: async (params) => { ... } }
 ]);
 ```
 

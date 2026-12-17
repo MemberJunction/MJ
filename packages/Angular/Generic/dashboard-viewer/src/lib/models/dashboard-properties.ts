@@ -154,9 +154,223 @@ export function SqlTypeToValueType(sqlType: string | null | undefined): Dashboar
 
 /** A component prop's or event parameter's declared type as a dashboard value type. */
 export function ComponentTypeToValueType(type: string | null | undefined): DashboardValueType {
-    const t = (type ?? '').trim().toLowerCase();
-    if (t === 'string' || t === 'number' || t === 'boolean') return t;
-    return t === '' || t === 'any' ? 'any' : 'unsupported';
+    const raw = (type ?? '').trim();
+    if (!raw) return 'any';
+    return evaluateTypeExpression(raw);
+}
+
+function evaluateTypeExpression(raw: string): DashboardValueType {
+    const expr = stripLeadingUnionOrIntersection(unwrapOuterParens(raw.trim()));
+    if (!expr) return 'any';
+
+    if (hasTopLevelArrow(expr)) return 'unsupported';
+
+    const unionParts = splitTopLevel(expr, '|');
+    if (unionParts.length > 1) {
+        return evaluateUnionParts(unionParts);
+    }
+
+    const intersectionParts = splitTopLevel(expr, '&');
+    if (intersectionParts.length > 1) {
+        return evaluateIntersectionParts(intersectionParts);
+    }
+
+    return evaluateSingleTypeTerm(expr);
+}
+
+function evaluateUnionParts(parts: string[]): DashboardValueType {
+    const nonNullish = parts
+        .map(p => p.trim())
+        .filter(p => p.length > 0 && !isNullishKeyword(p));
+    if (nonNullish.length === 0) return 'unsupported';
+
+    const resolved = nonNullish.map(p => evaluateTypeExpression(p));
+    if (resolved.includes('unsupported')) return 'unsupported';
+    if (resolved.includes('any')) return 'any';
+
+    const unique = new Set(resolved);
+    if (unique.size === 1) return resolved[0];
+    if (unique.size === 2 && unique.has('string') && unique.has('uuid')) return 'string';
+    return 'unsupported';
+}
+
+function evaluateIntersectionParts(parts: string[]): DashboardValueType {
+    const cleaned = parts.map(p => p.trim()).filter(Boolean);
+    if (cleaned.length === 0) return 'unsupported';
+
+    const scalarTypes: DashboardValueType[] = [];
+    for (const part of cleaned) {
+        const evaluated = evaluateTypeExpression(part);
+        if (evaluated !== 'unsupported') {
+            scalarTypes.push(evaluated);
+        } else if (!isBrandOrEmptyObjectType(part)) {
+            return 'unsupported';
+        }
+    }
+
+    if (scalarTypes.length === 1) return scalarTypes[0];
+    const unique = new Set(scalarTypes);
+    return unique.size === 1 ? scalarTypes[0] : 'unsupported';
+}
+
+function evaluateSingleTypeTerm(expr: string): DashboardValueType {
+    const trimmed = expr.startsWith('readonly ') ? expr.slice('readonly '.length).trim() : expr;
+    const lower = trimmed.toLowerCase();
+
+    if (lower === 'any') return 'any';
+    if (lower === 'string') return 'string';
+    if (lower === 'number' || lower === 'bigint') return 'number';
+    if (lower === 'boolean' || lower === 'true' || lower === 'false') return 'boolean';
+    if (lower === 'date') return 'date';
+    if (lower === 'uuid' || lower === 'guid') return 'uuid';
+
+    if (isStringLiteral(trimmed)) return 'string';
+    if (isNumericLiteral(trimmed)) return 'number';
+
+    if (
+        trimmed.endsWith('[]') ||
+        trimmed.startsWith('{') ||
+        trimmed.startsWith('[') ||
+        lower.startsWith('array<') ||
+        lower.startsWith('readonlyarray<') ||
+        lower === 'function' ||
+        lower === 'object' ||
+        trimmed.includes('<')
+    ) {
+        return 'unsupported';
+    }
+
+    return 'unsupported';
+}
+
+function isNullishKeyword(term: string): boolean {
+    const lower = unwrapOuterParens(term).toLowerCase();
+    return lower === 'null' || lower === 'undefined' || lower === 'void';
+}
+
+function isBrandOrEmptyObjectType(term: string): boolean {
+    const t = unwrapOuterParens(term).trim();
+    const lower = t.toLowerCase();
+    return t === '{}' || (t.startsWith('{') && t.endsWith('}')) || lower.startsWith('record<');
+}
+
+function isStringLiteral(term: string): boolean {
+    if (term.length < 2) return false;
+    const first = term[0];
+    const last = term[term.length - 1];
+    if ((first === "'" && last === "'") || (first === '"' && last === '"')) return true;
+    return first === '`' && last === '`' && !term.includes('${');
+}
+
+function isNumericLiteral(term: string): boolean {
+    return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?n?$/.test(term);
+}
+
+function stripLeadingUnionOrIntersection(expr: string): string {
+    return expr.replace(/^[|&]\s*/, '').trim();
+}
+
+function unwrapOuterParens(expr: string): string {
+    let current = expr.trim();
+    while (current.startsWith('(') && current.endsWith(')')) {
+        if (!closesAtEnd(current)) break;
+        current = current.slice(1, -1).trim();
+    }
+    return current;
+}
+
+function closesAtEnd(expr: string): boolean {
+    let depth = 0;
+    let quote: string | null = null;
+    for (let i = 0; i < expr.length; i++) {
+        const ch = expr[i];
+        if (quote) {
+            if (ch === '\\') { i++; continue; }
+            if (ch === quote) quote = null;
+            continue;
+        }
+        if (ch === "'" || ch === '"' || ch === '`') {
+            quote = ch;
+        } else if (ch === '(') {
+            depth++;
+        } else if (ch === ')') {
+            depth--;
+            if (depth === 0) return i === expr.length - 1;
+        }
+    }
+    return false;
+}
+
+function hasTopLevelArrow(expr: string): boolean {
+    let paren = 0;
+    let angle = 0;
+    let brace = 0;
+    let bracket = 0;
+    let quote: string | null = null;
+    for (let i = 0; i < expr.length - 1; i++) {
+        const ch = expr[i];
+        if (quote) {
+            if (ch === '\\') { i++; continue; }
+            if (ch === quote) quote = null;
+            continue;
+        }
+        if (ch === "'" || ch === '"' || ch === '`') {
+            quote = ch;
+        } else if (ch === '(') paren++;
+        else if (ch === ')') paren = Math.max(0, paren - 1);
+        else if (ch === '<') angle++;
+        else if (ch === '>') {
+            if (angle > 0) angle--;
+        }
+        else if (ch === '{') brace++;
+        else if (ch === '}') brace = Math.max(0, brace - 1);
+        else if (ch === '[') bracket++;
+        else if (ch === ']') bracket = Math.max(0, bracket - 1);
+        if (ch === '=' && expr[i + 1] === '>' && paren === 0 && angle === 0 && brace === 0 && bracket === 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function splitTopLevel(expr: string, separator: '|' | '&'): string[] {
+    const parts: string[] = [];
+    let paren = 0;
+    let angle = 0;
+    let brace = 0;
+    let bracket = 0;
+    let quote: string | null = null;
+    let start = 0;
+
+    for (let i = 0; i < expr.length; i++) {
+        const ch = expr[i];
+        if (quote) {
+            if (ch === '\\') { i++; continue; }
+            if (ch === quote) quote = null;
+            continue;
+        }
+        if (ch === "'" || ch === '"' || ch === '`') {
+            quote = ch;
+        } else if (ch === '(') paren++;
+        else if (ch === ')') paren = Math.max(0, paren - 1);
+        else if (ch === '<') angle++;
+        else if (ch === '>') {
+            // Avoid closing angle brackets on arrow tokens '=>'
+            if (i === 0 || expr[i - 1] !== '=') {
+                angle = Math.max(0, angle - 1);
+            }
+        }
+        else if (ch === '{') brace++;
+        else if (ch === '}') brace = Math.max(0, brace - 1);
+        else if (ch === '[') bracket++;
+        else if (ch === ']') bracket = Math.max(0, bracket - 1);
+        else if (ch === separator && paren === 0 && angle === 0 && brace === 0 && bracket === 0) {
+            parts.push(expr.slice(start, i));
+            start = i + 1;
+        }
+    }
+    parts.push(expr.slice(start));
+    return parts;
 }
 
 /** Matches `{Name}` placeholders in a Web URL part's URL. */

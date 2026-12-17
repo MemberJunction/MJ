@@ -222,6 +222,16 @@ export { HomeApplication } from './Home/home-application';
 
 ---
 
+## Lazy-Loading Dashboard Parts (`BaseDashboardPart` + `MJ: Components.DriverClass`)
+
+MemberJunction's Unified Dashboard Platform (`Card Grid` + `Golden Layout` inside `<mj-dashboard-viewer>`) uses the **exact same `ClassFactory.GetRegistrationAsync()` lazy-loading mechanism** for compiled dashboard parts and built-in part renderers:
+
+1. **Discover without loading code:** Each compiled Angular part is registered as a metadata row in `MJ: Components` (`Type = 'Widget'`, `ExecutionMode = 'Compiled'`, `DriverClass = '<ClassFactoryKey>'`, `ApplicationID = '@parent:ID'` inside `metadata/applications/.<app>-application.json` `relatedEntities["MJ: Components"]`). Opening the **Unified Part Gallery** queries `MJ: Components` via `RunView` (`ResultType: 'simple'`), showing every app's parts under its App pill **without loading any lazy app chunks**.
+2. **Load on demand when mounted:** When a user places a part on a Card Grid or Golden Layout dashboard (or opens a saved dashboard referencing it), `DashboardViewerComponent` / `ComponentPartComponent` calls `ClassFactory.GetRegistrationAsync(BaseDashboardPart, driverClass)`. The generated lazy config resolves `'BaseDashboardPart::<DriverClass>'` and pulls in only that app's chunk.
+3. **Zero extra config for authors:** Decorate your widget with `@RegisterClass(BaseDashboardPart, 'MyAppSummaryWidget')` and export it from a lazy subpath module. `mj codegen manifest --lazy-config` automatically maps `'BaseDashboardPart::MyAppSummaryWidget'` to the chunk.
+
+---
+
 ## Adding a New Feature Module (Subpath)
 
 When creating an entirely new feature area (e.g., a "Reporting" dashboard):

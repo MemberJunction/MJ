@@ -46,6 +46,22 @@ export class WorkQueueOverviewComponent {
         return row.Error !== null || (row.Stats !== null && NeedsAttention({ DeadLettered: row.Stats.DeadLettered, BlockedKeys: row.Stats.BlockedKeys }));
     }
 
+    public get TotalPending(): number {
+        return this.Rows.reduce((sum, row) => sum + (row.Stats?.Pending ?? 0), 0);
+    }
+
+    public get TotalInFlight(): number {
+        return this.Rows.reduce((sum, row) => sum + (row.Stats?.InFlight ?? 0), 0);
+    }
+
+    public get TotalDeadLettered(): number {
+        return this.Rows.reduce((sum, row) => sum + (row.Stats?.DeadLettered ?? 0), 0);
+    }
+
+    public get TotalBlockedKeys(): number {
+        return this.Rows.reduce((sum, row) => sum + (row.Stats?.BlockedKeys ?? 0), 0);
+    }
+
     public Age(seconds: number | null | undefined): string {
         return FormatAge(seconds);
     }

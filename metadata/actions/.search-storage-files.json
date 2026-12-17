@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Search Storage Files",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Searches for files across configured storage providers using native search APIs. Supports Google Drive, SharePoint, Dropbox, and Box with content search, file type filtering, date ranges, and path restrictions.",
       "DriverClass": "Search Storage Files",
       "Type": "Custom",
@@ -359,8 +362,8 @@
       "ID": "B5E3083E-D6B3-42C8-A6AA-25B8E603DF69"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:09:12.975Z",
-      "checksum": "fe45f5b19431fc42e9889702dd10aab9a1abd454d1475a606777bd07515ce484"
+      "lastModified": "2026-12-10T03:03:53.227Z",
+      "checksum": "773777a3b0e6118752179c289bb306879533df83ba52a38619351aaf5b886020"
     }
   }
 ]

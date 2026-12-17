@@ -8,6 +8,9 @@ import {
   FormToolbarActionLifecycleContext,
   RegisterFormToolbarAction,
 } from '../toolbar/base-form-toolbar-action';
+import type { BaseFormComponent } from '../base-form-component';
+import type { FormPanelSlot } from '../panel-slot/base-form-panel';
+import type { FormContext } from '../types/form-types';
 import { FormChromeCoordinator } from '../chrome/form-chrome-coordinator.service';
 
 /** Child stubs, copied from record-form-container.component.dom.test.ts: every input the template binds. */
@@ -18,6 +21,7 @@ class ToolbarStub {
   @Input() ListCount = 0; @Input() TagCount = 0; @Input() LinksOpen = false; @Input() LinkCount = 0; @Input() CommentsOpen = false; @Input() CommentCount = 0; @Input() ConflictCount = 0; @Input() AttachmentCount = 0; @Input() AttachmentsAvailable = false; @Input() IsAttachmentsPanelOpen = false; @Input() VersionCount = 0; @Input() EntityInfo: unknown; @Input() Config: unknown;
   @Input() IsSaving = false; @Input() IsRefreshing = false; @Input() VisibleSectionCount = 0; @Input() TotalSectionCount = 0; @Input() ExpandedSectionCount = 0;
   @Input() SearchFilter = ''; @Input() ShowEmptyFields = false; @Input() WidthMode = ''; @Input() HasCustomSectionOrder = false;
+  @Input() HideEmptySections = true; @Input() HideableEmptyCount = 0;
   @Input() Variants: unknown; @Input() CurrentVariantID: unknown; @Input() FormModeSwitch: unknown;
   @Input() RegisteredItems: unknown; @Input() ItemOverrides: unknown; @Input() FormComponent: unknown;
   @Input() ChromeLayout = 'accordion';
@@ -30,6 +34,8 @@ class ToolbarStub {
   @Output() CancelRequested = new EventEmitter<void>();
   @Output() DeleteRequested = new EventEmitter<void>();
   @Output() ToolbarItemClick = new EventEmitter<unknown>();
+  @Output() HideEmptySectionsChange = new EventEmitter<boolean>();
+  @Output() ResetViewRequested = new EventEmitter<void>();
 }
 @Component({ standalone: true, selector: 'mj-section-manager', template: '' })
 class SectionManagerStub {
@@ -55,7 +61,7 @@ class PanelManagerStub {
   @Output() FormChosen = new EventEmitter<string | null>();
 }
 @Component({ standalone: true, selector: 'mj-form-panel-slot', template: '' })
-class PanelSlotStub { @Input() Entity: unknown; @Input() Record: unknown; @Input() FormComponent: unknown; }
+class PanelSlotStub { @Input() Entity = ''; @Input() Slot: FormPanelSlot = 'after-fields'; @Input() Record: BaseEntity | null = null; @Input() FormComponent: BaseFormComponent | null = null; @Input() FormContext: FormContext | null | undefined; }
 @Component({ standalone: true, selector: 'mj-empty-state', template: '' })
 class EmptyStateStub { @Input() Message = ''; }
 @Component({ standalone: true, selector: 'mj-isa-related-panel', template: '' })

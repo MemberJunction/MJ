@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
     BaseEntity,
     DatabaseProviderBase,
@@ -60,6 +60,7 @@ class TestTransactionGroup extends TransactionGroupBase {
 class EnlistmentTestProvider extends DatabaseProviderBase {
     public EnlistSave = false;
     public FailDurableHook = false;
+    public SqlError: Error | null = null;
     public readonly Events: string[] = [];
     public ObservedPkInDurableHook: string | null = null;
     private txDepth = 0;
@@ -158,6 +159,9 @@ class EnlistmentTestProvider extends DatabaseProviderBase {
         _contextUser?: UserInfo,
     ): Promise<Array<T>> {
         this.Events.push(`sql:tx=${this.txDepth}`);
+        if (this.SqlError) {
+            throw this.SqlError;
+        }
         const row: Record<string, string> = { ID: 'db-generated-id-99', Name: 'Saved Order' };
         return [row as T];
     }
@@ -233,6 +237,21 @@ describe('DatabaseProviderBase durable after-save transactional enlistment', () 
             'inline-after-save:tx=0',
         ]);
         expect(provider.ObservedPkInDurableHook).toBe('ID|db-generated-id-99');
+    });
+
+    it('hands a failed save SQL call to logSaveFailure, which keeps a duplicate key out of the log as a batch (#7316)', async () => {
+        const provider = new EnlistmentTestProvider();
+        const failure = new Error('Violation of UNIQUE KEY constraint');
+        provider.SqlError = failure;
+        const logSaveFailure = vi
+            .spyOn(provider as unknown as { logSaveFailure(e: unknown, entity: BaseEntity): void }, 'logSaveFailure')
+            .mockImplementation(() => undefined);
+        const user = new UserInfo(provider, { ID: 'u1', Name: 'Admin', Email: 'admin@example.com', UserRoles: [] });
+        const entity = createFakeNewEntity(provider);
+
+        await expect(provider.Save(entity, user, new EntitySaveOptions())).rejects.toBe(failure);
+        expect(logSaveFailure).toHaveBeenCalledTimes(1);
+        expect(logSaveFailure).toHaveBeenCalledWith(failure, entity);
     });
 
     it('rolls back the entity transaction when OnDurableAfterSaveExecute throws', async () => {

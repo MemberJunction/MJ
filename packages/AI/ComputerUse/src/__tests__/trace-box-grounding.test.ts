@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ResolveElementByBox, IsRecordableRun, RecordTrace } from '../engine/trace.js';
+import { ResolveElementByBox, ResolveClickedElement, ResolveElementAtPoint, ResolveElementForClick, IsRecordableRun, RecordTrace } from '../engine/trace.js';
 import { ComputerUseResult } from '../types/results.js';
 import { StepRecord, JudgeVerdict } from '../types/judge.js';
 import {
@@ -8,6 +8,8 @@ import {
     BrowserAction,
     ClickAction,
     TypeAction,
+    ClickElementAction,
+    NavigateAction,
     InteractiveElement,
 } from '../types/browser.js';
 
@@ -199,5 +201,148 @@ describe('recordTrace — the region an element lives in', () => {
         const trace = RecordTrace({ result, testId: 'T1', goal: 'g', recordedAt: RECORDED_AT });
 
         expect(trace.Steps[0].Action.Target?.Scope).toBeUndefined();
+    });
+});
+
+describe('ResolveClickedElement — the element under the click point', () => {
+    it('finds a text field that is smaller than the box the model drew around it', () => {
+        const composer = element(7, 'textbox', 'Message', '#composer', box(260, 750, 700, 800));
+        const click = coordinateClick(box(188, 694, 811, 852));
+        expect(ResolveClickedElement(click, [composer])?.Name).toBe('Message');
+    });
+
+    it('finds the element under a click that has a point and no box', () => {
+        const remove = element(9, 'button', 'Delete', '#del', box(480, 530, 520, 560));
+        const click = Object.assign(new ClickAction(), { X: 500, Y: 545 });
+        expect(ResolveClickedElement(click, [remove])?.Name).toBe('Delete');
+    });
+
+    it('does not take a large row for a click on a small control in it', () => {
+        const row = element(5, 'row', 'A2AServer', '#row', box(100, 560, 1100, 620));
+        const click = coordinateClick(box(498, 575, 518, 600));
+        expect(ResolveClickedElement(click, [row])).toBeUndefined();
+    });
+
+    it('takes the smallest element when the click point is in more than one', () => {
+        const card = element(5, 'button', 'Card', '#card', box(440, 360, 500, 410));
+        const arrow = element(6, 'button', 'Expand', '#arrow', box(446, 370, 470, 404));
+        const click = coordinateClick(box(448, 372, 468, 402));
+        expect(ResolveClickedElement(click, [card, arrow])?.Name).toBe('Expand');
+    });
+});
+
+describe('ResolveClickedElement — the element on top at the click point', () => {
+    const behind = element(5, 'button', 'View category: Utilities', 'xpath=/html/body[1]/main[1]/button[3]', box(440, 360, 500, 400));
+    const click = coordinateClick(box(455, 370, 485, 390));
+
+    it('does not take an element that a popover covers', () => {
+        expect(ResolveClickedElement(click, [behind], 'xpath=/html/body[1]/div[2]/label[1]/input[1]')).toBeUndefined();
+    });
+
+    it('takes the element when the top element is the element or is inside it', () => {
+        expect(ResolveClickedElement(click, [behind], 'xpath=/html/body[1]/main[1]/button[3]')?.Index).toBe(5);
+        expect(ResolveClickedElement(click, [behind], 'xpath=/html/body[1]/main[1]/button[3]/span[1]')?.Index).toBe(5);
+        expect(ResolveClickedElement(click, [behind], 'xpath=/html/body[1]/main[1]/button[31]')).toBeUndefined();
+    });
+
+    it('refuses to record a run whose position click was on a covered element', () => {
+        const s = completedStep(click, [behind]);
+        s.ActionResults[0].HitSelector = 'xpath=/html/body[1]/div[2]/label[1]/input[1]';
+        expect(IsRecordableRun(completedResult([s])).recordable).toBe(false);
+    });
+
+    it('records the element when the top element is inside it', () => {
+        const s = completedStep(click, [behind]);
+        s.ActionResults[0].HitSelector = 'xpath=/html/body[1]/main[1]/button[3]/span[1]';
+        const result = completedResult([s]);
+        expect(IsRecordableRun(result).recordable).toBe(true);
+        const trace = RecordTrace({ result, testId: 'T1', goal: 'g', recordedAt: RECORDED_AT });
+        expect(trace.Steps[0].Action.Target?.Name).toBe('View category: Utilities');
+    });
+});
+
+describe('a type action with no element, after a click that gave the focus', () => {
+    const field = element(7, 'textbox', 'Message', '#composer', box(260, 750, 700, 800));
+    const typed = (): TypeAction => Object.assign(new TypeAction(), { Text: 'hello' });
+
+    it('is recorded as typing into the element that has the focus', () => {
+        const click = Object.assign(new ClickElementAction(), { Index: 7 });
+        const s = completedStep(click, [field]);
+        s.ActionResults.push(ok(typed()));
+        const result = completedResult([s]);
+
+        expect(IsRecordableRun(result).recordable).toBe(true);
+        const trace = RecordTrace({ result, testId: 'T1', goal: 'g', recordedAt: RECORDED_AT });
+        expect(trace.Steps.map(st => st.Action.Method)).toEqual(['click', 'type']);
+        expect(trace.Steps[1].Action).toMatchObject({ Text: 'hello' });
+        expect(trace.Steps[1].Action.Target).toBeUndefined();
+    });
+
+    it('is still refused when no click came before it', () => {
+        const result = completedResult([completedStep(typed(), [field])]);
+        expect(IsRecordableRun(result).recordable).toBe(false);
+    });
+
+    it('is still refused when a navigation came between the click and the typing', () => {
+        const click = Object.assign(new ClickElementAction(), { Index: 7 });
+        const s = completedStep(click, [field]);
+        s.ActionResults.push(ok(Object.assign(new NavigateAction(), { Url: 'http://localhost:4200/app/x' })), ok(typed()));
+        expect(IsRecordableRun(completedResult([s])).recordable).toBe(false);
+    });
+});
+
+describe('live element-at-point & point-in-box grounding for coordinate clicks', () => {
+    it('accepts and records a coordinate click grounded via ActionExecutionResult.GroundedElement', () => {
+        const click = new ClickAction();
+        click.X = 110;
+        click.Y = 260;
+
+        const grounded = element(-1, 'treeitem', 'Members', 'xpath=/html/body[1]/nav[1]/div[3]', box(20, 245, 220, 275));
+        grounded.Scope = 'navigation:Record Types';
+
+        const actionRes = ok(click);
+        actionRes.GroundedElement = grounded;
+
+        const step = new StepRecord();
+        step.StepNumber = 5;
+        step.ActionResults = [actionRes];
+        step.InteractiveElements = []; // Absent from pre-step snapshot — grounded at click time!
+        step.Url = 'http://localhost:4200/app/data-explorer/Data';
+        step.UrlAfter = 'http://localhost:4200/app/data-explorer/Data/Members';
+
+        const run = completedResult([step]);
+        expect(IsRecordableRun(run).recordable).toBe(true);
+
+        const trace = RecordTrace({ result: run, testId: 'T006', goal: 'Open Members', recordedAt: RECORDED_AT });
+        expect(trace.Steps).toHaveLength(1);
+        expect(trace.Steps[0].Action.Target?.Selector).toBe('xpath=/html/body[1]/nav[1]/div[3]');
+        expect(trace.Steps[0].Action.Target?.Role).toBe('treeitem');
+        expect(trace.Steps[0].Action.Target?.Name).toBe('Members');
+        expect(trace.Steps[0].Action.Target?.Scope).toBe('navigation:Record Types');
+    });
+
+    it('falls back to point-in-box containment against extracted interactive elements when click has no BoundingBox', () => {
+        const outer = element(1, 'navigation', 'Sidebar', 'xpath=/html/body[1]/nav[1]', box(0, 0, 260, 720));
+        const item = element(2, 'treeitem', 'Members', 'xpath=/html/body[1]/nav[1]/div[2]', box(12, 240, 240, 272));
+
+        const click = new ClickAction();
+        click.X = 80;
+        click.Y = 255;
+
+        expect(ResolveElementAtPoint(80, 255, [outer, item])?.Name).toBe('Members');
+        expect(ResolveElementForClick(click, [outer, item])?.Selector).toBe('xpath=/html/body[1]/nav[1]/div[2]');
+
+        const run = completedResult([completedStep(click, [outer, item])]);
+        expect(IsRecordableRun(run).recordable).toBe(true);
+    });
+
+    it('still refuses a coordinate click in empty space inside a generic navigation container', () => {
+        const nav = element(1, 'navigation', 'Sidebar', 'xpath=/html/body[1]/nav[1]', box(0, 0, 260, 720));
+        const click = new ClickAction();
+        click.X = 80;
+        click.Y = 650;
+
+        expect(ResolveElementAtPoint(80, 650, [nav])).toBeUndefined();
+        expect(IsRecordableRun(completedResult([completedStep(click, [nav])])).recordable).toBe(false);
     });
 });

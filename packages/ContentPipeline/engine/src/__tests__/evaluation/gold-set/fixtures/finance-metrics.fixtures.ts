@@ -1,0 +1,306 @@
+import type { GoldDocumentFixture } from '../../../evaluation/gold-set/GoldSetTypes.js';
+
+export const FINANCE_METRICS_FIXTURES: readonly GoldDocumentFixture[] = [
+    {
+        DocumentID: 'doc-04-arr-and-revenue-recognition',
+        Title: 'SaaS Revenue Metrics — ARR, NRR & Revenue Recognition',
+        Domain: 'Finance & Metrics',
+        ContentSourceID: 'src-fpna-manual',
+        ContentSourceName: 'FP&A Metric Definitions',
+        AuthorityTier: 'ExecutiveSOP',
+        Chunks: [
+            {
+                ChunkID: 'doc-04-chunk-1',
+                HeadingPath: 'Revenue Accounting > Annual Recurring Revenue',
+                Text: 'Annual Recurring Revenue (ARR) measures annualized recurring subscription contract value excluding one-time onboarding fees.',
+                Tags: ['Annual Recurring Revenue', 'ARR'],
+                AuthorityTier: 'ExecutiveSOP',
+                Sequence: 1,
+            },
+            {
+                ChunkID: 'doc-04-chunk-2',
+                HeadingPath: 'Revenue Accounting > Net Revenue Retention',
+                Text: 'Net Revenue Retention (NRR) divides ending ARR from the prior-year cohort (including expansions minus contractions and churn) by starting ARR.',
+                Tags: ['Net Revenue Retention'],
+                AuthorityTier: 'ExecutiveSOP',
+                Sequence: 2,
+            },
+            {
+                ChunkID: 'doc-04-chunk-3',
+                HeadingPath: 'Revenue Accounting > Revenue Recognition Process',
+                Text: 'Step 1: Verify executed order form. Step 2: Amortize subscription revenue ratably over the service term.',
+                Tags: ['Revenue Recognition Process'],
+                AuthorityTier: 'ExecutiveSOP',
+                Sequence: 3,
+            },
+        ],
+        GroundingTargets: [
+            {
+                EntityName: 'MJ: Queries',
+                RecordID: 'qry-arr-summary',
+                Name: 'Query: Annual Recurring Revenue Summary',
+                Description: 'Computes Annual Recurring Revenue by fiscal period',
+                SynonymsOrKeywords: ['Annual Recurring Revenue', 'ARR'],
+            },
+            {
+                EntityName: 'MJ: Queries',
+                RecordID: 'qry-nrr-cohort',
+                Name: 'Query: Net Revenue Retention Cohort',
+                Description: 'Computes Net Revenue Retention rate across subscription cohorts',
+                SynonymsOrKeywords: ['Net Revenue Retention', 'NRR'],
+            },
+        ],
+        Concepts: [
+            {
+                CanonicalName: 'Revenue Accounting',
+                ConceptType: 'Domain',
+                Synonyms: ['RevRec Domain'],
+                AuthorityTier: 'ExecutiveSOP',
+            },
+            {
+                CanonicalName: 'Annual Recurring Revenue',
+                ConceptType: 'Metric',
+                Synonyms: ['ARR', 'Annualized Recurring Revenue'],
+                AuthorityTier: 'ExecutiveSOP',
+            },
+            {
+                CanonicalName: 'Net Revenue Retention',
+                ConceptType: 'Metric',
+                Synonyms: ['NRR', 'Net Dollar Retention'],
+                AuthorityTier: 'ExecutiveSOP',
+            },
+            {
+                CanonicalName: 'Revenue Recognition Process',
+                ConceptType: 'Process',
+                Synonyms: ['ASC 606 Recognition'],
+                AuthorityTier: 'ExecutiveSOP',
+            },
+        ],
+        Edges: [
+            {
+                SourceName: 'Revenue Accounting',
+                EdgeTypeName: 'BroaderThan',
+                TargetName: 'Annual Recurring Revenue',
+            },
+            {
+                SourceName: 'Revenue Accounting',
+                EdgeTypeName: 'BroaderThan',
+                TargetName: 'Net Revenue Retention',
+            },
+            {
+                SourceName: 'Query: Annual Recurring Revenue Summary',
+                EdgeTypeName: 'Measures',
+                TargetName: 'Annual Recurring Revenue',
+            },
+            {
+                SourceName: 'Query: Net Revenue Retention Cohort',
+                EdgeTypeName: 'Measures',
+                TargetName: 'Net Revenue Retention',
+            },
+            {
+                SourceName: 'Net Revenue Retention',
+                EdgeTypeName: 'DependsOn',
+                TargetName: 'Annual Recurring Revenue',
+            },
+        ],
+    },
+    {
+        DocumentID: 'doc-05-accounts-receivable-aging',
+        Title: 'Accounts Receivable Aging & Credit Hold SOP',
+        Domain: 'Finance & Metrics',
+        ContentSourceID: 'src-collections-sop',
+        ContentSourceName: 'Billing & Collections Handbook',
+        AuthorityTier: 'DepartmentPractice',
+        Chunks: [
+            {
+                ChunkID: 'doc-05-chunk-1',
+                HeadingPath: 'Billing Operations > Open Accounts Receivable',
+                Text: 'Open Accounts Receivable (Open AR) tracks unpaid customer invoices excluding disputed credit memos.',
+                Tags: ['Open Accounts Receivable', 'Open AR'],
+                AuthorityTier: 'DepartmentPractice',
+                Sequence: 1,
+            },
+            {
+                ChunkID: 'doc-05-chunk-2',
+                HeadingPath: 'Billing Operations > Days Sales Outstanding',
+                Text: 'Days Sales Outstanding (DSO) equals Open Accounts Receivable divided by average daily credit sales over a 90-day trailing window.',
+                Tags: ['Days Sales Outstanding'],
+                AuthorityTier: 'DepartmentPractice',
+                Sequence: 2,
+            },
+            {
+                ChunkID: 'doc-05-chunk-3',
+                HeadingPath: 'Billing Operations > Credit Hold Threshold',
+                Text: 'Accounts with invoices more than 45 days past due trigger the mandatory Credit Hold Threshold unless waived by Finance.',
+                Tags: ['Credit Hold Threshold'],
+                AuthorityTier: 'DepartmentPractice',
+                Sequence: 3,
+            },
+        ],
+        GroundingTargets: [
+            {
+                EntityName: 'MJ: Entities',
+                RecordID: 'ent-invoices',
+                Name: 'Invoices',
+                Description: 'Stores customer invoices and Open Accounts Receivable balances',
+                SynonymsOrKeywords: ['Open Accounts Receivable', 'Open AR'],
+            },
+            {
+                EntityName: 'MJ: Queries',
+                RecordID: 'qry-dso-kpi',
+                Name: 'Query: Trailing 90d DSO Metric',
+                Description: 'Computes Days Sales Outstanding KPI',
+                SynonymsOrKeywords: ['Days Sales Outstanding', 'DSO'],
+            },
+        ],
+        Concepts: [
+            {
+                CanonicalName: 'Billing Operations',
+                ConceptType: 'Domain',
+                Synonyms: ['AR Operations'],
+                AuthorityTier: 'DepartmentPractice',
+            },
+            {
+                CanonicalName: 'Open Accounts Receivable',
+                ConceptType: 'Metric',
+                Synonyms: ['Open AR', 'Outstanding Receivables'],
+                AuthorityTier: 'DepartmentPractice',
+            },
+            {
+                CanonicalName: 'Days Sales Outstanding',
+                ConceptType: 'Metric',
+                Synonyms: ['DSO', 'Collection Days'],
+                AuthorityTier: 'DepartmentPractice',
+            },
+            {
+                CanonicalName: 'Credit Hold Threshold',
+                ConceptType: 'Policy',
+                Synonyms: ['AR Hold Policy'],
+                AuthorityTier: 'DepartmentPractice',
+            },
+        ],
+        Edges: [
+            {
+                SourceName: 'Billing Operations',
+                EdgeTypeName: 'BroaderThan',
+                TargetName: 'Open Accounts Receivable',
+            },
+            {
+                SourceName: 'Invoices',
+                EdgeTypeName: 'Describes',
+                TargetName: 'Open Accounts Receivable',
+            },
+            {
+                SourceName: 'Query: Trailing 90d DSO Metric',
+                EdgeTypeName: 'Measures',
+                TargetName: 'Days Sales Outstanding',
+            },
+            {
+                SourceName: 'Days Sales Outstanding',
+                EdgeTypeName: 'DependsOn',
+                TargetName: 'Open Accounts Receivable',
+            },
+            {
+                SourceName: 'Credit Hold Threshold',
+                EdgeTypeName: 'Governs',
+                TargetName: 'Open Accounts Receivable',
+            },
+        ],
+    },
+    {
+        DocumentID: 'doc-06-procurement-vendor-budget',
+        Title: 'Procurement Controls — Purchase Orders & Three-Way Match',
+        Domain: 'Finance & Metrics',
+        ContentSourceID: 'src-procurement-policy',
+        ContentSourceName: 'Procurement Policy Guide',
+        AuthorityTier: 'BoardPolicy',
+        Chunks: [
+            {
+                ChunkID: 'doc-06-chunk-1',
+                HeadingPath: 'Procurement > Purchase Order Threshold',
+                Text: 'Any vendor commitment above the $10,000 Purchase Order Threshold requires an approved requisition before contract signature.',
+                Tags: ['Purchase Order Threshold'],
+                AuthorityTier: 'BoardPolicy',
+                Sequence: 1,
+            },
+            {
+                ChunkID: 'doc-06-chunk-2',
+                HeadingPath: 'Procurement > Three-Way Match Process',
+                Text: 'Step 1: Match purchase order. Step 2: Confirm receiving report and vendor invoice totals prior to payment release.',
+                Tags: ['Three-Way Match Process'],
+                AuthorityTier: 'BoardPolicy',
+                Sequence: 2,
+            },
+            {
+                ChunkID: 'doc-06-chunk-3',
+                HeadingPath: 'Procurement > Chief Financial Officer',
+                Text: 'The Chief Financial Officer holds final budget variance sign-off authority for unbudgeted capital commitments.',
+                Tags: ['Chief Financial Officer'],
+                AuthorityTier: 'BoardPolicy',
+                Sequence: 3,
+            },
+        ],
+        GroundingTargets: [
+            {
+                EntityName: 'MJ: Actions',
+                RecordID: 'act-three-way-match',
+                Name: 'Action: Execute Three-Way Match',
+                Description: 'Validates PO, receipt, and invoice in Three-Way Match Process',
+                SynonymsOrKeywords: ['Three-Way Match Process'],
+            },
+        ],
+        Concepts: [
+            {
+                CanonicalName: 'Procurement',
+                ConceptType: 'Domain',
+                Synonyms: ['Purchasing'],
+                AuthorityTier: 'BoardPolicy',
+            },
+            {
+                CanonicalName: 'Purchase Order Threshold',
+                ConceptType: 'Policy',
+                Synonyms: ['PO Threshold', 'Requisition Cap'],
+                AuthorityTier: 'BoardPolicy',
+            },
+            {
+                CanonicalName: 'Three-Way Match Process',
+                ConceptType: 'Process',
+                Synonyms: ['3-Way Match'],
+                AuthorityTier: 'BoardPolicy',
+            },
+            {
+                CanonicalName: 'Chief Financial Officer',
+                ConceptType: 'Role',
+                Synonyms: ['CFO'],
+                AuthorityTier: 'BoardPolicy',
+            },
+        ],
+        Edges: [
+            {
+                SourceName: 'Procurement',
+                EdgeTypeName: 'BroaderThan',
+                TargetName: 'Purchase Order Threshold',
+            },
+            {
+                SourceName: 'Procurement',
+                EdgeTypeName: 'BroaderThan',
+                TargetName: 'Three-Way Match Process',
+            },
+            {
+                SourceName: 'Action: Execute Three-Way Match',
+                EdgeTypeName: 'Implements',
+                TargetName: 'Three-Way Match Process',
+            },
+            {
+                SourceName: 'Chief Financial Officer',
+                EdgeTypeName: 'Governs',
+                TargetName: 'Purchase Order Threshold',
+            },
+            {
+                SourceName: 'Three-Way Match Process',
+                EdgeTypeName: 'DependsOn',
+                TargetName: 'Purchase Order Threshold',
+            },
+        ],
+    },
+];

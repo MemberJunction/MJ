@@ -54,10 +54,15 @@ describe('chat-area ReadOnly template contract', () => {
   });
 
   it('the mode picker is hidden when EffectiveReadOnly and the agent picker is disabled', () => {
-    expect(html).toContain(
-      '@if (!overlayMode && showAgentModePicker && ModePickerTargetAgentId && !EffectiveReadOnly)'
+    const messageInputHtml = readFileSync(
+      resolve(__dirname, '../lib/components/message/message-input.component.html'),
+      'utf8'
     );
-    expect(html).toContain('[Disabled]="EffectiveReadOnly"');
+    expect(html).toContain('!overlayMode && showAgentModePicker && !EffectiveReadOnly');
+    expect(html).toContain('[ReadOnly]="EffectiveReadOnly"');
+    expect(messageInputHtml).toContain('<mj-conversation-agent-picker');
+    expect(messageInputHtml).toContain('[Disabled]="ReadOnly"');
+    expect(messageInputHtml).toContain('@if (ShowComposerModePicker)');
   });
 
   it("the pins panel's AllowUnpin binding follows EffectiveReadOnly", () => {

@@ -9,10 +9,11 @@ import {
     inject
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { RunView, UserRoleInfo } from '@memberjunction/core';
+import { LogError, RunView, UserRoleInfo } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import {
     CONVERSATIONS_FORK_AUTHORIZATION,
+    MessagingAppEngine,
     MJThemeEntity,
     MJUserNotificationPreferenceEntity,
     UserInfoEngine
@@ -26,10 +27,17 @@ import { UserHoldsAuthorization } from '@memberjunction/ng-conversations';
 import { IsOmnibarAvailable, IsOmnibarEnabledForUser, OMNIBAR_USER_SETTING_KEY } from '../omnibar/omnibar-user-setting';
 import { GetOmnibarShortcutLabel } from '../omnibar/omnibar-shortcut';
 import { IsForkingOnForUser, SaveForkingForUser } from './forking-setting';
+import {
+    ApplyChannelSwitch,
+    ComputeChannelStates,
+    ProfileNotificationChannelKey,
+    SetPreferenceDefaults,
+    SubmitPreferenceSaves
+} from './notification-channels';
 import { Subscription } from 'rxjs';
 
 interface NotificationChannel {
-    key: 'InApp' | 'Email' | 'SMS';
+    key: ProfileNotificationChannelKey;
     label: string;
     icon: string;
     enabled: boolean;
@@ -199,7 +207,7 @@ type ProfilePanel = 'none' | 'photo' | 'theme';
                     </div>
                 } @else {
                     <div class="mj-profile__channels">
-                        @for (ch of Channels; track ch.key) {
+                        @for (ch of VisibleChannels; track ch.key) {
                             <button type="button"
                                     class="mj-profile__channel"
                                     [class.mj-profile__channel--on]="ch.enabled"
@@ -703,11 +711,12 @@ img.mj-profile__avatar { background: var(--mj-bg-surface-card); }
     border-color: var(--mj-brand-primary);
 }
 .mj-profile__btn--primary:hover {
-    background: color-mix(in srgb, var(--mj-brand-primary) 88%, black);
-    border-color: color-mix(in srgb, var(--mj-brand-primary) 88%, black);
+    background: var(--mj-brand-primary-hover);
+    border-color: var(--mj-brand-primary-hover);
 }
 .mj-profile__btn--danger {
-    color: var(--mj-status-error);
+    /* -error-text, not the 500 fill: as text on the surface the fill is 3.76:1 (MJ#3372). */
+    color: var(--mj-status-error-text);
     border-color: color-mix(in srgb, var(--mj-status-error) 30%, var(--mj-border-default));
 }
 .mj-profile__btn--danger:hover {
@@ -886,8 +895,16 @@ export class ProfileDialogComponent extends BaseAngularComponent implements OnIn
     public Channels: NotificationChannel[] = [
         { key: 'InApp', label: 'In-app',  icon: 'fa-solid fa-bell',     enabled: false, saving: false },
         { key: 'Email', label: 'Email',   icon: 'fa-solid fa-envelope', enabled: false, saving: false },
-        { key: 'SMS',   label: 'SMS',     icon: 'fa-solid fa-mobile',   enabled: false, saving: false }
+        { key: 'SMS',   label: 'SMS',     icon: 'fa-solid fa-mobile',   enabled: false, saving: false },
+        { key: 'Messaging', label: 'Chat Apps', icon: 'fa-solid fa-comments', enabled: false, saving: false }
     ];
+    /** True when the server sends notifications with a chat app, so the Chat Apps switch shows. */
+    public ChatAppsAvailable = false;
+
+    /** The channel switches to show: Chat Apps only when the server has a chat app. */
+    public get VisibleChannels(): NotificationChannel[] {
+        return this.Channels.filter(ch => ch.key !== 'Messaging' || this.ChatAppsAvailable);
+    }
     public UnreadCount = 0;
 
     // Omnibar per-user opt-in (shown only when the instance makes it available)
@@ -942,6 +959,7 @@ export class ProfileDialogComponent extends BaseAngularComponent implements OnIn
         this.populateIdentity();
         this.populateThemeOptions();
         this.loadNotifications();
+        this.loadChatAppsAvailable();
         this.OmnibarAvailable = IsOmnibarAvailable();
         this.OmnibarEnabled = IsOmnibarEnabledForUser();
         this.ForkingAvailable = UserHoldsAuthorization(this.ProviderToUse.CurrentUser, CONVERSATIONS_FORK_AUTHORIZATION, this.ProviderToUse);
@@ -1019,7 +1037,7 @@ export class ProfileDialogComponent extends BaseAngularComponent implements OnIn
             const ids = this.themeService.GetStarredThemeIds();
             if (ids.length) {
                 const idList = ids.map((id) => `'${id.replace(/'/g, "''")}'`).join(', ');
-                const rv = new RunView();
+                const rv = RunView.FromMetadataProvider(this.ProviderToUse);
                 const result = await rv.RunView<MJThemeEntity>({
                     EntityName: 'MJ: Themes',
                     ExtraFilter: `ID IN (${idList}) AND Status = 'Active'`,
@@ -1128,6 +1146,7 @@ export class ProfileDialogComponent extends BaseAngularComponent implements OnIn
             const transGroup = await provider.CreateTransactionGroup();
             const types = UserInfoEngine.Instance.NotificationTypes;
             const preferences = UserInfoEngine.Instance.NotificationPreferences;
+            const toSave: MJUserNotificationPreferenceEntity[] = [];
 
             for (const type of types) {
                 if (type.AllowUserPreference === false) continue;
@@ -1139,21 +1158,15 @@ export class ProfileDialogComponent extends BaseAngularComponent implements OnIn
                     );
                     pref.UserID = currentUser.ID;
                     pref.NotificationTypeID = type.ID;
-                    pref.InAppEnabled = type.DefaultInApp ?? true;
-                    pref.EmailEnabled = type.DefaultEmail ?? false;
-                    pref.SMSEnabled = type.DefaultSMS ?? false;
+                    SetPreferenceDefaults(pref, type);
                 }
 
-                if (channel.key === 'InApp') pref.InAppEnabled = newState;
-                else if (channel.key === 'Email') pref.EmailEnabled = newState;
-                else pref.SMSEnabled = newState;
-
-                pref.Enabled = pref.InAppEnabled || pref.EmailEnabled || pref.SMSEnabled;
+                ApplyChannelSwitch(pref, channel.key, newState);
                 pref.TransactionGroup = transGroup;
-                pref.Save();
+                toSave.push(pref);
             }
 
-            const success = await transGroup.Submit();
+            const success = await SubmitPreferenceSaves(toSave, transGroup);
             if (success) {
                 channel.enabled = newState;
                 this.sharedService.CreateSimpleNotification(
@@ -1218,24 +1231,26 @@ export class ProfileDialogComponent extends BaseAngularComponent implements OnIn
             const preferences = UserInfoEngine.Instance.NotificationPreferences;
             const types = UserInfoEngine.Instance.NotificationTypes;
 
-            let inApp: boolean, email: boolean, sms: boolean;
-            if (preferences.length === 0 && types.length > 0) {
-                inApp = types.some(t => t.DefaultInApp ?? true);
-                email = types.some(t => t.DefaultEmail ?? false);
-                sms = types.some(t => t.DefaultSMS ?? false);
-            } else {
-                inApp = preferences.some(p => p.InAppEnabled);
-                email = preferences.some(p => p.EmailEnabled);
-                sms = preferences.some(p => p.SMSEnabled);
+            const states = ComputeChannelStates(preferences, types);
+            for (const channel of this.Channels) {
+                channel.enabled = states[channel.key];
             }
-
-            this.Channels[0].enabled = inApp;
-            this.Channels[1].enabled = email;
-            this.Channels[2].enabled = sms;
         } catch {
             // non-fatal; leave defaults
         } finally {
             this.LoadingNotifications = false;
+            this.cdr.markForCheck();
+        }
+    }
+
+    /** Checks whether at least one active MessagingApp is configured. Leaves Chat Apps hidden on error. */
+    private async loadChatAppsAvailable(): Promise<void> {
+        try {
+            await MessagingAppEngine.Instance.Config(false, undefined, this.ProviderToUse);
+            this.ChatAppsAvailable = MessagingAppEngine.Instance.HasActiveMessagingApp;
+        } catch (error: unknown) {
+            LogError(`Could not load messaging apps: ${error instanceof Error ? error.message : String(error)}`);
+        } finally {
             this.cdr.markForCheck();
         }
     }

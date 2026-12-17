@@ -178,6 +178,28 @@ export interface InstallOptions {
     /** Specific version to install (default: latest) */
     Version?: string;
     /**
+     * Arbitrary git ref (branch name such as `next`, tag name, or commit SHA) to install
+     * from instead of resolving a published semver release/tag. Mutually exclusive with
+     * `Version` and only valid for GitHub sources. Also tried for uninstalled dependencies
+     * unless `DepRef` is explicitly provided (falling back gracefully to published semver
+     * resolution if a dependency repository does not have that ref).
+     */
+    Ref?: string;
+    /**
+     * Optional git ref (branch name, tag name, or commit SHA) to try when resolving
+     * uninstalled transitive dependencies. Overrides `Ref` for dependencies; falls back
+     * gracefully to published semver resolution if a dependency repository does not have
+     * that ref.
+     */
+    DepRef?: string;
+    /**
+     * When true, inspect the active pnpm/yarn workspace and install any manifest package
+     * already present as a local workspace member using `workspace:*` (skipping npm
+     * registry preflight for those locally-present packages while still preflighting
+     * external packages). Also auto-enabled when running inside a joined `mj dev workspace`.
+     */
+    LocalWorkspace?: boolean;
+    /**
      * Path within the repository to the app's `mj-app.json` (and its `migrations`/`metadata`
      * directories). Defaults to the repo root. Enables multiple apps per repository
      * (e.g. `CRM/HubSpot`). When omitted, falls back to any subpath embedded in `Source`.
@@ -204,6 +226,22 @@ export interface InstallOptions {
      */
     DependenciesFromHead?: DependenciesFromHead;
     /**
+     * Run only the package step for the app and its dependencies: add the npm packages to the
+     * workspaces, run the package install, and write `mj.config.cjs` and `angular.json`. Opens no
+     * database connection and writes no Open App records, so it can run in a Docker build. Run the
+     * install again with {@link DatabaseOnly} once a database is available. Cannot be combined
+     * with {@link DatabaseOnly}.
+     */
+    PackagesOnly?: boolean;
+    /**
+     * Run only the database step for the app and its dependencies: create the schema, run the
+     * migrations, record the app, and run the post-install hooks and template-user step. Changes
+     * no package.json, lockfile, `mj.config.cjs` or `angular.json` and runs no package install.
+     * Expects the packages to be in place already (see {@link PackagesOnly}). Cannot be combined
+     * with {@link PackagesOnly}.
+     */
+    DatabaseOnly?: boolean;
+    /**
      * @internal Set by the orchestrator when installing the pre-resolved members
      * of a dependency graph in topological order — never set this directly. When
      * true, the engine skips dependency resolution and installs ONLY this app,
@@ -214,6 +252,12 @@ export interface InstallOptions {
      * convention as `RunViewParams._fromEngine`.
      */
     _skipDependencyResolution?: boolean;
+    /**
+     * @internal Pre-discovered set of local workspace package names passed from a top-level
+     * `InstallApp` call to its dependency installs so `pnpm ls` / `yarn workspaces list`
+     * only runs once per install chain.
+     */
+    _workspacePackageNames?: ReadonlySet<string>;
 }
 
 /**
@@ -229,7 +273,10 @@ export interface InstallOptions {
  * Adding a field here is the single place to wire passthrough semantics; the
  * orchestrator and any caller pick it up automatically.
  */
-export type PassthroughInstallOptions = Pick<InstallOptions, 'AllowDoubleUnderscoreSchema' | 'Verbose'>;
+export type PassthroughInstallOptions = Pick<
+    InstallOptions,
+    'AllowDoubleUnderscoreSchema' | 'Verbose' | 'LocalWorkspace' | '_workspacePackageNames' | 'PackagesOnly' | 'DatabaseOnly'
+>;
 
 /**
  * Options for the upgrade command.
@@ -310,6 +357,12 @@ export interface AppOperationResult {
     DurationSeconds: number;
     /** Summary of what changed */
     Summary?: string;
+    /** Entity names mutated by post-migration tasks or uninstall override restoration (for peer cache fan-out). */
+    MutatedEntityNames?: string[];
+    /** Final persisted app status when the operation settled (e.g. 'Active' or 'Disabled'). */
+    Status?: AppStatus;
+    /** True when package installation failed after package.json was updated, leaving the app Disabled. */
+    PackageInstallFailed?: boolean;
 }
 
 /**
@@ -378,4 +431,6 @@ export interface ResolvedDependency {
     InstalledVersion?: string;
     /** Version resolved from the declared range for a not-yet-installed dependency; undefined = no constraint (default branch) */
     ResolvedVersion?: string;
+    /** Git ref (branch, tag, or commit SHA) resolved for a not-yet-installed dependency when `--ref` / `--dep-ref` is used */
+    ResolvedRef?: string;
 }

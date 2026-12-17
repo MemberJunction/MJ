@@ -16,8 +16,12 @@ import { LoadDataSnapshotValues } from '../data/data-snapshot.js';
 import {
     BuildCheckRequest,
     BuildRenderBundle,
+    FormatRootCompositionAttributes,
     ResolveDeliverableFormats,
+    ResolveRenderParameters,
 } from '../render/bundle.js';
+import { ResolveVideoStudioSettings } from '../settings.js';
+import { VideoRenderError } from '../render/video-render-driver-base.js';
 import { VideoRenderEngine } from '../render/video-render-engine.js';
 import { VideoStudioAgentBase } from './video-studio-agent-base.js';
 
@@ -155,6 +159,7 @@ export class VideoStudioMotionEngineerAgent extends VideoStudioAgentBase {
 
         const contextUser = params.contextUser as UserInfo;
         const driver = VideoRenderEngine.Instance.Driver;
+        const settings = ResolveVideoStudioSettings(params.configurationId);
 
         let lastIssuesByFormat: Partial<Record<VideoFormat, CheckIssue[]>> = {};
         let lastFailingFormats: VideoFormat[] = [];
@@ -199,18 +204,52 @@ export class VideoStudioMotionEngineerAgent extends VideoStudioAgentBase {
                         fmt,
                         bundle,
                         loadedValues ?? {},
+                        settings,
                     );
-                    const checkResult = await driver.Check(
-                        checkRequest,
-                        params.cancellationToken,
-                    );
-                    const fmtIssues = Array.isArray(checkResult?.Issues)
-                        ? checkResult.Issues
-                        : [];
+                    let fmtIssues: CheckIssue[];
+                    let blockRender = false;
+                    try {
+                        const checkResult = await driver.Check(
+                            checkRequest,
+                            params.cancellationToken,
+                        );
+                        fmtIssues = Array.isArray(checkResult?.Issues)
+                            ? checkResult.Issues
+                            : [];
+                        blockRender = Boolean(checkResult?.BlockRender);
+                    } catch (checkErr) {
+                        if (
+                            checkErr instanceof VideoRenderError &&
+                            checkErr.Code === 'GEOMETRY_MISMATCH'
+                        ) {
+                            const { Quality, Fps, DurationSeconds } = ResolveRenderParameters(
+                                workingSpec,
+                                settings,
+                            );
+                            const expectedAttrs = FormatRootCompositionAttributes(
+                                fmt,
+                                Quality,
+                                Fps,
+                                DurationSeconds,
+                            );
+                            fmtIssues = [
+                                {
+                                    Category: 'Layout',
+                                    Severity: 'Error',
+                                    Code: 'GEOMETRY_MISMATCH',
+                                    File: bundle.EntryFile,
+                                    Message: `${checkErr.message} Set these exact attributes on the single root composition element for "${fmt}": ${expectedAttrs}.`,
+                                },
+                            ];
+                            blockRender = true;
+                        } else {
+                            throw checkErr;
+                        }
+                    }
                     issuesByFormat[fmt] = fmtIssues;
 
                     const hasError = fmtIssues.some((issue) => issue.Severity === 'Error');
-                    if (hasError || checkResult?.BlockRender) {
+                    if (hasError || blockRender) {
                         failingFormats.push(fmt);
                     }
                 }

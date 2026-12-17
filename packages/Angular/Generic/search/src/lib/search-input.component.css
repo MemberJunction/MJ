@@ -64,13 +64,13 @@
     color: var(--mj-text-primary);
 }
 
-.search-input-shortcut {
+kbd.search-input-shortcut {
     display: inline-block;
     padding: 0.12rem 0.45rem;
     border-radius: 4px;
     border: 1px solid var(--mj-border-default);
     background: var(--mj-bg-surface-sunken);
-    color: var(--mj-text-muted);
+    color: var(--mj-text-secondary);
     font-size: 0.7rem;
     font-family: inherit;
     flex-shrink: 0;

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { InferProcessor } from '../processors/InferProcessor';
 import { WriteBackProcessor } from '@memberjunction/record-set-processor';
 import { RecordRef, RecordProcessorContext } from '@memberjunction/record-set-processor-base';
-import { EntityInfo, UserInfo, IMetadataProvider, LogStatus } from '@memberjunction/core';
+import { EntityInfo, UserInfo, LogStatus } from '@memberjunction/core';
 import type * as CoreModule from '@memberjunction/core';
 import type * as AIPromptsModule from '@memberjunction/ai-prompts';
 import { KnowledgeHubMetadataEngine, MJFeatureValueCacheEntity } from '@memberjunction/core-entities';
@@ -10,6 +10,7 @@ import { DataFeatureSpec, FeaturePipelineVersionService, FeatureValueCacheServic
 import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import type { MJRecordProcessEntity } from '@memberjunction/core-entities';
 import { AIEngine } from '@memberjunction/aiengine';
+import { EntitiesOnlyProvider } from '@memberjunction/unit-testing';
 
 vi.mock('@memberjunction/aiengine', () => ({
     AIEngine: {
@@ -100,7 +101,7 @@ describe('InferProcessor dedup cache & two-phase execution', () => {
     const mockUser = { ID: 'u1' } as unknown as UserInfo;
     const context: RecordProcessorContext = {
         ContextUser: mockUser,
-        Provider: {} as unknown as IMetadataProvider,
+        Provider: new EntitiesOnlyProvider([]),
         RecordProcessID: 'rp-1',
         EntityID: 'ent-1',
         ProcessRunID: 'pr-1',

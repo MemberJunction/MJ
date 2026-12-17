@@ -119,6 +119,10 @@ export const DOMAIN_PROFILES: Readonly<Record<string, DomainProfile>> = {
     Summary: 'Install MemberJunction, or seed the Claude Code pack into a repo.',
     Runtime: { class: 'slow', typicalSeconds: 300, note: 'downloads a release, installs packages, runs migrations' },
   },
+  integrations: {
+    Summary: 'Manage and upgrade integration schemas and multi-instance connector configurations.',
+    Runtime: { class: 'moderate', typicalSeconds: 15, note: 'introspects integration metadata and generates reviewable upgrade SQL' },
+  },
   migrate: {
     Summary: 'Create, run, and convert Flyway migrations.',
     Runtime: { class: 'slow', typicalSeconds: 90, note: 'scales with the number of pending migrations' },
@@ -135,6 +139,10 @@ export const DOMAIN_PROFILES: Readonly<Record<string, DomainProfile>> = {
     Summary: 'Generate, validate, and export stored queries.',
     Runtime: { class: 'slow', typicalSeconds: 120, note: 'LLM-driven generation; validation alone is fast' },
   },
+  rls: {
+    Summary: 'Reconcile database-level Row-Level Security enforcement policies with metadata and config.',
+    Runtime: { class: 'moderate', typicalSeconds: 20, note: 'introspects live policies and applies or drops only drifted entities' },
+  },
   rubric: {
     Summary: 'List, show, diff, validate, and evaluate versioned scoring rubrics.',
     Runtime: { class: 'moderate', typicalSeconds: 20, note: 'validate is instant; evaluate invokes the configured evaluator' },
@@ -150,6 +158,10 @@ export const DOMAIN_PROFILES: Readonly<Record<string, DomainProfile>> = {
   standards: {
     Summary: 'List, adopt, and check the repo’s adopted MJ standards.',
     Runtime: { class: 'moderate', typicalSeconds: 20, note: 'a check scans changed files; --all scans the repo' },
+  },
+  teams: {
+    Summary: 'Make the Microsoft Teams app package for the MJ Teams bot.',
+    Runtime: { class: 'moderate', typicalSeconds: 15, note: 'dominated by MJ bootstrap; one agent query' },
   },
   test: {
     Summary: 'Run, list, compare, and validate MJ test suites.',

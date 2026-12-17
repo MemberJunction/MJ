@@ -14,7 +14,7 @@ import { Component, ChangeDetectorRef, OnDestroy, AfterViewInit, inject, ViewChi
 import { Subject } from 'rxjs';
 import { CompositeKey, Metadata, EntityFieldInfo } from '@memberjunction/core';
 import { ResourceData, UserInfoEngine, MJUserSettingEntity, KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDMap } from '@memberjunction/global';
+import { RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService, ActivityService } from '@memberjunction/ng-shared';
 import { GraphQLDataProvider, GraphQLAIClient } from '@memberjunction/graphql-dataprovider';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
@@ -148,11 +148,25 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
     // Lifecycle
     // ================================================================
 
+    private pendingSavedIdParam: string | null = null;
+
     async ngAfterViewInit(): Promise<void> {
         await this.loadEntityOptions();
         this.loadSavedVisualizations();
         this.restoreLastSession();
-        if (!this.Result && !this.ActiveSavedId && this.SavedVisualizations.length > 0) {
+        if (!this.Embedded) {
+            const savedParam = this.GetQueryParams()['saved']?.trim();
+            if (savedParam) {
+                this.pendingSavedIdParam = savedParam;
+            }
+        }
+        const matchedParam = this.pendingSavedIdParam
+            ? this.SavedVisualizations.find(s => UUIDsEqual(s.Id, this.pendingSavedIdParam!))
+            : undefined;
+        if (matchedParam) {
+            this.pendingSavedIdParam = null;
+            await this.OnSelectSaved(matchedParam);
+        } else if (!this.Result && !this.ActiveSavedId && this.SavedVisualizations.length > 0) {
             this.OnSelectSaved(this.SavedVisualizations[0]);
         }
         // When embedded in the Visualize host, the host owns agent context +
@@ -161,6 +175,17 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
             this.emitAgentContext();
             this.registerAgentTools();
             this.NotifyLoadComplete();
+        }
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        if (this.Embedded) return;
+        const savedId = params['saved']?.trim();
+        if (savedId && !UUIDsEqual(this.ActiveSavedId ?? '', savedId)) {
+            const match = this.SavedVisualizations.find(s => UUIDsEqual(s.Id, savedId));
+            if (match) {
+                void this.OnSelectSaved(match);
+            }
         }
     }
 
@@ -521,6 +546,9 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
         this.ScatterPlot?.CloseDetailPanel();
         this.ActiveSavedId = saved.Id;
         this.VisualizationTitle = saved.Name;
+        if (!this.Embedded) {
+            this.UpdateQueryParams({ saved: saved.Id });
+        }
 
         // Reconstruct config
         const config: ClusterConfig = {
@@ -954,7 +982,7 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
     }
 
     /**
-     * Auto-save the current session to localStorage so it can be restored
+     * Auto-save the current session via UserInfoEngine so it can be restored
      * when the user navigates away and comes back.
      */
     private saveLastSession(): void {
@@ -967,20 +995,23 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
                 Title: this.VisualizationTitle,
                 Viewport: this.ScatterPlot?.GetViewportTransform() ?? null,
             };
-            localStorage.setItem(buildEnvScopedKey(LAST_SESSION_BASE_KEY), JSON.stringify(session));
+            UserInfoEngine.Instance.SetSettingDebounced(
+                buildEnvScopedKey(LAST_SESSION_BASE_KEY),
+                JSON.stringify(session)
+            );
         } catch {
-            // localStorage quota exceeded or not available — non-critical
+            // UserInfoEngine not initialized yet — non-critical
         }
     }
 
     /**
-     * Restore the last session from localStorage if no saved visualization is active.
+     * Restore the last session from UserInfoEngine if no saved visualization is active.
      * This handles the "navigate away and come back" case.
      */
     private restoreLastSession(): void {
         if (this.Result || this.ActiveSavedId) return; // Already showing something
         try {
-            const raw = localStorage.getItem(buildEnvScopedKey(LAST_SESSION_BASE_KEY));
+            const raw = UserInfoEngine.Instance.GetSetting(buildEnvScopedKey(LAST_SESSION_BASE_KEY));
             if (!raw) return;
             const session = JSON.parse(raw) as {
                 Result: ClusterVisualizationResult;
@@ -1004,7 +1035,7 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
                 }, 50);
             }
         } catch {
-            localStorage.removeItem(buildEnvScopedKey(LAST_SESSION_BASE_KEY));
+            void UserInfoEngine.Instance.SetSetting(buildEnvScopedKey(LAST_SESSION_BASE_KEY), '');
         }
     }
 

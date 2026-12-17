@@ -132,10 +132,13 @@ For security, consider using environment variables:
     actionEngine.SetAdhocSQLAuthorizer({
       Authorize: (sqlText, provider, contextUser) => {
         try {
+          const protectedBaseTables = ClientClauseScreen.ProtectedBaseTablesOf(provider);
           const rendered = RenderPipeline.Run(sqlText, {
             Platform: provider.PlatformKey,
             ContextUser: contextUser,
             RequireReadStatement: true,
+            ProtectedBaseTables: protectedBaseTables,
+            Entities: provider.Entities,
           });
           const dialect = ClientClauseScreen.DialectFor(provider);
           ClientClauseScreen.AssertFullStatementUsesReadableEntityViews(
@@ -143,7 +146,8 @@ For security, consider using environment variables:
             provider.Entities,
             dialect,
             contextUser,
-            'ad-hoc SQL'
+            'ad-hoc SQL',
+            protectedBaseTables
           );
           return null;
         } catch (err: unknown) {
@@ -262,4 +266,27 @@ export async function CloseMJProvider(): Promise<void> {
 /** @deprecated Use {@link CloseMJProvider}. */
 export async function closeMJProvider(): Promise<void> {
   return CloseMJProvider();
+}
+
+/**
+ * Flushes `process.stdout` before an explicit `process.exit()` so buffered output
+ * exceeding pipe buffer capacity (e.g., >64-128 KB over non-TTY pipes) is never truncated.
+ */
+export async function FlushStdout(): Promise<void> {
+  if (process.stdout.destroyed || !process.stdout.writable) {
+    return;
+  }
+  if (process.stdout.writableNeedDrain || !process.stdout.write('')) {
+    await new Promise<void>((resolve) => {
+      const done = (): void => {
+        process.stdout.off('drain', done);
+        process.stdout.off('error', done);
+        process.stdout.off('close', done);
+        resolve();
+      };
+      process.stdout.once('drain', done);
+      process.stdout.once('error', done);
+      process.stdout.once('close', done);
+    });
+  }
 }

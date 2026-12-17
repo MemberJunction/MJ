@@ -83,7 +83,7 @@
               @case ('grid') {
                 <div class="model-grid">
                   @for (model of filteredModels; track model.ID) {
-                    <div class="model-card" [class.expanded]="expandedModelId === model.ID">
+                    <mj-card class="model-card" Level="elevated" Elevation="sm" Padding="none" Gap="none" [class.expanded]="expandedModelId === model.ID">
                       <!-- Card Header -->
                       <div class="card-header" (click)="toggleModelExpansion(model.ID)">
                         <div class="model-info">
@@ -106,15 +106,13 @@
                                 </span>
                               }
                               @if (model.IsActive) {
-                                <span class="meta-item status-active">
-                                  <i class="fa-solid fa-circle" style="font-size: 8px;"></i>
+                                <mj-badge class="meta-item status-active" Tone="success" Variant="subtle" Size="xs" Pill Dot>
                                   Active
-                                </span>
+                                </mj-badge>
                               } @else {
-                                <span class="meta-item status-inactive">
-                                  <i class="fa-solid fa-circle" style="font-size: 8px;"></i>
+                                <mj-badge class="meta-item status-inactive" Tone="neutral" Variant="subtle" Size="xs" Pill Dot>
                                   Inactive
-                                </span>
+                                </mj-badge>
                               }
                             </div>
                           </div>
@@ -182,7 +180,7 @@
                           Details
                         </button>
                       </div>
-                    </div>
+                    </mj-card>
                   }
                 </div>
               }

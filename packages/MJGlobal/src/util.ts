@@ -1994,7 +1994,10 @@ export function EscapeHTML(text: string): string {
  */
 export function EscapeSQLString(value: string | null | undefined): string {
   if (value == null) return '';
-  return String(value).replace(/\0/g, '').replace(/'/g, "''");
+  const text = String(value);
+  // Large IN filters often contain only IDs. Avoid two RegExp allocations per clean value.
+  if (!text.includes('\0') && !text.includes("'")) return text;
+  return text.replace(/\0/g, '').replace(/'/g, "''");
 }
 
 /**

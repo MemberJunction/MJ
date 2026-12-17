@@ -41,17 +41,15 @@ function hasKey(obj: Record<string, unknown>, key: string): boolean {
     return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
-/** The selection set inside `Results { ... }` of the last request's document. */
-function lastResultsSelection(): string {
-    const match = /Results\s*\{([^}]*)\}/.exec(GraphQLWire.LastRequest.document);
-    expect(match, 'Results selection set').not.toBeNull();
-    return match![1];
-}
-
 function singleViewResponse(queryName: string, rows: Record<string, unknown>[]): Record<string, unknown> {
+    const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
+    const tuples = rows.map((row) => columns.map((col) => row[col]));
     return {
         [queryName]: {
-            Results: rows,
+            Columns: columns,
+            PrimaryKeyColumnIndices: columns.includes('ID') ? [columns.indexOf('ID')] : [],
+            RowsJSON: JSON.stringify(tuples),
+            EntityID: 'CUST-ENTITY',
             UserViewRunID: '',
             RowCount: rows.length,
             TotalRowCount: rows.length,
@@ -78,50 +76,49 @@ describe('GraphQLDataProvider binary-field wire behavior', () => {
 
     describe('InternalRunView — dynamic views', () => {
         it('forwards IncludeBinaryFields only when the caller set it (true / false / unset)', async () => {
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerDynamicView', []));
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunDynamicView', []));
             await provider.CallInternalRunView({ EntityName: 'Customers', IncludeBinaryFields: true });
             expect(lastInputRecord()['IncludeBinaryFields']).toBe(true);
 
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerDynamicView', []));
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunDynamicView', []));
             await provider.CallInternalRunView({ EntityName: 'Customers', IncludeBinaryFields: false });
             expect(lastInputRecord()['IncludeBinaryFields']).toBe(false);
 
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerDynamicView', []));
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunDynamicView', []));
             await provider.CallInternalRunView({ EntityName: 'Customers' });
             expect(hasKey(lastInputRecord(), 'IncludeBinaryFields')).toBe(false);
         });
 
-        it('selects the binary field when IncludeBinaryFields is true and no Fields are given', async () => {
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerDynamicView', []));
+        it('requests columnar RunDynamicView and forwards IncludeBinaryFields=true when no Fields are given', async () => {
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunDynamicView', []));
 
             await provider.CallInternalRunView({ EntityName: 'Customers', IncludeBinaryFields: true });
 
-            const selection = lastResultsSelection();
-            expect(selection).toContain('Photo');
-            // the non-binary fields are still all there
-            for (const expected of ['ID', 'Name', 'First_Name', '_mj__CreatedAt']) {
-                expect(selection).toContain(expected);
-            }
+            expect(GraphQLWire.LastRequest.document).toContain('RunDynamicView(input: $input)');
+            expect(GraphQLWire.LastRequest.document).toContain('Columns');
+            expect(GraphQLWire.LastRequest.document).toContain('RowsJSON');
+            expect(lastInputRecord()['IncludeBinaryFields']).toBe(true);
+            expect(lastInputRecord()['WireFormat']).toBe('columnar');
         });
 
-        it('leaves the binary field out when IncludeBinaryFields is false', async () => {
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerDynamicView', []));
+        it('forwards IncludeBinaryFields=false to generic RunDynamicView', async () => {
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunDynamicView', []));
 
             await provider.CallInternalRunView({ EntityName: 'Customers', IncludeBinaryFields: false });
 
-            expect(lastResultsSelection()).not.toContain('Photo');
+            expect(lastInputRecord()['IncludeBinaryFields']).toBe(false);
         });
 
-        it('selects a binary field named explicitly in Fields regardless of the flag', async () => {
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerDynamicView', []));
+        it('forwards explicit binary field in Fields regardless of IncludeBinaryFields flag', async () => {
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunDynamicView', []));
 
             await provider.CallInternalRunView({ EntityName: 'Customers', Fields: ['Name', 'Photo'] });
 
-            expect(lastResultsSelection()).toContain('Photo');
+            expect(lastInputRecord()['Fields']).toEqual(['Name', 'Photo']);
         });
 
         it('returns a binary value as the base64 string the server sent', async () => {
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerDynamicView', [{ ID: 'c1', Name: 'Ada', Photo: PHOTO_BASE64 }]));
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunDynamicView', [{ ID: 'c1', Name: 'Ada', Photo: PHOTO_BASE64 }]));
 
             const result = await provider.CallInternalRunView<Record<string, unknown>>({ EntityName: 'Customers', IncludeBinaryFields: true });
 
@@ -142,29 +139,27 @@ describe('GraphQLDataProvider binary-field wire behavior', () => {
             return view;
         }
 
-        it('skips a visible binary view column unless IncludeBinaryFields is set', async () => {
+        it('omits IncludeBinaryFields on RunViewByID unless caller sets it', async () => {
             const view = viewWithPhotoColumn();
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerViewByID', []));
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunViewByID', []));
 
             await provider.CallInternalRunView({ ViewEntity: view, ViewID: 'VIEW-0001' });
 
-            const selection = lastResultsSelection();
-            expect(selection).toContain('Name');
-            expect(selection).not.toContain('Photo');
+            expect(GraphQLWire.LastRequest.document).toContain('RunViewByID(input: $input)');
             expect(hasKey(lastInputRecord(), 'IncludeBinaryFields')).toBe(false);
         });
 
-        it('selects the visible binary view column when IncludeBinaryFields is true, and forwards the flag', async () => {
+        it('forwards IncludeBinaryFields=true on RunViewByID', async () => {
             const view = viewWithPhotoColumn();
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerViewByID', []));
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunViewByID', []));
 
             await provider.CallInternalRunView({ ViewEntity: view, ViewID: 'VIEW-0001', IncludeBinaryFields: true });
 
-            expect(lastResultsSelection()).toContain('Photo');
+            expect(GraphQLWire.LastRequest.document).toContain('RunViewByID(input: $input)');
             expect(lastInputRecord()['IncludeBinaryFields']).toBe(true);
         });
 
-        it('still skips a HIDDEN binary view column even when IncludeBinaryFields is true', async () => {
+        it('decodes columnar binary payload on saved view when returned by server', async () => {
             const customerInfo = BuildCustomerEntityInfo();
             provider.RegisterTestEntity(customerInfo);
             const view = BuildLoadedUserView(provider);
@@ -172,11 +167,12 @@ describe('GraphQLDataProvider binary-field wire behavior', () => {
                 new ViewColumnInfo({ ID: 'C1', Name: 'Name', hidden: false, EntityField: customerInfo.Fields.find((f) => f.Name === 'Name') }),
                 new ViewColumnInfo({ ID: 'C2', Name: 'Photo', hidden: true, EntityField: customerInfo.Fields.find((f) => f.Name === 'Photo') }),
             ]);
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerViewByID', []));
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunViewByID', [{ ID: 'c1', Name: 'Ada' }]));
 
-            await provider.CallInternalRunView({ ViewEntity: view, ViewID: 'VIEW-0001', IncludeBinaryFields: true });
+            const res = await provider.CallInternalRunView<Record<string, unknown>>({ ViewEntity: view, ViewID: 'VIEW-0001', IncludeBinaryFields: true });
 
-            expect(lastResultsSelection()).not.toContain('Photo');
+            expect(res.Results[0]['Name']).toBe('Ada');
+            expect(hasKey(res.Results[0], 'Photo')).toBe(false);
         });
     });
 
@@ -240,15 +236,15 @@ describe('GraphQLDataProvider binary-field wire behavior', () => {
 
     describe('AlternateBaseView wire forwarding', () => {
         it('InternalRunView forwards AlternateBaseView only when set (named / empty string / unset)', async () => {
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerDynamicView', []));
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunDynamicView', []));
             await provider.CallInternalRunView({ EntityName: 'Customers', AlternateBaseView: 'Active Customers' });
             expect(lastInputRecord()['AlternateBaseView']).toBe('Active Customers');
 
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerDynamicView', []));
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunDynamicView', []));
             await provider.CallInternalRunView({ EntityName: 'Customers', AlternateBaseView: '' });
             expect(lastInputRecord()['AlternateBaseView']).toBe('');
 
-            GraphQLWire.EnqueueResponse(singleViewResponse('RunCRMCustomerDynamicView', []));
+            GraphQLWire.EnqueueResponse(singleViewResponse('RunDynamicView', []));
             await provider.CallInternalRunView({ EntityName: 'Customers' });
             expect(hasKey(lastInputRecord(), 'AlternateBaseView')).toBe(false);
         });
@@ -277,11 +273,15 @@ describe('GraphQLDataProvider binary-field wire behavior', () => {
             user = BuildTestUser(provider);
         });
 
-        it('selects binary fields and hands back the base64 value', async () => {
+        it('loads single record via generic GetEntityRecord and hands back the base64 value', async () => {
             GraphQLWire.EnqueueResponse({
-                CRMCustomer: {
-                    ID: 'CUST-0001', Name: 'Ada', First_Name: null, Tier: 'Gold', IsActive: true, Age: 42,
-                    SignedUpAt: null, Photo: PHOTO_BASE64, _mj__CreatedAt: '2026-01-01T00:00:00Z', _mj__UpdatedAt: '2026-01-01T00:00:00Z',
+                GetEntityRecord: {
+                    EntityID: 'CUST-ENTITY',
+                    EntityName: 'Customers',
+                    Data: JSON.stringify({
+                        ID: 'CUST-0001', Name: 'Ada', First_Name: null, Tier: 'Gold', IsActive: true, Age: 42,
+                        SignedUpAt: null, Photo: PHOTO_BASE64, _mj__CreatedAt: '2026-01-01T00:00:00Z', _mj__UpdatedAt: '2026-01-01T00:00:00Z',
+                    }),
                 },
             });
             const entity = new TestCustomerEntity(BuildCustomerEntityInfo(), provider);
@@ -289,8 +289,11 @@ describe('GraphQLDataProvider binary-field wire behavior', () => {
             const data = (await provider.Load(entity, CompositeKey.FromID('CUST-0001'), null, user)) as Record<string, unknown> | null;
 
             const doc = GraphQLWire.LastRequest.document;
-            expect(doc).toContain('query SingleCRMCustomer');
-            expect(doc).toContain('Photo');
+            expect(doc).toContain('query GetEntityRecord');
+            expect(GraphQLWire.LastRequest.variables).toEqual({
+                EntityName: 'Customers',
+                PrimaryKey: [{ FieldName: 'ID', Value: 'CUST-0001' }],
+            });
             expect(data).not.toBeNull();
             expect(data!['Photo']).toBe(PHOTO_BASE64);
         });

@@ -6,12 +6,21 @@ import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { CacheChangedEvent, ProviderBase } from '@memberjunction/core';
 
+// config.ts validates its configuration when it is imported; these three have no defaults.
+vi.hoisted(() => {
+    process.env.DB_DATABASE ??= 'unit_test';
+    process.env.DB_USERNAME ??= 'unit_test';
+    process.env.DB_PASSWORD ??= 'unit_test';
+});
+
 const dispatch = vi.fn();
 const publish = vi.fn();
 const startSweeper = vi.fn();
 
 /** Intervals StartUserCacheChecks handed to the user cache. */
 const userCacheInterval: number[] = [];
+/** Reconcile intervals StartUserCacheChecks handed to the user cache. */
+const userCacheReconcile: Array<number | undefined> = [];
 
 vi.mock('@memberjunction/core', () => ({
     CacheCategory: { RunViewCache: 'RunViewCache', RunQueryCache: 'RunQueryCache', DatasetCache: 'DatasetCache', Metadata: 'Metadata', Default: 'default' },
@@ -21,14 +30,20 @@ vi.mock('@memberjunction/core', () => ({
         TryAcquireSharedLease: vi.fn(async () => true),
     } },
     LogStatusEx: vi.fn(),
+    LogStatus: vi.fn(),
     LogError: vi.fn(),
+    // config.ts registers the configured limits when it loads (for CacheSettingsSchema below).
+    LimitsConfigResolver: { Instance: { RegisterMjConfigLimits: vi.fn() } },
     BaseEngineSweeper: { Instance: { Start: (ms: number) => startSweeper(ms) } },
 }));
-vi.mock('@memberjunction/redis-provider', () => ({ RedisLocalStorageProvider: vi.fn(function (this: Record<string, unknown>, cfg: unknown) { this.cfg = cfg; }) }));
+vi.mock('@memberjunction/redis-provider', () => ({
+    ENTITY_INVALIDATION_FANOUT_CHANNEL: 'entity-cache-invalidation',
+    RedisLocalStorageProvider: vi.fn(function (this: Record<string, unknown>, cfg: unknown) { this.cfg = cfg; }),
+}));
 vi.mock('../generic/PubSubManager.js', () => ({ PubSubManager: { Instance: { Publish: (...a: unknown[]) => publish(...a) } } }));
 vi.mock('../generic/CacheInvalidationResolver.js', () => ({ CACHE_INVALIDATION_TOPIC: 'CACHE_INVALIDATION' }));
 vi.mock('@memberjunction/generic-database-provider', () => ({
-  UserCache: { Instance: { StartStalenessChecks: (ms: number) => userCacheInterval.push(ms) } },
+  UserCache: { AlsoWriteStamp: true, Instance: { StartStalenessChecks: (ms: number, reconcileMs?: number) => { userCacheInterval.push(ms); userCacheReconcile.push(reconcileMs); } } },
 }));
 
 import {
@@ -45,11 +60,13 @@ import { MJGlobal } from '@memberjunction/global';
 import type { PubSubEngine } from 'type-graphql';
 import { PublishStatusUpdate, SetPushStatusPublishHook } from '../generic/PushStatusResolver.js';
 import { RedisLocalStorageProvider } from '@memberjunction/redis-provider';
-import type { CacheSettingsConfig } from '../config.js';
+import { CacheSettingsSchema, type CacheSettingsConfig } from '../config.js';
 import { CacheInvalidationBroadcastManager, RedisStreamBroadcastProvider, type BaseCacheInvalidationBroadcastProvider } from '../broadcast/index.js';
+import { UserCache } from '@memberjunction/generic-database-provider';
+import { MetadataDatasetMemo } from '../resolvers/metadataDatasetMemo.js';
 
 function settings(overrides: Partial<CacheSettingsConfig>): CacheSettingsConfig {
-    return { maxMemoryMB: 150, maxPercentOfCachePerEntity: 50, maxEntryPercentOfCache: 'auto', defaultTTLSeconds: 0, evictionSweepIntervalSeconds: 300, verboseLogging: false, engineSweepIntervalSeconds: 300, ...overrides };
+    return { maxMemoryMB: 150, maxPercentOfCachePerEntity: 50, maxEntryPercentOfCache: 'auto', defaultTTLSeconds: 0, evictionSweepIntervalSeconds: 300, verboseLogging: false, engineSweepIntervalSeconds: 300, userCacheLegacyStampNotice: true, ...overrides };
 }
 
 function event(overrides: Partial<CacheChangedEvent>): CacheChangedEvent {
@@ -57,7 +74,7 @@ function event(overrides: Partial<CacheChangedEvent>): CacheChangedEvent {
 }
 
 function provider(isNotice: boolean): ProviderBase {
-    return { HandlePeerMetadataNotice: vi.fn(() => isNotice) } as unknown as ProviderBase;
+    return { IsMetadataChangeNotice: vi.fn(() => isNotice), HandlePeerMetadataNotice: vi.fn(() => isNotice) } as unknown as ProviderBase;
 }
 
 describe('shared cache event routing', () => {
@@ -72,7 +89,10 @@ describe('shared cache event routing', () => {
 
     it('hands a metadata notice to the provider and stops there', () => {
         const p = provider(true);
+        const clearMemo = vi.spyOn(MetadataDatasetMemo.Instance, 'Clear');
         RouteSharedCacheEvent(event({ Category: 'default', CacheKey: '___MJCore_Metadata_Timestamps' }), p);
+        expect(clearMemo).toHaveBeenCalledOnce();
+        clearMemo.mockRestore();
         expect(p.HandlePeerMetadataNotice).toHaveBeenCalledOnce();
         expect(dispatch).not.toHaveBeenCalled();
         expect(publish).not.toHaveBeenCalled();
@@ -179,6 +199,32 @@ describe('shared cache configuration', () => {
         expect(StartUserCacheChecks(undefined)).toBe(300_000);
         expect(StartUserCacheChecks(settings({ userCacheCheckIntervalSeconds: 0 }))).toBe(0);
         expect(userCacheInterval).toEqual([60_000, 300_000, 0]);
+    });
+
+    it('passes cacheSettings.userCacheReconcileIntervalSeconds to the user cache: 6 hours by default, off when 0', () => {
+        userCacheReconcile.length = 0;
+        StartUserCacheChecks(settings({ userCacheReconcileIntervalSeconds: 600 }));
+        StartUserCacheChecks(undefined);
+        StartUserCacheChecks(settings({ userCacheReconcileIntervalSeconds: 0 }));
+        expect(userCacheReconcile).toEqual([600_000, 21_600_000, 0]);
+        expect(CacheSettingsSchema.parse({}).userCacheReconcileIntervalSeconds).toBe(21_600);
+        expect(CacheSettingsSchema.safeParse({ userCacheReconcileIntervalSeconds: -1 }).success).toBe(false);
+    });
+
+    it('defaults cacheSettings.userCacheLegacyStampNotice to true, and accepts false', () => {
+        expect(CacheSettingsSchema.parse({}).userCacheLegacyStampNotice).toBe(true);
+        expect(CacheSettingsSchema.parse({ userCacheLegacyStampNotice: false }).userCacheLegacyStampNotice).toBe(false);
+        expect(CacheSettingsSchema.safeParse({ userCacheLegacyStampNotice: 'no' }).success).toBe(false);
+    });
+
+    it('sets UserCache.AlsoWriteStamp from userCacheLegacyStampNotice, on when it is not configured', () => {
+        StartUserCacheChecks(settings({ userCacheLegacyStampNotice: false }));
+        expect(UserCache.AlsoWriteStamp).toBe(false);
+        StartUserCacheChecks(settings({ userCacheLegacyStampNotice: true }));
+        expect(UserCache.AlsoWriteStamp).toBe(true);
+        StartUserCacheChecks(settings({ userCacheLegacyStampNotice: false }));
+        StartUserCacheChecks(undefined);
+        expect(UserCache.AlsoWriteStamp).toBe(true);
     });
 });
 

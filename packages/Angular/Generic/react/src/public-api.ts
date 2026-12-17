@@ -24,3 +24,6 @@ export * from './lib/config/react-debug.config';
 
 // Hooks
 export * from './lib/hooks/antd-dropdown-position-hook';
+
+// Opaque-Origin Sandbox Host
+export * from './lib/sandbox';

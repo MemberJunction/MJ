@@ -1,4 +1,4 @@
-@if (StripMode && Compact) {
+@if (StripMode && !FloatingCall && Compact) {
   <!-- COMPACT / ORB (Calm Orb · overlay): the lean dock — primary bar keeps only the microphone,
        Captions, active Camera/Share (while on), a "•••" that blooms a small sheet with secondary
        actions (inactive Camera/Share, Details, Type), and a red End. Circles from the design system. -->
@@ -85,7 +85,7 @@
       </button>
     }
   </div>
-} @else if (StripMode) {
+} @else if (StripMode && !FloatingCall) {
   <!-- Levels 0–1: phone-call strip — big labelled circles: the call's media controls (the microphone with its device
        chevron, and the camera and Share when the call offers them), Captions (level 1+, arriving WITH the text it
        controls), the Details peek at the surface panels, Type, and End call, the deliberate rightmost action. -->
@@ -153,9 +153,10 @@
       </div>
     }
   </div>
-} @else {
+} @else if (Open) {
   <!-- Level 2+: the fused dock — small circles and the in-call composer in ONE bottom bar. -->
-  <div class="dock">
+  <div class="dock" [class.floating-input]="FloatingCall">
+    @if (!FloatingCall) {
     <div class="dock__minis">
       <!-- No Share arrow and no device chevron in the dock, which is short of room: the browser's picker still offers
            every kind of surface, and Hide brings back the strip, which has the device menu. -->
@@ -186,6 +187,7 @@
         </button>
       }
     </div>
+    }
     <div class="dock__box">
       <textarea
         #dockInput
@@ -212,10 +214,34 @@
             (click)="OpenChanged.emit(false)">
       <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
     </button>
-    @if (ShowEnd) {
+    @if (ShowEnd && !FloatingCall) {
       <button type="button" mjButton Shape="circle" Size="sm" Variant="danger"
               AriaLabel="End call" title="End call" (click)="EndRequested.emit()">
         <i class="fa-solid fa-phone-slash" aria-hidden="true"></i>
+      </button>
+    }
+  </div>
+}
+
+@if (FloatingCall) {
+  <div class="floating-dock" role="group" aria-label="Call controls" data-mj-tab-control-exclude>
+    <button type="button" [attr.aria-pressed]="IsMuted" [attr.aria-label]="IsMuted ? 'Unmute microphone' : 'Mute microphone'" (click)="ToggleMute()">
+      <i class="fa-solid" [ngClass]="IsMuted ? 'fa-microphone-slash' : 'fa-microphone'" aria-hidden="true"></i>
+      {{ IsMuted ? 'Unmute' : 'Mute' }}
+    </button>
+    @if (ShowShare && !Sharing) {
+      <button type="button" (click)="ShareRequested.emit({Kind:'display'})">
+        <i class="fa-solid fa-display" aria-hidden="true"></i>Share
+      </button>
+    }
+    @if (ShowCaptionsControl) {
+      <button type="button" class="captions" [attr.aria-pressed]="CaptionsOn" [title]="CaptionsTitle" (click)="ToggleCaptions()">
+        <i class="fa-solid fa-closed-captioning" aria-hidden="true"></i>Captions
+      </button>
+    }
+    @if (ShowEnd) {
+      <button type="button" class="hangup" (click)="EndRequested.emit()">
+        <i class="fa-solid fa-phone-slash" aria-hidden="true"></i>End call
       </button>
     }
   </div>

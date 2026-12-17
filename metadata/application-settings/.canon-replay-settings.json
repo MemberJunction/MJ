@@ -1,0 +1,62 @@
+[
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.replay.defaultTrials",
+      "Value": "10",
+      "Comments": "D34 / D38 counterfactual replay verification (Finding 1180): default number of past-decision trials loaded when caller omits MaxTrials."
+    },
+    "primaryKey": {
+      "ID": "5D2914C4-5D09-4E64-9A42-9C7B9F8C6C11"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.749Z",
+      "checksum": "87154e6d34ec1ed6d376c82a283d2e795ca8c3da51ac57e35ae133370e0553c5"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.replay.maxTrials",
+      "Value": "50",
+      "Comments": "D34 / D38 counterfactual replay verification (Finding 1180): upper bound on past-decision trials replayed per proposal verification run."
+    },
+    "primaryKey": {
+      "ID": "8B76A51A-12F3-4E09-8D19-2E4D8C9A12E2"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.758Z",
+      "checksum": "2754fc9f3d0a8fa35c5de4569f95da8f3e1996666a823b7d416d18035d100d87"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.replay.scanFactor",
+      "Value": "10",
+      "Comments": "D34 / D38 counterfactual replay verification (Finding 1180): context-item scan multiplier (ScanLimit = MaxTrials * ScanFactor) when locating past graph runs."
+    },
+    "primaryKey": {
+      "ID": "3C4E91F2-6B1A-4D7C-9E88-7F1A2B3C4D55"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.767Z",
+      "checksum": "9418d30c6f55b5b82745df70da078ed232f079e17fafa4cb84f8fac86e26f034"
+    }
+  },
+  {
+    "fields": {
+      "ApplicationID": "@lookup:MJ: Applications.Name=Knowledge Hub",
+      "Name": "canon.replay.maxTurnsPerConversation",
+      "Value": "20",
+      "Comments": "D34 / D38 counterfactual replay verification (Finding 1201): per-conversation maximum user turns read when resolving the immediately preceding user question before an agent run."
+    },
+    "primaryKey": {
+      "ID": "7A3D1C9E-4B82-4F61-9A5E-6D2C8E4B1091"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:05:00.776Z",
+      "checksum": "a2ff787f887138dffacb9d626ac3f917775cf5e04714f5dd4e7ea11f0f530a7b"
+    }
+  }
+]

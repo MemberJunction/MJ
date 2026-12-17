@@ -1,69 +1,31 @@
 #!/usr/bin/env node
 /**
- * Entity class-registration manifest completeness gate.
+ * Class-registration manifest completeness gate.
  *
- * The committed `mj-class-registrations.ts` manifests are the only thing that pulls
- * `@RegisterClass` subclasses into a running app. A subclass that is not in them compiles,
- * passes every test, and merges green — and then the app silently instantiates the BASE class
- * instead, so whatever the subclass overrode (a server-side permission check, a computed field)
- * never runs.
+ * The committed `mj-class-registrations.ts` manifests pull `@RegisterClass` subclasses into
+ * bundled apps so tree-shaking cannot drop them. A subclass missing from its package's
+ * manifest still compiles and passes unit tests, then silently falls back to the base class
+ * at runtime.
  *
- * ## The incidents this exists to prevent (October 2026)
+ * This check runs statically on committed source and manifests with no build required:
  *
- * Three in one day, all the same shape:
+ *   > if a manifest imports from package P, every concrete bootstrap `@RegisterClass` subclass
+ *   > exported by P must be imported by that manifest.
  *
- *  - #5973 and #4412 each added registered classes without regenerating. `next`'s Build went red
- *    on the freshness gate and STAYED red for most of 2026-10-22, until #6009 regenerated the
- *    four manifests by hand. While it was red the unit shards were skipped, so the whole
- *    full-suite signal was off for a day.
- *  - #5997 added `MJConversationEntityServer` and #6022 added `MJEntityAlternateBaseViewEntity`;
- *    both reached review with the class in NO manifest.
- *
- * The reason this keeps happening is structural, not careless: **PR CI cannot see it.** The
- * sibling freshness gate in `test.yml` regenerates the manifests and diffs them, which needs a
- * fully built tree, so it is guarded by `steps.scope.outputs.turbo_filter == ''` — i.e. it runs
- * only on full-suite builds, which in practice means a push to `next`. Every PR run uses a turbo
- * filter and skips it. The author gets a green PR and `next` takes the hit after merge.
- *
- * ## Why this gate is static, and what that buys
- *
- * This check never builds anything and never runs the generator. It reads the committed source
- * and the committed manifests and asserts one invariant:
- *
- *   > if a manifest already imports from package P, then every `@RegisterClass(BaseEntity, …)`
- *   > class exported by P must be imported by that manifest.
- *
- * That makes it cheap enough for the `Source guards` job, which runs on every PR, and it holds
- * regardless of HOW the omission arrived — a forgotten regeneration, a bad merge resolution that
- * took one side of a manifest conflict, or a hand edit.
- *
- * ## Why only `BaseEntity`
- *
- * Measured against `origin/next` at 5b9218de28, before this gate existed:
- *
- *  - the naive rule "every registered class must appear in some manifest" flags 607 of 1970 —
- *    useless, because it hits JSDoc examples, abstract bases, and whole provider families that
- *    no bootstrap includes;
- *  - scoping to packages a manifest already imports from still flags 87, all of them
- *    `BaseAction` (25), `BaseLintRule` (60), `BaseCLIPlugin` (1) and
- *    `BaseTransportDriverFactory` (1) — families that are loaded by other means;
- *  - restricting to `@RegisterClass(BaseEntity, …)` flags **0 of 535**.
- *
- * So entity subclasses are the one family where the invariant already holds everywhere, which is
- * what lets this be a blocking gate that starts green instead of a 600-line allowlist. It is also
- * exactly the family CodeGen generates and the family that caused all three incidents.
- *
- * Re-run those numbers before widening the decorator set.
+ * Non-bootstrap families loaded by other mechanisms (`BaseFormComponent`, `BaseLintRule`,
+ * `BaseCLIPlugin`, `BaseTransportDriverFactory`, `BaseResourceComponent`, `BaseDashboard`,
+ * `BaseWorkHandler`) and helper scripts under `scripts/` are skipped. Ordering/whitespace drift
+ * and `lazy-feature-config.ts` remain covered by the full-suite manifest freshness gate.
  *
  * ## Escape hatch
  *
- * A class that genuinely must stay out of a manifest carries, on the decorator line or within
- * the two lines above the class, a marker naming the reason:
+ * A class that must stay out of a manifest carries, on the decorator line or within the two
+ * lines above the class, a marker naming the reason:
  *
  *   // manifest-registration-ok: abstract base, never instantiated directly
  *
  * Exit codes: 0 clean, 1 violations found, 2 misconfiguration (no populated manifests or no
- * registered entity classes discovered, which would mean this gate silently checks nothing).
+ * registered classes discovered, which would mean this gate silently checks nothing).
  */
 
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
@@ -74,7 +36,7 @@ const REPO_ROOT = process.cwd();
 const PACKAGES = join(REPO_ROOT, 'packages');
 const MANIFEST_BASENAMES = ['mj-class-registrations.ts', 'class-registrations-manifest.ts'];
 const ALLOW_MARKER = 'manifest-registration-ok:';
-const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', '.git', '__tests__', 'coverage', '.turbo']);
+const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', '.git', '__tests__', 'coverage', '.turbo', 'scripts']);
 
 /** Every .ts file under packages/, minus build output and tests. */
 function collectSourceFiles(dir, out = []) {
@@ -157,20 +119,24 @@ export function parseManifestImports(text) {
    return { identifiers, packages, byPackage };
 }
 
-const MONITORED_BASE_CLASSES = [
-   'BaseEntity',
-   'BaseRealtimeChannelServer',
-   'BaseRealtimeChannelClient',
-   'BaseArtifactToolLibrary',
-   'BaseArtifactViewerPluginComponent',
-];
+// Base-class families loaded outside the bootstrap class-registration manifests (e.g., lazy
+// Angular forms/dashboards/resources, linter rules, CLI plugins, work-queue/transport loaders).
+const EXCLUDED_BASE_CLASSES = new Set([
+   'BaseFormComponent',
+   'BaseLintRule',
+   'BaseCLIPlugin',
+   'BaseTransportDriverFactory',
+   'BaseResourceComponent',
+   'BaseDashboard',
+   'BaseWorkHandler',
+]);
 
 /** An optional trailing `// …` comment after a decorator. */
 const TRAILING_COMMENT = String.raw`(?:[ \t]*\/\/[^\n]*)?`;
 /** Zero or more further decorators, each `@Name` or `@Name(…)`, each with an optional trailing comment. */
 const STACKED_DECORATORS = String.raw`(?:\s*@[A-Za-z_$][\w$.]*(?:\([^)]*\))?` + TRAILING_COMMENT + ')*';
 const MONITORED_REGISTRATION_PATTERN = new RegExp(
-   String.raw`@RegisterClass\(\s*(${MONITORED_BASE_CLASSES.join('|')})\b[^)]*\)` +
+   String.raw`@RegisterClass\(\s*([A-Za-z0-9_$]+)\b[^)]*\)` +
       TRAILING_COMMENT +
       STACKED_DECORATORS +
       String.raw`\s*export\s+(abstract\s+)?class\s+([A-Za-z0-9_$]+)`,
@@ -192,6 +158,7 @@ export function extractMonitoredRegistrations(raw) {
       const baseClass = match[1];
       const isAbstract = Boolean(match[2]);
       const className = match[3];
+      if (EXCLUDED_BASE_CLASSES.has(baseClass)) continue;
       if (match[0].includes('${') || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(className)) continue;
       if (baseClass !== 'BaseEntity' && isAbstract) continue;
       const lineIndex = text.slice(0, match.index).split('\n').length - 1;

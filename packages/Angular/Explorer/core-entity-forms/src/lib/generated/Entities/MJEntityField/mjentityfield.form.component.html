@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="identificationKeys"
         SectionName="Identification & Keys"
-        Icon="fa fa-key"
+        Icon="fa-solid fa-key"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -105,7 +105,7 @@
     <mj-collapsible-panel
         SectionKey="userInterfaceDisplaySettings"
         SectionName="User Interface & Display Settings"
-        Icon="fa fa-palette"
+        Icon="fa-solid fa-palette"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -227,7 +227,7 @@
     <mj-collapsible-panel
         SectionKey="dataConstraintsValidation"
         SectionName="Data Constraints & Validation"
-        Icon="fa fa-gavel"
+        Icon="fa-solid fa-gavel"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -389,7 +389,7 @@
     <mj-collapsible-panel
         SectionKey="relationshipsLinking"
         SectionName="Relationships & Linking"
-        Icon="fa fa-link"
+        Icon="fa-solid fa-link"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -504,7 +504,7 @@
     <mj-collapsible-panel
         SectionKey="systemAuditMetadata"
         SectionName="System & Audit Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -618,7 +618,7 @@
     <mj-collapsible-panel
         SectionKey="securityEncryption"
         SectionName="Security & Encryption"
-        Icon="fa fa-lock"
+        Icon="fa-solid fa-lock"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -661,7 +661,7 @@
     <mj-collapsible-panel
         SectionKey="details"
         SectionName="Details"
-        Icon="fa fa-align-left"
+        Icon="fa-solid fa-align-left"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -695,7 +695,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -727,7 +727,7 @@
     <mj-collapsible-panel
         SectionKey="mJEntityFieldValues"
         SectionName="Entity Field Values"
-        Icon="fa fa-list"
+        Icon="fa-solid fa-list"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -752,7 +752,7 @@
     <mj-collapsible-panel
         SectionKey="mJEntityFieldPermissions"
         SectionName="Entity Field Permissions"
-        Icon="fa fa-shield-alt"
+        Icon="fa-solid fa-shield-alt"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -777,7 +777,7 @@
     <mj-collapsible-panel
         SectionKey="mJQueryFields"
         SectionName="Query Fields"
-        Icon="fa fa-table"
+        Icon="fa-solid fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -792,6 +792,31 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJQueryFields', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Entity Index Fields Section -->
+    <mj-collapsible-panel
+        SectionKey="mJEntityIndexFields"
+        SectionName="Entity Index Fields"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJEntityIndexFields')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Entity Index Fields','EntityFieldID')"
+                [NewRecordValues]="NewRecordValues('MJ: Entity Index Fields','EntityFieldID')"
+                [AllowLoad]="IsSectionExpanded('mJEntityIndexFields')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJEntityIndexFields', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

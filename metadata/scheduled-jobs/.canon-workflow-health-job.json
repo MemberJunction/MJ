@@ -1,0 +1,29 @@
+[
+  {
+    "fields": {
+      "Name": "Canon Workflow Health",
+      "Description": "Runs the Run Canon Workflow Health action on a daily schedule (Wave 7 Slice 7.1) to check Canon configuration, scheduled job failures, failed AI proposal reviews, and overdue Provisional items. Shipped Disabled until an administrator enables it.",
+      "JobTypeID": "@lookup:MJ: Scheduled Job Types.DriverClass=ActionScheduledJobDriver",
+      "CronExpression": "0 30 4 * * *",
+      "Timezone": "UTC",
+      "Status": "Disabled",
+      "Configuration": {
+        "ActionID": "@lookup:MJ: Actions.Name=Run Canon Workflow Health",
+        "Params": [
+          {
+            "ActionParamID": "@lookup:MJ: Action Params.Name=WindowDays&Action=Run Canon Workflow Health",
+            "ValueType": "Static",
+            "Value": "7"
+          }
+        ]
+      }
+    },
+    "primaryKey": {
+      "ID": "F5B28F31-2C55-4B6E-CF97-51A23D4E6050"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:04:44.775Z",
+      "checksum": "38d0d92314fefe7fcb04f944b419fa2bac60d5ee4f0c24a1dc17f0547792a7fb"
+    }
+  }
+]

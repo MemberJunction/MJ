@@ -1,5 +1,5 @@
 /**
- * query-extraction.checks.ts — the 'query-extraction' bundle (QE1–QE15), deterministic tier (IT138).
+ * query-extraction.checks.ts — the 'query-extraction' bundle (QE1–QE17), deterministic tier (IT138).
  *
  * Saves fixture queries with extraction ON (a normal save) and asserts exactly what extraction
  * wrote, on SQL Server and PostgreSQL:
@@ -27,11 +27,17 @@
  *    query (nothing written) and is a Warning when a stored query is refreshed;
  *  - QE15: arithmetic and Context-token arguments are recorded as expressions in ParameterMapping;
  *    the outer parameter an argument reads is a required parameter of the composer.
+ *  - QE16: a parameter passed straight to a composed query that treats it as optional is optional:
+ *    the composer runs without it, a query composing the composer may leave it out, and a forced
+ *    re-extraction keeps the row optional;
+ *  - QE17: one passed straight to a composed query that requires it is required: a run without it
+ *    fails, and a query composing the composer must pass it.
  *
  * The fixture schema `mjit_extract` (two tables, a view over a view) is created in Setup and
  * dropped in Teardown. Every query lives in a per-run `zzz-it138` category, deleted in Teardown.
  */
 import { createHash } from 'node:crypto';
+import { RunQuery } from '@memberjunction/core';
 import type { DatabasePlatform } from '@memberjunction/core';
 import { ParseQueryDiagnostics, ParseQuerySaveMessage, QueryTextPosition } from '@memberjunction/core-entities';
 import type { MJExternalDataSourceEntity, MJQueryCategoryEntity, MJQueryFieldEntity } from '@memberjunction/core-entities';
@@ -563,6 +569,71 @@ async function checkQe15ExpressionArguments(ctx: IntegrationCheckContext): Promi
     AssertEqual(rows.Fields.map(x => x.Name).join(','), 'ID,Name', 'QE15: the composer is described through the composed query');
 }
 
+// ─── QE16–QE17: pass-through arguments follow the composed query ────────────
+
+/** A reusable query over Customer whose `Code` filter is optional, or required. */
+function codeFilterSQL(required: boolean): string {
+    return required
+        ? 'SELECT c.[ID], c.[Name] FROM mjit_extract.[Customer] c WHERE c.[Code] = {{ Code | sqlString }}'
+        : 'SELECT c.[ID], c.[Name] FROM mjit_extract.[Customer] c WHERE 1 = 1 {% if Code %} AND c.[Code] = {{ Code | sqlString }} {% endif %}';
+}
+
+/** Saves the Code-filter query and a reusable query passing its own `Code` straight to it; returns the composer's full path too. */
+async function savePassThroughChain(ctx: IntegrationCheckContext, label: string, required: boolean): Promise<{ Composer: MJQueryEntityServer; ComposerPath: string }> {
+    const f = requireFixture();
+    const target = await saveQuery(ctx, `${label} target`, codeFilterSQL(required), { Reusable: true });
+    const targetPath = `${FixtureCategoryPath(f.Category)}/${target.Name}`;
+    const composer = await saveQuery(ctx, `${label} composer`, `SELECT x.[ID], x.[Name] FROM {{query:"${targetPath}(Code=Code)"}} x`, { Reusable: true });
+    return { Composer: composer, ComposerPath: `${FixtureCategoryPath(f.Category)}/${composer.Name}` };
+}
+
+async function parameterRows(ctx: IntegrationCheckContext, queryID: string): Promise<string> {
+    const rows = await ReadQueryRows(ctx, BUNDLE, queryID);
+    return rows.Parameters.map(p => `${p.Name}:${p.Type}:${String(p.IsRequired)}:${p.DetectionMethod}`).join(',');
+}
+
+/**
+ * A pass-through argument passes nothing when the outer parameter has no value, so the composed
+ * query decides whether the value is needed. With an optional target, the composer's Code is
+ * optional, the composer runs without it, a query composing the composer without passing Code is
+ * accepted and runs, and a forced re-extraction of the composer keeps the row optional.
+ */
+async function checkQe16OptionalPassThrough(ctx: IntegrationCheckContext): Promise<void> {
+    const { Composer, ComposerPath } = await savePassThroughChain(ctx, 'QE16', false);
+    AssertEqual(await parameterRows(ctx, Composer.ID), 'Code:string:false:Parser', 'QE16: Code follows the optional target parameter');
+    const bare = await new RunQuery().RunQuery({ QueryID: Composer.ID }, ctx.User);
+    Assert(bare.Success, `QE16: the composer runs without Code: ${bare.ErrorMessage ?? ''}`);
+    const filtered = await new RunQuery().RunQuery({ QueryID: Composer.ID, Parameters: { Code: 'none-such' } }, ctx.User);
+    Assert(filtered.Success && filtered.Results.length === 0, `QE16: the composer passes Code through when given: ${filtered.ErrorMessage ?? ''}`);
+
+    const outer = await saveQuery(ctx, 'QE16 outer', `SELECT y.[ID] FROM {{query:"${ComposerPath}"}} y`);
+    AssertEqual(outer.ExtractionStatus, 'OK', `QE16: composing the composer without Code is accepted (message: ${outer.ExtractionMessage ?? ''})`);
+    const outerRun = await new RunQuery().RunQuery({ QueryID: outer.ID }, ctx.User);
+    Assert(outerRun.Success, `QE16: the outer query runs: ${outerRun.ErrorMessage ?? ''}`);
+
+    const reloaded = await ReloadQuery(ctx, Composer.ID);
+    reloaded.ExtractionOverride = 'Force';
+    Assert(await reloaded.Save(FixtureQuerySaveOptions()), `QE16: the forced re-extraction saves: ${reloaded.LatestResult?.CompleteMessage ?? ''}`);
+    AssertEqual(await parameterRows(ctx, Composer.ID), 'Code:string:false:Parser', 'QE16: a forced re-extraction keeps Code optional');
+}
+
+/**
+ * With a target that requires Code, the composer's Code is required: a run without it fails, and a
+ * query composing the composer must pass it (MJQ_COMPOSITION_MISSING_ARGUMENT).
+ */
+async function checkQe17RequiredPassThrough(ctx: IntegrationCheckContext): Promise<void> {
+    const f = requireFixture();
+    const { Composer, ComposerPath } = await savePassThroughChain(ctx, 'QE17', true);
+    AssertEqual(await parameterRows(ctx, Composer.ID), 'Code:string:true:Parser', 'QE17: Code follows the required target parameter');
+    const bare = await new RunQuery().RunQuery({ QueryID: Composer.ID }, ctx.User);
+    Assert(!bare.Success && (bare.ErrorMessage ?? '').includes("Required parameter 'Code' is missing"), `QE17: a run without Code fails, got: ${bare.ErrorMessage ?? 'success'}`);
+
+    const outer = await NewFixtureQuery(ctx, f.Category.ID, spec('QE17 outer', `SELECT y.[ID] FROM {{query:"${ComposerPath}"}} y`, f.Platform));
+    Assert(!await outer.Save(FixtureQuerySaveOptions()), 'QE17: composing the composer without Code must be refused');
+    const message = outer.LatestResult?.CompleteMessage ?? '';
+    Assert(message.includes('MJQ_COMPOSITION_MISSING_ARGUMENT') && message.includes('Code'), `QE17: the refusal carries its code and the parameter, got: ${message}`);
+}
+
 export const QueryExtractionChecks: NamedCheck[] = [
     { Id: `${BUNDLE}.QE1`, Name: 'QE1: a query over tables gets exact field rows: order, base and full type, nullability, computed, schema.object source', Fn: checkQe1TableColumns },
     { Id: `${BUNDLE}.QE2`, Name: 'QE2: a query over a view built on a view keeps the inner types and names the view it reads', Fn: checkQe2ViewOverView },
@@ -579,6 +650,8 @@ export const QueryExtractionChecks: NamedCheck[] = [
     { Id: `${BUNDLE}.QE13`, Name: 'QE13: an @param naming no parameter and an unknown @tag are Warnings in ExtractionMessage and write no row', Fn: checkQe13UnknownDocTags },
     { Id: `${BUNDLE}.QE14`, Name: 'QE14: an unpassed same-named target parameter refuses the save of a new query and is a Warning on refresh', Fn: checkQe14ImplicitArgument },
     { Id: `${BUNDLE}.QE15`, Name: 'QE15: arithmetic and Context-token arguments are recorded in ParameterMapping, and the composer parameters follow', Fn: checkQe15ExpressionArguments },
+    { Id: `${BUNDLE}.QE16`, Name: 'QE16: a pass-through to an optional target parameter is optional: the composer runs without it and may be composed without it', Fn: checkQe16OptionalPassThrough },
+    { Id: `${BUNDLE}.QE17`, Name: 'QE17: a pass-through to a required target parameter is required: a run without it fails and composing the composer must pass it', Fn: checkQe17RequiredPassThrough },
 ];
 
 for (const check of QueryExtractionChecks) {

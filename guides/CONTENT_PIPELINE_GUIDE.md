@@ -3,8 +3,8 @@
 **Read this before building or customizing content ingestion, document extraction, classification/autotagging, segmentation, vector embedding, or RAG retrieval pipelines in MemberJunction.**
 
 - **Packages**:
-  - [`@memberjunction/content-pipeline-base`](../packages/ContentPipeline/base/README.md) — `WorkingRecord`, `BasePipelineStage`, `ConfidenceScale`, `BaseAccessDriver`, `BaseContentExtractor`, `BaseContentClassifier`, `BaseConceptSynthesizer`, `ClusterContentIntoConceptSeeds`, `ResolveGraphOverlayConfig`, byte-signature detection, and `PipelineTuning` (zero database dependencies)
-  - [`@memberjunction/content-pipeline`](../packages/ContentPipeline/engine/README.md) — `PipelineProcessor` (`WorkType = 'Pipeline Stage'`), `WorkingRecordHydrator`, `WorkingRecordCommitter`, `AccessResolver`, `ExtractorCascade`, `ManagedPromptClassifier`, `DeterministicConceptSynthesizer` (also registered under the alias `ManagedPromptConceptSynthesizer`), and the built-in stages (`Discover`, `Extract`, `Tag`, `Segment`, `Embed`, `Graph`, `Delete`, `DeleteContentItem`, `NoOp`)
+  - [`@memberjunction/content-pipeline-base`](../packages/ContentPipeline/base/README.md) — `WorkingRecord`, `BasePipelineStage`, `ConfidenceScale`, `BaseAccessDriver`, `BaseContentExtractor`, `BaseContentClassifier`, `BaseConceptSynthesizer`, `IGraphModelExtractor`, `ResolveGraphOverlayConfig`, byte-signature detection, and `PipelineTuning` (zero database dependencies)
+  - [`@memberjunction/content-pipeline`](../packages/ContentPipeline/engine/README.md) — `PipelineProcessor` (`WorkType = 'Pipeline Stage'`), `WorkingRecordHydrator`, `WorkingRecordCommitter`, `AccessResolver`, `ExtractorCascade`, `ManagedPromptClassifier`, `ManagedPromptConceptSynthesizer`, `ValidateModelExtractionOutput`, and the built-in stages (`Discover`, `Extract`, `Tag`, `Segment`, `Embed`, `Graph`, `Delete`, `DeleteContentItem`, `NoOp`)
   - [`@memberjunction/content-autotagging`](../packages/ContentAutotagging/README.md) — Source-type drivers (`AutotagBase` subclasses: `AutotagLocalFileSystem`, `AutotagCloudStorage`, `AutotagRSSFeed`, `AutotagWebsite`, `AutotagEntity`) and shared vector/prompt infrastructure (`ContentVectorInfrastructure`, `ContentVectorMetadata`, `ContentAutotagPrompt`)
   - [`@memberjunction/document-parsing`](../packages/DocumentParsing/src/index.ts) — Shared PDF, Word (`docx`), and Excel (`xlsx`) text extraction helpers
 - **Companion Guides**:
@@ -293,6 +293,8 @@ Each stage resolves its driver keys (`ExtractorKey`, `SegmenterKey`, `Classifier
 
 *(Note: For archive unpacking limits — `MaxArchiveMembers`, `MaxArchiveBytes`, and `MaxArchiveDepth` — explicit `MJ: Content Source Params` rows passed via `Parameters` take precedence over the `Tuning` cascade.)*
 
+**Settings read from a source's layers** (web settings, `AccessDriverKey`, `AccessCredentials`, `MultiModalEnabled`, `ObjectKeyTemplate`, `Tuning`...) all use one precedence order, implemented once in `ConfigurationLayers.ts` (`@memberjunction/content-pipeline-base`: `ConfiguredValue`, `ConfiguredPath`, `MergedWebsiteConfiguration`, `TuningFor`), so Extract, Discover drivers and access agree on them. Each key comes from the first layer that sets it: the run's `Configuration`, then the source's `Configuration`, then its `SourceSpecificConfiguration`, then the source type's `Configuration`. (`Tuning` now follows this order too; before, a source's `SourceSpecificConfiguration.Tuning` outranked its own `Configuration.Tuning`.) `ResolveWebFetchSettings` reads the web settings from them. An object (`PageRendererOptions`, `Website.RateLimit`) is taken whole from that layer, not merged; a value of the wrong shape is ignored rather than passed through to a lower layer. `DiscoverStage` hands a driver the run's and the source type's configuration (`DiscoverRequest.RunConfiguration`, `TypeConfiguration`) for this.
+
 ---
 
 ## 6. Stage-by-Stage Reference
@@ -320,6 +322,20 @@ Each stage resolves its driver keys (`ExtractorKey`, `SegmenterKey`, `Classifier
 - **Driver Channels (`Columns` and `Request`)**:
   - `DiscoveredItem.Columns`: Whitelisted entity columns on `MJ: Content Items` (`EntityRecordDocumentID` and custom schema columns; framework-owned status, checksum, and audit columns are blocked by `FRAMEWORK_OWNED_COLUMNS`).
   - `DiscoveredItem.Request`: Explicit reprocessing hint (`'MetadataChanged' | 'Reextract' | 'Reprocess'`) telling the committer how far back in the pipeline to reset an existing item.
+
+#### The Website Crawl (`AutotagWebsite`)
+
+`AutotagWebsite.Discover` walks a site breadth-first within its root URL and `URLPattern` ([`WebsiteCrawl`](../packages/ContentAutotagging/src/Websites/generic/WebsiteCrawl.ts)), optionally seeded from its sitemaps, and returns a resume token when its walk budget runs out.
+
+- **Only live pages are reported.** A link is fetched before it becomes an item. A lasting client error (a 4xx other than 408, 425 and 429) marks it dead and it is never reported; a bot challenge (`cf-mitigated`), a server error or no answer is tried once more at the end of the queue and then reported, for Extract and its retry schedule to decide. A file that is not HTML is reported without its links being read. The start page is depth 0, pages up to `MaxDepth` have their links read, and the pages one level deeper are fetched (to know they are alive) but not read. `Website.CheckLeafPages: false` reports those deeper pages unfetched instead, as found: one request fewer per page, but a dead link becomes an item that fails in Extract.
+- **`MaxPages`** is the most pages whose links one walk reads. Once reached, the pages already found are still checked and reported, unread; dead pages, files and retries do not count.
+- **Incremental.** A page whose `Last-Modified` (or sitemap `lastmod`) is at or before the walk's `Since` is not reported; its links are still followed.
+- **Politeness**, with `@memberjunction/network-utils`' shared `RateLimiter` (one bucket per host) and `WithRetry`. A host that answers 429, or 503 with `Retry-After`, is slowed (its rate halves, and refills stop for as long as `Retry-After` asks), and the fetch is retried after the longer of that and an exponential backoff. A page still limited goes to the back of the queue rather than losing its links. `Website.RateLimit` (`MaxRetries` 3, `BackoffMs` 2000, `MaxBackoffMs` 60000, `RequestsPerSecond` 10, `MinRequestsPerSecond` 0.5) tunes it; `Website.Concurrency` (default 1) fetches that many pages at a time.
+- **Scope** ([`CrawlScope`](../packages/ContentAutotagging/src/Websites/generic/CrawlScope.ts)), every option off by default: `MergeWwwAndScheme`, `StripTrackingParams` / `StripQueryParams`, `DedupCanonical`, `DedupRedirects`, `LoopLimit` (distinct query strings per path), `SkipCalendarPaths`, `IncludePatterns` / `ExcludePatterns` (substrings, or `re:` regular expressions; the start page is always visited for its links). `Website.UserAgent` and `Website.MaxResponseBytes` apply to its plain requests; a sitemap is held to the protocol's 50 MB instead.
+- **Rendering**: pages go through the source's `PageRenderer` as its render policy decides (see Stage 2, *Page rendering*).
+- **Resume tokens** are version 2; a token from an earlier crawler restarts the walk from the start page.
+
+**Extension points.** A product changes the crawl by subclassing, not forking: `AutotagWebsite.CreateCrawl(options, fetchers)` returns the crawl a walk runs and `CreateCrawlFetchers(request, web, tuning)` how it reads the web; a `WebsiteCrawl` subclass overrides `ParsePage` (how a page's links are read, e.g. links a script builds), `CreateScope` or `CreateRateLimiter`.
 
 #### Registering a Custom Source Driver
 
@@ -376,9 +392,31 @@ Before fetching bytes, `AccessResolver` resolves any `AccessCredentials` configu
 - Session artifacts (Bearer tokens, Basic auth headers, API key headers/query params, cookies) are cached in memory per `(ContentSourceID, AccessDriverKey, CredentialID)` for the duration of the run and **never written to `MJ: Content Items`**.
 - **Origin-Scoped Header Security**: `ContentFetcher` attaches session headers only when the target URL's origin matches the `ContentSource.URL` origin, and strips session headers if an HTTP redirect crosses to a different origin. All outbound HTTP requests pass through `@memberjunction/network-utils` (`SafeFetch` / `HttpGet`) to block SSRF against private/loopback networks.
 
+#### Signing In: the `FormLogin` and `BrowserLogin` Access Drivers
+
+For a members-only site, `Configuration.AccessDriverKey` selects a login driver; the user name and password come from `MJ: Credentials` (mapped by `Configuration.AccessCredentials`, as for `Credential`), everything else from the source's settings (`SourceSpecificConfiguration`). Both return the session as one `Cookie` header per session origin (`AccessArtifact.OriginHeaders`, read with `AccessHeadersFor`; each origin gets exactly the cookies RFC 6265 sends it, so a host-only or `Secure` cookie never reaches another origin) for `SessionOrigins` (default: the source URL's origin), expiring with its first cookie or `SessionTtlMinutes`, whichever is sooner, so the run signs in again before the site starts answering with its login page.
+
+- **`FormLogin`** ([`FormLoginAccessDriver`](../packages/ContentPipeline/engine/src/FormLoginAccessDriver.ts)) posts the login form: `LoginURL`, `LoginActionURL`, `LoginSeedGet` (GET the page first for its cookies), `LoginHiddenFields` (carry a CSRF token), `LoginUsernameField` / `LoginPasswordField`, `LoginBodyFormat` (`form` or `json`), `LoginExtraFields`, `LoginSuccessMarker` / `LoginFailureMarker`, `LoginUserAgent`, `LoginTimeoutMs`. Every hop goes through the SSRF guard and its cookies are kept; a 307/308 that would carry the posted credentials to another origin is refused. A seed GET that answers an error fails the login before anything is posted, a relative `LoginActionURL` resolves against where the login page's redirects ended, and running out of `LoginTimeoutMs` is reported as a timeout. Set a success marker: a site that answers a refused login with its login page still hands out anonymous cookies.
+- **`BrowserLogin`** ([`BrowserLoginAccessDriver`](../packages/ContentPipeline/engine/src/BrowserLoginAccessDriver.ts)) drives the login page in the Headless renderer's browser, for script-built forms and single sign-on: `LoginPreClickSelector`, `LoginUsernameSelector`, `LoginContinueSelector` (two-step forms), `LoginPasswordSelector`, `LoginSubmitSelector`, `LoginConfirmSelector`, `LoginSuccessSelector`, `LoginCookieMarker`, `LoginStorageState`. Every request and every redirect hop is checked by the SSRF guard (a redirected navigation is replaced by a checked one); no request that still carries its body (the form's, or a script's) is followed by a 307/308 to another origin, a hop to another origin drops the browser's cookie and authorization headers, and WebSockets are refused. `LoginCookieMarker` must be a cookie that goes to the session's origins. Besides the per-origin `Cookie` headers it returns the browser's state for the session's origins (their cookies and `localStorage`; an identity provider's own cookies stay behind) in `AccessArtifact.Extensions.StorageState`, its cookies stored host-only per session host; a login whose session lives only in `localStorage` works too. The `Headless` renderer restores that state into each page it renders, only for the access hosts (so a `.domain` cookie cannot reach another subdomain), and a subresource redirect to another origin carries no cookie or authorization header.
+
+Both are registered `BaseAccessDriver` classes; another login method is another registered driver.
+
+#### Page Rendering: `PageRenderer`, `PageRenderMode` and `PageRendererOptions`
+
+A source naming `PageRenderer: 'Headless'` loads its pages in a headless Chromium (Playwright, an optional peer dependency), for sites built by script. When a page is rendered is the source's **render policy**, a [`BasePageRenderPolicy`](../packages/ContentPipeline/base/src/render/PageRenderPolicy.ts) selected by `PageRenderMode`; Extract and the website crawl ask the same policy:
+
+| `PageRenderMode` | What happens |
+|---|---|
+| `Always` (default) | A HEAD asks what the address is; a document file (`IsDocumentContentType` in `@memberjunction/network-utils`: PDF, Word, Excel, PowerPoint, OpenDocument, an image...) is fetched plainly, anything else is rendered |
+| `WhenEmpty` | The page is fetched plainly; it is rendered only when that finds an empty, script-only page (under `Tuning.EmptyPageTextChars` characters of text, default 200) or when the site refused the plain fetch (a 401, 403 or 5xx; not a 404, 410 or 429) |
+
+Any other value is treated as `Always`. `PageRendererOptions` (`WaitUntil`, `WaitSelector`, `WaitSelectorTimeoutMs`, `ScrollToBottom`, `UserAgent`) tune how the renderer loads a page; Chromium's launch arguments (e.g. `--no-sandbox` in a container) come from `MJ_HEADLESS_CHROMIUM_ARGS`. A rendered page reaches the extractor as UTF-8.
+
+Plain fetches send `Website.UserAgent` (default `Mozilla/5.0 (compatible; MemberJunction/1.0)`, since many sites refuse a runtime's own) and read at most `Website.MaxResponseBytes`: a successful answer past it fails as a lasting error, while an error answer past it keeps its status (a large 503 page is still retried).
+
 #### Step 2: File-Type Detection & `ExtractorCascade`
 
-If the driver did not already supply inline text, `ExtractStage` inspects magic byte signatures (`DetectByteSignature`) and filename extension mappings (`ResolveFileType`) loaded from the 39 rows in `MJ: Content File Types` (`DetectionCatalog`), then selects an extractor via `ExtractorCascade` (HTTP `content-type` headers captured by `ContentFetcher` are used only as the `mimeType` when saving a durable copy, not as file-type detection input):
+If the driver did not already supply inline text, `ExtractStage` inspects magic byte signatures (`DetectByteSignature`) and filename extension mappings (`ResolveFileType`) loaded from the 39 rows in `MJ: Content File Types` (`DetectionCatalog`), then selects an extractor via `ExtractorCascade` (HTTP `content-type` headers captured by `ContentFetcher` are not file-type detection input; they are used as the `mimeType` when saving a durable copy, as the charset an HTML page is decoded with (see *Html* below), and, for a source with a page renderer, to tell a document file from a page):
 
 | Extractor Key | Class | Supported Formats |
 |---|---|---|
@@ -386,6 +424,14 @@ If the driver did not already supply inline text, `ExtractStage` inspects magic 
 | `Html` | `HtmlExtractor` | HTML / XHTML pages (strips script/style chrome, extracts title & structural text) |
 | `Pdf` / `Word` / `Spreadsheet` | `DocumentExtractor` | PDF, `.docx`, and `.xlsx` via [`@memberjunction/document-parsing`](../packages/DocumentParsing/src/index.ts) |
 | `Archive` | `ArchiveExtractor` | `.zip` and `.gz` archives — recursively extracts members as child `WorkingRecord` items under a shared whole-tree `ArchiveBudget` (`MaxArchiveMembers`, `MaxArchiveBytes`, `MaxArchiveDepth`; `MaxArchiveMembers` and `MaxArchiveBytes` have no default and must be configured on the source `Parameters` or run/source `Tuning`, failing closed if unset or exceeded) |
+
+- **`Html`** decodes a page by its byte-order mark, else the charset it was served with (`ExtractRequest.ContentType`), else its own `<meta>` declaration (a `<meta charset>` or an `http-equiv="Content-Type"` meta, not one in a comment; a declared UTF-16 means UTF-8, as the HTML standard says), else UTF-8, so a `windows-1252` page keeps its accented letters. `ExtractorOptions.Html.TitleSelector` takes the title from an element when a site's `<title>` is the same on every page; a selector that is not valid CSS is reported.
+- **`Manifest`** reads a CSV or TSV listing documents (`ExtractorOptions.Manifest`: `LinkColumn`, `TextColumn`, `TitleColumn`, `DateColumn`, `DecoratorColumn`, `KeyColumn`, `Columns`, `Delimiter`), one child item per row with a `ParentID`. Selected through `Configuration.Extractors` (e.g. `{ "csv": "Manifest" }`). `DetectByHeader` (with `DetectionColumns`) reads a CSV whose header names no manifest column as one ordinary document, so a source can receive both; `FallbackLinkColumns` give a row without text more columns to fetch from; `KeyColumns` identify a row without a link by the first column (or composite of columns joined by `KeySeparator`) that has a value; `KeyAsURL` makes that key the child's URL instead of `<manifest URL>#<key>`.
+- **`Pdf` and `Word` keep the document's structure** for Segment to use ([`DocumentExtractor`](../packages/ContentPipeline/engine/src/extractors/DocumentExtractor.ts)):
+  - A PDF is read page by page (`ParsePdfPages` in `@memberjunction/document-parsing`) and stored with a form feed (`\f`) on its own line between pages. Its bookmark outline is checked by `AssessPdfOutline`, after PageIndex's rules: at least 2 entries pointing inside the document, pages that never go backwards, no more than half the titles page labels ("Page 3"), and not an enumeration ("Slide 1", "Slide 2"). A trusted outline becomes Markdown headings (`#` per bookmark level, up to 6) on the page each bookmark points at, replacing the heading line the page already prints when there is one and inserting it when there is not. A page line that already starts with `#` is escaped as `\#`, so only bookmarks become headings. `BuildStructuredPdfText` does this and reports the verdict.
+  - A Word document is converted through HTML (`ParseWordToStructuredText`): heading styles become Markdown headings, list items `- ` lines, table rows tab-separated cells.
+  - Set `ExtractorOptions.Pdf.PreserveStructure: false` or `ExtractorOptions.Word.PreserveStructure: false` for the earlier flat text (one run of text, no page breaks, no headings).
+- **A single document's `Fields`.** An extractor that reads one document can return its `Date`, `Decorator` or other well-known fields as the block's `Fields`; Extract proposes each on the item at its own confidence (`Extract.Block`), so a re-extraction replaces them and another stage's value competes on confidence. A container's `Fields` go to its children instead.
 
 Non-text binary media (images, audio, video) that are not archives can be persisted as durable copies in `FileStorageEngine` (`ExtractStage.persistDurableCopy` using `ResolveObjectKey` from `@memberjunction/content-pipeline-base`) and routed down the multimodal path.
 
@@ -463,6 +509,61 @@ For direct entity autotagging via `AutotagEntity`, `TagEngine.ResolveTag` honors
 
 See the **[Taxonomy & Tagging Guide](TAXONOMY_TAGGING_GUIDE.md)** for full details on taxonomy governance, scoping, and the suggestion queue.
 
+#### Multimodal & Decision-Model Classification (`DecisionTaxonomy` / Gemini Decision 1)
+
+`ManagedPromptClassifier` is text-only (`SupportsMedia = false`), so textless binary items (video, audio, images, or scanned PDFs routed through `ExtractStage` with `MultiModalEnabled`) are skipped by default at `TagStage`.
+
+[`DecisionTaxonomyClassifier`](../packages/ContentPipeline/engine/src/DecisionTaxonomyClassifier.ts) (`ClassifierKey: 'DecisionTaxonomy'`, `SupportsMedia = true`) closes that gap using MemberJunction's typed Decision Model layer (`AIDecisionRunner` + `GeminiDecision` / `gemini-decision-1` or any configured `BaseDecision` provider):
+
+- **Direct video, audio, image, PDF, and text classification**: `TagStage` loads resolved media blocks via `ContentMediaLoader.LoadForWorkingRecord` whenever the selected classifier declares `SupportsMedia = true` and passes them in `ClassifyRequest.Media`. `DecisionTaxonomyClassifier` converts inline `data:` URIs and validated `https://` / `gs://` URLs into `DecisionMedia` (`image`, `audio`, `video`, `document`). When `ModelName` is omitted on a multimodal request, it automatically selects an active `Decision` model/vendor whose registered `BaseDecision` driver declares `SupportedMediaTypes` covering the request's media (such as `Gemini Decision 1` on `Google`).
+- **Single forward pass, input tokens only**: In one call over the text/media payload, `DecisionTaxonomyClassifier` bundles:
+  1. **Content validity** (`__valid_content` `Likelihood` check against the `ContentType`),
+  2. **Governed taxonomy scoring** (up to `MaxTaxonomyTags` active `MJ: Tags` rows as `Likelihood` questions, honoring `TaxonomyRootTagID`, `MinTagProbability`, `FallbackMinTagProbability`, `ContentType.MinTags`, and `ContentType.MaxTags`, mapping calibrated probabilities onto `ClassifiedTag.Score` / `Weight`),
+  3. **Closed-set `MJ: Content Item Attributes`** (`AttributeQuestions` using `Choice`, `Score`, or `Likelihood`, persisted automatically by `TagStage`; `Likelihood` attributes use `Threshold` for `'true'`/`'false'` and winning confidence against `MinProbability`), and
+  4. **Ingestion triage & governance flags** (`TriageQuestions` for PII, sensitivity, quality rubrics, or downstream routing hints, stored under `Tag.DecisionTaxonomy.triage` and optionally persisted to `MJ: Content Item Attributes` via `AttributeName` or `PersistTriageAttributes: true`).
+- **Graceful media error handling**: If `ContentMediaLoader` rejects an item with `OVERSIZED_MEDIA`, `UNSUPPORTED_MIME`, or `REMOTE_FETCH_BLOCKED`, `TagStage` falls back to text-only classification when `Text` is present, or returns `Outcome.Skipped` when the item has no text. `STORAGE_UNAVAILABLE` always retries (`TransientStageError`), and `FILE_NOT_FOUND` on textless items fails fast (`FatalStageError`). Run-level `AllowedRemoteMediaHosts` and media-size caps are forwarded to `ContentMediaLoader` (remote URL blocks without pre-populated `ByteLength` require `AllowedRemoteMediaHosts`).
+- **Exact governed taxonomy linkage & cleanup**: Because `DecisionTaxonomyClassifier` scores existing `MJ: Tags` rows directly and returns each tag's `TagID`, `TagStage` keys governed rows by `TagID` (preventing collisions when two tags share a `DisplayName`), writes `MJ: Content Item Tags.TagID`, upserts `MJ: Tagged Items` directly without triggering `ResolveTag('auto-grow')`, and unlinks orphaned `MJ: Tagged Items` rows when tags are removed or replaced.
+- **Zero-risk Shadow Mode rollout**: Set `"ShadowDecisionClassifier": true` on a Run, `ContentSource`, `ContentType`, or `ContentSourceType` configuration while keeping `ClassifierKey: 'ManagedPrompt'` (an explicit `false` at a higher layer overrides `true` below). `TagStage` starts `DecisionTaxonomyClassifier.StartShadow` concurrently with the primary classifier via `StartShadowDecision` (`RunName = 'Shadow: content-pipeline-tag'`), cancelling the shadow call if the primary fails or aborts, and logging validity and tag-set overlap (Jaccard score) on the shadow `MJ: AI Prompt Runs` row without altering production tags. `DecisionTaxonomy` config layers merge in `ContentSourceType → ContentType → SourceSpecificConfiguration → ContentSource → Run → Parameters` precedence order.
+
+Example `ContentSource.Configuration` for multimodal video/audio tagging with Gemini Decision 1:
+
+```json
+{
+  "MultiModalEnabled": true,
+  "ClassifierKey": "DecisionTaxonomy",
+  "DecisionTaxonomy": {
+    "ModelName": "Gemini Decision 1",
+    "VendorName": "Google",
+    "MinTagProbability": 0.55,
+    "CheckContentValidity": true,
+    "PersistTriageAttributes": true,
+    "AttributeQuestions": [
+      {
+        "Name": "Audience",
+        "Question": {
+          "Kind": "Choice",
+          "Instructions": "Who is the primary intended audience?",
+          "Options": [
+            { "Value": "developers", "Description": "Engineers, architects, and technical builders" },
+            { "Value": "business", "Description": "Executives, operations, and business stakeholders" }
+          ]
+        }
+      }
+    ],
+    "TriageQuestions": [
+      {
+        "Key": "contains_pii",
+        "Threshold": 0.5,
+        "Question": {
+          "Kind": "Likelihood",
+          "Instructions": "Does this video, audio, or document disclose sensitive personal data (PII)?"
+        }
+      }
+    ]
+  }
+}
+```
+
 ---
 
 ### Stage 4: `Segment`
@@ -472,12 +573,28 @@ See the **[Taxonomy & Tagging Guide](TAXONOMY_TAGGING_GUIDE.md)** for full detai
 - **Status Column**: `SegmentationStatus` (`Pending` → `Complete` | `Failed` | `Skipped`)
 
 `SegmentStage` splits `ContentItem.Text` into `MJ: Content Item Chunks` using [`@memberjunction/ai-segmentation`](CONTENT_SEGMENTATION_GUIDE.md):
-1. Resolves `SegmenterKey` through the 5-level configuration cascade (`StructuralText`, `AdaptiveBoundary`, `SemanticText`, `Transcript`, `FixedWindow`, or `SuggestSegmenterKey` auto-selection).
+1. Resolves `SegmenterKey` through the 5-level configuration cascade (`StructuralText`, `AdaptiveBoundary`, `SemanticText`, `Transcript`, `PagedContent`, `FixedWindow`, or `SuggestSegmenterKey` auto-selection). When nothing in the cascade names a segmenter, the text decides (`DetectTextStructure`): text with Markdown headings (or an HTML page with `<h1>`–`<h6>`) is split by structure with `StructuralText`; text with page breaks but no headings is split by page with `PagedContent`; anything else keeps `FixedWindow`. Captions and media cues still go to `Transcript`. For an HTML page split by structure, the HTML cleaner is told to keep its headings as Markdown (`HeadingsAsMarkdown`) and the segmenter to read Markdown headings, so the page's own headings become the sections.
 2. Cleans the stored text first. The cleaner follows the item's detected file type, through `Cleaners` maps (`{ "html": "Html", "pdf": "…" }`): the run's entry or `CleanerKey`, then the Content Source's entry for the file type, then the Content Type's (then the Content Source Type's), then the source's `CleanerKey` (its default), then the content type's (then the source type's), then `Html` for markup and `PlainText` otherwise. A cleaner key that is not registered is skipped with a warning. See [Cleaning](CONTENT_SEGMENTATION_GUIDE.md#cleaning-the-stage-before-segmentation).
-3. Calls `segmenter.Segment(...)` using the target embedding model's token budget.
+3. Calls `segmenter.Segment(...)` using the target embedding model's token budget. When the text has page breaks, chunks are page-aware: no chunk crosses a page, each records its `PageNumber`, and two pieces on different pages are never merged. Cleaning trims leading blank pages, so `FirstPageNumber` is passed to keep page numbers matching the source document.
+   - Each chunk records the heading it sits under (`SegmentTitle`) and, under a nested heading, the first chunk of the enclosing section (`ParentChunkID`). Together they are the document's outline (see [Document outlines and section reading](#document-outlines-and-section-reading)).
 4. **Chunk Replacement & Retirement (`PipelineProcessor.supersededChunks`)**:
    - Before committing the new chunk rows (`MJ: Content Item Chunks` with `EmbeddingStatus = 'Pending'`), `PipelineProcessor.supersededChunks` queries all existing live chunks for the item (`ContentItemID` where `DeleteStatus IS NULL`).
    - After the new chunks commit without error, `PipelineProcessor.markOrphansForDeletion` passes every superseded chunk ID to `ContentPipelineDeleteMarker.MarkForDeletion`, setting `DeleteStatus = 'Pending'` on all prior chunks so the `Content Pipeline — Delete Chunks` process removes any stored vectors and hard-deletes unreferenced rows on its next run.
+
+---
+
+### Stage 4b: `SectionSummary` (optional)
+
+- **Class**: [`SectionSummaryStage`](../packages/ContentPipeline/engine/src/stages/SectionSummaryStage.ts) (`@RegisterClass(BasePipelineStage, 'SectionSummary')`)
+- **Entity**: `MJ: Content Item Chunks`
+- **Status Column**: `SummaryStatus` (`NULL` = opted out; `'Pending'` → `'Complete'` | `'Failed'` | `'Skipped'`), plus `LastSummarizedAt` receipt
+
+Writes a short summary of each document section onto the section's first chunk (`Description`), so a document outline shows what each section says, not only its heading. It is opt-in because every section costs one model call, delegated to a registered [`BaseSectionSummarizer`](../packages/ContentPipeline/base/src/outline/BaseSectionSummarizer.ts) resolved through the pipeline's configuration cascade (default `'ManagedPrompt'`, [`ManagedPromptSectionSummarizer`](../packages/ContentPipeline/engine/src/ManagedPromptSectionSummarizer.ts), which runs the `Content Section Summary` prompt and answers `NONE` when there is nothing to summarize).
+
+- **Opt-in handoff**: `SegmentStage` leaves `SummaryStatus` `NULL` unless the source, content type, source type, or run sets `SectionSummaries.Enabled = true`, in which case headed chunks start with `SummaryStatus = 'Pending'`. The `Content Pipeline — Section Summary` record process polls `(SummaryStatus = 'Pending') AND (DeleteStatus IS NULL) AND (RetryAfter IS NULL OR RetryAfter <= GETUTCDATE())`.
+- **Per chunk**: the stage reads the item's chunks once per run and builds its outline. It skips (settling `SummaryStatus = 'Skipped'`) a chunk that already has a summary, a document with no headings, a chunk that continues a section (only a section's first chunk is summarized, from the whole section's own text), a section shorter than `MinSectionCharacters`, and empty/`NONE` model replies. A dry run calls no model.
+- **Settings** (layered `ContentSourceType → ContentType → ContentSource.Settings → ContentSource.Configuration → Run.Configuration`, under `SectionSummaries` or top-level in Record Process `Options`): `Enabled` (default `false`), `SummarizerKey` (default `'ManagedPrompt'`), `PromptName` (default `'Content Section Summary'`), `AIConfigurationID` (optional model tier), `MinSectionCharacters` (default 400), `MaxInputCharacters` (how much of the section the model reads, default 12000), `MaxWords` (default 60).
+- **Freshness**: re-segmenting an item mints new chunks with `SummaryStatus = 'Pending'` (when opted in) and no `Description`, so a changed section is summarized again and a summary never describes old text.
 
 ---
 
@@ -510,14 +627,15 @@ See the **[Taxonomy & Tagging Guide](TAXONOMY_TAGGING_GUIDE.md)** for full detai
 
 - **Class**: [`GraphStage`](../packages/ContentPipeline/engine/src/stages/GraphStage.ts) (`@RegisterClass(BasePipelineStage, 'Graph')`)
 - **Entity**: `MJ: Content Items`
-- **Synthesizer Registry**: `BaseConceptSynthesizer` (`@memberjunction/content-pipeline-base`), defaulting to `DeterministicConceptSynthesizer` (`@RegisterClass(BaseConceptSynthesizer, 'Deterministic')`, in [`ManagedPromptConceptSynthesizer.ts`](../packages/ContentPipeline/engine/src/ManagedPromptConceptSynthesizer.ts)). `'ManagedPrompt'` is a backward-compatible alias: `ManagedPromptConceptSynthesizer` extends `DeterministicConceptSynthesizer` and changes only its `Key`, so both keys behave the same
+- **Synthesizer Registry**: `BaseConceptSynthesizer` (`@memberjunction/content-pipeline-base`), defaulting to `ManagedPromptConceptSynthesizer` (`@RegisterClass(BaseConceptSynthesizer, 'ManagedPrompt')`, in [`ManagedPromptConceptSynthesizer.ts`](../packages/ContentPipeline/engine/src/ManagedPromptConceptSynthesizer.ts)). Legacy `'Deterministic'` configurations are routed to `'ManagedPrompt'` model extraction with zero rule-based fallback; when no model or AI configuration resolves, `GraphStage` returns `Outcome.Skipped` cleanly without blocking upstream ingestion or vectorization.
 
-When a `ContentSource` has `GraphID` set (or `Configuration.GraphOverlay.EnableGraphOverlay = true`), `GraphStage` projects the item's segmented `MJ: Content Item Chunks` and governed `MJ: Content Item Tags` into `MJ: Graph Concepts` and `MJ: Graph Edges`:
+When a `ContentSource` has `GraphID` set (or `Configuration.GraphOverlay.EnableGraphOverlay = true`), `GraphStage` runs model-backed concept/edge extraction over `MJ: Content Item Chunks` into `MJ: Graph Concepts` and `MJ: Graph Edges`:
 
-1. **Resolves `ResolvedGraphOverlayConfig`**: merges the source and run configuration, then fills what the source leaves unset from the target graph's `MJ: Graph Types` row (`DefaultConceptTaxonomyMode`, `DefaultGroundingMode`, `DefaultAuthorityTierID`, `IsCanon`). No default is chosen by a type or tier name. When the graph's type cannot be read, set `IsCanon` in the overlay config; otherwise the source is treated as non-Canon, `auto-grow`, grounding off and unranked. A tier name that matches no active `MJ: Graph Authority Tiers` row fails the stage.
-2. **Pre-clusters chunks deterministically** (`ClusterContentIntoConceptSeeds`) across section heading breadcrumbs (`Decorator`), governed tags, and existing `MJ: Graph Concepts` (`Name` + `Synonyms`), sorting chunks within each concept seed by the `Rank` of their source's `MJ: Graph Authority Tiers` row (`GetAuthorityTierRank`) and flagging numeric/currency threshold discrepancies (`PotentialConflicts`).
-3. **Synthesizes `MJ: Graph Concepts` and `MJ: Graph Edges`** (`SourcedFrom`, `Mentions`, `BroaderThan`, `Describes`, `Defines`, `Measures`, `Implements`, and `Contradicts`) and attaches the `GraphStageExecutionSummary` to `record.SetExtension('Graph', 'summary', summary)`.
-4. **Supports both single-source dedicated graphs and multi-source shared graphs**: Multiple `MJ: Content Sources` (e.g., *Association Bylaws*, *Board Policies*, and *Department SOPs*) can point to the same `GraphID` while declaring different `AuthorityTier`s.
+1. **Resolves `ResolvedGraphOverlayConfig`**: merges the source type, source, and run configuration (including `MaxCostPerRunUSD`, `AIConfigurationID`, and `ExtractionPromptName`), then fills what the source leaves unset from the target graph's `MJ: Graph Types` row.
+2. **Checks Model Availability & Content-Hash Cache**: if no AI configuration / runnable model resolves, returns `Outcome.Skipped`; computes per-section SHA-256 hashes (stored in `MJ: Content Item Attributes`) so unchanged sections make zero model calls on subsequent runs, and halts at `MaxCostPerRunUSD` (`$5.00` default) reporting the cap stop on the outcome.
+3. **Extracts & Validates Strictly (`ValidateModelExtractionOutput`)**: passes section text as delimited untrusted data with weak metadata hints (`Tags` never populate `Synonyms`), rejects invalid `MJ: Graph Edge Type Endpoints`, forces every newly extracted concept and edge to `Status = 'Proposed'`, and attaches `GraphStageExecutionSummary` to `record.SetExtension('Graph', 'summary', summary)`.
+4. **Gives each section its place in the document**: a chunk's `HeadingPath` is its full heading path (`Policies > Retention > Appeals`, built with `BuildHeadingPaths` from `SegmentTitle` and `ParentChunkID`), not only its nearest heading, so the extraction prompt describes where a section sits.
+5. **Supports both single-source dedicated graphs and multi-source shared graphs**: Multiple `MJ: Content Sources` (e.g., *Association Bylaws*, *Board Policies*, and *Department SOPs*) can point to the same `GraphID` while declaring different `AuthorityTier`s.
 
 See the **[Canon-First Methodology & Semantic Graphs Guide](CANON_AND_SEMANTIC_GRAPHS_GUIDE.md)** for full details.
 
@@ -549,14 +667,16 @@ Each `MJ: Content Sources` record has a `Configuration` JSON column that control
 |---|---|---|---|
 | `ExtractorKey` / `SegmenterKey` / `ClassifierKey` / `AccessDriverKey` | `string` | stage default | Per-source stage driver overrides (level 3 in the 5-level cascade) |
 | `Confidence` | `Partial<Record<ConfidenceScaleKey, number>>` | `ConfidenceScale` | Per-source confidence score overrides |
-| `Tuning` | `PipelineTuning` | `DefaultPipelineTuning` | Per-source operational tuning (`ClockSkewOverlapMs`, `MaxSyncRemovalShare`, `MaxArchiveMembers`, `MaxArchiveBytes`, `MaxArchiveDepth`, `MinimumPrintableRatio`) |
+| `Tuning` | `PipelineTuning` | `DefaultPipelineTuning` | Per-source operational tuning (`ClockSkewOverlapMs`, `MaxSyncRemovalShare`, `MaxArchiveMembers`, `MaxArchiveBytes`, `MaxArchiveDepth`, `MinimumPrintableRatio`, `EmptyPageTextChars`) |
 | `TagTaxonomyMode` | `'constrained' \| 'auto-grow' \| 'free-flow'` | `'auto-grow'` | Controls how unmatched tags are handled in `AutotagEntity` (`ContentItemTagBridge` in `TagStage` always uses `'auto-grow'`) |
 | `TagRootID` | `string \| null` | `null` | Root `MJ: Tags` ID for taxonomy scoping in `AutotagEntity` (`ContentItemTagBridge` searches globally with `rootID = null`) |
 | `TagMatchThreshold` | `number` | `0.9` (`0.8` in `ContentItemTagBridge`) | Minimum cosine similarity score (`0`–`1`) for semantic tag matching (`0.9` in `AutotagEntity`, fixed at `0.8` in `ContentItemTagBridge`) |
 | `ShareTaxonomyWithLLM` | `boolean` | `true` | Whether `AutotagEntity` injects the existing tag taxonomy into its classification prompt |
 | `MaxItemsPerRun` / `MaxNewTagsPerRun` / `MaxNewTagsPerItem` / `MaxTokensPerRun` / `MaxCostPerRun` | `number` | unlimited | Per-run / per-item budget caps used by `AutotagEntity` (`RunBudget`) |
 | `GraphOverlay` | `ContentSourceGraphOverlayConfig` | — | Opt-in Semantic Graph / Canon overlay settings (`EnableGraphOverlay`, `GraphID`, `TargetGraphType` = `'Canon' \| 'Knowledge' \| 'Network' \| 'Custom'`, `ConceptTaxonomyMode` = `'constrained' \| 'propose-only' \| 'auto-grow'`, `AuthorityTier`, `GroundingMode` = `'none' \| 'schema-and-queries' \| 'full-canon'`, `ConceptMatchThreshold`, `MaxNewConceptsPerRun`, `SynthesizerKey`) |
-| `Website` | `IContentSourceWebsiteConfiguration` | — | Website crawler settings (`MaxDepth`, `CrawlSitesInLowerLevelDomain`, `CrawlOtherSitesInTopLevelDomain`, `URLPattern`, `RootURL`) |
+| `Website` | `IContentSourceWebsiteConfiguration` | — | Website crawler settings: `MaxDepth`, `CrawlSitesInLowerLevelDomain`, `CrawlOtherSitesInTopLevelDomain`, `URLPattern`, `RootURL`, `UseSitemaps` / `SitemapURLs`, `CrawlDelayMs`, `MaxPages`, `RenderTimeoutMs`, `Concurrency`, `CheckLeafPages`, `RateLimit`, `UserAgent`, `MaxResponseBytes` and the scope options (see Stage 1, *The Website Crawl*) |
+| `PageRenderer` / `PageRenderMode` / `PageRendererOptions` | `string` / `string` / `IContentSourcePageRendererOptions` | plain HTTP / `Always` / renderer defaults | Page rendering (see Stage 2, *Page Rendering*) |
+| `ExtractorOptions` | `Record<string, Record<string, unknown>>` | — | Per-extractor options by extractor key, e.g. `Manifest`, `Html` |
 
 In MJ Explorer, these settings are surfaced automatically on the `MJ: Content Sources` form via two dynamically injected `BaseFormPanel` components in `@memberjunction/ng-core-entity-forms`:
 - **`TagPipelineConfigurationPanel`** (`sortKey: 100`) — taxonomy mode, root scope, match thresholds, and run-budget caps.
@@ -573,6 +693,28 @@ Once `EmbedStage` and `TagStage` complete, trained content is immediately live a
 | **Vector Records** (in Pinecone / Qdrant / pgvector, keyed by `VectorRecordID` with `ContentVectorMetadata`) | Queried by the `Semantic` (`VectorSearchProvider`) lane in `SearchEngine.Search`. Hits return the chunk text, score, parent `ContentItem` metadata, and tags. |
 | **`MJ: Content Items` & `MJ: Content Item Chunks`** | Queried for full chunk context, citation URLs, and origin promotion. When a `ContentItem` originated from an MJ Entity record (via `EntityRecordDocumentID`), `SearchEngine` promotes the hit to the source entity record and enforces that entity's row-level permissions and scope `ExtraFilter`. |
 | **`MJ: Content Item Tags` & `MJ: Tagged Items`** | Queried by the `Tag` search provider in `SearchEngine.Search` and used for faceted filtering in Knowledge Hub. |
+
+### Document outlines and section reading
+
+Search finds passages anywhere; an outline places a passage in its document and lets an agent read the part it needs, the way a person uses a table of contents. Both read the same chunks.
+
+- **Building an outline** (`@memberjunction/content-pipeline-base`, [`outline/`](../packages/ContentPipeline/base/src/outline/)): `BuildDocumentOutline(rows)` turns an item's chunks into a numbered section tree. A section is a run of consecutive chunks with the same `SegmentTitle` and parent; each section has its `HeadingPath`, `Depth`, parent, its own chunk IDs, a page range (a section's range covers its subsections), its summary (`Description` on its first chunk) and a short preview of its text. `FindOutlineSection` finds a section by number or by any of its chunk IDs; `SectionChunkIDs` lists its chunks with or without subsections; `BuildHeadingPaths` gives every chunk its heading path.
+- **Reading as a user**: `LoadDocumentOutline(provider, user, contentItemID)` and `ReadDocumentSection(provider, user, request)` read as the calling user, leaving out chunks marked for deletion. `ReadDocumentSection` returns one section (by number or section ID) or a page range, in reading order, up to `MaxCharacters`; when cut short it returns `Truncated` and the last chunk read, so the caller can continue after it. Problems a caller can act on are thrown as `DocumentOutlineReadError` with a `Code`: `ITEM_NOT_FOUND`, `NO_CHUNKS`, `SECTION_NOT_FOUND`, `NO_PAGES` or `READ_FAILED`. An item the user cannot read is reported as not found.
+- **Agent actions** ([`document-outline.action.ts`](../packages/Actions/CoreActions/src/custom/data/document-outline.action.ts), granted to the Research, Database Research and File Research agents):
+  - **Get Document Outline** (`ContentItemID`, `IncludePreviews`, `MaxSections` 1–1000, default 200) returns `Outline` (each section's `Number`, `SectionID`, `Title`, `HeadingPath`, `Depth`, `ParentNumber`, `StartPage`, `EndPage`, `Summary`, `Preview`, `ChunkCount`), `DocumentName`, `SectionCount`, `PageCount`, `HasHeadings` and `Truncated`; its message is the outline as indented text.
+  - **Read Document Section** (`ContentItemID`; `Section` or `StartPage`/`EndPage`; `IncludeSubsections`; `MaxCharacters` 1–50000, default 8000; `ContinueAfterChunkID`) returns `Text`, the section's `SectionNumber`, `SectionTitle` and `HeadingPath`, the `FirstPage` and `LastPage` the text is on, `Chunks` (ID, page, title, for citing), `Truncated` and `ContinueAfterChunkID` (a `Both` parameter: pass back what it returned to read on).
+- **Automatic advisory outline hints on search hits**: `Search` and `Scoped Search` automatically inspect content hits (including IS-A subtypes and explicit-metadata chunk hits) in a single lightweight `RunView` and attach an optional `DocumentOutline` hint (`ContentItemID`, `SectionCount`, `PageCount`, `HasHeadings`, `Hint`) plus a concise advisory tip when a hit lands in a long/multi-section document, leaving the decision to call `Get Document Outline` or `Read Document Section` up to the agent (skipped under `Audience`, fail-soft).
+- **Per-content-source Document Structure graphs** project the same tree as `Contains` edges (item → top-level sections → subsections), derived on read from the chunks' `ContentItemID` and `ParentChunkID` and scoped to a Content Source (or source list) via `ForeignKeyEdgeProvider`'s `ScopeFilter` and `EnsureContentSourceDocumentStructureGraph`, so graph permissions follow source ownership. See [Canon & Semantic Graphs](CANON_AND_SEMANTIC_GRAPHS_GUIDE.md#per-content-source-document-structure-graphs).
+- **Older items**: an item extracted before pages and headings were kept has a flat outline (one untitled section) until it is extracted and segmented again.
+
+#### Measuring retrieval: the document retrieval benchmark
+
+`@memberjunction/content-pipeline` ships a small benchmark ([`evaluation/document-retrieval/`](../packages/ContentPipeline/engine/src/evaluation/document-retrieval/)) for asking whether a way of finding an answer lands on the right section and pages. A question names the expected section (its heading path), the expected pages and, optionally, a phrase the answer contains. Anything implementing `IDocumentRetriever` returns ranked hits; `RunDocumentRetrievalBenchmark` scores every retriever on every question (section hit at 1 and at k, mean reciprocal rank, page hit at k, answer found at k) and `FormatDocumentRetrievalReport` prints them side by side. Two deterministic, model-free baselines come with it:
+
+- `PassageSearchRetriever` ranks chunks by shared rarer words (BM25-style), one hit per section: it sees text, not structure.
+- `OutlineRetriever` ranks sections by their heading paths, summaries and previews; `new OutlineRetriever({ UseSummaries: false, UsePreviews: false })` uses headings alone.
+
+On the CWRS Volunteer and Facility Handbook (12 questions, `metadata-optional/canon-eval-demo/documents/document-structure-questions-v1.json`), at k=3: search and the full outline find every answer's section and page; headings alone find the right section first for 67% of questions and within three for 83%, missing answers whose section heading shares no words with the question. A model-driven retriever (an agent using the two actions) can be scored the same way.
 
 ### Connecting a Content Source to an Agent's Search Scope
 
@@ -600,9 +742,9 @@ Because uploaded content is pushed rather than crawled, `AutotagUpload` declares
 
 ## 9. Shipped Record Processes & Testing
 
-### The 9 Shipped Record Processes
+### The 12 Shipped Record Processes
 
-Defined in [`metadata/record-processes/.content-pipeline.json`](../metadata/record-processes/.content-pipeline.json) (all shipped `Status = 'Active'`, `OnDemandEnabled = true`, `ScheduleEnabled = false` so operators can schedule them per environment or trigger them on demand from the Bulk Operations / Feature Pipelines studio):
+Defined in [`metadata/record-processes/.content-pipeline.json`](../metadata/record-processes/.content-pipeline.json) (all shipped `Status = 'Active'`, `OnDemandEnabled = true`, `ScheduleEnabled = false` so operators can schedule them per environment or trigger them on demand from the Bulk Operations / Feature Pipelines studio). Scope filters below are summarized; every item-level filter except Delete also waits out a pending retry (`RetryAfter`).
 
 | Record Process Name | Target Entity | Stages | Scope Filter |
 |---|---|---|---|
@@ -612,6 +754,9 @@ Defined in [`metadata/record-processes/.content-pipeline.json`](../metadata/reco
 | `Content Pipeline — Tag` | `MJ: Content Items` | `["Tag"]` | `(TaggingStatus IS NULL OR TaggingStatus = 'Pending') AND (DeleteStatus IS NULL)` |
 | `Content Pipeline — Segment` | `MJ: Content Items` | `["Segment"]` | `(SegmentationStatus IS NULL OR SegmentationStatus = 'Pending') AND (DeleteStatus IS NULL)` |
 | `Content Pipeline — Embed` | `MJ: Content Item Chunks` | `["Embed"]` | `(EmbeddingStatus IS NULL OR EmbeddingStatus IN ('Pending','MetadataOnly')) AND (DeleteStatus IS NULL)` |
+| `Content Pipeline — Section Summary` | `MJ: Content Item Chunks` | `["SectionSummary"]` (`Options`: `MinSectionCharacters` 400, `MaxInputCharacters` 12000, `MaxWords` 60) | `(SummaryStatus = 'Pending') AND (DeleteStatus IS NULL)` (seeded by `Segment` when `SectionSummaries.Enabled = true`) |
+| `Content Pipeline — Settle Item Embedding` | `MJ: Content Items` | `["SettleItemEmbedding"]` | Segmented items not yet settled whose live chunks have all settled |
+| `Content Pipeline — Graph` | `MJ: Content Items` | `["Graph"]` | Segmented and embedded items from sources with `Configuration.GraphOverlay.Enabled = true`, not already extracted for the current source configuration and prompts |
 | `Content Pipeline — Delete` | `MJ: Content Items` | `["DeleteContentItem"]` | `DeleteStatus = 'Pending'` |
 | `Content Pipeline — Delete Chunks` | `MJ: Content Item Chunks` | `["Delete"]` | `DeleteStatus = 'Pending'` |
 | `Content Pipeline — Test (Discover then Extract)` | `MJ: Content Sources` | `["Discover", "Extract"]` (`IsTest: true`) | `SingleRecord` (on-demand chained dry run) |
@@ -623,10 +768,13 @@ Setting `"IsTest": true` in `RecordProcess.Configuration` (or running a Record P
 ### Automated Test Coverage
 
 - **Unit Tests**:
-  - `packages/ContentPipeline/base/src/__tests__/` — `WorkingRecord.test.ts`, `ByteSignature.test.ts`, `FileTypeResolution.test.ts`, `DurableCopy.test.ts`, `PipelineTuning.test.ts`, `Stage.test.ts`, and `ConceptSeedClustering.test.ts`.
-  - `packages/ContentPipeline/engine/src/__tests__/` — `PipelineProcessor.test.ts`, `AccessResolver.test.ts`, `ContentFetcher.test.ts`, `ContentSourceConfigurationResolver.test.ts`, `ContentUploadIngestor.test.ts`, `DetectionCatalog.test.ts`, `ExtractorCascade.test.ts`, `ArchiveExtractor.test.ts`, `DiscoverStage.test.ts`, `ExtractStage.test.ts`, `TagSegmentStages.test.ts`, `EmbedStage.test.ts`, `EmbedRouting.test.ts`, `GraphStage.test.ts`, `DeleteStage.test.ts`, `Filters.test.ts`, `Reprocessing.test.ts`, `ReviewFixes.test.ts`, and `TestMode.test.ts`.
+  - `packages/ContentPipeline/base/src/__tests__/` — `WorkingRecord.test.ts`, `ByteSignature.test.ts`, `FileTypeResolution.test.ts`, `DurableCopy.test.ts`, `PipelineTuning.test.ts`, `Stage.test.ts`, `DocumentOutline.test.ts` (outline building, heading paths, section and page reads), and `graph/GraphOverlay.types.test.ts`.
+  - `packages/ContentPipeline/engine/src/__tests__/` — `PipelineProcessor.test.ts`, `AccessResolver.test.ts`, `ContentFetcher.test.ts`, `ContentSourceConfigurationResolver.test.ts`, `ContentUploadIngestor.test.ts`, `DetectionCatalog.test.ts`, `ExtractorCascade.test.ts`, `ArchiveExtractor.test.ts`, `DiscoverStage.test.ts`, `ExtractStage.test.ts`, `TagSegmentStages.test.ts`, `EmbedStage.test.ts`, `EmbedRouting.test.ts`, `GraphStage.test.ts`, `DeleteStage.test.ts`, `DocumentExtractor.test.ts` (PDF pages and bookmarks, Word structure, the `PreserveStructure` opt-out), `SectionSummaryStage.test.ts`, `GraphHeadingPaths.test.ts`, `evaluation/DocumentRetrieval.test.ts` (the retrieval benchmark), `Filters.test.ts`, `Reprocessing.test.ts`, `ReviewFixes.test.ts`, and `TestMode.test.ts`.
+  - `packages/DocumentParsing/src/__tests__/` — `pdf-structure.test.ts` (`AssessPdfOutline`, `BuildStructuredPdfText`) and `structured-text.test.ts`; `packages/AI/Segmentation/src/__tests__/` — `PageBreaks.test.ts` and `PagedContentSegmenter.test.ts`.
   - `packages/ContentAutotagging/src/__tests__/` — `AutotagBaseEngine.test.ts`, `AutotagEntity.test.ts`, `AutotagWebsite.test.ts`, `LocalFileSystemFetch.test.ts`, `ContentAutotagPrompt.test.ts`, `ContentDeduplication.test.ts`, `ContentVectorInfrastructure.test.ts`, `FieldPathResolver.test.ts`, `RunBudget.test.ts`, `ScopeContextResolver.test.ts`, and `content-types.test.ts`.
 - **Integration Tests (`@memberjunction/integration-test-suite`)**:
-  - [`content-pipeline.checks.ts`](../packages/TestingFramework/integration-test-suite/src/checks/content-pipeline.checks.ts) (`IT137`, checks `CP1`–`CP15`, `RequiresMutation: true`) — Validates end-to-end `Discover` item creation and `ForceDiscovery` clearing, `Extract` + `Segment` chunk production, `Embed` namespace routing and `VectorRecordID` receipts, unchanged walk/extract no-ops, re-segmentation superseding all prior chunks, `Delete` vector removal and unreferenced chunk row purge, `MetadataOnly` in-place vector updates, item cascade deletion, incremental `Since` window, `Columns` whitelist and framework-owned column refusal, nested archive depth limit, `Sync` orphan removal/revival/empty-walk circuit breaker, and `Access` session resolution plus cross-origin header stripping against SQL Server.
+  - [`content-pipeline.checks.ts`](../packages/TestingFramework/integration-test-suite/src/checks/content-pipeline.checks.ts) (`IT137`, checks `CP1`–`CP17`, `CP19`–`CP26`, `RequiresMutation: true`) — Validates end-to-end `Discover` item creation and `ForceDiscovery` clearing, `Extract` + `Segment` chunk production, `Embed` namespace routing and `VectorRecordID` receipts, unchanged walk/extract no-ops, re-segmentation superseding all prior chunks, `Delete` vector removal and unreferenced chunk row purge, `MetadataOnly` in-place vector updates, item cascade deletion, incremental `Since` window, `Columns` whitelist and framework-owned column refusal, nested archive depth limit, `Sync` orphan removal/revival/empty-walk circuit breaker, `Access` session resolution plus cross-origin header stripping, and `DecisionTaxonomy` multimodal classification + shadow mode against SQL Server.
   - [`content-vectorization.checks.ts`](../packages/TestingFramework/integration-test-suite/src/checks/content-vectorization.checks.ts) (`IT67`, checks `CV1`–`CV10`) — Validates vector index resolution cascade, `ContentVectorMetadata`, and end-to-end vectorization infrastructure.
+  - [`document-structure.checks.ts`](../packages/TestingFramework/integration-test-suite/src/checks/document-structure.checks.ts) (`IT240`, checks `DS1`–`DS6`, `RequiresMutation: true`, so run with `RUN_MUTATION_TESTS=1`) — Runs the CWRS Volunteer and Facility Handbook (an 11-page PDF with a two-level bookmark outline) through `Discover`, `Extract` and `Segment` and checks each chunk's page, title and parent; `Get Document Outline` and `Read Document Section` through `ActionEngineServer` (by section, by page range, and in parts); a per-content-source Document Structure graph's `Contains` edges, cross-source isolation, and deleted-chunk removal; the shipped `Section Summary` record process with only the model call stubbed; and every CWRS document-structure question against what was extracted, ending with the retrieval benchmark over the real chunks.
+  - `canon-wave1b-extraction.checks.ts` (`IT201`) check `W1B_24` — a model's evidence quote is located in the chunk text and stored on the `SourcedFrom` edge's `Attributes` with offsets that slice the chunk back to the passage; a fabricated quote is stored as `NotFound` with its confidence capped.
   - [`semantic-graph.checks.ts`](../packages/TestingFramework/integration-test-suite/src/checks/semantic-graph.checks.ts) (`IT162`, checks `SG1`–`SG7`) — Validates the Semantic Graph substrate, `ContentSource.GraphID`, `GraphStage` multi-source clustering + authority-tier conflict detection + live `Provider.Entities` grounding, and Executable Canon DAG similarity & telemetry.

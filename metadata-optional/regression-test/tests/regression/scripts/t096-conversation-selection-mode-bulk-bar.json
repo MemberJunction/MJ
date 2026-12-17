@@ -1,0 +1,195 @@
+{
+  "TestId": "B62C2A4E-9901-4B1A-8AE6-66B4D78D5F8D",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "6ba12d69",
+  "RecordedAt": "2026-12-03T07:53:23.417Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Click the Chat application card to open the Chat workspace.",
+      "UrlBefore": "http://localhost:4200/",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Chat",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 82,
+            "YMin": 581,
+            "XMax": 352,
+            "YMax": 668
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
+      }
+    },
+    {
+      "Instruction": "The Chat workspace is loaded, and the left sidebar is collapsed. I need to click 'Show conversations' (index 19) to reveal the conversation list.",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Show conversations",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[2]/mj-conversation-chat-area[1]/div[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 20,
+            "YMin": 73,
+            "XMax": 52,
+            "YMax": 105
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
+      }
+    },
+    {
+      "Instruction": "The conversations sidebar is open and both 'Quarterly report draft' and 'Event sponsorship ideas' are visible. I will Ctrl-click both rows to select them without opening them.",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Modifiers": [
+          "ControlOrMeta"
+        ],
+        "Target": {
+          "Role": "div",
+          "Name": "Quarterly report draft\nSeeded regression fixture — T096 multi-select target. Do not pin, move or delete.",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[1]/mj-conversation-list[1]/div[1]/div[2]/div[2]/div[2]/div[2]",
+          "BoundingBox": {
+            "XMin": 0,
+            "YMin": 374,
+            "XMax": 299,
+            "YMax": 419
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
+      }
+    },
+    {
+      "Instruction": "The conversations sidebar is open and both 'Quarterly report draft' and 'Event sponsorship ideas' are visible. I will Ctrl-click both rows to select them without opening them.",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Modifiers": [
+          "ControlOrMeta"
+        ],
+        "Target": {
+          "Role": "div",
+          "Name": "Event sponsorship ideas\nSeeded regression fixture — T096 multi-select target. Do not pin, move or delete.",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[1]/mj-conversation-list[1]/div[1]/div[2]/div[2]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 0,
+            "YMin": 329,
+            "XMax": 299,
+            "YMax": 374
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Both 'Event sponsorship ideas' and 'Quarterly report draft' are selected, and the '2 selected' bar is visible. Now I will right-click one of the selected rows ('Event sponsorship ideas', index 38) to ",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
+      "Action": {
+        "Method": "click",
+        "Button": "right",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Event sponsorship ideas\nSeeded regression fixture — T096 multi-select target. Do not pin, move or delete.",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[1]/mj-conversation-list[1]/div[1]/div[2]/div[2]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 0,
+            "YMin": 329,
+            "XMax": 299,
+            "YMax": 374
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
+      }
+    },
+    {
+      "Instruction": "The context menu is open with '2 selected', Pin, Unpin, Move to folder, 'Share 2 conversations', and 'Delete 2'. Now I will press Escape to close the menu and click 'Clear selection' (index 10) to cle",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
+      "Action": {
+        "Method": "keypress",
+        "Key": "Escape"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/chat/Conversations"
+      }
+    },
+    {
+      "Instruction": "The context menu is open with '2 selected', Pin, Unpin, Move to folder, 'Share 2 conversations', and 'Delete 2'. Now I will press Escape to close the menu and click 'Clear selection' (index 10) to cle",
+      "UrlBefore": "http://localhost:4200/app/chat/Conversations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Clear selection",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-chat-conversations-resource[1]/div[1]/div[1]/mj-conversation-list[1]/div[1]/div[1]/div[1]/div[1]/button[1]",
+          "Scope": "toolbar:Selected conversations",
+          "BoundingBox": {
+            "XMin": 8,
+            "YMin": 70,
+            "XMax": 40,
+            "YMax": 102
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/chat/Conversations",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

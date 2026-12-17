@@ -1,9 +1,15 @@
 import { EntityInfo, type BaseEntity, type CompositeKey, type PlatformSQL } from '@memberjunction/core';
 import { SimpleEntityFieldInfo } from '@memberjunction/interactive-component-types';
-import type { FormPanelHostProps } from '@memberjunction/interactive-component-types/forms';
+import type { FormContributionSlot, FormPanelHostProps } from '@memberjunction/interactive-component-types/forms';
 import type { BaseFormComponent } from '../base-form-component';
+import type { FormPanelSlot } from '../panel-slot/base-form-panel';
 import type { FormContributionRegistration } from '../panel-slot/form-contribution';
 import { StripJoinFieldBrackets } from '../panel-slot/form-contribution';
+
+/** Maps runtime panel slots to the persisted contribution slot union. */
+function toContributionSlot(slot: FormPanelSlot): FormContributionSlot {
+    return slot === 'header' ? 'top-area' : slot;
+}
 
 export interface BuildFormPanelHostPropsInput {
     Record: BaseEntity;
@@ -53,7 +59,7 @@ export function BuildFormPanelHostProps(input: BuildFormPanelHostPropsInput): Fo
         canCreate: form?.UserCanCreate ?? false,
         contribution: {
             key: input.SectionKey,
-            slot: meta.slot,
+            slot: toContributionSlot(meta.slot),
             title: contribution.Title ?? meta.contributionKey ?? input.SectionKey,
             presentation: contribution.Presentation ?? meta.presentation ?? 'panel',
             configuration: contribution.Configuration ?? {},
