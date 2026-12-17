@@ -95,6 +95,7 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
     this.SelectedUser = value;
   }
   public isLoading = false;
+  /** Page-level error: only a failed load sets it, because it replaces the list. */
   public error: string | null = null;
   /**
    * A refused or failed action (save, delete, bulk change). Setting it shows an error toast that
@@ -1379,9 +1380,12 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
       console.error('Bulk action failed:', error);
       this.ngZone.run(() => {
         this.ShowBulkActionConfirm = false;
+        this.BulkActionType = null;
         this.ActionError = error instanceof Error ? error.message : 'Bulk action failed';
         this.cdr.markForCheck();
       });
+      // Re-read so every row shows what the database holds after the rollback.
+      await this.LoadInitialData();
     } finally {
       this.ngZone.run(() => {
         this.isLoading = false;
@@ -1400,6 +1404,8 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
 
     const md = this.ProviderToUse;
     const tg = await md.CreateTransactionGroup();
+    // Each user's own prior status: a selection can mix users already in the target state.
+    const priorStatus = new Map(users.map(user => [user, user.IsActive]));
     const refusals: string[] = [];
     for (const user of users) {
       user.IsActive = isActive;
@@ -1412,14 +1418,14 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
     }
     if (refusals.length > 0) {
       for (const user of users) {
-        user.IsActive = !isActive;
+        user.IsActive = priorStatus.get(user) ?? user.IsActive;
       }
       throw new Error(`Failed to update users — nothing was changed.\n${refusals.join('\n')}`);
     }
     if (!await tg.Submit()) {
-      // Server rolled back — restore in-memory flags to their prior state
+      // Server rolled back — restore each user's in-memory flag to its own prior value
       for (const user of users) {
-        user.IsActive = !isActive;
+        user.IsActive = priorStatus.get(user) ?? user.IsActive;
       }
       throw new Error('Failed to update users — all changes have been rolled back');
     }

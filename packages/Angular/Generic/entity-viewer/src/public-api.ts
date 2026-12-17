@@ -24,6 +24,7 @@ export * from './lib/pill/pill.component';
 export * from './lib/entity-data-grid/entity-data-grid.component';
 export * from './lib/entity-data-grid/models/grid-types';
 export * from './lib/entity-data-grid/events/grid-events';
+export * from './lib/entity-data-grid/template-cell-renderer.component';
 export * from './lib/entity-data-grid/grid-context-menu/grid-context-menu.component';
 export * from './lib/entity-data-grid/grid-fk-cell-editor/grid-fk-cell-editor.component';
 export * from './lib/entity-data-grid/grid-fk-picker/grid-fk-picker.component';

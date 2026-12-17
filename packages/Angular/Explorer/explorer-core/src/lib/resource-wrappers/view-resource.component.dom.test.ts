@@ -82,6 +82,7 @@ function createNavStub() {
     OpenNewEntityRecord: vi.fn(),
     QueryParamsChanged$: new Subject<Record<string, string>>(),
     QueryParamChanged$: new Subject<{ TabId: string; Params: Record<string, string>; Force?: boolean }>(),
+    ResourceReattached$: new Subject<never>(),
     IsTabShowingResource: vi.fn(() => false),
     UpdateTabQueryParams: vi.fn(),
     GetQueryParams: vi.fn(() => ({})),

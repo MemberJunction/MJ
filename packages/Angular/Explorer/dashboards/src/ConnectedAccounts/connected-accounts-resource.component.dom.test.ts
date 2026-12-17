@@ -59,6 +59,7 @@ const SLACK_TYPE_ID = '5BD74A9F-AE6B-4B41-91C6-CEB34763F983';
 function createNavStub(initialParams: Record<string, string> = {}) {
     return {
         QueryParamChanged$: EMPTY,
+        ResourceReattached$: EMPTY,
         SetAgentContext: vi.fn(),
         SetAgentClientTools: vi.fn(),
         UpdateTabQueryParams: vi.fn(),

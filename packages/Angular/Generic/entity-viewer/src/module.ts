@@ -10,7 +10,7 @@ import { ListManagementModule } from '@memberjunction/ng-list-management';
 import { MapViewModule } from '@memberjunction/ng-map-view';
 import { RecordChangesModule } from '@memberjunction/ng-record-changes';
 import { RecordMergeModule } from '@memberjunction/ng-record-merge';
-import { MjSlidePanelComponent, MJSplitPaneComponent, MJButtonDirective, MJAccordionModule, MJEmptyStateComponent, MJAlertComponent, MJDialogComponent, MJDialogActionsComponent, MJViewToggleComponent, MJDropdownComponent, MJComboboxComponent, MJSwitchComponent, MJDatepickerComponent, MJNumericInputComponent } from '@memberjunction/ng-ui-components';
+import { MjSlidePanelComponent, MJSplitPaneComponent, MJButtonDirective, MJAccordionModule, MJEmptyStateComponent, MJAlertComponent, MJDialogComponent, MJDialogActionsComponent, MJViewToggleComponent, MJDropdownComponent, MJComboboxComponent, MJSwitchComponent, MJDatepickerComponent, MJNumericInputComponent, MJFilterPopoverComponent, MJAppliedFiltersComponent } from '@memberjunction/ng-ui-components';
 import { GridContextMenuComponent } from './lib/entity-data-grid/grid-context-menu/grid-context-menu.component';
 import { MjGridFkCellEditorComponent } from './lib/entity-data-grid/grid-fk-cell-editor/grid-fk-cell-editor.component';
 import { MjGridFkPickerComponent } from './lib/entity-data-grid/grid-fk-picker/grid-fk-picker.component';
@@ -173,6 +173,8 @@ LoadEntityActionUX();
     MJSwitchComponent,
     MJDatepickerComponent,
     MJNumericInputComponent,
+    MJFilterPopoverComponent,
+    MJAppliedFiltersComponent,
     FilterBuilderModule,
     CodeEditorModule,
     MjKanbanModule,

@@ -89,6 +89,7 @@ describe('ComponentStudio & KnowledgeHub Primitives (DOM)', () => {
         });
         const navStub: Partial<NavigationService> = {
             QueryParamChanged$: new Subject<never>(),
+            ResourceReattached$: new Subject() as NavigationService['ResourceReattached$'],
             ObserveTabQueryParams: () => of({}),
             UpdateTabQueryParams: () => true,
             SetAgentContext: vi.fn(),

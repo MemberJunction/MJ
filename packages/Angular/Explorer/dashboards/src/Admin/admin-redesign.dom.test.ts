@@ -142,6 +142,7 @@ describe('Admin container authorization guards (DOM)', () => {
                     provide: NavigationService,
                     useValue: {
                         QueryParamChanged$: EMPTY,
+                        ResourceReattached$: EMPTY,
                         ObserveTabQueryParams: () => EMPTY,
                         IsTabShowingResource: () => true,
                         UpdateTabQueryParams: vi.fn(),

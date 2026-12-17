@@ -94,6 +94,7 @@ function createProvider() {
 function createNavigationStub() {
     return {
         QueryParamChanged$: EMPTY,
+        ResourceReattached$: EMPTY,
         ObserveTabQueryParams: vi.fn((): Observable<Record<string, string>> => EMPTY),
         IsTabShowingResource: vi.fn(() => true),
         UpdateTabQueryParams: vi.fn(),

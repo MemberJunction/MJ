@@ -145,6 +145,7 @@ describe('ListsHubResource (DOM)', () => {
 
     const navigation = {
       QueryParamChanged$: new Subject<never>(),
+      ResourceReattached$: new Subject<never>(),
       ObserveTabQueryParams: () => tabParams$.asObservable(),
       UpdateTabQueryParams: vi.fn(),
       SetAgentContext: vi.fn(),
@@ -350,6 +351,7 @@ describe('ListsHubResource (DOM)', () => {
     });
     const navigation = {
       QueryParamChanged$: new Subject<never>(),
+      ResourceReattached$: new Subject<never>(),
       ObserveTabQueryParams: () => new BehaviorSubject<Record<string, string>>({}).asObservable(),
       UpdateTabQueryParams: vi.fn(),
       SetAgentContext: vi.fn(),
@@ -387,6 +389,7 @@ describe('ListsHubResource (DOM)', () => {
     });
     const navigation = {
       QueryParamChanged$: new Subject<never>(),
+      ResourceReattached$: new Subject<never>(),
       ObserveTabQueryParams: () => new BehaviorSubject<Record<string, string>>({}).asObservable(),
       UpdateTabQueryParams: vi.fn(),
       SetAgentContext: vi.fn(),
