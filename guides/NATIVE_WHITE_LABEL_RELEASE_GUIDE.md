@@ -83,6 +83,7 @@ Start from the brand-neutral reference example in [`packages/NativeBrandBuilder/
   },
   "updates": {
     "mobileChannel": "acme-member-hub-prod",
+    "easProjectId": "11111111-2222-4333-8444-555555555555",
     "desktopFeedUrl": "https://updates.acme-assoc.org/desktop",
     "desktopChannel": "latest"
   },
@@ -94,6 +95,7 @@ Start from the brand-neutral reference example in [`packages/NativeBrandBuilder/
 
 - **Unique bundle / package / app IDs** — Every Tier 2 and Tier 3 brand must own distinct `identity.ios.bundleIdentifier`, `identity.android.package`, `identity.desktop.appId`, and `identity.urlScheme` values.
 - **Isolated update channels** — `updates.mobileChannel` defaults to `<slug>-prod` (e.g., `acme-member-hub-prod`). Never share an Expo Updates channel or a `desktopFeedUrl` prefix across two different brands.
+- **Explicit EAS project binding** — Live `--non-interactive` EAS Update and EAS Build runs require `extra.eas.projectId`. Set `updates.easProjectId` in `brand-app.config.json` (or supply the `EAS_PROJECT_ID` secret mapped to `MJ_EAS_PROJECT_ID`). Only `ota-only` self-hosted Expo Updates runs (`EXPO_UPDATES_SELF_HOSTED_URL`) and `dry_run: true` runs may omit it.
 - **Fingerprint runtime compatibility** — `packages/MobileApp/app.config.ts` locks `runtimeVersion: { policy: "fingerprint" }` so OTA JS updates only reach binaries whose native modules match the bundle's native fingerprint.
 - **Keep client brand configs out of `MemberJunction/MJ`** — Store production brand configs and source artwork in a private brand repository (for example, `acme-org/acme-native-apps`) and invoke `MemberJunction/MJ/.github/workflows/native-brand-release.yml@<pinned-tag>` via `workflow_call`.
 
@@ -191,6 +193,7 @@ MemberJunction enforces a strict **3-tier distribution model** so organizations 
 | Secret | Required For | Notes |
 |---|---|---|
 | `EXPO_TOKEN` | EAS Update OTA, Tier 2 & Tier 3 EAS Build/Submit | Scoped Expo robot access token (`eas login` → Access Tokens). Not required when `dry_run: true` or when using self-hosted Expo Updates without EAS Build. |
+| `EAS_PROJECT_ID` | Optional override for live EAS Update / EAS Build | Mapped to `MJ_EAS_PROJECT_ID`. Overrides `updates.easProjectId` in `brand-app.config.json`; one of the two is required for live `--non-interactive` `eas update` or `eas build` runs. |
 | `EXPO_UPDATES_SELF_HOSTED_URL` | Optional self-hosted OTA (ADR-4, `> 10` brands) | Swaps `updates.url` away from `u.expo.dev` to your self-hosted Expo Updates endpoint and activates the static export hook. Can alternatively be passed via the `self_hosted_updates_url` workflow input. |
 | `EXPO_UPDATES_S3_URI` | Optional self-hosted OTA upload | Destination bucket/prefix (e.g., `s3://acme-ota/updates`). Uploads `<slug>/<channel>/<sha>/`. |
 | `EXPO_UPDATES_S3_ENDPOINT` | Optional Cloudflare R2 / S3-compatible OTA | Omit for AWS S3. |
@@ -230,7 +233,7 @@ MemberJunction enforces a strict **3-tier distribution model** so organizations 
 | `DESKTOP_FEED_AWS_ACCESS_KEY_ID` | macOS / Win / Linux | Live publish to `desktopFeedUrl` | Scoped strictly to that brand's bucket prefix. |
 | `DESKTOP_FEED_AWS_SECRET_ACCESS_KEY` | macOS / Win / Linux | Live publish to `desktopFeedUrl` | Paired with `DESKTOP_FEED_AWS_ACCESS_KEY_ID`. |
 | `DESKTOP_FEED_AWS_REGION` | macOS / Win / Linux | Live publish to `desktopFeedUrl` | Defaults to `us-east-1`. |
-| `RELEASE_GH_TOKEN` | macOS / Win / Linux | Optional GitHub Releases target | Used only when `updates.desktopFeedUrl` is omitted; falls back to `GITHUB_TOKEN` targeting the caller repository. |
+| `RELEASE_GH_TOKEN` | macOS / Win / Linux | Live GitHub Releases target (when `updates.desktopFeedUrl` is omitted) | Required (`contents: write`) only when publishing live desktop installers to GitHub Releases instead of `updates.desktopFeedUrl`, because `native-brand-release.yml` runs with least-privilege `permissions: contents: read` so downstream callers work without permission escalation. |
 | `MJ_API_TOKEN` | All | Optional `sync_brand_kit: true` | Only needed if syncing private `MJ: Brand Kits` data via authenticated MJAPI endpoint. |
 
 ---
@@ -258,6 +261,10 @@ on:
 
 jobs:
   release:
+    # native-brand-release.yml stays at least-privilege contents:read so private brand repos
+    # work out of the box (even with read-only default GITHUB_TOKEN org policies).
+    permissions:
+      contents: read
     uses: MemberJunction/MJ/.github/workflows/native-brand-release.yml@v6.4.0
     with:
       brand_config_path: brands/acme-member-hub/brand-app.config.json
@@ -269,6 +276,8 @@ jobs:
       mj_ref: v6.4.0
     secrets:
       EXPO_TOKEN: ${{ secrets.ACME_EXPO_TOKEN }}
+      # Optional if updates.easProjectId is already set in brand-app.config.json:
+      EAS_PROJECT_ID: ${{ secrets.ACME_EAS_PROJECT_ID }}
       ASC_API_KEY_ID: ${{ secrets.ACME_ASC_API_KEY_ID }}
       ASC_API_KEY_ISSUER_ID: ${{ secrets.ACME_ASC_API_KEY_ISSUER_ID }}
       ASC_API_KEY_P8_B64: ${{ secrets.ACME_ASC_API_KEY_P8_B64 }}
@@ -339,15 +348,18 @@ MJ_BRAND_CONFIG=/path/to/brand-stamped.json \
 
 ### 5.2 Desktop Auto-Updater Rollback (`electron-updater` `latest*.yml`)
 
-`native-brand-release.yml` uploads immutable installers (`*.dmg`, `*.zip`, `*.exe`, `*.blockmap`, `*.AppImage`, `*.deb`) with `Cache-Control: public, max-age=31536000, immutable` and mutable channel manifests (`latest-mac.yml`, `latest.yml`, `latest-linux.yml`, or `<desktopChannel>-*.yml`) with `Cache-Control: no-cache, max-age=60`.
+`native-brand-release.yml` uploads immutable installers (`*.dmg`, `*.zip`, `*.exe`, `*.blockmap`, `*.AppImage`, `*.deb`) with `Cache-Control: public, max-age=31536000, immutable` and mutable channel manifests (`latest-mac.yml`, `latest.yml`, `latest-linux.yml`, `latest-linux-arm64.yml`, and `alpha*.yml`/`beta*.yml` channel manifests generated by `generateUpdatesFilesForAllChannels: true`) with `Cache-Control: no-cache, max-age=60`.
 
-1. **Halt further upgrades immediately** by restoring the previous known-good manifest files from your S3/R2 object version history (or previous GitHub Actions release artifact):
+1. **Halt further upgrades immediately** by restoring all previous known-good `*.yml` manifest files from your S3/R2 object version history (or previous GitHub Actions release artifact):
 
    ```bash
-   # Example: restore known-good manifests for acme-member-hub (channel = latest)
+   # Example: restore all known-good channel manifests (latest-mac.yml, latest.yml,
+   # latest-linux.yml, latest-linux-arm64.yml, and any alpha*.yml / beta*.yml manifests)
    S3_DEST="s3://acme-updates/desktop"
-   for manifest in latest-mac.yml latest.yml latest-linux.yml; do
-     aws s3 cp "./known-good-manifests/${manifest}" "${S3_DEST}/${manifest}" \
+   shopt -s nullglob
+   for manifest_path in ./known-good-manifests/*.yml; do
+     manifest="$(basename "${manifest_path}")"
+     aws s3 cp "${manifest_path}" "${S3_DEST}/${manifest}" \
        --cache-control "no-cache, max-age=60"
    done
    ```

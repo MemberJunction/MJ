@@ -132,6 +132,9 @@ on:
       EXPO_TOKEN:
         description: 'Expo / EAS CLI authentication token (scoped to the brand or org Expo account)'
         required: false
+      EAS_PROJECT_ID:
+        description: 'Optional EAS Project ID UUID override (mapped to MJ_EAS_PROJECT_ID; defaults to updates.easProjectId in brand-app.config.json)'
+        required: false
       EXPO_UPDATES_SELF_HOSTED_URL:
         description: 'Optional secret override for ADR-4 self-hosted Expo Updates manifest URL'
         required: false
@@ -573,12 +576,47 @@ jobs:
               --json
             CONFIG_TO_STAMP="$SYNCED_PATH"
           fi
-          STAMP_DIR="$RUNNER_TEMP/mj-brand-stamp-mobile"
+          STAMP_DIR="packages/MobileApp/.brand-stamp"
+          rm -rf "$STAMP_DIR"
           node packages/NativeBrandBuilder/dist/cli.js stamp "$CONFIG_TO_STAMP" \
             --target mobile \
             --out "$STAMP_DIR" \
             --json
-          echo "stamped_config=$STAMP_DIR/brand-stamped.json" >> "$GITHUB_OUTPUT"
+          # Normalize stamped asset paths to relative POSIX paths inside .brand-stamp so both
+          # local runner steps and remote EAS Build cloud workers resolve them against BaseDir.
+          STAMP_DIR="$STAMP_DIR" node - <<'NODE'
+            const fs = require('node:fs');
+            const path = require('node:path');
+
+            const stampDir = path.resolve(process.env.STAMP_DIR);
+            const stampedPath = path.join(stampDir, 'brand-stamped.json');
+            const data = JSON.parse(fs.readFileSync(stampedPath, 'utf8'));
+
+            const toRel = (value) => {
+              if (typeof value !== 'string' || !path.isAbsolute(value)) {
+                return value;
+              }
+              const rel = path.relative(stampDir, value).split(path.sep).join('/');
+              if (rel.startsWith('..') || path.isAbsolute(rel)) {
+                throw new Error(`Stamped mobile path "${value}" escapes stamp directory "${stampDir}".`);
+              }
+              return `./${rel}`;
+            };
+
+            if (data.assets && data.assets.mobile) {
+              for (const key of ['iconPath', 'adaptiveIconPath', 'splashIconPath', 'notificationIconPath', 'faviconPath']) {
+                if (data.assets.mobile[key]) {
+                  data.assets.mobile[key] = toRel(data.assets.mobile[key]);
+                }
+              }
+            }
+            if (data.themeCssPath) {
+              data.themeCssPath = toRel(data.themeCssPath);
+            }
+
+            fs.writeFileSync(stampedPath, JSON.stringify(data, null, 2) + '\n');
+          NODE
+          echo "stamped_config=./.brand-stamp/brand-stamped.json" >> "$GITHUB_OUTPUT"
 
       - name: Resolve and validate Expo config (expo config --json)
         working-directory: packages/MobileApp
@@ -586,10 +624,14 @@ jobs:
         env:
           MJ_BRAND_CONFIG: ${{ steps.stamp.outputs.stamped_config }}
           MJ_MOBILE_UPDATE_CHANNEL: ${{ needs.validate-and-plan.outputs.effective_channel }}
+          MJ_EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID }}
           EXPO_UPDATES_SELF_HOSTED_URL: ${{ inputs.self_hosted_updates_url || secrets.EXPO_UPDATES_SELF_HOSTED_URL || '' }}
           EXPECTED_SLUG: ${{ needs.validate-and-plan.outputs.slug }}
           EXPECTED_IOS_BUNDLE: ${{ needs.validate-and-plan.outputs.ios_bundle_id }}
           EXPECTED_ANDROID_PKG: ${{ needs.validate-and-plan.outputs.android_package }}
+          EFFECTIVE_DRY_RUN: ${{ needs.validate-and-plan.outputs.effective_dry_run }}
+          EFFECTIVE_RELEASE_MODE: ${{ needs.validate-and-plan.outputs.effective_release_mode }}
+          DISTRIBUTION_TIER: ${{ needs.validate-and-plan.outputs.effective_tier }}
         run: |
           set -euo pipefail
           if [ -n "$EXPO_UPDATES_SELF_HOSTED_URL" ]; then
@@ -611,7 +653,33 @@ jobs:
                 throw new Error(`Resolved Expo config mismatch for ${label}: expected "${expected}", got "${actual}"`);
               }
             }
-            console.log(`Verified Expo config: name="${cfg.name}", slug="${cfg.slug}", channel="${cfg.updates.requestHeaders['expo-channel-name']}", updatesUrl="${cfg.updates.url}"`);
+            const assetChecks = [
+              ['icon', cfg.icon],
+              ['splash.image', cfg.splash?.image],
+              ['android.adaptiveIcon.foregroundImage', cfg.android?.adaptiveIcon?.foregroundImage],
+            ];
+            for (const [label, assetPath] of assetChecks) {
+              if (!assetPath || !assetPath.includes('.brand-stamp') || !fs.existsSync(assetPath)) {
+                throw new Error(`Resolved Expo config missing stamped mobile asset for ${label}: got "${assetPath}"`);
+              }
+            }
+            const isLive = process.env.EFFECTIVE_DRY_RUN === 'false';
+            const releaseMode = process.env.EFFECTIVE_RELEASE_MODE || 'both';
+            const hasSelfHosted = Boolean((process.env.EXPO_UPDATES_SELF_HOSTED_URL || '').trim());
+            const isTier1ContainerSkip =
+              process.env.DISTRIBUTION_TIER === 'container' &&
+              process.env.EXPECTED_IOS_BUNDLE !== 'org.memberjunction.mobile';
+            const needsEasOta = isLive && (releaseMode === 'ota-only' || releaseMode === 'both') && !hasSelfHosted;
+            const needsEasBuild = isLive && (releaseMode === 'native-binary' || releaseMode === 'both') && !isTier1ContainerSkip;
+            const easProjectId = cfg.extra?.eas?.projectId;
+            if ((needsEasOta || needsEasBuild) && !easProjectId) {
+              throw new Error(
+                'Live EAS Update / EAS Build requires extra.eas.projectId. Set updates.easProjectId in brand-app.config.json or provide the EAS_PROJECT_ID secret (mapped to MJ_EAS_PROJECT_ID).'
+              );
+            }
+            console.log(
+              `Verified Expo config: name="${cfg.name}", slug="${cfg.slug}", channel="${cfg.updates.requestHeaders['expo-channel-name']}", updatesUrl="${cfg.updates.url}", easProjectId="${easProjectId || 'unset'}"`
+            );
           NODE
 
       - name: Typecheck and unit-test MobileApp
@@ -626,6 +694,7 @@ jobs:
         env:
           MJ_BRAND_CONFIG: ${{ steps.stamp.outputs.stamped_config }}
           MJ_MOBILE_UPDATE_CHANNEL: ${{ needs.validate-and-plan.outputs.effective_channel }}
+          MJ_EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID }}
           EXPO_UPDATES_SELF_HOSTED_URL: ${{ inputs.self_hosted_updates_url || secrets.EXPO_UPDATES_SELF_HOSTED_URL || '' }}
           MOBILE_PLATFORMS: ${{ needs.validate-and-plan.outputs.mobile_platforms }}
         run: |
@@ -672,6 +741,7 @@ jobs:
         env:
           MJ_BRAND_CONFIG: ${{ steps.stamp.outputs.stamped_config }}
           MJ_MOBILE_UPDATE_CHANNEL: ${{ needs.validate-and-plan.outputs.effective_channel }}
+          MJ_EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID }}
           BRAND_SLUG: ${{ needs.validate-and-plan.outputs.slug }}
           MOBILE_PLATFORMS: ${{ needs.validate-and-plan.outputs.mobile_platforms }}
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
@@ -714,7 +784,7 @@ jobs:
               if [ -n "$EXPO_UPDATES_S3_ENDPOINT" ]; then
                 ENDPOINT_ARGS=(--endpoint-url "$EXPO_UPDATES_S3_ENDPOINT")
               fi
-              aws s3 sync "$OTA_DIR" "$S3_TARGET" "${ENDPOINT_ARGS[@]}" --delete
+              aws s3 sync "$OTA_DIR" "$S3_TARGET" ${ENDPOINT_ARGS[@]+"${ENDPOINT_ARGS[@]}"} --delete
               echo "Uploaded self-hosted Expo Updates bundle to $S3_TARGET"
             else
               echo "EXPO_UPDATES_S3_URI not set; self-hosted Expo Updates export bundle will be uploaded as a workflow artifact."
@@ -749,6 +819,7 @@ jobs:
         env:
           MJ_BRAND_CONFIG: ${{ steps.stamp.outputs.stamped_config }}
           MJ_MOBILE_UPDATE_CHANNEL: ${{ needs.validate-and-plan.outputs.effective_channel }}
+          MJ_EAS_PROJECT_ID: ${{ secrets.EAS_PROJECT_ID }}
           DISTRIBUTION_TIER: ${{ needs.validate-and-plan.outputs.effective_tier }}
           IOS_BUNDLE_ID: ${{ needs.validate-and-plan.outputs.ios_bundle_id }}
           IOS_APP_STORE_ID: ${{ secrets.ASC_APP_ID || needs.validate-and-plan.outputs.ios_app_store_id }}
@@ -821,9 +892,22 @@ jobs:
             const eas = JSON.parse(fs.readFileSync('eas.json', 'utf8'));
             const profile = process.env.EAS_PROFILE || 'production';
             eas.build = eas.build || {};
+            const existingProfile = eas.build[profile] || {};
+            const buildEnv = {
+              ...(existingProfile.env || {}),
+              MJ_BRAND_CONFIG: process.env.MJ_BRAND_CONFIG,
+              MJ_MOBILE_UPDATE_CHANNEL: process.env.MJ_MOBILE_UPDATE_CHANNEL,
+              ...(process.env.MJ_MOBILE_UPDATES_URL
+                ? { MJ_MOBILE_UPDATES_URL: process.env.MJ_MOBILE_UPDATES_URL }
+                : {}),
+              ...(process.env.MJ_EAS_PROJECT_ID
+                ? { MJ_EAS_PROJECT_ID: process.env.MJ_EAS_PROJECT_ID }
+                : {}),
+            };
             eas.build[profile] = {
-              ...(eas.build[profile] || {}),
+              ...existingProfile,
               channel: process.env.MJ_MOBILE_UPDATE_CHANNEL,
+              env: buildEnv,
             };
             eas.submit = eas.submit || {};
             eas.submit[profile] = { ...(eas.submit[profile] || {}) };
@@ -846,9 +930,42 @@ jobs:
             fs.writeFileSync('eas.json', JSON.stringify(eas, null, 2) + '\n');
           NODE
 
+          # Synthesize a CI-ephemeral root .easignore so EAS_NO_VCS=1 uploads packages/MobileApp/.brand-stamp
+          # and the synthesized eas.json while excluding .git, _brand-source, node_modules, and non-mobile dirs.
+          if [ -f ../../.easignore ]; then
+            cp ../../.easignore "$RUNNER_TEMP/root.easignore.orig"
+          fi
+          {
+            if [ -f ../../.gitignore ]; then
+              cat ../../.gitignore
+            fi
+            cat <<'EASIGNORE'
+
+          # CI-ephemeral EAS Build archive exclusions (EAS_NO_VCS=1)
+          .git/
+          _brand-source/
+          **/node_modules/
+          migrations/
+          migrations-pg/
+          metadata/
+          docker/
+          e2e/
+          experiments/
+          stats/
+          packages/MobileApp/.expo/
+          packages/MobileApp/ios/
+          packages/MobileApp/android/
+
+          # Explicitly include CI-stamped brand assets and synthesized eas.json
+          !packages/MobileApp/.brand-stamp/
+          !packages/MobileApp/.brand-stamp/**
+          !packages/MobileApp/eas.json
+          EASIGNORE
+          } > ../../.easignore
+
           for plat in "${PLATS[@]}"; do
             echo "=== EAS build ($plat, profile=$EAS_PROFILE, channel=$MJ_MOBILE_UPDATE_CHANNEL, tier=$DISTRIBUTION_TIER) ==="
-            npx --yes eas-cli@latest build \
+            EAS_NO_VCS=1 npx --yes eas-cli@latest build \
               --platform "$plat" \
               --profile "$EAS_PROFILE" \
               --non-interactive \
@@ -862,13 +979,19 @@ jobs:
               --non-interactive
           done
 
-      - name: Scrub ephemeral store credentials and restore eas.json
+      - name: Scrub ephemeral store credentials, stamped mobile assets, and restore eas.json
         if: always()
         shell: bash
         run: |
           if [ -f "$RUNNER_TEMP/eas.json.orig" ]; then
             mv "$RUNNER_TEMP/eas.json.orig" packages/MobileApp/eas.json
           fi
+          if [ -f "$RUNNER_TEMP/root.easignore.orig" ]; then
+            mv "$RUNNER_TEMP/root.easignore.orig" .easignore
+          else
+            rm -f .easignore
+          fi
+          rm -rf packages/MobileApp/.brand-stamp
           rm -f "$RUNNER_TEMP/asc-api-key.p8" "$RUNNER_TEMP/google-play-sa.json"
 
       - name: Upload mobile verification and export artifacts
@@ -898,8 +1021,6 @@ jobs:
     if: needs.validate-and-plan.outputs.run_desktop == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    permissions:
-      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -1011,7 +1132,8 @@ jobs:
         working-directory: packages/DesktopApp
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN || secrets.GITHUB_TOKEN }}
+          RELEASE_GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN || github.token }}
           MJ_BRAND_CONFIG: ${{ steps.stamp.outputs.stamped_config }}
           MJ_DESKTOP_FEED_URL: ${{ needs.validate-and-plan.outputs.desktop_feed_url }}
           MJ_DESKTOP_UPDATE_CHANNEL: ${{ needs.validate-and-plan.outputs.desktop_channel }}
@@ -1031,6 +1153,9 @@ jobs:
           if [ -n "$MJ_DESKTOP_FEED_URL" ]; then
             # Generic HTTPS/CDN feeds are uploaded atomically in the dedicated feed publish step.
             PUBLISH_MODE="never"
+          elif [ -z "$RELEASE_GH_TOKEN" ]; then
+            echo "ERROR: Publishing live desktop binaries to GitHub Releases (when updates.desktopFeedUrl is unset) requires the RELEASE_GH_TOKEN secret with contents:write, because this reusable workflow runs with least-privilege contents:read." >&2
+            exit 1
           fi
           if [ -n "$CSC_LINK" ]; then
             export MJ_DESKTOP_SKIP_NOTARIZE="0"
@@ -1046,7 +1171,8 @@ jobs:
         working-directory: packages/DesktopApp
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN || secrets.GITHUB_TOKEN }}
+          RELEASE_GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN || github.token }}
           MJ_BRAND_CONFIG: ${{ steps.stamp.outputs.stamped_config }}
           MJ_DESKTOP_FEED_URL: ${{ needs.validate-and-plan.outputs.desktop_feed_url }}
           MJ_DESKTOP_UPDATE_CHANNEL: ${{ needs.validate-and-plan.outputs.desktop_channel }}
@@ -1066,6 +1192,9 @@ jobs:
           PUBLISH_MODE="always"
           if [ -n "$MJ_DESKTOP_FEED_URL" ]; then
             PUBLISH_MODE="never"
+          elif [ -z "$RELEASE_GH_TOKEN" ]; then
+            echo "ERROR: Publishing live desktop binaries to GitHub Releases (when updates.desktopFeedUrl is unset) requires the RELEASE_GH_TOKEN secret with contents:write, because this reusable workflow runs with least-privilege contents:read." >&2
+            exit 1
           fi
           pnpm run dist:win -- --publish "$PUBLISH_MODE"
 
@@ -1074,7 +1203,8 @@ jobs:
         working-directory: packages/DesktopApp
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN || secrets.GITHUB_TOKEN }}
+          RELEASE_GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_GH_TOKEN || github.token }}
           MJ_BRAND_CONFIG: ${{ steps.stamp.outputs.stamped_config }}
           MJ_DESKTOP_FEED_URL: ${{ needs.validate-and-plan.outputs.desktop_feed_url }}
           MJ_DESKTOP_UPDATE_CHANNEL: ${{ needs.validate-and-plan.outputs.desktop_channel }}
@@ -1087,6 +1217,9 @@ jobs:
           PUBLISH_MODE="always"
           if [ -n "$MJ_DESKTOP_FEED_URL" ]; then
             PUBLISH_MODE="never"
+          elif [ -z "$RELEASE_GH_TOKEN" ]; then
+            echo "ERROR: Publishing live desktop binaries to GitHub Releases (when updates.desktopFeedUrl is unset) requires the RELEASE_GH_TOKEN secret with contents:write, because this reusable workflow runs with least-privilege contents:read." >&2
+            exit 1
           fi
           pnpm run dist:linux -- --publish "$PUBLISH_MODE"
 
@@ -1121,7 +1254,7 @@ jobs:
             exit 1
           fi
           for file in "${BINARIES[@]}"; do
-            aws s3 cp "$file" "$S3_DEST/$file" "${ENDPOINT_ARGS[@]}" \
+            aws s3 cp "$file" "$S3_DEST/$file" ${ENDPOINT_ARGS[@]+"${ENDPOINT_ARGS[@]}"} \
               --cache-control "public, max-age=31536000, immutable"
           done
 
@@ -1132,7 +1265,7 @@ jobs:
             exit 1
           fi
           for manifest in "${MANIFESTS[@]}"; do
-            aws s3 cp "$manifest" "$S3_DEST/$manifest" "${ENDPOINT_ARGS[@]}" \
+            aws s3 cp "$manifest" "$S3_DEST/$manifest" ${ENDPOINT_ARGS[@]+"${ENDPOINT_ARGS[@]}"} \
               --cache-control "no-cache, max-age=60"
           done
           echo "Published ${#BINARIES[@]} binary artifact(s) and ${#MANIFESTS[@]} update manifest(s) to $S3_DEST (feed: $DESKTOP_FEED_URL)."
