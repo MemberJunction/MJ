@@ -11,6 +11,7 @@
 
 import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { JsonValue, RuntimeValue } from '@memberjunction/interactive-component-types';
@@ -94,6 +95,12 @@ const ELECTRON_UPDATER_SPECIFIER = 'electron-updater';
 
 /** Default `app://` URL loading the bundled native Angular desktop renderer. */
 export const DEFAULT_DESKTOP_SHELL_URL = 'app://mj-shell/index.html';
+
+/** Delay before packaged Electron shells trigger their initial non-blocking background update check. */
+export const DEFAULT_AUTO_UPDATE_STARTUP_DELAY_MS = 15_000; // 15s post-boot grace period before background auto-update probe
+
+/** Default render settle time before `--capture-screenshot` calls `webContents.capturePage()`. */
+export const DEFAULT_SCREENSHOT_SETTLE_MS = 1_500; // Allow bundled Angular renderer to finish initial paint before capturePage()
 
 /** Offline fallback `app://` URL loaded when the configured MJAPI server is unreachable. */
 export const DEFAULT_OFFLINE_SHELL_URL = 'app://mj-shell/offline.html';
@@ -473,7 +480,16 @@ export interface RawElectronMainModule {
 /** Minimal raw `electron-updater` `autoUpdater` surface. */
 export interface RawElectronAutoUpdater {
     // case-violation-ok-legacy-back-compat: mirrors electron-updater API
-    checkForUpdates(): Promise<{ updateInfo?: { version?: string } } | null>;
+    autoDownload?: boolean;
+    // case-violation-ok-legacy-back-compat: mirrors electron-updater API
+    autoInstallOnAppQuit?: boolean;
+    // case-violation-ok-legacy-back-compat: mirrors electron-updater API
+    setFeedURL?(options: { provider: 'generic'; url: string; channel?: string } | string): void;
+    // case-violation-ok-legacy-back-compat: mirrors electron-updater API
+    checkForUpdates(): Promise<{
+        isUpdateAvailable?: boolean;
+        updateInfo?: { version?: string; releaseNotesUrl?: string };
+    } | null>;
     // case-violation-ok-legacy-back-compat: mirrors electron-updater API
     downloadUpdate(): Promise<readonly string[] | void>;
     // case-violation-ok-legacy-back-compat: mirrors electron-updater API
@@ -509,6 +525,9 @@ export interface DesktopElectronBootstrapOptions {
     readonly Argv?: readonly string[];
     readonly ElectronModule?: RawElectronMainModule;
     readonly AutoUpdaterModule?: RawElectronAutoUpdater;
+    readonly UpdateFeedUrl?: string;
+    readonly UpdateChannel?: string;
+    readonly AutoCheckUpdatesDelayMs?: number;
     readonly PreloadScriptPath?: string;
     readonly RendererDistDir?: string;
     readonly PreviewHtmlPath?: string;
@@ -584,6 +603,8 @@ export function BuildElectronHostAdapters(
     options: {
         readonly AllowedIpcOrigins?: ReadonlySet<string>;
         readonly AutoUpdaterModule?: RawElectronAutoUpdater;
+        readonly UpdateFeedUrl?: string;
+        readonly UpdateChannel?: string;
     } = {}
 ): ElectronHostAdapterBundle {
     const windowMap = new WeakMap<ElectronBrowserWindow, RawElectronBrowserWindow>();
@@ -611,7 +632,10 @@ export function BuildElectronHostAdapters(
             (sender) => resolveSenderWindowId(sender, webContentsWindowIds, electronMod.BrowserWindow)
         ),
         ShellExternalHost: CreateElectronShellExternalHost(electronMod.Shell),
-        AutoUpdaterHost: CreateElectronAutoUpdaterHost(options.AutoUpdaterModule),
+        AutoUpdaterHost: CreateElectronAutoUpdaterHost(options.AutoUpdaterModule, {
+            FeedUrl: options.UpdateFeedUrl,
+            Channel: options.UpdateChannel,
+        }),
         DesktopCapturerHost: CreateElectronDesktopCapturerHost(electronMod.DesktopCapturer),
         SystemPreferencesHost: CreateElectronSystemPreferencesHost(electronMod.SystemPreferences),
         SessionPermissionsHost: CreateElectronSessionPermissionsHost(electronMod.Session),
@@ -1177,8 +1201,17 @@ function resolveDisplayMediaFrameOrigin(frame: { origin?: string; url?: string }
     return '';
 }
 
+/** Options configuring {@link CreateElectronAutoUpdaterHost} feed overrides. */
+export interface ElectronAutoUpdaterHostOptions {
+    readonly FeedUrl?: string;
+    readonly Channel?: string;
+}
+
 /** Wraps optional `electron-updater` behind {@link ElectronAutoUpdaterHost} with a safe no-op fallback. */
-export function CreateElectronAutoUpdaterHost(rawUpdater?: RawElectronAutoUpdater): ElectronAutoUpdaterHost {
+export function CreateElectronAutoUpdaterHost(
+    rawUpdater?: RawElectronAutoUpdater,
+    options: ElectronAutoUpdaterHostOptions = {}
+): ElectronAutoUpdaterHost {
     if (!rawUpdater) {
         return {
             CheckForUpdates: async (): Promise<ElectronAutoUpdaterCheckResult | null> => ({ UpdateAvailable: false }),
@@ -1187,11 +1220,23 @@ export function CreateElectronAutoUpdaterHost(rawUpdater?: RawElectronAutoUpdate
             On: (): (() => void) => () => undefined,
         };
     }
+
+    configureRawAutoUpdater(rawUpdater, options);
+
     return {
         CheckForUpdates: async () => {
             const result = await rawUpdater.checkForUpdates();
             const version = result?.updateInfo?.version;
-            return { UpdateAvailable: Boolean(version), ...(version ? { Version: version } : {}) };
+            const releaseNotesUrl = result?.updateInfo?.releaseNotesUrl;
+            const updateAvailable =
+                typeof result?.isUpdateAvailable === 'boolean' ? result.isUpdateAvailable : Boolean(version);
+            return {
+                UpdateAvailable: updateAvailable,
+                ...(version ? { Version: version } : {}),
+                ...(typeof releaseNotesUrl === 'string' && releaseNotesUrl.trim().length > 0
+                    ? { ReleaseNotesUrl: releaseNotesUrl.trim() }
+                    : {}),
+            };
         },
         DownloadUpdate: async () => {
             await rawUpdater.downloadUpdate();
@@ -1206,6 +1251,28 @@ export function CreateElectronAutoUpdaterHost(rawUpdater?: RawElectronAutoUpdate
             return () => rawUpdater.removeListener?.(event, wrapped);
         },
     };
+}
+
+function configureRawAutoUpdater(
+    rawUpdater: RawElectronAutoUpdater,
+    options: ElectronAutoUpdaterHostOptions
+): void {
+    // Let ElectronUpdateHostAdapter orchestrate DownloadUpdate() deterministically so state transitions never double-download.
+    if ('autoDownload' in rawUpdater) {
+        rawUpdater.autoDownload = false;
+    }
+    if ('autoInstallOnAppQuit' in rawUpdater) {
+        rawUpdater.autoInstallOnAppQuit = true;
+    }
+    const feedUrl = options.FeedUrl?.trim();
+    if (feedUrl && feedUrl.length > 0 && typeof rawUpdater.setFeedURL === 'function') {
+        const channel = options.Channel?.trim();
+        rawUpdater.setFeedURL({
+            provider: 'generic',
+            url: feedUrl,
+            ...(channel ? { channel } : {}),
+        });
+    }
 }
 
 /**
@@ -1325,8 +1392,9 @@ export async function StartDesktopElectronApp(
     options: DesktopElectronBootstrapOptions = {}
 ): Promise<DesktopElectronBootstrapResult> {
     const launchOptions = ParseDesktopLaunchArgs(options.Argv ?? process.argv.slice(1));
-    const electronMod = options.ElectronModule ?? (await loadElectronMainModule());
-    const autoUpdaterMod = options.AutoUpdaterModule ?? (await tryLoadOptionalAutoUpdater());
+    // Load Electron and register privileged `app://` scheme BEFORE any async I/O (such as
+    // loading `electron-updater`) so `registerSchemesAsPrivileged` always runs prior to `app.ready`.
+    const electronMod = options.ElectronModule ?? loadElectronMainModuleSync();
 
     electronMod.Protocol.registerSchemesAsPrivileged?.([
         {
@@ -1341,10 +1409,16 @@ export async function StartDesktopElectronApp(
         },
     ]);
 
+    const autoUpdaterMod = options.AutoUpdaterModule ?? (await tryLoadOptionalAutoUpdater());
+
     const allowedIpcOrigins = BuildAllowedShellOrigins(launchOptions.TargetUrl);
+    const updateFeedUrl = options.UpdateFeedUrl ?? process.env.MJ_DESKTOP_FEED_URL;
+    const updateChannel = options.UpdateChannel ?? process.env.MJ_DESKTOP_UPDATE_CHANNEL;
     const adapters = BuildElectronHostAdapters(electronMod, {
         AllowedIpcOrigins: allowedIpcOrigins,
         AutoUpdaterModule: autoUpdaterMod,
+        UpdateFeedUrl: updateFeedUrl,
+        UpdateChannel: updateChannel,
     });
     const assetProtocol = await CreateDefaultLocalAssetProtocolHandler({
         RendererDistDir: options.RendererDistDir,
@@ -1386,7 +1460,18 @@ export async function StartDesktopElectronApp(
     await shell.AppShell.Start();
 
     let screenshotWrittenPath: string | undefined;
+    let updateStartupTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearUpdateTimer = (): void => {
+        if (updateStartupTimer !== null) {
+            clearTimeout(updateStartupTimer);
+            updateStartupTimer = null;
+        }
+    };
+
     if (launchOptions.CaptureScreenshotPath && shell.AppShell.MainWindow) {
+        if (options.ElectronModule === undefined) {
+            await new Promise((resolveDelay) => setTimeout(resolveDelay, DEFAULT_SCREENSHOT_SETTLE_MS));
+        }
         await mkdir(dirname(launchOptions.CaptureScreenshotPath), { recursive: true });
         const pngBytes = await adapters.CaptureWindowScreenshot(shell.AppShell.MainWindow);
         await writeFile(launchOptions.CaptureScreenshotPath, pngBytes);
@@ -1396,7 +1481,17 @@ export async function StartDesktopElectronApp(
         shell.AppShell.Dispose();
         adapters.AppHost.Quit();
     } else {
-        wireAppLifecycleCleanup(adapters.AppHost, ipcRouter, shell.AppShell, shell.ControlManager);
+        if (adapters.AppHost.IsPackaged() && process.env.MJ_DESKTOP_DISABLE_AUTO_UPDATE !== '1') {
+            const delayMs = options.AutoCheckUpdatesDelayMs ?? DEFAULT_AUTO_UPDATE_STARTUP_DELAY_MS;
+            updateStartupTimer = setTimeout(() => {
+                updateStartupTimer = null;
+                void shell.UpdateAdapter.CheckForUpdates();
+            }, Math.max(0, delayMs));
+            if (typeof updateStartupTimer.unref === 'function') {
+                updateStartupTimer.unref();
+            }
+        }
+        wireAppLifecycleCleanup(adapters.AppHost, ipcRouter, shell.AppShell, shell.ControlManager, clearUpdateTimer);
     }
 
     return {
@@ -1409,6 +1504,7 @@ export async function StartDesktopElectronApp(
         ControlBackend: shell.ControlBackend,
         ...(screenshotWrittenPath ? { ScreenshotWrittenPath: screenshotWrittenPath } : {}),
         Dispose: () => {
+            clearUpdateTimer();
             ipcRouter.Dispose();
             shell.ControlManager.Dispose();
             shell.AppShell.Dispose();
@@ -1625,7 +1721,8 @@ function wireAppLifecycleCleanup(
     appHost: ElectronAppHost,
     ipcRouter: DesktopIpcRouterHandle,
     appShell: DesktopAppShell,
-    controlManager?: DesktopControlHostManager
+    controlManager?: DesktopControlHostManager,
+    onDisposeExtra?: () => void
 ): void {
     appHost.On('window-all-closed', () => {
         if (appHost.GetPlatform() !== 'darwin') {
@@ -1633,6 +1730,7 @@ function wireAppLifecycleCleanup(
         }
     });
     appHost.On('will-quit', () => {
+        onDisposeExtra?.();
         ipcRouter.Dispose();
         controlManager?.Dispose();
         appShell.Dispose();
@@ -1899,12 +1997,28 @@ function mapRawUpdaterPayload(rawPayload?: object): ElectronAutoUpdaterEventPayl
         return undefined;
     }
     const version = Reflect.get(rawPayload, 'version');
+    const releaseNotesUrl = Reflect.get(rawPayload, 'releaseNotesUrl');
     const percent = Reflect.get(rawPayload, 'percent');
+    const bytesPerSecond = Reflect.get(rawPayload, 'bytesPerSecond');
+    const transferred = Reflect.get(rawPayload, 'transferred');
+    const total = Reflect.get(rawPayload, 'total');
     const message = Reflect.get(rawPayload, 'message');
+    const code = Reflect.get(rawPayload, 'code');
     return {
         ...(typeof version === 'string' ? { Version: version } : {}),
-        ...(typeof percent === 'number' ? { Progress: { Percent: percent } } : {}),
+        ...(typeof releaseNotesUrl === 'string' ? { ReleaseNotesUrl: releaseNotesUrl } : {}),
+        ...(typeof percent === 'number'
+            ? {
+                  Progress: {
+                      Percent: percent,
+                      ...(typeof bytesPerSecond === 'number' ? { BytesPerSecond: bytesPerSecond } : {}),
+                      ...(typeof transferred === 'number' ? { TransferredBytes: transferred } : {}),
+                      ...(typeof total === 'number' ? { TotalBytes: total } : {}),
+                  },
+              }
+            : {}),
         ...(typeof message === 'string' ? { ErrorMessage: message } : {}),
+        ...(typeof code === 'string' ? { ErrorCode: code } : {}),
     };
 }
 
@@ -1941,10 +2055,11 @@ function resolveDefaultOfflineScriptPath(): string {
     return resolve(dirname(fileURLToPath(import.meta.url)), '../../src/renderer/offline.js');
 }
 
-async function loadElectronMainModule(): Promise<RawElectronMainModule> {
-    // dynamic-import: 'electron' is provided exclusively by the Electron binary at runtime
-    // and intentionally omitted from package.json so headless CI installs stay lean.
-    const raw: RuntimeValue = await import(ELECTRON_MODULE_SPECIFIER);
+function loadElectronMainModuleSync(): RawElectronMainModule {
+    // Electron exposes its main-process built-in module synchronously via CommonJS `require('electron')`.
+    // Loading synchronously guarantees `protocol.registerSchemesAsPrivileged` runs before `app.ready`.
+    const req = createRequire(import.meta.url);
+    const raw: RuntimeValue = req(ELECTRON_MODULE_SPECIFIER) as RuntimeValue;
     if (typeof raw !== 'object' || raw === null) {
         throw new Error('Failed to load Electron main-process module.');
     }
@@ -1972,9 +2087,16 @@ async function tryLoadOptionalAutoUpdater(): Promise<RawElectronAutoUpdater | un
         // dynamic-import: 'electron-updater' is an optional desktop runtime dependency loaded only when packaged.
         const raw: RuntimeValue = await import(ELECTRON_UPDATER_SPECIFIER);
         if (typeof raw === 'object' && raw !== null) {
-            const updater = Reflect.get(raw, 'autoUpdater');
-            if (typeof updater === 'object' && updater !== null) {
-                return updater as RawElectronAutoUpdater;
+            const direct = Reflect.get(raw, 'autoUpdater');
+            if (typeof direct === 'object' && direct !== null) {
+                return direct as RawElectronAutoUpdater;
+            }
+            const defaultExport = Reflect.get(raw, 'default');
+            if (typeof defaultExport === 'object' && defaultExport !== null) {
+                const nested = Reflect.get(defaultExport, 'autoUpdater');
+                if (typeof nested === 'object' && nested !== null) {
+                    return nested as RawElectronAutoUpdater;
+                }
             }
         }
         return undefined;
@@ -2015,31 +2137,55 @@ function optionalConstructorProperty<T extends abstract new (...args: never[]) =
 /**
  * Detects whether this module was launched directly as the Electron main entry point,
  * resilient to prepended Chromium / Playwright inspector flags (`--inspect=0`,
- * `--remote-debugging-port=0`, etc.), symlinks, and package-directory invocations.
+ * `--remote-debugging-port=0`, etc.), symlinks, package-directory invocations, and
+ * packaged `.app`/`.exe`/`AppImage` `app.asar` launches where `process.argv` carries no script path.
  */
 export function IsExecutedAsElectronMainEntry(
     argv: readonly string[] = typeof process !== 'undefined' ? process.argv : [],
     moduleUrl: string = import.meta.url,
     versions: Readonly<Record<string, string | undefined>> | undefined =
-        typeof process !== 'undefined' ? process.versions : undefined
+        typeof process !== 'undefined' ? process.versions : undefined,
+    isDefaultApp: boolean | undefined = typeof process !== 'undefined'
+        ? Boolean(Reflect.get(process, 'defaultApp'))
+        : undefined
 ): boolean {
     if (!versions || typeof versions !== 'object' || !('electron' in versions) || !versions.electron) {
         return false;
     }
-    if (argv.length < 2) {
+    if (argv.length < 1) {
         return false;
     }
     const entryFile = canonicalizePath(fileURLToPath(moduleUrl));
+
+    // Packaged Electron apps load `package.json`'s `"main"` inside `app.asar` directly without
+    // passing a script path in `process.argv` (and `process.defaultApp` is false/undefined).
+    if (!isDefaultApp && isPackagedAsarMainEntry(entryFile)) {
+        return true;
+    }
+
+    let sawPositionalArg = false;
     for (let i = 1; i < argv.length; i++) {
         const candidate = argv[i];
         if (!candidate || candidate.startsWith('-')) {
             continue;
         }
+        sawPositionalArg = true;
         if (matchesElectronMainEntry(candidate, entryFile)) {
             return true;
         }
     }
+
+    // Packaged Electron binary invoked directly (or with only `--flags`) has no positional script arg.
+    if (!isDefaultApp && !sawPositionalArg && argv.length >= 1) {
+        return true;
+    }
+
     return false;
+}
+
+function isPackagedAsarMainEntry(entryFile: string): boolean {
+    const normalized = entryFile.replace(/\\/g, '/').toLowerCase();
+    return normalized.includes('/app.asar/') || normalized.includes('/app.asar.unpacked/');
 }
 
 function matchesElectronMainEntry(candidate: string, entryFile: string): boolean {
@@ -2060,5 +2206,10 @@ function canonicalizePath(filePath: string): string {
 }
 
 if (IsExecutedAsElectronMainEntry()) {
-    void StartDesktopElectronApp();
+    void StartDesktopElectronApp().catch((err: RuntimeValue) => {
+        console.error('[DesktopApp] Fatal Electron startup error:', err);
+        if (typeof process !== 'undefined') {
+            process.exit(1);
+        }
+    });
 }

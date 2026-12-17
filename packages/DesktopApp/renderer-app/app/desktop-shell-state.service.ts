@@ -509,6 +509,18 @@ export class DesktopShellStateService implements OnDestroy {
     await this.bridge.ApplyUpdate();
   }
 
+  public async CheckForDesktopUpdates(): Promise<DesktopBridgeUpdateSnapshot | null> {
+    const snap = await this.bridge.CheckForUpdates();
+    if (snap) {
+      this.patchState({ UpdateSnapshot: snap });
+    }
+    return snap;
+  }
+
+  public async OpenExternalUrl(url: string): Promise<boolean> {
+    return this.desktopIntegration.OpenExternalUrl(url);
+  }
+
   public ngOnDestroy(): void {
     this.subscriptions.unsubscribe();
     if (typeof window !== 'undefined') {
