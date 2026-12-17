@@ -91,6 +91,7 @@
     "@memberjunction/ai-vertex": "6.3.0-edge.5",
     "@memberjunction/ai-xai": "6.3.0-edge.5",
     "@memberjunction/ai-zhipu": "6.3.0-edge.5",
+    "@memberjunction/clustering-engine": "6.3.0-edge.5",
     "@memberjunction/communication-types": "6.3.0-edge.5",
     "@memberjunction/content-autotagging": "6.3.0-edge.5",
     "@memberjunction/core": "6.3.0-edge.5",

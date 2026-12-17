@@ -37,6 +37,12 @@ What are you looking for?
 │     Multi-provider, RRF-fused, optional reranker, scope-aware.
 │     See: guides/SEARCH_SCOPES_AND_RAG_GUIDE.md
 │
+├─ The right PART of a document you already have (a Content Item)?
+│  └─ `Get Document Outline`, then `Read Document Section`   // actions; or LoadDocumentOutline /
+│     ReadDocumentSection in @memberjunction/content-pipeline-base
+│     Search finds a passage; the outline places it in its document and reads the section or pages around it.
+│     See: CONTENT_PIPELINE_GUIDE.md § Document outlines and section reading
+│
 └─ The PUBLIC WEB, not content MJ holds?
    └─ WebSearchEngine.Instance.Search(params, contextUser)  // @memberjunction/web-search-engine
       External vendors (Brave, Tavily, …) behind one interface, admin-ordered with failover.
@@ -189,5 +195,6 @@ Optional per-list `weights`. Omitting them gives canonical unweighted RRF (the p
 | Per-entity ranked search, configuring `EntityDocument`s, tuning weights | [`guides/ENTITY_SEARCH_GUIDE.md`](./ENTITY_SEARCH_GUIDE.md) |
 | Full-text search architecture, DDL generation, entity/field flags | [`packages/MJCore/docs/FULL_TEXT_SEARCH_GUIDE.md`](../packages/MJCore/docs/FULL_TEXT_SEARCH_GUIDE.md) |
 | Cross-source unified search, scopes, RAG+, reranking | [`guides/SEARCH_SCOPES_AND_RAG_GUIDE.md`](./SEARCH_SCOPES_AND_RAG_GUIDE.md) |
+| Navigating one document by its outline (sections, pages, summaries) | [`guides/CONTENT_PIPELINE_GUIDE.md` § Document outlines and section reading](./CONTENT_PIPELINE_GUIDE.md#document-outlines-and-section-reading) |
 | RRF math + the weighted variant | [`packages/MJCore/readme.md` § Weighted Reciprocal Rank Fusion](../packages/MJCore/readme.md) |
 | In-memory vector ranking primitive | [`packages/AI/Vectors/Memory/README.md`](../packages/AI/Vectors/Memory/README.md) |

@@ -107,6 +107,8 @@ export interface LiveKitAgentRoomSessionResult {
   ClientToken: string;
   /** The requesting user's participant identity. */
   Identity: string;
+  /** The started agent bot's participant identity (`agent-<session id>`), when the server reports it. */
+  AgentIdentity?: string | null;
 }
 
 /**
@@ -339,6 +341,7 @@ export class GraphQLLiveKitClient {
             ServerUrl
             ClientToken
             Identity
+            AgentIdentity
           }
         }
       `;

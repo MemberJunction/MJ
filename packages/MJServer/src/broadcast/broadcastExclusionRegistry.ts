@@ -20,6 +20,7 @@ export const DEFAULT_BROADCAST_EXCLUDED_ENTITIES: readonly string[] = Object.fre
     'MJ: AI Prompt Runs',
     'MJ: Work Queue Messages',
     'MJ: Work Queue Deliveries',
+    'MJ: Engagement Events',
 ]);
 
 const GLOBAL_EXCLUDED_ENTITIES_KEY = '___MJ_BROADCAST_EXCLUDED_ENTITIES___';

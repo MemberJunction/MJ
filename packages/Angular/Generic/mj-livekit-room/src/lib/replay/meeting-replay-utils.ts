@@ -63,6 +63,38 @@ const SECONDS_PER_MINUTE = 60; // Time unit conversion: 1m = 60s
 /** Seconds per hour conversion factor. */
 const SECONDS_PER_HOUR = 3_600; // Time unit conversion: 1h = 3600s
 
+/** How a recording segment plays: `audio`, `video`, or `null` when its media type is not playable in a browser. */
+export type ReplaySegmentMediaKind = 'audio' | 'video' | null;
+
+/**
+ * Resolves how a segment plays from its MIME type first (an `audio/*` file is audio even in a composite recording),
+ * then its recording mode. A MIME type that is neither audio nor video (e.g. a zip of per-track files) is not playable.
+ */
+export function ResolveReplaySegmentMediaKind(segment: Pick<MeetingReplaySegment, 'MimeType' | 'RecordingMode'>): ReplaySegmentMediaKind {
+  const mime = (segment.MimeType ?? '').trim().toLowerCase();
+  if (mime.startsWith('audio/')) {
+    return 'audio';
+  }
+  if (mime.startsWith('video/') || mime === 'application/x-mpegurl' || mime === 'application/vnd.apple.mpegurl') {
+    return 'video';
+  }
+  if (mime) {
+    return null;
+  }
+  if (segment.RecordingMode === 'PerTrack') {
+    return null;
+  }
+  return segment.RecordingMode === 'AudioOnly' ? 'audio' : 'video';
+}
+
+/**
+ * Whether a segment can actually play here: `Ready`, with a resolved media URL, and a browser-playable media kind. A
+ * ready segment whose file could not be resolved never produces an empty player.
+ */
+export function IsPlayableReplaySegment(segment: MeetingReplaySegment): boolean {
+  return segment.Status === 'Ready' && Boolean(segment.MediaUrl?.trim()) && ResolveReplaySegmentMediaKind(segment) !== null;
+}
+
 /**
  * Builds an ordered multi-segment playlist from `Ready` segments sorted by `SegmentIndex ASC`,
  * computing cumulative start/end seconds for seamless cross-segment seeking and auto-advance.
@@ -411,4 +443,92 @@ export function CanUserAccessMeetingReplay(
   return participants.some(
     (p) => Boolean(p.UserID) && !p.BannedAt && UUIDsEqual(p.UserID, currentUserId),
   );
+}
+
+/** One AI chapter of a meeting recap — a labelled jump point on the transcript timeline. */
+export interface MeetingRecapChapter {
+  ID: string;
+  /** Short chapter title (e.g. `120-Seat Tier + SSO Decision`). */
+  Label: string;
+  /** Chapter start on the transcript timeline (same origin as {@link MeetingReplayTranscriptCue.StartMs}). */
+  StartMs: number;
+}
+
+/** One decision, task, or MJ record update captured during a meeting. */
+export interface MeetingRecapDecisionItem {
+  ID: string;
+  /** Headline (e.g. `Task Created: Send revised 120-seat MSA`). */
+  Title: string;
+  /** Supporting line (e.g. `Assigned to Elena Vance · Due Dec 18`). */
+  Detail?: string | null;
+  Kind?: 'decision' | 'task' | 'record_update';
+  /** Entity of the MJ record this item created or updated, when it points at one. */
+  EntityName?: string | null;
+  /** Primary-key value (or compact URL segment) of that record. */
+  RecordID?: string | null;
+}
+
+/** Most derived chapters in one recap: a glanceable pill row — longer meetings get wider chapters, not more pills. */
+export const MAX_DERIVED_RECAP_CHAPTERS = 6;
+/** Shortest derived chapter (60s): finer slices are noise, so short meetings get fewer chapters. */
+export const MIN_DERIVED_RECAP_CHAPTER_MS = 60_000;
+/** Words kept from the opening transcript line when titling a derived chapter. */
+const DERIVED_CHAPTER_LABEL_WORDS = 6;
+
+/** Titles a derived chapter from its opening transcript line (first few words, ellipsised). */
+export function BuildRecapChapterLabel(text: string | null | undefined): string {
+  const words = (text ?? '').trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) {
+    return 'Discussion';
+  }
+  const head = words.slice(0, DERIVED_CHAPTER_LABEL_WORDS).join(' ').replace(/[.,;:!?]+$/, '');
+  return words.length > DERIVED_CHAPTER_LABEL_WORDS ? `${head}…` : head;
+}
+
+/**
+ * Derives Transcript Highlights (timestamp shortcuts, NOT semantic AI chapters) from transcript cues when the meeting
+ * has no explicit chapter metadata: the transcript span is split
+ * into equal windows (at most {@link MAX_DERIVED_RECAP_CHAPTERS}, each at least {@link MIN_DERIVED_RECAP_CHAPTER_MS}),
+ * and each chapter starts at the first cue in its window, titled from that cue's opening words.
+ */
+export function DeriveMeetingRecapChapters(cues: readonly MeetingReplayTranscriptCue[]): MeetingRecapChapter[] {
+  const sorted = cues.filter((c) => Number.isFinite(c.StartMs)).sort((a, b) => a.StartMs - b.StartMs);
+  if (sorted.length === 0) {
+    return [];
+  }
+  const first = sorted[0].StartMs;
+  const lastCue = sorted[sorted.length - 1];
+  const span = Math.max(0, Math.max(lastCue.EndMs, lastCue.StartMs) - first);
+  const count = Math.min(MAX_DERIVED_RECAP_CHAPTERS, Math.max(1, Math.floor(span / MIN_DERIVED_RECAP_CHAPTER_MS)));
+  const windowMs = span / count;
+  const chapters: MeetingRecapChapter[] = [];
+  let cursor = 0;
+  for (let i = 0; i < count; i++) {
+    const windowStart = first + i * windowMs;
+    while (cursor < sorted.length && sorted[cursor].StartMs < windowStart) {
+      cursor++;
+    }
+    const cue = sorted[cursor];
+    if (!cue || chapters.some((c) => c.StartMs === cue.StartMs)) {
+      continue;
+    }
+    chapters.push({ ID: `chapter-${cue.ID}`, Label: BuildRecapChapterLabel(cue.Text), StartMs: cue.StartMs });
+  }
+  return chapters;
+}
+
+/** Index of the chapter playing at `transcriptMs` (the last chapter starting at or before it), or `-1`. */
+export function FindActiveChapterIndex(chapters: readonly MeetingRecapChapter[], transcriptMs: number | null): number {
+  if (transcriptMs === null || !Number.isFinite(transcriptMs)) {
+    return -1;
+  }
+  let active = -1;
+  for (let i = 0; i < chapters.length; i++) {
+    if (chapters[i].StartMs <= transcriptMs) {
+      active = i;
+    } else {
+      break;
+    }
+  }
+  return active;
 }

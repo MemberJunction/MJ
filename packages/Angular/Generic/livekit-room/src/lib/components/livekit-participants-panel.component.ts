@@ -1,19 +1,22 @@
 import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output } from '@angular/core';
 import { SortRaisedHandsFIFO, type LiveKitParticipantView, type LiveKitRaisedHandEntry } from '@memberjunction/livekit-room-core';
+import { NgTemplateOutlet } from '@angular/common';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 
 /** A side panel listing participants and the chronological FIFO raise-hand queue. */
 @Component({
   selector: 'mj-livekit-participants-panel',
   standalone: true,
-  imports: [MJButtonDirective],
+  imports: [MJButtonDirective, NgTemplateOutlet],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="lk-roster">
-      <header class="lk-roster__head">
-        <span><i class="fa-solid fa-users"></i> Participants ({{ Participants.length }})</span>
-        <button type="button" class="lk-roster__close" aria-label="Close participants panel" title="Close participants panel" (click)="Close.emit()"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
-      </header>
+      @if (ShowHeader) {
+        <header class="lk-roster__head">
+          <span><i class="fa-solid fa-users"></i> Participants ({{ Participants.length }})</span>
+          <button type="button" class="lk-roster__close" aria-label="Close participants panel" title="Close participants panel" (click)="Close.emit()"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+        </header>
+      }
       @if (RaisedHands.length > 0) {
         <section class="lk-roster__hands" data-testid="raise-hand-queue">
           <div class="lk-roster__hands-head">
@@ -53,45 +56,66 @@ import { MJButtonDirective } from '@memberjunction/ng-ui-components';
           </ol>
         </section>
       }
-      <ul class="lk-roster__list">
-        @for (p of Participants; track p.Identity) {
-          <li class="lk-roster__item" [class.lk-roster__item--speaking]="p.IsSpeaking">
-            <span class="lk-roster__avatar" [class.lk-roster__avatar--agent]="p.Role === 'agent'">{{ initials(p) }}</span>
-            <span class="lk-roster__name">
-              {{ p.DisplayName }}
-              @if (p.IsLocal) {
-                <em class="lk-roster__tag">you</em>
-              }
-              @if (p.Role === 'agent') {
-                <em class="lk-roster__tag lk-roster__tag--agent">AI</em>
-              }
-            </span>
-            <span class="lk-roster__icons">
-              <i class="fa-solid" [class.fa-microphone]="p.HasAudio" [class.fa-microphone-slash]="!p.HasAudio" [class.lk-roster__muted]="!p.HasAudio"></i>
-              @if (p.HasVideo) {
-                <i class="fa-solid fa-video"></i>
-              }
-              @if (p.IsScreenSharing) {
-                <i class="fa-solid fa-display"></i>
-              }
-            </span>
-            @if (CanRemoveAgent && IsAgent(p)) {
-              <button
-                type="button"
-                class="lk-roster__remove"
-                [attr.data-testid]="'participants-remove-agent-' + p.Identity"
-                [attr.aria-label]="'Remove ' + p.DisplayName"
-                title="Remove {{ p.DisplayName }} from meeting"
-                (click)="RemoveAgent.emit(p)"
-              >
-                <i class="fa-solid fa-user-minus" aria-hidden="true"></i>
-                <span>Remove</span>
-              </button>
+      @if (GroupAgents) {
+        @if (AgentParticipants.length > 0) {
+          <div class="lk-roster__group" data-testid="roster-group-agents">AI Agents in room ({{ AgentParticipants.length }})</div>
+          <ul class="lk-roster__list lk-roster__list--agents">
+            @for (p of AgentParticipants; track p.Identity) {
+              <ng-container [ngTemplateOutlet]="rosterRow" [ngTemplateOutletContext]="{ $implicit: p }"></ng-container>
             }
-          </li>
+          </ul>
         }
-      </ul>
+        <div class="lk-roster__group" data-testid="roster-group-people">People ({{ PeopleParticipants.length }})</div>
+        <ul class="lk-roster__list">
+          @for (p of PeopleParticipants; track p.Identity) {
+            <ng-container [ngTemplateOutlet]="rosterRow" [ngTemplateOutletContext]="{ $implicit: p }"></ng-container>
+          }
+        </ul>
+      } @else {
+        <ul class="lk-roster__list">
+          @for (p of ListedParticipants; track p.Identity) {
+            <ng-container [ngTemplateOutlet]="rosterRow" [ngTemplateOutletContext]="{ $implicit: p }"></ng-container>
+          }
+        </ul>
+      }
     </div>
+
+    <ng-template #rosterRow let-p>
+      <li class="lk-roster__item" [class.lk-roster__item--speaking]="p.IsSpeaking">
+        <span class="lk-roster__avatar" [class.lk-roster__avatar--agent]="p.Role === 'agent'">{{ initials(p) }}</span>
+        <span class="lk-roster__name">
+          {{ p.DisplayName }}
+          @if (p.IsLocal) {
+            <em class="lk-roster__tag">you</em>
+          }
+          @if (p.Role === 'agent') {
+            <em class="lk-roster__tag lk-roster__tag--agent">AI</em>
+          }
+        </span>
+        <span class="lk-roster__icons">
+          <i class="fa-solid" [class.fa-microphone]="p.HasAudio" [class.fa-microphone-slash]="!p.HasAudio" [class.lk-roster__muted]="!p.HasAudio"></i>
+          @if (p.HasVideo) {
+            <i class="fa-solid fa-video"></i>
+          }
+          @if (p.IsScreenSharing) {
+            <i class="fa-solid fa-display"></i>
+          }
+        </span>
+        @if (CanRemoveAgent && IsAgent(p)) {
+          <button
+            type="button"
+            class="lk-roster__remove"
+            [attr.data-testid]="'participants-remove-agent-' + p.Identity"
+            [attr.aria-label]="'Remove ' + p.DisplayName"
+            title="Remove {{ p.DisplayName }} from meeting"
+            (click)="RemoveAgent.emit(p)"
+          >
+            <i class="fa-solid fa-user-minus" aria-hidden="true"></i>
+            <span>Remove</span>
+          </button>
+        }
+      </li>
+    </ng-template>
   `,
   styles: [
     `
@@ -120,6 +144,18 @@ import { MJButtonDirective } from '@memberjunction/ng-ui-components';
         background: transparent;
         cursor: pointer;
         color: var(--mj-text-muted, #64748b);
+      }
+      .lk-roster__group {
+        padding: 10px 16px 2px;
+        font-size: 0.68rem;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--mj-text-muted);
+      }
+      .lk-roster__list--agents .lk-roster__item {
+        border: 1px solid color-mix(in srgb, var(--mj-agent-accent-violet) 30%, transparent);
+        margin-bottom: 4px;
       }
       .lk-roster__list {
         list-style: none;
@@ -266,6 +302,40 @@ export class LiveKitParticipantsPanelComponent {
   @Output() public RemoveAgent = new EventEmitter<LiveKitParticipantView>();
   /** Emits when the user closes the panel. */
   @Output() public Close = new EventEmitter<void>();
+  /** Render the panel's own header (title + close). Off inside the room's tabbed drawer, which has its own head. */
+  @Input() public ShowHeader = true;
+  /** List AI agents in their own "AI Agents in room" group above the people (the room's People & AI drawer tab). */
+  @Input() public GroupAgents = false;
+
+  /** The participants who are AI agents, for the grouped roster. */
+  public get AgentParticipants(): LiveKitParticipantView[] {
+    return this.Participants.filter((p) => this.IsAgent(p) && !this.IsProjectedAgent(p));
+  }
+
+  /**
+   * Agents the host already lists in its own AI roster above this panel (by LiveKit identity or display name, any
+   * case). They are left out here so every AI participant appears exactly ONCE in People & AI, with its actions.
+   */
+  @Input() public ProjectedAgentKeys: readonly string[] = [];
+
+  /** Whether an agent participant is already shown in the host's projected AI roster. */
+  public IsProjectedAgent(p: LiveKitParticipantView): boolean {
+    if (!this.IsAgent(p) || this.ProjectedAgentKeys.length === 0) {
+      return false;
+    }
+    const keys = new Set(this.ProjectedAgentKeys.map((k) => k.trim().toLowerCase()).filter(Boolean));
+    return keys.has(p.Identity.trim().toLowerCase()) || keys.has((p.DisplayName ?? '').trim().toLowerCase());
+  }
+
+  /** The participants to list when not grouping: everyone except agents the host's roster already shows. */
+  public get ListedParticipants(): LiveKitParticipantView[] {
+    return this.Participants.filter((p) => !this.IsProjectedAgent(p));
+  }
+
+  /** The human participants, for the grouped roster. */
+  public get PeopleParticipants(): LiveKitParticipantView[] {
+    return this.Participants.filter((p) => !this.IsAgent(p));
+  }
 
   /** Whether a participant is an AI agent bot (its role, or the `agent-` identity prefix agent bots join with). */
   public IsAgent(p: LiveKitParticipantView): boolean {

@@ -391,3 +391,77 @@ describe('EntityDocumentVectorSource — caller values in filters', () => {
         expect(filters.filter((f) => f.includes(callerFilter))).toEqual([]);
     });
 });
+
+describe('EntityDocumentVectorSource — CountVectors', () => {
+    const mockUser = new UserInfo(null, {
+        ID: 'user-count-1',
+        Name: 'Count Tester',
+        Email: 'count@example.com',
+        Type: 'User',
+        IsActive: true,
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('counts vectors across single and compatible multi-doc sources using count_only and honors MaxVectors', async () => {
+        const capturedParams: RunViewParams[] = [];
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params: RunViewParams) => {
+            if (params.EntityName === 'MJ: Entity Documents') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ID: DOC_1, Name: 'Doc 1', AIModelID: 'embed-model-1' },
+                        { ID: DOC_2, Name: 'Doc 2', AIModelID: 'embed-model-1' },
+                    ] as MJEntityDocumentEntity[],
+                    RowCount: 2,
+                    TotalRowCount: 2,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                };
+            }
+            capturedParams.push(params);
+            const count = String(params.ExtraFilter).includes(DOC_1) ? 45_000 : 35_000;
+            return {
+                Success: true,
+                Results: [],
+                RowCount: 0,
+                TotalRowCount: count,
+                ExecutionTime: 1,
+                ErrorMessage: '',
+            };
+        });
+
+        const source = new EntityDocumentVectorSource(mockUser);
+        const total = await source.CountVectors({ EntityDocumentIDs: [DOC_1, DOC_2] });
+        expect(total).toBe(80_000);
+        expect(capturedParams).toHaveLength(2);
+        expect(capturedParams[0].ResultType).toBe('count_only');
+
+        const capped = await source.CountVectors({ EntityDocumentIDs: [DOC_1, DOC_2], MaxVectors: 60_000 });
+        expect(capped).toBe(60_000);
+
+        const zero = await source.CountVectors({ EntityDocumentID: DOC_1, MaxVectors: 0 });
+        expect(zero).toBe(0);
+    });
+
+    it('returns 0 when no EntityDocumentID resolves and throws on invalid MaxVectors or RunView failure', async () => {
+        const source = new EntityDocumentVectorSource(mockUser);
+        expect(await source.CountVectors({})).toBe(0);
+
+        await expect(source.CountVectors({ EntityDocumentID: DOC_1, MaxVectors: -5 })).rejects.toThrow(/MaxVectors/);
+        await expect(source.CountVectors({ EntityDocumentID: DOC_1, MaxVectors: Number.NaN })).rejects.toThrow(/MaxVectors/);
+
+        vi.spyOn(RunView.prototype, 'RunView').mockResolvedValue({
+            Success: false,
+            Results: [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 1,
+            ErrorMessage: 'DB timeout',
+        });
+
+        await expect(source.CountVectors({ EntityDocumentID: DOC_1 })).rejects.toThrow(/CountVectors: failed/);
+    });
+});

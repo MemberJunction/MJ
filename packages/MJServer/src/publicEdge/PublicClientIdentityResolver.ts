@@ -57,7 +57,7 @@ export interface PublicClientIdentityConfig {
      * Defaults to `0` (trust no forwarded headers unless `TrustedProxyCIDRs` matches).
      */
     TrustedProxyCount?: number;
-    /** Whether to honor `CF-Connecting-IP` when the peer is a trusted proxy. Defaults to `false` (explicit opt-in only when terminating traffic behind Cloudflare). */
+    /** Whether to honor Cloudflare headers (`CF-Connecting-IP` and `CF-IPCountry`) when the peer is a trusted proxy. Defaults to `false` (explicit opt-in only when terminating traffic behind Cloudflare). */
     TrustCloudflareHeaders?: boolean;
     /** Maximum User-Agent length preserved in resolved identity. */
     MaxUserAgentLength?: number;
@@ -434,7 +434,7 @@ export class PublicClientIdentityResolver {
         City?: string;
     } {
         const rawCountry =
-            ReadRequestHeader(req, 'cf-ipcountry') ??
+            (this.trustCloudflareHeaders ? ReadRequestHeader(req, 'cf-ipcountry') : undefined) ??
             ReadRequestHeader(req, 'cloudfront-viewer-country') ??
             ReadRequestHeader(req, 'x-vercel-ip-country') ??
             ReadRequestHeader(req, 'x-geo-country');

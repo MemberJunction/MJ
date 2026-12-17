@@ -1,3 +1,4 @@
+import { RegisterAgentComponent } from '@memberjunction/ui-primitives-core/angular';
 import { Component, Input, Output, EventEmitter, OnChanges, SimpleChanges, ChangeDetectorRef, NgZone } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { EntityInfo, EntityRelationshipInfo, EntityOrganicKeyInfo, EntityOrganicKeyRelatedEntityInfo, RunView, Metadata, RunViewParams, EntityFieldValueListType, EntityFieldInfo, CompositeKey, IsDateOnlySQLType, FormatDateOnly } from '@memberjunction/core';
@@ -243,7 +244,32 @@ export class EntityRecordDetailPanelComponent extends BaseAngularComponent imple
   }
 
   constructor(private cdr: ChangeDetectorRef, private ngZone: NgZone) {
-  super();}
+    super();
+    RegisterAgentComponent({
+      Type: 'recordDetail',
+      Label: () => this.entity?.Name ?? 'Record detail',
+      Enabled: () => !!this.entity && !!this.record,
+      Identity: () => this.entity && this.record
+        ? this.entity.ID + BuildCompositeKey(this.record, this.entity).ToConcatenatedString() : '',
+      State: () => ({
+        detailsExpanded: this.DetailsSectionExpanded,
+        relationshipsExpanded: this.RelationshipsSectionExpanded,
+        loading: this.IsLoadingRelationships || this.IsLoadingOrganicKeys
+      }),
+      Actions: () => [
+        {
+          Name: 'openRecord', Description: 'Open the displayed record in its form.', Effect: 'navigate',
+          Available: () => this.OpenRecord.observed,
+          Execute: () => { this.OnOpenRecord(); return { Success: true }; }
+        },
+        {
+          Name: 'close', Description: 'Close this detail panel.', Effect: 'navigate',
+          Available: () => this.close.observed,
+          Execute: () => { this.OnClose(); return { Success: true }; }
+        }
+      ]
+    });
+  }
 
   private _polymorphicRecordNames = new Map<string, string>();
 

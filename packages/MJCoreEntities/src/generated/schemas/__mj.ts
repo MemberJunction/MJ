@@ -19919,6 +19919,23 @@ export const MJContentItemChunkSchema = /* @__PURE__ */ deferredEntitySchema(() 
         * * Display Name: Retry After
         * * SQL Data Type: datetimeoffset
         * * Description: The earliest time a content pipeline stage may pick this chunk up again, after a Retry outcome. Every pipeline Record Process skips the chunk until then. NULL means no wait.`),
+    SummaryStatus: z.union([z.literal('Complete'), z.literal('Failed'), z.literal('Pending'), z.literal('Processing'), z.literal('Skipped')]).nullable().describe(`
+        * * Field Name: SummaryStatus
+        * * Display Name: Summary Status
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Complete
+    *   * Failed
+    *   * Pending
+    *   * Processing
+    *   * Skipped
+        * * Description: Status of the opt-in Section Summary stage for this chunk: Pending, Processing, Complete, Failed or Skipped. NULL means section summarization was not requested for this chunk.`),
+    LastSummarizedAt: z.date().nullable().describe(`
+        * * Field Name: LastSummarizedAt
+        * * Display Name: Last Summarized At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the Section Summary stage last wrote a summary onto this chunk's Description. NULL when no summary has been generated.`),
     ContentItem: z.string().nullable().describe(`
         * * Field Name: ContentItem
         * * Display Name: Content Item Name
@@ -39407,6 +39424,215 @@ export const MJMeetingSchema = /* @__PURE__ */ deferredEntitySchema(() => {
 export type MJMeetingEntityType = z.infer<typeof MJMeetingSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Messaging App Agents
+ */
+export const MJMessagingAppAgentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    MessagingAppID: z.string().describe(`
+        * * Field Name: MessagingAppID
+        * * Display Name: Messaging App ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Messaging Apps (vwMessagingApps.ID)
+        * * Description: The messaging app to which the agent is assigned.`),
+    AgentID: z.string().describe(`
+        * * Field Name: AgentID
+        * * Display Name: Agent ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
+        * * Description: The AI agent served by the messaging app.`),
+    IsDefault: z.boolean().describe(`
+        * * Field Name: IsDefault
+        * * Display Name: Is Default
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Marks the single default agent when a messaging app serves more than one assigned agent.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    MessagingApp: z.string().nullable().describe(`
+        * * Field Name: MessagingApp
+        * * Display Name: Messaging App
+        * * SQL Data Type: nvarchar(255)`),
+    Agent: z.string().nullable().describe(`
+        * * Field Name: Agent
+        * * Display Name: Agent
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJMessagingAppAgentEntityType = z.infer<typeof MJMessagingAppAgentSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Messaging App User Conversations
+ */
+export const MJMessagingAppUserConversationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    MessagingAppID: z.string().describe(`
+        * * Field Name: MessagingAppID
+        * * Display Name: Messaging App ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Messaging Apps (vwMessagingApps.ID)
+        * * Description: The MessagingApp that owns this 1:1 direct message conversation.`),
+    UserID: z.string().describe(`
+        * * Field Name: UserID
+        * * Display Name: User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: The MemberJunction user who has a 1:1 direct message conversation with this MessagingApp.`),
+    PlatformUserID: z.string().nullable().describe(`
+        * * Field Name: PlatformUserID
+        * * Display Name: Platform User ID
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Platform user identifier observed on a verified activity from a trusted tenant (for example Microsoft Entra AAD object ID or Slack user ID), stored for proactive DM delivery.`),
+    ConversationReference: z.string().describe(`
+        * * Field Name: ConversationReference
+        * * Display Name: Conversation Reference
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON conversation reference payload required by the messaging platform SDK (for example a Bot Framework ConversationReference) to proactively message the user.`),
+    Status: z.union([z.literal('Active'), z.literal('Blocked'), z.literal('Inactive')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Blocked
+    *   * Inactive
+        * * Description: Delivery state of this DM conversation reference: Active (deliverable), Inactive (app removed or paused), or Blocked (user blocked app messages).`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    MessagingApp: z.string().nullable().describe(`
+        * * Field Name: MessagingApp
+        * * Display Name: Messaging App
+        * * SQL Data Type: nvarchar(255)`),
+    User: z.string().nullable().describe(`
+        * * Field Name: User
+        * * Display Name: User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJMessagingAppUserConversationEntityType = z.infer<typeof MJMessagingAppUserConversationSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Messaging Apps
+ */
+export const MJMessagingAppSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Display name of the messaging app in MJ, for example MJ Teams or Sage.`),
+    CommunicationProviderID: z.string().describe(`
+        * * Field Name: CommunicationProviderID
+        * * Display Name: Communication Provider
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Communication Providers (vwCommunicationProviders.ID)
+        * * Description: Communication provider of this app (such as Microsoft Teams or Slack), filtered to providers supporting the Messaging base message type.`),
+    ExternalAppID: z.string().describe(`
+        * * Field Name: ExternalAppID
+        * * Display Name: External App ID
+        * * SQL Data Type: nvarchar(100)
+        * * Description: External platform app identifier: Microsoft Azure App ID (GUID) for Teams, or Slack App ID (A...) for Slack. Unique per provider.`),
+    CredentialID: z.string().describe(`
+        * * Field Name: CredentialID
+        * * Display Name: Credential
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+        * * Description: Encrypted credential holding this app's authentication secrets. No secrets are stored directly on MessagingApp.`),
+    WebhookPath: z.string().nullable().describe(`
+        * * Field Name: WebhookPath
+        * * Display Name: Webhook Path
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Webhook URL path slug, for example sage in /webhook/teams/sage. Required for non-default apps; may be NULL only for the provider's default app (which also handles the provider root path). Unique per provider when set.`),
+    RoutingMode: z.union([z.literal('All Agents'), z.literal('Assigned Agents')]).describe(`
+        * * Field Name: RoutingMode
+        * * Display Name: Routing Mode
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: All Agents
+    * * Value List Type: List
+    * * Possible Values 
+    *   * All Agents
+    *   * Assigned Agents
+        * * Description: Whether this app routes to All Agents the sender can access or only to Assigned Agents listed in MessagingAppAgent.`),
+    IsDefault: z.boolean().describe(`
+        * * Field Name: IsDefault
+        * * Display Name: Is Default
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Marks at most one default app per provider for proactive user notification direct messages and default platform actions.`),
+    Status: z.union([z.literal('Active'), z.literal('Disabled')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Disabled
+        * * Description: Active apps run in MJAPI. Disabled apps do not run and their webhook endpoints return 404.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJMessagingAppEntity_IMessagingAppConfiguration
+        * * Description: JSON (IMessagingAppConfiguration): provider-specific manifest and runtime settings such as Teams app version, display text, scopes, file export switch, or Slack Socket Mode.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    CommunicationProvider: z.string().nullable().describe(`
+        * * Field Name: CommunicationProvider
+        * * Display Name: Communication Provider Name
+        * * SQL Data Type: nvarchar(255)`),
+    Credential: z.string().nullable().describe(`
+        * * Field Name: Credential
+        * * Display Name: Credential Name
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJMessagingAppEntityType = z.infer<typeof MJMessagingAppSchema>;
+
+/**
  * zod schema definition for the entity MJ: Metadata Overrides
  */
 export const MJMetadataOverrideSchema = /* @__PURE__ */ deferredEntitySchema(() => {
@@ -41257,6 +41483,126 @@ export const MJPageVersionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
 });
 
 export type MJPageVersionEntityType = z.infer<typeof MJPageVersionSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Page Widget Types
+ */
+export const MJPageWidgetTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Code: z.string().describe(`
+        * * Field Name: Code
+        * * Display Name: Code
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Canonical kebab-case block type code registered in BlockRegistry (for example event-registration).`),
+    DisplayName: z.string().describe(`
+        * * Field Name: DisplayName
+        * * Display Name: Display Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Human-friendly name shown in the Web Studio block palette and inspector.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional description of what the widget renders and when authors or AI agents should use it.`),
+    Category: z.union([z.literal('content'), z.literal('conversion'), z.literal('embed'), z.literal('layout'), z.literal('navigation')]).describe(`
+        * * Field Name: Category
+        * * Display Name: Category
+        * * SQL Data Type: nvarchar(50)
+        * * Default Value: embed
+    * * Value List Type: List
+    * * Possible Values 
+    *   * content
+    *   * conversion
+    *   * embed
+    *   * layout
+    *   * navigation
+        * * Description: Palette category grouping: layout, content, conversion, embed, or navigation.`),
+    Icon: z.string().nullable().describe(`
+        * * Field Name: Icon
+        * * Display Name: Icon
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional Font Awesome icon class (for example fa-solid fa-calendar-check) rendered in the block palette.`),
+    IslandKind: z.union([z.literal('checkout'), z.literal('custom'), z.literal('form'), z.literal('widget')]).describe(`
+        * * Field Name: IslandKind
+        * * Display Name: Island Kind
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: custom
+    * * Value List Type: List
+    * * Possible Values 
+    *   * checkout
+    *   * custom
+    *   * form
+    *   * widget
+        * * Description: Island hydration category emitted on mj-page-island: form, checkout, widget, or custom.`),
+    IslandScriptPath: z.string().nullable().describe(`
+        * * Field Name: IslandScriptPath
+        * * Display Name: Island Script Path
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Relative path or allowlisted origin URL of the ES module script that hydrates this widget island.`),
+    CustomElementTag: z.string().nullable().describe(`
+        * * Field Name: CustomElementTag
+        * * Display Name: Custom Element Tag
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Optional custom element tag name (for example mj-event-registration) mounted inside the island.`),
+    PropsSchemaJSON: z.string().nullable().describe(`
+        * * Field Name: PropsSchemaJSON
+        * * Display Name: Props Schema JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON object mapping prop names to BlockPropSchema definitions used for validation, sanitization, and fallback editor forms.`),
+    DefaultPropsJSON: z.string().nullable().describe(`
+        * * Field Name: DefaultPropsJSON
+        * * Display Name: Default Props JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON object of default prop values applied when adding a new instance of this widget block.`),
+    ConfigDriverClass: z.string().nullable().describe(`
+        * * Field Name: ConfigDriverClass
+        * * Display Name: Config Driver Class
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional MJ ClassFactory registration key for a custom BasePageWidgetConfigComponent inspector UI in Web Studio.`),
+    ConversionEventType: z.string().nullable().describe(`
+        * * Field Name: ConversionEventType
+        * * Display Name: Conversion Event Type
+        * * SQL Data Type: nvarchar(50)
+        * * Description: Optional default conversion engagement event type emitted by this widget (for example Form Submit, Checkout Start, or Widget Open).`),
+    Aliases: z.string().nullable().describe(`
+        * * Field Name: Aliases
+        * * Display Name: Aliases
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Optional comma-separated alternate type names resolved to this widget in BlockRegistry.`),
+    PackageName: z.string().nullable().describe(`
+        * * Field Name: PackageName
+        * * Display Name: Package Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional npm package or Open App identifier that owns this widget type.`),
+    Status: z.union([z.literal('Active'), z.literal('Deprecated')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Deprecated
+        * * Description: Lifecycle status of the widget type: Active or Deprecated.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+  });
+});
+
+export type MJPageWidgetTypeEntityType = z.infer<typeof MJPageWidgetTypeSchema>;
 
 /**
  * zod schema definition for the entity MJ: Pages
@@ -47416,6 +47762,15 @@ export const MJScopedNotificationConfigSchema = /* @__PURE__ */ deferredEntitySc
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    Messaging: z.union([z.literal('Allow'), z.literal('Deny')]).nullable().describe(`
+        * * Field Name: Messaging
+        * * Display Name: Messaging
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Allow
+    *   * Deny
+        * * Description: The Messaging channel (a chat app direct message): Allow, Deny, or NULL to leave it to the next row.`),
     NotificationType: z.string().nullable().describe(`
         * * Field Name: NotificationType
         * * Display Name: Notification Type Name
@@ -47428,6 +47783,97 @@ export const MJScopedNotificationConfigSchema = /* @__PURE__ */ deferredEntitySc
 });
 
 export type MJScopedNotificationConfigEntityType = z.infer<typeof MJScopedNotificationConfigSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Scoped Notification Targets
+ */
+export const MJScopedNotificationTargetSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    NotificationTypeID: z.string().describe(`
+        * * Field Name: NotificationTypeID
+        * * Display Name: Notification Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: User Notification Types (vwUserNotificationTypes.ID)
+        * * Description: The user notification type that triggers delivery to this target.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Why the row exists, for the administrator who finds it.`),
+    PrimaryScopeEntityID: z.string().nullable().describe(`
+        * * Field Name: PrimaryScopeEntityID
+        * * Display Name: Primary Scope Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Optional entity scope (for example MJ: Scheduled Jobs). Null applies to all notifications of this type.`),
+    PrimaryScopeRecordID: z.string().nullable().describe(`
+        * * Field Name: PrimaryScopeRecordID
+        * * Display Name: Primary Scope Record ID
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional record identifier within PrimaryScopeEntityID (for example a specific ScheduledJob ID).`),
+    SecondaryScopes: z.string().nullable().describe(`
+        * * Field Name: SecondaryScopes
+        * * Display Name: Secondary Scopes
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON map of secondary scope dimensions to match (for example {"status":["Failed","Timeout"]}).`),
+    MessagingAppID: z.string().describe(`
+        * * Field Name: MessagingAppID
+        * * Display Name: Messaging App ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Messaging Apps (vwMessagingApps.ID)
+        * * Description: The MessagingApp that delivers notifications to this external target.`),
+    ExternalTargetID: z.string().describe(`
+        * * Field Name: ExternalTargetID
+        * * Display Name: External Target ID
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Platform channel or conversation identifier (for example a Teams channel ID or Slack channel ID).`),
+    DisplayName: z.string().nullable().describe(`
+        * * Field Name: DisplayName
+        * * Display Name: Display Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional human-readable label for this channel target, such as #ops-alerts.`),
+    Status: z.union([z.literal('Active'), z.literal('Archived'), z.literal('Provisional')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Archived
+    *   * Provisional
+        * * Description: Lifecycle state of this target: Active, Provisional, or Archived.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    NotificationType: z.string().nullable().describe(`
+        * * Field Name: NotificationType
+        * * Display Name: Notification Type
+        * * SQL Data Type: nvarchar(100)`),
+    PrimaryScopeEntity: z.string().nullable().describe(`
+        * * Field Name: PrimaryScopeEntity
+        * * Display Name: Primary Scope Entity
+        * * SQL Data Type: nvarchar(255)`),
+    MessagingApp: z.string().nullable().describe(`
+        * * Field Name: MessagingApp
+        * * Display Name: Messaging App
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJScopedNotificationTargetEntityType = z.infer<typeof MJScopedNotificationTargetSchema>;
 
 /**
  * zod schema definition for the entity MJ: Scoped Prompt Configs
@@ -53419,6 +53865,11 @@ export const MJUserNotificationPreferenceSchema = /* @__PURE__ */ deferredEntity
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    MessagingEnabled: z.boolean().nullable().describe(`
+        * * Field Name: MessagingEnabled
+        * * Display Name: Messaging Enabled
+        * * SQL Data Type: bit
+        * * Description: User preference for chat app direct messages (Messaging channel) (NULL = use default).`),
     User: z.string().nullable().describe(`
         * * Field Name: User
         * * Display Name: User Name
@@ -53512,6 +53963,12 @@ export const MJUserNotificationTypeSchema = /* @__PURE__ */ deferredEntitySchema
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    DefaultMessaging: z.boolean().describe(`
+        * * Field Name: DefaultMessaging
+        * * Display Name: Default Messaging
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether chat app direct messages (Messaging channel, such as Microsoft Teams or Slack) are enabled by default for this type.`),
     EmailTemplate: z.string().nullable().describe(`
         * * Field Name: EmailTemplate
         * * Display Name: Email Template Name

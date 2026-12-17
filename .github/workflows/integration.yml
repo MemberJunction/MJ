@@ -74,6 +74,8 @@ on:
       - 'turbo.json'
       - '.github/workflows/integration.yml'
       - '.github/actions/restore-sqlserver-db-snapshot/**'
+      - '.github/actions/mj-setup/**'
+      - '.github/actions/restore-pr-build-cache/action.yml'
       # The drift gate's own script. The changed-paths filter in the `changes` job below also
       # matches it, but that job only runs if the workflow starts at all — so without this entry
       # a script-only PR never reaches the filter and the gate cannot catch its own regressions.
@@ -84,6 +86,7 @@ on:
       - '.github/scripts/wait-for-mjapi.sh'
       - '.github/scripts/integration-sql-images.sh'
       - '.github/scripts/integration-build.mjs'
+      - '.github/scripts/pr-build-cache.mjs'
       - '.github/scripts/lockfile-inputs.mjs'
       - '.github/scripts/check-fls-wire-bundles-ran.mjs'
       - '.github/scripts/select-integration-tier.mjs'
@@ -207,7 +210,9 @@ jobs:
               exit 0
             fi
             # Exercise a changed producer on its own PR, even before next has a seed index.
-            if grep -Fxq '.github/scripts/integration-build.mjs' <<< "$CHANGED"; then
+            if grep -Fxq -e '.github/scripts/integration-build.mjs' \
+                         -e '.github/scripts/pr-build-cache.mjs' \
+                         -e '.github/actions/restore-pr-build-cache/action.yml' <<< "$CHANGED"; then
               echo "exercise_shared=true" >> "$GITHUB_OUTPUT"
             fi
             # scripts/codegen-idempotency-check.mjs IS the gate: a change to it must run the gate,
@@ -321,6 +326,8 @@ jobs:
           node .github/scripts/select-integration-tier.mjs --build-graph="$RUNNER_TEMP/build-graph.json" \
             --passed-marker=.integration-pass/run.txt --fingerprint="$FINGERPRINT" --pr="$PR_NUMBER"
 
+      # Prefer the tested base commit. A later merge may have finished first.
+      # If the base is still building, fall back to the latest available seed.
       # Compare the existing dry run to next's tiny index. A lookup also catches
       # eviction of the actual seed. Neither a cache nor a planning failure gates tests.
       - name: Locate next's build seed
@@ -330,7 +337,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
           lookup-only: true
@@ -342,7 +349,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .turbo/seed-hashes.txt
-          key: turbo-index-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-index-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
             turbo-index-v1-${{ runner.os }}-
 
@@ -455,6 +462,29 @@ jobs:
         working-directory: packages/AI/PredictiveStudio/Sidecar
         run: pnpm run test:python
 
+  emeans-service-pytest:
+    name: Clustering e-means service (pytest)
+    needs: [preflight]
+    if: github.event_name != 'schedule' || github.event.schedule == '0 6 * * *'
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install e-means service test dependencies
+        working-directory: packages/AI/Clustering/services/emeans
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt pytest httpx
+
+      - name: Run e-means service pytest suite
+        working-directory: packages/AI/Clustering/services/emeans
+        run: pytest -v test_app.py
+
   # Only cold PRs pay for this runner. No matrix VM is allocated while it builds.
   # A missing artifact (including a partial re-run) falls back to the normal seed.
   integration-build:
@@ -480,9 +510,15 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
+
+      # Reuse missing build entries from earlier revisions of this PR once,
+      # before packaging this attempt's graph for the deterministic workers.
+      - uses: ./.github/actions/restore-pr-build-cache
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
 
       - name: Build and collect integration graph
         run: |
@@ -606,7 +642,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
 
@@ -1401,7 +1437,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
 
@@ -1744,7 +1780,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
 
@@ -1987,7 +2023,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
 
@@ -2184,7 +2220,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
 
@@ -2416,7 +2452,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
 
@@ -2492,7 +2528,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
 

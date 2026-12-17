@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { Component, Directive, EventEmitter, Input, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import type { MJActionEntity, MJActionParamEntity } from '@memberjunction/core-entities';
@@ -127,5 +127,124 @@ describe('ActionTestHarnessComponent (DOM)', () => {
     f.detectChanges(false);
     expect(f.componentInstance.ExecutionResult).toBeNull();
     expect(f.componentInstance.ParamValues.length).toBe(2);
+  });
+});
+
+/**
+ * The Formatted View of Result Data (#7872). RunAction sends ResultData as a JSON string holding the output
+ * params as a list of {Name, Value, Type}, which CopyScalarsAndArrays turns into an object keyed by index;
+ * with a chat receipt the list sits under Params.
+ */
+describe('ActionTestHarnessComponent output parameter values', () => {
+  const OUTPUT_PARAMS = [
+    ...PARAMS,
+    { ID: 'p3', Name: 'Value', Type: 'Output', IsRequired: false, IsArray: false, DefaultValue: null, Description: 'Result' },
+  ] as unknown as MJActionParamEntity[];
+  const withResultData = (resultData: unknown) =>
+    renderComponentFixture(ActionTestHarnessComponent, {
+      imports: CHILDREN,
+      declarations: [ActionTestHarnessComponent],
+      inputs: { Action: ACTION, ActionParams: OUTPUT_PARAMS },
+      setup: (c) => { c.ExecutionResult = { Success: true, ResultCode: 'OK', ResultData: resultData }; },
+    });
+  // One fixture per test (TestBed allows one); each call swaps the result in and reads the param back.
+  const reader = () => {
+    const c = withResultData(null).componentInstance;
+    return (resultData: unknown, name = 'Value') => {
+      c.ExecutionResult = { Success: true, ResultCode: 'OK', ResultData: resultData };
+      return c.GetOutputParamValue(name);
+    };
+  };
+
+  it('reads the value from the JSON string RunAction sends (index-keyed list of params)', () => {
+    const valueOf = reader();
+    expect(valueOf('{"0":{"Name":"Value","Value":53,"Type":"Output"}}')).toBe('53');
+  });
+
+  it('reads the value from a JSON array of params', () => {
+    const valueOf = reader();
+    expect(valueOf('[{"Name":"Other","Value":1,"Type":"Output"},{"Name":"Value","Value":53,"Type":"Output"}]')).toBe('53');
+  });
+
+  it('reads the value from the Params list of a chat-receipt result', () => {
+    const valueOf = reader();
+    expect(valueOf('{"ChatReceipt":{"Summary":"done"},"Params":[{"Name":"Value","Value":53,"Type":"Output"}]}')).toBe('53');
+  });
+
+  it('still reads a name-keyed object, parsed or as a string', () => {
+    const valueOf = reader();
+    expect(valueOf({ Value: 53 })).toBe('53');
+    expect(valueOf('{"Value":53}')).toBe('53');
+  });
+
+  it('matches the param name without regard to case when no exact match exists, in every shape', () => {
+    const valueOf = reader();
+    expect(valueOf('{"0":{"Name":"value","Value":53,"Type":"Output"}}')).toBe('53');
+    expect(valueOf('{"value":53}')).toBe('53');
+    expect(valueOf('{"value":1,"Value":53}')).toBe('53');
+  });
+
+  it('reads a name-keyed value that is itself a record with a Name field', () => {
+    const valueOf = reader();
+    const account = { ID: '1', Name: 'Acme Corp' };
+    expect(valueOf(JSON.stringify({ Account: account }), 'Account')).toBe(JSON.stringify(account, null, 2));
+  });
+
+  it('reads a name-keyed object that has an empty Params list and no chat receipt', () => {
+    const valueOf = reader();
+    expect(valueOf('{"Params":[],"Value":53}')).toBe('53');
+    expect(valueOf('{"Params":[],"Value":53}', 'Params')).toBe('[]');
+  });
+
+  it('shows 0, false and an empty string as they are', () => {
+    const valueOf = reader();
+    expect(valueOf('[{"Name":"Value","Value":0,"Type":"Output"}]')).toBe('0');
+    expect(valueOf('[{"Name":"Value","Value":false,"Type":"Output"}]')).toBe('false');
+    expect(valueOf('[{"Name":"Value","Value":"","Type":"Output"}]')).toBe('');
+  });
+
+  it('never returns an inherited property such as toString or an array length', () => {
+    const valueOf = reader();
+    expect(valueOf('{}', 'toString')).toBe('null');
+    expect(valueOf('[]', 'length')).toBe('null');
+    expect(valueOf('{"ChatReceipt":{"Summary":"done"},"Params":[]}')).toBe('null');
+  });
+
+  it('parses ResultData once while it is unchanged, and again when it changes', () => {
+    const c = withResultData('[{"Name":"Value","Value":53,"Type":"Output"}]').componentInstance;
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      c.GetOutputParamValue('Value');
+      c.GetOutputParamValue('Value');
+      const before = parse.mock.calls.length;
+      c.ExecutionResult = { Success: true, ResultData: '[{"Name":"Value","Value":54,"Type":"Output"}]' };
+      expect(c.GetOutputParamValue('Value')).toBe('54');
+      expect(c.GetOutputParamValue('Value')).toBe('54');
+      expect(parse.mock.calls.length).toBe(before + 1);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it('prints an object value as indented JSON', () => {
+    const valueOf = reader();
+    expect(valueOf('[{"Name":"Value","Value":{"a":1},"Type":"Output"}]')).toBe(JSON.stringify({ a: 1 }, null, 2));
+  });
+
+  it('shows null for a param that is absent, set to null, or when ResultData is not JSON', () => {
+    const valueOf = reader();
+    expect(valueOf('{"0":{"Name":"Other","Value":1,"Type":"Output"}}')).toBe('null');
+    expect(valueOf('[{"Name":"Value","Value":null,"Type":"Output"}]')).toBe('null');
+    expect(valueOf('not json')).toBe('null');
+  });
+
+  it('renders the value in the Formatted View and leaves Raw JSON showing ResultData as received', () => {
+    const raw = '{"0":{"Name":"Value","Value":53,"Type":"Output"}}';
+    const f = withResultData(raw);
+    expect(query(f, '.output-param .code-editor')?.textContent?.trim()).toBe('53');
+    (query(f, '.toggle-view-btn') as HTMLButtonElement).click();
+    f.detectChanges();
+    expect(query(f, '.code-editor.json')?.textContent?.trim()).toBe(raw);
+    expect(f.componentInstance.ExecutionResult?.ResultData).toBe(raw);
   });
 });

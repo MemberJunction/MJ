@@ -10,7 +10,8 @@
       [BrandKit]="Record"
       [Provider]="HostProvider"
       [Readonly]="!EditMode"
-      [ShowSaveButton]="false">
+      [ShowSaveButton]="false"
+      (PolicyChanged)="OnPolicyChanged()">
     </mj-brand-kit-generation-policy-editor>
   </div>
 </mj-collapsible-panel>

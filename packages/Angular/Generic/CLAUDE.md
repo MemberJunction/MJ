@@ -1,5 +1,11 @@
 # Angular Generic Packages — Development Rules
 
+## Agent-aware widgets
+
+Declare reusable interactions once in the widget via [`RegisterAgentComponent`](../../../guides/AGENT_AWARE_UI_GUIDE.md).
+Read current inputs, permissions and active state lazily. Invoke the same callbacks as the UI. Project only safe
+state and classify persisted operations explicitly. Leave agent transports and application tool registration to the host.
+
 ## Encapsulation Rule: No Router Imports
 
 Components in `packages/Angular/Generic/` are reusable across **any** Angular application — MJ Explorer, custom apps, embedded widgets, etc. They **MUST NOT** depend on Angular Router.

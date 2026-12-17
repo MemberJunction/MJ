@@ -1,3 +1,4 @@
+import { ApplyViewerAgentSort } from '@memberjunction/ng-entity-viewer';
 import { EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { MJUserViewEntityExtended, UserViewEngine } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
@@ -11,6 +12,7 @@ import {
   resolveRecordSelection,
 } from './data-explorer-agent-context';
 import { AppEntityGroup, DataExplorerFilter, DataExplorerViewMode } from './models/explorer-state.interface';
+import { BuildSavedViewAgentTools, SAVED_VIEW_PARAMETERS, SavedViewAgentHost, UseSavedView } from './views-library/saved-view-agent-tools';
 import { ExplorerStateService } from './services/explorer-state.service';
 import {
   validateEnumParam,
@@ -31,7 +33,7 @@ export interface DataExplorerAgentToolDefinition {
 }
 
 /** Narrow host contract implemented by `DataExplorerDashboardComponent` for agent tool execution. */
-export interface DataExplorerAgentToolHost {
+export interface DataExplorerAgentToolHost extends SavedViewAgentHost {
   Entities: EntityInfo[];
   SelectedEntity: EntityInfo | null;
   SelectedViewEntity: MJUserViewEntityExtended | null;
@@ -44,7 +46,6 @@ export interface DataExplorerAgentToolHost {
   ProviderToUse: IMetadataProvider;
   CurrentUser: UserInfo;
   StateService: ExplorerStateService;
-  GetAccessibleViewsForSelectedEntity(): MJUserViewEntityExtended[];
   GetAvailableViewTypesForSelectedEntity(): string[];
   GetVisibleRecordNames(): string[];
   GetRecordDisplayName(record: Record<string, unknown>, entity?: EntityInfo): string;
@@ -142,30 +143,9 @@ function toolSetViewMode(host: DataExplorerAgentToolHost, params: Record<string,
 }
 
 function toolSelectView(host: DataExplorerAgentToolHost, params: Record<string, unknown>) {
-  if (!host.SelectedEntity) {
-    return { Success: false, ErrorMessage: 'No entity is selected, so there are no saved views to choose from.' };
-  }
-  const raw = String(params['view'] ?? params['viewId'] ?? '').trim();
-  if (!raw) {
-    return { Success: false, ErrorMessage: 'A view name or view ID is required.' };
-  }
-
-  const accessibleViews = host.GetAccessibleViewsForSelectedEntity();
-  const lowered = raw.toLowerCase();
-  const match =
-    accessibleViews.find((v) => UUIDsEqual(v.ID, raw)) ??
-    accessibleViews.find((v) => v.Name.toLowerCase() === lowered);
-
-  if (!match) {
-    const available = accessibleViews.map((v) => v.Name).join(', ') || '(none)';
-    return {
-      Success: false,
-      ErrorMessage: `No saved view named or identified by "${raw}" for "${host.SelectedEntity.Name}". Available views: ${available}.`,
-    };
-  }
-
-  host.StateService.selectView(match.ID);
-  return { Success: true, Data: { ViewId: match.ID, ViewName: match.Name } };
+  const entity = host.SelectedEntity;
+  const cards = entity ? host.AccessibleSavedViews.filter(card => UUIDsEqual(card.EntityID, entity.ID)) : host.AccessibleSavedViews;
+  return UseSavedView(params, cards, card => host.OpenSavedView(card), host.SavedViewsLoading);
 }
 
 function toolSelectRecord(host: DataExplorerAgentToolHost, params: Record<string, unknown>) {
@@ -332,6 +312,13 @@ export function BuildDataExplorerAgentTools(
   mode: 'home' | 'entity'
 ): DataExplorerAgentToolDefinition[] {
   const common: DataExplorerAgentToolDefinition[] = [
+    ...BuildSavedViewAgentTools(host),
+    makeTool(
+      'SelectView',
+      'Open a saved view by ID or unique name for the current entity, or across all entities on Home.',
+      SAVED_VIEW_PARAMETERS,
+      async (p) => toolSelectView(host, p)
+    ),
     makeTool(
       'BackToEntityBrowser',
       'Deselect the current entity and return to the entity browser (home screen).',
@@ -411,12 +398,6 @@ export function BuildDataExplorerAgentTools(
 
   return [
     ...common,
-    makeTool(
-      'SelectView',
-      'Select a saved view for the current entity.',
-      { type: 'object', properties: { view: { type: 'string' }, viewId: { type: 'string' } } },
-      async (p) => toolSelectView(host, p)
-    ),
     makeTool(
       'ChangeViewType',
       'Change the record-view type for the selected entity.',
@@ -557,19 +538,13 @@ export function BuildDataExplorerAgentTools(
         if (!host.SelectedEntity) return { Success: false, ErrorMessage: 'No entity is selected.' };
         const col = validateStringParam(p['column'], 'column');
         if (!col.ok) return col.result;
-        const columnName = col.value.trim();
-        const field = host.SelectedEntity.Fields.find(
-          (f) => f.Name.toLowerCase() === columnName.toLowerCase() || f.DisplayNameOrName.toLowerCase() === columnName.toLowerCase()
-        );
-        if (!field) return { Success: false, ErrorMessage: `No column named "${columnName}" on "${host.SelectedEntity.Name}".` };
-        const rawDir = p['direction'] != null ? String(p['direction']).toLowerCase() : 'asc';
-        if (rawDir !== 'asc' && rawDir !== 'desc') {
-          return { Success: false, ErrorMessage: `Invalid direction "${String(p['direction'])}".` };
-        }
-        const applied = host.SetSort(field.Name, rawDir);
-        if (!applied) return { Success: false, ErrorMessage: 'The record grid is not ready to sort yet.' };
-        host.PublishAgentContext();
-        return { Success: true, Data: { SortColumn: field.Name, SortDirection: rawDir } };
+        const result = ApplyViewerAgentSort({
+          Entity: host.SelectedEntity, User: host.CurrentUser, Column: col.value,
+          Direction: String(p['direction'] ?? 'asc'),
+          Apply: (field, direction) => host.SetSort(field, direction)
+        });
+        if (result.Success) host.PublishAgentContext();
+        return result;
       }
     ),
     makeTool(

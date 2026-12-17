@@ -55,6 +55,7 @@ export interface UpcomingMeetingSummaryRow {
   DialInPhoneNumber?: string | null;
   DialInCode?: string | null;
   WaitingRoomEnabled?: boolean;
+  AccessPolicy?: MJMeetingEntity['AccessPolicy'] | null;
   TranscriptID?: string | null;
 }
 
@@ -312,6 +313,7 @@ export class MeetUpcomingMeetingsWidgetComponent extends BaseDashboardPart {
             'DialInPhoneNumber',
             'DialInCode',
             'WaitingRoomEnabled',
+            'AccessPolicy',
             'TranscriptID',
           ],
           MaxRows: maxRows,
@@ -344,6 +346,9 @@ export class MeetUpcomingMeetingsWidgetComponent extends BaseDashboardPart {
             DialInPhoneNumber: row.DialInPhoneNumber ?? null,
             DialInCode: row.DialInCode ?? null,
             WaitingRoomEnabled: row.WaitingRoomEnabled,
+            AccessPolicy: row.AccessPolicy ?? null,
+            // Upcoming / live rows have no post-call artifacts yet; only the transcript link is passed through, so the
+            // card never advertises a replay or recap it cannot back.
             TranscriptID: row.TranscriptID ?? null,
           },
           now,
@@ -366,7 +371,7 @@ export class MeetUpcomingMeetingsWidgetComponent extends BaseDashboardPart {
       meetingId: event.MeetingID,
       joinCode: event.JoinCode ?? '',
     });
-    this.RequestOpenNavItem('Meet Home', 'Meet', {
+    this.RequestOpenNavItem('Meetings', 'Meet', {
       meetingId: event.MeetingID,
       ...(event.JoinCode ? { joinCode: event.JoinCode } : {}),
     });
@@ -374,7 +379,7 @@ export class MeetUpcomingMeetingsWidgetComponent extends BaseDashboardPart {
 
   public OnReplayClicked(event: AfterOpenReplayEventArgs): void {
     this.ReplayRequested.emit(new MeetReplayRequestedEventArgs(event.MeetingID));
-    this.RequestOpenNavItem('Meet Home', 'Meet', {
+    this.RequestOpenNavItem('Meetings', 'Meet', {
       meetingId: event.MeetingID,
       phase: 'replay',
     });
@@ -386,6 +391,6 @@ export class MeetUpcomingMeetingsWidgetComponent extends BaseDashboardPart {
 
   public OnScheduleClicked(): void {
     this.ScheduleRequested.emit(new MeetScheduleRequestedEventArgs('upcoming-meetings'));
-    this.RequestOpenNavItem('Meet Home', 'Meet', { phase: 'schedule' });
+    this.RequestOpenNavItem('Meetings', 'Meet', { phase: 'schedule' });
   }
 }

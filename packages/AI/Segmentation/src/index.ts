@@ -19,6 +19,7 @@ export * from './generic/HtmlContentCleaner';
 export * from './generic/AutoHtmlContentCleaner';
 export * from './generic/PlainTextContentCleaner';
 export * from './generic/SegmentationResolver';
+export * from './generic/PageBreaks';
 
 /**
  * Load-prevention export.

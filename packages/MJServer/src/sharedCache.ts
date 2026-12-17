@@ -21,6 +21,7 @@ import { PUSH_STATUS_UPDATES_TOPIC, SetPushStatusPublishHook, ParseReplicatedSta
 import { CACHE_INVALIDATION_TOPIC } from './generic/CacheInvalidationResolver.js';
 import { CacheInvalidationBroadcastManager } from './broadcast/index.js';
 import { UserCache } from '@memberjunction/generic-database-provider';
+import { MetadataDatasetMemo } from './resolvers/metadataDatasetMemo.js';
 
 /**
  * What an MJAPI process publishes, per category.
@@ -198,12 +199,17 @@ async function runMetadataSweep(provider: ProviderBase | undefined, leaseMs: num
 /**
  * Starts the periodic user-cache staleness check at `cacheSettings.userCacheCheckIntervalSeconds`
  * (default 300; 0 leaves it off). The cache refreshes on MJ writes by itself — this covers users
- * and roles changed outside MJ.
+ * and roles changed outside MJ. On those checks it also reloads every user once per
+ * `cacheSettings.userCacheReconcileIntervalSeconds` (default 21600; 0 leaves it off), which bounds
+ * staleness from changes no check can name. Also applies `cacheSettings.userCacheLegacyStampNotice`
+ * (default true): whether a per-user announcement is followed by the stamp older 6.2.x servers listen for.
  * @returns The interval in milliseconds, 0 when disabled.
  */
 export function StartUserCacheChecks(settings: CacheSettingsConfig | undefined): number {
     const intervalMs = (settings?.userCacheCheckIntervalSeconds ?? 300) * 1000;
-    UserCache.Instance.StartStalenessChecks(intervalMs);
+    const reconcileMs = (settings?.userCacheReconcileIntervalSeconds ?? 21600) * 1000; // 6 h: the schema default, when settings are absent
+    UserCache.AlsoWriteStamp = settings?.userCacheLegacyStampNotice ?? true;
+    UserCache.Instance.StartStalenessChecks(intervalMs, reconcileMs);
     return intervalMs;
 }
 
@@ -283,6 +289,11 @@ export function RouteSharedCacheEvent(event: CacheChangedEvent, metadataProvider
     const source = event.SourceServerId ? event.SourceServerId.substring(0, 8) : 'unknown';
     LogStatusEx({ message: `[MJAPI] shared cache event: ${event.Category}/${event.Action} "${event.CacheKey}" from ${source}`, verboseOnly: true });
 
+    // Another server changed metadata: its write may leave MAX/COUNT unchanged, so the serialized
+    // MJ_Metadata copies (and any build reading the old rows) go before the notice is consumed below.
+    if (metadataProvider?.IsMetadataChangeNotice(event)) {
+        MetadataDatasetMemo.Instance.Clear();
+    }
     if (metadataProvider?.HandlePeerMetadataNotice(event)) {
         return;
     }

@@ -15,6 +15,7 @@ import {
   LiveKitTokenService,
   LiveKitAgentRoomCoordinator,
   LiveKitUserIdentity,
+  type StartAgentRoomSessionParams,
 } from '@memberjunction/livekit-room-server';
 import { SessionManager } from '../../agentSessions/SessionManager.js';
 import { StartMeetingRoomRecording } from '../meetingRecordingStorage.js';
@@ -27,6 +28,7 @@ import {
   RSVPMeetingInput,
   MeetingParticipantType,
   MeetingParticipantInput,
+  StartMeetingInput,
 } from './meetingTypes.js';
 import {
   GenerateUniqueJoinCode,
@@ -378,60 +380,20 @@ export async function ExecuteUpdateMeeting(
       return { Success: false, ErrorMessage: err };
     }
 
-    // If participants specified in update, sync participants (upsert by UserID/AgentID/ExternalEmail)
+    // If participants specified in update, sync participants (upsert by UserID/AgentID/ExternalEmail). Every save is
+    // acknowledged: a participant that did not persist fails the update BEFORE any agent is removed, so a failed
+    // replacement can never delete the previously working scheduled agent, and the caller never reports "Added".
     if (input.Participants !== undefined) {
-      const existing = await h.LoadParticipants(meeting.ID, user, provider);
-      const findExisting = indexParticipants(existing);
+      const sync = await syncUpdatedParticipants(meeting, input.Participants, user, provider, h);
+      if (!sync.Success) {
+        return { Success: false, ErrorMessage: sync.ErrorMessage };
+      }
+    }
 
-      for (const pInput of input.Participants) {
-        const isSelf = pInput.UserID && UUIDsEqual(pInput.UserID, user.ID);
-        const match = findExisting(pInput);
-
-        if (match) {
-          if (!isSelf && pInput.Role) {
-            const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
-            const escapedPID = EscapeSQLString(match.ID);
-            const partRes = await rv.RunView<MJMeetingParticipantEntity>(
-              {
-                EntityName: 'MJ: Meeting Participants',
-                ExtraFilter: `ID = '${escapedPID}'`,
-                ResultType: 'entity_object',
-              },
-              user,
-            );
-            if (partRes.Success && partRes.Results && partRes.Results.length > 0) {
-              const part = partRes.Results[0];
-              part.Role = h.NormalizeParticipantRole(pInput.Role, part.Role);
-              await part.Save();
-            }
-          }
-        } else {
-          // New participant
-          const newPart = await provider.GetEntityObject<MJMeetingParticipantEntity>('MJ: Meeting Participants', user);
-          newPart.MeetingID = meeting.ID;
-
-          if (pInput.AgentID && pInput.AgentID.trim()) {
-            newPart.AgentID = pInput.AgentID.trim();
-            newPart.Role = 'Agent';
-            newPart.InviteStatus = 'Accepted';
-          } else if (pInput.UserID && pInput.UserID.trim()) {
-            newPart.UserID = pInput.UserID.trim();
-            newPart.Role = h.NormalizeParticipantRole(pInput.Role, 'Attendee');
-            newPart.InviteStatus = 'Invited';
-          } else {
-            newPart.ExternalName = pInput.ExternalName?.trim() || null;
-            newPart.ExternalEmail = pInput.ExternalEmail?.trim() || null;
-            newPart.ExternalPhone = pInput.ExternalPhone?.trim() || null;
-            newPart.Role = h.NormalizeParticipantRole(pInput.Role, 'Attendee');
-            newPart.InviteStatus = 'Invited';
-          }
-
-          if (await newPart.Save()) {
-            if (newPart.UserID) {
-              void h.SendMeetingInviteNotification(meeting, newPart.UserID, user, provider);
-            }
-          }
-        }
+    if (input.RemoveAgentIDs && input.RemoveAgentIDs.length > 0) {
+      const removal = await removeAgentParticipants(meeting.ID, input.RemoveAgentIDs, user, provider);
+      if (!removal.Success) {
+        return { Success: false, ErrorMessage: removal.ErrorMessage };
       }
     }
 
@@ -463,8 +425,10 @@ export async function ExecuteStartMeeting(
   meetingID: string,
   sessionManager: SessionManager,
   helpers?: Partial<MeetingHelpers>,
+  options?: StartMeetingInput | null,
 ): Promise<StartMeetingResult> {
   const h = resolveHelpers(helpers);
+  const turn = ResolveStartMeetingAgentTurnSettings(options);
   try {
     const meeting = await h.LoadMeetingEntity(meetingID, user, provider);
     if (!meeting) {
@@ -524,8 +488,8 @@ export async function ExecuteStartMeeting(
           AgentID: ap.AgentID!,
           ContextUser: user,
           MetadataProvider: provider,
-          TurnMode: 'Active',
-          TurnAddressing: 'Auto',
+          TurnMode: turn.TurnMode,
+          TurnAddressing: turn.TurnAddressing,
           // The session exists for this agent's time in the room alone: it closes when the agent leaves (the meeting is
           // ended, everyone leaves, the agent is stopped), not when the janitor finds it idle.
           Host: {
@@ -912,4 +876,163 @@ export async function ExecuteCreateInstantMeeting(
     LogError(`[MeetingResolver] CreateInstantMeeting exception: ${msg}`);
     return { Success: false, ErrorMessage: msg };
   }
+}
+
+/**
+ * Deletes the meeting's `Agent` participants whose `AgentID` is listed (replacing or clearing a scheduled AI co-host).
+ * Runs as the updating host, after the update was authorized; a failed delete fails the update with its reason.
+ */
+async function removeAgentParticipants(
+  meetingID: string,
+  agentIDs: readonly string[],
+  user: UserInfo,
+  provider: IMetadataProvider,
+): Promise<{ Success: boolean; ErrorMessage?: string }> {
+  const wanted = agentIDs.map((id) => id?.trim()).filter((id): id is string => Boolean(id));
+  if (wanted.length === 0) {
+    return { Success: true };
+  }
+  const rv = RunView.FromMetadataProvider(provider);
+  const list = wanted.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+  const res = await rv.RunView<MJMeetingParticipantEntity>(
+    {
+      EntityName: 'MJ: Meeting Participants',
+      ExtraFilter: `MeetingID = '${EscapeSQLString(meetingID)}' AND AgentID IN (${list})`,
+      ResultType: 'entity_object',
+    },
+    user,
+  );
+  if (!res.Success) {
+    return { Success: false, ErrorMessage: res.ErrorMessage ?? 'Failed to load the agent participants to remove.' };
+  }
+  for (const participant of res.Results ?? []) {
+    if (!(await participant.Delete())) {
+      return { Success: false, ErrorMessage: participant.LatestResult?.CompleteMessage ?? 'Failed to remove an agent from the meeting.' };
+    }
+  }
+  return { Success: true };
+}
+
+/** Outcome of syncing an update's participant roster. */
+interface ParticipantSyncResult {
+  Success: boolean;
+  ErrorMessage?: string;
+}
+
+/**
+ * Upserts an update's participants (by UserID / AgentID / ExternalEmail). Stops at the first participant whose save
+ * returns `false` and reports it, so the caller can fail the whole update before removing anything.
+ */
+async function syncUpdatedParticipants(
+  meeting: MJMeetingEntity,
+  inputs: MeetingParticipantInput[],
+  user: UserInfo,
+  provider: IMetadataProvider,
+  h: MeetingHelpers,
+): Promise<ParticipantSyncResult> {
+  const existing = await h.LoadParticipants(meeting.ID, user, provider);
+  const findExisting = indexParticipants(existing);
+  for (const pInput of inputs) {
+    const match = findExisting(pInput);
+    const result = match
+      ? await updateExistingParticipantRole(match, pInput, user, provider, h)
+      : await addUpdatedParticipant(meeting, pInput, user, provider, h);
+    if (!result.Success) {
+      return result;
+    }
+  }
+  return { Success: true };
+}
+
+/** Applies a role change to a participant already on the roster (never the caller's own row). */
+async function updateExistingParticipantRole(
+  match: MeetingParticipantType,
+  pInput: MeetingParticipantInput,
+  user: UserInfo,
+  provider: IMetadataProvider,
+  h: MeetingHelpers,
+): Promise<ParticipantSyncResult> {
+  const isSelf = pInput.UserID && UUIDsEqual(pInput.UserID, user.ID);
+  if (isSelf || !pInput.Role) {
+    return { Success: true };
+  }
+  const rv = RunView.FromMetadataProvider(provider);
+  const partRes = await rv.RunView<MJMeetingParticipantEntity>(
+    {
+      EntityName: 'MJ: Meeting Participants',
+      ExtraFilter: `ID = '${EscapeSQLString(match.ID)}'`,
+      ResultType: 'entity_object',
+    },
+    user,
+  );
+  if (!partRes.Success || !partRes.Results || partRes.Results.length === 0) {
+    return { Success: true }; // the row is gone: nothing to update
+  }
+  const part = partRes.Results[0];
+  part.Role = h.NormalizeParticipantRole(pInput.Role, part.Role);
+  if (!(await part.Save())) {
+    return { Success: false, ErrorMessage: participantSaveError(part, 'update a participant') };
+  }
+  return { Success: true };
+}
+
+/** Seats a participant that was not on the roster yet; the invite notification goes out only after the save succeeds. */
+async function addUpdatedParticipant(
+  meeting: MJMeetingEntity,
+  pInput: MeetingParticipantInput,
+  user: UserInfo,
+  provider: IMetadataProvider,
+  h: MeetingHelpers,
+): Promise<ParticipantSyncResult> {
+  const newPart = await provider.GetEntityObject<MJMeetingParticipantEntity>('MJ: Meeting Participants', user);
+  newPart.MeetingID = meeting.ID;
+  if (pInput.AgentID && pInput.AgentID.trim()) {
+    newPart.AgentID = pInput.AgentID.trim();
+    newPart.Role = 'Agent';
+    newPart.InviteStatus = 'Accepted';
+  } else if (pInput.UserID && pInput.UserID.trim()) {
+    newPart.UserID = pInput.UserID.trim();
+    newPart.Role = h.NormalizeParticipantRole(pInput.Role, 'Attendee');
+    newPart.InviteStatus = 'Invited';
+  } else {
+    newPart.ExternalName = pInput.ExternalName?.trim() || null;
+    newPart.ExternalEmail = pInput.ExternalEmail?.trim() || null;
+    newPart.ExternalPhone = pInput.ExternalPhone?.trim() || null;
+    newPart.Role = h.NormalizeParticipantRole(pInput.Role, 'Attendee');
+    newPart.InviteStatus = 'Invited';
+  }
+  if (!(await newPart.Save())) {
+    return { Success: false, ErrorMessage: participantSaveError(newPart, 'add a participant') };
+  }
+  if (newPart.UserID) {
+    void h.SendMeetingInviteNotification(meeting, newPart.UserID, user, provider);
+  }
+  return { Success: true };
+}
+
+/** A participant save failure message that names what failed. */
+function participantSaveError(part: MJMeetingParticipantEntity, action: string): string {
+  const detail = part.LatestResult?.CompleteMessage;
+  return `The meeting was updated, but it failed to ${action}${detail ? `: ${detail}` : '.'} No agents were removed.`;
+}
+
+/** Bridge turn mode a scheduled agent starts with. */
+type StartTurnMode = NonNullable<StartAgentRoomSessionParams['TurnMode']>;
+/** Bridge addressing mode a scheduled agent starts with. */
+type StartTurnAddressing = NonNullable<StartAgentRoomSessionParams['TurnAddressing']>;
+
+const START_TURN_MODES: readonly StartTurnMode[] = ['Passive', 'Active', 'Hybrid'];
+const START_TURN_ADDRESSING: readonly StartTurnAddressing[] = ['Auto', 'ModelSide', 'Regex'];
+
+/**
+ * Resolves the turn settings scheduled agents start with: the caller's `AgentTurnMode` / `AgentTurnAddressing` when
+ * they name a valid bridge value, else the historic defaults `Active` / `Auto`.
+ */
+export function ResolveStartMeetingAgentTurnSettings(options?: StartMeetingInput | null): {
+  TurnMode: StartTurnMode;
+  TurnAddressing: StartTurnAddressing;
+} {
+  const mode = START_TURN_MODES.find((m) => m === options?.AgentTurnMode?.trim());
+  const addressing = START_TURN_ADDRESSING.find((a) => a === options?.AgentTurnAddressing?.trim());
+  return { TurnMode: mode ?? 'Active', TurnAddressing: addressing ?? 'Auto' };
 }

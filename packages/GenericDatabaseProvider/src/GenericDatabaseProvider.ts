@@ -9339,6 +9339,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         'mj: record access grants',
     ]);
 
+    /**
+     * Returns true when `entityName` is strictly system-user-only across SQL/dataset paths
+     * (matching {@link resolveDatasetItemScope}'s refusal for non-system callers).
+     */
+    public static IsSystemOnlyDatasetEntity(entityName: string): boolean {
+        return typeof entityName === 'string' && GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(entityName.trim().toLowerCase());
+    }
+
     private static readonly RECORD_CHANGES_ENTITY_LOWER = 'mj: record changes';
 
     /**
@@ -13232,7 +13240,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         // Decision A50 / Finding 801: unconditionally refuse server-only blind review store on Datasets
         // for every non-system caller (including Owner), regardless of CanRead grants.
         if (
-            GenericDatabaseProvider.SYSTEM_ONLY_POST_RUN_VIEW_ENTITIES.has(entityName.trim().toLowerCase()) &&
+            GenericDatabaseProvider.IsSystemOnlyDatasetEntity(entityName) &&
             (!contextUser || !WellKnownUserSource.Instance.IsSystemUser(contextUser))
         ) {
             const isD41 = entityName.trim().toLowerCase() === 'mj: ai agent proposal blind reviews';
