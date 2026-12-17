@@ -204,7 +204,8 @@
           <div class="pw-compose" #compose data-testid="pw-compose" [class.pw-compose--preview-collapsed]="PreviewCollapsed"
             [style.--pw-composer-col]="ComposerSplitRatio + 'fr'" [style.--pw-preview-col]="(1 - ComposerSplitRatio) + 'fr'">
             <mj-page-block-editor class="pw-editor"
-              [Spec]="WorkingSpec" [Registry]="EffectiveRegistry" [Readonly]="IsLoadingPage"
+              [Spec]="WorkingSpec" [Registry]="Registry" [WidgetTypes]="WidgetTypes"
+              [Provider]="ProviderToUse" [Readonly]="IsLoadingPage"
               [BrandStyle]="BrandStyle" [BrandWebTokens]="BrandWebTokens"
               (SpecChange)="OnSpecChange($event)"></mj-page-block-editor>
 

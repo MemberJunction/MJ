@@ -185,7 +185,8 @@ export class PublishPageAction extends BasePagesAction {
     private async publishUnderLock(params: RunActionParams, provider: PagesDataProvider, data: PagesDataAccess): Promise<ActionResultSimple> {
         const target = await this.resolveTarget(params, data);
         if ('Result' in target) return target.Result;
-        const parsed = ParseAndSanitizePageSpec(target.Version.SpecJSON);
+        const registry = await data.BuildHydratedBlockRegistry(undefined, { IncludeDeprecated: true });
+        const parsed = ParseAndSanitizePageSpec(target.Version.SpecJSON, { Registry: registry });
         if (!parsed.Validation.Valid || !parsed.Spec) return this.SpecValidationFailed(params, parsed.Validation.Errors);
         // Captured BEFORE pinning: the pin is only valid for this branding (re-checked inside the write boundary).
         const branding: PageBranding = { BrandID: target.Page.BrandID, BrandKitID: target.Page.BrandKitID };

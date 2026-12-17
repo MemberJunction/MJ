@@ -8,6 +8,7 @@ import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { MJAlertComponent, MJButtonDirective, MJEmptyStateComponent, MJTabNavComponent, TabConfig } from '@memberjunction/ng-ui-components';
 import {
     BlockRegistry,
+    BuildBlockRegistryWithWidgets,
     IBrandKitStyleInput,
     IBrandWebTokensInput,
     IPageSpec,
@@ -16,6 +17,7 @@ import {
     MAX_PAGE_SLUG_LENGTH,
     NormalizePageSlug,
     PageSpecDiagnostic,
+    PageWidgetTypeDefinition,
     RenderPageDocument,
     ValidatePageSpec,
 } from '@memberjunction/public-pages-core';
@@ -280,8 +282,41 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         return this._previewVariantKey;
     }
 
+    private _registry: BlockRegistry | null = null;
+    private _widgetTypes: PageWidgetTypeDefinition[] = [];
+    private _effectiveRegistry: BlockRegistry = BlockRegistry.Default;
+
     /** Block registry for the editor and preview. Defaults to `BlockRegistry.Default`. */
-    @Input() Registry: BlockRegistry | null = null;
+    @Input()
+    set Registry(value: BlockRegistry | null) {
+        this._registry = value;
+        this.rebuildEffectiveRegistry();
+    }
+    get Registry(): BlockRegistry | null {
+        return this._registry;
+    }
+
+    /** External `MJ: Page Widget Types` hydrated into both the block editor palette and SSR preview. */
+    @Input()
+    set WidgetTypes(value: PageWidgetTypeDefinition[] | null | undefined) {
+        this._widgetTypes = value ? [...value] : [];
+        this.rebuildEffectiveRegistry();
+    }
+    get WidgetTypes(): PageWidgetTypeDefinition[] {
+        return this._widgetTypes;
+    }
+
+    private rebuildEffectiveRegistry(): void {
+        const base = this._registry ?? BlockRegistry.Default;
+        this._effectiveRegistry = this._widgetTypes.length > 0
+            ? BuildBlockRegistryWithWidgets(this._widgetTypes, base, { IncludeDeprecated: true })
+            : base;
+        if (this.initialized) {
+            this.refreshValidation();
+            this.refreshPreview();
+        }
+        this.cdr.markForCheck();
+    }
 
     /**
      * The version the host is publishing right now (`null` when idle). While set, every publish
@@ -550,7 +585,7 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
     }
 
     public get EffectiveRegistry(): BlockRegistry {
-        return this.Registry ?? BlockRegistry.Default;
+        return this._effectiveRegistry;
     }
 
     public IsPageSelected(page: MJPageEntity): boolean {
