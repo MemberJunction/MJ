@@ -170,5 +170,109 @@ describe('@memberjunction/dashboards-core: config codec & part-type registry', (
             expect(parsedForExec.Panels[0].ColSpan).toBe(8);
             expect(parsedForExec.Panels[1].ColSpan).toBe(12); // locked preserved
         });
+
+        it('preserves MobileApp ReadDashboardQueryIDs filtering, override titles, addedPlacements-only overrides, and explicit UserOverrides: null', () => {
+            const glWithWebUrlAndView = JSON.stringify({
+                layout: {
+                    root: {
+                        type: 'column',
+                        content: [
+                            { type: 'component', componentState: { title: 'A web page', config: { type: 'WebURL', url: 'https://example.com' } } },
+                            { type: 'component', componentState: { title: 'Entity Grid', config: { type: 'View', viewId: 'V-1' } } },
+                            { type: 'component', componentState: { title: 'Runs', config: { type: 'Query', queryId: 'Q-9' } } },
+                        ],
+                    },
+                },
+            });
+            expect(ReadDashboardQueryIDs(glWithWebUrlAndView)).toEqual([{ QueryID: 'Q-9', Title: 'Runs' }]);
+            expect(ReadDashboardPanelSpecs(glWithWebUrlAndView)).toEqual([
+                { Url: 'https://example.com', Title: 'A web page' },
+                { ViewID: 'V-1', Title: 'Entity Grid' },
+                { QueryID: 'Q-9', Title: 'Runs' },
+            ]);
+
+            const cgJson = JSON.stringify({
+                layout: null,
+                layoutMode: 'card-grid',
+                cardGrid: {
+                    columns: 12,
+                    surface: 'home',
+                    globalLayout: {
+                        placements: [
+                            {
+                                placementId: 'p1',
+                                title: 'Base Title',
+                                widgetRef: { componentName: 'KpiCard' },
+                                colSpan: 4,
+                                rowSpan: 2,
+                                order: 1,
+                                locked: false,
+                            },
+                        ],
+                    },
+                    userOverrides: {
+                        placements: { p1: { placementId: 'p1', hidden: true } },
+                    },
+                },
+            });
+
+            // Explicit UserOverrides: null must suppress embedded userOverrides
+            const withoutOverrides = ParseDashboardConfig(cgJson, { UserOverrides: null });
+            expect(withoutOverrides.Panels).toHaveLength(1);
+            expect(withoutOverrides.Panels[0]?.Title).toBe('Base Title');
+
+            // Override title/icon/heightPx/startNewRow/layoutWidth must survive ParseDashboardConfig
+            const withTitleOverride = ParseDashboardConfig(cgJson, {
+                UserOverrides: {
+                    layoutWidth: 'full',
+                    placements: {
+                        p1: {
+                            placementId: 'p1',
+                            title: 'Renamed KPI',
+                            icon: 'fa-solid fa-star',
+                            heightPx: 288,
+                            startNewRow: true,
+                        },
+                    },
+                },
+            });
+            expect(withTitleOverride.Panels[0]?.Title).toBe('Renamed KPI');
+
+            // addedPlacements-only payload (without placements key) must survive ParseDashboardConfig
+            const withAddedOnly = ParseDashboardConfig(cgJson, {
+                UserOverrides: {
+                    addedPlacements: [
+                        {
+                            placementId: 'user-p2',
+                            title: 'User Added Card',
+                            widgetRef: { componentName: 'CustomTile' },
+                            colSpan: 6,
+                            rowSpan: 1,
+                            order: 2,
+                        },
+                    ],
+                },
+            });
+            expect(withAddedOnly.Panels.map(p => p.PlacementId)).toEqual(['p1', 'user-p2']);
+            expect(withAddedOnly.Panels[1]?.Title).toBe('User Added Card');
+
+            // ReadDashboardPanelSpecs preserves Card Grid geometry/placement metadata across part types
+            const cardGridAllParts = BuildDashboardConfig(
+                [
+                    { QueryID: 'q-1', PlacementID: 'cg-q1', ColSpan: 6, RowSpan: 2, Order: 1, Locked: true, Surface: 'home', Title: 'Pipeline' },
+                    { ViewID: 'v-1', PlacementID: 'cg-v1', ColSpan: 6, RowSpan: 1, Order: 2, Locked: false, Surface: 'home', Title: 'Accounts' },
+                    { Url: 'https://example.com', PlacementID: 'cg-w1', ColSpan: 12, RowSpan: 2, Order: 3, Locked: false, Surface: 'home', Title: 'Docs' },
+                ],
+                { LayoutMode: 'card-grid', Columns: 12, Surface: 'home' },
+            );
+            expect(ReadDashboardPanelSpecs(cardGridAllParts)).toEqual([
+                { QueryID: 'q-1', PlacementID: 'cg-q1', ColSpan: 6, RowSpan: 2, Order: 1, Locked: true, Surface: 'home', Title: 'Pipeline' },
+                { ViewID: 'v-1', PlacementID: 'cg-v1', ColSpan: 6, RowSpan: 1, Order: 2, Locked: false, Surface: 'home', Title: 'Accounts' },
+                { Url: 'https://example.com', PlacementID: 'cg-w1', ColSpan: 12, RowSpan: 2, Order: 3, Locked: false, Surface: 'home', Title: 'Docs' },
+            ]);
+            expect(ReadDashboardQueryIDs(cardGridAllParts)).toEqual([
+                { QueryID: 'q-1', Title: 'Pipeline' },
+            ]);
+        });
     });
 });

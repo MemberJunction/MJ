@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
+import { Metadata, type IMetadataProvider } from '@memberjunction/core';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { UUIDSet } from '@memberjunction/global';
 import {
   IsAgentParticipantIdentity,
@@ -229,5 +231,97 @@ describe('@memberjunction/mj-livekit-core: MJLiveKitSessionBinding', () => {
 
     const active = await binding.ResolveActiveRecordingEgressId('m-1');
     expect(active).toEqual({ Resolved: true, EgressID: 'eg-active' });
+  });
+
+  it('recovers after a transient CatalogLoader rejection and does not cache stale pre-reset loads', async () => {
+    let attempts = 0;
+    const binding = new MJLiveKitSessionBinding({
+      LiveKitClient: createFakeLiveKitClient(),
+      CatalogLoader: async () => {
+        attempts++;
+        if (attempts === 1) throw new Error('Transient network failure');
+        return { CoAgentID: 'co-agent-recovered', Targets: [] };
+      },
+    });
+
+    await expect(binding.EnsureAgentCatalog()).rejects.toThrow('Transient network failure');
+    // Second call must retry rather than returning the poisoned rejected promise
+    const catalog = await binding.EnsureAgentCatalog();
+    expect(catalog.CoAgentID).toBe('co-agent-recovered');
+
+    // Resetting while a load is in flight must prevent the stale resolution from populating cache
+    let resolveStale!: (value: { CoAgentID: string | null; Targets: [] }) => void;
+    let loadCalls = 0;
+    const resetBinding = new MJLiveKitSessionBinding({
+      LiveKitClient: createFakeLiveKitClient(),
+      CatalogLoader: () => {
+        loadCalls++;
+        if (loadCalls === 1) {
+          return new Promise((resolve) => {
+            resolveStale = resolve;
+          });
+        }
+        return Promise.resolve({ CoAgentID: 'co-agent-fresh', Targets: [] });
+      },
+    });
+
+    const stalePromise = resetBinding.EnsureAgentCatalog();
+    resetBinding.ResetAgentCatalogCache();
+    resolveStale({ CoAgentID: 'co-agent-stale', Targets: [] });
+    await stalePromise;
+
+    const freshCatalog = await resetBinding.EnsureAgentCatalog();
+    expect(freshCatalog.CoAgentID).toBe('co-agent-fresh');
+  });
+
+  it('falls back to global Metadata.Provider for catalog lookup, agent mode, AddAgentToRoom, and preview DisplayName', async () => {
+    const previousProvider = Metadata.Provider;
+    const fakeGlobalProvider = {
+      CurrentUser: { Name: 'Morgan Chen' },
+    } as unknown as IMetadataProvider;
+
+    const fakeEngine = {
+      EnsureLoaded: vi.fn(async () => undefined),
+      Agents: [
+        {
+          ID: 'co-global-1',
+          Name: 'Realtime Co-Agent',
+          Description: 'Global voice bridge',
+          Status: 'Active',
+          TypeID: 'rt-type-1',
+        },
+      ],
+      AgentTypes: [
+        {
+          ID: 'rt-type-1',
+          Name: 'Realtime',
+        },
+      ],
+    } as unknown as AIEngineBase;
+
+    const engineSpy = vi.spyOn(AIEngineBase, 'GetProviderInstance').mockReturnValue(fakeEngine);
+
+    try {
+      Metadata.Provider = fakeGlobalProvider;
+      const lkClient = createFakeLiveKitClient();
+      const binding = new MJLiveKitSessionBinding({ LiveKitClient: lkClient });
+
+      const preview = await binding.ResolveConnection({ Mode: 'preview' });
+      expect(preview.Success).toBe(true);
+      expect(preview.DisplayName).toBe('Morgan Chen');
+
+      const started = await binding.ResolveConnection({ Mode: 'agent', TargetAgentID: 'target-global' });
+      expect(started.Success).toBe(true);
+      expect(lkClient.StartAgentRoomSession).toHaveBeenCalledWith(
+        expect.objectContaining({ AgentID: 'co-global-1', TargetAgentID: 'target-global' }),
+      );
+
+      const added = await binding.AddAgentToRoom({ RoomName: 'room-global', TargetAgentID: 'target-2' });
+      expect(added.Success).toBe(true);
+      expect(engineSpy).toHaveBeenCalledWith(fakeGlobalProvider, AIEngineBase);
+    } finally {
+      engineSpy.mockRestore();
+      Metadata.Provider = previousProvider;
+    }
   });
 });

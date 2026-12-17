@@ -7,7 +7,7 @@
  * recording egress controls, and turn-taking polling — with zero `@angular/*` and zero DOM.
  */
 
-import type { IMetadataProvider } from '@memberjunction/core';
+import { Metadata, type IMetadataProvider } from '@memberjunction/core';
 import { UUIDMap, UUIDSet } from '@memberjunction/global';
 import {
   GraphQLDataProvider,
@@ -265,6 +265,7 @@ export class MJLiveKitSessionBinding {
   private readonly explicitCatalogLoader?: (provider: IMetadataProvider | null) => Promise<MeetAgentCatalog>;
   private cachedCatalog: MeetAgentCatalog | null = null;
   private catalogLoadInFlight: Promise<MeetAgentCatalog> | null = null;
+  private catalogGeneration = 0;
 
   constructor(options: MJLiveKitSessionBindingOptions = {}) {
     this.provider = options.Provider ?? null;
@@ -279,20 +280,51 @@ export class MJLiveKitSessionBinding {
     if (this.cachedCatalog) {
       return Promise.resolve(this.cachedCatalog);
     }
-    if (!this.explicitCatalogLoader && !this.provider) {
+    if (this.catalogLoadInFlight) {
+      return this.catalogLoadInFlight;
+    }
+    const effectiveProvider = this.resolveMetadataProvider();
+    if (!this.explicitCatalogLoader && !effectiveProvider) {
       return Promise.resolve({ CoAgentID: null, Targets: [] });
     }
-    const loader = this.explicitCatalogLoader ?? ((p: IMetadataProvider | null) => LoadMeetAgentCatalog(p as IMetadataProvider));
-    this.catalogLoadInFlight ??= loader(this.provider).then((catalog) => {
-      this.cachedCatalog = catalog;
-      this.catalogLoadInFlight = null;
-      return catalog;
+    const generation = this.catalogGeneration;
+    let settled = false;
+    let inFlight: Promise<MeetAgentCatalog> | null = null;
+    inFlight = this.runCatalogLoad(effectiveProvider, generation, () => {
+      settled = true;
+      if (this.catalogLoadInFlight === inFlight) {
+        this.catalogLoadInFlight = null;
+      }
     });
-    return this.catalogLoadInFlight;
+    if (!settled) {
+      this.catalogLoadInFlight = inFlight;
+    }
+    return inFlight;
+  }
+
+  private async runCatalogLoad(
+    effectiveProvider: IMetadataProvider | null,
+    generation: number,
+    onSettled: () => void,
+  ): Promise<MeetAgentCatalog> {
+    try {
+      const catalog = this.explicitCatalogLoader
+        ? await this.explicitCatalogLoader(effectiveProvider)
+        : effectiveProvider
+          ? await LoadMeetAgentCatalog(effectiveProvider)
+          : { CoAgentID: null, Targets: [] };
+      if (this.catalogGeneration === generation) {
+        this.cachedCatalog = catalog;
+      }
+      return catalog;
+    } finally {
+      onSettled();
+    }
   }
 
   /** Clears the cached agent catalog so the next lookup refreshes from `AIEngineBase`. */
   public ResetAgentCatalogCache(): void {
+    this.catalogGeneration++;
     this.cachedCatalog = null;
     this.catalogLoadInFlight = null;
   }
@@ -320,7 +352,7 @@ export class MJLiveKitSessionBinding {
         ServerUrl: MJ_LIVEKIT_PREVIEW_SERVER_URL,
         Token: MJ_LIVEKIT_PREVIEW_TOKEN,
         RoomName: request.RoomName ?? null,
-        DisplayName: request.DisplayName ?? this.provider?.CurrentUser?.Name ?? null,
+        DisplayName: request.DisplayName ?? this.resolveMetadataProvider()?.CurrentUser?.Name ?? null,
       };
     }
 
@@ -616,12 +648,17 @@ export class MJLiveKitSessionBinding {
     return new GraphQLMeetingClient(this.requireGraphQLProvider());
   }
 
+  private resolveMetadataProvider(): IMetadataProvider | null {
+    return this.provider ?? Metadata.Provider ?? null;
+  }
+
   private requireGraphQLProvider(): GraphQLDataProvider {
-    if (this.provider instanceof GraphQLDataProvider) {
-      return this.provider;
+    const effectiveProvider = this.resolveMetadataProvider();
+    if (effectiveProvider instanceof GraphQLDataProvider) {
+      return effectiveProvider;
     }
-    if (this.provider && 'ExecuteGQL' in this.provider) {
-      return this.provider as unknown as GraphQLDataProvider;
+    if (effectiveProvider && 'ExecuteGQL' in effectiveProvider) {
+      return effectiveProvider as unknown as GraphQLDataProvider;
     }
     return GraphQLDataProvider.Instance;
   }

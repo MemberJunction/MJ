@@ -47,6 +47,7 @@ describe('@memberjunction/livekit-room-core: non-browser / Hermes / Node runtime
     const detector = new MutedSpeechDetector({ OnMutedSpeechChange: vi.fn() });
     detector.SetMuted(true);
     expect(() => detector.AttachTrack(null)).not.toThrow();
+    expect(() => detector.AttachTrack({ id: 'mic-track-1' } as MediaStreamTrack)).not.toThrow();
     detector.Dispose();
 
     await controller.Disconnect();

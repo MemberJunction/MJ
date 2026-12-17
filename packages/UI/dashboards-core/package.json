@@ -27,7 +27,7 @@
     "build": "tsc",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:types": "tsc --noEmit"
+    "test:types": "tsc --noEmit && tsc --noEmit -p tsconfig.core.json"
   },
   "keywords": [
     "memberjunction",

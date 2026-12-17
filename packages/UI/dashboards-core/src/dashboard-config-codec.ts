@@ -27,6 +27,7 @@ import {
     DEFAULT_CARD_GRID_ROW_SPAN,
 } from './card-grid-geometry.js';
 import {
+    IsCardGridLayoutWidth,
     ResolveLayeredCardGridLayout,
     type CardGridLayoutConfig,
     type CardGridPlacement,
@@ -269,7 +270,9 @@ function coercePlacements(raw: RuntimeValue): CardGridPlacement[] {
         const rawIcon = Reflect.get(item, 'icon');
         const rawColSpan = Reflect.get(item, 'colSpan');
         const rawRowSpan = Reflect.get(item, 'rowSpan');
+        const rawHeightPx = Reflect.get(item, 'heightPx');
         const rawOrder = Reflect.get(item, 'order');
+        const rawStartNewRow = Reflect.get(item, 'startNewRow');
         const rawConfig = Reflect.get(item, 'config');
         const rawSurface = Reflect.get(item, 'surface');
 
@@ -280,8 +283,10 @@ function coercePlacements(raw: RuntimeValue): CardGridPlacement[] {
             icon: typeof rawIcon === 'string' ? rawIcon : undefined,
             colSpan: typeof rawColSpan === 'number' && Number.isFinite(rawColSpan) ? Math.floor(rawColSpan) : DEFAULT_CARD_GRID_COL_SPAN,
             rowSpan: typeof rawRowSpan === 'number' && Number.isFinite(rawRowSpan) ? Math.floor(rawRowSpan) : DEFAULT_CARD_GRID_ROW_SPAN,
+            heightPx: typeof rawHeightPx === 'number' && Number.isFinite(rawHeightPx) ? rawHeightPx : undefined,
             order: typeof rawOrder === 'number' && Number.isFinite(rawOrder) ? rawOrder : idx,
             locked: Reflect.get(item, 'locked') === true,
+            startNewRow: typeof rawStartNewRow === 'boolean' ? rawStartNewRow : undefined,
             config: IsJsonObject(rawConfig) ? (rawConfig as CardGridPlacementConfig) : undefined,
             surface: IsWidgetSurface(rawSurface) ? rawSurface : undefined,
         });
@@ -310,34 +315,60 @@ function coerceRoleLayouts(raw: RuntimeValue): CardGridRoleLayout[] {
     return out;
 }
 
+function coerceUserPlacementOverride(key: string, value: object): CardGridUserPlacementOverride {
+    const pid = Reflect.get(value, 'placementId');
+    const title = Reflect.get(value, 'title');
+    const icon = Reflect.get(value, 'icon');
+    const colSpan = Reflect.get(value, 'colSpan');
+    const rowSpan = Reflect.get(value, 'rowSpan');
+    const heightPx = Reflect.get(value, 'heightPx');
+    const order = Reflect.get(value, 'order');
+    const startNewRow = Reflect.get(value, 'startNewRow');
+    const hidden = Reflect.get(value, 'hidden');
+    const config = Reflect.get(value, 'config');
+
+    return {
+        placementId: typeof pid === 'string' && pid.length > 0 ? pid : key,
+        title: typeof title === 'string' ? title : undefined,
+        icon: typeof icon === 'string' ? icon : undefined,
+        colSpan: typeof colSpan === 'number' && Number.isFinite(colSpan) ? colSpan : undefined,
+        rowSpan: typeof rowSpan === 'number' && Number.isFinite(rowSpan) ? rowSpan : undefined,
+        heightPx: heightPx === null
+            ? null
+            : (typeof heightPx === 'number' && Number.isFinite(heightPx) ? heightPx : undefined),
+        order: typeof order === 'number' && Number.isFinite(order) ? order : undefined,
+        startNewRow: typeof startNewRow === 'boolean' ? startNewRow : undefined,
+        hidden: typeof hidden === 'boolean' ? hidden : undefined,
+        config: IsJsonObject(config) ? (config as CardGridPlacementConfig) : undefined,
+    };
+}
+
 function coerceUserOverrides(raw: RuntimeValue): CardGridUserOverrides | null {
     if (!IsPlainObject(raw)) return null;
     const rawPlacements = Reflect.get(raw, 'placements');
-    if (!IsPlainObject(rawPlacements)) return null;
+    const rawAdded = Reflect.get(raw, 'addedPlacements');
+    const rawLayoutWidth = Reflect.get(raw, 'layoutWidth');
+    const hasPlacements = IsPlainObject(rawPlacements);
+    const hasAdded = Array.isArray(rawAdded);
+    const layoutWidth = IsCardGridLayoutWidth(rawLayoutWidth as JsonValue) ? rawLayoutWidth : undefined;
+
+    if (!hasPlacements && !hasAdded && layoutWidth === undefined) {
+        return null;
+    }
 
     const placements: Record<string, CardGridUserPlacementOverride> = {};
-    for (const [key, value] of Object.entries(rawPlacements)) {
-        if (!IsPlainObject(value)) continue;
-        const pid = Reflect.get(value, 'placementId');
-        const colSpan = Reflect.get(value, 'colSpan');
-        const rowSpan = Reflect.get(value, 'rowSpan');
-        const order = Reflect.get(value, 'order');
-        const hidden = Reflect.get(value, 'hidden');
-        const config = Reflect.get(value, 'config');
-        placements[key] = {
-            placementId: typeof pid === 'string' && pid.length > 0 ? pid : key,
-            colSpan: typeof colSpan === 'number' ? colSpan : undefined,
-            rowSpan: typeof rowSpan === 'number' ? rowSpan : undefined,
-            order: typeof order === 'number' ? order : undefined,
-            hidden: typeof hidden === 'boolean' ? hidden : undefined,
-            config: IsJsonObject(config) ? (config as CardGridPlacementConfig) : undefined,
-        };
+    if (hasPlacements) {
+        for (const [key, value] of Object.entries(rawPlacements)) {
+            if (!IsPlainObject(value)) continue;
+            placements[key] = coerceUserPlacementOverride(key, value);
+        }
     }
-    const rawAdded = Reflect.get(raw, 'addedPlacements');
-    const addedPlacements = Array.isArray(rawAdded) ? coercePlacements(rawAdded) : undefined;
+
+    const addedPlacements = hasAdded ? coercePlacements(rawAdded) : undefined;
     return {
         placements,
         ...(addedPlacements && addedPlacements.length > 0 ? { addedPlacements } : {}),
+        ...(layoutWidth ? { layoutWidth } : {}),
     };
 }
 
@@ -368,13 +399,18 @@ function parseCardGridConfig(
         userOverrides: coerceUserOverrides(rawCardGrid['userOverrides']) ?? undefined,
     };
 
-    const explicitOverrides = options.UserOverrides !== undefined
-        ? coerceUserOverrides(options.UserOverrides as RuntimeValue)
-        : undefined;
+    let effectiveOverrides: CardGridUserOverrides | null;
+    if (options.UserOverrides === null) {
+        effectiveOverrides = { placements: {} };
+    } else if (options.UserOverrides !== undefined) {
+        effectiveOverrides = coerceUserOverrides(options.UserOverrides as RuntimeValue) ?? { placements: {} };
+    } else {
+        effectiveOverrides = normalizedConfig.userOverrides ?? null;
+    }
 
     const resolved = ResolveLayeredCardGridLayout(normalizedConfig, {
         userRoleIds: options.UserRoleIds,
-        userOverrides: explicitOverrides !== undefined ? explicitOverrides : normalizedConfig.userOverrides ?? null,
+        userOverrides: effectiveOverrides,
         surface: defaultSurface,
     });
 
@@ -557,54 +593,90 @@ export function ParseDashboardConfig(
     return { LayoutMode: 'golden-layout', Panels: panels };
 }
 
+function buildPanelSpecFromEntry(panel: ParsedDashboardPanelEntry, includeAllPartTypes: boolean): DashboardPanelSpec | null {
+    const queryId = panel.Config['queryId'];
+    const artifactId = panel.Config['artifactId'];
+    const viewId = panel.Config['viewId'];
+    const url = panel.Config['url'];
+    const componentName = panel.Config['componentName'];
+    const compiledWidgetClassName = panel.Config['compiledWidgetClassName'];
+
+    if (typeof queryId === 'string' && queryId.length > 0) {
+        return { QueryID: queryId, Title: panel.Title };
+    }
+    if (typeof artifactId === 'string' && artifactId.length > 0) {
+        return { ArtifactID: artifactId, Title: panel.Title };
+    }
+    if (includeAllPartTypes && typeof viewId === 'string' && viewId.length > 0) {
+        return { ViewID: viewId, Title: panel.Title };
+    }
+    if (includeAllPartTypes && typeof url === 'string' && url.length > 0) {
+        return { Url: url, Title: panel.Title };
+    }
+    if (
+        panel.Kind === 'component'
+        && ((typeof componentName === 'string' && componentName.length > 0)
+            || (typeof compiledWidgetClassName === 'string' && compiledWidgetClassName.length > 0))
+    ) {
+        const entry: DashboardPanelSpec = { Title: panel.Title };
+        if (typeof componentName === 'string' && componentName.length > 0) entry.ComponentName = componentName;
+        if (typeof panel.Config['componentNamespace'] === 'string' && panel.Config['componentNamespace']) {
+            entry.ComponentNamespace = panel.Config['componentNamespace'];
+        }
+        if (typeof panel.Config['componentVersion'] === 'string' && panel.Config['componentVersion']) {
+            entry.ComponentVersion = panel.Config['componentVersion'];
+        }
+        if (typeof compiledWidgetClassName === 'string' && compiledWidgetClassName.length > 0) {
+            entry.CompiledWidgetClassName = compiledWidgetClassName;
+        }
+        if (panel.PlacementId) entry.PlacementID = panel.PlacementId;
+        if (IsJsonObject(panel.Config['props'])) entry.Props = panel.Config['props'];
+        return entry;
+    }
+    return null;
+}
+
+function attachCardGridMetadata(entry: DashboardPanelSpec, panel: ParsedDashboardPanelEntry): void {
+    if (panel.PlacementId) entry.PlacementID = panel.PlacementId;
+    if (panel.ColSpan !== undefined) entry.ColSpan = panel.ColSpan;
+    if (panel.RowSpan !== undefined) entry.RowSpan = panel.RowSpan;
+    if (panel.Order !== undefined) entry.Order = panel.Order;
+    if (panel.Locked !== undefined) entry.Locked = panel.Locked;
+    if (panel.Surface !== undefined) entry.Surface = panel.Surface;
+}
+
 /**
- * Reads panels back out of a saved `UIConfigDetails` JSON string in layout order.
+ * Reads panels back out of a saved `UIConfigDetails` JSON string in layout order across all 5 part types,
+ * preserving Card Grid geometry/placement metadata when `layoutMode` is `'card-grid'`.
  * The inverse of {@link BuildDashboardConfig}. Tolerant of malformed JSON.
  */
 export function ReadDashboardPanelSpecs(uiConfigDetails: string | null | undefined): DashboardPanelSpec[] {
     const parsed = ParseDashboardConfig(uiConfigDetails);
+    const isCardGrid = parsed.LayoutMode === 'card-grid';
     const out: DashboardPanelSpec[] = [];
     for (const panel of parsed.Panels) {
-        const queryId = panel.Config['queryId'];
-        const artifactId = panel.Config['artifactId'];
-        const viewId = panel.Config['viewId'];
-        const url = panel.Config['url'];
-        const componentName = panel.Config['componentName'];
-        const compiledWidgetClassName = panel.Config['compiledWidgetClassName'];
-
-        if (typeof queryId === 'string' && queryId.length > 0) {
-            out.push({ QueryID: queryId, Title: panel.Title });
-        } else if (typeof artifactId === 'string' && artifactId.length > 0) {
-            out.push({ ArtifactID: artifactId, Title: panel.Title });
-        } else if (typeof viewId === 'string' && viewId.length > 0) {
-            out.push({ ViewID: viewId, Title: panel.Title });
-        } else if (typeof url === 'string' && url.length > 0) {
-            out.push({ Url: url, Title: panel.Title });
-        } else if (
-            panel.Kind === 'component'
-            && ((typeof componentName === 'string' && componentName.length > 0)
-                || (typeof compiledWidgetClassName === 'string' && compiledWidgetClassName.length > 0))
-        ) {
-            const entry: DashboardPanelSpec = { Title: panel.Title };
-            if (typeof componentName === 'string' && componentName.length > 0) entry.ComponentName = componentName;
-            if (typeof panel.Config['componentNamespace'] === 'string' && panel.Config['componentNamespace']) {
-                entry.ComponentNamespace = panel.Config['componentNamespace'];
-            }
-            if (typeof panel.Config['componentVersion'] === 'string' && panel.Config['componentVersion']) {
-                entry.ComponentVersion = panel.Config['componentVersion'];
-            }
-            if (typeof compiledWidgetClassName === 'string' && compiledWidgetClassName.length > 0) {
-                entry.CompiledWidgetClassName = compiledWidgetClassName;
-            }
-            if (panel.PlacementId) entry.PlacementID = panel.PlacementId;
-            if (IsJsonObject(panel.Config['props'])) entry.Props = panel.Config['props'];
-            out.push(entry);
+        const entry = buildPanelSpecFromEntry(panel, true);
+        if (!entry) continue;
+        if (isCardGrid) {
+            attachCardGridMetadata(entry, panel);
         }
+        out.push(entry);
     }
     return out;
 }
 
-/** Backward-compatible alias for {@link ReadDashboardPanelSpecs}. */
+/**
+ * Reads Query, Artifact, and Component panels out of a saved `UIConfigDetails` JSON string in layout order,
+ * intentionally omitting View and WebURL panels to preserve `MobileApp` dashboard editor compatibility.
+ */
 export function ReadDashboardQueryIDs(uiConfigDetails: string | null | undefined): DashboardPanelSpec[] {
-    return ReadDashboardPanelSpecs(uiConfigDetails);
+    const parsed = ParseDashboardConfig(uiConfigDetails);
+    const out: DashboardPanelSpec[] = [];
+    for (const panel of parsed.Panels) {
+        const entry = buildPanelSpecFromEntry(panel, false);
+        if (entry) {
+            out.push(entry);
+        }
+    }
+    return out;
 }
