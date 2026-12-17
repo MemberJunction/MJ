@@ -403,6 +403,7 @@ DECLARE
   vsql CONSTANT TEXT := $vsql$${createOrReplaceSQL}$vsql$;
   v_target_reloptions TEXT[];
   v_needs_rls_opts BOOLEAN := FALSE;
+  v_grant_stmt TEXT;
   rec RECORD;
 BEGIN
   SELECT c.reloptions INTO v_target_reloptions
@@ -477,13 +478,14 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- which is a complete CREATE OR REPLACE FUNCTION statement plus a
   -- trailing semicolon; replaying them verbatim recreates the function
   -- with its original body, parameter list, and return type.
-  CREATE TEMP TABLE IF NOT EXISTS _vw_regen_fn_deps (
+  DROP TABLE IF EXISTS pg_temp._vw_regen_fn_deps;
+  CREATE TEMP TABLE _vw_regen_fn_deps (
     schema_name TEXT,
     fn_name     TEXT,
     fn_oid      OID,
-    definition  TEXT
+    definition  TEXT,
+    grants_sql  TEXT[]
   ) ON COMMIT DROP;
-  DELETE FROM _vw_regen_fn_deps;
 
   -- Capture dependents. NOTES on the grants_sql build:
   --   - Resolve role name via pg_get_userbyid(oid) — returns the bare,
@@ -538,12 +540,41 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- functions all RETURNS SETOF the matching vwX).
   -- The set is the target view plus every view captured above, because CASCADE drops the
   -- functions of each of them, not only the target's.
-  INSERT INTO _vw_regen_fn_deps (schema_name, fn_name, fn_oid, definition)
+  INSERT INTO _vw_regen_fn_deps (schema_name, fn_name, fn_oid, definition, grants_sql)
   SELECT DISTINCT
       pn.nspname,
       pp.proname,
       pp.oid,
-      pg_get_functiondef(pp.oid)
+      pg_catalog.pg_get_functiondef(pp.oid),
+      CASE
+        WHEN pp.proacl IS NULL THEN NULL
+        ELSE (
+          CASE
+            WHEN NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(pp.proacl) g0 WHERE g0.grantee = 0)
+            THEN ARRAY[format(
+              'REVOKE ALL ON %s %I.%I(%s) FROM PUBLIC',
+              CASE WHEN pp.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END,
+              pn.nspname,
+              pp.proname,
+              pg_catalog.pg_get_function_identity_arguments(pp.oid)
+            )]
+            ELSE ARRAY[]::TEXT[]
+          END
+          || COALESCE((
+            SELECT array_agg(
+              'GRANT ' || g.privilege_type || ' ON ' ||
+              (CASE WHEN pp.prokind = 'p' THEN 'PROCEDURE ' ELSE 'FUNCTION ' END) ||
+              quote_ident(pn.nspname) || '.' || quote_ident(pp.proname) ||
+              '(' || pg_catalog.pg_get_function_identity_arguments(pp.oid) || ')' ||
+              ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+              (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+              ORDER BY g.grantee, g.privilege_type
+            )
+            FROM pg_catalog.aclexplode(pp.proacl) g
+            WHERE g.privilege_type IN ('EXECUTE')
+          ), ARRAY[]::TEXT[])
+        )
+      END
   FROM pg_proc pp
   JOIN pg_namespace pn ON pn.oid = pp.pronamespace
   WHERE pp.prokind IN ('f', 'p')
@@ -605,17 +636,27 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- target view AND the dependent views in their bodies/return types.
   -- Wrapped per-function in its own savepoint so a single failure
   -- doesn't poison subsequent restores or the just-recreated target.
-  FOR rec IN SELECT schema_name, fn_name, definition FROM _vw_regen_fn_deps LOOP
+  FOR rec IN SELECT schema_name, fn_name, definition, grants_sql FROM _vw_regen_fn_deps LOOP
     BEGIN
       EXECUTE rec.definition;
     EXCEPTION WHEN OTHERS THEN
       RAISE NOTICE 'Best-effort restore skipped dependent function %.%: %', rec.schema_name, rec.fn_name, SQLERRM;
     END;
+
+    IF rec.grants_sql IS NOT NULL AND array_length(rec.grants_sql, 1) > 0 THEN
+      FOREACH v_grant_stmt IN ARRAY rec.grants_sql LOOP
+        BEGIN
+          EXECUTE v_grant_stmt;
+        EXCEPTION WHEN OTHERS THEN
+          RAISE NOTICE 'Best-effort grant restore skipped dependent function %.% (%): %', rec.schema_name, rec.fn_name, v_grant_stmt, SQLERRM;
+        END;
+      END LOOP;
+    END IF;
   END LOOP;
 
-  DROP TABLE _vw_regen_deps;
-  DROP TABLE _vw_regen_dep_oids;
-  DROP TABLE _vw_regen_fn_deps;
+  DROP TABLE IF EXISTS pg_temp._vw_regen_deps;
+  DROP TABLE IF EXISTS pg_temp._vw_regen_dep_oids;
+  DROP TABLE IF EXISTS pg_temp._vw_regen_fn_deps;
 END $vw_regen$;
 `;
     }

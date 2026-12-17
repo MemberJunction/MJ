@@ -62,4 +62,28 @@ describe('PostgreSQL view regeneration: dependents removed by DROP ... CASCADE',
         expect(sql).toContain('SET (security_invoker = true, security_barrier = true)');
         expect(sql).toContain('reloptions  TEXT[]');
     });
+
+    it('captures and replays dependent routine proacl grants (including REVOKE FROM PUBLIC when excluded) using managed-PG-safe catalogs', () => {
+        const sql = block();
+        expect(sql).toContain('grants_sql  TEXT[]');
+        expect(sql).toContain('WHEN pp.proacl IS NULL THEN NULL');
+        expect(sql).toContain('pg_catalog.aclexplode(pp.proacl)');
+        expect(sql).toContain('pg_catalog.pg_get_userbyid(g.grantee)');
+        expect(sql).toContain('pg_catalog.pg_get_function_identity_arguments(pp.oid)');
+        expect(sql).toContain('REVOKE ALL ON %s %I.%I(%s) FROM PUBLIC');
+        expect(sql).toContain('WITH GRANT OPTION');
+        expect(sql).toContain("CASE WHEN pp.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END");
+        expect(sql).toContain('FOREACH v_grant_stmt IN ARRAY rec.grants_sql LOOP');
+        expect(sql).toContain('DROP TABLE IF EXISTS pg_temp._vw_regen_fn_deps;');
+        // Managed PostgreSQL (RDS/Azure/Cloud SQL) restricts pg_authid; ::regrole double-quotes mixed-case names.
+        const fnSectionStart = sql.indexOf('INSERT INTO _vw_regen_fn_deps');
+        const fnSection = sql.slice(fnSectionStart);
+        expect(fnSection).not.toContain('pg_authid');
+        expect(fnSection).not.toContain('::regrole');
+        // Grant replay runs after EXECUTE rec.definition in its own savepoint.
+        const defExec = fnSection.indexOf('EXECUTE rec.definition;');
+        const grantExec = fnSection.indexOf('EXECUTE v_grant_stmt;');
+        expect(defExec).toBeGreaterThan(-1);
+        expect(grantExec).toBeGreaterThan(defExec);
+    });
 });
