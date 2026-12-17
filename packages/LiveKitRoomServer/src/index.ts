@@ -17,6 +17,7 @@ import { LoadLiveKitBridge } from '@memberjunction/ai-bridge-livekit';
 LoadLiveKitBridge();
 
 export {
+  DEFAULT_OBSERVER_TTL_SECONDS,
   LiveKitTokenService,
   LiveKitUserIdentity,
   GuestParticipantIdentity,
@@ -84,6 +85,7 @@ export {
   type LiveKitParticipantServiceOptions,
   type ParticipantUpdateClientLike,
   type ParticipantUpdateResult,
+  type RemoveParticipantOptions,
   type TrackSubscriptionParticipantKind,
   type UpdateParticipantPermissionsParams,
   type UpdateTrackSubscriptionsParams,

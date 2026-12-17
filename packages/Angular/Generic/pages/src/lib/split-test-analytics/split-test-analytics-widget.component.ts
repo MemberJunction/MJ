@@ -155,6 +155,16 @@ export class SplitTestAnalyticsWidgetComponent extends BaseAngularComponent impl
     /** Emitted after an `AutoLoad` load settles (null when it failed). Never emitted for a superseded load. */
     @Output() AnalyticsLoaded = new EventEmitter<SplitTestAnalytics | null>();
 
+    /**
+     * When true, each active arm shows a Drop button and each eliminated arm a Restore button. The
+     * widget never mutates data: it emits `DropVariant` / `RestoreVariant` and the host confirms + saves.
+     */
+    @Input() CanManageVariants = false;
+    /** Emitted with a variant ID when the user clicks Drop on an active arm. */
+    @Output() DropVariant = new EventEmitter<string>();
+    /** Emitted with a variant ID when the user clicks Restore on an eliminated arm. */
+    @Output() RestoreVariant = new EventEmitter<string>();
+
     public LineChart: LineChartGeometry | null = null;
     public IntervalChart: IntervalChartGeometry | null = null;
 
@@ -372,6 +382,55 @@ export class SplitTestAnalyticsWidgetComponent extends BaseAngularComponent impl
         if (value == null) return '—';
         const pct = (value * 100).toFixed(1);
         return `${value >= 0 ? '+' : ''}${pct}%`;
+    }
+
+    /**
+     * The allocation strategy label. The configured bandit algorithm is only in effect on a bandit
+     * strategy (`Thompson Sampling` / `Upper Confidence Bound`); `Random` / `Stratified` tests ignore
+     * it, so they show their `PartitionStrategy`.
+     */
+    public get EffectiveStrategyLabel(): string {
+        const strategy = this._test?.PartitionStrategy ?? '';
+        const isBandit = strategy === 'Thompson Sampling' || strategy === 'Upper Confidence Bound';
+        return (isBandit ? this.EffectiveAnalytics?.BanditAlgorithm : null) ?? strategy;
+    }
+
+    // ── Arm management (Drop / Restore) ──────────────────────────────────────────────────────
+
+    /** Arms still competing for traffic (non-holdout, non-eliminated). */
+    public get ActiveNonHoldoutCount(): number {
+        return (this.EffectiveAnalytics?.Variants ?? []).filter((v) => !v.IsHoldout && !v.Eliminated).length;
+    }
+
+    /** True when `v` may be dropped: management enabled, an active non-holdout arm, and not the last one. */
+    public CanDropVariant(v: Pick<VariantMetrics, 'IsHoldout' | 'Eliminated'>): boolean {
+        return this.CanManageVariants && !v.IsHoldout && !v.Eliminated && this.ActiveNonHoldoutCount > 1;
+    }
+
+    /** True when `v` may be restored: management enabled and an eliminated non-holdout arm. */
+    public CanRestoreVariant(v: Pick<VariantMetrics, 'IsHoldout' | 'Eliminated'>): boolean {
+        return this.CanManageVariants && v.Eliminated && !v.IsHoldout;
+    }
+
+    /** Human-readable explanation of why / when an arm was eliminated (badge tooltip). */
+    public EliminationTooltip(v: Pick<VariantMetrics, 'EliminationReason' | 'EliminatedAt' | 'EliminationProbBeatBest'>): string {
+        const parts = [v.EliminationReason === 'manual' ? 'Dropped manually' : v.EliminationReason === 'bayesian_prob_below_threshold' ? 'Eliminated automatically: P(best) fell below the elimination threshold' : 'Eliminated'];
+        const at = v.EliminatedAt ? new Date(v.EliminatedAt) : null;
+        if (at && Number.isFinite(at.getTime())) {
+            parts.push(`on ${at.toLocaleString()}`);
+        }
+        if (v.EliminationProbBeatBest != null) {
+            parts.push(`(P(best) was ${FormatPercent(v.EliminationProbBeatBest, 1)})`);
+        }
+        return `${parts.join(' ')}. It no longer receives traffic.`;
+    }
+
+    public OnDropVariant(variantID: string): void {
+        this.DropVariant.emit(variantID);
+    }
+
+    public OnRestoreVariant(variantID: string): void {
+        this.RestoreVariant.emit(variantID);
     }
 
     public OnOpenTest(): void {

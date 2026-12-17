@@ -32,6 +32,13 @@ class PermissionsDialogStub {
     @Output() PermissionsChanged = new EventEmitter<void>();
 }
 
+@Component({ standalone: true, selector: 'mj-publish-agent-app-button', template: '' })
+class PublishAgentAppButtonStub {
+    @Input() Platform = '';
+    @Input() AgentID = '';
+    @Input() Provider: unknown;
+}
+
 /** The slice of the host form the Overview panel's access badge and dialog read. */
 interface OverviewHostStub {
     AccessBadgeState: string;
@@ -96,7 +103,7 @@ async function renderOverview(options: {
     ]);
 
     TestBed.configureTestingModule({
-        imports: [FormsModule, CollapsiblePanelStub, PermissionsDialogStub, MJButtonDirective],
+        imports: [FormsModule, CollapsiblePanelStub, PermissionsDialogStub, PublishAgentAppButtonStub, MJButtonDirective],
         declarations: [AgentOverviewPanel],
         providers: [
             { provide: FormChromeCoordinator, useValue: { SetActiveGroup: setActiveGroup } },

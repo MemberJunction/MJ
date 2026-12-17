@@ -6,7 +6,11 @@
 import { describe, expect, it } from 'vitest';
 import {
     BuildCumulativeSeries,
+    ComputeDropVariantUpdates,
+    ComputeRestoreVariantUpdates,
     ComputeSplitTestAnalytics,
+    ParseSplitTestDecisionConfig,
+    ParseVariantEliminationState,
     EngagementEventRow,
     EventMatchesGoal,
     LatestSnapshotsForGoal,
@@ -253,5 +257,433 @@ describe('ComputeSplitTestAnalytics — exposure guard', () => {
         const a = ComputeSplitTestAnalytics(input(w));
         expect(a.Variants[0].Exposed).toBe(0);
         expect(a.RecommendedWinner).toBeNull();
+    });
+});
+
+// ── Bayesian decision statistics + arm elimination ───────────────────────────────────────────
+
+const C = 'AAAA0000-0000-4000-8000-0000000000C0';
+const H = 'AAAA0000-0000-4000-8000-0000000000D0';
+
+function eliminatedConfig(reason: 'manual' | 'bayesian_prob_below_threshold' = 'bayesian_prob_below_threshold', extra: Record<string, unknown> = {}): string {
+    return JSON.stringify({ Eliminated: true, EliminatedAt: '2027-02-05T00:00:00.000Z', EliminationReason: reason, EliminationProbBeatBest: 0.004, PreviousTrafficWeight: 20, ...extra });
+}
+
+function decimals(value: number): number {
+    return (String(value).split('.')[1] ?? '').length;
+}
+
+describe('ComputeSplitTestAnalytics — expected loss', () => {
+    it('gives the likely winner the lower expected loss (Maximize), rounded to 6 decimals', () => {
+        const a = ComputeSplitTestAnalytics(input());
+        const [ctl, trt] = a.Variants;
+        expect(trt.ExpectedLoss).not.toBeNull();
+        expect(ctl.ExpectedLoss).not.toBeNull();
+        expect(trt.ExpectedLoss ?? 1).toBeLessThan(ctl.ExpectedLoss ?? 0);
+        expect(trt.ExpectedLoss ?? -1).toBeGreaterThanOrEqual(0);
+        expect(decimals(ctl.ExpectedLoss ?? 0)).toBeLessThanOrEqual(6);
+        // Control is ~4.5 points behind, so its expected loss is near that gap.
+        expect(ctl.ExpectedLoss ?? 0).toBeGreaterThan(0.03);
+    });
+
+    it('inverts for a Minimize goal (the lower rate is the better arm)', () => {
+        const goals: SplitTestGoalRow[] = [{ ...GOALS[0], Direction: 'Minimize' }];
+        const a = ComputeSplitTestAnalytics(input({ Goals: goals }));
+        const [ctl, trt] = a.Variants;
+        expect(ctl.ExpectedLoss ?? 1).toBeLessThan(trt.ExpectedLoss ?? 0);
+    });
+
+    it('is exactly 0 when only one arm is active', () => {
+        const a = ComputeSplitTestAnalytics(input({ Variants: [VARIANTS[1]] }));
+        expect(a.Variants).toHaveLength(1);
+        expect(a.Variants[0].ExpectedLoss).toBe(0);
+        expect(a.ValueRemaining).toBeNull();
+    });
+
+    it('is ≈0 for an overwhelming winner', () => {
+        const a = ComputeSplitTestAnalytics(input(world(2000, 100, 2000, 400)));
+        expect(a.Variants[1].ExpectedLoss ?? 1).toBeLessThan(1e-4);
+    });
+
+    it('is null for holdout and eliminated arms', () => {
+        const variants: SplitTestVariantRow[] = [
+            ...VARIANTS,
+            { ID: C, SplitTestID: TEST_ID, VariantKey: 'C', Name: 'Dropped', IsControl: false, IsHoldout: false, TrafficWeight: 0, AlphaPrior: null, BetaPrior: null, Configuration: eliminatedConfig('manual') },
+            { ID: H, SplitTestID: TEST_ID, VariantKey: 'H', Name: 'Holdout', IsControl: false, IsHoldout: true, TrafficWeight: 0, AlphaPrior: null, BetaPrior: null },
+        ];
+        const a = ComputeSplitTestAnalytics(input({ Variants: variants }));
+        expect(a.Variants.find((v) => v.VariantKey === 'C')?.ExpectedLoss).toBeNull();
+        expect(a.Variants.find((v) => v.VariantKey === 'H')?.ExpectedLoss).toBeNull();
+    });
+});
+
+describe('ComputeSplitTestAnalytics — value remaining + ROPE', () => {
+    it('reports a non-negative 95th-percentile value remaining with ≥ 2 exposed active arms', () => {
+        const a = ComputeSplitTestAnalytics(input());
+        expect(a.ValueRemaining).not.toBeNull();
+        expect(a.ValueRemaining ?? -1).toBeGreaterThanOrEqual(0);
+        expect(decimals(a.ValueRemaining ?? 0)).toBeLessThanOrEqual(6);
+    });
+
+    it('is null with fewer than two exposed active arms', () => {
+        const a = ComputeSplitTestAnalytics(input(world(300, 27, 0, 0)));
+        expect(a.ValueRemaining).toBeNull();
+    });
+
+    it('leaves ROPE metrics null when no RopeHalfWidth is configured', () => {
+        const a = ComputeSplitTestAnalytics(input());
+        expect(a.RopeHalfWidth).toBeNull();
+        expect(a.ProbInROPE).toBeNull();
+        expect(a.ProbInROPEVsControl).toBeNull();
+    });
+
+    it('is high for identical posteriors and low for well-separated ones', () => {
+        const same = ComputeSplitTestAnalytics(input({ Test: { ...TEST, Configuration: JSON.stringify({ RopeHalfWidth: 0.05 }) }, ...world(500, 50, 500, 50) }));
+        expect(same.RopeHalfWidth).toBe(0.05);
+        expect(same.ProbInROPE ?? 0).toBeGreaterThan(0.9);
+        const apart = ComputeSplitTestAnalytics(input({ Test: { ...TEST, Configuration: JSON.stringify({ RopeHalfWidth: 0.005 }) }, ...world(2000, 100, 2000, 400) }));
+        expect(apart.ProbInROPE ?? 1).toBeLessThan(0.05);
+    });
+
+    it('compares the leader with the control, and is null when the control leads', () => {
+        const config = JSON.stringify({ Custom: { RopeHalfWidth: 0.02 } });
+        const trtLeads = ComputeSplitTestAnalytics(input({ Test: { ...TEST, Configuration: config } }));
+        expect(trtLeads.ProbInROPEVsControl).not.toBeNull();
+        // Two arms: the runner-up is the control, so both ROPE numbers coincide.
+        expect(trtLeads.ProbInROPEVsControl).toBe(trtLeads.ProbInROPE);
+        const ctlLeads = ComputeSplitTestAnalytics(input({ Test: { ...TEST, Configuration: config }, ...world(500, 100, 500, 10) }));
+        expect(ctlLeads.ProbInROPE).not.toBeNull();
+        expect(ctlLeads.ProbInROPEVsControl).toBeNull();
+    });
+
+    it('surfaces the configured bandit algorithm', () => {
+        const a = ComputeSplitTestAnalytics(input({ Test: { ...TEST, Configuration: JSON.stringify({ BanditAlgorithm: 'Top-Two Thompson Sampling' }) } }));
+        expect(a.BanditAlgorithm).toBe('Top-Two Thompson Sampling');
+    });
+});
+
+describe('ComputeSplitTestAnalytics — eliminated arms', () => {
+    const withC = (config: string | null): SplitTestVariantRow[] => [
+        ...VARIANTS,
+        { ID: C, SplitTestID: TEST_ID, VariantKey: 'C', Name: 'Prior darling', IsControl: false, IsHoldout: false, TrafficWeight: 0, AlphaPrior: 50, BetaPrior: 1, Configuration: config },
+    ];
+
+    it('excludes an eliminated arm from P(best) competition and reports its elimination state', () => {
+        const active = ComputeSplitTestAnalytics(input({ Variants: withC(null) }));
+        expect(active.Variants.find((v) => v.VariantKey === 'C')?.ProbBeatBest ?? 0).toBeGreaterThan(0.9); // the Beta(50,1) prior dominates
+        const a = ComputeSplitTestAnalytics(input({ Variants: withC(eliminatedConfig()) }));
+        const c = a.Variants.find((v) => v.VariantKey === 'C');
+        expect(c?.Eliminated).toBe(true);
+        expect(c?.EliminationReason).toBe('bayesian_prob_below_threshold');
+        expect(c?.EliminatedAt).toBe('2027-02-05T00:00:00.000Z');
+        expect(c?.EliminationProbBeatBest).toBe(0.004);
+        expect(c?.ProbBeatBest).toBeNull();
+        const sum = a.Variants.filter((v) => !v.Eliminated).reduce((s, v) => s + (v.ProbBeatBest ?? 0), 0);
+        expect(sum).toBeCloseTo(1, 6);
+        expect(a.ChallengerKey).toBe('B');
+        expect(a.MinExposedPerArm).toBe(300); // C's zero exposure no longer drags burn-in
+    });
+
+    it('does not change the other arms\' draws (same deterministic posteriors)', () => {
+        const base = ComputeSplitTestAnalytics(input({ Variants: withC(eliminatedConfig()) }));
+        const again = ComputeSplitTestAnalytics(input({ Variants: withC(eliminatedConfig()) }));
+        expect(again.Variants.map((v) => v.ExpectedLoss)).toEqual(base.Variants.map((v) => v.ExpectedLoss));
+    });
+});
+
+describe('ComputeSplitTestAnalytics — expected-loss winner', () => {
+    it('recommends the unique challenger under ExpectedLossThreshold when the confidence threshold is out of reach', () => {
+        // Every active arm has reached MinSampleSizePerVariant (300 / 600 exposed) — the server's gate.
+        const strict: SplitTestRow = { ...TEST, ConfidenceThreshold: 0.9999, MinSampleSizePerVariant: 300 };
+        expect(ComputeSplitTestAnalytics(input({ Test: strict })).RecommendedWinner).toBeNull();
+        const withLoss: SplitTestRow = { ...strict, Configuration: JSON.stringify({ ExpectedLossThreshold: 0.01 }) };
+        const a = ComputeSplitTestAnalytics(input({ Test: withLoss }));
+        expect(a.Variants[1].ExpectedLoss ?? 1).toBeLessThanOrEqual(0.01);
+        expect(a.RecommendedWinner?.VariantKey).toBe('B');
+        // Below MinSampleSizePerVariant the expected-loss rule never fires (server parity).
+        const gated = ComputeSplitTestAnalytics(input({ Test: { ...withLoss, MinSampleSizePerVariant: 1000 } }));
+        expect(gated.RecommendedWinner).toBeNull();
+    });
+
+    it('never recommends a higher-loss challenger over control (control wins → no recommendation)', () => {
+        const Test: SplitTestRow = { ...TEST, Configuration: JSON.stringify({ ExpectedLossThreshold: 0.01 }) };
+        const a = ComputeSplitTestAnalytics(input({ Test, ...world(1000, 101, 1000, 100) }));
+        const control = a.Variants.find((v) => v.VariantKey === 'A');
+        const treatment = a.Variants.find((v) => v.VariantKey === 'B');
+        expect(control?.ExpectedLoss ?? 1).toBeLessThan(treatment?.ExpectedLoss ?? 0);
+        expect(a.RecommendedWinner).toBeNull();
+    });
+
+    it('compares FULL-PRECISION loss, so a positive sub-1e-6 loss never clears a zero threshold', () => {
+        const zero: SplitTestRow = { ...TEST, ConfidenceThreshold: 0.9999, Configuration: JSON.stringify({ ExpectedLossThreshold: 0 }) };
+        const a = ComputeSplitTestAnalytics(input({ Test: zero, ...world(1000, 1, 1000, 12), MonteCarloSamples: 10_000 }));
+        expect(a.RecommendedWinner).toBeNull();
+        const loose: SplitTestRow = { ...zero, Configuration: JSON.stringify({ ExpectedLossThreshold: 0.001 }) };
+        expect(ComputeSplitTestAnalytics(input({ Test: loose, ...world(1000, 1, 1000, 12), MonteCarloSamples: 10_000 })).RecommendedWinner?.VariantKey).toBe('B');
+    });
+
+    it('never recommends through expected loss while the control is unexposed', () => {
+        const w = world(300, 0, 600, 81);
+        for (const as of w.Assignments) {
+            if (UUIDsEqual(as.SplitTestVariantID, A)) {
+                as.FirstExposedAt = null;
+                as.ExposureCount = 0;
+            }
+        }
+        const test: SplitTestRow = { ...TEST, ConfidenceThreshold: 0.9999, Configuration: JSON.stringify({ ExpectedLossThreshold: 1 }) };
+        expect(ComputeSplitTestAnalytics(input({ Test: test, ...w })).RecommendedWinner).toBeNull();
+    });
+});
+
+describe('ParseVariantEliminationState / ParseSplitTestDecisionConfig', () => {
+    it('reads top-level elimination keys', () => {
+        const s = ParseVariantEliminationState(eliminatedConfig('manual'));
+        expect(s).toEqual({ Eliminated: true, EliminatedAt: '2027-02-05T00:00:00.000Z', EliminationReason: 'manual', EliminationProbBeatBest: 0.004, PreviousTrafficWeight: 20 });
+    });
+
+    it('falls back to Custom.* when top-level Eliminated is absent', () => {
+        const s = ParseVariantEliminationState(JSON.stringify({ Payload: { x: 1 }, Custom: { Eliminated: true, EliminationReason: 'bayesian_prob_below_threshold', PreviousTrafficWeight: 5 } }));
+        expect(s.Eliminated).toBe(true);
+        expect(s.EliminationReason).toBe('bayesian_prob_below_threshold');
+        expect(s.PreviousTrafficWeight).toBe(5);
+        expect(s.EliminatedAt).toBeNull();
+    });
+
+    it('treats empty, malformed, non-object and falsy configs as active', () => {
+        for (const raw of [null, undefined, '', '   ', '{not json', '[1,2]', '"x"', JSON.stringify({ Eliminated: false }), JSON.stringify({ Eliminated: 'true' })]) {
+            expect(ParseVariantEliminationState(raw).Eliminated).toBe(false);
+        }
+        expect(ParseVariantEliminationState(JSON.stringify({ Eliminated: true, EliminationReason: 'bogus' })).EliminationReason).toBeNull();
+    });
+
+    it('parses decision settings (top level wins over Custom) and nulls out-of-range values', () => {
+        const c = ParseSplitTestDecisionConfig(JSON.stringify({ RopeHalfWidth: 0.01, AutoEliminateThreshold: 0.02, Custom: { RopeHalfWidth: 0.5, ExpectedLossThreshold: 0.001, BanditAlgorithm: 'Softmax' } }));
+        expect(c).toEqual({ RopeHalfWidth: 0.01, BanditAlgorithm: 'Softmax', AutoEliminateThreshold: 0.02, ExpectedLossThreshold: 0.001 });
+        const bad = ParseSplitTestDecisionConfig(JSON.stringify({ RopeHalfWidth: 0, AutoEliminateThreshold: 1, ExpectedLossThreshold: -1, BanditAlgorithm: 'Coin Flip' }));
+        expect(bad).toEqual({ RopeHalfWidth: null, BanditAlgorithm: null, AutoEliminateThreshold: null, ExpectedLossThreshold: null });
+        expect(ParseSplitTestDecisionConfig('{oops')).toEqual(bad);
+        expect(ParseSplitTestDecisionConfig(JSON.stringify({ ExpectedLossThreshold: 0 })).ExpectedLossThreshold).toBe(0);
+    });
+});
+
+describe('ComputeDropVariantUpdates / ComputeRestoreVariantUpdates', () => {
+    const NOW = new Date('2027-02-10T12:00:00.000Z');
+    type Row = Pick<SplitTestVariantRow, 'ID' | 'IsHoldout' | 'TrafficWeight' | 'Configuration'>;
+    const arms = (): Row[] => [
+        { ID: A, IsHoldout: false, TrafficWeight: 50, Configuration: null },
+        { ID: B, IsHoldout: false, TrafficWeight: 30, Configuration: JSON.stringify({ Payload: { headline: 'Save my seat' } }) },
+        { ID: C, IsHoldout: false, TrafficWeight: 20, Configuration: JSON.stringify({ TemplateID: 'T-1', Custom: { Tone: 'warm' } }) },
+        { ID: H, IsHoldout: true, TrafficWeight: 10, Configuration: null },
+    ];
+    const weightOf = (plans: ReturnType<typeof ComputeDropVariantUpdates>, id: string): number | undefined => plans.find((p) => UUIDsEqual(p.VariantID, id))?.TrafficWeight;
+    /** Applies drop/restore plans to rows the way the L3 host writes them to entities. */
+    const apply = (rows: Row[], plans: ReturnType<typeof ComputeDropVariantUpdates>): Row[] =>
+        rows.map((v) => {
+            const plan = plans.find((p) => UUIDsEqual(p.VariantID, v.ID));
+            return plan ? { ...v, TrafficWeight: plan.TrafficWeight, Configuration: plan.ConfigurationChanged ? (plan.Configuration ?? null) : v.Configuration } : v;
+        });
+
+    it('drops an arm: weight → 0, elimination merged into its config, weight redistributed proportionally', () => {
+        const plans = ComputeDropVariantUpdates(arms(), C, NOW, 0.031);
+        expect(UUIDsEqual(plans[0].VariantID, C)).toBe(true);
+        expect(plans[0].TrafficWeight).toBe(0);
+        expect(plans[0].ConfigurationChanged).toBe(true);
+        const config = JSON.parse(plans[0].Configuration ?? '{}');
+        expect(config).toEqual({ TemplateID: 'T-1', Custom: { Tone: 'warm' }, Eliminated: true, EliminatedAt: NOW.toISOString(), EliminationReason: 'manual', EliminationProbBeatBest: 0.031, PreviousTrafficWeight: 20 });
+        expect(weightOf(plans, A)).toBe(62.5); // 50 + 20 × 50/80
+        expect(weightOf(plans, B)).toBe(37.5); // 30 + 20 × 30/80
+        expect(plans.find((p) => UUIDsEqual(p.VariantID, H))).toBeUndefined(); // holdouts never touched
+        expect(plans.filter((p) => !p.ConfigurationChanged).every((p) => p.Configuration === undefined)).toBe(true);
+    });
+
+    it('rounds to 4 decimals and keeps the total exact', () => {
+        const rows: Row[] = [
+            { ID: A, IsHoldout: false, TrafficWeight: 1, Configuration: null },
+            { ID: B, IsHoldout: false, TrafficWeight: 1, Configuration: null },
+            { ID: C, IsHoldout: false, TrafficWeight: 1, Configuration: null },
+        ];
+        const plans = ComputeDropVariantUpdates(rows, A, NOW, null);
+        const b = weightOf(plans, B) ?? 0;
+        const c = weightOf(plans, C) ?? 0;
+        expect(b + c).toBeCloseTo(3, 10);
+        expect(decimals(b)).toBeLessThanOrEqual(4);
+        expect(decimals(c)).toBeLessThanOrEqual(4);
+    });
+
+    it('splits equally when the survivors all weigh 0', () => {
+        const rows: Row[] = [
+            { ID: A, IsHoldout: false, TrafficWeight: 10, Configuration: null },
+            { ID: B, IsHoldout: false, TrafficWeight: 0, Configuration: null },
+            { ID: C, IsHoldout: false, TrafficWeight: 0, Configuration: null },
+        ];
+        const plans = ComputeDropVariantUpdates(rows, A, NOW, null);
+        expect([weightOf(plans, B), weightOf(plans, C)]).toEqual([5, 5]);
+    });
+
+    it('ignores already-eliminated arms when redistributing', () => {
+        const rows = arms();
+        rows[2] = { ...rows[2], TrafficWeight: 0, Configuration: eliminatedConfig() };
+        const plans = ComputeDropVariantUpdates(rows, B, NOW, null);
+        expect(weightOf(plans, A)).toBe(80);
+        expect(plans.find((p) => UUIDsEqual(p.VariantID, C))).toBeUndefined();
+    });
+
+    it('refuses holdouts, missing arms, already-eliminated arms and the last active arm', () => {
+        expect(() => ComputeDropVariantUpdates(arms(), H, NOW, null)).toThrow(/holdout/);
+        expect(() => ComputeDropVariantUpdates(arms(), 'AAAA0000-0000-4000-8000-0000000000FF', NOW, null)).toThrow(/not one of/);
+        const rows = arms();
+        rows[2] = { ...rows[2], Configuration: eliminatedConfig() };
+        expect(() => ComputeDropVariantUpdates(rows, C, NOW, null)).toThrow(/already eliminated/);
+        rows[1] = { ...rows[1], Configuration: eliminatedConfig() };
+        expect(() => ComputeDropVariantUpdates(rows, A, NOW, null)).toThrow(/last active arm/);
+    });
+
+    it('restores an arm to its previous weight, scales the survivors to keep the budget, and clears only elimination keys', () => {
+        const dropped = arms();
+        const dropPlans = ComputeDropVariantUpdates(dropped, C, NOW, 0.031);
+        const afterDrop: Row[] = dropped.map((v) => {
+            const plan = dropPlans.find((p) => UUIDsEqual(p.VariantID, v.ID));
+            return plan ? { ...v, TrafficWeight: plan.TrafficWeight, Configuration: plan.ConfigurationChanged ? (plan.Configuration ?? null) : v.Configuration } : v;
+        });
+        const plans = ComputeRestoreVariantUpdates(afterDrop, C);
+        expect(UUIDsEqual(plans[0].VariantID, C)).toBe(true);
+        expect(plans[0].TrafficWeight).toBe(20);
+        expect(JSON.parse(plans[0].Configuration ?? 'null')).toEqual({ TemplateID: 'T-1', Custom: { Tone: 'warm' } });
+        expect(weightOf(plans, A)).toBe(50); // 62.5 × 80/100
+        expect(weightOf(plans, B)).toBe(30);
+        expect((weightOf(plans, A) ?? 0) + (weightOf(plans, B) ?? 0) + plans[0].TrafficWeight).toBeCloseTo(100, 10);
+    });
+
+    it('restores a legacy Custom-stored elimination without deleting any Custom key (shadowed top-level)', () => {
+        const custom = { Eliminated: true, EliminationReason: 'manual', PreviousTrafficWeight: 40 };
+        const rows: Row[] = [
+            { ID: A, IsHoldout: false, TrafficWeight: 60, Configuration: null },
+            { ID: B, IsHoldout: false, TrafficWeight: 0, Configuration: JSON.stringify({ Custom: custom }) },
+        ];
+        const plans = ComputeRestoreVariantUpdates(rows, B);
+        expect(JSON.parse(plans[0].Configuration ?? 'null')).toEqual({ Custom: custom, Eliminated: false });
+        expect(ParseVariantEliminationState(plans[0].Configuration).Eliminated).toBe(false);
+        expect(plans[0].TrafficWeight).toBe(40);
+        expect(weightOf(plans, A)).toBe(20);
+    });
+
+    it('preserves colliding Custom keys across drop + restore', () => {
+        const original = { Payload: { A: 1 }, Custom: { Eliminated: 'note', PreviousTrafficWeight: 'n/a' } };
+        const rows: Row[] = [
+            { ID: A, IsHoldout: false, TrafficWeight: 50, Configuration: null },
+            { ID: B, IsHoldout: false, TrafficWeight: 50, Configuration: JSON.stringify(original) },
+        ];
+        const drop = ComputeDropVariantUpdates(rows, B, NOW, null);
+        expect(JSON.parse(drop[0].Configuration ?? '{}')['Custom']).toEqual(original.Custom);
+        const restore = ComputeRestoreVariantUpdates(apply(rows, drop), B);
+        expect(JSON.parse(restore[0].Configuration ?? 'null')).toEqual(original);
+    });
+
+    it('targets an equal share of the active budget when PreviousTrafficWeight is missing or 0 (server parity)', () => {
+        for (const config of [{ Eliminated: true }, { Eliminated: true, PreviousTrafficWeight: 0 }]) {
+            const rows: Row[] = [
+                { ID: A, IsHoldout: false, TrafficWeight: 30, Configuration: null },
+                { ID: B, IsHoldout: false, TrafficWeight: 30, Configuration: null },
+                { ID: C, IsHoldout: false, TrafficWeight: 0, Configuration: JSON.stringify(config) },
+            ];
+            const plans = ComputeRestoreVariantUpdates(rows, C);
+            expect(plans[0].TrafficWeight).toBe(20);
+            expect([weightOf(plans, A), weightOf(plans, B)]).toEqual([20, 20]);
+        }
+    });
+
+    it('scales [previous, ...survivors] when PreviousTrafficWeight >= the active budget (server parity: 2 vs 1 → 0.6667 / 0.3333)', () => {
+        const rows: Row[] = [
+            { ID: A, IsHoldout: false, TrafficWeight: 1, Configuration: null },
+            { ID: B, IsHoldout: false, TrafficWeight: 0, Configuration: JSON.stringify({ Eliminated: true, PreviousTrafficWeight: 2 }) },
+        ];
+        const plans = ComputeRestoreVariantUpdates(rows, B);
+        expect(plans[0].TrafficWeight).toBe(0.6667);
+        expect(weightOf(plans, A)).toBe(0.3333);
+    });
+
+    it('round-trips [50, 30, 20] exactly through drop + restore', () => {
+        const rows: Row[] = [
+            { ID: A, IsHoldout: false, TrafficWeight: 50, Configuration: null },
+            { ID: B, IsHoldout: false, TrafficWeight: 30, Configuration: null },
+            { ID: C, IsHoldout: false, TrafficWeight: 20, Configuration: null },
+        ];
+        const dropped = apply(rows, ComputeDropVariantUpdates(rows, C, NOW, null));
+        const restored = apply(dropped, ComputeRestoreVariantUpdates(dropped, C));
+        expect(restored.map((r) => r.TrafficWeight)).toEqual([50, 30, 20]);
+        expect(restored[2].Configuration).toBeNull();
+    });
+
+    it('never starves the middle arm of a [0, 0, 0] (uniform hash) test across drop + restore', () => {
+        const rows: Row[] = [A, B, C].map((ID) => ({ ID, IsHoldout: false, TrafficWeight: 0, Configuration: null }));
+        const drop = ComputeDropVariantUpdates(rows, B, NOW, null);
+        expect(ParseVariantEliminationState(drop[0].Configuration).PreviousTrafficWeight).toBe(33.3333);
+        const dropped = apply(rows, drop);
+        expect(dropped.map((r) => r.TrafficWeight)).toEqual([50, 0, 50]);
+        const restored = apply(dropped, ComputeRestoreVariantUpdates(dropped, B)).map((r) => r.TrafficWeight);
+        expect(restored[1]).toBe(33.3333);
+        restored.forEach((w) => expect(w).toBeCloseTo(33.3333, 3));
+        expect(restored.reduce((sum, w) => sum + Math.round(w * 10_000), 0)).toBe(1_000_000);
+    });
+
+    it('dropping 94 from [0, 1, 1, 4, 94] yields non-negative weights summing to exactly 100 (largest remainder)', () => {
+        const ids = [A, B, C, H, 'AAAA0000-0000-4000-8000-0000000000E0'];
+        const rows: Row[] = ids.map((ID, i) => ({ ID, IsHoldout: false, TrafficWeight: [0, 1, 1, 4, 94][i], Configuration: null }));
+        const after = apply(rows, ComputeDropVariantUpdates(rows, ids[4], NOW, null)).map((r) => r.TrafficWeight);
+        expect(after.every((w) => w >= 0)).toBe(true);
+        expect(after.reduce((sum, w) => sum + Math.round(w * 10_000), 0)).toBe(1_000_000);
+    });
+
+    it('refuses to restore holdouts, missing arms and arms that are not eliminated', () => {
+        expect(() => ComputeRestoreVariantUpdates(arms(), H)).toThrow(/holdout/);
+        expect(() => ComputeRestoreVariantUpdates(arms(), 'AAAA0000-0000-4000-8000-0000000000FF')).toThrow(/not one of/);
+        expect(() => ComputeRestoreVariantUpdates(arms(), A)).toThrow(/not eliminated/);
+    });
+});
+
+describe('ComputeSplitTestAnalytics — review regressions (control identity, stale snapshots, eliminated history)', () => {
+    const droppedControl = (): SplitTestVariantRow[] => VARIANTS.map((v) => (v.IsControl ? { ...v, Configuration: JSON.stringify({ Eliminated: true, EliminationReason: 'manual' }) } : v));
+
+    it('never promotes a treatment to control when the control is dropped; control comparisons go null', () => {
+        const Test: SplitTestRow = { ...TEST, Configuration: JSON.stringify({ RopeHalfWidth: 0.02 }) };
+        const a = ComputeSplitTestAnalytics(input({ Test, Variants: droppedControl() }));
+        expect(a.Variants.find((v) => v.VariantKey === 'B')?.IsControl).toBe(false);
+        expect(a.Variants.find((v) => v.VariantKey === 'A')?.IsControl).toBe(true);
+        expect(a.ProbChallengerBeatsControl).toBeNull();
+        expect(a.ChallengerPValue).toBeNull();
+        expect(a.ControlKey).toBeNull();
+        expect(a.ProbInROPEVsControl).toBeNull();
+        expect(a.Variants.find((v) => v.VariantKey === 'B')?.LiftVsControl).not.toBeNull(); // lift still vs the real control's history
+    });
+
+    it('recomputes P(best) for ALL active arms when snapshot membership is stale (restored arm)', () => {
+        const at = new Date(START + 8 * DAY);
+        const snap = (id: string, exposed: number, conv: number, prob: number | null): SplitTestSnapshotRow => ({
+            SplitTestID: TEST_ID, SplitTestVariantID: id, SplitTestGoalID: PRIMARY, AssignedCount: exposed, ExposedCount: exposed, ConversionsCount: conv,
+            ConversionRate: conv / exposed, BayesianProbBeatBest: prob, FrequentistPValue: null, CredibleIntervalLow: null, CredibleIntervalHigh: null, SnapshotAt: at,
+        });
+        // Taken while B was dropped: A holds P(best) = 1 and B none — but B is active again (and stronger).
+        const a = ComputeSplitTestAnalytics(input({ Snapshots: [snap(A, 300, 27, 1), snap(B, 600, 81, null)] }));
+        const pA = a.Variants.find((v) => v.VariantKey === 'A')?.ProbBeatBest ?? null;
+        const pB = a.Variants.find((v) => v.VariantKey === 'B')?.ProbBeatBest ?? null;
+        expect(a.Source).toBe('snapshot');
+        expect(pA).not.toBe(1);
+        expect(pB ?? 0).toBeGreaterThan(pA ?? 1);
+        expect((pA ?? 0) + (pB ?? 0)).toBeCloseTo(1, 6);
+    });
+
+    it('keeps an eliminated arm\'s live history when it has no snapshot (never zeroed)', () => {
+        const at = new Date(START + 8 * DAY);
+        const variants = VARIANTS.map((v) => (v.IsControl ? v : { ...v, Configuration: JSON.stringify({ Eliminated: true, EliminationReason: 'manual' }) }));
+        const controlSnap: SplitTestSnapshotRow = {
+            SplitTestID: TEST_ID, SplitTestVariantID: A, SplitTestGoalID: PRIMARY, AssignedCount: 300, ExposedCount: 300, ConversionsCount: 27,
+            ConversionRate: 0.09, BayesianProbBeatBest: 1, FrequentistPValue: null, CredibleIntervalLow: null, CredibleIntervalHigh: null, SnapshotAt: at,
+        };
+        const a = ComputeSplitTestAnalytics(input({ Variants: variants, Snapshots: [controlSnap] }));
+        const b = a.Variants.find((v) => v.VariantKey === 'B');
+        expect(a.Source).toBe('snapshot');
+        expect(b?.Exposed).toBe(600);
+        expect(b?.Conversions).toBe(81);
+        expect(b?.ProbBeatBest).toBeNull();
     });
 });

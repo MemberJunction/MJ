@@ -12,6 +12,34 @@ pages on a custom domain, or change anything in the publish path. For how Pages 
 edge, visitor telemetry and deployment, read the
 [Public-Facing Architecture Guide](./PUBLIC_FACING_ARCHITECTURE_GUIDE.md).
 
+## Live Video Walkthrough (5:04, 1080p)
+
+Watch a full narrated, 100% live walkthrough of **MemberJunction Web Studio** running on MJ Explorer and `PagesEdgeRouter` SSR — covering all four core primitives, native drop-in Open App widgets (`MJ Form` and `Orders Checkout`), custom entity forms, Home Dashboard widgets, how `bizapps-marketing` layers on top, and how six other Open App families reuse these primitives.
+
+[![Watch MemberJunction Web Studio Live Demo (5:04, 1080p)](./assets/web-studio/web-studio-demo-poster.png)](https://github.com/MemberJunction/MJ/releases/download/docs-media-web-studio-v1/MemberJunction-Web-Studio-Demo.mp4)
+
+> **Watch / Download:** [MemberJunction-Web-Studio-Demo.mp4 (1080p, 43 MB)](https://github.com/MemberJunction/MJ/releases/download/docs-media-web-studio-v1/MemberJunction-Web-Studio-Demo.mp4) · [WebVTT Captions](./assets/web-studio/web-studio-demo.vtt) ([CDN copy](https://github.com/MemberJunction/MJ/releases/download/docs-media-web-studio-v1/MemberJunction-Web-Studio-Demo.vtt))  
+> *(Hosted as a non-latest GitHub release asset to keep git clones lean.)*
+
+| Time | Chapter |
+|---|---|
+| `00:00` | MemberJunction Web Studio — Core Digital Experience Primitives |
+| `00:18` | Brand Kits & Custom Entity Form |
+| `00:53` | Pages Composer & `MJ: Page Widget Types` Registry (`MJ Form` & `Orders Checkout`) |
+| `01:40` | Live Public SSR Page — Hydrated Form & Checkout |
+| `02:17` | Split Tests — 6-Arm Thompson Sampling & Custom Entity Form |
+| `03:03` | Visitors — Live Engagement Stream & Inspector |
+| `03:27` | Drop-In Home Dashboard Widgets |
+| `03:48` | How `bizapps-marketing` Layers Over Web Studio |
+| `04:24` | Downstream Open App Reuse & Closing |
+
+<details>
+<summary>Preview all 12 demo keyframes (4×3 contact sheet)</summary>
+
+![MemberJunction Web Studio Demo Keyframes](./assets/web-studio/web-studio-demo-contact-sheet.png)
+
+</details>
+
 | Package | Layer | Role |
 |---|---|---|
 | `@memberjunction/public-pages-core` (`packages/PublicPagesCore/`) | L0 runtime | Zero-dependency page AST, validation, sanitization, block registry, brand CSS, SSR renderer, CSP, path helpers. Runs on the server, in the browser and in tests |

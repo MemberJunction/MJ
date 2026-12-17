@@ -175,4 +175,11 @@ describe('LoadSplitTestSummaryData — snapshot-first (Home cards)', () => {
         expect(SnapshotsCoverSplitTest({ ...rows, Goals: [] })).toBe(false);
         expect(SnapshotsCoverSplitTest({ ...rows, Snapshots: [] })).toBe(false);
     });
+
+    it('SnapshotsCoverSplitTest still requires a snapshot for an eliminated arm (so its history loads live instead of being erased)', () => {
+        const dropped = { ...variants[1], Configuration: JSON.stringify({ Eliminated: true, EliminationReason: 'manual' }) };
+        const rows = { Variants: [variants[0], dropped], Goals: goals, Snapshots: [snapshotFor(CONTROL_ID, 10, 1)] } as Parameters<typeof SnapshotsCoverSplitTest>[0];
+        expect(SnapshotsCoverSplitTest(rows)).toBe(false);
+        expect(SnapshotsCoverSplitTest({ ...rows, Snapshots: [snapshotFor(CONTROL_ID, 10, 1), snapshotFor(variants[1].ID, 10, 2)] })).toBe(true);
+    });
 });

@@ -3,8 +3,8 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UserInfo, type IMetadataProvider } from '@memberjunction/core';
-import { ParticipantInfo, TrackSource, TwirpError } from 'livekit-server-sdk';
-import { LiveKitTokenService } from '../livekit-token-service';
+import { ParticipantInfo, ParticipantPermission, TrackSource, TwirpError } from 'livekit-server-sdk';
+import { DEFAULT_OBSERVER_TTL_SECONDS, LiveKitTokenService } from '../livekit-token-service';
 import {
   LiveKitParticipantService,
   type ParticipantUpdateClientLike,
@@ -37,6 +37,8 @@ interface DecodedTokenMetadata {
 interface DecodedJwtPayload {
   video?: DecodedVideoGrant;
   metadata?: string;
+  nbf?: number;
+  exp?: number;
 }
 
 function decodePayload(jwt: string): DecodedJwtPayload {
@@ -132,6 +134,14 @@ describe('LiveKit Room Observation & Intervention Primitives', () => {
       expect(video.canSubscribe).toBe(true);
       expect(metadata.mjRole).toBe('observer');
       expect(metadata.auditScope).toBe('quality');
+      expect(payload.nbf).toBeTypeOf('number');
+      expect(payload.exp).toBeTypeOf('number');
+      expect((payload.exp ?? 0) - (payload.nbf ?? 0)).toBe(DEFAULT_OBSERVER_TTL_SECONDS);
+
+      const customTtl = decodePayload(
+        (await svc.MintObserverToken('room-99', 'obs-3', 'Custom TTL', { TtlSeconds: 120 })).Token,
+      );
+      expect((customTtl.exp ?? 0) - (customTtl.nbf ?? 0)).toBe(120);
     });
 
     it('preserves existing host, agent, and participant token defaults without setting hidden', async () => {
@@ -377,6 +387,156 @@ describe('LiveKit Room Observation & Intervention Primitives', () => {
         NotInRoom: true,
         ErrorMessage: 'observer-missing is not in room call-room-1.',
       });
+    });
+
+    it('serializes concurrent UpdateParticipantPermissions calls for the same participant without losing either change', async () => {
+      for (let trial = 0; trial < 20; trial++) {
+        let state = new ParticipantPermission({
+          canSubscribe: true,
+          canPublish: false,
+          canPublishData: false,
+          canPublishSources: [],
+          hidden: true,
+          recorder: false,
+          canUpdateMetadata: false,
+          agent: false,
+          canSubscribeMetrics: false,
+          canManageAgentSession: false,
+        });
+        const client: ParticipantUpdateClientLike = {
+          getParticipant: vi.fn(async (_room, identity) => {
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            return new ParticipantInfo({ identity, permission: state.clone() });
+          }),
+          updateParticipant: vi.fn(async (_room, identity, options) => {
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            state = new ParticipantPermission(options.permission);
+            return new ParticipantInfo({ identity, permission: state.clone() });
+          }),
+        };
+        const service = new LiveKitParticipantService(CONFIG, client);
+
+        const [pubRes, dataRes] = await Promise.all([
+          service.UpdateParticipantPermissions({
+            RoomName: `call-room-${trial}`,
+            Identity: 'observer-race',
+            CanPublish: true,
+          }),
+          service.UpdateParticipantPermissions({
+            RoomName: `call-room-${trial}`,
+            Identity: 'observer-race',
+            CanPublishData: true,
+          }),
+        ]);
+
+        expect(pubRes).toEqual({ Success: true });
+        expect(dataRes).toEqual({ Success: true });
+        expect(state.canPublish).toBe(true);
+        expect(state.canPublishData).toBe(true);
+        expect(state.canSubscribe).toBe(true);
+        expect(state.hidden).toBe(true);
+      }
+    });
+
+    it('serializes concurrent UpdateParticipantPermissions calls across separate LiveKitParticipantService instances', async () => {
+      for (let trial = 0; trial < 20; trial++) {
+        let state = new ParticipantPermission({
+          canSubscribe: true,
+          canPublish: false,
+          canPublishData: false,
+          canPublishSources: [],
+          hidden: true,
+          recorder: false,
+          canUpdateMetadata: false,
+          agent: false,
+          canSubscribeMetrics: false,
+          canManageAgentSession: false,
+        });
+        const sharedClient: ParticipantUpdateClientLike = {
+          getParticipant: vi.fn(async (_room, identity) => {
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            return new ParticipantInfo({ identity, permission: state.clone() });
+          }),
+          updateParticipant: vi.fn(async (_room, identity, options) => {
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            state = new ParticipantPermission(options.permission);
+            return new ParticipantInfo({ identity, permission: state.clone() });
+          }),
+        };
+        const serviceA = new LiveKitParticipantService(CONFIG, sharedClient);
+        const serviceB = new LiveKitParticipantService(CONFIG, sharedClient);
+
+        const [pubRes, dataRes] = await Promise.all([
+          serviceA.UpdateParticipantPermissions({
+            RoomName: `call-room-multi-${trial}`,
+            Identity: 'observer-race',
+            CanPublish: true,
+          }),
+          serviceB.UpdateParticipantPermissions({
+            RoomName: `call-room-multi-${trial}`,
+            Identity: 'observer-race',
+            CanPublishData: true,
+          }),
+        ]);
+
+        expect(pubRes).toEqual({ Success: true });
+        expect(dataRes).toEqual({ Success: true });
+        expect(state.canPublish).toBe(true);
+        expect(state.canPublishData).toBe(true);
+        expect(state.canSubscribe).toBe(true);
+        expect(state.hidden).toBe(true);
+      }
+    });
+
+    it('forwards revokeTokenTs when RemoveParticipant is called with RevokeToken or RevokeTokenTs', async () => {
+      const removeParticipant = vi.fn<
+        (room: string, identity: string, options?: { revokeTokenTs?: bigint }) => Promise<void>
+      >(async () => undefined);
+      const client: ParticipantUpdateClientLike = {
+        updateParticipant: vi.fn(async () => undefined),
+        removeParticipant,
+      };
+      const service = new LiveKitParticipantService(CONFIG, client);
+
+      const plainRes = await service.RemoveParticipant('call-room-1', 'obs-1');
+      expect(plainRes).toEqual({ Success: true });
+      expect(removeParticipant).toHaveBeenNthCalledWith(1, 'call-room-1', 'obs-1');
+
+      const beforeSec = BigInt(Math.floor(Date.now() / 1000));
+      const revokeRes = await service.RemoveParticipant('call-room-1', 'obs-2', { RevokeToken: true });
+      const afterSec = BigInt(Math.floor(Date.now() / 1000));
+      expect(revokeRes).toEqual({ Success: true });
+      const secondCallArgs = removeParticipant.mock.calls[1];
+      expect(secondCallArgs?.[0]).toBe('call-room-1');
+      expect(secondCallArgs?.[1]).toBe('obs-2');
+      const opts = secondCallArgs?.[2];
+      expect(typeof opts?.revokeTokenTs).toBe('bigint');
+      expect(opts?.revokeTokenTs).toBeGreaterThanOrEqual(beforeSec);
+      expect(opts?.revokeTokenTs).toBeLessThanOrEqual(afterSec);
+
+      const explicitRes = await service.RemoveParticipant('call-room-1', 'obs-3', { RevokeTokenTs: 1_700_000_000n });
+      expect(explicitRes).toEqual({ Success: true });
+      expect(removeParticipant).toHaveBeenNthCalledWith(3, 'call-room-1', 'obs-3', {
+        revokeTokenTs: 1_700_000_000n,
+      });
+    });
+
+    it('rejects invalid RevokeTokenTs values without removing the participant', async () => {
+      const removeParticipant = vi.fn<
+        (room: string, identity: string, options?: { revokeTokenTs?: bigint }) => Promise<void>
+      >(async () => undefined);
+      const client: ParticipantUpdateClientLike = {
+        updateParticipant: vi.fn(async () => undefined),
+        removeParticipant,
+      };
+      const service = new LiveKitParticipantService(CONFIG, client);
+
+      for (const badTs of [Number.NaN, Number.POSITIVE_INFINITY, -5, -1n]) {
+        const res = await service.RemoveParticipant('call-room-1', 'obs-bad', { RevokeTokenTs: badTs });
+        expect(res.Success).toBe(false);
+        expect(res.ErrorMessage).toMatch(/RevokeTokenTs/i);
+      }
+      expect(removeParticipant).not.toHaveBeenCalled();
     });
 
     it('fails cleanly when no permission fields are provided', async () => {

@@ -254,6 +254,36 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
             + 'MJAPI for the client bundle, the test process for the server bundle; a lane without one cannot create the encrypted fixture.'
     },
     {
+        CheckId: 'messaging-apps.MA2',
+        Gate: 'credentials',
+        Reason: 'Saves a messaging app whose MJ: Credentials row is field-encrypted: needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) '
+            + 'in the test process, which a lane without one does not have.'
+    },
+    {
+        CheckId: 'messaging-apps.MA4',
+        Gate: 'credentials',
+        Reason: 'Saves a messaging app whose MJ: Credentials row is field-encrypted: needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) '
+            + 'in the test process, which a lane without one does not have.'
+    },
+    {
+        CheckId: 'messaging-apps.MA5',
+        Gate: 'credentials',
+        Reason: 'Saves a messaging app whose MJ: Credentials row is field-encrypted: needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) '
+            + 'in the test process, which a lane without one does not have.'
+    },
+    {
+        CheckId: 'messaging-apps.MA6',
+        Gate: 'credentials',
+        Reason: 'Saves a messaging app whose MJ: Credentials row is field-encrypted: needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) '
+            + 'in the test process, which a lane without one does not have.'
+    },
+    {
+        CheckId: 'messaging-apps.MA-Slack',
+        Gate: 'credentials',
+        Reason: 'Saves a Slack app whose MJ: Credentials row is field-encrypted: needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) '
+            + 'in the test process, which a lane without one does not have.'
+    },
+    {
         CheckId: 'record-change-snapshot.RCS4',
         Gate: 'credentials',
         Reason: 'Needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) in the process that writes MJ: Credentials.Values — '

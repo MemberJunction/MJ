@@ -224,6 +224,16 @@
   background: color-mix(in srgb, var(--mj-brand-primary) 5%, var(--mj-bg-surface));
 }
 
+/* An eliminated / dropped arm stays visible (its history is real) but reads as inactive. */
+.st-row--eliminated td {
+  color: var(--mj-text-muted);
+  background: color-mix(in srgb, var(--mj-bg-surface-sunken) 60%, var(--mj-bg-surface));
+}
+
+.st-row--eliminated .st-key {
+  opacity: 0.55;
+}
+
 .st-num {
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -286,8 +296,41 @@
   min-width: 0;
 }
 
+.st-variant-name-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--mj-space-1-5);
+  min-width: 0;
+}
+
 .st-variant-name {
   font-weight: 600;
+}
+
+.st-arm-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--mj-space-1-5);
+  border-radius: var(--mj-radius-full);
+  border: 1px solid transparent;
+  font-size: var(--mj-text-xs);
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+  cursor: help;
+}
+
+.st-arm-badge--auto {
+  color: var(--mj-status-warning-text);
+  background: var(--mj-status-warning-bg);
+  border-color: var(--mj-status-warning-border);
+}
+
+.st-arm-badge--manual {
+  color: var(--mj-text-secondary);
+  background: var(--mj-bg-surface-sunken);
+  border-color: var(--mj-border-default);
 }
 
 .st-variant-sub {
@@ -509,6 +552,14 @@
   fill: var(--mj-text-secondary);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
+}
+
+.st-posterior-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--mj-space-1-5);
+  justify-content: flex-end;
+  align-items: center;
 }
 
 .st-pval {

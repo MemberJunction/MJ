@@ -1,8 +1,8 @@
-import { ComponentFixture } from '@angular/core/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { EMPTY, Observable, of } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, Mock, vi } from 'vitest';
-import { IMetadataProvider, RunViewParams, RunViewResult } from '@memberjunction/core';
+import { IMetadataProvider, RunViewParams, RunViewResult, TransactionGroupBase } from '@memberjunction/core';
 import { MJPageEntity, MJSplitTestEntity, MJSplitTestGoalEntity, MJSplitTestVariantEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { CancelPendingUserJsonSetting, FlushPendingUserJsonSetting, NavigationService } from '@memberjunction/ng-shared';
@@ -493,5 +493,214 @@ describe('SplitTestsResourceComponent — list-load vs deep-link race (DOM)', ()
         expect(component.SelectedTestID).toBe(OTHER_TEST_ID);
         expect(component.SelectedTest?.Name).toBe('Renewal Subject');
         expect(component.IsLoading).toBe(false);
+    });
+});
+
+describe('SplitTestsResourceComponent — Drop / Restore arm (DOM)', () => {
+    const C = 'SV000000-0000-4000-8000-0000000000C0';
+    let notify: ReturnType<typeof vi.fn>;
+
+    /** The mocked members are omitted from the entity shape before they are redefined (no incompatible intersection). */
+    type VariantRow = Omit<Partial<MJSplitTestVariantEntity>, 'Save' | 'Revert' | 'LatestResult'> & {
+        Save: Mock<() => Promise<boolean>>;
+        Revert: Mock<() => boolean>;
+        LatestResult: { CompleteMessage: string } | null;
+    };
+
+    /** The slice of a transaction group the component drives: enrolment happens via `Save()`, the commit via `Submit()`. */
+    type FakeTransactionGroup = Pick<TransactionGroupBase, 'Submit'> & { Submit: Mock<() => Promise<boolean>> };
+
+    /** A mutable variant row whose `Revert()` restores the weight / configuration it was created with. */
+    function variantRow(base: Partial<MJSplitTestVariantEntity>, saveOk = true): VariantRow {
+        const original = { TrafficWeight: base.TrafficWeight, Configuration: base.Configuration ?? null };
+        const row: VariantRow = {
+            ...base,
+            Configuration: original.Configuration,
+            Save: vi.fn(async () => saveOk),
+            Revert: vi.fn(() => {
+                row.TrafficWeight = original.TrafficWeight;
+                row.Configuration = original.Configuration;
+                return true;
+            }),
+            LatestResult: saveOk ? null : { CompleteMessage: 'weight out of range' },
+        };
+        return row;
+    }
+
+    function threeArms(failKey: string | null = null, eliminatedC = false, weightsAB: [number, number] = [50, 30]): VariantRow[] {
+        return [
+            variantRow({ ...VARIANTS[0], TrafficWeight: weightsAB[0] }, failKey !== 'A'),
+            variantRow({ ...VARIANTS[1], TrafficWeight: weightsAB[1] }, failKey !== 'B'),
+            variantRow({
+                ID: C, SplitTestID: TEST_ID, VariantKey: 'C', Name: 'Third arm', IsControl: false, IsHoldout: false, TrafficWeight: eliminatedC ? 0 : 20, AlphaPrior: null, BetaPrior: null,
+                Configuration: eliminatedC ? JSON.stringify({ Payload: { hero: 'v3' }, Eliminated: true, EliminationReason: 'manual', PreviousTrafficWeight: 20 }) : JSON.stringify({ Payload: { hero: 'v3' } }),
+            }, failKey !== 'C'),
+        ];
+    }
+
+    async function renderWith(variants: VariantRow[], status: MJSplitTestEntity['Status'] = 'Running', submitOk = true) {
+        const world = buildWorld();
+        const groups: FakeTransactionGroup[] = [];
+        const nav = createNavigationStub();
+        const runViews: RunViewParams[] = [];
+        const provider = CreateFakeProvider<object>({
+            runViewResults: (params: RunViewParams) => {
+                runViews.push(params);
+                const forTest = typeof params.ExtraFilter === 'string' && params.ExtraFilter.includes(TEST_ID);
+                switch (params.EntityName) {
+                    case 'MJ: Split Tests': return [testRow(TEST_ID, 'Summit 2027 Hero CTA', status)];
+                    case 'MJ: Split Test Variants': return forTest ? variants : [];
+                    case 'MJ: Split Test Goals': return forTest ? GOALS : [];
+                    case 'MJ: Split Test Assignments': return forTest ? world.Assignments : [];
+                    case 'MJ: Engagement Events': return forTest ? world.Events : [];
+                    default: return [];
+                }
+            },
+        });
+        provider.CreateTransactionGroup = async (): Promise<TransactionGroupBase> => {
+            const group: FakeTransactionGroup = { Submit: vi.fn(async () => submitOk) };
+            groups.push(group);
+            return group as Partial<TransactionGroupBase> as TransactionGroupBase;
+        };
+        const fixture = RenderComponentFixture(SplitTestsResourceComponent, {
+            imports: [WebStudioDashboardsModule],
+            providers: [{ provide: NavigationService, useValue: nav }],
+            inputs: { Provider: provider, ParentTabId: 'tab-1' },
+            setup: (instance) => {
+                instance.Data = new ResourceData({ Configuration: { queryParams: {} } });
+            },
+        });
+        await settle(fixture);
+        return { fixture, component: fixture.componentInstance, nav, runViews, groups };
+    }
+
+    /** Snapshot of every row's weight + configuration, to prove a failed drop/restore left nothing mutated. */
+    const stateOf = (variants: VariantRow[]) => variants.map((v) => ({ TrafficWeight: v.TrafficWeight, Configuration: v.Configuration }));
+
+    const variantLoads = (runViews: RunViewParams[]) => runViews.filter((p) => p.EntityName === 'MJ: Split Test Variants').length;
+
+    beforeEach(() => {
+        notify = vi.fn();
+        vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({ CreateSimpleNotification: notify } as Partial<MJNotificationService> as MJNotificationService);
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('enables arm management only for Running / Paused tests and binds it into the widget', async () => {
+        const { fixture, component } = await renderWith(threeArms());
+        expect(component.CanManageVariants).toBe(true);
+        expect(QueryAll(fixture, '[data-testid="st-drop-variant"]')).toHaveLength(3);
+        TestBed.resetTestingModule();
+        const draft = await renderWith(threeArms(), 'Draft');
+        expect(draft.component.CanManageVariants).toBe(false);
+        expect(Query(draft.fixture, '[data-testid="st-drop-variant"]')).toBeNull();
+    });
+
+    it('drops an arm after a confirm: saves the redistributed weights + elimination config, toasts and reloads', async () => {
+        const confirm = vi.spyOn(MJConfirmService.prototype, 'Confirm').mockResolvedValue(true);
+        const variants = threeArms();
+        const { component, runViews, groups } = await renderWith(variants);
+        const loadsBefore = variantLoads(runViews);
+        await component.OnDropVariant(C);
+        expect(confirm).toHaveBeenCalledTimes(1);
+        expect(confirm.mock.calls[0][0]).toMatchObject({ title: expect.stringContaining('Drop C'), confirmText: 'Drop arm', message: expect.stringContaining('stops receiving new assignments') });
+        // All three writes were enrolled in ONE transaction group and committed together.
+        expect(groups).toHaveLength(1);
+        expect(groups[0].Submit).toHaveBeenCalledTimes(1);
+        const [a, b, c] = variants;
+        expect(c.TrafficWeight).toBe(0);
+        expect(JSON.parse(c.Configuration ?? '{}')).toMatchObject({ Payload: { hero: 'v3' }, Eliminated: true, EliminationReason: 'manual', PreviousTrafficWeight: 20 });
+        expect(a.TrafficWeight).toBe(62.5);
+        expect(b.TrafficWeight).toBe(37.5);
+        expect([a.Save, b.Save, c.Save].every((s) => s.mock.calls.length === 1)).toBe(true);
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('Dropped C'), 'success', 3000);
+        expect(variantLoads(runViews)).toBeGreaterThan(loadsBefore + 1); // planning load + the analytics reload
+        expect(component.IsSaving).toBe(false);
+    });
+
+    it('never saves when the confirm is declined', async () => {
+        vi.spyOn(MJConfirmService.prototype, 'Confirm').mockResolvedValue(false);
+        const variants = threeArms();
+        const { component } = await renderWith(variants);
+        await component.OnDropVariant(C);
+        expect(variants.every((v) => v.Save.mock.calls.length === 0)).toBe(true);
+        expect(variants[2].TrafficWeight).toBe(20);
+    });
+
+    it('rolls back the WHOLE drop when the transaction group fails to commit — every arm keeps its weight and Configuration', async () => {
+        vi.spyOn(MJConfirmService.prototype, 'Confirm').mockResolvedValue(true);
+        const variants = threeArms();
+        const before = stateOf(variants);
+        const { component, groups } = await renderWith(variants, 'Running', false);
+        variants[0].LatestResult = { CompleteMessage: 'weight out of range' };
+        await component.OnDropVariant(C);
+        expect(groups).toHaveLength(1);
+        expect(groups[0].Submit).toHaveBeenCalledTimes(1);
+        expect(variants.every((v) => v.Revert.mock.calls.length === 1)).toBe(true);
+        expect(stateOf(variants)).toEqual(before);
+        expect(JSON.parse(variants[2].Configuration ?? '{}').Eliminated).not.toBe(true);
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('weight out of range'), 'error', 5000);
+        expect(notify).not.toHaveBeenCalledWith(expect.anything(), 'success', expect.anything());
+    });
+
+    it('never submits and reverts every arm when one row is refused at enrolment', async () => {
+        vi.spyOn(MJConfirmService.prototype, 'Confirm').mockResolvedValue(true);
+        const variants = threeArms('A');
+        const before = stateOf(variants);
+        const { component, groups } = await renderWith(variants);
+        await component.OnDropVariant(C);
+        expect(groups[0].Submit).not.toHaveBeenCalled();
+        expect(variants.every((v) => v.Revert.mock.calls.length === 1)).toBe(true);
+        expect(stateOf(variants)).toEqual(before);
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('weight out of range'), 'error', 5000);
+    });
+
+    it('rolls back the WHOLE restore when the commit fails', async () => {
+        vi.spyOn(MJConfirmService.prototype, 'Confirm').mockResolvedValue(true);
+        const variants = threeArms(null, true, [62.5, 37.5]);
+        const before = stateOf(variants);
+        const { component } = await renderWith(variants, 'Running', false);
+        await component.OnRestoreVariant(C);
+        expect(stateOf(variants)).toEqual(before);
+        expect(JSON.parse(variants[2].Configuration ?? '{}').Eliminated).toBe(true);
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('rolled back'), 'error', 5000);
+    });
+
+    it('restores an eliminated arm after a confirm: previous weight back, survivors scaled, elimination keys cleared', async () => {
+        const confirm = vi.spyOn(MJConfirmService.prototype, 'Confirm').mockResolvedValue(true);
+        const variants = threeArms(null, true);
+        variants[0].TrafficWeight = 62.5;
+        variants[1].TrafficWeight = 37.5;
+        const { fixture, component } = await renderWith(variants);
+        expect(QueryAll(fixture, '[data-testid="st-restore-variant"]')).toHaveLength(1);
+        await component.OnRestoreVariant(C);
+        expect(confirm.mock.calls[0][0]).toMatchObject({ confirmText: 'Restore arm' });
+        const [a, b, c] = variants;
+        expect(c.TrafficWeight).toBe(20);
+        expect(JSON.parse(c.Configuration ?? 'null')).toEqual({ Payload: { hero: 'v3' } });
+        expect(a.TrafficWeight).toBe(50);
+        expect(b.TrafficWeight).toBe(30);
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('Restored C'), 'success', 3000);
+    });
+
+    it('reports a planning error (e.g. restoring an active arm) without saving anything', async () => {
+        vi.spyOn(MJConfirmService.prototype, 'Confirm').mockResolvedValue(true);
+        const variants = threeArms();
+        const { component } = await renderWith(variants);
+        await component.OnRestoreVariant(C);
+        expect(variants.every((v) => v.Save.mock.calls.length === 0)).toBe(true);
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('not eliminated'), 'error', 5000);
+    });
+
+    it('publishes ExpectedLoss / Eliminated / ValueRemaining context and adds no mutating agent tools', async () => {
+        const { nav } = await renderWith(threeArms(null, true));
+        const context = nav.SetAgentContext.mock.calls.at(-1)?.[1] as { Variants: Array<{ Key: string; ExpectedLoss: number | null; Eliminated: boolean }>; ValueRemaining: number | null; ProbInROPE: number | null };
+        expect(context.Variants.find((v) => v.Key === 'C')).toMatchObject({ Eliminated: true, ExpectedLoss: null });
+        expect(context.Variants.find((v) => v.Key === 'B')?.ExpectedLoss).not.toBeNull();
+        expect(context.ValueRemaining).not.toBeNull();
+        expect(context.ProbInROPE).toBeNull();
+        expect(tools(nav).map((t) => t.Name)).toEqual(['RefreshSplitTests', 'SelectSplitTest']);
     });
 });

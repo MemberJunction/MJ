@@ -1,5 +1,8 @@
 # Split Tests Guide
 
+> **Video walkthrough:** Watch the live 5-minute Web Studio demo — jump to **`02:17` (6-Arm Thompson Sampling Split Tests)** in the [MJ Pages Guide](./MJ_PAGES_GUIDE.md#live-video-walkthrough-504-1080p) ([direct MP4](https://github.com/MemberJunction/MJ/releases/download/docs-media-web-studio-v1/MemberJunction-Web-Studio-Demo.mp4)).
+
+
 MemberJunction Split Tests run controlled experiments across every surface MJ renders — public pages, emails, AI prompts, AI agents, checkout offers and guided tours — with one engine, one data model and one statistics pipeline. A split test assigns each subject (an anonymous visitor, a signed-in user, or any entity record) to a variant **stickily**, measures exposures and conversions from engagement events and communication activity, computes Bayesian and frequentist statistics, optionally shifts traffic with a multi-armed bandit, and automatically kills the whole test (serving control to non-holdout subjects) when a guardrail metric is breached.
 
 This guide covers the data model, `SplitTestEngine`, stratified audience partitioning with `MJ: Lists` write-back, signed cross-channel carryover (`?mj_stg=`), the statistics and bandit modules, flicker-free server-side rendering on public pages, the four Core Actions, and a production checklist. Package-level API detail lives in the [`@memberjunction/split-tests` README](../packages/SplitTests/README.md) and the [`@memberjunction/split-tests-client` README](../packages/SplitTestsClient/README.md).
@@ -30,12 +33,13 @@ This guide covers the data model, `SplitTestEngine`, stratified audience partiti
 8. [Cross-channel carryover with `?mj_stg=`](#cross-channel-carryover-with-mj_stg)
 9. [Statistics: Bayesian and frequentist](#statistics-bayesian-and-frequentist)
 10. [Bandits, burn-in floors and guardrail kill-switches](#bandits-burn-in-floors-and-guardrail-kill-switches)
-11. [Flicker-free server-side rendering](#flicker-free-server-side-rendering)
-12. [Surface adapters](#surface-adapters)
-13. [Core Actions](#core-actions)
-14. [Worked example: Summit 2027 Hero CTA](#worked-example-summit-2027-hero-cta)
-15. [Production security & privacy checklist](#production-security--privacy-checklist)
-16. [Related reading](#related-reading)
+11. [Arm elimination: automatic and manual](#arm-elimination-automatic-and-manual)
+12. [Flicker-free server-side rendering](#flicker-free-server-side-rendering)
+13. [Surface adapters](#surface-adapters)
+14. [Core Actions](#core-actions)
+15. [Worked example: Summit 2027 Hero CTA](#worked-example-summit-2027-hero-cta)
+16. [Production security & privacy checklist](#production-security--privacy-checklist)
+17. [Related reading](#related-reading)
 
 ---
 
@@ -140,7 +144,7 @@ erDiagram
 | Entity | Purpose and key fields |
 |---|---|
 | `MJ: Split Test Groups` | Ties tests on different channels together so a subject sees the same arm everywhere. `CohesionKey` is the identifier written into carryover tokens. `Configuration`: `CarryoverTokenTTLHours`, `MissingVariantFallback` (`'control' \| 'reassign' \| 'none'`). `Status`: `'Active' \| 'Archived' \| 'Completed'`. |
-| `MJ: Split Tests` | One experiment. `TargetKind` (`'Page' \| 'Email' \| 'Prompt' \| 'Agent' \| 'Checkout' \| 'Tour' \| 'Custom'`), polymorphic owner (`OwnerEntityID` / `OwnerRecordID`), `AudienceSourceJSON`, `PartitionStrategy` (`'Random' \| 'Stratified' \| 'Thompson Sampling' \| 'Upper Confidence Bound'`), `StratifyByFields`, `AllocationMode` (`'Percentage' \| 'Fixed Count'`), `HoldoutPct` / `HoldoutCount` / `HoldoutListID`, `AttributionWindowHours`, `MinSampleSizePerVariant`, `ConfidenceThreshold`, `Configuration` (`BanditMinWeightFloor`, `SnapshotIntervalMinutes`, `PredictiveModelID`, `HashSalt`, `AutoPromoteWinner`, `AutoKillOnGuardrailBreach`), `Status`, `WinnerVariantID`, `KillReason`, `StartedAt`, `EndedAt`. |
+| `MJ: Split Tests` | One experiment. `TargetKind` (`'Page' \| 'Email' \| 'Prompt' \| 'Agent' \| 'Checkout' \| 'Tour' \| 'Custom'`), polymorphic owner (`OwnerEntityID` / `OwnerRecordID`), `AudienceSourceJSON`, `PartitionStrategy` (`'Random' \| 'Stratified' \| 'Thompson Sampling' \| 'Upper Confidence Bound'`), `StratifyByFields`, `AllocationMode` (`'Percentage' \| 'Fixed Count'`), `HoldoutPct` / `HoldoutCount` / `HoldoutListID`, `AttributionWindowHours`, `MinSampleSizePerVariant`, `ConfidenceThreshold`, `Configuration` (`BanditMinWeightFloor`, `SnapshotIntervalMinutes`, `PredictiveModelID`, `HashSalt`, `AutoPromoteWinner`, `AutoKillOnGuardrailBreach`, plus the bandit/decision keys in [Bandit and decision configuration](#bandit-and-decision-configuration)), `Status`, `WinnerVariantID`, `KillReason`, `StartedAt`, `EndedAt`. |
 | `MJ: Split Test Variants` | Arms. `VariantKey` (unique per test, no `:`), `IsControl`, `IsHoldout`, `TrafficWeight`, `FixedCount`, `Configuration` (surface payload), `TargetListID` (materialized list), `PredictedScore`, `AlphaPrior` / `BetaPrior`. |
 | `MJ: Split Test Goals` | What "better" means. `GoalRole` (`'Primary' \| 'Secondary' \| 'Guardrail'`), `GoalKind` (`'Engagement Event' \| 'Comms Activity' \| 'Entity Condition' \| 'Manual'`), `Direction` (`'Maximize' \| 'Minimize'`), `GuardrailKillThreshold`, `Configuration` (`EventType`, `Channel`, `SourceEntityID`, `SourceRecordID`, `CommsEventType`, `EntityName`, `EntityFilter`, `ValuePropertyPath`, `Custom`). |
 | `MJ: Split Test Assignments` | One sticky row per `(SplitTestID, SubjectKey)`. `SubjectKind` (`'Visitor' \| 'User' \| 'Principal'`), `EntityID` / `RecordID` / `VisitorID`, canonical `SubjectKey`, `AssignmentSource` (`'Hash' \| 'Bandit' \| 'Audience Partition' \| 'Group Carryover'`), `PromotedFromVisitorID`, `AssignedAt`, `FirstExposedAt`, `LastExposedAt`, `ExposureCount`, denormalized `SplitTestGroupID`. |
@@ -204,7 +208,9 @@ When a lifecycle status overrides the stored arm, `Assign` returns `LifecycleOve
 | `RecordExposure(input, options)` | `RecordExposureResult` | Count a confirmed human exposure and emit `'Split Test Expose'`. |
 | `PromoteVisitorAssignments(input, options)` | `PromoteVisitorResult` | Bulk-promote an anonymous visitor's assignments to a known principal. |
 | `ComputeSnapshots(input, options)` | `ComputeSnapshotsResult` | Statistics, guardrails, bandit weights, auto-promotion. |
-| `GetResults(input, options)` | `SplitTestResultsDTO` | Read-model rollup, optionally recomputing. |
+| `GetResults(input, options)` | `SplitTestResultsDTO` | Read-model rollup, optionally recomputing. Recomputes `ExpectedLoss` and goal-level `Decision` metrics from the latest snapshot counts. |
+| `DropSplitTestVariant(input, options)` | `VariantLifecycleResult` | Manually remove an arm from new traffic and redistribute its weight ([details](#arm-elimination-automatic-and-manual)). |
+| `RestoreSplitTestVariant(input, options)` | `VariantLifecycleResult` | Return a dropped or auto-eliminated arm to traffic at its previous weight. |
 | `EvaluateWithSurfaceAdapter(adapter, context, testRef, options)` | `{ Assignment, Applied, ExposureMetadata }` | Resolve subject, assign and apply a variant through a surface adapter. |
 | `RegisterPredictiveScorer(scorer)` | `void` | Default scorer for `PredictedScore` and Beta priors. |
 
@@ -448,10 +454,25 @@ if (inbound) {
 | `BayesianProbBeatBest` | Beta-Binomial posterior per arm (`Beta(AlphaPrior + conversions, BetaPrior + non-conversions)`, uniform `Beta(1, 1)` when no prior), Monte Carlo with a **seeded** PRNG (10,000 draws by default) — the probability each active arm is best, honouring `Direction`. Deterministic for a given seed, so re-running a snapshot reproduces it. |
 | `CredibleIntervalLow` / `CredibleIntervalHigh` | Equal-tailed credible interval at the test's `ConfidenceThreshold` (default `0.95`, so 95% unless configured otherwise). |
 | `FrequentistPValue` | Two-tailed two-proportion z-test against control (`ComputeTwoProportionZTestPValue`). |
+| `ExpectedLoss` | From the **same** posterior draws: `E[max(0, max_j θ_j − θ_i)]` (`Maximize`) or `E[max(0, θ_i − min_j θ_j)]` (`Minimize`) over active arms — the conversion rate you expect to give up by shipping arm *i* if it is not actually best. `0` when only one arm is active. Returned on `VariantGoalSnapshotDTO` and `VariantResultsSummary` (it is computed, not persisted — no snapshot column). |
 
-Holdout arms always report `ExposedCount = 0` and `null` for `BayesianProbBeatBest` and `FrequentistPValue`: they are a baseline, not a contender.
+Holdout arms always report `ExposedCount = 0` and `null` for `BayesianProbBeatBest`, `ExpectedLoss` and `FrequentistPValue`: they are a baseline, not a contender. [Eliminated arms](#arm-elimination-automatic-and-manual) are likewise excluded from posterior competition (`BayesianProbBeatBest` and `ExpectedLoss` are `null`), but every arm's draws still come from one seeded stream in variant order, so eliminating an arm never perturbs the other arms' credible intervals.
 
-**Winner selection.** When the test already has a `WinnerVariantID`, `GetResults().RecommendedWinnerVariantID` returns it unchanged. Otherwise — and never for a `Killed` test — it (and auto-promotion) picks the **unique** active arm whose `BayesianProbBeatBest` is strictly highest *and* at least `ConfidenceThreshold` (default `0.95`), and only after every active arm reaches `MinSampleSizePerVariant`. An exact tie at the top returns no winner.
+**Goal-level decision metrics.** `ComputeGoalStatisticsDetailed(variants, options)` returns `{ Variants, Decision }`, where `Decision` is a `GoalDecisionMetrics` derived from the same draws (`ComputeGoalStatistics` is unchanged and returns `Variants` only). `ComputeSnapshots` returns the primary goal's as `PrimaryDecision`; `GetResults` attaches one to every goal as `GoalResultsSummary.Decision`.
+
+| Field | Meaning |
+|---|---|
+| `BestVariantID` / `RunnerUpVariantID` | Active arms with the highest and second-highest `P(best)`. |
+| `ValueRemaining` | 95th percentile, across draws, of the leader's **relative** shortfall against the best arm in that draw: `(max_j θ_j − θ_best) / θ_best` (`Minimize`: `(θ_best − min_j θ_j) / θ_best`). "Even in the 95th-percentile bad case, a challenger beats the leader by at most this much." `null` until at least two active arms have exposures. A common stopping rule is `ValueRemaining < 0.01`. |
+| `ProbInROPE` | Share of draws where `|θ_best − θ_runner_up| <= RopeHalfWidth` — the posterior probability the top two arms are *practically equivalent*. `null` unless `RopeHalfWidth > 0` and two arms are active. |
+| `ProbInROPEVsControl` | Same, comparing the leader with the control arm. `null` when the control is the leader or inactive. |
+
+A high `ProbInROPE` is a valid reason to stop: the arms differ by less than you care about, so ship the cheaper one.
+
+**Winner selection.** When the test already has a `WinnerVariantID`, `GetResults().RecommendedWinnerVariantID` returns it unchanged. Otherwise — and never for a `Killed` test — it (and auto-promotion) considers the active, **non-eliminated** arms only after every one reaches `MinSampleSizePerVariant`, and applies two rules in order:
+
+1. **Confidence rule** — the unique arm whose `BayesianProbBeatBest` is strictly highest *and* at least `ConfidenceThreshold` (default `0.95`). An exact tie at the top returns no winner.
+2. **Expected-loss rule** (only when `Configuration.ExpectedLossThreshold` is set) — the unique arm with the lowest `ExpectedLoss` that is `<= ExpectedLossThreshold`, ties broken by higher `P(best)`; an exact tie on both returns no winner. This stops tests whose arms are nearly equal: `P(best)` may hover near `0.6` forever, but once the cost of being wrong is below the threshold, picking either is safe.
 
 **Predictive priors.** When `Configuration.PredictiveModelID` is set and a scorer is registered, `CreateAndPartition` stores each arm's `PredictedScore` and derives weak `AlphaPrior` / `BetaPrior` (`DeriveBetaPriorsFromPredictedScore`, default strength of 10 pseudo-observations) so live traffic overrides the forecast quickly.
 
@@ -482,7 +503,17 @@ export async function RefreshHeroResults(contextUser: UserInfo, provider: IMetad
 
 ## Bandits, burn-in floors and guardrail kill-switches
 
-With `PartitionStrategy` set to `'Thompson Sampling'` or `'Upper Confidence Bound'`, the `BanditAllocator` module shifts traffic toward the better arm while it learns.
+With `PartitionStrategy` set to `'Thompson Sampling'` or `'Upper Confidence Bound'`, the `BanditAllocator` module shifts traffic toward the better arm while it learns. The `PartitionStrategy` column only has those two bandit values; set `Configuration.BanditAlgorithm` to choose any of the five algorithms on a bandit-strategy test (`ResolveBanditAlgorithm(strategy, configured)` returns the override, the strategy's own algorithm, or `null` for `Random`/`Stratified`, where it is ignored).
+
+| `BanditAlgorithm` | Online pick per subject | Persisted share (`ComputeBanditWeights`) | Tuning |
+|---|---|---|---|
+| `'Thompson Sampling'` | Fresh Beta posterior draw per arm, serve the best | Snapshot `P(best)` (re-simulated over survivors when any arm is eliminated) | — |
+| `'Top-Two Thompson Sampling'` | Draw a Thompson leader; with probability `TopTwoBeta` serve it, otherwise re-draw (up to 200 times) until a different arm wins and serve that challenger | Share of 2,000 seeded TTTS decisions | `TopTwoBeta` in `(0, 1)`, default `0.5` |
+| `'Upper Confidence Bound'` | Deterministic UCB1 argmax | Softmax of UCB1 scores | — |
+| `'Epsilon-Greedy'` | With probability ε a uniformly random non-leader, else the empirical leader | Leader(s) split `1 − ε`, the others split `ε` (uniform when all tie) | `Epsilon` in `[0, 1]`, default `0.10`; `EpsilonDecay >= 0` uses `ε / sqrt(1 + decay × totalExposures)` |
+| `'Softmax'` | Sample from the Boltzmann distribution over rates | `exp((r_i − r_max) / τ)` normalized (`Minimize` uses `−r`) | `SoftmaxTemperature > 0`, default `0.05` (a 5-point rate gap ≈ `e×` share ratio) |
+
+TTTS is the algorithm to choose when the goal is *identifying* the best arm quickly rather than maximizing reward during the test: plain Thompson Sampling nearly stops sampling the runner-up once the leader looks good, while TTTS keeps measuring it.
 
 ```mermaid
 flowchart TD
@@ -503,11 +534,100 @@ flowchart TD
 
 - **Only the `Primary` goal is optimized.** Guardrail and secondary goals never steer traffic. Without a `Primary` goal, configured `TrafficWeight` is used.
 - **Burn-in floor.** Until every active arm has `MinSampleSizePerVariant` exposures, under-sampled arms are served so no arm is starved before evidence exists. Live exposure counts are queried only when the latest snapshots are missing or have not cleared burn-in; if live counts show burn-in is already complete but no snapshot reflects it yet, new subjects are hashed by `TrafficWeight` until `ComputeSnapshots` runs.
-- **Exploration floor.** `BanditMinWeightFloor` guarantees each active arm a minimum share after burn-in, so a temporarily unlucky arm can recover.
+- **Exploration floor.** `MinWeightFloor` (legacy key `BanditMinWeightFloor`, default `0.05`) guarantees each active arm a minimum share after burn-in, so a temporarily unlucky arm can recover. It applies to every algorithm, online and in persisted weights. `0` is honoured and disables the floor entirely — useful with Epsilon-Greedy or Softmax, which explore on their own.
 - **Persisted weights are advisory.** `ComputeSnapshots` writes `ComputeBanditWeights` results to `SplitTestVariant.TrafficWeight` for dashboards; live serving draws from the latest snapshot counts directly.
 - **Assignments stay sticky.** A bandit only changes where *new* subjects go.
 
+### Bandit and decision configuration
+
+All keys live in `SplitTest.Configuration` (JSON — no schema change). Each key is read from the top level, falling back to `Configuration.Custom[key]`; `ParseSplitTestBanditConfig(rawConfiguration)` returns the typed `SplitTestBanditConfig`, omitting anything missing, mistyped, non-finite or out of range (a bad value never coerces into a different one, and a legal `0` is always kept).
+
+| Key | Range | Purpose |
+|---|---|---|
+| `BanditAlgorithm` | one of the five names above (exact match) | Bandit algorithm on a bandit-strategy test. |
+| `MinWeightFloor` (alias `BanditMinWeightFloor`) | `[0, 1]` | Per-arm exploration floor. |
+| `Epsilon` / `EpsilonDecay` | `[0, 1]` / `>= 0` | Epsilon-Greedy. |
+| `SoftmaxTemperature` | `> 0` | Softmax. |
+| `TopTwoBeta` | `(0, 1)` | Top-Two Thompson Sampling. |
+| `AutoEliminateThreshold` | `(0, 1)` | Per-arm elimination ε — see [Arm elimination](#arm-elimination-automatic-and-manual). |
+| `MinSampleSizeBeforeElimination` | `>= 0` | Exposures an arm needs before it can be auto-eliminated (default `MinSampleSizePerVariant`). |
+| `ProtectControlFromElimination` | boolean | Default `true`: the control arm is never auto-eliminated. |
+| `ExpectedLossThreshold` | `>= 0` | Enables the expected-loss winner rule. |
+| `RopeHalfWidth` | `> 0` | Enables `ProbInROPE` / `ProbInROPEVsControl` (conversion-rate units, so `0.005` = ±0.5 points). |
+
+```json
+{
+  "BanditAlgorithm": "Top-Two Thompson Sampling",
+  "TopTwoBeta": 0.5,
+  "MinWeightFloor": 0.02,
+  "AutoEliminateThreshold": 0.01,
+  "MinSampleSizeBeforeElimination": 500,
+  "ExpectedLossThreshold": 0.001,
+  "RopeHalfWidth": 0.005,
+  "AutoPromoteWinner": true
+}
+```
+
 **Guardrail kill-switch.** For each `Guardrail` goal with `GuardrailKillThreshold`, `EvaluateGuardrailBreaches` flags any non-holdout arm with enough exposures (`Configuration.Custom.MinSampleSize`, else `MinSampleSizePerVariant`) whose rate is above the threshold (`Direction: 'Minimize'`) or below it (`'Maximize'`). Set `Configuration.Custom.UseCredibleIntervalBound: true` to require the conservative credible bound to breach instead of the point estimate. Unless `AutoKillOnGuardrailBreach` is `false`, a breach on a `Running` test kills the **whole test** — `Status = 'Killed'` with a readable `KillReason`, not just the offending arm. Non-holdout subjects (new and existing) are then served control, existing holdout assignments stay in holdout, no exposures are recorded and no new winner is recommended. Lifecycle mutations (kill, weight updates, auto-promotion) re-read the test first and are skipped if an operator changed its status concurrently.
+
+---
+
+## Arm elimination: automatic and manual
+
+With many arms, a clearly losing arm wastes traffic. Arms can be removed from **new** traffic two ways, both without a schema change: elimination state lives as top-level keys on `SplitTestVariant.Configuration` (`Eliminated`, `EliminatedAt`, `EliminationReason`, `EliminationProbBeatBest`, `PreviousTrafficWeight`), alongside — never replacing — `Payload`, `TemplateID`, `Custom` and the rest. Read it with `ParseVariantEliminationInfo` / `IsVariantEliminated`; write it with `BuildEliminatedVariantConfiguration` / `BuildRestoredVariantConfiguration`.
+
+**Automatic: `P(best) < ε`.** When `AutoEliminateThreshold` is set, every `ComputeSnapshots` pass on a `Running` test — **any** `PartitionStrategy`, including `Random` and `Stratified` — calls `EvaluateEliminationCandidates`. An arm is eliminated (`EliminationReason: 'bayesian_prob_below_threshold'`) when all of these hold:
+
+- its primary-goal `BayesianProbBeatBest` is below the threshold;
+- it has at least `MinSampleSizeBeforeElimination` exposures (default `MinSampleSizePerVariant`);
+- it is not the control arm, unless `ProtectControlFromElimination` is `false`;
+- it is not the single best arm — and at least one active arm always survives.
+
+The test is re-read immediately before writing, so a concurrent pause wins. Eliminated arms get `TrafficWeight = 0` and their weight is redistributed proportionally across the survivors in one entity transaction; on bandit tests, the bandit pass then reallocates the survivors under the configured algorithm. `ComputeSnapshotsResult.EliminatedVariants` lists what was removed. Elimination is checked even during burn-in, and an eliminated arm no longer counts toward burn-in, so a dead arm can never hold the rest of the test hostage — the remaining arms can still reach a winner and auto-promote.
+
+**Manual: Drop / Restore.**
+
+```typescript
+import { UserInfo, IMetadataProvider } from '@memberjunction/core';
+import { SplitTestEngine } from '@memberjunction/split-tests';
+
+/** Stops sending new traffic to a variant the team has decided to abandon. */
+export async function DropHeroVariant(splitTestId: string, variantId: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<void> {
+    const result = await SplitTestEngine.Instance.DropSplitTestVariant(
+        { SplitTestID: splitTestId, VariantID: variantId },
+        { ContextUser: contextUser, Provider: provider },
+    );
+    // result.UpdatedWeights lists every TrafficWeight change, the dropped arm (now 0) included.
+}
+```
+
+`DropSplitTestVariant` marks the arm `EliminationReason: 'manual'`, records its latest primary-goal `P(best)` (or `null`) and its `PreviousTrafficWeight`, and redistributes its weight across the survivors. When every active weight is 0 (uniform hash allocation), it records the arm's *effective* uniform share (`100 / activeCount`) and the survivors split 100 evenly, so a later restore never starves it. It rejects holdout arms, arms already eliminated, and the last active arm. `RestoreSplitTestVariant` accepts any eliminated arm (auto or manual) and clears only the top-level elimination keys — `Custom` is never touched. Weights follow one shared policy (`PlanRestoreWeights`, mirrored line-for-line by the Web Studio dashboard):
+
+| Situation | Restored arm | Survivors |
+|---|---|---|
+| Survivors' weights sum to 0 | equal share of 100 | equal share of 100 |
+| `0 < PreviousTrafficWeight < activeTotal` | exactly `PreviousTrafficWeight` (a normal drop round-trips exactly) | share the rest proportionally |
+| `PreviousTrafficWeight >= activeTotal` | `[previous, ...survivors]` scaled to `activeTotal` | scaled with it (never starved to 0) |
+| No usable `PreviousTrafficWeight` | `activeTotal / (survivors + 1)` | share the rest proportionally |
+
+Every weight is allocated in whole `0.0001` units by largest remainder (`DistributeWeightBudget`): no weight is ever negative and the total is preserved exactly. Drop and Restore reload the test and every variant, validate, and save inside one entity transaction (the dashboard commits its writes through one transaction group and reverts every arm if the commit fails). Both throw a descriptive `Error` on invalid input — including a non-empty variant `Configuration` that is not a JSON object, which is never silently replaced.
+
+**Consistency rules.** Stopping and recommendation rules compare *full-precision* expected loss (`GoalStatisticsDetailedOutput.RawExpectedLossByVariant`) against `ExpectedLossThreshold`; the rounded `ExpectedLoss` is for display only. `GetResults` recomputes `BayesianProbBeatBest`, `ExpectedLoss` and `Decision` together against the *current* arm membership, so a snapshot taken before a drop or restore never mixes in. The auto-elimination → bandit → auto-promotion pass reloads the test and variants inside one transaction, recomputes the primary-goal statistics after any elimination, and skips the pass entirely when the arm set changed concurrently — it never promotes an eliminated arm. Group carryover with `MissingVariantFallback: 'control'` only falls back to a control that still receives traffic.
+
+**What elimination changes, and what it does not.**
+
+| Area | Effect |
+|---|---|
+| New assignments | Never routed to an eliminated arm — not by hash (`Random`/`Stratified`), not by any bandit algorithm, not by cross-channel carryover (an eliminated carryover target is treated as missing, so `MissingVariantFallback` applies). If corrupted state left every arm eliminated, the non-holdout arms are used rather than failing. |
+| Existing assignments | Unchanged. Assignments are sticky; subjects already on the arm keep it, and their data stays in the analysis. |
+| Statistics | Snapshots are still written for the arm; it is excluded from `P(best)`, `ExpectedLoss`, decision metrics, burn-in and winner selection. |
+| `GetResults` | `VariantResultsSummary.Eliminated`, `EliminationReason`, `EliminatedAt` and `EliminationProbBeatBest` are populated. |
+
+**Web Studio.** The Split Tests dashboard adds an **Expected loss** column, *Value remaining* and *ROPE* chips on the posterior card, an *Eliminated* / *Dropped* badge on removed arms, and — while a test is `Running` or `Paused` — **Drop** and **Restore** buttons that ask for confirmation before saving. These are human-only controls: the dashboard's agent context reports expected loss and elimination state but exposes no tool that can drop or restore an arm.
+
+![Web Studio Split Tests view for World Cheese Awards 2027 Entry Funnel 6-arm experiment showing the Expected loss column, Drop action buttons, Value remaining pill, 6-color cumulative conversion rate chart, and 6-arm posterior 95% credible intervals](./assets/web-studio-home-widgets/06-split-tests-bayesian-pruning.png)
+
+*Live **Web Studio → Split Tests** view (`1440×1316`, side-by-side chart layout) for `World Cheese Awards 2027 — Entry Funnel (6-Path Experiment)` showing per-arm **Expected loss** (`7.62%` down to `0.02%` for leading arm `B`), human-only **Drop** controls, the **Value remaining** (`0.00%`) and `p = 0.000` pills in the posterior card header, the 6-color cumulative conversion rate trend, and all six 95% credible intervals.*
 
 ---
 

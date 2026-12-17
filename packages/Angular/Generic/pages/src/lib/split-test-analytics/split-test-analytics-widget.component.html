@@ -53,7 +53,7 @@
               <span>Variants</span>
             </button>
           </h3>
-          <p class="st-card-subtitle">MJ: Split Test Variants · {{ Test.PartitionStrategy }} · {{ BurnInLabel }}</p>
+          <p class="st-card-subtitle" data-testid="st-variants-subtitle">MJ: Split Test Variants · {{ EffectiveStrategyLabel }} · {{ BurnInLabel }}</p>
         </div>
         <div class="st-card-actions">
           @if (EffectiveAnalytics.ExcludedMachineEventCount > 0) {
@@ -80,16 +80,28 @@
               <th scope="col" class="st-num">Lift vs {{ EffectiveAnalytics.ControlKey ?? 'A' }}</th>
               <th scope="col" class="st-num">95% credible interval</th>
               <th scope="col" class="st-num">P(best)</th>
+              <th scope="col" class="st-num" data-testid="st-expected-loss-header" title="Expected conversion rate lost if you pick this arm and it isn't actually best">Expected loss</th>
+              @if (CanManageVariants) {
+                <th scope="col" class="st-num">Actions</th>
+              }
             </tr>
           </thead>
           <tbody>
             @for (v of EffectiveAnalytics.Variants; track v.VariantID; let i = $index) {
-              <tr data-testid="st-variant-row" [class.st-row--winner]="IsRecommendedWinner(v)">
+              <tr data-testid="st-variant-row" [class.st-row--winner]="IsRecommendedWinner(v)" [class.st-row--eliminated]="v.Eliminated">
                 <td>
                   <div class="st-variant">
                     <span class="st-key" data-testid="st-key" [attr.data-series]="ColorIndexOf(v, i)" [attr.title]="v.VariantKey">{{ v.VariantKey }}</span>
                     <div class="st-variant-text">
-                      <span class="st-variant-name">{{ v.Name }}</span>
+                      <div class="st-variant-name-row">
+                        <span class="st-variant-name">{{ v.Name }}</span>
+                        @if (v.Eliminated) {
+                          <span class="st-arm-badge" data-testid="st-arm-badge"
+                            [class.st-arm-badge--auto]="v.EliminationReason === 'bayesian_prob_below_threshold'"
+                            [class.st-arm-badge--manual]="v.EliminationReason === 'manual'"
+                            [attr.title]="EliminationTooltip(v)">{{ v.EliminationReason === 'manual' ? 'Dropped' : 'Eliminated' }}</span>
+                        }
+                      </div>
                       <span class="st-variant-sub"><span class="st-variant-role" data-testid="st-variant-role">{{ v.IsControl ? 'Control' : v.IsHoldout ? 'Holdout' : 'Treatment' }}</span><span class="st-variant-subkey"> · key {{ v.VariantKey }}</span></span>
                     </div>
                   </div>
@@ -102,6 +114,18 @@
                 <td class="st-num" [class.st-pos]="(v.LiftVsControl ?? 0) > 0" [class.st-neg]="(v.LiftVsControl ?? 0) < 0">{{ v.IsControl ? '—' : Lift(v.LiftVsControl) }}</td>
                 <td class="st-num st-mono">[{{ Percent(v.CredibleLow, 1) }}, {{ Percent(v.CredibleHigh, 1) }}]</td>
                 <td class="st-num st-strong">{{ Percent(v.ProbBeatBest) }}</td>
+                <td class="st-num" data-testid="st-expected-loss">{{ v.Eliminated || v.IsHoldout ? '—' : Percent(v.ExpectedLoss, 2) }}</td>
+                @if (CanManageVariants) {
+                  <td class="st-num">
+                    @if (CanDropVariant(v)) {
+                      <button mjButton Variant="flat" Size="sm" type="button" data-testid="st-drop-variant" (click)="OnDropVariant(v.VariantID)">Drop</button>
+                    } @else if (CanRestoreVariant(v)) {
+                      <button mjButton Variant="flat" Size="sm" type="button" data-testid="st-restore-variant" (click)="OnRestoreVariant(v.VariantID)">Restore</button>
+                    } @else {
+                      <span class="st-muted">—</span>
+                    }
+                  </td>
+                }
               </tr>
             }
           </tbody>
@@ -187,7 +211,15 @@
               </h3>
               <p class="st-card-subtitle">Beta-Binomial posterior of each arm's conversion rate</p>
             </div>
-            <span class="st-pval" data-testid="st-pvalue">p = {{ EffectiveAnalytics.ChallengerPValue != null ? EffectiveAnalytics.ChallengerPValue.toFixed(3) : '—' }}</span>
+            <div class="st-posterior-meta">
+              <span class="st-pval" data-testid="st-pvalue">p = {{ EffectiveAnalytics.ChallengerPValue != null ? EffectiveAnalytics.ChallengerPValue.toFixed(3) : '—' }}</span>
+              @if (EffectiveAnalytics.ValueRemaining != null) {
+                <span class="st-pval" data-testid="st-value-remaining" title="95th percentile of relative improvement remaining if a competing arm beats the current leader">Value remaining {{ Percent(EffectiveAnalytics.ValueRemaining, 2) }}</span>
+              }
+              @if (EffectiveAnalytics.ProbInROPE != null) {
+                <span class="st-pval" data-testid="st-prob-rope" title="Posterior probability the top two arms fall within the configured Region of Practical Equivalence (ROPE)">ROPE {{ Percent(EffectiveAnalytics.ProbInROPE, 1) }}</span>
+              }
+            </div>
           </header>
           @if (!IsPanelCollapsed('interval')) {
           <div class="st-chart-wrap" #intervalChartContainer data-testid="st-panel-body-interval" [id]="PanelBodyId('interval')">
