@@ -21,6 +21,7 @@ import {
 } from '@memberjunction/predictive-studio-core';
 
 import { AgentReadScope, type AgentRowSet } from '../agent/agent-read-scope';
+import type { UnitRow } from '../prediction-unit/unit-row-reader';
 import { PredictiveStudioPipelineBuilder } from '../agent/pipeline-builder';
 import { BasePredictiveStudioAction } from './base-predictive-studio.action';
 export { DRAFT_PREDICTION_UNIT_DRIVER_CLASS } from './driver-classes';
@@ -161,7 +162,28 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
     if (finalProblems.length > 0) return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: finalProblems });
     const preview = await deps.ReadDevelopmentRows(draft);
     if (preview.Status !== 'read') return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: [preview.Reason] });
+    const late = await DraftPredictionUnitAction.CreatedAfterEveryDecisionProblem(names.Grain.Name, preview.Rows, deps);
+    if (late !== null) return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: [late] });
     return { Kind: 'draft', Draft: draft, DevelopmentRows: preview.Rows.length, HoldoutRowsExcluded: preview.HoldoutRowsExcluded, HoldoutRowsRead: 0 };
+  }
+
+  /**
+   * Why a draft cannot train when even the earliest-created record of its grain entity was created after the latest
+   * decision date of its development rows, or null. Training reads every feature as of each row's decision date, and a
+   * record created after that date reads as nothing recorded, so every feature column would be empty on every row and
+   * training would refuse only after the plan was approved (the MoreCheese M6 rebuild: Order Headers back-loaded at
+   * install, decided on their OrderDate). Refusing at the draft lets the Goal Analyst re-plan the unit while it still
+   * can. The creation day is read from `__mj_CreatedAt`; an entity without it, or a range that cannot be read, passes.
+   */
+  public static async CreatedAfterEveryDecisionProblem(grainEntity: string, rows: readonly UnitRow[], deps: DraftUnitDeps): Promise<string | null> {
+    if (!deps.ReadDateRange || rows.length === 0) return null;
+    const latestDecision = UtcDay.UtcDayIso(new Date(Math.max(...rows.map((r) => r.DecisionDate.getTime()))));
+    const created = await deps.ReadDateRange(grainEntity, '__mj_CreatedAt');
+    if (created === null || created.Earliest <= latestDecision) return null;
+    return `every ${grainEntity} record was created on or after ${created.Earliest}, after the latest decision date of the unit's ` +
+      `${rows.length} development rows (${latestDecision}), so as of each row's decision date nothing about it was recorded and every ` +
+      `feature would be empty. Keep the entity; draft a snapshot unit decided today (omit DecisionDateColumn, LabelWindowDays and ` +
+      `Censoring), or a decision date on or after ${created.Earliest}.`;
   }
 
   /**

@@ -209,6 +209,35 @@ describe('M1 rebuild: a decision-date column holding one day on every row dates 
   });
 });
 
+describe('M6 rebuild: a unit whose records were all created after its decision dates cannot train', () => {
+  // MoreCheese M6 fix verification: 15,420 of 15,429 Order Headers rows were back-loaded at install (2026-12-15),
+  // after their OrderDate-based decision days, so the as-of assembly read every feature as created-after-decision and
+  // training refused empty-feature-column only after the plan was approved. The draft refuses first, naming the repair.
+  const datesBy = (created: { Earliest: string; Latest: string }) => vi.fn(async (_entity: string, column: string) =>
+    column === '__mj_CreatedAt' ? created : { Earliest: '2024-01-01', Latest: '2026-01-01' });
+
+  it('refuses a dated draft when the earliest record was created after the latest decision date, naming the snapshot repair', async () => {
+    const dates = datesBy({ Earliest: '2026-12-15', Latest: '2026-12-15' });
+    const out = await DraftPredictionUnitAction.Draft(target(VALID_PROPOSAL), { ...unitDeps(), Today: NOW, ReadDateRange: dates });
+    expect(dates).toHaveBeenCalledWith('Years', '__mj_CreatedAt');
+    expect(out.Kind).toBe('refused');
+    const problem = out.Kind === 'refused' && out.Refusal.kind === 'draft-invalid' ? out.Refusal.problems.join(' ') : '';
+    expect(problem).toContain('every Years record was created on or after 2026-12-15, after the latest decision date');
+    expect(problem).toContain('draft a snapshot unit decided today (omit DecisionDateColumn, LabelWindowDays and Censoring), or a decision date on or after 2026-12-15.');
+  });
+
+  it('drafts when some record was created on or before the latest decision date', async () => {
+    const out = await DraftPredictionUnitAction.Draft(target(VALID_PROPOSAL), { ...unitDeps(), Today: NOW, ReadDateRange: datesBy({ Earliest: '2020-01-01', Latest: '2026-12-15' }) });
+    expect(out.Kind === 'refused' ? out.Refusal : out.Kind).toBe('draft');
+  });
+
+  it('passes when the creation range cannot be read', async () => {
+    const dates = vi.fn(async (_entity: string, column: string) => (column === '__mj_CreatedAt' ? null : { Earliest: '2024-01-01', Latest: '2026-01-01' }));
+    const out = await DraftPredictionUnitAction.Draft(target(VALID_PROPOSAL), { ...unitDeps(), Today: NOW, ReadDateRange: dates });
+    expect(out.Kind === 'refused' ? out.Refusal : out.Kind).toBe('draft');
+  });
+});
+
 describe('A3 attack 6 (Action half): a valid draft previews development rows only', () => {
   it('returns the validated UnitDraft carrying the named censoring rule, with HoldoutRowsRead = 0', async () => {
     const out = await DraftPredictionUnitAction.Draft(target(VALID_PROPOSAL), unitDeps());
