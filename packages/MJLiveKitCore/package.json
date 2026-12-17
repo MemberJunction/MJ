@@ -1,0 +1,56 @@
+{
+  "name": "@memberjunction/mj-livekit-core",
+  "version": "6.3.0-edge.5",
+  "description": "Framework-agnostic L0 runtime binding LiveKit rooms to MemberJunction's RealtimeBridge GraphQL surface: token minting, agent room session lifecycle, roster merging, agent catalog resolution, recording controls, and turn-taking state polling. Zero Angular and zero DOM dependencies.",
+  "type": "module",
+  "mjUILayer": "runtime",
+  "sideEffects": false,
+  "license": "BUSL-1.1",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "/dist",
+    "README.md"
+  ],
+  "scripts": {
+    "clean": "rimraf dist",
+    "build": "tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:types": "tsc --noEmit"
+  },
+  "keywords": [
+    "memberjunction",
+    "livekit",
+    "realtime",
+    "realtime-bridge",
+    "graphql",
+    "agents",
+    "l0"
+  ],
+  "author": "MemberJunction.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  },
+  "dependencies": {
+    "@memberjunction/ai-engine-base": "6.3.0-edge.5",
+    "@memberjunction/core": "6.3.0-edge.5",
+    "@memberjunction/core-entities": "6.3.0-edge.5",
+    "@memberjunction/global": "6.3.0-edge.5",
+    "@memberjunction/graphql-dataprovider": "6.3.0-edge.5",
+    "@memberjunction/livekit-room-core": "6.3.0-edge.5",
+    "rxjs": "^7.8.2"
+  },
+  "devDependencies": {
+    "rimraf": "^5.0.10",
+    "typescript": "5.9.3",
+    "vitest": "^4.0.18"
+  }
+}

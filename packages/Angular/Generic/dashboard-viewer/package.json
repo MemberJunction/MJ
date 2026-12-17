@@ -39,6 +39,7 @@
     "golden-layout": "^2.6.0"
   },
   "dependencies": {
+    "@memberjunction/dashboards-core": "6.3.0-edge.5",
     "@memberjunction/ng-ui-components": "6.3.0-edge.5",
     "@memberjunction/ui-primitives-core": "6.3.0-edge.5",
     "@memberjunction/core": "6.3.0-edge.5",
