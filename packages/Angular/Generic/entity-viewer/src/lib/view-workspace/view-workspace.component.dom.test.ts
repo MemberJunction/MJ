@@ -89,6 +89,8 @@ describe('ViewWorkspaceComponent (DOM)', () => {
   });
 
   it('pages only permitted saved views and rejects switching while drafts or saves are pending', async () => {
+    // Prevent the selector's asynchronous engine refresh replacing these controlled access lists.
+    vi.spyOn(ViewSelectorComponent.prototype, 'LoadViews').mockResolvedValue(undefined);
     const entity = makeEntity();
     const fixture = renderComponentFixture(ViewWorkspaceComponent, {
       imports: [EntityViewerModule], inputs: { Entity: entity, Provider: createFakeProvider() }
@@ -126,7 +128,8 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     expect((await select.Execute({ view: item(1).id })).Success).toBe(false);
     expect(change).not.toHaveBeenCalled();
     workspace.IsSavingView = false;
-    expect((await select.Execute({ view: item(1).id })).Success).toBe(true);
+    expect(select.Available?.()).toBe(true);
+    expect(await select.Execute({ view: item(1).id })).toEqual({ Success: true });
     expect(change).toHaveBeenCalledOnce();
   });
 

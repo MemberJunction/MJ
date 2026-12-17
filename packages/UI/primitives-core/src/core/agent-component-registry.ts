@@ -7,14 +7,14 @@ import type {
 interface Entry {
     Definition: AgentComponentDefinition;
     Scope: AgentComponentScope;
-    ID: string;
+    Token: string;
     Identity?: string;
-    ParentID?: string;
+    ParentToken?: string;
 }
 
 interface Target {
     Entry: Entry;
-    ID: string;
+    Token: string;
     Parent?: Target;
 }
 
@@ -35,9 +35,9 @@ export class AgentComponentRegistry {
     constructor(private readonly scopeID: string, private readonly policy: AgentComponentPolicy = {}) {}
 
     public Register(definition: AgentComponentDefinition, scope: AgentComponentScope): AgentComponentHandle {
-        const entry: Entry = { Definition: definition, Scope: scope, ID: '' };
+        const entry: Entry = { Definition: definition, Scope: scope, Token: '' };
         const handle: AgentComponentHandle = {
-            get ID() { return entry.ID; },
+            get ID() { return entry.Token; },
             Dispose: () => { this.entries.delete(handle); },
         };
         this.entries.set(handle, entry);
@@ -46,7 +46,7 @@ export class AgentComponentRegistry {
 
     /** Also useful on detach/reattach when the host reuses the same widget instances. */
     public Invalidate(): void {
-        for (const entry of this.entries.values()) entry.ID = '';
+        for (const entry of this.entries.values()) entry.Token = '';
     }
 
     public async Dispatch(request: AgentComponentRequest, readOnly = false): Promise<AgentActionResult> {
@@ -100,7 +100,7 @@ export class AgentComponentRegistry {
             const target = this.resolve(entry);
             return target && this.summary(target);
         } catch {
-            entry.ID = '';
+            entry.Token = '';
             return;
         }
     }
@@ -108,8 +108,8 @@ export class AgentComponentRegistry {
     private summary(target: Target): AgentState {
         const def = target.Entry.Definition;
         return {
-            ID: target.ID, Type: def.Type, Label: def.Label(),
-            ...(target.Parent ? { ParentID: target.Parent.ID } : {}),
+            ID: target.Token, Type: def.Type, Label: def.Label(),
+            ...(target.Parent ? { ParentID: target.Parent.Token } : {}),
         };
     }
 
@@ -125,12 +125,12 @@ export class AgentComponentRegistry {
         return { Name: action.Name, Description: action.Description, Parameters: parameters, Effect: action.Effect ?? 'navigate' };
     }
 
-    private lookup(id: string): Target | undefined {
-        if (!id) return;
+    private lookup(token: string): Target | undefined {
+        if (!token) return;
         for (const entry of this.entries.values()) {
-            if (entry.ID !== id) continue;
+            if (entry.Token !== token) continue;
             const current = this.resolve(entry);
-            return current?.ID === id ? current : undefined;
+            return current?.Token === token ? current : undefined;
         }
         return;
     }
@@ -138,7 +138,7 @@ export class AgentComponentRegistry {
     private resolve(entry: Entry, visited = new Set<Entry>()): Target | undefined {
         const def = entry.Definition;
         if (visited.has(entry) || !entry.Scope.Active() || def.Enabled?.() === false || this.policy.CanInspect?.(def.Type) === false) {
-            entry.ID = '';
+            entry.Token = '';
             return;
         }
         visited.add(entry);
@@ -146,16 +146,16 @@ export class AgentComponentRegistry {
         const parentEntry = owner && this.entries.get(owner);
         const Parent = parentEntry && this.resolve(parentEntry, visited);
         if (owner && !Parent) {
-            entry.ID = '';
+            entry.Token = '';
             return;
         }
         const identity = def.Identity?.();
-        if (!entry.ID || entry.Identity !== identity || entry.ParentID !== Parent?.ID) {
-            entry.ID = this.scopeID + '-' + (++this.serial).toString(36);
+        if (!entry.Token || entry.Identity !== identity || entry.ParentToken !== Parent?.Token) {
+            entry.Token = this.scopeID + '-' + (++this.serial).toString(36);
             entry.Identity = identity;
-            entry.ParentID = Parent?.ID;
+            entry.ParentToken = Parent?.Token;
         }
-        return { Entry: entry, ID: entry.ID, Parent };
+        return { Entry: entry, Token: entry.Token, Parent };
     }
 
     private available(target: Target, readOnly: boolean): AgentComponentAction[] {
@@ -182,8 +182,8 @@ export class AgentComponentRegistry {
         if (!action || matches.length !== 1) return ComponentFailure('Action unavailable or ambiguous.');
         if (!ValidateAgentArguments(action, args)) return ComponentFailure('Invalid action parameters. Request capabilities.');
         if (this.requiresGrant(action)) {
-            if (!await this.policy.AuthorizeChange?.(target.ID, action, args)) return ComponentFailure('Permission denied.');
-            const current = this.lookup(target.ID);
+            if (!await this.policy.AuthorizeChange?.(target.Token, action, args)) return ComponentFailure('Permission denied.');
+            const current = this.lookup(target.Token);
             if (!current) return stale();
             const approved = this.available(current, readOnly).filter(a => a.Name === name);
             const fresh = approved[0];
@@ -197,7 +197,7 @@ export class AgentComponentRegistry {
         const result = await action.Execute(args);
         // Navigation can legitimately remove the caller. Never forward a late read from another context.
         if (action.Effect === 'read') {
-            const current = this.lookup(target.ID);
+            const current = this.lookup(target.Token);
             if (!current || !this.available(current, true).some(a => a.Name === action.Name)) return stale();
         }
         return result;

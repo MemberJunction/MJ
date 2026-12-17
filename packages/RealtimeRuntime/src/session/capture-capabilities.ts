@@ -31,8 +31,9 @@ const idle: CaptureCapability = {
     Offered: false, BlockedBy: 'session', VisibleToAgent: false, Delivery: 'off', FramesSent: 0, LastFrameAtMs: null,
 };
 
-/** Allow five missed samples, and at least five seconds of scheduling jitter. */
+/** Tolerate five missed samples to avoid mistaking irregular low-rate capture for a stalled source. */
 const MISSED_FRAMES = 5;
+// Even fast sources get five seconds for browser scheduling jitter and the first frame.
 const MIN_STALL_MS = 5000;
 
 /** One clock per continuous source. Pausing or changing selection requires fresh evidence on resume. */
