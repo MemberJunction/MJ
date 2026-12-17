@@ -28,6 +28,7 @@ function row(overrides: Partial<ScopedNotificationConfigRow>): ScopedNotificatio
     InApp: null,
     Email: null,
     SMS: null,
+    Messaging: null,
     IsLocked: false,
     Priority: 0,
     Status: 'Active',
@@ -39,6 +40,11 @@ const resolver = new ScopedNotificationConfigResolver();
 const recipient = { userId: USER, roleIds: [ROLE_UI, ROLE_DEV] };
 
 describe('ScopedNotificationConfigResolver', () => {
+  it('decides the Messaging channel (chat app direct messages) like the other channels', () => {
+    const rows = [row({ Messaging: 'Allow' }), row({ PrimaryScopeRecordID: ROLE_UI, Messaging: 'Deny', IsLocked: true })];
+    expect(resolver.Resolve(rows, TYPE, undefined, recipient).messaging).toEqual({ value: 'Deny', lockedOff: true });
+  });
+
   it('says nothing when no row is in scope, so the type default stands', () => {
     const r = resolver.Resolve([row({ NotificationTypeID: OTHER_TYPE, Email: 'Deny' })], TYPE, undefined, recipient);
     expect(r.email).toEqual({ value: null, lockedOff: false });

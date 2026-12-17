@@ -7,9 +7,9 @@ import {
     type DisplayCaptureResult,
     type ILocalMediaController,
     LocalMediaController,
-    RequestDisplayCapture,
 } from '@memberjunction/ai-realtime-client/media';
 import { RealtimeAudioRecorder } from './realtime-audio-recorder';
+import { RequestBrowserShare } from './realtime-tab-capture';
 
 /**
  * The browser's implementation of the realtime runtime's media seam.
@@ -42,7 +42,7 @@ export class BrowserRealtimeMediaHost implements IRealtimeMediaHost {
      * this page where the browser can narrow a capture to it.
      */
     public RequestDisplayCapture(options?: DisplayCaptureOptions): Promise<DisplayCaptureResult> {
-        return RequestDisplayCapture(options);
+        return RequestBrowserShare(options);
     }
 
     /**

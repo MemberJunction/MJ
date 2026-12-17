@@ -587,6 +587,16 @@
       "reason": "Nullable reference; cleared so the row survives without the entity."
     },
     {
+      "table": "Meeting",
+      "column": "SourceEntityID",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable polymorphic provenance reference; cleared with SourceRecordID so the meeting survives without the entity.",
+      "alsoNull": [
+        "SourceRecordID"
+      ]
+    },
+    {
       "table": "MetadataOverride",
       "column": "EntityID",
       "nullable": true,
@@ -832,6 +842,13 @@
       "nullable": true,
       "action": "delete",
       "reason": "Nulling the scope would widen a scoped notification setting to global, and CK_ScopedNotificationConfig_PrimaryScope rejects a record scope without its entity."
+    },
+    {
+      "table": "ScopedNotificationTarget",
+      "column": "PrimaryScopeEntityID",
+      "nullable": true,
+      "action": "delete",
+      "reason": "Nulling the scope would widen a scoped notification target to global, and CK_ScopedNotificationTarget_PrimaryScope rejects a record scope without its entity."
     },
     {
       "table": "ScopedPromptConfig",

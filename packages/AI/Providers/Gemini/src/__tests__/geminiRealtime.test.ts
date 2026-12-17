@@ -98,6 +98,33 @@ class ClientDirectTestable extends GeminiRealtime {
 }
 
 describe('GeminiRealtime client-direct (CreateClientSession)', () => {
+    it.each(['minimal', 'low', 'medium', 'high'])('mints Gemini Live 1 with legal tools and history at %s thinking', async (level) => {
+        const driver = new ClientDirectTestable('k');
+        const { minted, warnings } = await mintWithWarnings(driver, makeParams({
+            Model: 'gemini-live-1',
+            Tools: [{ Name: 'lookup', Description: 'Look something up', ParametersSchema: { type: 'object' } }],
+            Config: { reasoning: { Level: level }, toolBehavior: 'BLOCKING', historyConfig: {}, history_config: {} },
+        }));
+        const minimal = level === 'minimal';
+        expect(warnings.some((warning) => warning.includes('NON_BLOCKING'))).toBe(!minimal);
+        expect(driver.MintParams?.config?.liveConnectConstraints?.model).toBe('gemini-live-1');
+        expect(minted.SessionConfig).toMatchObject({
+            model: 'gemini-live-1',
+            userOnlyHistory: true,
+            idleSignal: minimal ? 'turnComplete' : 'interactionStatus',
+            supportsBlocking: minimal,
+            supportsScheduling: minimal,
+            supportsInboundVideo: true,
+            maxInboundVideoRate: 1,
+            config: {
+                thinkingConfig: { thinkingLevel: level.toUpperCase() },
+                tools: [{ functionDeclarations: [{ name: 'lookup', behavior: minimal ? 'BLOCKING' : 'NON_BLOCKING' }] }],
+            },
+        });
+        expect(minted.SessionConfig.config).not.toHaveProperty('historyConfig');
+        expect(minted.SessionConfig.config).not.toHaveProperty('history_config');
+    });
+
     it('advertises client-direct support', () => {
         expect(new ClientDirectTestable('k').SupportsClientDirect).toBe(true);
     });
@@ -539,6 +566,24 @@ describe('GeminiRealtime', () => {
             driver.Fake.Emit({ usageMetadata: { promptTokenCount: 120, responseTokenCount: 45 } } as LiveServerMessage);
 
             expect(usages).toEqual([{ InputTokens: 120, OutputTokens: 45 }]);
+        });
+
+        it('keeps implicit cache hits and cached audio within the reported prompt total', () => {
+            const usages: RealtimeUsage[] = [];
+            session.OnUsage((usage) => usages.push(usage));
+            driver.Fake.Emit({
+                usageMetadata: {
+                    promptTokenCount: 120,
+                    promptTokensDetails: [{ modality: MediaModality.AUDIO, tokenCount: 90 }],
+                    cachedContentTokenCount: 50,
+                    cacheTokensDetails: [{ modality: MediaModality.AUDIO, tokenCount: 40 }],
+                },
+            } as LiveServerMessage);
+            expect(usages).toEqual([{
+                InputTokens: 120,
+                OutputTokens: 0,
+                InputTokenDetails: { AudioTokens: 90, CachedTokens: 50, CachedAudioTokens: 40 },
+            }]);
         });
 
         it('reports the response split by modality as OutputTokenDetails, beside the prompt split', () => {
@@ -1410,6 +1455,15 @@ describe('per-model Live legality', () => {
             expect(session.Capabilities?.FullDuplex).toBe(false);
         });
 
+        it('keeps Live 1 turn-based despite proactive audio and preserves Gemini 4 Live behavior', async () => {
+            for (const model of ['gemini-live-1', 'gemini-4-live']) {
+                const session = await new TestGeminiRealtime('k').StartSession(makeParams({ Model: model }));
+                expect(ResolveGeminiLiveProfile(model).ProactiveAudioAlwaysOn).toBe(true);
+                expect(session.Capabilities?.FullDuplex).toBe(model === 'gemini-4-live');
+                await session.Close();
+            }
+        });
+
         it('reports a 3.8 session in MEETING mode as turn-based: its activity detection is off, so the bridge drives turns', async () => {
             const session = await new TestGeminiRealtime('k').StartSession(
                 makeParams({ Model: 'gemini-3.8-live', Config: { disableAutoResponse: true } })
@@ -2132,6 +2186,58 @@ describe('Gemini 4 Live: the session follows its thinking level', () => {
         const shallow = await new TestGeminiRealtime('k').StartSession(makeParams({ Model: 'gemini-4-live' }));
         expect(deep.Capabilities?.SupportsAsynchronousReasoning).toBe(true);
         expect(shallow.Capabilities?.SupportsAsynchronousReasoning).toBe(false);
+    });
+});
+
+describe('Gemini Live 1 transcript boundaries', () => {
+    async function listen(model = 'gemini-live-1') {
+        const driver = new TestGeminiRealtime('k');
+        const session = await driver.StartSession(makeParams({ Model: model, Config: { reasoning: { Level: 'low' } } }));
+        const events: RealtimeTranscript[] = [];
+        session.OnTranscript((event) => events.push(event));
+        return { session, emit: driver.Fake.Emit, events, finals: () => events.filter((event) => event.IsFinal) };
+    }
+
+    it('finalizes both speakers once when a tool call and speech boundaries arrive without finished flags', async () => {
+        const { session, emit, finals } = await listen();
+        emit({ serverContent: { inputTranscription: { text: 'Weather in' } } } as LiveServerMessage);
+        emit({ serverContent: { inputTranscription: { text: ' Seattle?' } } } as LiveServerMessage);
+        emit({ toolCall: { functionCalls: [{ id: 'c1', name: 'get_weather', args: {} }] } } as LiveServerMessage);
+        expect(finals()).toEqual([{ Role: 'user', Text: 'Weather in Seattle?', IsFinal: true }]);
+        await session.SendToolResult('c1', '{"weather":"sunny"}');
+        emit({ serverContent: { outputTranscription: { text: 'It is' } } } as LiveServerMessage);
+        emit({ serverContent: { outputTranscription: { text: ' sunny.' } } } as LiveServerMessage);
+        emit({ serverContent: { turnComplete: true, interactionStatus: 'IN_PROGRESS' } } as LiveServerMessage);
+        expect(finals()[1]).toEqual({ Role: 'assistant', Text: 'It is sunny.', IsFinal: true });
+        emit({ serverContent: { turnComplete: true, interactionStatus: 'IDLE' } } as LiveServerMessage);
+        await session.Close();
+        expect(finals()).toHaveLength(2);
+    });
+
+    it('preserves deltas and emits complete finals once with explicit finishes, interruption and close', async () => {
+        const { session, emit, events, finals } = await listen();
+        emit({ serverContent: { inputTranscription: { text: 'Hi' } } } as LiveServerMessage);
+        emit({ serverContent: { inputTranscription: { text: 'Hi there', finished: true } } } as LiveServerMessage);
+        emit({ serverContent: { outputTranscription: { text: 'Hello' } } } as LiveServerMessage);
+        emit({ serverContent: { outputTranscription: { text: '!', finished: true } } } as LiveServerMessage);
+        emit({ serverContent: { outputTranscription: { finished: true }, interrupted: true } } as LiveServerMessage);
+        emit({ serverContent: { inputTranscription: { text: 'Goodbye' } } } as LiveServerMessage);
+        await session.Close();
+        expect(events[0]).toEqual({ Role: 'user', Text: 'Hi', IsFinal: false });
+        expect(finals()).toEqual([
+            { Role: 'user', Text: 'Hi there', IsFinal: true },
+            { Role: 'assistant', Text: 'Hello!', IsFinal: true },
+            { Role: 'user', Text: 'Goodbye', IsFinal: true },
+        ]);
+    });
+
+    it('keeps legacy Bidi sessions on provider-supplied transcript finishes', async () => {
+        const { session, emit, finals } = await listen('gemini-4-live');
+        emit({ serverContent: { inputTranscription: { text: 'Hello' } } } as LiveServerMessage);
+        emit({ serverContent: { outputTranscription: { text: 'Hi!' } } } as LiveServerMessage);
+        emit({ serverContent: { turnComplete: true, interactionStatus: 'IDLE' } } as LiveServerMessage);
+        await session.Close();
+        expect(finals()).toEqual([]);
     });
 });
 

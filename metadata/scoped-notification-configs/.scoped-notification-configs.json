@@ -14,6 +14,7 @@
       "InApp": "Deny",
       "Email": "Deny",
       "SMS": "Deny",
+      "Messaging": "Deny",
       "IsLocked": true,
       "Priority": 0,
       "Status": "Active"

@@ -87,6 +87,7 @@ describe('PublicClientIdentityResolver', () => {
         const resolver = new PublicClientIdentityResolver({
             TrustedProxyCIDRs: ['10.0.0.0/8', '172.16.0.0/12'],
             TrustedProxyCount: 1,
+            TrustCloudflareHeaders: true,
         });
 
         const identity = resolver.Resolve({
@@ -132,6 +133,21 @@ describe('PublicClientIdentityResolver', () => {
         const cfIdentity = cloudflareResolver.Resolve(spoofedReq);
         expect(cfIdentity.ClientIp).toBe('9.9.9.9');
         expect(cfIdentity.ResolvedFromProxy).toBe(true);
+    });
+
+    it('ignores spoofed CF-IPCountry when TrustCloudflareHeaders is false so CloudFront/Vercel geo headers remain authoritative', () => {
+        const nonCloudflareResolver = new PublicClientIdentityResolver({
+            TrustedProxyCIDRs: ['10.0.0.0/8'],
+            TrustCloudflareHeaders: false,
+        });
+        const identity = nonCloudflareResolver.Resolve({
+            headers: {
+                'cf-ipcountry': 'US',
+                'cloudfront-viewer-country': 'DE',
+            },
+            socket: { remoteAddress: '10.1.2.99' },
+        });
+        expect(identity.CountryCode).toBe('DE');
     });
 
     it('extracts allowlisted UTMs, click IDs, cookies, and hidden fields into PublicTrackingContext', () => {
@@ -616,5 +632,73 @@ describe('PublicEdgeGuard (CORS, CSP frame-ancestors, body cap, bot filter, rate
         expect(deniedRoutePreflight.StatusCode).toBe(403);
         expect(deniedRoutePreflight.ErrorCode).toBe('cors_origin_denied');
         expect(deniedRoutePreflight.Headers['Access-Control-Allow-Origin']).toBeUndefined();
+    });
+
+    it('invokes lazy ResolveProvider only on PublicEndpointResolver cache miss and skips it on warm cache hits and unkeyed OPTIONS preflights', async () => {
+        const providerMarker = { Entities: [] } as Parameters<PublicEndpointResolver['ResolveByPublicKey']>[1] extends { Provider?: infer P } ? NonNullable<P> : never;
+        const resolveProvider = vi.fn(async () => providerMarker);
+        const receivedProviders: Array<unknown> = [];
+        const resolver = new PublicEndpointResolver({
+            CacheTtlMs: 30_000,
+            LoadByPublicKey: async (key, opts): Promise<PublicEndpointRowProjection | null> => {
+                receivedProviders.push(opts?.Provider);
+                if (key !== 'pk_live_lazy_001') {
+                    return null;
+                }
+                return {
+                    ID: 'ep-lazy-001',
+                    PublicKey: 'pk_live_lazy_001',
+                    Slug: null,
+                    ResourceType: 'Page',
+                    ResourceTypeDetails: null,
+                    ResourceEntityID: '',
+                    ResourceRecordID: '',
+                    Status: 'Active',
+                    AllowAnyOrigin: false,
+                    AllowedOrigins: JSON.stringify(['https://app.example.com']),
+                    AllowedFrameDomains: null,
+                    RequireTurnstile: false,
+                    Configuration: null,
+                };
+            },
+        });
+        const lazyGuard = new PublicEdgeGuard({
+            EndpointResolver: resolver,
+            RateLimiter: new InMemoryPublicRateLimiter(),
+            PreflightAllowedOrigins: ['https://app.example.com'],
+        });
+
+        // Unkeyed OPTIONS preflight never calls ResolveProvider
+        const unkeyed = await lazyGuard.EvaluateRequest(
+            {
+                method: 'OPTIONS',
+                headers: {
+                    origin: 'https://app.example.com',
+                    'access-control-request-headers': 'content-type, x-mj-public-key',
+                },
+                socket: { remoteAddress: '198.51.100.42' },
+            },
+            { ResolveProvider: resolveProvider },
+        );
+        expect(unkeyed.Allowed).toBe(true);
+        expect(unkeyed.StatusCode).toBe(204);
+        expect(resolveProvider).toHaveBeenCalledTimes(0);
+
+        // Cold cache miss calls ResolveProvider once and forwards it to LoadByPublicKey
+        const cold = await lazyGuard.EvaluateRequest(
+            makeReq({ headers: { origin: 'https://app.example.com', 'x-mj-public-key': 'pk_live_lazy_001' } }),
+            { ResolveProvider: resolveProvider, SkipWriteBotChecks: true },
+        );
+        expect(cold.Allowed).toBe(true);
+        expect(resolveProvider).toHaveBeenCalledTimes(1);
+        expect(receivedProviders).toEqual([providerMarker]);
+
+        // Warm cache hit never invokes ResolveProvider again
+        const warm = await lazyGuard.EvaluateRequest(
+            makeReq({ headers: { origin: 'https://app.example.com', 'x-mj-public-key': 'pk_live_lazy_001' } }),
+            { ResolveProvider: resolveProvider, SkipWriteBotChecks: true },
+        );
+        expect(warm.Allowed).toBe(true);
+        expect(resolveProvider).toHaveBeenCalledTimes(1);
     });
 });

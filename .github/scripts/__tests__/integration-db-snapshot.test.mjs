@@ -150,7 +150,7 @@ function runBash(script, { cwd, env = {}, pathPrefix } = {}) {
 // ── changes: the `migrations` and `vectors` path filters ─────────────────────────────────────
 
 /** Run the shipped "Check changed paths" step as a pull_request with `changed` as the PR diff. */
-function runChangesFilter(changed) {
+function runChangesFilter(changed, parents = 'merge base head', failDiff = false) {
     const step = stepBlock(jobBlock('changes'), 'Check changed paths');
     const script = runScript(step)
         .replaceAll('${{ github.event_name }}', 'pull_request')
@@ -161,12 +161,18 @@ function runChangesFilter(changed) {
     mkdirSync(bin);
     const changedFile = join(bin, 'changed.txt');
     writeFileSync(changedFile, changed.join('\n') + '\n');
-    // Stub git: `fetch` succeeds, `diff --name-only` prints the PR's changed files.
     writeExecutable(
         join(bin, 'git'),
-        `#!/usr/bin/env bash\ncase "$1" in\n  fetch) exit 0 ;;\n  diff) cat '${changedFile}' ;;\n  *) exit 2 ;;\nesac\n`,
+        `#!/usr/bin/env bash
+case "$*" in
+  'rev-list --parents -n 1 HEAD') echo '${parents}' ;;
+  'diff --name-only --no-renames HEAD^1 HEAD') ${failDiff ? 'exit 1' : `cat '${changedFile}'`} ;;
+  *) exit 2 ;;
+esac
+`,
     );
-    const res = runBash(script, { env: { PR_BASE_REF: 'next' }, pathPrefix: bin });
+    const env = { GITHUB_SHA: 'merge', PR_BASE_SHA: 'base', PR_HEAD_SHA: 'head' };
+    const res = runBash(script, { env, pathPrefix: bin });
     expect(res.status, res.stderr).toBe(0);
     return res.outputs;
 }
@@ -190,6 +196,36 @@ const VECTOR_WRITE_PATHS = [
 const fileUnder = (p) => (/\.[a-z]+$/.test(p) ? p : `${p}/x.ts`);
 
 describe('changes job — migrations and vectors path filters', () => {
+    it.each(['push', 'schedule', 'workflow_dispatch'])('decides %s without a checkout', (event) => {
+        const job = jobBlock('changes');
+        expect(stepIfLine(stepBlock(job, 'Checkout repo'))).toBe("github.event_name == 'pull_request'");
+        const run = (name) => runBash(runScript(stepBlock(job, name))
+            .replaceAll('${{ github.event_name }}', event)
+            .replaceAll('${{ inputs.release }}', '')
+            .replaceAll('${{ steps.filter.outputs.uncertain }}', ''));
+        expect(run('Check changed paths').outputs).toMatchObject({
+            codegen: 'true', cachestack: 'false', migrations: 'false', vectors: 'false',
+            pg: { push: 'skip', schedule: 'regressions', workflow_dispatch: 'gate' }[event],
+        });
+        expect(run('Select integration tier').outputs.integration).toBe('true');
+    });
+
+    it.each(['merge base', 'merge base other', 'merge other head', 'merge base head extra', 'diff failure'])(
+        'runs all gates without fingerprint reuse for %s', (shape) => {
+            const output = shape === 'diff failure' ? runChangesFilter([], undefined, true) : runChangesFilter([], shape);
+            expect(output).toEqual({
+                uncertain: 'true', exercise_shared: 'true', codegen: 'true', cachestack: 'true',
+                migrations: 'true', vectors: 'true', pg: 'gate',
+            });
+            const job = jobBlock('changes');
+            expect(stepIfLine(stepBlock(job, 'Fingerprint the PR changes'))).toContain("steps.filter.outputs.uncertain != 'true'");
+            const tier = runScript(stepBlock(job, 'Select integration tier'))
+                .replaceAll('${{ github.event_name }}', 'pull_request')
+                .replaceAll('${{ steps.filter.outputs.uncertain }}', output.uncertain);
+            expect(runBash(tier).outputs.integration).toBe('true');
+        },
+    );
+
     it('flips `migrations` for migrations/ and metadata/ changes only', () => {
         expect(runChangesFilter(['migrations/v6/V202611240000__v6.3.x__Add_Thing.sql']).migrations).toBe('true');
         expect(runChangesFilter(['metadata/scheduled-jobs/.entity-vector-sync-job.json']).migrations).toBe('true');
@@ -627,7 +663,7 @@ describe('integration.yml — snapshot wiring', () => {
         const saveStep = stepBlock(block, 'Save the provisioned-DB snapshot');
         const saveIf = stepIfLine(saveStep);
         expect(saveIf).toMatch(
-            /^\(github\.event_name == 'push' \|\| github\.event_name == 'schedule'\) && steps\.db\.outputs\.cache-hit != 'true' && steps\.dbsnapshot\.outcome == 'success'$/,
+            /^\(github\.event_name == 'push' \|\| github\.event_name == 'schedule'\) && steps\.db\.outputs\.cache-hit != 'true' && steps\.dbsnapshot\.outcome == 'success' && matrix\.worker == 'client'$/,
         );
         expect(saveIf).not.toMatch(/pull_request|workflow_dispatch/);
         expect(saveStep).toContain('key: ${{ steps.db.outputs.save-key }}');

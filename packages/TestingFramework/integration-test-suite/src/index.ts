@@ -359,6 +359,7 @@ export * from './checks/notetaker-security.checks';
 export * from './checks/notetaker-live-call-agent.checks';
 export * from './checks/inbound-comms-log-security.checks';
 export * from './checks/messaging-adapters.checks';
+export * from './checks/messaging-apps.checks';
 export * from './checks/user-views-platform.checks';
 export * from './checks/lists-and-views-graphql.checks';
 export * from './checks/ai-config-vendor-ranking.checks';

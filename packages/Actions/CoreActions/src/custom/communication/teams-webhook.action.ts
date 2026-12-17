@@ -5,7 +5,7 @@ import { HttpPost } from "@memberjunction/network-utils";
 import { JSONParamHelper } from "../utilities/json-param-helper";
 
 /**
- * Action that sends messages to Microsoft Teams via incoming webhooks
+ * Action that sends messages to Microsoft Teams channels via Workflows webhooks
  * 
  * @example
  * ```typescript
@@ -14,7 +14,7 @@ import { JSONParamHelper } from "../utilities/json-param-helper";
  *   ActionName: 'Teams Webhook',
  *   Params: [{
  *     Name: 'WebhookURL',
- *     Value: 'https://company.webhook.office.com/webhookb2/...'
+ *     Value: 'https://<env>.environment.api.powerplatform.com/powerautomate/automations/direct/workflows/...'
  *   }, {
  *     Name: 'Message',
  *     Value: 'Build completed successfully!'
@@ -72,14 +72,15 @@ import { JSONParamHelper } from "../utilities/json-param-helper";
  * ```
  */
 /**
- * True when the URL is an https Teams incoming webhook: host `webhook.office.com` or a subdomain
- * of it. Compares the parsed hostname, so the domain appearing in a path or query does not count.
+ * True when the URL is an https Teams Workflows webhook: a host under
+ * `environment.api.powerplatform.com`. Compares the parsed hostname, so the domain appearing in a
+ * path or query does not count.
  */
 export function IsTeamsWebhookUrl(url: string): boolean {
     try {
         const parsed = new URL(url);
         const host = parsed.hostname.toLowerCase();
-        return parsed.protocol === 'https:' && (host === 'webhook.office.com' || host.endsWith('.webhook.office.com'));
+        return parsed.protocol === 'https:' && host.endsWith('.environment.api.powerplatform.com');
     } catch {
         return false;
     }
@@ -92,14 +93,14 @@ export class TeamsWebhookAction extends BaseAction {
      * Sends messages to Microsoft Teams via webhook
      * 
      * @param params - The action parameters containing:
-     *   - WebhookURL: Teams incoming webhook URL (required)
+     *   - WebhookURL: Teams Workflows webhook URL (required)
      *   - Message: Plain text message (required if no Card)
      *   - Card: Adaptive Card JSON (optional, overrides other formatting)
      *   - Title: Card title (optional)
      *   - ThemeColor: Hex color for card accent (optional, e.g., '0076D7')
      *   - Summary: Card summary (optional)
      *   - Sections: Array of MessageCard sections (optional)
-     *   - PotentialAction: Array of actions for the card (optional)
+     *   - PotentialAction: Array of actions for the card (optional; Workflows does not render MessageCard buttons)
      * 
      * @returns Success confirmation
      */
@@ -195,41 +196,29 @@ export class TeamsWebhookAction extends BaseAction {
                 ThrowOnError: false // Handle all status codes
             });
 
-            // Check response
-            if (response.Status === 200) {
-                // Success response from Teams is "1"
-                const isSuccess = response.Data === 1 || response.Data === "1";
-                
-                if (isSuccess) {
-                    // Add output parameters
-                    params.Params.push({
-                        Name: 'TeamsResponse',
-                        Type: 'Output',
-                        Value: response.Data
-                    });
+            // Workflows replies 202 Accepted (empty body) once the run is queued
+            if (response.Status === 200 || response.Status === 202) {
+                params.Params.push({
+                    Name: 'TeamsResponse',
+                    Type: 'Output',
+                    Value: response.Data
+                });
 
-                    params.Params.push({
-                        Name: 'MessageSent',
-                        Type: 'Output',
-                        Value: payload
-                    });
+                params.Params.push({
+                    Name: 'MessageSent',
+                    Type: 'Output',
+                    Value: payload
+                });
 
-                    return {
-                        Success: true,
-                        ResultCode: "MESSAGE_SENT",
-                        Message: JSON.stringify({
-                            message: "Teams message sent successfully",
-                            response: response.Data,
-                            payload: payload
-                        }, null, 2)
-                    };
-                } else {
-                    return {
-                        Success: false,
-                        Message: `Teams webhook returned unexpected response: ${response.Data}`,
-                        ResultCode: "UNEXPECTED_RESPONSE"
-                    };
-                }
+                return {
+                    Success: true,
+                    ResultCode: "MESSAGE_SENT",
+                    Message: JSON.stringify({
+                        message: "Teams message sent successfully",
+                        response: response.Data,
+                        payload: payload
+                    }, null, 2)
+                };
             } else if (response.Status === 400) {
                 // Bad request - usually malformed payload
                 return {

@@ -60,18 +60,29 @@ export class FlowPaletteComponent {
     );
   }
 
-  /** Converts a hex color to rgba with the given opacity for background tinting */
-  GetBgColor(hexColor: string | undefined, opacity: number): string {
-    if (!hexColor) return 'transparent';
-    // Handle standard 6-digit hex colors
-    const match = hexColor.match(/^#?([0-9a-fA-F]{6})$/);
+  /**
+   * A translucent tint of an accent colour for the icon chip background.
+   *
+   * Hex accents keep their exact rgba tint. Anything else — in particular a semantic token such as
+   * `var(--mj-brand-primary)` that domain step presets supply — is mixed with transparent via
+   * `color-mix()`, so the tint follows the theme (light / dark) instead of freezing one value.
+   */
+  GetBgColor(color: string | undefined, opacity: number): string {
+    if (!color) return 'transparent';
+    const match = color.match(/^#?([0-9a-fA-F]{6})$/);
     if (match) {
       const r = parseInt(match[1].substring(0, 2), 16);
       const g = parseInt(match[1].substring(2, 4), 16);
       const b = parseInt(match[1].substring(4, 6), 16);
       return `rgba(${r}, ${g}, ${b}, ${opacity})`;
     }
-    // Fallback: return the color as-is with opacity via CSS
-    return hexColor;
+    const percent = Math.round(Math.min(Math.max(opacity, 0), 1) * 100);
+    return `color-mix(in srgb, ${color} ${percent}%, transparent)`;
+  }
+
+  /** The tooltip for an entry: what it is (when described) and both ways to add it. */
+  GetItemTitle(nodeType: FlowNodeTypeConfig): string {
+    const gestures = `Click to add a ${nodeType.Label}, or drag it onto the canvas`;
+    return nodeType.Description ? `${nodeType.Description}\n${gestures}` : gestures;
   }
 }

@@ -10,9 +10,10 @@
  * @module @memberjunction/livekit-room-core
  */
 
-import { ScreenSharePresets, Track, type LocalParticipant } from 'livekit-client';
+import { ScreenSharePresets, Track, type TrackPublication, type TrackPublishOptions } from 'livekit-client';
 import type {
   DisplayCapture,
+  DisplayCaptureContentHint,
   DisplayCaptureOptions,
   DisplayCaptureResult,
   DisplayCaptureSurface,
@@ -63,6 +64,12 @@ interface ActiveShare {
   StopWatching: () => void;
 }
 
+/** Minimal participant track-publishing contract required by {@link LiveKitScreenShare}. */
+export interface LiveKitScreenShareParticipant {
+  publishTrack(track: MediaStreamTrack, options?: TrackPublishOptions): Promise<TrackPublication | undefined | void>;
+  unpublishTrack(track: MediaStreamTrack): Promise<TrackPublication | undefined | void>;
+}
+
 /**
  * One room connection's screen share: at most one at a time. {@link Stop} also cancels a start still waiting for the
  * picker or the publish, so a share the user stopped, or a room they left, never goes out.
@@ -92,7 +99,7 @@ export class LiveKitScreenShare {
    * starting, it does nothing. Call it from the user's click: the picker needs one, and it is reached with no wait.
    */
   public async Start(
-    participant: LocalParticipant,
+    participant: LiveKitScreenShareParticipant,
     request?: DisplayCaptureSurface | DisplayCaptureOptions
   ): Promise<ScreenShareStartOutcome> {
     if (this.share || this.starting) {
@@ -100,19 +107,20 @@ export class LiveKitScreenShare {
     }
     this.starting = true;
     const generation = this.generation;
+    const options = ToDisplayCaptureOptions(request);
     try {
-      const result = await this.requestShare(ToDisplayCaptureOptions(request));
+      const result = await this.requestShare(options);
       if (result.Status !== 'started') {
         return result.Status === 'failed' ? { Status: 'failed', Message: result.Message } : { Status: 'none' };
       }
-      return await this.publish(participant, result.Capture, generation);
+      return await this.publish(participant, result.Capture, generation, options.ContentHint);
     } finally {
       this.starting = false;
     }
   }
 
   /** Stops the share: unpublished and the capture released; a start under way is cancelled. Safe when not sharing. */
-  public async Stop(participant: LocalParticipant | null): Promise<void> {
+  public async Stop(participant: LiveKitScreenShareParticipant | null): Promise<void> {
     this.generation++;
     const share = this.share;
     this.share = null;
@@ -123,6 +131,9 @@ export class LiveKitScreenShare {
     try {
       await participant?.unpublishTrack(share.Capture.Track);
     } finally {
+      if (share.Capture.AudioTrack) {
+        await participant?.unpublishTrack(share.Capture.AudioTrack).catch(() => undefined);
+      }
       share.Capture.Stop();
     }
   }
@@ -132,19 +143,35 @@ export class LiveKitScreenShare {
    * open releases it unpublished; one that came while it was publishing, or a share the browser ended meanwhile (LiveKit
    * saw no end of a track that had already ended), withdraws it.
    */
-  private async publish(participant: LocalParticipant, capture: DisplayCapture, generation: number): Promise<ScreenShareStartOutcome> {
+  private async publish(
+    participant: LiveKitScreenShareParticipant,
+    capture: DisplayCapture,
+    generation: number,
+    requestedContentHint?: DisplayCaptureContentHint
+  ): Promise<ScreenShareStartOutcome> {
     if (generation !== this.generation) {
       capture.Stop();
       return { Status: 'none' };
     }
+    const hint = capture.ContentHint ?? requestedContentHint;
+    if (hint && 'contentHint' in capture.Track) {
+      capture.Track.contentHint = hint;
+    }
     await CapScreenShareTrack(capture.Track);
     try {
       await participant.publishTrack(capture.Track, { source: Track.Source.ScreenShare });
+      if (capture.AudioTrack) {
+        await participant.publishTrack(capture.AudioTrack, { source: Track.Source.ScreenShareAudio });
+      }
     } catch (err) {
+      await participant.unpublishTrack(capture.Track).catch(() => undefined);
       capture.Stop();
       throw err;
     }
     if (generation !== this.generation || capture.Track.readyState === 'ended') {
+      if (capture.AudioTrack) {
+        await participant.unpublishTrack(capture.AudioTrack).catch(() => undefined);
+      }
       await participant.unpublishTrack(capture.Track).finally(() => capture.Stop());
       return { Status: 'none' };
     }

@@ -292,11 +292,12 @@ async function checkLvg1MultiEntityViewsAndCache(ctx: IntegrationCheckContext): 
             'LVG1: UserViewEngine.GetViewsForEntity missing AI Models view',
         );
 
-        // Delete one view and confirm UserViewEngine reflects the deletion
+        // Delete resets the entity, so check the engine against the original saved ID.
+        const usersViewId = usersView.ID;
         Assert(await usersView.Delete(), `LVG1: deleting Users view failed: ${usersView.LatestResult?.CompleteMessage ?? ''}`);
         createdViewIds.pop();
         await UserViewEngine.Instance.Config(true, ctx.User, provider);
-        Assert(UserViewEngine.Instance.GetViewById(usersView.ID) === undefined, 'LVG1: deleted Users view still present in UserViewEngine');
+        Assert(UserViewEngine.Instance.GetViewById(usersViewId) === undefined, 'LVG1: deleted Users view still present in UserViewEngine');
     } finally {
         for (const id of createdViewIds) {
             await deleteEntityRecordSafe(provider, 'MJ: User Views', id, ctx.User);

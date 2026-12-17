@@ -1,4 +1,5 @@
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type { ExternalConsentBridgeDecision } from './BaseCommunicationConsentBridge';
 import type {
   MJCommunicationActivityEntity,
   MJCommunicationEndpointEntity,
@@ -9,6 +10,47 @@ import type {
   MJCommunicationSendingDomainEntity,
   MJCommunicationSuppressionEntity,
 } from '@memberjunction/core-entities';
+
+// ---------------------------------------------------------------------------
+// Strongly-typed JSON & record payload shapes (no any / unknown)
+// ---------------------------------------------------------------------------
+
+/**
+ * JSON primitive value supported inside communication correlation, metadata, and structured agent payloads.
+ */
+export type CommunicationJsonPrimitive = string | number | boolean | null;
+
+/**
+ * Recursive JSON value supported inside communication correlation, metadata, and structured agent payloads.
+ */
+export type CommunicationJsonValue =
+  | CommunicationJsonPrimitive
+  | CommunicationJsonObject
+  | CommunicationJsonArray;
+
+/**
+ * Strongly-typed JSON object map used for correlation metadata, bridge metadata, and structured payloads.
+ */
+export type CommunicationJsonObject = {
+  [key: string]: CommunicationJsonValue | undefined;
+};
+
+/**
+ * Strongly-typed JSON array used inside correlation metadata and structured payloads.
+ */
+export type CommunicationJsonArray = CommunicationJsonValue[];
+
+/**
+ * Field value carried in a database row projection returned by `RunView` for audience dispatch.
+ */
+export type CommunicationRecordFieldValue = CommunicationJsonValue | Date | Uint8Array | undefined;
+
+/**
+ * Strongly-typed record projection map returned by `RunView` for audience dispatch.
+ */
+export type CommunicationRecordData = {
+  [key: string]: CommunicationRecordFieldValue;
+};
 
 // ---------------------------------------------------------------------------
 // Entity-derived value-list unions (never hand-copied)
@@ -137,6 +179,23 @@ export interface PrincipalRecordRef {
 }
 
 /**
+ * Structured machine-readable payload dispatched alongside (or instead of) human content
+ * when targeting an AI Agent endpoint (`MJCommunicationEndpointEntity.EndpointKind === 'Agent'`).
+ */
+export interface StructuredAgentPayload {
+  /** Optional schema URI or MIME type describing {@link Data} (for example JSON-LD / A2A schema URI). */
+  Schema?: string;
+  /** Target agent protocol hint derived from `MJ: Communication Endpoints`.`AgentProtocol`. */
+  Protocol?: MJCommunicationEndpointEntity['AgentProtocol'];
+  /** Optional semantic action/intent name for the receiving agent. */
+  Action?: string;
+  /** Structured machine-readable payload object. */
+  Data: CommunicationJsonObject;
+  /** Optional correlation metadata attached to the structured agent envelope. */
+  CorrelationData?: CommunicationJsonObject;
+}
+
+/**
  * The content of one message. Every field is optional so the same shape serves as the shared
  * payload and as a per-recipient override.
  */
@@ -160,6 +219,11 @@ export interface MessagePayload {
    * `List-Unsubscribe-Post` are overwritten whenever the gate requires the one-click header.
    */
   Headers?: Record<string, string>;
+  /**
+   * Optional structured payload for AI Agent endpoints (`EndpointKind = 'Agent'`). Dispatched in
+   * dual format alongside human HTML/text content (or standalone on structured agent protocols).
+   */
+  AgentPayload?: StructuredAgentPayload;
 }
 
 /**
@@ -327,9 +391,8 @@ export interface RecipientSendTarget {
    */
   PayloadOverride?: Partial<MessagePayload>;
   /**
-   * Per-recipient caller data. Carried on the type and through `comms.render` batches, but the
-   * dispatcher does not currently persist it; only `SendingEnvelope.CorrelationData` reaches the
-   * log.
+   * Per-recipient caller data. Merged on top of `SendingEnvelope.CorrelationData` (per-recipient
+   * keys take precedence) and persisted as JSON on each recipient's `MJ: Communication Logs` row.
    */
   CorrelationData?: Record<string, unknown>;
 }
@@ -613,6 +676,11 @@ export interface ComplianceAuditSnapshot {
    * preference overrode an earlier unsubscribe-all suppression.
    */
   OverrideApplied?: string;
+  /**
+   * External consent decisions returned by ClassFactory-registered `BaseCommunicationConsentBridge`
+   * subclasses evaluated during this compliance check.
+   */
+  ExternalBridgeDecisions?: ExternalConsentBridgeDecision[];
 }
 
 /** The gate's decision for one recipient. */
@@ -634,6 +702,22 @@ export interface ComplianceGateResult {
   Obligations: ComplianceObligations;
   /** The inputs behind the decision. */
   AuditSnapshot: ComplianceAuditSnapshot;
+}
+
+/**
+ * External consent-bridge opt-in state propagated into compliance rule drivers when a
+ * ClassFactory-registered `BaseCommunicationConsentBridge` satisfies opt-in consent
+ * (either with no local preference row or with a strictly newer `ConsentAt` than a stale
+ * local `'Opted Out'` or `'Pending'` row).
+ *
+ * Intentionally omits `OptInMethod` and `ConsentText` so `RequireDoubleOptIn` and
+ * `ConsentEvidence` continue to fail closed unless explicitly proven.
+ */
+export interface ExternalOptInConsent {
+  /** `true` when an applicable external consent bridge satisfied opt-in consent. */
+  Satisfied: boolean;
+  /** Latest valid `ConsentAt` timestamp reported by the qualifying external bridge, when supplied. */
+  ConsentAt?: Date;
 }
 
 /** Everything a compliance rule driver may read about one recipient of one send. */
@@ -660,6 +744,21 @@ export interface ComplianceEvalContext {
    * global one. Absent when the principal has never chosen.
    */
   PrincipalPreference?: MJCommunicationPrincipalPreferenceEntity;
+  /**
+   * Owning human or organization principal represented by an AI Agent endpoint
+   * (`Endpoint.EndpointKind === 'Agent'`), used to inherit owner suppressions and opt-outs.
+   */
+  OwnerPrincipal?: PrincipalRecordRef;
+  /**
+   * The owning principal's preference row for an AI Agent endpoint, used to inherit opt-outs
+   * and pending double opt-in state from the owner principal.
+   */
+  OwnerPrincipalPreference?: MJCommunicationPrincipalPreferenceEntity;
+  /**
+   * Qualifying external consent-bridge opt-in state propagated by `ComplianceGate` when no local
+   * `'Opted In'` row governs the send.
+   */
+  ExternalOptIn?: ExternalOptInConsent;
   /** Attributes resolved for the principal. */
   PrincipalAttributes?: PrincipalAttributes;
   /**

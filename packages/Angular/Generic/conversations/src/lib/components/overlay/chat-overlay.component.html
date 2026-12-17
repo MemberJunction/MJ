@@ -1,6 +1,40 @@
 @if (IsVisible) {
-    <!-- Floating Button (collapsed state, not hidden) -->
-    @if (State === 'collapsed' && !IsHidden) {
+    @let onCall = RealtimeSession.Active$ | async;
+    @if (State === 'collapsed' && onCall) {
+        @let controlling = (TabControl.State$ | async)?.Enabled;
+        <div #callPill class="chat-overlay-live-call" data-mj-tab-control-exclude
+             [class.chat-overlay-live-call--controlling]="controlling"
+             [style.--call-header]="TopBoundaryPx + 'px'"
+             [style.--call-top]="(CallPosition?.Top ?? LiveCallTopPx) + 'px'"
+             [style.--call-left]="CallPosition ? CallPosition.Left + 'px' : null">
+            <button #grip type="button" class="chat-overlay-live-call-grip"
+                    aria-label="Move live call with arrow keys"
+                    title="Drag to move or use arrow keys"
+                    (pointerdown)="StartCallDrag($event, callPill, grip)"
+                    (pointermove)="MoveCallDrag($event, callPill)"
+                    (pointerup)="EndCallDrag($event)"
+                    (pointercancel)="EndCallDrag($event)"
+                    (lostpointercapture)="EndCallDrag($event)"
+                    (keydown)="MoveCallByKey($event, callPill)">
+                <i class="fa-solid fa-grip-vertical" aria-hidden="true"></i>
+            </button>
+            <button type="button" class="chat-overlay-live-call-expand"
+                    aria-label="Expand live call"
+                    title="Expand floating call panel"
+                    (click)="OpenLiveCall()">
+                <i class="fa-solid fa-phone-volume" aria-hidden="true"></i>
+                Live call
+                <span class="chat-overlay-live-call-time" aria-hidden="true">{{ CallElapsed$ | async }}</span>
+                <span class="chat-overlay-live-call-action">
+                    Expand <i class="fa-solid fa-expand" aria-hidden="true"></i>
+                </span>
+            </button>
+            @if (controlling) {
+                <button type="button" class="chat-overlay-stop-control"
+                        (click)="TabControl.Revoke()">Stop control</button>
+            }
+        </div>
+    } @else if (State === 'collapsed' && !IsHidden) {
         <div class="chat-overlay-bubble"
              [class.is-pressed]="IsBubblePressed"
              [class.is-dragging]="IsBubbleDragging"
@@ -22,12 +56,7 @@
                 <i class="fa-solid fa-times" aria-hidden="true"></i>
             </button>
         </div>
-    }
-
-    <!-- Collapsed sliver — flush with the right edge when the bubble is hidden.
-         Click opens the chat directly; closing returns to the bubble (not the
-         sliver). To re-enter hidden mode the user clicks the × pill again. -->
-    @if (State === 'collapsed' && IsHidden) {
+    } @else if (State === 'collapsed' && IsHidden) {
         <button type="button"
                 class="chat-overlay-sliver"
                 title="Open chat"
@@ -43,6 +72,7 @@
 
     <!-- Expanded / Maximized Chat Panel -->
     @if (State === 'expanded' || State === 'maximized') {
+        @let callId = onCall ? RealtimeSession.ActiveConversationId : null;
         <div class="chat-overlay-panel"
              [class.maximized]="State === 'maximized'"
              [style.width.px]="State === 'maximized' ? null : PanelWidth"
@@ -72,7 +102,7 @@
                         (click)="StartNewConversation()">
                         <i class="fa-solid fa-plus"></i>
                     </button>
-                    @if (ConversationId) {
+                    @if (callId || ConversationId) {
                         <button
                             class="chat-overlay-header-btn"
                             title="Open in full chat workspace"
@@ -89,8 +119,9 @@
                     <button
                         class="chat-overlay-header-btn"
                         title="Minimize"
+                        aria-label="Minimize"
                         (click)="Collapse()">
-                        <i class="fa-solid fa-minus"></i>
+                        <i class="fa-solid fa-minus" aria-hidden="true"></i>
                     </button>
                 </div>
             </div>
@@ -198,9 +229,9 @@
                     [Provider]="Provider"
                     [environmentId]="EnvironmentId"
                     [currentUser]="CurrentUser"
-                    [conversationId]="ConversationId"
-                    [conversation]="Conversation"
-                    [isNewConversation]="IsNewConversation"
+                    [conversationId]="callId ?? ConversationId"
+                    [conversation]="callId ? null : Conversation"
+                    [isNewConversation]="!callId && IsNewConversation"
                     [pendingMessage]="PendingMessage"
                     [pendingAttachments]="PendingAttachments"
                     [pendingMessageConversationId]="PendingMessageConversationId"

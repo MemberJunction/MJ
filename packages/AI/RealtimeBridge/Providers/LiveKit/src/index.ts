@@ -1,7 +1,9 @@
 export * from './livekit-sdk';
+export * from './fake-livekit-sdk';
 export * from './livekit-native-sdk';
 export * from './livekit-meeting-controls';
 export * from './livekit-bridge';
+export * from './topic-registry';
 export * from './register-native';
 
 import { LoadLiveKitBridge } from './livekit-bridge';

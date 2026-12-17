@@ -1752,7 +1752,7 @@ export class ConversationListComponent implements OnInit, OnDestroy {
     if (this.homeConversationService.IsHomeConversationForAgent(conversation.ID, targetAgentId)) {
       return null;
     }
-    const agent = AIEngineBase.Instance.Agents?.find((a) => UUIDsEqual(a.ID, targetAgentId));
+    const agent = AIEngineBase.Instance?.ReadableAgents?.find((a) => UUIDsEqual(a.ID, targetAgentId));
     return {
       AgentID: agent?.ID ?? targetAgentId,
       AgentName: agent?.Name?.trim() || 'Agent',
