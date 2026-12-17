@@ -63,15 +63,16 @@ function versionsForPage(versions: ProviderRow[], filter: string | undefined): P
 /** A page double whose failed save reports only the message the publisher reads. */
 type FailingPageRow = Partial<Omit<MJPageEntity, 'LatestResult'>> & { LatestResult: { CompleteMessage: string } };
 
-type ProviderRow = Partial<MJPageEntity> | Partial<MJPageVersionEntity> | FailingPageRow | { ID: string };
+type ProviderRow = Partial<MJPageEntity> | Partial<MJPageVersionEntity> | FailingPageRow | { ID: string; Code?: string; DisplayName?: string; Category?: string; Icon?: string | null; IslandKind?: string; IslandScriptPath?: string | null; CustomElementTag?: string | null; PropsSchemaJSON?: string | null; DefaultPropsJSON?: string | null; Status?: string };
 
-function createProvider(options: { ActionInstalled?: boolean; ActionLookupFails?: boolean; ActionRows?: ProviderRow[]; CanRunActions?: boolean; Pages?: ProviderRow[]; Versions?: ProviderRow[] } = {}) {
+function createProvider(options: { ActionInstalled?: boolean; ActionLookupFails?: boolean; ActionRows?: ProviderRow[]; CanRunActions?: boolean; Pages?: ProviderRow[]; Versions?: ProviderRow[]; WidgetTypes?: ProviderRow[] } = {}) {
     const provider = CreateFakeProvider<ProviderRow>({
         runViewResults: (params: RunViewParams) => {
             switch (params.EntityName) {
                 case 'MJ: Pages': return options.Pages ?? PAGES;
                 case 'MJ: Page Versions': return versionsForPage(options.Versions ?? VERSIONS, typeof params.ExtraFilter === 'string' ? params.ExtraFilter : undefined);
                 case 'MJ: Actions': return options.ActionRows ?? (options.ActionInstalled === false ? [] : [{ ID: ACTION_ID }]);
+                case 'MJ: Page Widget Types': return options.WidgetTypes ?? [];
                 default: return [];
             }
         },
@@ -725,5 +726,62 @@ describe('PagesResourceComponent — R3: publication settlement, action lookup r
         expect(ws.PreviewVariantKey).toBeNull();
         expect(nav.UpdateTabQueryParams).toHaveBeenCalledWith('tab-1', { page: PAGE_ID, variant: null }, expect.anything());
         expect(nav.UpdateTabQueryParams).toHaveBeenCalledWith('tab-1', { panel: 'compose' }, expect.anything());
+    });
+});
+
+describe('PagesResourceComponent — MJ: Page Widget Types loading (DOM)', () => {
+    beforeEach(() => {
+        vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockImplementation(() => undefined);
+        vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+        vi.spyOn(UserInfoEngine.Instance, 'SetSetting').mockImplementation(async () => true);
+        vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({ CreateSimpleNotification: vi.fn() } as Partial<MJNotificationService> as MJNotificationService);
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('loads active MJ: Page Widget Types via RunView and passes them to the block editor palette and live preview', async () => {
+        const widgetRow: ProviderRow = {
+            ID: 'W0000000-0000-4000-8000-000000000001',
+            Code: 'event-registration',
+            DisplayName: 'Event Registration',
+            Category: 'conversion',
+            Icon: 'fa-solid fa-calendar-check',
+            IslandKind: 'form',
+            IslandScriptPath: '/islands/events/register.js',
+            CustomElementTag: 'mj-event-registration',
+            PropsSchemaJSON: JSON.stringify({ EventID: { Kind: 'string', Label: 'Event ID', Required: true } }),
+            DefaultPropsJSON: JSON.stringify({ EventID: 'evt-1' }),
+            Status: 'Active',
+        };
+        const versionWithWidget: Partial<MJPageVersionEntity> = {
+            ID: VERSION_ID,
+            PageID: PAGE_ID,
+            VersionNumber: 1,
+            Status: 'Draft',
+            Title: 'Spring Gala',
+            MetaDescription: null,
+            PinnedBrandKitVersionID: null,
+            PublishedAt: null,
+            SpecJSON: JSON.stringify({
+                SchemaVersion: 1,
+                Blocks: [{ ID: 'reg-1', Type: 'event-registration', Props: { EventID: 'evt-1' } }],
+            }),
+        };
+        const provider = createProvider({ Versions: [versionWithWidget], WidgetTypes: [widgetRow] });
+        const { fixture } = await render({ page: PAGE_ID }, provider);
+        const element = fixture.nativeElement as HTMLElement;
+
+        const paletteItem = element.querySelector('[data-block-type="event-registration"]');
+        expect(paletteItem).not.toBeNull();
+        expect(paletteItem?.querySelector('i')?.className).toContain('fa-calendar-check');
+
+        const iframe = element.querySelector('[data-testid="pw-preview-frame"]') as HTMLIFrameElement | null;
+        expect(iframe).not.toBeNull();
+        const srcdoc = iframe?.getAttribute('srcdoc') ?? '';
+        expect(srcdoc).toContain('data-island-kind="form"');
+        expect(srcdoc).toContain('data-island-src="/islands/events/register.js"');
+        expect(srcdoc).toContain('data-island-component="mj-event-registration"');
     });
 });

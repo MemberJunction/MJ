@@ -82,6 +82,7 @@ import {
   SerializeRowsColumnar,
   COLUMNAR_OMITTED_SENTINEL,
 } from './generic/columnarWireFormat.js';
+import { MetadataDatasetMemo } from './resolvers/metadataDatasetMemo.js';
 import { requireSystemUserDirective, publicDirective } from './directives/index.js';
 import { ApplyDirectivesToOwnedSchema } from './directives/builtIn.js';
 import { ApplyImpersonationRefusalGuards, ApplyScopeLimitedPrincipalGuards } from './auth/scopeLimitedAccess.js';
@@ -119,6 +120,7 @@ import { InMemoryLocalStorageProvider, LocalCacheManager, StartupManager, Teleme
 import { getSystemUser, validateAuthProvidersRegistered } from './auth/index.js';
 import { GetAPIKeyEngine } from '@memberjunction/api-keys';
 import { ActionEngineServer } from '@memberjunction/actions';
+import { LoadEntityActionEngineAtStartup } from './entityActionEngineStartup.js';
 import { CreateAdhocSQLAuthorizer } from './resolvers/AdhocQueryResolver.js';
 import { CacheManagerConfigFromSettings, CreateSharedCacheFromEnvironment, PublishEntityInvalidationToPeers, StartEngineSweeper, StartMetadataSweep, StartUserCacheChecks, WarmupLeaseMsFromSettings, WireEntityInvalidationFanOut, WirePushStatusFanOut, WireSharedCacheEvents, WrapSharedCacheWithL1 } from './sharedCache.js';
 import { PubSubManager } from './generic/PubSubManager.js';
@@ -975,6 +977,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     armRLSStampingCensusOnServerProvider(provider);
     auditUnscopedProtectedQueriesAtStartup(provider);
     await verifyRLSEnforcementRuntimeHealthAtStartup(provider);
+    await LoadEntityActionEngineAtStartup(UserCache.Instance.GetSystemUser(), provider);
     void ProbeRecordAccessGrantDriftAtStartup(provider, startupUser);
 
     // Both provider sources have now had their turn — config/env at module load, metadata via
@@ -1212,6 +1215,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
       armRLSStampingCensusOnServerProvider(installedSqlServerProvider);
       auditUnscopedProtectedQueriesAtStartup(installedSqlServerProvider);
       await verifyRLSEnforcementRuntimeHealthAtStartup(installedSqlServerProvider);
+      await LoadEntityActionEngineAtStartup(UserCache.Instance.GetSystemUser(), installedSqlServerProvider);
       void ProbeRecordAccessGrantDriftAtStartup(installedSqlServerProvider, ResolveServerPrincipal('SQL Server grant drift probe'));
     }
 
@@ -1551,6 +1555,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   RegisterRSUProgressBridge();
 
   ConfigureColumnarMemo(configInfo.cacheSettings?.columnarMemoMB);
+  MetadataDatasetMemo.Instance.Configure(configInfo.cacheSettings?.metadataDatasetMemoMB);
 
   // Hand the resolver its allowlist before anything can publish. It cannot read configInfo itself:
   // config.ts loads and validates at module scope, so importing it there would pull full config

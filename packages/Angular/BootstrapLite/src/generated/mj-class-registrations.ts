@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (640 classes)
+// @memberjunction/core-entities (641 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -494,6 +494,7 @@ import {
     MJPageDomainEntity,
     MJPageEntity,
     MJPageVersionEntity,
+    MJPageWidgetTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
@@ -1309,6 +1310,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJPageDomainEntity,
     MJPageEntity,
     MJPageVersionEntity,
+    MJPageWidgetTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
@@ -1439,11 +1441,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJUserApplicationEntityEntity,
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
-    MJUserConnectedAccountTokenEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJUserConnectedAccountTokenEntity,
     MJUserConnectedAccountTypeEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
@@ -1590,7 +1592,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 732;
+export const CLASS_REGISTRATIONS_COUNT = 733;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

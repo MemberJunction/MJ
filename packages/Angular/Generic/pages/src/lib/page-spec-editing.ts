@@ -13,6 +13,7 @@ import {
     BlockPropKind,
     BlockPropSchema,
     BlockRegistry,
+    ClonePageJson,
     CURRENT_PAGE_SPEC_SCHEMA_VERSION,
     IBlockDefinition,
     IPageBlock,
@@ -47,6 +48,7 @@ export interface PaletteBlockOption {
     Type: string;
     DisplayName: string;
     Description: string;
+    Icon?: string;
 }
 
 /** A palette group (one per block category that has at least one registered block). */
@@ -93,11 +95,11 @@ export function ClonePageSpec(spec: IPageSpec): IPageSpec {
  * Reads `PageVersion.SpecJSON` text into a spec. Falls back to an empty spec when the text is
  * missing or so malformed that its top-level shape cannot be read.
  */
-export function ParsePageSpecText(text: string | null | undefined): IPageSpec {
+export function ParsePageSpecText(text: string | null | undefined, registry: BlockRegistry = BlockRegistry.Default): IPageSpec {
     if (!text || !text.trim()) {
         return CreateEmptyPageSpec();
     }
-    const result = ValidatePageSpec(text);
+    const result = ValidatePageSpec(text, { Registry: registry });
     return result.Spec ? ClonePageSpec(result.Spec) : CreateEmptyPageSpec();
 }
 
@@ -110,8 +112,8 @@ export function BuildBlockPalette(registry: BlockRegistry): PaletteGroup[] {
             Category: category,
             Label: BLOCK_CATEGORY_LABELS[category],
             Blocks: definitions
-                .filter((d) => d.Category === category)
-                .map((d) => ({ Type: d.Type, DisplayName: d.DisplayName, Description: d.Description ?? '' })),
+                .filter((d) => d.Category === category && d.Deprecated !== true)
+                .map((d) => ({ Type: d.Type, DisplayName: d.DisplayName, Description: d.Description ?? '', Icon: d.Icon })),
         }))
         .filter((group) => group.Blocks.length > 0);
 }
@@ -217,6 +219,16 @@ function removeBlockRecursive(blocks: IPageBlock[], blockID: string): IPageBlock
 }
 
 /** Sets one prop on a block; `undefined` removes the prop. */
+/** Replaces the full `Props` object of the block matching `blockID`, returning a fresh spec copy. */
+export function ReplaceBlockProps(spec: IPageSpec, blockID: string, props: PageJsonObject): IPageSpec {
+    const next = ClonePageSpec(spec);
+    const block = FindBlock(next.Blocks, blockID);
+    if (block) {
+        block.Props = ClonePageJson(props);
+    }
+    return next;
+}
+
 export function SetBlockProp(spec: IPageSpec, blockID: string, key: string, value: PageJsonValue | undefined): IPageSpec {
     const next = ClonePageSpec(spec);
     if (!isSafePropertyKey(key)) {

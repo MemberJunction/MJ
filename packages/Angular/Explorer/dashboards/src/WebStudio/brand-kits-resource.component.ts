@@ -2,7 +2,6 @@ import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, i
 import { CompositeKey, LogError, RunView } from '@memberjunction/core';
 import {
     BrandKitEngine,
-    EffectiveBrandGenerationPolicy,
     MJBrandEntity,
     MJBrandKitAssetEntity,
     MJBrandKitEntity,
@@ -11,29 +10,27 @@ import {
     MJSplitTestEntity,
     ResourceData,
 } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
-import { MintBrandKitFilePreviewUrl } from '@memberjunction/ng-brand-kits';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
-import { MJConfirmService } from '@memberjunction/ng-ui-components';
-import { AgentToolResult, ValidateStringParam } from '../shared/agent-tool-validation';
-import { BuildWebStudioBrandKitsAgentContext } from './brand-kits-agent-context';
 import {
     AssetsForKit,
     BrandKitPinCounts,
     BuildPaletteAudit,
-    BuildTypographyScale,
     BuildVersionBadge,
     CountKitPins,
+    EffectiveGenerationPolicyFor,
     FormatCssTokens,
-    IsSafeAssetUrl,
-    NeedsDarkPreview,
     NeverInventRules,
     PaletteAudit,
-    TypographyRow,
+    SafeStyleObject,
+    SafeWebTokens,
     VersionBadge,
     VersionsForKit,
-} from './brand-kits-view-model';
+} from '@memberjunction/ng-pages';
+import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { MJConfirmService } from '@memberjunction/ng-ui-components';
+import { AgentToolResult, ValidateStringParam } from '../shared/agent-tool-validation';
+import { BuildWebStudioBrandKitsAgentContext } from './brand-kits-agent-context';
 import { NamedAgentRow, ResolveNamedRow } from './web-studio-agent-helpers';
 import { RowsOf } from './web-studio-data';
 
@@ -42,27 +39,12 @@ type PagePinRow = Pick<MJPageEntity, 'ID' | 'BrandID' | 'BrandKitID' | 'SplitTes
 /** Split-test projection used for pin counts. */
 type SplitTestPinRow = Pick<MJSplitTestEntity, 'ID' | 'Status'>;
 
-/** One logo/asset card. */
-export interface BrandKitAssetCard {
-    Asset: MJBrandKitAssetEntity;
-    PreviewUrl: string | null;
-    DarkPreview: boolean;
-    AltText: string;
-}
-
-/** One cell of the GenerationPolicy 2×2 grid. */
-export interface PolicyCell {
-    Label: string;
-    Caption: string;
-    Value: string;
-    Allowed: boolean | null;
-}
-
 /**
  * Web Studio → Brand Kits. Thin L3 host over real `MJ: Brands`, `MJ: Brand Kits`, `MJ: Brand Kit
- * Versions`, `MJ: Brand Kit Assets`, `MJ: Pages` and `MJ: Split Tests` rows: live WCAG 2.1 AA palette
- * audit, typography preview, assets, NeverInvent guardrails, the effective GenerationPolicy, the
- * version history and CSS token export, and a confirmed Publish.
+ * Versions`, `MJ: Brand Kit Assets`, `MJ: Pages` and `MJ: Split Tests` rows. The visual preview /
+ * governance grid (palette + WCAG audit, typography, assets, NeverInvent, GenerationPolicy) is the
+ * reusable `<mj-brand-kit-overview>` widget from `@memberjunction/ng-pages`; this host owns the
+ * header badges, the version history and CSS token export dialogs, and a confirmed Publish.
  *
  * 🚨 SAFETY BOUNDARY 🚨 (full statement in brand-kits-agent-context.ts) — agent tools are
  * refresh / select / open-close dialogs only; publishing and every kit edit stay human-driven.
@@ -96,19 +78,17 @@ export class BrandKitsResourceComponent extends BaseResourceComponent implements
     public SelectedKitID: string | null = null;
     public SelectedKit: MJBrandKitEntity | null = null;
     public SelectedBrand: MJBrandEntity | null = null;
+    /** Header / publish-confirm / agent-context audit (the widget renders its own from the same kit). */
     public Audit: PaletteAudit | null = null;
-    public Typography: TypographyRow[] = [];
-    public AssetCards: BrandKitAssetCard[] = [];
+    /** The selected kit's assets, ordered primary first — bound into `<mj-brand-kit-overview>`. */
+    public SelectedKitAssets: MJBrandKitAssetEntity[] = [];
     public Rules: string[] = [];
-    public Policy: EffectiveBrandGenerationPolicy | null = null;
-    public PolicyCells: PolicyCell[] = [];
     public Badge: VersionBadge = { Label: 'Unpublished', Variant: 'default', VersionNumber: null };
     public Pins: BrandKitPinCounts = { PinnedPageCount: 0, PublishedPageCount: 0, SplitTestCount: 0, RunningSplitTestCount: 0 };
     public KitVersions: MJBrandKitVersionEntity[] = [];
     public CssTokens = '';
 
-    /** Minted / validated preview URLs per asset ID (survive re-selection within one load). */
-    private previewUrls = new UUIDMap<string | null>();
+    private policyFlags = { AllowGeneratedImages: false, AllowGeneratedVideo: false, AllowSyntheticPeople: false };
     private loadGeneration = 0;
     private viewReady = false;
 
@@ -179,9 +159,10 @@ export class BrandKitsResourceComponent extends BaseResourceComponent implements
             this.Assets = RowsOf<MJBrandKitAssetEntity>(assets, 'MJ: Brand Kit Assets');
             this.pages = RowsOf<PagePinRow>(pages, 'MJ: Pages');
             this.splitTests = RowsOf<SplitTestPinRow>(tests, 'MJ: Split Tests');
-            this.previewUrls = new UUIDMap<string | null>();
             this.applySelection(this.resolveInitialKitID());
         } catch (err) {
+            // A stale failed load must never overwrite the state of a newer (possibly successful) one.
+            if (generation !== this.loadGeneration) return;
             this.ErrorMessage = err instanceof Error ? err.message : String(err);
             LogError(`BrandKitsResource: ${this.ErrorMessage}`);
         } finally {
@@ -204,6 +185,7 @@ export class BrandKitsResourceComponent extends BaseResourceComponent implements
     public OnKitSelected(value: unknown): void {
         const kitID = typeof value === 'string' && value ? value : null;
         if (!kitID || UUIDsEqual(kitID, this.SelectedKitID)) return;
+        // Select first: a synchronous query-param delivery then sees the kit as already selected.
         this.applySelection(kitID);
         this.UpdateQueryParams({ kit: kitID });
     }
@@ -222,51 +204,28 @@ export class BrandKitsResourceComponent extends BaseResourceComponent implements
             this.clearDerived();
             return;
         }
-        const webTokens = kit.ConfigurationObject?.WebTokens ?? null;
         this.SelectedBrand = kit.BrandID ? (this.Brands.find((b) => UUIDsEqual(b.ID, kit.BrandID)) ?? null) : null;
-        this.Audit = BuildPaletteAudit(kit.StyleObject, webTokens);
+        this.Audit = BuildPaletteAudit(SafeStyleObject(kit), SafeWebTokens(kit));
         this.CssTokens = FormatCssTokens(this.Audit.Compiled);
-        this.Typography = BuildTypographyScale(kit.StyleObject);
         this.Rules = NeverInventRules(kit);
-        this.Policy = BrandKitEngine.Instance.GetEffectiveGenerationPolicy(kit);
-        this.PolicyCells = buildPolicyCells(this.Policy);
+        const policy = EffectiveGenerationPolicyFor(kit);
+        this.policyFlags = { AllowGeneratedImages: policy.AllowGeneratedImages, AllowGeneratedVideo: policy.AllowGeneratedVideo, AllowSyntheticPeople: policy.AllowSyntheticPeople };
         this.Badge = BuildVersionBadge(kit, this.Versions);
         this.KitVersions = VersionsForKit(this.Versions, kit.ID);
         this.Pins = CountKitPins(kit.ID, this.pages, this.splitTests);
-        this.AssetCards = AssetsForKit(this.Assets, kit.ID).map((a) => this.toAssetCard(a));
-        void this.mintMissingPreviews();
+        this.SelectedKitAssets = AssetsForKit(this.Assets, kit.ID);
     }
 
     private clearDerived(): void {
         this.SelectedBrand = null;
         this.Audit = null;
         this.CssTokens = '';
-        this.Typography = [];
         this.Rules = [];
-        this.Policy = null;
-        this.PolicyCells = [];
+        this.policyFlags = { AllowGeneratedImages: false, AllowGeneratedVideo: false, AllowSyntheticPeople: false };
         this.Badge = { Label: 'Unpublished', Variant: 'default', VersionNumber: null };
         this.KitVersions = [];
         this.Pins = { PinnedPageCount: 0, PublishedPageCount: 0, SplitTestCount: 0, RunningSplitTestCount: 0 };
-        this.AssetCards = [];
-    }
-
-    private toAssetCard(asset: MJBrandKitAssetEntity): BrandKitAssetCard {
-        const publicUrl = asset.ConfigurationObject?.PublicURL;
-        const url = IsSafeAssetUrl(publicUrl) ? publicUrl.trim() : (this.previewUrls.Get(asset.ID) ?? null);
-        return { Asset: asset, PreviewUrl: url, DarkPreview: NeedsDarkPreview(asset), AltText: asset.ConfigurationObject?.AltText || asset.Name };
-    }
-
-    /** Mints signed preview URLs for assets without a safe public URL (GraphQL providers only). */
-    private async mintMissingPreviews(): Promise<void> {
-        const pending = this.AssetCards.filter((c) => !c.PreviewUrl && !this.previewUrls.Has(c.Asset.ID));
-        if (pending.length === 0) return;
-        const generation = this.loadGeneration;
-        const minted = await Promise.all(pending.map(async (c) => [c.Asset.ID, await MintBrandKitFilePreviewUrl(this.ProviderToUse, c.Asset.FileID)] as const));
-        if (generation !== this.loadGeneration) return;
-        minted.forEach(([id, url]) => this.previewUrls.Set(id, url && IsSafeAssetUrl(url) ? url : null));
-        this.AssetCards = this.AssetCards.map((c) => (c.PreviewUrl ? c : this.toAssetCard(c.Asset)));
-        this.cdr.markForCheck();
+        this.SelectedKitAssets = [];
     }
 
     // ── Actions ──────────────────────────────────────────────────────────────────────────────
@@ -352,11 +311,11 @@ export class BrandKitsResourceComponent extends BaseResourceComponent implements
                 PaletteColorCount: this.Audit?.Swatches.length ?? 0,
                 PassesAA: this.Audit?.PassesAA ?? false,
                 FailingPairCount: this.Audit?.FailingChecks.length ?? 0,
-                AssetCount: this.AssetCards.length,
+                AssetCount: this.SelectedKitAssets.length,
                 NeverInventRuleCount: this.Rules.length,
-                AllowGeneratedImages: this.Policy?.AllowGeneratedImages ?? false,
-                AllowGeneratedVideo: this.Policy?.AllowGeneratedVideo ?? false,
-                AllowSyntheticPeople: this.Policy?.AllowSyntheticPeople ?? false,
+                AllowGeneratedImages: this.policyFlags.AllowGeneratedImages,
+                AllowGeneratedVideo: this.policyFlags.AllowGeneratedVideo,
+                AllowSyntheticPeople: this.policyFlags.AllowSyntheticPeople,
                 VersionsDialogOpen: this.VersionsDialogOpen,
                 ExportTokensDialogOpen: this.ExportTokensDialogOpen,
                 IsLoading: this.IsLoading,
@@ -400,18 +359,6 @@ export class BrandKitsResourceComponent extends BaseResourceComponent implements
         apply(params['open']);
         return { Success: true };
     }
-}
-
-/** The four GenerationPolicy cells shown in the 2×2 grid. */
-function buildPolicyCells(policy: EffectiveBrandGenerationPolicy): PolicyCell[] {
-    const allow = (v: boolean): string => (v ? 'Allowed' : 'Blocked');
-    const cap = policy.MaxGenerationCostPerRun;
-    return [
-        { Label: 'GenerationPolicy · images', Caption: 'AI-generated imagery', Value: allow(policy.AllowGeneratedImages), Allowed: policy.AllowGeneratedImages },
-        { Label: 'GenerationPolicy · video', Caption: 'AI-generated video', Value: allow(policy.AllowGeneratedVideo), Allowed: policy.AllowGeneratedVideo },
-        { Label: 'AllowSyntheticPeople', Caption: 'Synthetic human likenesses', Value: allow(policy.AllowSyntheticPeople), Allowed: policy.AllowSyntheticPeople },
-        { Label: 'MaxGenerationCostPerRun', Caption: 'Spend cap per generation run', Value: cap != null ? `$${cap.toFixed(2)}` : 'No cap', Allowed: null },
-    ];
 }
 
 /** Tree-shaking prevention — referenced from the package public API. */

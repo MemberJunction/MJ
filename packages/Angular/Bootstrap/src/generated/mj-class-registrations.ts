@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (640 classes)
+// @memberjunction/core-entities (641 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -494,6 +494,7 @@ import {
     MJPageDomainEntity,
     MJPageEntity,
     MJPageVersionEntity,
+    MJPageWidgetTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
@@ -935,7 +936,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (148 classes)
+// @memberjunction/ng-dashboards (144 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -962,7 +963,6 @@ import {
     ArchiveConfigResourceComponent,
     ArchiveRunsResourceComponent,
     AutotaggingPipelineResourceComponent,
-    BrandKitsResourceComponent,
     ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffApprovalsComponent,
     ChiefOfStaffFollowedSurfacesComponent,
@@ -1036,7 +1036,6 @@ import {
     PSProtocolVersionsPanel,
     PSStudioResourceComponent,
     PSUnitVersionsPanel,
-    PagesResourceComponent,
     PermissionsAuditLogResourceComponent,
     PermissionsResourceAccessResourceComponent,
     PermissionsUserAccessResourceComponent,
@@ -1051,7 +1050,6 @@ import {
     SchedulingJobsResourceComponent,
     SchedulingOverviewResourceComponent,
     SettingsExplorerComponent,
-    SplitTestsResourceComponent,
     SystemConfigurationComponent,
     SystemDiagnosticsComponent,
     SystemHealthWidgetComponent,
@@ -1079,7 +1077,6 @@ import {
     VideoStudioArchetypesResourceComponent,
     VideoStudioBrandKitsResourceComponent,
     VideoStudioProductionsResourceComponent,
-    VisitorsResourceComponent,
     VisualizeResourceComponent,
     WorkQueueDashboardComponent,
     WorkflowRunsResourceComponent,
@@ -1589,6 +1586,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJPageDomainEntity,
     MJPageEntity,
     MJPageVersionEntity,
+    MJPageWidgetTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
@@ -1719,11 +1717,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJUserApplicationEntityEntity,
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
-    MJUserConnectedAccountTokenEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJUserConnectedAccountTokenEntity,
     MJUserConnectedAccountTypeEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
@@ -1923,11 +1921,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJRubricVersionFormComponentExtended,
     MJTemplateFormComponentExtended,
     MJTestFormComponentExtended,
-    MJTestRubricFormComponentExtended,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    MJTestRubricFormComponentExtended,
     MJTestRunFeedbackFormComponentExtended,
     MJTestRunFormComponentExtended,
     MJTestSuiteFormComponentExtended,
@@ -1985,7 +1983,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ArchiveConfigResourceComponent,
     ArchiveRunsResourceComponent,
     AutotaggingPipelineResourceComponent,
-    BrandKitsResourceComponent,
     ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffApprovalsComponent,
     ChiefOfStaffFollowedSurfacesComponent,
@@ -2059,7 +2056,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     PSProtocolVersionsPanel,
     PSStudioResourceComponent,
     PSUnitVersionsPanel,
-    PagesResourceComponent,
     PermissionsAuditLogResourceComponent,
     PermissionsResourceAccessResourceComponent,
     PermissionsUserAccessResourceComponent,
@@ -2074,7 +2070,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     SchedulingJobsResourceComponent,
     SchedulingOverviewResourceComponent,
     SettingsExplorerComponent,
-    SplitTestsResourceComponent,
     SystemConfigurationComponent,
     SystemDiagnosticsComponent,
     SystemHealthWidgetComponent,
@@ -2102,7 +2097,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     VideoStudioArchetypesResourceComponent,
     VideoStudioBrandKitsResourceComponent,
     VideoStudioProductionsResourceComponent,
-    VisitorsResourceComponent,
     VisualizeResourceComponent,
     WorkQueueDashboardComponent,
     WorkflowRunsResourceComponent,
@@ -2135,7 +2129,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 992;
+export const CLASS_REGISTRATIONS_COUNT = 989;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

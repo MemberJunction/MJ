@@ -159,6 +159,9 @@ import { BrandKitsModule } from "@memberjunction/ng-brand-kits";
 import { PublishAgentAppButtonComponent } from "@memberjunction/ng-messaging-apps";
 import { BrandKitAssetsPanelComponent } from "../panels/brand-kits/brand-kit-assets.panel";
 import { BrandKitGenerationPolicyPanelComponent } from "../panels/brand-kits/brand-kit-generation-policy.panel";
+import { PagesModule } from "@memberjunction/ng-pages";
+import { MJBrandKitFormComponentExtended, LoadMJBrandKitFormComponentExtended } from "./BrandKits/brand-kit-form.component";
+import { MJSplitTestFormComponentExtended, LoadMJSplitTestFormComponentExtended } from "./SplitTests/split-test-form.component";
 
 LoadDiagnosticSenderRegistrationToolbarActions();
 LoadMJAIAgentFormComponentExtended();
@@ -167,6 +170,8 @@ LoadRLSEnforcementBadgePanel();
 LoadAgentRealtimePanel();
 LoadMJListFormComponentExtended();
 LoadGraphOverlayConfigurationPanel();
+LoadMJBrandKitFormComponentExtended();
+LoadMJSplitTestFormComponentExtended();
 
 @NgModule({
     declarations: [
@@ -260,10 +265,13 @@ LoadGraphOverlayConfigurationPanel();
         MLModelFormComponentExtended,
         BrandKitAssetsPanelComponent,
         BrandKitGenerationPolicyPanelComponent,
+        MJBrandKitFormComponentExtended,
+        MJSplitTestFormComponentExtended,
     ],
     imports: [
     ArtifactsModule,
         BrandKitsModule,
+        PagesModule,
         CommonModule,
         PublishAgentAppButtonComponent,
         RubricsModule,
@@ -406,6 +414,8 @@ LoadGraphOverlayConfigurationPanel();
         PSModelDetailComponent,
         BrandKitAssetsPanelComponent,
         BrandKitGenerationPolicyPanelComponent,
+        MJBrandKitFormComponentExtended,
+        MJSplitTestFormComponentExtended,
     ],
     providers: [
         NewAgentDialogService,

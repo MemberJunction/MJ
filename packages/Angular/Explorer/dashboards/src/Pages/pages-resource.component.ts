@@ -1,7 +1,7 @@
 import { AfterViewInit, ChangeDetectorRef, Component, ViewChild, inject } from '@angular/core';
 import { ActionParam } from '@memberjunction/actions-base';
 import { CompositeKey, IMetadataProvider, LogError, RunView } from '@memberjunction/core';
-import { ResourceData } from '@memberjunction/core-entities';
+import { MJPageWidgetTypeEntity, ResourceData } from '@memberjunction/core-entities';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { GraphQLActionClient, GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -23,7 +23,7 @@ import {
     PublishPageVersionDirect,
     RecordOpenRequestedEventArgs,
 } from '@memberjunction/ng-pages';
-import { PageJsonValue, ParsePageJson } from '@memberjunction/public-pages-core';
+import { PageJsonValue, PageWidgetTypeDefinition, ParsePageJson } from '@memberjunction/public-pages-core';
 import {
     BaseResourceComponent,
     FlushPendingUserJsonSetting,
@@ -96,10 +96,13 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
     public PreviewVariantKey: string | null = null;
     public IsPublishing = false;
     public IsRefreshing = false;
+    /** Active `MJ: Page Widget Types` loaded via `RunView` and forwarded to the workspace editor & preview. */
+    public WidgetTypes: PageWidgetTypeDefinition[] = [];
     /** The version being published (bound to the workspace so it disables publish triggers). */
     public PublishingVersionID: string | null = null;
     /** Bumped per publish; a completion from an older generation never touches the workspace. */
     private publishGeneration = 0;
+    private widgetTypesLoadGeneration = 0;
 
     override async ngOnInit(): Promise<void> {
         super.ngOnInit();
@@ -109,6 +112,7 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
         this.SelectedPageID = prefs.LastPageID ?? null;
         // 1) Initial query-param read — deep links override the saved preference.
         this.applyQueryParams(this.GetQueryParams());
+        await this.loadActiveWidgetTypes();
         this.NotifyLoadComplete();
     }
 
@@ -294,6 +298,49 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
         this.navigationService.OpenEntityRecord(args.EntityName, CompositeKey.FromURLSegment(entity, args.RecordID));
     }
 
+    /** Loads active `MJ: Page Widget Types` through `ProviderToUse` for the palette, inspector, and live preview. */
+    private async loadActiveWidgetTypes(): Promise<void> {
+        const generation = ++this.widgetTypesLoadGeneration;
+        const provider = this.ProviderToUse;
+        try {
+            const rv = RunView.FromMetadataProvider(provider);
+            const result = await rv.RunView<MJPageWidgetTypeEntity>({
+                EntityName: 'MJ: Page Widget Types',
+                ExtraFilter: "Status IN ('Active', 'Deprecated')",
+                OrderBy: 'DisplayName ASC',
+                ResultType: 'simple',
+            });
+            if (generation !== this.widgetTypesLoadGeneration || provider !== this.ProviderToUse) {
+                return;
+            }
+            if (!result.Success) {
+                LogError(`[PagesResource] Failed to load MJ: Page Widget Types: ${result.ErrorMessage ?? 'unknown error'}`);
+                return;
+            }
+            this.WidgetTypes = result.Results.map((row) => ({
+                ID: row.ID,
+                Code: row.Code,
+                DisplayName: row.DisplayName,
+                Description: row.Description,
+                Category: row.Category,
+                Icon: row.Icon,
+                IslandKind: row.IslandKind,
+                IslandScriptPath: row.IslandScriptPath,
+                CustomElementTag: row.CustomElementTag,
+                PropsSchemaJSON: row.PropsSchemaJSON,
+                DefaultPropsJSON: row.DefaultPropsJSON,
+                ConfigDriverClass: row.ConfigDriverClass,
+                ConversionEventType: row.ConversionEventType,
+                Aliases: row.Aliases,
+                PackageName: row.PackageName,
+                Status: row.Status,
+            }));
+            this.cdr.markForCheck();
+        } catch (error) {
+            LogError(`[PagesResource] Error loading MJ: Page Widget Types: ${error instanceof Error ? error.message : String(error)}`);
+        }
+    }
+
     public NewPage(): void {
         this.workspace?.StartNewPage();
     }
@@ -302,7 +349,10 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
     public async RefreshData(): Promise<void> {
         this.IsRefreshing = true;
         try {
-            await this.workspace?.Refresh({ Interactive: true });
+            await Promise.all([
+                this.loadActiveWidgetTypes(),
+                this.workspace?.Refresh({ Interactive: true }),
+            ]);
         } finally {
             this.IsRefreshing = false;
             this.publishAgentContext();
@@ -329,7 +379,7 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
                 }
                 return this.runPublishAction(provider, lookup.ActionID, pageID, pageVersionID);
             case 'absent':
-                return PublishPageVersionDirect(provider, provider.CurrentUser, pageID, pageVersionID);
+                return PublishPageVersionDirect(provider, provider.CurrentUser, pageID, pageVersionID, { Registry: this.workspace?.EffectiveRegistry });
         }
     }
 
