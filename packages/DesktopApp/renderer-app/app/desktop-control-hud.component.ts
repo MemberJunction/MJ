@@ -220,12 +220,17 @@ const COUNTDOWN_TICK_MS = 1000; // 1s HUD lease countdown refresh interval
 
     .mj-ch-btn-stop {
       border: none;
-      background: var(--mj-status-error);
-      color: var(--mj-status-on-error);
+      background: var(--mj-status-error-text);
+      color: var(--mj-text-inverse, #ffffff);
+    }
+
+    :host-context([data-theme='dark']) .mj-ch-btn-stop {
+      background: var(--mj-status-error-border);
+      color: var(--mj-text-primary);
     }
 
     .mj-ch-btn-stop:hover {
-      background: var(--mj-status-error-hover);
+      filter: brightness(1.08);
     }
   `],
 })

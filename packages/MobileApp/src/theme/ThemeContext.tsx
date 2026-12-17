@@ -21,9 +21,18 @@ import {
     Derive,
     MJ_DEFAULT_SEEDS,
     type DerivedTheme,
+    type ThemeLogos,
     type ThemeSeeds,
 } from '@memberjunction/theme-engine';
 import type { NativeTokenTheme } from '@memberjunction/ui-primitives-core/react-native';
+import {
+    DEFAULT_MOBILE_BRAND_DISPLAY_NAME,
+    DEFAULT_MOBILE_BRAND_SLUG,
+    PickMobileLogoUrl,
+    ReadStampedMobileBrandConfig,
+    ResolveEffectiveMobileSeeds,
+    type StampedMobileBrandConfig,
+} from '@/brand/runtime-brand-hydration';
 import {
     CycleAppearance as cycleStoredAppearance,
     PrefKeys,
@@ -52,12 +61,25 @@ export interface ResolvedMobileTheme {
     readonly Derived: DerivedTheme;
 }
 
+/** Brand identity update accepted by {@link MobileThemeContextValue.SetBrandIdentity}. */
+export interface MobileBrandIdentityUpdate {
+    readonly DisplayName?: string | null;
+    readonly Slug?: string | null;
+    readonly Logos?: ThemeLogos | null;
+    readonly Seeds?: ThemeSeeds | null;
+}
+
 /** Reactive value published by {@link ThemeProvider} / {@link UseTheme}. */
 export interface MobileThemeContextValue extends ResolvedMobileTheme {
     readonly Appearance: AppearanceMode;
+    readonly BrandDisplayName: string;
+    readonly BrandSlug: string;
+    readonly BrandLogos: ThemeLogos;
+    readonly ActiveLogoUrl: string | null;
     readonly SetAppearance: (mode: AppearanceMode) => void;
     readonly CycleAppearance: () => AppearanceMode;
     readonly SetThemeSeeds: (seeds: ThemeSeeds) => void;
+    readonly SetBrandIdentity: (identity: MobileBrandIdentityUpdate) => void;
 }
 
 /**
@@ -119,11 +141,16 @@ export function GetActiveMobileTheme(): ResolvedMobileTheme {
 const FALLBACK_CONTEXT_VALUE: MobileThemeContextValue = {
     ...DEFAULT_LIGHT_THEME,
     Appearance: 'system',
+    BrandDisplayName: DEFAULT_MOBILE_BRAND_DISPLAY_NAME,
+    BrandSlug: DEFAULT_MOBILE_BRAND_SLUG,
+    BrandLogos: {},
+    ActiveLogoUrl: null,
     SetAppearance: (mode: AppearanceMode) => {
         setStoredAppearance(mode);
     },
     CycleAppearance: () => cycleStoredAppearance(),
     SetThemeSeeds: () => undefined,
+    SetBrandIdentity: () => undefined,
 };
 
 const ThemeContext = createContext<MobileThemeContextValue>(FALLBACK_CONTEXT_VALUE);
@@ -131,6 +158,7 @@ const ThemeContext = createContext<MobileThemeContextValue>(FALLBACK_CONTEXT_VAL
 /** Props for {@link ThemeProvider}. */
 export type ThemeProviderProps = PropsWithChildren<{
     readonly InitialSeeds?: ThemeSeeds;
+    readonly InitialBrand?: StampedMobileBrandConfig;
 }>;
 
 /**
@@ -138,10 +166,19 @@ export type ThemeProviderProps = PropsWithChildren<{
  * `appearance` preference, derives light & dark palettes via `ThemeEngine.Derive(...)`,
  * and publishes them through {@link UseTheme}.
  */
-export function ThemeProvider({ InitialSeeds, children }: ThemeProviderProps) {
+export function ThemeProvider({ InitialSeeds, InitialBrand, children }: ThemeProviderProps) {
     const systemScheme = useColorScheme();
     const [appearanceRaw] = useMMKVString(PrefKeys.appearance, PrefsStorage);
-    const [seeds, setSeeds] = useState<ThemeSeeds>(InitialSeeds ?? MJ_DEFAULT_SEEDS);
+    const stampedBrand = useMemo(
+        () => InitialBrand ?? ReadStampedMobileBrandConfig(),
+        [InitialBrand],
+    );
+    const [seeds, setSeeds] = useState<ThemeSeeds>(
+        () => InitialSeeds ?? ResolveEffectiveMobileSeeds(null, stampedBrand.ThemeFallback).Seeds,
+    );
+    const [brandDisplayName, setBrandDisplayName] = useState<string>(stampedBrand.DisplayName);
+    const [brandSlug, setBrandSlug] = useState<string>(stampedBrand.Slug);
+    const [brandLogos, setBrandLogos] = useState<ThemeLogos>(stampedBrand.Logos);
 
     const appearance: AppearanceMode =
         appearanceRaw === 'light' || appearanceRaw === 'dark' || appearanceRaw === 'system'
@@ -157,17 +194,48 @@ export function ThemeProvider({ InitialSeeds, children }: ThemeProviderProps) {
 
     const handleCycleAppearance = useCallback(() => cycleStoredAppearance(), []);
 
+    const handleSetBrandIdentity = useCallback((identity: MobileBrandIdentityUpdate) => {
+        if (identity.Seeds?.primary) {
+            setSeeds(identity.Seeds);
+        }
+        if (typeof identity.DisplayName === 'string' && identity.DisplayName.trim().length > 0) {
+            setBrandDisplayName(identity.DisplayName.trim());
+        }
+        if (typeof identity.Slug === 'string' && identity.Slug.trim().length > 0) {
+            setBrandSlug(identity.Slug.trim().toLowerCase());
+        }
+        if (identity.Logos !== undefined && identity.Logos !== null) {
+            setBrandLogos(identity.Logos);
+        }
+    }, []);
+
     const value = useMemo<MobileThemeContextValue>(() => {
         const resolved = DeriveMobileTheme(effectiveMode, seeds, derived);
         mountedMobileThemeSnapshot = resolved;
         return {
             ...resolved,
             Appearance: appearance,
+            BrandDisplayName: brandDisplayName,
+            BrandSlug: brandSlug,
+            BrandLogos: brandLogos,
+            ActiveLogoUrl: PickMobileLogoUrl(brandLogos, resolved.IsDark),
             SetAppearance: handleSetAppearance,
             CycleAppearance: handleCycleAppearance,
             SetThemeSeeds: setSeeds,
+            SetBrandIdentity: handleSetBrandIdentity,
         };
-    }, [effectiveMode, seeds, derived, appearance, handleSetAppearance, handleCycleAppearance]);
+    }, [
+        effectiveMode,
+        seeds,
+        derived,
+        appearance,
+        brandDisplayName,
+        brandSlug,
+        brandLogos,
+        handleSetAppearance,
+        handleCycleAppearance,
+        handleSetBrandIdentity,
+    ]);
 
     return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }

@@ -9,6 +9,7 @@ import {
   DesktopCompanionBridgeService,
   type DesktopMediaPermissionsView,
 } from './desktop-companion-bridge.service';
+import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
 
 /**
  * Anchored Menu-Bar / System Tray Companion Popover (`app://mj-shell/tray.html`).
@@ -18,7 +19,7 @@ import {
 @Component({
   selector: 'mj-desktop-tray-popover',
   standalone: true,
-  imports: [AsyncPipe],
+  imports: [AsyncPipe, DesktopBrandLogoComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (Summary$ | async; as summary) {
@@ -26,9 +27,11 @@ import {
         <div class="mj-tray-card">
           <header class="mj-tray-header">
             <div class="mj-tray-brand">
-              <span class="mj-tray-mark" aria-hidden="true">
-                <i class="fa-solid fa-diagram-project"></i>
-              </span>
+              <mj-desktop-brand-logo
+                [Theme]="summary.Theme === 'dark' ? 'dark' : 'light'"
+                DisplayName="MemberJunction"
+                Size="md"
+              ></mj-desktop-brand-logo>
               <div class="mj-tray-brand-text">
                 <span class="mj-tray-title">MemberJunction</span>
                 <span class="mj-tray-subtitle">

@@ -4,6 +4,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { useMJ } from '@/providers/mj-provider';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
+import { HardUpdateModal } from '@/updates/HardUpdateModal';
 
 /**
  * Boot gate — what renders until the MJ connection is usable.
@@ -30,7 +31,7 @@ import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
  * Interactions: "Clear tokens & sign in again" / "Sign in again" (both call `signOut`).
  */
 export function BootGate({ children }: { children: ReactNode }) {
-    const { status, error, signOut } = useMJ();
+    const { status, error, signOut, versionPolicy, forceUpdateRequired } = useMJ();
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     const segments = useSegments();
@@ -44,6 +45,10 @@ export function BootGate({ children }: { children: ReactNode }) {
         }
         setShowEscape(false);
     }, [status]);
+
+    if (forceUpdateRequired) {
+        return <HardUpdateModal Visible={true} Policy={versionPolicy} />;
+    }
 
     if (status === 'loading') {
         return (

@@ -32,7 +32,6 @@ import {
 import {
   AuthProviderCatalog,
   DesktopBridgeService,
-  LoginScreenLoader,
   type DesktopBridgeAuthProvider,
   type DesktopBridgeAuthSession,
   type DesktopBridgeAuthSessionChangedEvent,
@@ -47,15 +46,16 @@ import {
   type ParsedExplorerDesktopDeepLink,
 } from '@memberjunction/ng-explorer-core';
 import { ReleaseRecordingShardsAtLogout } from '@memberjunction/realtime-runtime';
-import {
-  Derive,
-  EmitLogoOverlayCss,
-  EmitOverlayCss,
-  ResolveSeeds,
-  type PublicLoginScreen,
-} from '@memberjunction/theme-engine';
+import type { PublicLoginScreen, ThemeLogos, ThemeSeeds } from '@memberjunction/theme-engine';
 import type { DesktopSafeRuntimeBrandConfig } from '../../src/main/desktop-brand-config';
 import type { CompanionRecentItem } from '../../src/main/desktop-companion-windows';
+import {
+  BuildDesktopOverlayThemeCss,
+  FetchDesktopClientVersionPolicy,
+  FetchDesktopLoginScreen,
+  IsDesktopPolicyVersionBelowMinimum,
+  type DesktopClientVersionPolicy,
+} from '../../src/main/desktop-runtime-policy';
 
 /** Active top-level desktop navigation surface. */
 export type DesktopWorkspaceSection =
@@ -88,6 +88,11 @@ export interface DesktopShellViewState {
   readonly IsOffline: boolean;
   readonly BrandConfig: DesktopSafeRuntimeBrandConfig | null;
   readonly LoginScreen: PublicLoginScreen | null;
+  readonly ClientVersionPolicy: DesktopClientVersionPolicy | null;
+  readonly ForceUpdateRequired: boolean;
+  readonly EffectiveDisplayName: string;
+  readonly EffectiveLogos: ThemeLogos;
+  readonly DesktopControlEnabled: boolean;
   readonly DiscoveredProviders: readonly PublicAuthProviderInfo[];
   readonly ActiveSection: DesktopWorkspaceSection;
   readonly ActiveAppSlug: string | null;
@@ -172,6 +177,11 @@ export class DesktopShellStateService implements OnDestroy {
       IsOffline: typeof navigator !== 'undefined' ? !navigator.onLine : false,
       BrandConfig: null,
       LoginScreen: null,
+      ClientVersionPolicy: null,
+      ForceUpdateRequired: false,
+      EffectiveDisplayName: 'MemberJunction Desktop',
+      EffectiveLogos: {},
+      DesktopControlEnabled: true,
       DiscoveredProviders: [],
       ActiveSection: tearOffId ? 'dashboards' : 'chat',
       ActiveAppSlug: null,
@@ -230,6 +240,10 @@ export class DesktopShellStateService implements OnDestroy {
       await this.refreshElectronBridgeState();
     }
 
+    // Non-blocking boot hydration of /auth/login-screen?appSlug=... and /client-version-policy
+    // with automatic offline fallback to stamped brand-stamped.json themeFallback.
+    void this.HydrateRuntimeBrandAndVersionPolicy(this.Snapshot.ServerUrl);
+
     const restoredSession = await this.tryRestoreSafeStorageSession();
     if (restoredSession) {
       await this.connectRestoredSession(restoredSession);
@@ -268,13 +282,18 @@ export class DesktopShellStateService implements OnDestroy {
         typeof parsed.api?.defaultServerUrl === 'string' && parsed.api.defaultServerUrl.trim().length > 0
           ? parsed.api.defaultServerUrl.trim()
           : this.Snapshot.ServerUrl;
+      const effectiveDisplayName =
+        parsed.displayName?.trim() || parsed.productName?.trim() || 'MemberJunction Desktop';
       this.patchState({
         BrandConfig: parsed,
         ServerUrl: nextServerUrl,
+        EffectiveDisplayName: effectiveDisplayName,
+        EffectiveLogos: parsed.logos ?? {},
+        DesktopControlEnabled: parsed.capabilities?.desktopControlEnabled !== false,
       });
       this.applyBrandFallbackTheme(parsed);
-      if (typeof document !== 'undefined' && parsed.displayName) {
-        document.title = parsed.displayName;
+      if (typeof document !== 'undefined' && effectiveDisplayName) {
+        document.title = effectiveDisplayName;
       }
     } catch {
       // Non-fatal: continue with brand-neutral MemberJunction defaults
@@ -282,25 +301,13 @@ export class DesktopShellStateService implements OnDestroy {
   }
 
   private applyBrandFallbackTheme(brandConfig: DesktopSafeRuntimeBrandConfig): void {
-    if (typeof document === 'undefined' || !brandConfig.themeFallback?.primary) {
+    if (!brandConfig.themeFallback?.primary) {
       return;
     }
-    const slug = brandConfig.slug?.trim().toLowerCase() ?? '';
-    if (!SAFE_BRAND_SLUG_REGEX.test(slug)) {
-      return;
-    }
-    try {
-      const fontFamily =
-        typeof brandConfig.themeFallback.fontFamily === 'string' &&
-        SAFE_CSS_FONT_STACK_REGEX.test(brandConfig.themeFallback.fontFamily.trim())
-          ? brandConfig.themeFallback.fontFamily.trim()
-          : undefined;
-      const fontFamilyMono =
-        typeof brandConfig.themeFallback.fontFamilyMono === 'string' &&
-        SAFE_CSS_FONT_STACK_REGEX.test(brandConfig.themeFallback.fontFamilyMono.trim())
-          ? brandConfig.themeFallback.fontFamilyMono.trim()
-          : undefined;
-      const resolvedSeeds = ResolveSeeds({
+    const slug = brandConfig.slug?.trim().toLowerCase() ?? 'brand';
+    this.applyThemeOverlaySeeds(
+      slug,
+      {
         primary: brandConfig.themeFallback.primary,
         ...(brandConfig.themeFallback.accent ? { accent: brandConfig.themeFallback.accent } : {}),
         ...(brandConfig.themeFallback.tertiary ? { tertiary: brandConfig.themeFallback.tertiary } : {}),
@@ -308,23 +315,29 @@ export class DesktopShellStateService implements OnDestroy {
           ? { neutralChroma: brandConfig.themeFallback.neutralChroma }
           : {}),
         ...(brandConfig.themeFallback.radius !== undefined ? { radius: brandConfig.themeFallback.radius } : {}),
-        ...(fontFamily ? { fontFamily } : {}),
-        ...(fontFamilyMono ? { fontFamilyMono } : {}),
-      });
-      const derived = Derive(resolvedSeeds);
-      const baseCss = EmitOverlayCss(slug, derived, {
-        overrides: {
-          '--mj-brand-primary': brandConfig.themeFallback.primary,
-          ...(brandConfig.themeFallback.accent
-            ? { '--mj-brand-accent': brandConfig.themeFallback.accent }
-            : {}),
-        },
-      });
-      const logos = brandConfig.logos ?? {};
-      const hasLogo = Boolean(
-        logos.lightMarkURL || logos.darkMarkURL || logos.wordmarkURL || logos.monochromeURL
-      );
-      const css = hasLogo ? `${baseCss}\n${EmitLogoOverlayCss(slug, logos)}` : baseCss;
+        ...(brandConfig.themeFallback.fontFamily ? { fontFamily: brandConfig.themeFallback.fontFamily } : {}),
+        ...(brandConfig.themeFallback.fontFamilyMono ? { fontFamilyMono: brandConfig.themeFallback.fontFamilyMono } : {}),
+      },
+      brandConfig.logos ?? {},
+      {
+        '--mj-brand-primary': brandConfig.themeFallback.primary,
+        ...(brandConfig.themeFallback.accent ? { '--mj-brand-accent': brandConfig.themeFallback.accent } : {}),
+      }
+    );
+  }
+
+  private applyThemeOverlaySeeds(
+    rawSlug: string,
+    seeds: ThemeSeeds,
+    logos: ThemeLogos,
+    overrides?: Record<string, string>
+  ): void {
+    if (typeof document === 'undefined' || !seeds.primary) {
+      return;
+    }
+    const slug = SAFE_BRAND_SLUG_REGEX.test(rawSlug.trim().toLowerCase()) ? rawSlug.trim().toLowerCase() : 'brand';
+    try {
+      const css = BuildDesktopOverlayThemeCss(slug, seeds, logos, overrides);
       const styleId = 'mj-desktop-brand-fallback-theme';
       let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
       if (!styleEl) {
@@ -337,6 +350,81 @@ export class DesktopShellStateService implements OnDestroy {
     } catch {
       // Non-fatal fallback
     }
+  }
+
+  /**
+   * Fetches `GET /auth/login-screen?appSlug=...` and `GET /client-version-policy?...` from the
+   * target MJAPI server, applies `ThemeEngine.Derive(seeds)` CSS variables & logos dynamically
+   * pre-auth and post-auth, and updates hard-update gate state. Silently keeps stamped
+   * `brand-stamped.json` fallback when offline or unreachable.
+   */
+  public async HydrateRuntimeBrandAndVersionPolicy(
+    rawServerUrl: string,
+    appSlugOverride?: string | null
+  ): Promise<{ readonly LoginScreen: PublicLoginScreen | null; readonly VersionPolicy: DesktopClientVersionPolicy | null }> {
+    const normalizedUrl = normalizeGraphqlEndpoint(rawServerUrl);
+    const snap = this.Snapshot;
+    const effectiveSlug = appSlugOverride?.trim().toLowerCase() || snap.BrandConfig?.slug || null;
+    const currentVersion = snap.UpdateSnapshot?.currentVersion?.trim() || '6.3.0';
+
+    const [loginScreen, versionPolicy] = await Promise.all([
+      FetchDesktopLoginScreen(normalizedUrl, effectiveSlug, { TimeoutMs: DEFAULT_DISCOVERY_TIMEOUT_MS }),
+      FetchDesktopClientVersionPolicy(
+        normalizedUrl,
+        {
+          Platform: snap.Platform,
+          AppSlug: effectiveSlug,
+          CurrentVersion: currentVersion,
+        },
+        { TimeoutMs: DEFAULT_DISCOVERY_TIMEOUT_MS }
+      ),
+    ]);
+
+    const mergedLogos: ThemeLogos = {
+      ...(snap.BrandConfig?.logos ?? {}),
+      ...(loginScreen?.Logos ?? {}),
+    };
+    const nextDisplayName =
+      loginScreen?.DisplayName?.trim() ||
+      loginScreen?.ThemeName?.trim() ||
+      snap.BrandConfig?.displayName?.trim() ||
+      snap.EffectiveDisplayName;
+
+    if (loginScreen?.Seeds?.primary) {
+      this.applyThemeOverlaySeeds(effectiveSlug ?? 'brand', loginScreen.Seeds, mergedLogos);
+    } else if (snap.BrandConfig?.themeFallback?.primary) {
+      this.applyBrandFallbackTheme({
+        ...snap.BrandConfig,
+        logos: mergedLogos,
+      });
+    }
+
+    if (typeof document !== 'undefined' && nextDisplayName) {
+      document.title = nextDisplayName;
+    }
+
+    const forceUpdateRequired = Boolean(
+      versionPolicy &&
+        (versionPolicy.forceUpdate ||
+          (versionPolicy.minSupportedVersion !== null &&
+            IsDesktopPolicyVersionBelowMinimum(currentVersion, versionPolicy.minSupportedVersion)))
+    );
+
+    const discoveredFromLogin =
+      loginScreen?.AuthProviders && loginScreen.AuthProviders.length > 0 && snap.DiscoveredProviders.length === 0
+        ? loginScreen.AuthProviders
+        : undefined;
+
+    this.patchState({
+      ...(loginScreen ? { LoginScreen: loginScreen } : {}),
+      ...(discoveredFromLogin ? { DiscoveredProviders: discoveredFromLogin } : {}),
+      ClientVersionPolicy: versionPolicy ?? snap.ClientVersionPolicy,
+      ForceUpdateRequired: forceUpdateRequired,
+      EffectiveDisplayName: nextDisplayName,
+      EffectiveLogos: mergedLogos,
+    });
+
+    return { LoginScreen: loginScreen, VersionPolicy: versionPolicy };
   }
 
   /** Returns `true` iff the signed-in user holds `CanEdit` permission for `dashboardId`. */
@@ -462,18 +550,20 @@ export class DesktopShellStateService implements OnDestroy {
     });
 
     try {
-      const [loginScreen, providers] = await Promise.all([
-        LoginScreenLoader.Fetch(normalizedUrl, DEFAULT_DISCOVERY_TIMEOUT_MS),
+      const [hydrated, providers] = await Promise.all([
+        this.HydrateRuntimeBrandAndVersionPolicy(normalizedUrl),
         AuthProviderCatalog.Fetch(normalizedUrl, DEFAULT_DISCOVERY_TIMEOUT_MS),
       ]);
-      const reachable = loginScreen !== null || providers.length > 0;
+      const loginScreen = hydrated.LoginScreen;
+      const effectiveProviders = providers.length > 0 ? providers : this.Snapshot.DiscoveredProviders;
+      const reachable = loginScreen !== null || hydrated.VersionPolicy !== null || effectiveProviders.length > 0;
       this.patchState({
         LoginScreen: loginScreen,
-        DiscoveredProviders: providers,
+        DiscoveredProviders: effectiveProviders,
         ConnectionStatus: reachable ? 'disconnected' : 'offline',
         IsOffline: !reachable && typeof navigator !== 'undefined' && !navigator.onLine,
         StatusMessage: reachable
-          ? `Server ready (${providers.length} sign-in option${providers.length === 1 ? '' : 's'} discovered)`
+          ? `Server ready (${effectiveProviders.length} sign-in option${effectiveProviders.length === 1 ? '' : 's'} discovered)`
           : 'Server did not respond to /auth/login-screen — verify MJAPI URL or use Local Dev Auth.',
       });
     } catch (err: unknown) {
@@ -889,6 +979,8 @@ export class DesktopShellStateService implements OnDestroy {
       SelectedRecordId: normalizedRecordId,
       SelectedArtifactId: snap.SelectedArtifactId ?? artifacts[0]?.ID ?? null,
     });
+    // Refresh runtime brand tokens, logos, and client version policy post-auth as well.
+    void this.HydrateRuntimeBrandAndVersionPolicy(this.Snapshot.ServerUrl);
   }
 
   private async persistSessionToSafeStorage(serverUrl: string, token: string, user: UserInfo | null): Promise<void> {
@@ -1434,7 +1526,6 @@ function readClientConfigString(provider: PublicAuthProviderInfo, key: string): 
 }
 
 const SAFE_BRAND_SLUG_REGEX = /^(?:[a-z0-9][a-z0-9-]{1,62}[a-z0-9]|[a-z0-9]{2})$/;
-const SAFE_CSS_FONT_STACK_REGEX = /^[A-Za-z0-9 ,'"._-]{1,200}$/;
 const VALID_URL_SCHEME_REGEX = /^[a-z][a-z0-9+.-]{1,63}$/;
 
 function areSameServerEndpoints(urlA: string, urlB: string): boolean {

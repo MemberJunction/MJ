@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output } from '@angular/core';
 import type { PublicAuthProviderInfo } from '@memberjunction/core';
+import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
 import type { DesktopShellViewState } from './desktop-shell-state.service';
 
 /**
@@ -13,14 +14,18 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
 @Component({
   selector: 'mj-desktop-connect-screen',
   standalone: true,
+  imports: [DesktopBrandLogoComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="mj-connect-stage" data-testid="desktop-connect-screen">
       <div class="mj-connect-card">
         <div class="mj-connect-brand">
-          <div class="mj-connect-logo" aria-hidden="true">
-            <i class="fa-solid fa-diagram-project"></i>
-          </div>
+          <mj-desktop-brand-logo
+            [Logos]="State.EffectiveLogos"
+            [Theme]="State.Theme"
+            [DisplayName]="State.EffectiveDisplayName"
+            Size="lg"
+          ></mj-desktop-brand-logo>
           <div>
             <h1 class="mj-connect-title">{{ WorkspaceHeadline }}</h1>
             <p class="mj-connect-subtitle">{{ WorkspaceSubtitle }}</p>
@@ -93,7 +98,7 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
               class="mj-connect-input"
               [value]="DevEmailDraft"
               (input)="OnDevEmailInput($event)"
-              placeholder="Optional dev user email (e.g. alex.rivera@northstar-demo.example)"
+              placeholder="Optional dev email (alex@example.com)"
               data-testid="desktop-dev-email-input"
             />
             <button
@@ -389,6 +394,10 @@ export class DesktopConnectScreenComponent {
   @Output() OpenOfflineRequested = new EventEmitter<void>();
 
   public get WorkspaceHeadline(): string {
+    const effective = this.State.EffectiveDisplayName?.trim();
+    if (effective && effective !== 'MemberJunction Desktop') {
+      return `Connect to ${effective}`;
+    }
     const themeName = this.State.LoginScreen?.ThemeName?.trim();
     if (themeName) {
       return `Connect to ${themeName}`;
@@ -401,6 +410,10 @@ export class DesktopConnectScreenComponent {
   }
 
   public get WorkspaceSubtitle(): string {
+    const effective = this.State.EffectiveDisplayName?.trim();
+    if (effective && effective !== 'MemberJunction Desktop') {
+      return `Sign in to your ${effective} workspace with OS keychain security.`;
+    }
     const brandName = this.State.BrandConfig?.displayName?.trim();
     if (brandName && brandName !== 'MemberJunction Desktop') {
       return `Sign in to your ${brandName} workspace with OS keychain security.`;

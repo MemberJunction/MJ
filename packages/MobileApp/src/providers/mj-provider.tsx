@@ -9,6 +9,15 @@ import {
     setupGraphQLClient,
 } from '@memberjunction/graphql-dataprovider';
 import { Env } from '@/config/env';
+import { ResolveAppVersion } from '@/config/app-version';
+import type { ThemeLogos } from '@memberjunction/theme-engine';
+import { ReadExpoStampedMobileBrandConfig } from '@/brand/expo-brand-config';
+import {
+    HydrateMobileBrandAndVersionPolicy,
+    type MobileClientVersionPolicy,
+    type MobileScopedLoginScreen,
+} from '@/brand/runtime-brand-hydration';
+import { UseTheme } from '@/theme/ThemeContext';
 import {
     ClearAuth0Tokens,
     GetValidAuth0IdToken,
@@ -128,6 +137,20 @@ type MJState = {
     status: MJStatus;
     error: Error | null;
     authMethod: AuthMethod;
+    /** Active brand display name (hydrated from `/auth/login-screen` or stamped fallback). */
+    brandDisplayName: string;
+    /** Active brand/app slug used for scoped pre-auth and post-auth hydration. */
+    brandSlug: string;
+    /** Active brand logo URLs (hydrated from `/auth/login-screen` or stamped fallback). */
+    brandLogos: ThemeLogos;
+    /** Last fetched public login screen payload, or `null` when offline/unavailable. */
+    loginScreen: MobileScopedLoginScreen | null;
+    /** Last fetched client version policy payload, or `null` when offline/unavailable. */
+    versionPolicy: MobileClientVersionPolicy | null;
+    /** `true` when server policy requires a mandatory native binary update. */
+    forceUpdateRequired: boolean;
+    /** Re-fetches `/auth/login-screen` + `/client-version-policy` (supports Tier 1 tenant switching). */
+    refreshRuntimeBrandAndPolicy: (overrideServerUrl?: string, overrideAppSlug?: string) => Promise<void>;
     /** Boot the GraphQL client with a freshly-obtained Auth0 token bundle. */
     bootWithAuth0Tokens: (tokens: Auth0Tokens) => Promise<void>;
     /** Boot the GraphQL client with a freshly-obtained MSAL token bundle. */
@@ -176,9 +199,47 @@ export function useMJ(): MJState {
  * @returns The context provider wrapping `children`.
  */
 export function MJProviderRoot({ children }: { children: ReactNode }) {
+    const { SetBrandIdentity } = UseTheme();
+    const stampedBrand = useMemo(() => ReadExpoStampedMobileBrandConfig(), []);
     const [status, setStatus] = useState<MJStatus>('loading');
     const [error, setError] = useState<Error | null>(null);
     const [authMethod, setAuthMethod] = useState<AuthMethod>(null);
+    const [brandDisplayName, setBrandDisplayName] = useState<string>(stampedBrand.DisplayName);
+    const [brandSlug, setBrandSlug] = useState<string>(stampedBrand.Slug);
+    const [brandLogos, setBrandLogos] = useState<ThemeLogos>(stampedBrand.Logos);
+    const [loginScreen, setLoginScreen] = useState<MobileScopedLoginScreen | null>(null);
+    const [versionPolicy, setVersionPolicy] = useState<MobileClientVersionPolicy | null>(null);
+    const [forceUpdateRequired, setForceUpdateRequired] = useState<boolean>(false);
+
+    /**
+     * Hydrates runtime brand seeds/logos (`GET /auth/login-screen?appSlug=...`) and client
+     * version policy (`GET /client-version-policy?...`), updating ThemeEngine reactively for
+     * both pre-auth and post-auth screens with clean offline fallback to `brand-stamped.json`.
+     */
+    const refreshRuntimeBrandAndPolicy = useCallback(
+        async (overrideServerUrl?: string, overrideAppSlug?: string) => {
+            const targetUrl = overrideServerUrl?.trim() || Env.graphqlUrl;
+            const hydrated = await HydrateMobileBrandAndVersionPolicy({
+                GraphqlUrl: targetUrl,
+                AppSlugOverride: overrideAppSlug ?? stampedBrand.Slug,
+                CurrentVersion: ResolveAppVersion(),
+                StampedBrand: stampedBrand,
+            });
+            setBrandDisplayName(hydrated.Brand.DisplayName);
+            setBrandSlug(hydrated.Brand.Slug);
+            setBrandLogos(hydrated.Brand.Logos);
+            setLoginScreen(hydrated.LoginScreen);
+            setVersionPolicy(hydrated.VersionPolicy);
+            setForceUpdateRequired(hydrated.ForceUpdateRequired);
+            SetBrandIdentity({
+                DisplayName: hydrated.Brand.DisplayName,
+                Slug: hydrated.Brand.Slug,
+                Logos: hydrated.Brand.Logos,
+                Seeds: hydrated.Brand.Seeds,
+            });
+        },
+        [SetBrandIdentity, stampedBrand],
+    );
 
     /**
      * Core boot routine: configure and start the MJ GraphQL client with a
@@ -253,6 +314,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                 }
             };
             void HydratePreferencesFromUserSettings(currentUser, resolveAgentName);
+            void refreshRuntimeBrandAndPolicy();
             setAuthMethod(method);
             setStatus('ready');
         } catch (e) {
@@ -260,7 +322,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             setError(e instanceof Error ? e : new Error(String(e)));
             setStatus('error');
         }
-    }, []);
+    }, [refreshRuntimeBrandAndPolicy]);
 
     /**
      * Boot the GraphQL client from a freshly-obtained Auth0 token bundle
@@ -292,6 +354,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         (async () => {
             try {
                 console.log('[MJProvider] boot start');
+                void refreshRuntimeBrandAndPolicy();
 
                 // 0. Dev-mode seeding (no-op in committed code): if env supplies an
                 //    Auth0 bundle (id + refresh + access + exp) and secure-store has
@@ -380,7 +443,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             }
         })();
         return () => { cancelled = true; };
-    }, [bootWith]);
+    }, [bootWith, refreshRuntimeBrandAndPolicy]);
 
     /**
      * Persist a manually-supplied dev JWT to secure-store (best-effort on unsigned
@@ -420,9 +483,36 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
     }, []);
 
     const value = useMemo<MJState>(() => ({
-        status, error, authMethod,
-        bootWithAuth0Tokens, bootWithMsalTokens, setDevToken, signOut,
-    }), [status, error, authMethod, bootWithAuth0Tokens, bootWithMsalTokens, setDevToken, signOut]);
+        status,
+        error,
+        authMethod,
+        brandDisplayName,
+        brandSlug,
+        brandLogos,
+        loginScreen,
+        versionPolicy,
+        forceUpdateRequired,
+        refreshRuntimeBrandAndPolicy,
+        bootWithAuth0Tokens,
+        bootWithMsalTokens,
+        setDevToken,
+        signOut,
+    }), [
+        status,
+        error,
+        authMethod,
+        brandDisplayName,
+        brandSlug,
+        brandLogos,
+        loginScreen,
+        versionPolicy,
+        forceUpdateRequired,
+        refreshRuntimeBrandAndPolicy,
+        bootWithAuth0Tokens,
+        bootWithMsalTokens,
+        setDevToken,
+        signOut,
+    ]);
 
     return <MJContext.Provider value={value}>{children}</MJContext.Provider>;
 }

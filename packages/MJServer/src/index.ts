@@ -190,7 +190,7 @@ import type { ProvisioningPrincipalSetting } from './auth/principals.js';
 import { CreateExtensionOwnedPreflightFallback, CreateGlobalCorsMiddleware } from './globalCors.js';
 import { CoreReservedServerExtensionRoots } from './serverExtensionReservedRoots.js';
 import { ApiRoute, ApiRootPath, ConfiguredPublicUrl } from './apiRoot.js';
-import { MountHealthcheckRoute, MountPublicCoreRoutes, MountEngagementBeaconPublicRoute, MountExtensionHealthRoute, MountAuthCatalogRoute, MountAuthenticatedCoreRoutes } from './coreRoutes.js';
+import { MountHealthcheckRoute, MountPublicCoreRoutes, MountEngagementBeaconPublicRoute, MountExtensionHealthRoute, MountAuthCatalogRoute, MountClientVersionPolicyRoute, MountAuthenticatedCoreRoutes } from './coreRoutes.js';
 import { MetadataCacheRefreshIntervalSeconds } from './providerConfigUnits.js';
 import { CreateMetadataRefreshSignalHandler, METADATA_REFRESH_SIGNAL } from './metadataRefreshSignal.js';
 import { CacheInvalidationBroadcastManager, RedisStreamBroadcastProvider } from './broadcast/index.js';
@@ -2078,6 +2078,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
 
   MountExtensionHealthRoute(app, extensionLoader);
   MountAuthCatalogRoute(app, startupLog);
+  MountClientVersionPolicyRoute(app, startupLog);
 
   // ─── Unified auth middleware (replaces both REST authMiddleware and contextFunction auth) ─────
   // Always shown, whatever the log level: a configured map makes logins run as other people's records
@@ -3319,6 +3320,7 @@ export {
   COLUMNAR_OMITTED_SENTINEL,
 };
 export * from './visitors/index.js';
+export * from './clientVersionPolicy/index.js';
 export {
   MEETING_RECORDING_STORAGE_PROVIDER_ENV,
   ResolveMeetingRecordingStorage,

@@ -10,6 +10,7 @@ import { DesktopControlBorderOverlayComponent } from './desktop-control-border-o
 import { DesktopControlBridgeService } from './desktop-control-bridge.service';
 import { DesktopControlConsentModalComponent } from './desktop-control-consent-modal.component';
 import { DesktopControlHudComponent } from './desktop-control-hud.component';
+import { DesktopHardUpdateModalComponent } from './desktop-hard-update-modal.component';
 import { DesktopPinnedWidgetComponent } from './desktop-pinned-widget.component';
 import { DesktopQuickSummonComponent } from './desktop-quick-summon.component';
 import { DesktopRealtimeMiniBarComponent } from './desktop-realtime-minibar.component';
@@ -59,6 +60,7 @@ export type DesktopWindowSurfaceMode =
     DesktopControlConsentModalComponent,
     DesktopControlBorderOverlayComponent,
     DesktopControlHudComponent,
+    DesktopHardUpdateModalComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -76,10 +78,14 @@ export type DesktopWindowSurfaceMode =
         <mj-desktop-pinned-widget [PlacementId]="WidgetPlacementId"></mj-desktop-pinned-widget>
       }
       @case ('control-border') {
-        <mj-desktop-control-border-overlay></mj-desktop-control-border-overlay>
+        @if (ControlBridge.CurrentState.MdmDesktopControlPermitted) {
+          <mj-desktop-control-border-overlay></mj-desktop-control-border-overlay>
+        }
       }
       @case ('control-hud') {
-        <mj-desktop-control-hud></mj-desktop-control-hud>
+        @if (ControlBridge.CurrentState.MdmDesktopControlPermitted) {
+          <mj-desktop-control-hud></mj-desktop-control-hud>
+        }
       }
       @default {
         @if (State$ | async; as state) {
@@ -220,15 +226,25 @@ export type DesktopWindowSurfaceMode =
                   (Cancelled)="OnScreenPickerCancelled($event)"
                 ></mj-desktop-screen-picker-modal>
               }
-              @if (PendingControlConsent$ | async; as consentLease) {
-                <mj-desktop-control-consent-modal
-                  [Lease]="consentLease"
-                  [MdmPermissionCeiling]="ControlBridge.CurrentState.MdmPermissionCeiling"
-                  [MdmMaxLeaseDurationMs]="ControlBridge.CurrentState.MdmMaxLeaseDurationMs"
-                  [Platform]="state.Platform"
-                  (Approved)="OnControlConsentApproved($event)"
-                  (Denied)="OnControlConsentDenied($event)"
-                ></mj-desktop-control-consent-modal>
+              @if (state.DesktopControlEnabled) {
+                @if (PendingControlConsent$ | async; as consentLease) {
+                  <mj-desktop-control-consent-modal
+                    [Lease]="consentLease"
+                    [MdmPermissionCeiling]="ControlBridge.CurrentState.MdmPermissionCeiling"
+                    [MdmMaxLeaseDurationMs]="ControlBridge.CurrentState.MdmMaxLeaseDurationMs"
+                    [Platform]="state.Platform"
+                    (Approved)="OnControlConsentApproved($event)"
+                    (Denied)="OnControlConsentDenied($event)"
+                  ></mj-desktop-control-consent-modal>
+                }
+              }
+              @if (state.ForceUpdateRequired || state.UpdateSnapshot?.status === 'store-upgrade-required') {
+                <mj-desktop-hard-update-modal
+                  [State]="state"
+                  (ApplyUpdateClicked)="OnApplyUpdate()"
+                  (CheckAndDownloadClicked)="OnCheckAndDownloadUpdate()"
+                  (OpenExternalClicked)="OnOpenUpdateReleaseNotes($event)"
+                ></mj-desktop-hard-update-modal>
               }
             }
           </div>
@@ -415,6 +431,10 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
 
   public OnApplyUpdate(): void {
     void this.StateService.ApplyDesktopUpdate();
+  }
+
+  public OnCheckAndDownloadUpdate(): void {
+    void this.StateService.CheckForDesktopUpdates();
   }
 
   public OnDismissUpdateBanner(): void {

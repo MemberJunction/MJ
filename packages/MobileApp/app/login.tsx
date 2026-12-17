@@ -2,6 +2,7 @@ import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
 import {
     ActivityIndicator,
+    Image,
     KeyboardAvoidingView,
     Modal,
     Platform,
@@ -39,7 +40,7 @@ import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
  * Mockup: `plans/mobile-app-react-native/html/login.html`.
  */
 export default function LoginScreen() {
-    const { Colors } = UseTheme();
+    const { Colors, BrandDisplayName, ActiveLogoUrl } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     const { status, error, bootWithAuth0Tokens, bootWithMsalTokens } = useMJ();
     const { signIn: signInAuth0, ready: auth0Ready, configured: auth0Configured } = useAuth0Auth();
@@ -48,6 +49,11 @@ export default function LoginScreen() {
     const [signingIn, setSigningIn] = useState<'auth0' | 'msal' | null>(null);
     const [localError, setLocalError] = useState<string | null>(null);
     const [devSheet, setDevSheet] = useState(false);
+    const [logoFailed, setLogoFailed] = useState(false);
+
+    useEffect(() => {
+        setLogoFailed(false);
+    }, [ActiveLogoUrl]);
 
     // Once the MJ provider goes ready, jump to the conversations list.
     useEffect(() => {
@@ -86,9 +92,20 @@ export default function LoginScreen() {
         <SafeAreaView style={styles.safe}>
             <View style={styles.hero}>
                 <View style={styles.logoMark}>
-                    <Text style={styles.logoLetter}>M</Text>
+                    {ActiveLogoUrl && !logoFailed ? (
+                        <Image
+                            source={{ uri: ActiveLogoUrl }}
+                            style={styles.logoImage}
+                            resizeMode="contain"
+                            onError={() => setLogoFailed(true)}
+                        />
+                    ) : (
+                        <Text style={styles.logoLetter}>
+                            {BrandDisplayName.trim().charAt(0).toUpperCase() || 'M'}
+                        </Text>
+                    )}
                 </View>
-                <Text style={styles.wordmark}>MemberJunction</Text>
+                <Text style={styles.wordmark}>{BrandDisplayName}</Text>
                 <Text style={styles.tagline}>Talk to your data. Anywhere.</Text>
             </View>
 
@@ -153,7 +170,7 @@ export default function LoginScreen() {
             </View>
 
             <Text style={styles.footer}>
-                By signing in you agree to MemberJunction's Terms and Privacy Policy.
+                By signing in you agree to {BrandDisplayName}'s Terms and Privacy Policy.
             </Text>
 
             <DevTokenSheet open={devSheet} onClose={() => setDevSheet(false)} />
@@ -260,6 +277,7 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
         marginBottom: 24,
         ...Shadow.cardLarge,
     },
+    logoImage: { width: 52, height: 52 },
     logoLetter: { color: Colors.inverse, fontSize: 38, fontWeight: '800', letterSpacing: -1.5 },
     wordmark: { fontSize: 32, fontWeight: '700', letterSpacing: -0.6, color: Colors.ink },
     tagline: { fontSize: 16, color: Colors.ink2, marginTop: 6, textAlign: 'center' },

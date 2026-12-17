@@ -91,6 +91,7 @@ import {
     ResolveDesktopRuntimeBrandBundle,
     type ResolvedDesktopBrandBundle,
 } from './desktop-brand-config.js';
+import { FetchDesktopClientVersionPolicy } from './desktop-runtime-policy.js';
 import {
     DesktopDeepLinkRouter,
     DesktopNotificationManager,
@@ -1814,6 +1815,21 @@ function wireDesktopShell(
         AutoUpdater: adapters.AutoUpdaterHost,
         AppHost: adapters.AppHost,
         StateStore: stateStore,
+        ResolvePolicy: async () => {
+            const storedSession = await authAdapter.GetSession().catch(() => null);
+            const serverUrl = storedSession?.ServerUrl || brandBundle.RuntimeConfig.api.defaultServerUrl;
+            const policy = await FetchDesktopClientVersionPolicy(serverUrl, {
+                Platform: platform,
+                AppSlug: brandBundle.RuntimeConfig.slug,
+                CurrentVersion: adapters.AppHost.GetVersion(),
+            });
+            return {
+                ...(policy?.minSupportedVersion ? { MinSupportedClientVersion: policy.minSupportedVersion } : {}),
+                ...(policy?.releaseNotesUrl || policy?.updateUrl
+                    ? { ReleaseNotesUrl: policy.releaseNotesUrl ?? policy.updateUrl ?? undefined }
+                    : {}),
+            };
+        },
         WorkspaceStateProvider: {
             CaptureWorkspaceSnapshot: (): DesktopWorkspaceSnapshot => shellRef!.CaptureWorkspaceSnapshot(),
             RestoreWorkspaceSnapshot: (snap) => shellRef!.RestoreWorkspaceSnapshot(snap),
