@@ -1032,6 +1032,18 @@ describe('TeamsAdapter', () => {
                 expect(reply).toContain('1:1 chat with Query Builder');
             });
 
+            it('refuses to send a file offer in 1:1 chat when the stored DM reference has an untrusted serviceUrl', async () => {
+                const store = new InMemoryReferenceStore();
+                await store.Save(aliceUser, { ...aliceIncomingReference, serviceUrl: 'https://evil.example/amer/' });
+                const dm = directMessageBotAdapter();
+                const { adapter, build } = await fileAdapter({ ReferenceStore: store, BotAdapter: dm.botAdapter }, null);
+
+                await adapter.HandleFileOfferClick(aliceChannelClick());
+
+                expect(dm.continueConversationAsync).not.toHaveBeenCalled();
+                expect(build).not.toHaveBeenCalled();
+            });
+
             it('tells the user in the thread when their Teams account is not an MJ user', async () => {
                 const dm = directMessageBotAdapter();
                 const { adapter, build } = await fileAdapter({ ReferenceStore: new InMemoryReferenceStore(), BotAdapter: dm.botAdapter }, null);

@@ -118,20 +118,21 @@ async function buildBlockChildren(docx: Docx, block: DocumentBlockSpec, options?
       spacing: { before: 160, after: 80 },
     }),
   ];
-  const picture = await buildBlockPicture(docx, block, options);
-  if (picture) {
-    children.push(picture);
-  }
   const resolved = ResolveExportFrozenSnapshot(block, options);
   if (resolved.Restricted) {
     children.push(new Paragraph({ children: [new TextRun({ text: 'Frozen snapshot restricted.', italics: true })], spacing: { after: 120 } }));
-  } else {
-    const table = buildBlockTable(docx, block, resolved.Snapshot, options);
-    if (table) {
-      children.push(table);
-    } else if (block.Mode !== 'Frozen' && options?.LiveBlockNote) {
-      children.push(new Paragraph({ children: [new TextRun({ text: options.LiveBlockNote, italics: true })], spacing: { after: 120 } }));
-    }
+    return children;
+  }
+  const effectiveBlock: DocumentBlockSpec = resolved.Snapshot ? { ...block, FrozenSnapshot: resolved.Snapshot } : block;
+  const picture = await buildBlockPicture(docx, effectiveBlock, options);
+  if (picture) {
+    children.push(picture);
+  }
+  const table = buildBlockTable(docx, effectiveBlock, resolved.Snapshot, options);
+  if (table) {
+    children.push(table);
+  } else if (block.Mode !== 'Frozen' && options?.LiveBlockNote) {
+    children.push(new Paragraph({ children: [new TextRun({ text: options.LiveBlockNote, italics: true })], spacing: { after: 120 } }));
   }
   return children;
 }

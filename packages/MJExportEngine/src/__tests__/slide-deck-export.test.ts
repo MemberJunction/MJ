@@ -236,4 +236,33 @@ describe('BuildPrintableSlideDeckHtml', () => {
     expect(html).not.toContain('TOP-SECRET-42');
     expect(html).not.toContain('Secret Code');
   });
+
+  it('writes restricted note and omits saved rows when frozen snapshot projection is refused in printable HTML', () => {
+    const unknownBlock: DocumentBlockSpec = {
+      ...frozenBlock,
+      EntityName: 'UnknownEntity',
+      FrozenSnapshot: {
+        ...frozenBlock.FrozenSnapshot!,
+        EntityName: 'UnknownEntity',
+        Columns: [{ Name: 'Name', DisplayName: 'Member Name', Type: 'nvarchar' }],
+        Rows: [{ Name: 'Saved Member Row' }],
+        SecurityWarningAcknowledged: true,
+      },
+    };
+    const deck = buildDeck();
+    deck.Slides[2] = { ...deck.Slides[2], Regions: [blockRegion('frozen', unknownBlock)] };
+    const viewer = { ID: 'user-ui', Name: 'Viewer', UserRoles: [{ Role: 'UI', RoleID: 'role-ui' }] } as unknown as NonNullable<SlideDeckPptxExportOptions['ContextUser']>;
+    const emptyProvider = {
+      Entities: [],
+      EntityByName: () => undefined,
+    } as unknown as NonNullable<SlideDeckPptxExportOptions['Provider']>;
+
+    const html = BuildPrintableSlideDeckHtml(deck, noResults, {
+      ContextUser: viewer,
+      Provider: emptyProvider,
+    });
+
+    expect(html).toContain('Frozen snapshot restricted.');
+    expect(html).not.toContain('Saved Member Row');
+  });
 });

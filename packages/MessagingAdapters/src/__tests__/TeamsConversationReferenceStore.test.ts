@@ -99,6 +99,7 @@ describe('MessagingAppUserConversationStore', () => {
             'http://smba.trafficmanager.net/amer/',
             'https://evil.example/amer/',
             'https://attacker.trafficmanager.net/amer/',
+            'https://evilbotframework.com/amer/',
             'https://127.0.0.1/amer/',
         ];
         for (const serviceUrl of badUrls) {

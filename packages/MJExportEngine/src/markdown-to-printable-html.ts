@@ -211,16 +211,19 @@ function markdownTableHtml(table: MarkdownTable): string {
 function buildBlockHtml(block: DocumentBlockSpec, options?: PrintableHtmlOptions): string {
   const parts = [`<h3>${escapeHtml(block.Title || block.EntityName || block.QueryName || block.Kind)}</h3>`];
   parts.push(block.Kind === 'Artifact' ? `<p>Embedded ${escapeHtml(block.ArtifactType?.trim() || 'Whiteboard')} Artifact</p>` : blockBadgeHtml(block));
-  const picture = blockPictureHtml(block);
+  const resolved = ResolveExportFrozenSnapshot(block, options);
+  if (resolved.Restricted) {
+    parts.push('<p><em>Frozen snapshot restricted.</em></p>');
+    return `<div class="mj-print-block">${parts.join('')}</div>`;
+  }
+  const effectiveBlock: DocumentBlockSpec = resolved.Snapshot ? { ...block, FrozenSnapshot: resolved.Snapshot } : block;
+  const picture = blockPictureHtml(effectiveBlock);
   if (picture) {
     parts.push(picture);
   }
-  const resolved = block.Kind !== 'Artifact' ? ResolveExportFrozenSnapshot(block, options) : { Restricted: false, Snapshot: null };
-  if (resolved.Restricted) {
-    parts.push('<p><em>Frozen snapshot restricted.</em></p>');
-  } else if (resolved.Snapshot && Array.isArray(resolved.Snapshot.Columns) && resolved.Snapshot.Columns.length > 0) {
+  if (block.Kind !== 'Artifact' && resolved.Snapshot && Array.isArray(resolved.Snapshot.Columns) && resolved.Snapshot.Columns.length > 0) {
     parts.push(blockRowsTableHtml(resolved.Snapshot.Columns, Array.isArray(resolved.Snapshot.Rows) ? resolved.Snapshot.Rows : []));
-  } else if (block.Mode !== 'Frozen' && options?.LiveBlockNote) {
+  } else if (block.Kind !== 'Artifact' && block.Mode !== 'Frozen' && options?.LiveBlockNote) {
     parts.push(`<p><em>${escapeHtml(options.LiveBlockNote)}</em></p>`);
   }
   return `<div class="mj-print-block">${parts.join('')}</div>`;

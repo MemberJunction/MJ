@@ -57,6 +57,7 @@ describe('UploadFileToTeams', () => {
             'https://evil.example/upload',
             'http://contoso-my.sharepoint.com/upload',
             'https://sharepoint.com.evil.example/upload',
+            'https://evilsharepoint.com/upload',
             'https://user:pass@contoso-my.sharepoint.com/upload',
             'https://contoso-my.sharepoint.com:8443/upload',
         ];

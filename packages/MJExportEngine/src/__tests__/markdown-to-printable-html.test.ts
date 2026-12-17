@@ -4,6 +4,7 @@
 import { describe, it, expect } from 'vitest';
 import { ConversationUtility } from '@memberjunction/ai-core-plus';
 import { DocumentLiveBlockEngine, type DocumentBlockSpec } from '@memberjunction/core-entities';
+import { RasterizeBlockDiagramToPng } from '../diagram-png-encoder';
 import { ConvertMarkdownToPrintableHtml } from '../markdown-to-printable-html';
 
 function blockDirective(block: DocumentBlockSpec): string {
@@ -175,5 +176,114 @@ describe('ConvertMarkdownToPrintableHtml', () => {
         expect(html).toContain('Ana');
         expect(html).not.toContain('TOP-SECRET-42');
         expect(html).not.toContain('Secret Code');
+    });
+
+    it('projects frozen chart snapshots before rasterizing printable HTML chart pictures', async () => {
+        const makeChartBlock = (salaries: [number, number]): DocumentBlockSpec => ({
+            BlockID: 'blk-fls-chart-html',
+            Kind: 'EntityView',
+            Mode: 'Frozen',
+            DisplayMode: 'chart',
+            ChartType: 'bar',
+            Title: 'Member Compensation',
+            EntityName: 'Members',
+            FrozenSnapshot: {
+                FrozenAt: '2026-11-30T10:00:00.000Z',
+                FrozenByUserID: 'user-admin',
+                FrozenByUserName: 'Admin',
+                EntityName: 'Members',
+                Columns: [
+                    { Name: 'Name', DisplayName: 'Member Name' },
+                    { Name: 'Salary', DisplayName: 'Salary' },
+                ],
+                Rows: [
+                    { Name: 'Ana', Salary: salaries[0] },
+                    { Name: 'Ben', Salary: salaries[1] },
+                ],
+                TotalRowCount: 2,
+                SecurityWarningAcknowledged: true,
+            },
+        });
+        const viewer = { ID: 'user-ui', Name: 'Viewer', UserRoles: [{ Role: 'UI', RoleID: 'role-ui' }] } as never;
+        const membersEntity = {
+            Name: 'Members',
+            FieldLevelSecurityApplies: true,
+            GetDeniedReadFields: () => new Set(['Salary']),
+            Fields: [
+                { Name: 'Name', DisplayName: 'Member Name', GetUserPermissions: () => ({ CanRead: true }) },
+                { Name: 'Salary', DisplayName: 'Salary', GetUserPermissions: () => ({ CanRead: false }) },
+            ],
+            GetUserPermisions: () => ({ CanRead: true }),
+            GetUserPermissions: () => ({ CanRead: true }),
+        };
+        const provider = {
+            Entities: [membersEntity],
+            EntityByName: (name: string) => (name === 'Members' ? membersEntity : undefined),
+        } as never;
+
+        const blockA = makeChartBlock([100_000, 300_000]);
+        const blockB = makeChartBlock([500_000, 10_000]);
+        const projectedBlock: DocumentBlockSpec = {
+            ...blockA,
+            FrozenSnapshot: {
+                ...blockA.FrozenSnapshot!,
+                Columns: [{ Name: 'Name', DisplayName: 'Member Name' }],
+                Rows: [{ Name: 'Ana' }, { Name: 'Ben' }],
+            },
+        };
+        const expectedBase64 = Buffer.from(RasterizeBlockDiagramToPng(projectedBlock)).toString('base64');
+        const unprojectedBase64 = Buffer.from(RasterizeBlockDiagramToPng(blockA)).toString('base64');
+        expect(expectedBase64).not.toBe(unprojectedBase64);
+
+        const htmlA = await ConvertMarkdownToPrintableHtml(blockDirective(blockA), 'Members', {
+            ContextUser: viewer,
+            Provider: provider,
+        });
+        const htmlB = await ConvertMarkdownToPrintableHtml(blockDirective(blockB), 'Members', {
+            ContextUser: viewer,
+            Provider: provider,
+        });
+
+        const imgMatchA = /src="data:image\/png;base64,([^"]+)"/.exec(htmlA);
+        const imgMatchB = /src="data:image\/png;base64,([^"]+)"/.exec(htmlB);
+        expect(imgMatchA?.[1]).toBe(expectedBase64);
+        expect(imgMatchB?.[1]).toBe(expectedBase64);
+    });
+
+    it('omits chart picture and writes restricted note when frozen snapshot projection is refused in printable HTML', async () => {
+        const block: DocumentBlockSpec = {
+            BlockID: 'blk-restricted-html',
+            Kind: 'EntityView',
+            Mode: 'Frozen',
+            DisplayMode: 'chart',
+            ChartType: 'bar',
+            Title: 'Secret Chart',
+            EntityName: 'UnknownEntity',
+            FrozenSnapshot: {
+                FrozenAt: '2026-11-30T10:00:00.000Z',
+                FrozenByUserID: 'user-admin',
+                FrozenByUserName: 'Admin',
+                EntityName: 'UnknownEntity',
+                Columns: [
+                    { Name: 'Name', DisplayName: 'Name' },
+                    { Name: 'Salary', DisplayName: 'Salary' },
+                ],
+                Rows: [{ Name: 'Ana', Salary: 250_000 }],
+                TotalRowCount: 1,
+                SecurityWarningAcknowledged: true,
+            },
+        };
+        const viewer = { ID: 'user-ui', Name: 'Viewer', UserRoles: [{ Role: 'UI', RoleID: 'role-ui' }] } as never;
+        const emptyProvider = { Entities: [], EntityByName: () => undefined } as never;
+
+        const html = await ConvertMarkdownToPrintableHtml(blockDirective(block), 'Secret', {
+            ContextUser: viewer,
+            Provider: emptyProvider,
+        });
+
+        expect(html).toContain('Frozen snapshot restricted.');
+        expect(html).not.toContain('data:image/png');
+        expect(html).not.toContain('Ana');
+        expect(html).not.toContain('250000');
     });
 });
