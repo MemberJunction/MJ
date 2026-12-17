@@ -11,8 +11,7 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
-    // The real calendar-day helpers: the explorer's date-only rendering is what is under test.
-    const { FormatDateOnly, IsDateOnlySQLType } = await importOriginal<typeof import('@memberjunction/core')>();
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
     class Metadata {
         CurrentUser = { ID: 'user-1' };
         get Entities() {
@@ -51,7 +50,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
             };
         }
     }
-    return { Metadata, RunView, RunQuery, CompositeKey, FormatDateOnly, IsDateOnlySQLType };
+    return { ...actual, Metadata, RunView, RunQuery, CompositeKey };
 });
 
 vi.mock('@memberjunction/core-entities', () => ({
@@ -334,5 +333,65 @@ describe('LoadDashboards', () => {
     it('returns an empty list rather than throwing when the query fails', async () => {
         state.runView = () => ({ Success: false, Results: [] });
         expect(await LoadDashboards()).toEqual([]);
+    });
+});
+
+describe('LoadEntityRecords — ViewerQueryPlanner pagination & FieldFormatterCore formatting', () => {
+    const dealEntity = {
+        Name: 'Test Deals',
+        Fields: [
+            { Name: 'ID', IsPrimaryKey: true, DefaultInView: false, Type: 'uniqueidentifier' },
+            { Name: 'Name', IsPrimaryKey: false, DefaultInView: true, Type: 'nvarchar' },
+            { Name: 'Amount', IsPrimaryKey: false, DefaultInView: true, Type: 'money' },
+            { Name: 'IsWon', IsPrimaryKey: false, DefaultInView: true, Type: 'bit' },
+        ],
+        PrimaryKeys: [{ Name: 'ID', Type: 'uniqueidentifier' }],
+        FirstPrimaryKey: { Name: 'ID', Type: 'uniqueidentifier' },
+        NameField: { Name: 'Name' },
+    };
+
+    beforeEach(() => {
+        state.entities = [dealEntity as unknown as Record<string, unknown>];
+    });
+
+    it('formats currency and boolean fields via FieldFormatterCore and computes pagination cursors', async () => {
+        const captured: Array<Record<string, unknown>> = [];
+        state.runView = (p) => {
+            captured.push(p as unknown as Record<string, unknown>);
+            return {
+                Success: true,
+                Results: [
+                    { ID: 'd1', Name: 'Northstar Renewal', Amount: 25000, IsWon: true },
+                    { ID: 'd2', Name: 'Contoso Expansion', Amount: 12000, IsWon: false },
+                ],
+            };
+        };
+
+        const page1 = await LoadEntityRecords('Test Deals', { PageSize: 2, StartRow: 0, UserSearchString: 'North' });
+        expect(page1).not.toBeNull();
+        expect(captured[0]).toMatchObject({
+            EntityName: 'Test Deals',
+            ResultType: 'simple',
+            MaxRows: 2,
+            StartRow: 0,
+            UserSearchString: 'North',
+            SkipTotalRowCount: true,
+        });
+        expect(page1?.Rows[0].subtitle).toContain('$25,000');
+        expect(page1?.Rows[0].subtitle).toContain('Yes');
+        expect(page1?.Rows[1].subtitle).toContain('No');
+        expect(page1?.HasMore).toBe(true);
+        expect(page1?.NextStartRow).toBe(2);
+        expect(page1?.CountFingerprint).toContain('Test Deals');
+
+        const page2 = await LoadEntityRecords('Test Deals', {
+            PageSize: 2,
+            StartRow: page1!.NextStartRow,
+            UserSearchString: 'North',
+            PreviousCountFingerprint: page1!.CountFingerprint,
+            PreviousTotalRowCount: 3,
+        });
+        expect(captured[1]).toMatchObject({ StartRow: 2, MaxRows: 2 });
+        expect(page2?.TotalRowCount).toBe(3);
     });
 });

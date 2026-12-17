@@ -17,6 +17,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
 import { count as queueCount, subscribe } from '@/data/offline-queue';
 import { SyncNow as runSync, type ReplayResult } from '@/data/offline-sync';
+import { UseMJ } from '@/providers/mj-provider';
 
 /** The value returned by {@link useOfflineQueue}. */
 export type OfflineQueueState = {
@@ -67,4 +68,23 @@ export function UseOfflineQueue(): OfflineQueueState {
 /** @deprecated Use {@link UseOfflineQueue}. */
 export function useOfflineQueue(): OfflineQueueState {
     return UseOfflineQueue();
+}
+
+/**
+ * Global zero-render runner mounted in `app/_layout.tsx` inside `<MJProviderRoot>`.
+ * Automatically replays queued offline edits whenever:
+ *   1. the MJ provider transitions to `'ready'` (cold start or reconnect after sign-in), and
+ *   2. the app returns to the foreground (`AppState` -> `'active'`).
+ */
+export function OfflineQueueBoot(): null {
+    const { status } = UseMJ();
+    const { Count, SyncNow } = UseOfflineQueue();
+
+    useEffect(() => {
+        if (status === 'ready' && Count > 0) {
+            void SyncNow();
+        }
+    }, [status, Count, SyncNow]);
+
+    return null;
 }

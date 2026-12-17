@@ -1,8 +1,9 @@
-import { Redirect } from 'expo-router';
+import { Redirect, useSegments } from 'expo-router';
 import { useEffect, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useMJ } from '@/providers/mj-provider';
-import { Colors, Radius, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * Boot gate — what renders until the MJ connection is usable.
@@ -30,7 +31,11 @@ import { Colors, Radius, Type } from '@/theme/tokens';
  */
 export function BootGate({ children }: { children: ReactNode }) {
     const { status, error, signOut } = useMJ();
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
+    const segments = useSegments();
     const [showEscape, setShowEscape] = useState(false);
+    const isLoginRoute = segments[0] === 'login';
 
     useEffect(() => {
         if (status === 'loading') {
@@ -75,10 +80,11 @@ export function BootGate({ children }: { children: ReactNode }) {
         );
     }
     if (status === 'ready') return <>{children}</>;
+    if (isLoginRoute) return <>{children}</>;
     return <Redirect href="/login" />;
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     center: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: Colors.bg, padding: 32, gap: 12 },
     label: { fontSize: 13.5, color: Colors.ink3, marginTop: 8 },
     errorTitle: { fontSize: 18, fontWeight: Type.semibold, color: Colors.ink },

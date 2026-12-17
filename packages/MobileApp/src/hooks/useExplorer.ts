@@ -73,25 +73,71 @@ export function useEntities() {
 }
 
 /**
- * Loads a page of records for a named entity via `LoadEntityRecords` (RunView).
+ * Loads paginated records for a named entity via `LoadEntityRecords` (`ViewerQueryPlanner` + `FieldFormatterCore`).
  * @param entityName The entity to query; `undefined` keeps the hook idle.
- * @returns `{ data, loading, error, refresh }` — the {@link EntityRecordsLoad}
- *   (or `null`), in-flight flag, last error, and a manual `refresh` handler.
+ * @param searchString Optional server-side search string (`UserSearchString`).
+ * @returns `{ data, loading, loadingMore, hasMore, error, refresh, loadMore }`.
  */
-export function UseEntityRecords(entityName: string | undefined) {
+export function UseEntityRecords(entityName: string | undefined, searchString?: string) {
     const { status } = useMJ();
     const [data, setData] = useState<EntityRecordsLoad | null>(null);
     const [loading, setLoading] = useState(false);
+    const [loadingMore, setLoadingMore] = useState(false);
     const [error, setError] = useState<Error | null>(null);
+    const dataRef = useRef<EntityRecordsLoad | null>(null);
+    const loadingMoreRef = useRef(false);
+    dataRef.current = data;
 
     const refresh = useCallback(async () => {
         if (status !== 'ready' || !entityName) return;
         setLoading(true);
         setError(null);
-        try { setData(await LoadEntityRecords(entityName)); }
-        catch (e) { setError(e instanceof Error ? e : new Error(String(e))); }
-        finally { setLoading(false); }
-    }, [status, entityName]);
+        try {
+            const firstPage = await LoadEntityRecords(entityName, {
+                StartRow: 0,
+                UserSearchString: searchString?.trim() || null,
+            });
+            setData(firstPage);
+        } catch (e) {
+            setError(e instanceof Error ? e : new Error(String(e)));
+        } finally {
+            setLoading(false);
+        }
+    }, [status, entityName, searchString]);
+
+    const loadMore = useCallback(async () => {
+        const current = dataRef.current;
+        if (status !== 'ready' || !entityName || !current || !current.HasMore || loadingMoreRef.current) {
+            return;
+        }
+        loadingMoreRef.current = true;
+        setLoadingMore(true);
+        try {
+            const nextPage = await LoadEntityRecords(entityName, {
+                StartRow: current.NextStartRow,
+                UserSearchString: searchString?.trim() || null,
+                PreviousCountFingerprint: current.CountFingerprint,
+                PreviousTotalRowCount: current.TotalRowCount,
+            });
+            if (nextPage) {
+                setData((prev) => {
+                    if (!prev) return nextPage;
+                    const seen = new Set(prev.Rows.map((r) => r.id));
+                    const mergedRows = [...prev.Rows, ...nextPage.Rows.filter((r) => !seen.has(r.id))];
+                    return {
+                        ...nextPage,
+                        Rows: mergedRows,
+                        TotalShown: mergedRows.length,
+                    };
+                });
+            }
+        } catch (e) {
+            setError(e instanceof Error ? e : new Error(String(e)));
+        } finally {
+            loadingMoreRef.current = false;
+            setLoadingMore(false);
+        }
+    }, [status, entityName, searchString]);
 
     useEffect(() => { void refresh(); }, [refresh]);
 
@@ -103,12 +149,20 @@ export function UseEntityRecords(entityName: string | undefined) {
     // Backstop: also refetch when the screen regains focus.
     useFocusEffect(reactiveRefresh);
 
-    return { data, loading, error, refresh };
+    return {
+        data,
+        loading,
+        loadingMore,
+        hasMore: data?.HasMore ?? false,
+        error,
+        refresh,
+        loadMore,
+    };
 }
 
 /** @deprecated Use {@link UseEntityRecords}. */
-export function useEntityRecords(entityName: string | undefined) {
-    return UseEntityRecords(entityName);
+export function useEntityRecords(entityName: string | undefined, searchString?: string) {
+    return UseEntityRecords(entityName, searchString);
 }
 
 /**

@@ -2,14 +2,17 @@
   "expo": {
     "name": "MJ Mobile",
     "slug": "mj-mobile",
-    "scheme": "mjmobile",
+    "scheme": "memberjunction",
     "version": "6.3.0",
-    "orientation": "portrait",
+    "orientation": "default",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
       "bundleIdentifier": "org.memberjunction.mobile",
-      "supportsTablet": false,
+      "supportsTablet": true,
+      "associatedDomains": [
+        "applinks:app.memberjunction.example"
+      ],
       "infoPlist": {
         "NSMicrophoneUsageDescription": "MJ Mobile uses your microphone for voice conversations with agents.",
         "NSCameraUsageDescription": "MJ Mobile uses the camera to capture photos to attach to conversations and records.",
@@ -20,6 +23,23 @@
     },
     "android": {
       "package": "org.memberjunction.mobile",
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "https",
+              "host": "app.memberjunction.example",
+              "pathPrefix": "/"
+            }
+          ],
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
+        }
+      ],
       "permissions": [
         "android.permission.RECORD_AUDIO",
         "android.permission.CAMERA",

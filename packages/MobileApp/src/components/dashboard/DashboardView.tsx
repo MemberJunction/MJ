@@ -9,10 +9,14 @@ import type { ChartDatum, ChartSpec } from '@/components/charts/chart-spec';
 import { useDashboard, useQueryRun } from '@/hooks/useExplorer';
 import { useArtifact } from '@/hooks/useConversations';
 import { ArtifactContentView } from '@/artifacts/ArtifactContentView';
-import { DeriveWidgetSizeClass } from '@/dashboards/dashboard-config';
+import { DeriveWidgetSizeClass } from '@memberjunction/dashboards-core';
 import { LoadDashboardComponentSpec, type DashboardPart, type QueryRunResult } from '@/data/services/explorer';
 import { ComponentRenderer } from '@/interactive/ComponentRenderer';
-import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
+
+/** Breakpoint (dp) at which dashboards switch from single-column phone stack to 2-column tablet grid. */
+const TABLET_BREAKPOINT_DP = 768; // Matches standard iPad / Android tablet compact-to-regular width threshold
 
 /**
  * @fileoverview Renders one MJ dashboard, chrome-free, so more than one surface can host it.
@@ -51,6 +55,10 @@ export function DashboardView({
     id: string;
     renderHeader?: (state: DashboardHeaderState) => ReactNode;
 }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
+    const { width } = useWindowDimensions();
+    const isTablet = width >= TABLET_BREAKPOINT_DP;
     const { dashboard, loading, error } = useDashboard(id);
 
     const subtitle = useMemo(() => {
@@ -94,10 +102,18 @@ export function DashboardView({
                     </Text>
                 </View>
             ) : (
-                <ScrollView contentContainerStyle={styles.body}>
-                    {dashboard.Parts.map((part) => (
-                        <PartCard key={part.id} part={part} dashboardId={id} />
-                    ))}
+                <ScrollView contentContainerStyle={[styles.body, isTablet && styles.bodyTablet]}>
+                    {dashboard.Parts.map((part) => {
+                        const isWidePart = isTablet && (part.ColSpan ?? 0) >= 8;
+                        return (
+                            <View
+                                key={part.id}
+                                style={isTablet ? (isWidePart ? styles.tabletFullCell : styles.tabletHalfCell) : undefined}
+                            >
+                                <PartCard part={part} dashboardId={id} isTablet={isTablet} />
+                            </View>
+                        );
+                    })}
                 </ScrollView>
             )}
         </>
@@ -105,14 +121,14 @@ export function DashboardView({
 }
 
 /** Dispatch a dashboard part to its renderer by kind. */
-function PartCard({ part, dashboardId }: { part: DashboardPart; dashboardId: string }) {
+function PartCard({ part, dashboardId, isTablet }: { part: DashboardPart; dashboardId: string; isTablet: boolean }) {
     switch (part.kind) {
         case 'query':
-            return <QueryPart part={part} />;
+            return <QueryPart part={part} isTablet={isTablet} />;
         case 'artifact':
             return <ArtifactPart part={part} />;
         case 'component':
-            return <ComponentPart part={part} dashboardId={dashboardId} />;
+            return <ComponentPart part={part} dashboardId={dashboardId} isTablet={isTablet} />;
         case 'view':
         case 'weburl':
         case 'unknown':
@@ -122,7 +138,9 @@ function PartCard({ part, dashboardId }: { part: DashboardPart; dashboardId: str
 }
 
 /** A registered interactive component / widget dashboard part (`COMPONENT_PART_TYPE_ID`). */
-function ComponentPart({ part, dashboardId }: { part: DashboardPart; dashboardId: string }) {
+function ComponentPart({ part, dashboardId, isTablet }: { part: DashboardPart; dashboardId: string; isTablet: boolean }) {
+    const { Colors, Mode } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const componentName = typeof part.config['componentName'] === 'string' ? part.config['componentName'].trim() : '';
     const componentNamespace = typeof part.config['componentNamespace'] === 'string' ? part.config['componentNamespace'].trim() : undefined;
     const componentVersion = typeof part.config['componentVersion'] === 'string' ? part.config['componentVersion'].trim() : undefined;
@@ -200,8 +218,8 @@ function ComponentPart({ part, dashboardId }: { part: DashboardPart; dashboardId
                         hostContext: {
                             applicationName: 'MJMobile',
                             dashboardId,
-                            themeMode: 'light',
-                            isCompact: true,
+                            themeMode: Mode,
+                            isCompact: !isTablet,
                         },
                     }}
                 />
@@ -211,11 +229,14 @@ function ComponentPart({ part, dashboardId }: { part: DashboardPart; dashboardId
 }
 
 /** A query part: runs the query and renders KPI / chart / table. */
-function QueryPart({ part }: { part: DashboardPart }) {
+function QueryPart({ part, isTablet }: { part: DashboardPart; isTablet: boolean }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const queryId = typeof part.config.queryId === 'string' ? part.config.queryId : undefined;
     const { result, loading } = useQueryRun(queryId);
     const { width } = useWindowDimensions();
-    const chartWidth = width - 72;
+    const panelWidth = isTablet && (part.ColSpan ?? 0) < 8 ? Math.floor((width - 42) / 2) : width;
+    const chartWidth = Math.max(180, panelWidth - 72);
 
     if (!queryId) return <DesktopOnlyPart part={part} />;
 
@@ -234,6 +255,7 @@ function QueryPart({ part }: { part: DashboardPart }) {
 
 /** Render a query result as the best-fitting native view. */
 function QueryResultView({ result, width }: { result: QueryRunResult; width: number }) {
+    const styles = UseThemedStyles(createStyles);
     const view = useMemo(() => analyzeResult(result), [result]);
     switch (view.mode) {
         case 'empty':
@@ -270,6 +292,7 @@ function QueryResultView({ result, width }: { result: QueryRunResult; width: num
  * result becomes a taller card rather than an unreadable one.
  */
 function ResultTable({ columns, rows }: { columns: string[]; rows: Record<string, unknown>[] }) {
+    const styles = UseThemedStyles(createStyles);
     // Six, not four: the constraint is vertical now, and cutting columns is throwing away the
     // answer. The cap only exists to keep one panel from dominating the dashboard.
     const cols = columns.slice(0, 6);
@@ -307,6 +330,8 @@ function ResultTable({ columns, rows }: { columns: string[]; rows: Record<string
  * screen when you want to work in it.
  */
 function ArtifactPart({ part }: { part: DashboardPart }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const artifactId = typeof part.config.artifactId === 'string' ? part.config.artifactId : undefined;
     const { artifact, loading, error } = useArtifact(artifactId);
 
@@ -338,6 +363,8 @@ function ArtifactPart({ part }: { part: DashboardPart }) {
 
 /** A placeholder card for parts that render best on desktop. */
 function DesktopOnlyPart({ part }: { part: DashboardPart }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const url = typeof part.config.url === 'string' ? part.config.url : undefined;
     const entityName = typeof part.config.entityName === 'string' ? part.config.entityName : undefined;
     return (
@@ -357,6 +384,7 @@ function DesktopOnlyPart({ part }: { part: DashboardPart }) {
 
 /** Card wrapper with an uppercase title header. */
 function Panel({ title, children }: { title: string; children: React.ReactNode }) {
+    const styles = UseThemedStyles(createStyles);
     return (
         <View style={styles.panel}>
             <View style={styles.panelHead}>
@@ -446,7 +474,7 @@ function openTarget(url: string | undefined): void {
     });
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     notice: { flexDirection: 'row', gap: 10, alignItems: 'flex-start', margin: 16, marginBottom: 0, padding: 12, backgroundColor: Colors.warnSoft, borderWidth: 1, borderColor: Colors.warn, borderRadius: 12 },
     noticeText: { flex: 1, fontSize: 12.5, color: Colors.warn, lineHeight: 17 },
 
@@ -457,6 +485,9 @@ const styles = StyleSheet.create({
     emptyBody: { fontSize: 13, color: Colors.ink3, textAlign: 'center', lineHeight: 19, maxWidth: 300 },
 
     body: { padding: 14, paddingBottom: 40 },
+    bodyTablet: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+    tabletHalfCell: { width: '48.8%' },
+    tabletFullCell: { width: '100%' },
     panel: { backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2, borderRadius: 16, padding: 14, marginBottom: 10, ...Shadow.card },
     panelHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 },
     panelTitle: { flex: 1, fontSize: 13, fontWeight: '700', letterSpacing: 0.5, color: Colors.ink3 },

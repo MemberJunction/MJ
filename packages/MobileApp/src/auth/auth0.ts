@@ -23,6 +23,7 @@ import {
     type DiscoveryDocument,
     type TokenResponse,
 } from 'expo-auth-session';
+import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
 import { AssertAuth0Configured, Env } from '@/config/env';
 
@@ -38,11 +39,14 @@ export type Auth0Tokens = {
 };
 
 /**
- * The OAuth redirect URI for the native flow, built from the app's `mjmobile`
- * scheme. Must match the "Allowed Callback URLs" entry in Auth0 (`mjmobile://auth`).
+ * The OAuth redirect URI for the native flow, built from the app's configured
+ * URL scheme (`memberjunction` by default). Must match the "Allowed Callback URLs"
+ * entry in Auth0 (`memberjunction://auth`).
  */
 export function GetAuth0RedirectUri(): string {
-    return makeRedirectUri({ scheme: 'mjmobile', path: 'auth' });
+    const rawScheme = Constants.expoConfig?.scheme;
+    const scheme = Array.isArray(rawScheme) ? (rawScheme[0] ?? 'memberjunction') : (rawScheme || 'memberjunction');
+    return makeRedirectUri({ scheme, path: 'auth' });
 }
 
 /** @deprecated Use {@link GetAuth0RedirectUri}. */

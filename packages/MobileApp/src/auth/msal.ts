@@ -25,6 +25,7 @@ import {
     type DiscoveryDocument,
     type TokenResponse,
 } from 'expo-auth-session';
+import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
 import { AssertMsalConfigured, Env } from '@/config/env';
 
@@ -41,12 +42,14 @@ export type MJAuthTokens = {
 };
 
 /**
- * The redirect URI is built from our app's `scheme` in app.json (`mjmobile`).
- * Computed once at module load — the same value is registered in Azure AD.
+ * The redirect URI is built from our app's `scheme` in app.json (`memberjunction` by default).
+ * Computed from Expo config — the same value is registered in Azure AD (`memberjunction://auth`).
  */
 export function GetRedirectUri(): string {
+    const rawScheme = Constants.expoConfig?.scheme;
+    const scheme = Array.isArray(rawScheme) ? (rawScheme[0] ?? 'memberjunction') : (rawScheme || 'memberjunction');
     return makeRedirectUri({
-        scheme: 'mjmobile',
+        scheme,
         path: 'auth',
     });
 }

@@ -25,6 +25,7 @@ const AI_VECTORS_MEMORY_STUB = path.join(STUBS_DIR, 'ai-vectors-memory-stub.cjs'
 const LIMITS_DIAGNOSTICS_STUB = path.join(STUBS_DIR, 'limits-diagnostics-stub.cjs');
 const RUNAWAY_GOVERNANCE_STUB = path.join(STUBS_DIR, 'runaway-governance-stub.cjs');
 const ACORN_STUB = path.join(STUBS_DIR, 'acorn-stub.cjs');
+const REALTIME_DRIVERS_NOOP_STUB = path.join(STUBS_DIR, 'realtime-drivers-noop.cjs');
 
 /**
  * Exact normalized path suffixes under `packages/MJCoreEntities/dist/` that are strictly
@@ -97,20 +98,8 @@ const TRANSITIVE_SERVER_STUB_PATTERNS = [
   /\/packages\/React\/runtime\/dist\/registry\/component-registry\.js$/,
   /\/packages\/React\/runtime\/dist\/runtime\/react-root-manager\.js$/,
   /\/packages\/React\/runtime\/dist\/runtime\/component-hierarchy\.js$/,
-  /\/packages\/UI\/viewing-core\/dist\//,
-  // Unsupported WebSocket+PCM16 realtime voice drivers (MobileApp explicitly declines
-  // all non-WebRTC providers in src/voice/rn-realtime-driver.ts).
-  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/geminiRealtimeClient\.js$/,
-  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/geminiEnterpriseRealtimeClient\.js$/,
-  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/geminiDuplexClient\.js$/,
-  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/geminiAvatarOutput\.js$/,
-  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/geminiVideoInput\.js$/,
-  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/assemblyAIRealtimeClient\.js$/,
-  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/assemblyAIVoiceRealtimeClient\.js$/,
-  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/elevenLabsRealtimeClient\.js$/,
-  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/elevenRealtimeClient\.js$/,
-  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/xaiRealtimeClient\.js$/,
-  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/huggingFaceRealtimeClient\.js$/,
+  // Unsupported WebSocket+PCM16 realtime voice drivers are routed to REALTIME_DRIVERS_NOOP_STUB
+  // below so `RealtimeSessionRuntime`'s module-load `Load*RealtimeClient()` guards remain callable.
   // Server-only AI provider base classes & server realtime relay engines unused on mobile.
   /\/packages\/AI\/Core\/dist\/generic\/baseLLM\.js$/,
   /\/packages\/AI\/Core\/dist\/generic\/baseEmbeddings\.js$/,
@@ -142,10 +131,23 @@ const TRANSITIVE_SERVER_STUB_PATTERNS = [
   /\/packages\/AI\/CorePlus\/dist\/task-graph\//,
   /\/packages\/AI\/Vectors\//,
   /\/packages\/Actions\/Base\/dist\//,
-  /\/packages\/ThemeEngine\/dist\//,
   // Server-only RunQuery SQL template filter implementations inside MJCore
   // (compositeFilterSQL.js and fieldSecuritySQLGate.js MUST remain intact for GraphQLDataProvider & FLS).
   /\/packages\/MJCore\/dist\/generic\/runQuerySQLFilterImplementations\.js$/,
+];
+
+const REALTIME_DRIVER_NOOP_PATTERNS = [
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/geminiRealtimeClient\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/geminiEnterpriseRealtimeClient\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/geminiDuplexClient\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/geminiAvatarOutput\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/geminiVideoInput\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/assemblyAIRealtimeClient\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/assemblyAIVoiceRealtimeClient\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/elevenLabsRealtimeClient\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/elevenRealtimeClient\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/xaiRealtimeClient\.js$/,
+  /\/packages\/AI\/RealtimeClient\/dist\/drivers\/huggingFaceRealtimeClient\.js$/,
 ];
 
 function toPosix(filePath) {
@@ -176,13 +178,7 @@ function ResolveMobileBundleDietStub(moduleName, resolvedFilePath) {
   if (moduleName === '@memberjunction/ai-vectors-memory' || moduleName.startsWith('@memberjunction/ai-vectors-memory/')) {
     return AI_VECTORS_MEMORY_STUB;
   }
-  if (moduleName === '@memberjunction/viewing-core' || moduleName.startsWith('@memberjunction/viewing-core/')) {
-    return EMPTY_MODULE_STUB;
-  }
   if (moduleName === '@memberjunction/actions-base' || moduleName.startsWith('@memberjunction/actions-base/')) {
-    return EMPTY_MODULE_STUB;
-  }
-  if (moduleName === '@memberjunction/theme-engine' || moduleName.startsWith('@memberjunction/theme-engine/')) {
     return EMPTY_MODULE_STUB;
   }
 
@@ -213,6 +209,12 @@ function ResolveMobileBundleDietStub(moduleName, resolvedFilePath) {
   for (const pattern of MJ_CORE_ENTITIES_STUB_PATTERNS) {
     if (pattern.test(normalized)) {
       return CORE_ENTITIES_NOOP_STUB;
+    }
+  }
+
+  for (const pattern of REALTIME_DRIVER_NOOP_PATTERNS) {
+    if (pattern.test(normalized)) {
+      return REALTIME_DRIVERS_NOOP_STUB;
     }
   }
 
@@ -259,7 +261,9 @@ module.exports = {
   LIMITS_DIAGNOSTICS_STUB,
   RUNAWAY_GOVERNANCE_STUB,
   ACORN_STUB,
+  REALTIME_DRIVERS_NOOP_STUB,
   MJ_CORE_ENTITIES_STUB_PATTERNS,
+  REALTIME_DRIVER_NOOP_PATTERNS,
   TRANSITIVE_SERVER_STUB_PATTERNS,
   ResolveMobileBundleDietStub,
   CreateMobileBundleDietResolver,

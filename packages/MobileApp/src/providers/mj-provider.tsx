@@ -1,6 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import * as SecureStore from 'expo-secure-store';
-import { GraphQLProviderConfigData, setupGraphQLClient } from '@memberjunction/graphql-dataprovider';
+import { LocalCacheManager, Metadata, type ILocalStorageProvider } from '@memberjunction/core';
+import {
+    GraphQLDataProvider,
+    GraphQLProviderConfigData,
+    setupGraphQLClient,
+} from '@memberjunction/graphql-dataprovider';
 import { Env } from '@/config/env';
 import {
     ClearAuth0Tokens,
@@ -18,7 +23,42 @@ import {
     type MJAuthTokens,
 } from '@/auth/msal';
 import { ResetMentionCaches } from '@/data/mention-display';
+import { HydratePreferencesFromUserSettings } from '@/data/preferences';
 import { ResetModalityCache } from '@/data/services/attachment-storage';
+import { UnregisterDeviceToken } from '@/data/services/notifications';
+import { MMKVStorageProvider } from '@/providers/mmkv-storage-provider';
+
+let mobileStorageSingleton: MMKVStorageProvider | null = null;
+
+/**
+ * Returns the process-wide {@link MMKVStorageProvider} backing MJ's local cache
+ * (`LocalCacheManager` and `GraphQLDataProvider.LocalStorageProvider`) on React Native.
+ */
+export function GetMobileLocalStorageProvider(): MMKVStorageProvider {
+    if (!mobileStorageSingleton) {
+        mobileStorageSingleton = new MMKVStorageProvider();
+    }
+    return mobileStorageSingleton;
+}
+
+/**
+ * React Native `GraphQLDataProvider` subclass backed by {@link MMKVStorageProvider} so
+ * both metadata snapshots and `LocalCacheManager` persist cleanly across app restarts.
+ */
+class MobileGraphQLDataProvider extends GraphQLDataProvider {
+    public override get LocalStorageProvider(): ILocalStorageProvider {
+        return GetMobileLocalStorageProvider();
+    }
+}
+
+let mobileGraphQLProviderSingleton: MobileGraphQLDataProvider | null = null;
+
+function getMobileGraphQLProvider(): MobileGraphQLDataProvider {
+    if (!mobileGraphQLProviderSingleton) {
+        mobileGraphQLProviderSingleton = new MobileGraphQLDataProvider();
+    }
+    return mobileGraphQLProviderSingleton;
+}
 
 /**
  * MJ provider boot. Supports three auth paths in priority order:
@@ -139,14 +179,24 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                 },
             );
 
+            // Bind MMKVStorageProvider to LocalCacheManager BEFORE setupGraphQLClient so
+            // metadata and RunView/RunQuery caches persist across app restarts.
+            const mmkvStorage = GetMobileLocalStorageProvider();
+            if (!LocalCacheManager.Instance.IsInitialized) {
+                await LocalCacheManager.Instance.Initialize(mmkvStorage);
+            }
+            const mobileProvider = getMobileGraphQLProvider();
+
             // Hard timeout so a hung MJAPI / bad token doesn't lock us in 'loading' forever.
             const SETUP_TIMEOUT_MS = 15_000;
             await Promise.race([
-                setupGraphQLClient(config).then((p) => { console.log('[MJProvider] setupGraphQLClient ok'); return p; }),
+                setupGraphQLClient(config, mobileProvider).then((p) => { console.log('[MJProvider] setupGraphQLClient ok'); return p; }),
                 new Promise<never>((_, reject) =>
                     setTimeout(() => reject(new Error(`Connection to ${Env.graphqlUrl} timed out after ${SETUP_TIMEOUT_MS}ms`)), SETUP_TIMEOUT_MS),
                 ),
             ]);
+            // Sync user settings (default agent, appearance, voice prefs) from MJ: User Settings.
+            void HydratePreferencesFromUserSettings(mobileProvider.CurrentUser);
             setAuthMethod(method);
             setStatus('ready');
         } catch (e) {
@@ -287,6 +337,9 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
      * screen takes over. Does not itself tear down the GraphQL client.
      */
     const signOut = useCallback(async () => {
+        // Best-effort deactivation of this device's push registration while credentials are still valid.
+        await UnregisterDeviceToken().catch(() => undefined);
+
         await ClearAuth0Tokens();
         await clearMsalTokens();
         await SecureStore.deleteItemAsync(DEV_TOKEN_KEY).catch(() => undefined);
@@ -299,6 +352,9 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         // it is already initialized.
         ResetMentionCaches();
         ResetModalityCache();
+        if (LocalCacheManager.Instance.IsInitialized) {
+            await LocalCacheManager.Instance.ClearAll().catch(() => undefined);
+        }
 
         setAuthMethod(null);
         setError(null);

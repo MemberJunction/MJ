@@ -7,8 +7,15 @@
 
 import { Metadata, RunView, RunQuery, CompositeKey, FormatDateOnly, IsDateOnlySQLType, type UserInfo, type EntityInfo, type EntityFieldInfo } from '@memberjunction/core';
 import { QueryEngine, type MJDashboardEntity } from '@memberjunction/core-entities';
+import { EscapeSQLString } from '@memberjunction/global';
 import type { JsonObject, WidgetSurface } from '@memberjunction/interactive-component-types';
 import type { ComponentSpec } from '@memberjunction/react-runtime';
+import {
+    FieldFormatterCore,
+    ViewerQueryPlanner,
+    type ViewerPaginationMode,
+    type ViewingFieldValue,
+} from '@memberjunction/viewing-core';
 import {
     BuildDashboardConfig,
     KindFromPartType,
@@ -18,6 +25,9 @@ import {
     type MobileDashboardPartKind,
 } from '@/dashboards/dashboard-config';
 import { ParseInteractiveSpec } from '@/data/services/interactive-components';
+
+/** Default page size for paginated Data Explorer entity record loading via ViewerQueryPlanner. */
+export const DEFAULT_EXPLORER_PAGE_SIZE = 50; // Paginated mobile card batch size replacing flat 100-row cap
 
 // ---------------------------------------------------------------------------
 // Entities
@@ -67,26 +77,19 @@ function primaryDisplayField(entity: EntityInfo): EntityFieldInfo | undefined {
 }
 
 /**
- * A cell value rendered for card subtitles and the record detail. Simple-read rows carry real `Date`
- * objects for date columns (normalized by @memberjunction/core), which must not fall through to
- * `String(v)` — `Date.toString()` is unreadable in a card. Handles the pre-normalization
- * ISO-string shape identically via the `Date` branch never matching.
- *
- * A SQL `date` column is a calendar day that arrives as UTC midnight: it is formatted as that day
- * with `FormatDateOnly`. `toLocaleDateString()` read it in the device zone, so a stored 2026-10-01
- * showed as 9/30/2026 anywhere west of Greenwich.
- *
- * @param v The cell value
- * @param field The column's metadata, which says whether a date is a calendar day
+ * Formats a cell value via `@memberjunction/viewing-core`'s {@link FieldFormatterCore.FormatDisplayValue},
+ * preserving UTC calendar-day formatting for SQL `date` strings and rich number/currency/boolean
+ * formatting for cards and record details.
  */
 function displayCellValue(v: unknown, field: EntityFieldInfo): string {
-    if (IsDateOnlySQLType(field.Type) && (v instanceof Date || typeof v === 'string')) {
+    if (IsDateOnlySQLType(field.Type) && typeof v === 'string') {
         return FormatDateOnly(v);
     }
-    if (v instanceof Date) {
-        return v.toLocaleDateString();
-    }
-    return String(v);
+    return FieldFormatterCore.FormatDisplayValue(
+        v as ViewingFieldValue,
+        field,
+        { EmptyPlaceholder: '—', MaxTextLength: 0 },
+    );
 }
 
 /** One entity record projected to a card: id, title, subtitle, and the raw field bag. */
@@ -99,25 +102,69 @@ export type EntityRecordRow = {
     raw: Record<string, unknown>;  // case-violation-ok-legacy-back-compat: renaming it broke a use the checker could not see from the declaration — the compile proved it
 };
 
-/** Result of {@link LoadEntityRecords}: the entity metadata, the card rows, and how many were returned. */
+/** Pagination and filtering options for {@link LoadEntityRecords}. */
+export interface EntityRecordsPageOptions {
+    /** Number of rows per page (defaults to {@link DEFAULT_EXPLORER_PAGE_SIZE}). */
+    readonly PageSize?: number;
+    /** Zero-based offset for paginated loading (defaults to `0`). */
+    readonly StartRow?: number;
+    /** Optional keyset seek cursor when eligible under `ViewerQueryPlanner`. */
+    readonly AfterKey?: CompositeKey | null;
+    /** Optional server-side search query (`UserSearchString`). */
+    readonly UserSearchString?: string | null;
+    /** Memoized count fingerprint from a prior page load. */
+    readonly PreviousCountFingerprint?: string | null;
+    /** Cached total row count matching `PreviousCountFingerprint`. */
+    readonly PreviousTotalRowCount?: number | null;
+    /** Optional acting user (server-side scoping / FLS omission). */
+    readonly ContextUser?: UserInfo;
+}
+
+/** Result of {@link LoadEntityRecords}: entity metadata, formatted rows, and pagination state. */
 export type EntityRecordsLoad = {
     entity: EntityInfo;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
     Rows: EntityRecordRow[];
     TotalShown: number;
+    TotalRowCount: number | null;
+    HasMore: boolean;
+    NextStartRow: number;
+    CountFingerprint: string;
+    PaginationMode: ViewerPaginationMode;
 };
 
+function isPageOptions(value: UserInfo | EntityRecordsPageOptions | undefined): value is EntityRecordsPageOptions {
+    if (!value || typeof value !== 'object') return false;
+    return (
+        'PageSize' in value ||
+        'StartRow' in value ||
+        'AfterKey' in value ||
+        'UserSearchString' in value ||
+        'PreviousCountFingerprint' in value ||
+        'PreviousTotalRowCount' in value ||
+        'ContextUser' in value
+    );
+}
+
 /**
- * Load records for an entity (read-only, card view). Uses `simple` ResultType
- * with a narrowed field set for performance (CLAUDE.md RunView guidance).
+ * Load a page of records for an entity via `@memberjunction/viewing-core`'s
+ * {@link ViewerQueryPlanner} and format display values with {@link FieldFormatterCore}.
  */
 export async function LoadEntityRecords(
     entityName: string,
-    contextUser?: UserInfo,
-    maxRows = 100,
+    optionsOrUser?: UserInfo | EntityRecordsPageOptions,
+    legacyMaxRows?: number,
 ): Promise<EntityRecordsLoad | null> {
     const md = new Metadata();  // global-provider-ok: single-provider mobile client (one MJAPI connection via useMJ()); no per-provider threading
     const entity = md.EntityByName(entityName);
     if (!entity) return null;
+
+    const opts: EntityRecordsPageOptions = isPageOptions(optionsOrUser)
+        ? optionsOrUser
+        : { ContextUser: optionsOrUser, PageSize: legacyMaxRows };
+
+    const currentUser = opts.ContextUser ?? md.CurrentUser;
+    const pageSize = opts.PageSize ?? DEFAULT_EXPLORER_PAGE_SIZE;
+    const startRow = opts.StartRow ?? 0;
 
     const titleField = primaryDisplayField(entity);
 
@@ -127,32 +174,52 @@ export async function LoadEntityRecords(
         .slice(0, 3);
 
     // Every primary-key column must be selected so the record id round-trips for composite keys too.
-    const fields = Array.from(new Set([
+    const hostFields = Array.from(new Set([
         ...entity.PrimaryKeys.map((pk) => pk.Name),
         titleField?.Name,
         ...secondary.map((f) => f.Name),
     ].filter((x): x is string => !!x)));
 
+    const flsUser = typeof entity.GetDeniedReadFields === 'function' ? currentUser : undefined;
+    const plan = ViewerQueryPlanner.Plan({
+        EntityInfo: entity,
+        User: flsUser,
+        HostColumnFields: hostFields,
+        OrderBy: titleField ? `${titleField.Name} ASC` : undefined,
+        MaxRows: pageSize,
+        StartRow: startRow,
+        AfterKey: opts.AfterKey ?? null,
+        UserSearchString: opts.UserSearchString ?? null,
+        PreviousCountFingerprint: opts.PreviousCountFingerprint ?? null,
+        PreviousTotalRowCount: opts.PreviousTotalRowCount ?? null,
+    });
+
     const rv = new RunView();
-    const result = await rv.RunView<Record<string, unknown>>(
-        {
-            EntityName: entityName,
-            Fields: fields,
-            OrderBy: titleField ? `${titleField.Name} ASC` : undefined,
-            MaxRows: maxRows,
-            ResultType: 'simple',
-        },
-        contextUser,
-    );
-    if (!result.Success) {
-        throw new Error(result.ErrorMessage ?? `Failed to load ${entityName}`);
+    let dataResult: { Success: boolean; Results?: Record<string, unknown>[]; ErrorMessage?: string; TotalRowCount?: number };
+    let totalRowCount: number | null = plan.ReusedCachedCount ? (opts.PreviousTotalRowCount ?? null) : null;
+
+    if (plan.CountParams && typeof rv.RunViews === 'function') {
+        const [rowsRes, countRes] = await rv.RunViews([plan.DataParams, plan.CountParams], currentUser);
+        dataResult = rowsRes as typeof dataResult;
+        if (countRes?.Success && typeof countRes.TotalRowCount === 'number') {
+            totalRowCount = countRes.TotalRowCount;
+        }
+    } else {
+        dataResult = await rv.RunView<Record<string, unknown>>(plan.DataParams, currentUser);
+        if (typeof dataResult.TotalRowCount === 'number' && dataResult.TotalRowCount > 0) {
+            totalRowCount = dataResult.TotalRowCount;
+        }
     }
 
-    const rows: EntityRecordRow[] = (result.Results ?? []).map((r) => {
+    if (!dataResult.Success) {
+        throw new Error(dataResult.ErrorMessage ?? `Failed to load ${entityName}`);
+    }
+
+    const rows: EntityRecordRow[] = (dataResult.Results ?? []).map((r) => {
         // Compact record id — the bare value for a single-column key, `F1|v1||F2|v2` for a composite
         // key — which LoadRecordDetail reads back with CompositeKey.FromURLSegment.
         const idVal = entity.PrimaryKeys.length > 0 ? CompositeKey.FromEntityRecord(entity, r).ToCompactURLSegment() : '';
-        const title = titleField ? String(r[titleField.Name] ?? '(no name)') : idVal;
+        const title = titleField ? displayCellValue(r[titleField.Name] ?? '(no name)', titleField) : idVal;
         const subtitle = secondary
             .map((f) => ({ f, v: r[f.Name] }))
             .filter(({ v }) => v !== null && v !== undefined && v !== '')
@@ -161,7 +228,19 @@ export async function LoadEntityRecords(
         return { id: idVal, title, subtitle, raw: r };
     });
 
-    return { entity, Rows: rows, TotalShown: rows.length };
+    const nextStartRow = startRow + rows.length;
+    const hasMore = totalRowCount !== null ? nextStartRow < totalRowCount : rows.length >= pageSize;
+
+    return {
+        entity,
+        Rows: rows,
+        TotalShown: rows.length,
+        TotalRowCount: totalRowCount,
+        HasMore: hasMore,
+        NextStartRow: nextStartRow,
+        CountFingerprint: plan.CountFingerprint,
+        PaginationMode: plan.PaginationMode,
+    };
 }
 
 /** A single displayable field of a record: its key, label, and stringified value. */
@@ -473,40 +552,13 @@ export type DashboardLoad = {
     CardGridGapPx?: number;
 };
 
-/** A node in the Golden Layout tree stored in `Dashboard.UIConfigDetails`. */
-type LayoutNode = {
-    type?: string;
-    content?: LayoutNode[];
-    title?: string;
-    componentState?: unknown;
-};
-
-/** The raw panel object embedded in a component node's `componentState`. */
+/** The raw panel shape projected from `@memberjunction/dashboards-core` for legacy callers. */
 type RawPanel = {
     id?: unknown;
     title?: unknown;
     partTypeId?: unknown;
     config?: unknown;
 };
-
-/** Type guard for a plain object. */
-function isObject(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-/** Walk the Golden Layout tree, collecting each component's panel state. */
-function collectPanels(root: LayoutNode | undefined): RawPanel[] {
-    const panels: RawPanel[] = [];
-    const visit = (node: LayoutNode | undefined): void => {
-        if (!node) return;
-        if (node.type === 'component' && isObject(node.componentState)) {
-            panels.push(node.componentState as RawPanel);
-        }
-        if (Array.isArray(node.content)) node.content.forEach(visit);
-    };
-    visit(root);
-    return panels;
-}
 
 /** Normalize a Dashboard Part Type name and optional `partTypeId` into a renderer kind. */
 export function KindFromTypeName(name: string, partTypeId?: string): DashboardPartKind {
@@ -520,32 +572,16 @@ export function kindFromTypeName(name: string, partTypeId?: string): DashboardPa
 
 /**
  * Parse `UIConfigDetails` into raw panels, tolerating malformed JSON.
- *
- * Exported for tests. The shape this has to survive is **Golden Layout's native
- * `ResolvedLayoutConfig`**, which is what MJ Explorer persists — not the simplified tree the
- * mobile composer writes. Two properties of that format matter and are easy to get wrong:
- *
- * - **Components live inside `stack` nodes**, always, even a stack of one. A walk that only
- *   descends rows and columns finds nothing in a real Explorer dashboard.
- * - **Panels in the SAME stack are tabs on a desktop.** A phone has no tabs, so they flatten into
- *   the panel list in order and stack vertically. Nothing is hidden behind a tab the user cannot
- *   reach.
- *
- * The walk therefore keys on `type === 'component'` and recurses on `content` regardless of node
- * type — the same thing the Angular viewer's own walker does.
+ * Delegates Golden Layout & Card Grid traversal directly to `@memberjunction/dashboards-core`.
  */
 export function ParsePanels(uiConfigDetails: string): RawPanel[] {
-    if (!uiConfigDetails || uiConfigDetails.trim() === '') return [];
-    try {
-        const parsed: unknown = JSON.parse(uiConfigDetails);
-        if (!isObject(parsed)) return [];
-        const layout = parsed.layout;
-        if (!isObject(layout)) return [];
-        const root = isObject(layout.root) ? (layout.root as LayoutNode) : undefined;
-        return collectPanels(root);
-    } catch {
-        return [];
-    }
+    const parsed = ParseDashboardConfig(uiConfigDetails);
+    return parsed.Panels.map((panel) => ({
+        id: panel.Id,
+        title: panel.Title,
+        partTypeId: panel.PartTypeID,
+        config: panel.Config,
+    }));
 }
 
 /** @deprecated Use {@link ParsePanels}. */
@@ -556,9 +592,8 @@ export function parsePanels(uiConfigDetails: string): RawPanel[] {
 /**
  * Load a dashboard and resolve its layout config into typed, renderable parts.
  *
- * Supports both Golden Layout configs (`layout.root`) and layered Card Grid configs
- * (`layoutMode: 'card-grid'`, `cardGrid`). Recognizes `COMPONENT_PART_TYPE_ID` and maps
- * `Component` dashboard parts to `kind: 'component'` rather than `'unknown'`.
+ * Delegates Golden Layout and layered Card Grid parsing (`roleLayouts`, `userOverrides`)
+ * to `@memberjunction/dashboards-core`.
  *
  * @param dashboardId The dashboard to load.
  * @param contextUser Optional acting user (server-side scoping).
@@ -572,8 +607,12 @@ export async function LoadDashboard(dashboardId: string, contextUser?: UserInfo)
     if (!loaded) return null;
 
     const partTypeNameById = await loadPartTypeNames(currentUser);
+    const userRoleIds = Array.isArray(currentUser?.UserRoles)
+        ? currentUser.UserRoles.map((r) => r.RoleID).filter((roleId): roleId is string => Boolean(roleId))
+        : undefined;
     const parsedConfig = ParseDashboardConfig(dashboard.UIConfigDetails ?? '', {
         PartTypeNameById: partTypeNameById,
+        UserRoleIds: userRoleIds,
     });
 
     const parts: DashboardPart[] = parsedConfig.Panels.map((panel) => ({
@@ -613,13 +652,13 @@ export async function LoadDashboardComponentSpec(
     const trimmedName = componentName.trim();
     if (!trimmedName) return null;
 
-    const escapedName = trimmedName.replace(/'/g, "''");
+    const escapedName = EscapeSQLString(trimmedName);
     const filters = [`Name = '${escapedName}'`];
     if (options.Namespace?.trim()) {
-        filters.push(`Namespace = '${options.Namespace.trim().replace(/'/g, "''")}'`);
+        filters.push(`Namespace = '${EscapeSQLString(options.Namespace.trim())}'`);
     }
     if (options.Version?.trim()) {
-        filters.push(`Version = '${options.Version.trim().replace(/'/g, "''")}'`);
+        filters.push(`Version = '${EscapeSQLString(options.Version.trim())}'`);
     }
 
     const rv = new RunView();
