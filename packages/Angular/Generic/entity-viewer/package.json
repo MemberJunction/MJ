@@ -62,6 +62,7 @@
     "@memberjunction/ng-ui-components": "6.3.0-edge.5",
     "@memberjunction/ng-word-cloud": "6.3.0-edge.5",
     "rxjs": "^7.8.2",
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.5",
     "tslib": "^2.8.1",
     "@memberjunction/ng-charts": "6.3.0-edge.5",
     "@memberjunction/ng-gantt": "6.3.0-edge.5",

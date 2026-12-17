@@ -1,3 +1,6 @@
+import { ViewSelectorComponent, type ViewListItem } from '../view-selector/view-selector.component';
+import { WorkspaceAgent } from '../agent/view-agent';
+import { AgentComponentDirectory } from '@memberjunction/ui-primitives-core/angular';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Component } from '@angular/core';
 import { EntityInfo } from '@memberjunction/core';
@@ -64,6 +67,67 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     CancelDataExplorerLayoutPrefs();
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it('registers the inner viewer beneath its workspace and drops both on destroy', async () => {
+    const fixture = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: { Entity: makeEntity(), Provider: createFakeProvider(), FilterText: 'private search' }
+    });
+    const directory = fixture.debugElement.injector.get(AgentComponentDirectory);
+    const result = await directory.Dispatch({ operation: 'describe' });
+    const entries = result.Data?.Components;
+    if (!Array.isArray(entries)) throw new Error('Expected a component directory');
+    const workspace = entries.find(entry => entry.Type === 'viewWorkspace');
+    expect(workspace?.ID).toBeTruthy();
+    expect(entries.find(entry => entry.Type === 'entityViewer')?.ParentID).toBe(workspace.ID);
+    const state = await directory.Dispatch({ operation: 'inspect', component: workspace.ID });
+    expect(state.Success).toBe(true);
+    expect(JSON.stringify(state)).not.toContain('private search');
+    fixture.destroy();
+    expect((await directory.Dispatch({ operation: 'describe' })).Data?.Components).toEqual([]);
+  });
+
+  it('pages only permitted saved views and rejects switching while drafts or saves are pending', async () => {
+    const entity = makeEntity();
+    const fixture = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule], inputs: { Entity: entity, Provider: createFakeProvider() }
+    });
+    const workspace = fixture.componentInstance;
+    const selector = fixture.debugElement.query(node => node.providerTokens.includes(ViewSelectorComponent))
+      .injector.get(ViewSelectorComponent);
+    const item = (index: number, readable = true, entityID = entity.ID): ViewListItem => ({
+      id: '22222222-2222-4222-8222-' + String(index).padStart(12, '0'), name: 'View ' + index,
+      isOwned: false, isShared: true, isDefault: false, userCanEdit: false,
+      categoryId: null, categoryName: null,
+      entity: { EntityID: entityID, UserCanView: readable, WhereClause: 'private' } as MJUserViewEntityExtended
+    });
+    selector.IsLoading = false;
+    selector.MyViews = [];
+    selector.SharedViews = [...Array.from({ length: 16 }, (_, i) => item(i)),
+      item(16, false), item(17, true, '33333333-3333-4333-8333-333333333333'), item(18)];
+    const actions = WorkspaceAgent(workspace, () => selector).Actions();
+    const list = actions.find(a => a.Name === 'listSavedViews')!;
+    const select = actions.find(a => a.Name === 'switchView')!;
+    expect(list.Available?.()).toBe(true);
+    expect((await list.Execute({ offset: 16 })).Data).toEqual({
+      savedViews: [{ id: item(18).id, name: 'View 18', selected: false }], nextOffset: null
+    });
+    expect((await list.Execute({ offset: 17 })).Success).toBe(false);
+    selector.SharedViews = selector.SharedViews.slice(0, 16);
+    expect(list.Available?.()).toBe(false);
+    selector.IsLoading = false;
+    workspace.InnerEntityViewerRef!.IsLoading = false;
+    const change = vi.spyOn(selector, 'SelectView').mockImplementation(() => {});
+    workspace.ViewModified = true;
+    expect((await select.Execute({ view: item(1).id })).Success).toBe(false);
+    workspace.ViewModified = false;
+    workspace.IsSavingView = true;
+    expect((await select.Execute({ view: item(1).id })).Success).toBe(false);
+    expect(change).not.toHaveBeenCalled();
+    workspace.IsSavingView = false;
+    expect((await select.Execute({ view: item(1).id })).Success).toBe(true);
+    expect(change).toHaveBeenCalledOnce();
   });
 
   it('loads persisted density & detailWidth from UserInfoEngine and updates InnerViewerConfig', () => {
