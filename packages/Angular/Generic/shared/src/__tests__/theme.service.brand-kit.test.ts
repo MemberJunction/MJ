@@ -271,4 +271,72 @@ describe('ThemeService.RegisterBrandThemeWithBrandKit', () => {
       warnSpy.mockRestore();
     }
   });
+
+  it('falls back to pure theme seeds when an unpinned Brand Kit snapshot has Status Inactive', async () => {
+    const inactiveSnapshot = makeBrandKitSnapshot({
+      BrandKit: { ID: 'bk-acme', Name: 'Acme Retired Kit', Status: 'Inactive' } as BrandKitResolvedSnapshot['BrandKit'],
+    });
+    const service = new ThemeService();
+    const resolved = await service.RegisterBrandThemeWithBrandKit({
+      Id: 'theme-inactive-bk',
+      Name: 'Theme With Inactive Kit',
+      Seeds: { primary: '#2563eb' },
+      BrandKitId: 'bk-acme',
+      BrandKitResolver: { ResolveBrandKit: vi.fn().mockResolvedValue(inactiveSnapshot) },
+    });
+
+    expect(resolved.brandKit).toBeNull();
+    expect(resolved.seeds.primary).toBe('#2563eb');
+  });
+
+  it('falls back to pure theme seeds when an unpinned Brand Kit belongs to an Inactive or Archived Brand, but allows pinned versions', async () => {
+    const archivedBrandSnapshot = {
+      ...makeBrandKitSnapshot({
+        BrandKit: { ID: 'bk-acme', Name: 'Acme Kit', Status: 'Active' } as BrandKitResolvedSnapshot['BrandKit'],
+      }),
+      Brand: { ID: 'brand-acme', Name: 'Archived Brand', Status: 'Archived' },
+    } as BrandKitResolvedSnapshot;
+
+    ThemeEngine.RegisterBrandKitResolver({
+      ResolveBrandKit: vi.fn().mockResolvedValue(archivedBrandSnapshot),
+    });
+
+    const service = new ThemeService();
+    const unpinned = await service.RegisterBrandThemeWithBrandKit({
+      Id: 'theme-archived-brand',
+      Name: 'Theme With Archived Brand',
+      Seeds: { primary: '#2563eb' },
+      BrandKitId: 'bk-acme',
+    });
+    expect(unpinned.brandKit).toBeNull();
+    expect(unpinned.seeds.primary).toBe('#2563eb');
+
+    const pinned = await service.RegisterBrandThemeWithBrandKit({
+      Id: 'theme-pinned-version',
+      Name: 'Pinned Historical Version',
+      Seeds: { primary: '#2563eb' },
+      BrandKitId: 'bk-acme',
+      BrandKitVersionId: 'bkv-3',
+    });
+    expect(pinned.brandKit).toBe(archivedBrandSnapshot);
+    expect(pinned.seeds.primary).toBe('#0f2a44');
+  });
+
+  it('omits non-finite or non-positive logo geometry and ignores blank/array overrides when emitting dark-mode re-points', async () => {
+    const service = new ThemeService();
+    const resolved = await service.RegisterBrandThemeWithBrandKit({
+      Id: 'theme-sanitized-geometry',
+      Name: 'Sanitized Geometry',
+      Seeds: { primary: '#0076b6' },
+      BrandKitId: 'bk-acme',
+      Logos: { width: Number.NaN, height: -24 },
+      Overrides: JSON.stringify({ '--mj-brand-primary': '   ' }),
+      BrandKitResolver: { ResolveBrandKit: vi.fn().mockResolvedValue(makeBrandKitSnapshot()) },
+    });
+
+    expect(resolved.overlayCss).not.toContain('--mj-logo-width');
+    expect(resolved.overlayCss).not.toContain('--mj-logo-height');
+    expect(resolved.overlayCss).not.toContain('NaNpx');
+    expect(resolved.overlayCss).toContain('--mj-brand-primary: var(--mj-color-brand-400);');
+  });
 });

@@ -43,17 +43,33 @@ const CACHE_MAX_AGE_SECONDS = 60; // 60s HTTP cache TTL for pre-auth branding an
 export interface AuthProviderCatalogRouterOptions {
   /**
    * Whether `GET /auth/login-screen` honors a validated `X-Forwarded-Host` header ahead of `Host`
-   * when matching configured `MJ: Page Domains`. Defaults to `true` unless the environment sets
-   * `MJ_AUTH_TRUST_FORWARDED_HOST=false`.
+   * when matching configured `MJ: Page Domains`.
+   *
+   * Fails closed (`false`) by default so unauthenticated callers cannot spoof `X-Forwarded-Host`
+   * to poison public caches or trigger cross-tenant branding. Opt in explicitly via this option,
+   * `MJ_AUTH_TRUST_FORWARDED_HOST=true`, `MJ_PAGES_TRUST_FORWARDED_HOST=true`, or Express's
+   * `app.set('trust proxy', ...)`. Setting `TrustForwardedHost: false` or
+   * `MJ_AUTH_TRUST_FORWARDED_HOST=false` disables forwarded-host trust even when `trust proxy`
+   * is enabled.
    */
   TrustForwardedHost?: boolean;
 }
 
-function resolveTrustForwardedHost(explicit?: boolean): boolean {
+function resolveTrustForwardedHost(req: Request, explicit?: boolean): boolean {
   if (typeof explicit === 'boolean') {
     return explicit;
   }
-  return process.env['MJ_AUTH_TRUST_FORWARDED_HOST']?.trim().toLowerCase() !== 'false';
+  const authEnv = process.env['MJ_AUTH_TRUST_FORWARDED_HOST']?.trim().toLowerCase();
+  if (authEnv === 'false') {
+    return false;
+  }
+  if (authEnv === 'true') {
+    return true;
+  }
+  if (process.env['MJ_PAGES_TRUST_FORWARDED_HOST']?.trim().toLowerCase() === 'true') {
+    return true;
+  }
+  return Boolean(req.app?.get('trust proxy'));
 }
 
 /**
@@ -73,7 +89,6 @@ function resolveTrustForwardedHost(explicit?: boolean): boolean {
  */
 export function CreateAuthProviderCatalogRouter(options: AuthProviderCatalogRouterOptions = {}): Router {
   const router = Router();
-  const trustForwardedHost = resolveTrustForwardedHost(options.TrustForwardedHost);
 
   const limiter = rateLimit({
     windowMs: DEFAULT_RATE_LIMIT_WINDOW_MS,
@@ -113,8 +128,10 @@ export function CreateAuthProviderCatalogRouter(options: AuthProviderCatalogRout
 
   router.get('/login-screen', loginScreenLimiter, async (req: Request, res: Response) => {
     try {
+      const trustForwardedHost = resolveTrustForwardedHost(req, options.TrustForwardedHost);
       const appSlug = NormalizeAppSlug(req.query?.['appSlug']);
-      const host = ResolveLoginScreenHostname(req.headers, req.hostname, trustForwardedHost);
+      const fallbackHostname = trustForwardedHost || !req.app?.get('trust proxy') ? req.hostname : undefined;
+      const host = ResolveLoginScreenHostname(req.headers, fallbackHostname, trustForwardedHost);
       const body = await LoginScreenEngine.Instance.ResolvePublicLoginScreen({
         AppSlug: appSlug,
         Host: host,

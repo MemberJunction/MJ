@@ -31,6 +31,7 @@ import {
   PublicLoginScreenFromTheme,
   SanitizePublicLoginScreen,
   ThemeEngine,
+  type BrandKitResolvedSnapshot,
   type BrandKitResolver,
   type PublicLoginScreen,
   type ThemeBrandKitInput,
@@ -94,8 +95,19 @@ export const EMPTY_SCOPED_PUBLIC_LOGIN_SCREEN: Readonly<ScopedPublicLoginScreen>
  */
 export interface LoginScreenBrandKitSource {
   readonly Brands: readonly MJBrandEntity[];
+  readonly BrandKits?: readonly MJBrandKitEntity[];
   GetKitsForBrand(brandId: string | null | undefined): MJBrandKitEntity[];
   ResolveBrandKit: BrandKitResolver['ResolveBrandKit'];
+}
+
+interface SnapshotStatusMetadata {
+  readonly Status?: string | null;
+  readonly BrandID?: string | null;
+}
+
+interface BrandKitSnapshotWithStatus extends BrandKitResolvedSnapshot {
+  readonly BrandKit?: BrandKitResolvedSnapshot['BrandKit'] & SnapshotStatusMetadata;
+  readonly Brand?: SnapshotStatusMetadata | null;
 }
 
 /** Internal resolution result connecting a matched scope to its theme, Brand Kit, and display metadata. */
@@ -133,7 +145,7 @@ export function NormalizeAppSlug(raw: unknown): string | null {
 export function ResolveLoginScreenHostname(
   headers: Record<string, string | string[] | undefined>,
   fallbackHostname?: string,
-  trustForwardedHost: boolean = true,
+  trustForwardedHost: boolean = false,
 ): string | null {
   if (trustForwardedHost) {
     const forwarded = readHeaderValue(headers, 'x-forwarded-host');
@@ -323,7 +335,7 @@ export class LoginScreenEngine extends BaseEngine<LoginScreenEngine> {
   }
 
   private buildTargetForBrand(brand: MJBrandEntity): ResolvedScopeTarget {
-    const kits = this.brandKitSource.GetKitsForBrand(brand.ID);
+    const kits = this.brandKitSource.GetKitsForBrand(brand.ID).filter((k) => k.Status === 'Active');
     const kitIds = new UUIDSet(kits.map((k) => k.ID));
     const linkedTheme = this.themes.find((t) => t.BrandKitID != null && kitIds.Has(t.BrandKitID)) ?? null;
     const primaryKit = kits[0] ?? null;
@@ -331,7 +343,7 @@ export class LoginScreenEngine extends BaseEngine<LoginScreenEngine> {
     if (linkedTheme) {
       return {
         Theme: linkedTheme,
-        BrandKitId: linkedTheme.BrandKitID ?? primaryKit?.ID ?? null,
+        BrandKitId: this.usableBrandKitId(linkedTheme.BrandKitID ?? primaryKit?.ID),
         DisplayName: brand.Name,
         ThemeNameFallback: linkedTheme.Name,
         PreferredAuthProvider: null,
@@ -352,7 +364,7 @@ export class LoginScreenEngine extends BaseEngine<LoginScreenEngine> {
     const defaultTheme = this.findDefaultTheme();
     return {
       Theme: defaultTheme,
-      BrandKitId: defaultTheme?.BrandKitID ?? null,
+      BrandKitId: this.usableBrandKitId(defaultTheme?.BrandKitID),
       DisplayName: brand.Name,
       ThemeNameFallback: defaultTheme?.Name ?? brand.Name,
       PreferredAuthProvider: null,
@@ -361,9 +373,7 @@ export class LoginScreenEngine extends BaseEngine<LoginScreenEngine> {
 
   private buildTargetForApplication(app: MJApplicationEntity): ResolvedScopeTarget {
     const ext = this.parseApplicationExtensionConfig(app);
-    const brandKitId = typeof ext?.BrandKitID === 'string' && ext.BrandKitID.trim().length > 0
-      ? ext.BrandKitID.trim()
-      : null;
+    const brandKitId = this.usableBrandKitId(ext?.BrandKitID);
     const preferredAuthProvider = typeof ext?.DefaultAuthProvider === 'string' && ext.DefaultAuthProvider.trim().length > 0
       ? ext.DefaultAuthProvider.trim().toLowerCase()
       : null;
@@ -382,7 +392,7 @@ export class LoginScreenEngine extends BaseEngine<LoginScreenEngine> {
     const defaultTheme = this.findDefaultTheme();
     return {
       Theme: defaultTheme,
-      BrandKitId: defaultTheme?.BrandKitID ?? null,
+      BrandKitId: this.usableBrandKitId(defaultTheme?.BrandKitID),
       DisplayName: app.Name,
       ThemeNameFallback: defaultTheme?.Name ?? app.Name,
       PreferredAuthProvider: preferredAuthProvider,
@@ -393,14 +403,17 @@ export class LoginScreenEngine extends BaseEngine<LoginScreenEngine> {
     const defaultTheme = this.findDefaultTheme();
     return {
       Theme: defaultTheme,
-      BrandKitId: defaultTheme?.BrandKitID ?? null,
+      BrandKitId: this.usableBrandKitId(defaultTheme?.BrandKitID),
       DisplayName: defaultTheme?.Name ?? null,
       ThemeNameFallback: defaultTheme?.Name ?? null,
       PreferredAuthProvider: null,
     };
   }
 
-  private async resolveBrandingForTarget(target: ResolvedScopeTarget): Promise<PublicLoginScreen> {
+  private async resolveBrandingForTarget(
+    target: ResolvedScopeTarget,
+    allowDefaultFallback: boolean = true,
+  ): Promise<PublicLoginScreen> {
     const brandKitId = target.BrandKitId?.trim() ?? '';
     if (brandKitId.length === 0) {
       return target.Theme ? PublicLoginScreenFromTheme(target.Theme) : EMPTY_PUBLIC_LOGIN_SCREEN;
@@ -412,10 +425,12 @@ export class LoginScreenEngine extends BaseEngine<LoginScreenEngine> {
         brandKitResolver: this.getBrandKitResolver(),
       });
 
-      // If no Theme row existed and the Brand Kit itself could not resolve, do not emit synthetic default seeds.
+      // If no Theme row existed and the Brand Kit itself could not resolve (missing or inactive),
+      // fall back through the default target so defaultTheme.LoginScreen and defaultTheme.BrandKitID both apply.
       if (!target.Theme && !resolved.brandKit) {
-        const defaultTheme = this.findDefaultTheme();
-        return defaultTheme ? PublicLoginScreenFromTheme(defaultTheme) : EMPTY_PUBLIC_LOGIN_SCREEN;
+        return allowDefaultFallback
+          ? this.resolveBrandingForTarget(this.buildDefaultTarget(), false)
+          : EMPTY_PUBLIC_LOGIN_SCREEN;
       }
 
       return SanitizePublicLoginScreen({
@@ -427,7 +442,12 @@ export class LoginScreenEngine extends BaseEngine<LoginScreenEngine> {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       LogError(`[Auth] Failed to resolve Brand Kit '${brandKitId}' for login screen: ${message}`);
-      return target.Theme ? PublicLoginScreenFromTheme(target.Theme) : EMPTY_PUBLIC_LOGIN_SCREEN;
+      if (target.Theme) {
+        return PublicLoginScreenFromTheme(target.Theme);
+      }
+      return allowDefaultFallback
+        ? this.resolveBrandingForTarget(this.buildDefaultTarget(), false)
+        : EMPTY_PUBLIC_LOGIN_SCREEN;
     }
   }
 
@@ -538,11 +558,69 @@ export class LoginScreenEngine extends BaseEngine<LoginScreenEngine> {
     }
   }
 
-  private getBrandKitResolver(): BrandKitResolver | null {
-    if (this._brandKitSourceOverride) {
-      return { ResolveBrandKit: (opts) => this._brandKitSourceOverride!.ResolveBrandKit(opts) };
+  private usableBrandKitId(raw: string | null | undefined): string | null {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (trimmed.length === 0) {
+      return null;
     }
-    return ThemeEngine.GetBrandKitResolver() ?? BrandKitEngine.Instance;
+    return this.isBrandKitUsable(trimmed) ? trimmed : null;
+  }
+
+  private isBrandKitUsable(brandKitId: string): boolean {
+    const kits = this.brandKitSource.BrandKits;
+    if (!kits || kits.length === 0) {
+      return true;
+    }
+    const kit = kits.find((k) => UUIDsEqual(k.ID, brandKitId));
+    if (!kit) {
+      return true;
+    }
+    if (kit.Status !== 'Active') {
+      return false;
+    }
+    return this.isOwningBrandActive(kit.BrandID);
+  }
+
+  private isOwningBrandActive(brandId: string | null | undefined): boolean {
+    if (!brandId) {
+      return true;
+    }
+    const brand = this.brandKitSource.Brands.find((b) => UUIDsEqual(b.ID, brandId));
+    return !brand || brand.Status === 'Active';
+  }
+
+  private isActiveBrandKitSnapshot(snapshot: BrandKitResolvedSnapshot | null): boolean {
+    if (!snapshot) {
+      return false;
+    }
+    const withStatus = snapshot as BrandKitSnapshotWithStatus;
+    const kitStatus = withStatus.BrandKit?.Status;
+    if (typeof kitStatus === 'string' && kitStatus !== 'Active') {
+      return false;
+    }
+    const brandStatus = withStatus.Brand?.Status;
+    if (typeof brandStatus === 'string' && brandStatus !== 'Active') {
+      return false;
+    }
+    return this.isOwningBrandActive(withStatus.BrandKit?.BrandID);
+  }
+
+  private getBrandKitResolver(): BrandKitResolver | null {
+    const baseResolver: BrandKitResolver | null = this._brandKitSourceOverride
+      ? { ResolveBrandKit: (opts) => this._brandKitSourceOverride!.ResolveBrandKit(opts) }
+      : (ThemeEngine.GetBrandKitResolver() ?? BrandKitEngine.Instance);
+    if (!baseResolver) {
+      return null;
+    }
+    return {
+      ResolveBrandKit: async (opts) => {
+        if (opts.brandKitId && !this.isBrandKitUsable(opts.brandKitId)) {
+          return null;
+        }
+        const snapshot = await baseResolver.ResolveBrandKit(opts);
+        return this.isActiveBrandKitSnapshot(snapshot) ? snapshot : null;
+      },
+    };
   }
 
   private get brandKitSource(): LoginScreenBrandKitSource {
@@ -551,6 +629,7 @@ export class LoginScreenEngine extends BaseEngine<LoginScreenEngine> {
     }
     return {
       Brands: BrandKitEngine.Instance?.Brands ?? [],
+      BrandKits: BrandKitEngine.Instance?.BrandKits ?? [],
       GetKitsForBrand: (brandId) => BrandKitEngine.Instance?.GetKitsForBrand(brandId) ?? [],
       ResolveBrandKit: (opts) => BrandKitEngine.Instance.ResolveBrandKit(opts),
     };

@@ -2,6 +2,7 @@ import { Injectable } from '@angular/core';
 import { BehaviorSubject, Observable, Subject } from 'rxjs';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import {
+    BrandKitResolvedSnapshot,
     BrandKitResolver,
     derive,
     DerivedTheme,
@@ -416,15 +417,17 @@ export class ThemeService {
 
     /**
      * Runs `ThemeEngine.ResolveThemeWithBrandKit`, falling back to pure seed derivation when a
-     * Brand Kit resolver throws so a transient Brand Kit failure never drops the workspace theme.
+     * Brand Kit resolver throws — or, in unpinned follow-latest mode, when the resolved Brand Kit
+     * or owning Brand is no longer `Active` — so deactivated kits never overwrite the workspace theme.
      */
     private async resolveThemeWithBrandKitSafe(
         themeInput: ThemeBrandKitInput,
         params: BrandThemeWithBrandKitInput,
     ): Promise<ResolvedThemeWithBrandKit> {
+        const effectiveResolver = this.resolveEffectiveBrandKitResolver(params);
         try {
             return await ThemeEngine.ResolveThemeWithBrandKit(themeInput, {
-                brandKitResolver: params.BrandKitResolver,
+                brandKitResolver: effectiveResolver,
                 brandKitVersionId: params.BrandKitVersionId,
                 overlayId: params.Id,
             });
@@ -440,17 +443,60 @@ export class ThemeService {
         }
     }
 
+    /**
+     * Wraps the effective `BrandKitResolver` for unpinned (follow-latest) theme resolutions so any
+     * snapshot whose `BrandKit` or owning `Brand` has `Status !== 'Active'` resolves to `null`.
+     */
+    private resolveEffectiveBrandKitResolver(params: BrandThemeWithBrandKitInput): BrandKitResolver | null {
+        const baseResolver = params.BrandKitResolver === undefined
+            ? ThemeEngine.GetBrandKitResolver()
+            : params.BrandKitResolver;
+        if (!baseResolver) {
+            return null;
+        }
+        const pinnedVersionId = params.BrandKitVersionId?.trim() ?? '';
+        if (pinnedVersionId.length > 0) {
+            return baseResolver;
+        }
+        return {
+            ResolveBrandKit: async (opts) => {
+                const snapshot = await baseResolver.ResolveBrandKit(opts);
+                return ThemeService.isActiveBrandKitSnapshot(snapshot) ? snapshot : null;
+            },
+        };
+    }
+
+    private static isActiveBrandKitSnapshot(snapshot: BrandKitResolvedSnapshot | null): boolean {
+        if (!snapshot) {
+            return false;
+        }
+        const withStatus = snapshot as BrandKitResolvedSnapshot & {
+            BrandKit?: { Status?: string | null };
+            Brand?: { Status?: string | null } | null;
+        };
+        if (typeof withStatus.BrandKit?.Status === 'string' && withStatus.BrandKit.Status !== 'Active') {
+            return false;
+        }
+        if (typeof withStatus.Brand?.Status === 'string' && withStatus.Brand.Status !== 'Active') {
+            return false;
+        }
+        return true;
+    }
+
     /** Emits optional `--mj-logo-width`/`--mj-logo-height` tokens not carried by `ThemeBrandKitInput`. */
     private buildBrandKitLogoGeometryCss(overlayId: string, logos?: ThemeLogos): string {
-        if (!logos || (!logos.width && !logos.height)) {
+        if (!logos) {
             return '';
         }
         const decls: string[] = [];
-        if (logos.width) {
+        if (typeof logos.width === 'number' && Number.isFinite(logos.width) && logos.width > 0) {
             decls.push(`  --mj-logo-width: ${Math.round(logos.width)}px;`);
         }
-        if (logos.height) {
+        if (typeof logos.height === 'number' && Number.isFinite(logos.height) && logos.height > 0) {
             decls.push(`  --mj-logo-height: ${Math.round(logos.height)}px;`);
+        }
+        if (decls.length === 0) {
+            return '';
         }
         return `[data-theme-overlay="${overlayId}"] {\n${decls.join('\n')}\n}\n`;
     }
@@ -520,18 +566,29 @@ export class ThemeService {
         });
     }
 
-    /** Normalize the advanced overrides input (JSON string, object, or null) to a token map. */
+    /** Normalize the advanced overrides input (JSON string, object, or null) to a non-empty token map. */
     private parseOverrides(input?: Record<string, string> | string | null): Record<string, string> | undefined {
-        if (!input) return undefined;
+        if (!input) {
+            return undefined;
+        }
+        let raw: unknown = input;
         if (typeof input === 'string') {
             try {
-                const parsed = JSON.parse(input);
-                return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : undefined;
+                raw = JSON.parse(input);
             } catch {
                 return undefined;
             }
         }
-        return input;
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            return undefined;
+        }
+        const clean: Record<string, string> = {};
+        for (const [key, val] of Object.entries(raw)) {
+            if (typeof val === 'string' && val.trim().length > 0) {
+                clean[key] = val.trim();
+            }
+        }
+        return Object.keys(clean).length > 0 ? clean : undefined;
     }
 
     /**

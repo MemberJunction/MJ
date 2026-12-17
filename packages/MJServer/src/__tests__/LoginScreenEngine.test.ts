@@ -47,6 +47,7 @@ vi.mock('@memberjunction/core-entities', () => ({
     Instance: {
       Config: brandKitConfigMock,
       Brands: [],
+      BrandKits: [],
       GetKitsForBrand: () => [],
       ResolveBrandKit: async () => null,
     },
@@ -218,6 +219,7 @@ function buildEngine(fixture: EngineFixture = {}): LoginScreenEngine {
 
   const brandKitSource: LoginScreenBrandKitSource = {
     Brands: brands,
+    BrandKits: brandKits,
     GetKitsForBrand: (brandId) => {
       if (!brandId) return [];
       const target = brandId.trim().toLowerCase();
@@ -588,15 +590,146 @@ describe('LoginScreenEngine', () => {
     expect(result.DisplayName).not.toContain('<');
     expect(result.DisplayName).not.toContain('>');
   });
+
+  it('ignores Inactive Brand Kits on Application.BrandKitID / Theme.BrandKitID and preserves defaultTheme BrandKit on fallback', async () => {
+    const defaultDesign = DefaultLoginDesign();
+    const engine = buildEngine({
+      themes: [{
+        ID: 't-default',
+        Name: 'System Default',
+        IsDefault: true,
+        BrandKitID: 'kit-default-active',
+        Seeds: '{"primary":"#0076b6"}',
+        LoginScreen: JSON.stringify(defaultDesign),
+      }],
+      brandKits: [
+        { ID: 'kit-default-active', Name: 'Default Active Kit', BrandID: null, Status: 'Active' },
+        { ID: 'kit-retired', Name: 'Retired Kit', BrandID: null, Status: 'Inactive' },
+      ],
+      applications: [{
+        ID: 'app-ops',
+        Name: 'NorthStar Ops',
+        Path: 'northstar-ops',
+        Status: 'Active',
+        AgentSettings: JSON.stringify({ BrowserExtension: { BrandKitID: 'kit-retired' } }),
+      }],
+      snapshotsByKitId: {
+        'kit-default-active': {
+          BrandKit: { ID: 'kit-default-active', Name: 'Default Active Kit', Status: 'Active' } as BrandKitResolvedSnapshot['BrandKit'],
+          Style: { Palette: [{ Name: 'Primary', Value: '#047857' }] },
+        },
+        'kit-retired': {
+          BrandKit: { ID: 'kit-retired', Name: 'Retired Kit', Status: 'Inactive' } as BrandKitResolvedSnapshot['BrandKit'],
+          Style: { Palette: [{ Name: 'Primary', Value: '#991B1B' }] },
+        },
+      },
+    });
+
+    const result = await engine.ResolvePublicLoginScreen({ AppSlug: 'northstar-ops' });
+    expect(result.DisplayName).toBe('NorthStar Ops');
+    expect(result.Seeds?.primary).toBe('#047857');
+    expect(result.Design).toEqual(defaultDesign);
+  });
+
+  it('ignores Brand Kits belonging to Inactive/Archived Brands and falls back cleanly on Theme.BrandKitID and resolver failures', async () => {
+    const defaultDesign = DefaultLoginDesign();
+
+    // 1. defaultTheme.BrandKitID pointing to an Inactive Brand Kit falls back to the theme's own seeds/logos
+    const inactiveDefaultKitEngine = buildEngine({
+      themes: [{
+        ID: 't-default',
+        Name: 'System Default',
+        IsDefault: true,
+        BrandKitID: 'kit-retired',
+        Seeds: '{"primary":"#0076b6"}',
+        LightMarkURL: 'https://cdn.default.example/mark.svg',
+      }],
+      brandKits: [{ ID: 'kit-retired', Name: 'Retired Kit', BrandID: null, Status: 'Inactive' }],
+      snapshotsByKitId: {
+        'kit-retired': {
+          BrandKit: { ID: 'kit-retired', Name: 'Retired Kit', Status: 'Inactive' } as BrandKitResolvedSnapshot['BrandKit'],
+          Style: { Palette: [{ Name: 'Primary', Value: '#991B1B' }] },
+        },
+      },
+    });
+    const inactiveDefaultRes = await inactiveDefaultKitEngine.ResolvePublicLoginScreen();
+    expect(inactiveDefaultRes.Seeds?.primary).toBe('#0076b6');
+    expect(inactiveDefaultRes.Logos).toEqual({ lightMarkURL: 'https://cdn.default.example/mark.svg' });
+
+    // 2. Application pointing to an Active kit under an Archived Brand falls back to defaultTheme + its active BrandKit
+    const archivedBrandKitEngine = buildEngine({
+      themes: [{
+        ID: 't-default',
+        Name: 'System Default',
+        IsDefault: true,
+        BrandKitID: 'kit-default-active',
+        Seeds: '{"primary":"#0076b6"}',
+        LoginScreen: JSON.stringify(defaultDesign),
+      }],
+      brands: [{ ID: 'brand-archived', Name: 'Archived Org', Slug: 'archived-org', Status: 'Archived' }],
+      brandKits: [
+        { ID: 'kit-default-active', Name: 'Default Active Kit', BrandID: null, Status: 'Active' },
+        { ID: 'kit-under-archived', Name: 'Orphaned Kit', BrandID: 'brand-archived', Status: 'Active' },
+      ],
+      applications: [{
+        ID: 'app-ops',
+        Name: 'NorthStar Ops',
+        Path: 'northstar-ops',
+        Status: 'Active',
+        AgentSettings: JSON.stringify({ BrowserExtension: { BrandKitID: 'kit-under-archived' } }),
+      }],
+      snapshotsByKitId: {
+        'kit-default-active': makeBrandKitSnapshot('#047857', 'https://cdn.default.example/mark.svg'),
+        'kit-under-archived': makeBrandKitSnapshot('#991B1B', 'https://cdn.archived.example/mark.svg'),
+      },
+    });
+    const archivedRes = await archivedBrandKitEngine.ResolvePublicLoginScreen({ AppSlug: 'northstar-ops' });
+    expect(archivedRes.DisplayName).toBe('NorthStar Ops');
+    expect(archivedRes.Seeds?.primary).toBe('#047857');
+    expect(archivedRes.Design).toEqual(defaultDesign);
+
+    // 3. When an application BrandKitID is missing or the resolver throws, fallback still honors defaultTheme.BrandKitID
+    const missingKitEngine = buildEngine({
+      themes: [{
+        ID: 't-default',
+        Name: 'System Default',
+        IsDefault: true,
+        BrandKitID: 'kit-default-active',
+        Seeds: '{"primary":"#0076b6"}',
+        LoginScreen: JSON.stringify(defaultDesign),
+      }],
+      applications: [{
+        ID: 'app-missing',
+        Name: 'Missing Kit App',
+        Path: 'missing-kit-app',
+        Status: 'Active',
+        AgentSettings: JSON.stringify({ BrowserExtension: { BrandKitID: 'kit-does-not-exist' } }),
+      }],
+      snapshotsByKitId: {
+        'kit-default-active': makeBrandKitSnapshot('#047857', 'https://cdn.default.example/mark.svg'),
+      },
+    });
+    const missingRes = await missingKitEngine.ResolvePublicLoginScreen({ AppSlug: 'missing-kit-app' });
+    expect(missingRes.DisplayName).toBe('Missing Kit App');
+    expect(missingRes.Seeds?.primary).toBe('#047857');
+    expect(missingRes.Design).toEqual(defaultDesign);
+  });
 });
 
 describe('CreateAuthProviderCatalogRouter GET /auth/login-screen HTTP endpoint', () => {
-  async function startTestServer(options?: { TrustForwardedHost?: boolean; BasePath?: string }): Promise<{
+  async function startTestServer(options?: {
+    TrustForwardedHost?: boolean;
+    BasePath?: string;
+    TrustProxy?: boolean | number;
+  }): Promise<{
     baseUrl: string;
     close: () => Promise<void>;
   }> {
     mockConfig.configInfo.apiBasePath = options?.BasePath ?? '/';
     const app = express();
+    if (options?.TrustProxy !== undefined) {
+      app.set('trust proxy', options.TrustProxy);
+    }
     app.use(ApiRoute(AUTH_CATALOG_MOUNT_PATH), CreateAuthProviderCatalogRouter({ TrustForwardedHost: options?.TrustForwardedHost }));
     const server = http.createServer(app);
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
@@ -666,6 +799,95 @@ describe('CreateAuthProviderCatalogRouter GET /auth/login-screen HTTP endpoint',
       expect(hostileBody['ThemeName']).toBe('System Default');
     } finally {
       await srv.close();
+    }
+  });
+
+  it('ignores spoofed X-Forwarded-Host by default unless TrustForwardedHost or trust proxy is explicitly enabled', async () => {
+    expect(
+      ResolveLoginScreenHostname({ 'x-forwarded-host': 'login.contoso.example', host: 'portal.acme.example' }),
+    ).toBe('portal.acme.example');
+
+    installSingletonEngine({
+      themes: [{ ID: 't-default', Name: 'System Default', IsDefault: true, Seeds: '{"primary":"#0076b6"}' }],
+      brands: [{ ID: 'brand-host', Name: 'Contoso Portal', Slug: 'contoso-portal' }],
+      brandKits: [{ ID: 'kit-host', Name: 'Contoso Kit', BrandID: 'brand-host' }],
+      pageDomains: [{ ID: 'd-contoso', Hostname: 'login.contoso.example', BrandID: 'brand-host', Status: 'Active' }],
+      snapshotsByKitId: { 'kit-host': makeBrandKitSnapshot('#047857', 'https://cdn.contoso.example/mark.svg') },
+    });
+
+    const srv = await startTestServer(); // default MountAuthCatalogRoute options
+    try {
+      const res = await fetch(`${srv.baseUrl}/auth/login-screen`, {
+        headers: { 'X-Forwarded-Host': 'login.contoso.example' },
+      });
+      expect(res.headers.get('vary')).toBe('Host');
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(body['DisplayName']).toBe('System Default');
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('honors X-Forwarded-Host when Express trust proxy or env opt-in is enabled, and respects explicit false override', async () => {
+    installSingletonEngine({
+      themes: [{ ID: 't-default', Name: 'System Default', IsDefault: true, Seeds: '{"primary":"#0076b6"}' }],
+      brands: [{ ID: 'brand-host', Name: 'Contoso Portal', Slug: 'contoso-portal' }],
+      brandKits: [{ ID: 'kit-host', Name: 'Contoso Kit', BrandID: 'brand-host' }],
+      pageDomains: [{ ID: 'd-contoso', Hostname: 'login.contoso.example', BrandID: 'brand-host', Status: 'Active' }],
+      snapshotsByKitId: { 'kit-host': makeBrandKitSnapshot('#047857', 'https://cdn.contoso.example/mark.svg') },
+    });
+
+    // 1. Express trust proxy opts in
+    const trustProxySrv = await startTestServer({ TrustProxy: 1 });
+    try {
+      const res = await fetch(`${trustProxySrv.baseUrl}/auth/login-screen`, {
+        headers: { 'X-Forwarded-Host': 'login.contoso.example' },
+      });
+      expect(res.headers.get('vary')).toBe('Host, X-Forwarded-Host');
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(body['DisplayName']).toBe('Contoso Portal');
+    } finally {
+      await trustProxySrv.close();
+    }
+
+    // 2. Explicit TrustForwardedHost: false overrides Express trust proxy
+    const overrideFalseSrv = await startTestServer({ TrustProxy: 1, TrustForwardedHost: false });
+    try {
+      const res = await fetch(`${overrideFalseSrv.baseUrl}/auth/login-screen`, {
+        headers: { 'X-Forwarded-Host': 'login.contoso.example' },
+      });
+      expect(res.headers.get('vary')).toBe('Host');
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(body['DisplayName']).toBe('System Default');
+    } finally {
+      await overrideFalseSrv.close();
+    }
+
+    // 3. Env opt-in (MJ_PAGES_TRUST_FORWARDED_HOST=true) and explicit MJ_AUTH_TRUST_FORWARDED_HOST=false override
+    const prevAuth = process.env['MJ_AUTH_TRUST_FORWARDED_HOST'];
+    const prevPages = process.env['MJ_PAGES_TRUST_FORWARDED_HOST'];
+    const envSrv = await startTestServer({ TrustProxy: 1 });
+    try {
+      delete process.env['MJ_AUTH_TRUST_FORWARDED_HOST'];
+      process.env['MJ_PAGES_TRUST_FORWARDED_HOST'] = 'true';
+      const optInRes = await fetch(`${envSrv.baseUrl}/auth/login-screen`, {
+        headers: { 'X-Forwarded-Host': 'login.contoso.example' },
+      });
+      expect(optInRes.headers.get('vary')).toBe('Host, X-Forwarded-Host');
+      expect(((await optInRes.json()) as Record<string, unknown>)['DisplayName']).toBe('Contoso Portal');
+
+      process.env['MJ_AUTH_TRUST_FORWARDED_HOST'] = 'false';
+      const optOutRes = await fetch(`${envSrv.baseUrl}/auth/login-screen`, {
+        headers: { 'X-Forwarded-Host': 'login.contoso.example' },
+      });
+      expect(optOutRes.headers.get('vary')).toBe('Host');
+      expect(((await optOutRes.json()) as Record<string, unknown>)['DisplayName']).toBe('System Default');
+    } finally {
+      if (prevAuth === undefined) delete process.env['MJ_AUTH_TRUST_FORWARDED_HOST'];
+      else process.env['MJ_AUTH_TRUST_FORWARDED_HOST'] = prevAuth;
+      if (prevPages === undefined) delete process.env['MJ_PAGES_TRUST_FORWARDED_HOST'];
+      else process.env['MJ_PAGES_TRUST_FORWARDED_HOST'] = prevPages;
+      await envSrv.close();
     }
   });
 
