@@ -772,11 +772,12 @@ export class PredictiveStudioPipelineBuilder {
       }
     }
     const selectedColumns = new Map<string, string>();
+    const selectedBy = new Map<string, string>();
     const steps = config.featureSteps?.Steps || [];
     for (const s of steps) {
       if (s.Kind !== 'select') continue;
       for (const col of PredictiveStudioPipelineBuilder.validateSelectStep(s, entity, fieldMap, provider, missing)) {
-        selectedColumns.set(col.toLowerCase(), col);
+        PredictiveStudioPipelineBuilder.recordSelectedColumn(col, s, selectedColumns, selectedBy, missing);
       }
     }
     for (const s of steps) {
@@ -795,6 +796,29 @@ export class PredictiveStudioPipelineBuilder {
         `The plan references field(s) that don't exist on '${entity.Name}': ${missing.join(', ')}. Available fields include: ${available}.`,
       );
     }
+  }
+
+  /**
+   * Records one selected column. Feature columns are named by column alone, so the same name selected through two
+   * different selects (two keys to one entity, or a related column named like a target column) would collapse into one
+   * feature column; that is refused, naming both, rather than silently reading one of them (F-026).
+   */
+  private static recordSelectedColumn(
+    col: string,
+    step: Extract<FeatureStep, { Kind: 'select' }>,
+    selectedColumns: Map<string, string>,
+    selectedBy: Map<string, string>,
+    missing: string[],
+  ): void {
+    const key = col.toLowerCase();
+    const origin = step.Entity && step.KeyField ? `${step.Entity} through ${step.KeyField}` : 'the target';
+    const earlier = selectedBy.get(key);
+    if (earlier !== undefined && earlier.toLowerCase() !== origin.toLowerCase()) {
+      missing.push(`a distinct name for '${col}' (selected from ${earlier} and from ${origin})`);
+      return;
+    }
+    selectedColumns.set(key, col);
+    selectedBy.set(key, origin);
   }
 
   /** Validate one `select` step against the target (or its one-hop related entity and `KeyField`), returning canonicalized valid columns. */
@@ -819,11 +843,14 @@ export class PredictiveStudioPipelineBuilder {
     if (!step.KeyField) {
       missing.push(`key field for '${related.Name}'`);
     } else {
-      const canonicalKey = targetFieldMap.get(step.KeyField.toLowerCase());
+      // The key must be a target foreign key to this entity, or the join reads another entity's rows (F-026).
+      const canonicalKey = PlanMetadataValidator.NamedKeyField(target, related, step.KeyField);
       if (canonicalKey) {
         step.KeyField = canonicalKey;
       } else {
-        missing.push(`key field '${step.KeyField}'`);
+        missing.push(targetFieldMap.has(step.KeyField.toLowerCase())
+          ? `key field '${step.KeyField}' (not a foreign key to '${related.Name}')`
+          : `key field '${step.KeyField}'`);
       }
     }
     const relatedFieldMap = new Map(related.Fields.map((f) => [f.Name.toLowerCase(), f.Name]));

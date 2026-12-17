@@ -846,6 +846,16 @@ describe('Defect 2: all-empty target features are excluded at the profile while 
     Object.assign(provider, { Entities: origEntities, EntityByName: origEntityByName });
   });
 
+  it('names a target-sourced llm-derived feature the profile also reports empty as unbuildable, not as empty (F-025)', async () => {
+    profileFor = emptyProfile;
+    const base = withEmptyFeatures();
+    const withLlm: ModelingPlanSpec = { ...base, CandidateFeatures: base.CandidateFeatures.map((f) => (f.Name === 'IPCountry' ? { ...f, Kind: 'llm-derived' as const } : f)) };
+    const r = await drive('RUN1', null, withLlm);
+    expect(r.Saved.LeakageNotes).toEqual([{ Field: 'IPCountry', Action: 'exclude', Risk: expect.stringContaining('no Feature Pipeline persists its values') }]);
+    expect(table[1].ToolCalls).toContain('exclude-unbuildable-features');
+    expect(table[1].ToolCalls).not.toContain('exclude-empty-features');
+  });
+
   it('excludes an empty target feature but keeps an empty related-entity feature', async () => {
     profileFor = emptyProfile;
     const r = await drive('RUN1', null, withEmptyFeatures());

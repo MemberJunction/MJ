@@ -24,6 +24,7 @@ import { AgentReadScope, type AgentRowSet } from '../agent/agent-read-scope';
 import type { UnitRow } from '../prediction-unit/unit-row-reader';
 import { ProtocolDefaults } from '../protocol/protocol-defaults';
 import { PredictiveStudioPipelineBuilder } from '../agent/pipeline-builder';
+import { FeatureResolver } from '../feature-assembly/as-of/feature-resolution';
 import { BasePredictiveStudioAction } from './base-predictive-studio.action';
 export { DRAFT_PREDICTION_UNIT_DRIVER_CLASS } from './driver-classes';
 import { DRAFT_PREDICTION_UNIT_DRIVER_CLASS } from './driver-classes';
@@ -67,6 +68,12 @@ interface ResolvedUnitNames {
   readonly LabelColumn: string;
   readonly DecisionColumn: string | null;
 }
+
+/** A grain-entity field as {@link DraftPredictionUnitAction.HasPastReadableField} reads it. */
+interface UntrackedGrainField { readonly Name: string; readonly AllowUpdateAPI: boolean; readonly IsVirtual: boolean; readonly IsPrimaryKey: boolean }
+
+/** The grain entity as {@link DraftPredictionUnitAction.UntrackedPastDecisionProblem} reads it. */
+export interface UntrackedGrain { readonly Name: string; readonly TrackRecordChanges?: boolean; readonly Fields?: readonly UntrackedGrainField[] }
 
 /** The task a draft is drafted with, or why it has none (worded as the fix). */
 type TaskOutcome = { readonly Ok: true; readonly Task: TaskType } | { readonly Ok: false; readonly Problem: string };
@@ -165,7 +172,7 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
     if (preview.Status !== 'read') return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: [preview.Reason] });
     const late = await DraftPredictionUnitAction.CreatedAfterEveryDecisionProblem(names.Grain.Name, preview.Rows, deps);
     if (late !== null) return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: [late] });
-    const untracked = DraftPredictionUnitAction.UntrackedPastDecisionProblem(names.Grain, preview.Rows, deps.Today || new Date());
+    const untracked = DraftPredictionUnitAction.UntrackedPastDecisionProblem(names.Grain, preview.Rows, deps.Today || new Date(), [names.LabelColumn, names.DecisionColumn]);
     if (untracked !== null) return DraftPredictionUnitAction.refused({ kind: 'draft-invalid', problems: [untracked] });
     return { Kind: 'draft', Draft: draft, DevelopmentRows: preview.Rows.length, HoldoutRowsExcluded: preview.HoldoutRowsExcluded, HoldoutRowsRead: 0 };
   }
@@ -180,7 +187,7 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
    */
   public static async CreatedAfterEveryDecisionProblem(grainEntity: string, rows: readonly UnitRow[], deps: DraftUnitDeps): Promise<string | null> {
     if (!deps.ReadDateRange || rows.length === 0) return null;
-    const latestDecision = UtcDay.UtcDayIso(new Date(Math.max(...rows.map((r) => r.DecisionDate.getTime()))));
+    const latestDecision = UtcDay.UtcDayIso(new Date(DraftPredictionUnitAction.LatestDecisionTime(rows)));
     const created = await deps.ReadDateRange(grainEntity, '__mj_CreatedAt');
     if (created === null || created.Earliest <= latestDecision) return null;
     return `every ${grainEntity} record was created on or after ${created.Earliest}, after the latest decision date of the unit's ` +
@@ -189,21 +196,45 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
   }
 
   /**
-   * Why a draft cannot train when its grain entity declares that it does not track Record Changes and every development
-   * row is decided before today, or null. Training reads each updatable field of such an entity as of the row's
-   * decision day, and with no change history what the field held on a past day cannot be known, so every row reading it
-   * is left out and training refuses only after the plan was approved (the MoreCheese M1 rebuild: Member Renewal Signals,
-   * a virtual entity, dated on a one-day ReferenceDate with a 30-day window). Only an explicit `false` counts: metadata
-   * that does not say passes, as a range that cannot be read does above.
+   * Why a draft cannot train when its grain entity declares that it does not track Record Changes, every development
+   * row is decided before today, and no field of the entity can be read as of a past day, or null. Training reads each
+   * updatable field of such an entity as of the row's decision day, and with no change history what the field held on a
+   * past day cannot be known, so every row reading it is left out and training refuses only after the plan was approved
+   * (the MoreCheese M1 rebuild: Member Renewal Signals, a virtual entity whose every field is updatable, dated on a
+   * one-day ReferenceDate with a 30-day window). A field that is immutable after creation
+   * ({@link FeatureResolver.IsImmutableAfterCreate}) reads its stored value on any day, and so does a one-hop feature
+   * reached through it, so an entity with one (other than its key, the label and the decision-date column, named in
+   * `notFeatures`) passes: the plan may read only those, and training refuses `decision-date-before-change-history` if
+   * it does not. Only an explicit `false` counts: metadata that does not say passes, as a range that cannot be read does above.
    */
-  public static UntrackedPastDecisionProblem(grain: { readonly Name: string; readonly TrackRecordChanges?: boolean }, rows: readonly UnitRow[], today: Date): string | null {
+  public static UntrackedPastDecisionProblem(grain: UntrackedGrain, rows: readonly UnitRow[], today: Date, notFeatures: readonly (string | null)[] = []): string | null {
     if (grain.TrackRecordChanges !== false || rows.length === 0) return null;
-    const latestDecision = UtcDay.UtcDayIso(new Date(Math.max(...rows.map((r) => r.DecisionDate.getTime()))));
+    if (DraftPredictionUnitAction.HasPastReadableField(grain, notFeatures)) return null;
+    const latestDecision = UtcDay.UtcDayIso(new Date(DraftPredictionUnitAction.LatestDecisionTime(rows)));
     const day = UtcDay.UtcDayIso(today);
     if (latestDecision >= day) return null;
-    return `${grain.Name} does not track Record Changes, so what its fields held on the unit's decision dates (the latest ${latestDecision}, ` +
+    return `${grain.Name} does not track Record Changes and every field of it can change, so what its fields held on the unit's decision dates (the latest ${latestDecision}, ` +
       `before today ${day}) cannot be known: every feature read from it would leave all ${rows.length} development rows out at training. ` +
       `Keep the entity; ${ProtocolDefaults.SNAPSHOT_REPAIR}.`;
+  }
+
+  /**
+   * Whether the grain entity has a field, other than its primary key, a system column and the names in `notFeatures`
+   * (compared case-insensitively), whose stored value is its value since creation ({@link FeatureResolver.IsImmutableAfterCreate}).
+   */
+  public static HasPastReadableField(grain: UntrackedGrain, notFeatures: readonly (string | null)[]): boolean {
+    const skip = new Set(notFeatures.filter((n): n is string => typeof n === 'string').map((n) => n.trim().toLowerCase()));
+    return (grain.Fields || []).some((f) => !f.IsPrimaryKey && !skip.has(f.Name.trim().toLowerCase()) && FeatureResolver.IsImmutableAfterCreate(f));
+  }
+
+  /**
+   * The latest decision instant of `rows` (epoch ms), read in one pass: spreading every row into `Math.max` throws a
+   * RangeError once the development read passes the engine's argument limit (about 125k rows in V8). Rows must be non-empty.
+   */
+  public static LatestDecisionTime(rows: readonly UnitRow[]): number {
+    let latest = -Infinity;
+    for (const r of rows) latest = Math.max(latest, r.DecisionDate.getTime());
+    return latest;
   }
 
   /**

@@ -116,9 +116,15 @@ export class ProfilePredictionTargetAction extends BasePredictiveStudioAction {
     };
   }
 
-  /** Features whose {@link Cell} value is null on every development row. Pure. */
+  /**
+   * Features that are a column of the development rows and whose {@link Cell} value is null on every one. A name no
+   * row holds at all (misspelled, or not a column of the target) is not reported: it is not an empty column, and the
+   * unresolved-name pass drops it with a note saying so. Pure.
+   */
   public static EmptyFeatures(rows: readonly UnitRow[], features: readonly string[]): string[] {
-    return features.filter((name) => rows.every((r) => ProfilePredictionTargetAction.Cell(r.Source, name) === null));
+    return features.filter((name) =>
+      rows.some((r) => Object.prototype.hasOwnProperty.call(r.Source, name)) &&
+      rows.every((r) => ProfilePredictionTargetAction.Cell(r.Source, name) === null));
   }
 
   /** The `/profile` request: each feature's development-row values, aligned with the rows' labels. */

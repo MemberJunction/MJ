@@ -258,6 +258,14 @@ describe('Defect 2: empty feature detection across all profile paths', () => {
     expect(out.Result.emptyFields).toEqual(['IPCountry']);
   });
 
+  it('does not list a name that is no column of the development rows, so the unresolved-name pass can drop it (F-023)', async () => {
+    const d = deps(rowsWithEmpty(300, 90), SIGNAL);
+    const out = await ProfilePredictionTargetAction.Profile(await yearsUnit(), ['EventsAttended', 'IPCountry', 'EventsAtended'], d);
+    expect(out.Kind).toBe('profiled');
+    if (out.Kind !== 'profiled') return;
+    expect(out.Result.emptyFields).toEqual(['IPCountry']);
+  });
+
   it('lists empty features for a regression unit too', async () => {
     const read = rowsWithEmpty(300, 0);
     if (read.Status !== 'read') throw new Error('the fixture reads');

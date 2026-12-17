@@ -475,6 +475,36 @@ describe('Task 1: one-hop related-entity features in preparePipelineConfig and v
     expect(() => new ExposedBuilder().ValidateFields(config, years, oneHopProvider())).toThrow(/MissingKeyID/);
   });
 
+  it('rejects a keyed select whose KeyField is a target field but not a foreign key to the selected entity (F-026)', () => {
+    const config = ModelingPlanToPipelineConfig(oneHopSpec('People'));
+    config.featureSteps = {
+      Steps: [{ Id: 'select-People', Kind: 'select', Entity: 'People', KeyField: 'ParentID', Columns: ['Status'] }],
+    };
+    expect(() => new ExposedBuilder().ValidateFields(config, years, oneHopProvider())).toThrow(/key field 'ParentID' \(not a foreign key to 'People'\)/);
+  });
+
+  it('refuses one column name selected from the target and through a key, rather than collapsing them (F-026)', () => {
+    const config = ModelingPlanToPipelineConfig(oneHopSpec('People'));
+    config.featureSteps = {
+      Steps: [
+        { Id: 'select-raw', Kind: 'select', Columns: ['ID'] },
+        { Id: 'select-People-PersonID', Kind: 'select', Entity: 'People', KeyField: 'PersonID', Columns: ['ID'] },
+      ],
+    };
+    expect(() => new ExposedBuilder().ValidateFields(config, years, oneHopProvider())).toThrow(/a distinct name for 'ID' \(selected from the target and from People through PersonID\)/);
+  });
+
+  it('accepts the same column selected twice from one source', () => {
+    const config = ModelingPlanToPipelineConfig(oneHopSpec('People'));
+    config.featureSteps = {
+      Steps: [
+        { Id: 'select-People-a', Kind: 'select', Entity: 'People', KeyField: 'PersonID', Columns: ['Status'] },
+        { Id: 'select-People-b', Kind: 'select', Entity: 'people', KeyField: 'personid', Columns: ['Status'] },
+      ],
+    };
+    expect(() => new ExposedBuilder().ValidateFields(config, years, oneHopProvider())).not.toThrow();
+  });
+
   it('reads an aliased target select from the target row, not through a self-referencing key', () => {
     const config = ModelingPlanToPipelineConfig({
       Goal: 'Predict renewal',

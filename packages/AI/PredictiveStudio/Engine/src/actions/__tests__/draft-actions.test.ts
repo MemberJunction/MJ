@@ -255,12 +255,13 @@ describe('M1 rebuild: a unit on an untracked entity decided in the past cannot t
   // MoreCheese M1 fix verification: Member Renewal Signals is a virtual entity with no Record Changes, and the plan
   // dated it on ReferenceDate (2026-06-20 on every row) with a 30-day window. Training read each feature as of that day,
   // left all 2,021 rows out as uncovered and refused only after approval. The draft refuses first, naming the repair.
-  const decided = (...days: string[]) => days.map((d, i) => ({ RowID: `r${i}`, EntityKey: `r${i}`, DecisionDate: new Date(`${d}T00:00:00.000Z`), Period: null, WindowEnd: new Date(`${d}T00:00:00.000Z`), GroupKey: `r${i}`, Label: '1', Source: {} }));
+  const decidedRow = (d: string, i: number) => ({ RowID: `r${i}`, EntityKey: `r${i}`, DecisionDate: new Date(`${d}T00:00:00.000Z`), Period: null, WindowEnd: new Date(`${d}T00:00:00.000Z`), GroupKey: `r${i}`, Label: '1', Source: {} });
+  const decided = (...days: string[]) => days.map(decidedRow);
   const signals = { Name: 'MoreCheese: Member Renewal Signals', TrackRecordChanges: false };
 
   it('refuses when the entity declares no change tracking and every row is decided before today, naming the snapshot repair', () => {
     const problem = DraftPredictionUnitAction.UntrackedPastDecisionProblem(signals, decided('2026-06-20', '2026-06-20'), NOW);
-    expect(problem).toContain('MoreCheese: Member Renewal Signals does not track Record Changes, so what its fields held on the unit\'s decision dates (the latest 2026-06-20, before today 2026-11-27) cannot be known');
+    expect(problem).toContain('MoreCheese: Member Renewal Signals does not track Record Changes and every field of it can change, so what its fields held on the unit\'s decision dates (the latest 2026-06-20, before today 2026-11-27) cannot be known');
     expect(problem).toContain('Keep the entity; set TargetDefinition.Unit.DecisionDateColumn to "" and Unit.LabelWindowDays to 0');
   });
 
@@ -268,6 +269,31 @@ describe('M1 rebuild: a unit on an untracked entity decided in the past cannot t
     expect(DraftPredictionUnitAction.UntrackedPastDecisionProblem(signals, decided('2026-11-27'), NOW)).toBeNull();
     expect(DraftPredictionUnitAction.UntrackedPastDecisionProblem({ ...signals, TrackRecordChanges: true }, decided('2026-06-20'), NOW)).toBeNull();
     expect(DraftPredictionUnitAction.UntrackedPastDecisionProblem({ Name: signals.Name }, decided('2026-06-20'), NOW)).toBeNull();
+  });
+
+  // Council ruinnn F-024: the check runs before features are known, so it refuses only an entity none of whose fields
+  // can be read as of a past day. An immutable-after-create field (and a one-hop feature reached through one) can be.
+  const field = (Name: string, AllowUpdateAPI: boolean, extra: { IsVirtual?: boolean; IsPrimaryKey?: boolean } = {}) =>
+    ({ Name, AllowUpdateAPI, IsVirtual: extra.IsVirtual === true, IsPrimaryKey: extra.IsPrimaryKey === true });
+
+  it('passes an untracked entity with an immutable-after-create field the plan can read on a past day', () => {
+    const years = { Name: 'Unit Years', TrackRecordChanges: false, Fields: [field('ID', false, { IsPrimaryKey: true }), field('Region', false), field('Score', true)] };
+    expect(DraftPredictionUnitAction.UntrackedPastDecisionProblem(years, decided('2026-06-20'), NOW)).toBeNull();
+  });
+
+  it('still refuses when the only immutable fields are the key, a system column, a virtual field, the label or the decision-date column', () => {
+    const fields = [field('ID', false, { IsPrimaryKey: true }), field('__mj_CreatedAt', false), field('PersonName', false, { IsVirtual: true }),
+      field('Renewed', false), field('ReferenceDate', false), field('DuesAmount', true)];
+    const problem = DraftPredictionUnitAction.UntrackedPastDecisionProblem({ ...signals, Fields: fields }, decided('2026-06-20'), NOW, ['renewed', 'ReferenceDate']);
+    expect(problem).toContain('does not track Record Changes and every field of it can change');
+  });
+
+  it('reads the latest decision date of a development read too large to spread into one call (F-021)', () => {
+    const day = (i: number) => new Date(Date.UTC(2026, 0, 1) + (i % 150) * 86_400_000).toISOString().slice(0, 10);
+    const rows = Array.from({ length: 200_000 }, (_, i) => decidedRow(i === 123_456 ? '2026-06-20' : day(i), i));
+    expect(DraftPredictionUnitAction.LatestDecisionTime(rows)).toBe(Date.UTC(2026, 5, 20));
+    const problem = DraftPredictionUnitAction.UntrackedPastDecisionProblem(signals, rows, NOW);
+    expect(problem).toContain('all 200000 development rows out at training');
   });
 });
 

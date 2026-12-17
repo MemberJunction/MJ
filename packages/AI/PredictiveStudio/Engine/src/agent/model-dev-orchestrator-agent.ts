@@ -759,8 +759,9 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     const identifiers = profile.verdict ? [] : AgentControlPath.IdentifierFeatures(payload, PredictiveStudioModelDevAgent.NearUniqueFieldsOf(json)).filter((f) => !labels.includes(f));
     const leaks = profile.verdict ? [] : AgentControlPath.LeakSuspectFeatures(payload, PredictiveStudioModelDevAgent.StrongLeakFieldsOf(json)).filter((f) => !labels.includes(f));
     const named = profile.verdict ? [] : AgentControlPath.NameFlaggedFeatures(payload, this.personRequestOf(params)).filter((f) => !labels.includes(f) && !identifiers.includes(f) && !leaks.includes(f));
-    const empty = profile.verdict ? [] : this.targetEmptyFeatures(payload, profile.emptyFields || []).filter((f) => !labels.includes(f) && !identifiers.includes(f) && !leaks.includes(f) && !named.includes(f));
-    const unbuildable = profile.verdict ? [] : AgentControlPath.UnbuildableFeatures(payload).filter((f) => !labels.includes(f) && !identifiers.includes(f) && !leaks.includes(f) && !named.includes(f) && !empty.includes(f));
+    // A kind training cannot read is named as such before the empty screen, which would otherwise claim it (F-025).
+    const unbuildable = profile.verdict ? [] : AgentControlPath.UnbuildableFeatures(payload).filter((f) => !labels.includes(f) && !identifiers.includes(f) && !leaks.includes(f) && !named.includes(f));
+    const empty = profile.verdict ? [] : this.targetEmptyFeatures(payload, profile.emptyFields || []).filter((f) => !labels.includes(f) && !identifiers.includes(f) && !leaks.includes(f) && !named.includes(f) && !unbuildable.includes(f));
     const excluded = (labels.length > 0 ? ` Excluded as the label itself: ${labels.join(', ')}.` : '')
       + (identifiers.length > 0 ? ` Excluded as identifiers (a distinct value on nearly every row): ${identifiers.join(', ')}.` : '')
       + (leaks.length > 0 ? ` Excluded as leaks (implausibly strong alone): ${leaks.join(', ')}.` : '')
