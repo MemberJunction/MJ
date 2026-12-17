@@ -15,6 +15,7 @@
       "Email": "Deny",
       "SMS": "Deny",
       "Messaging": "Deny",
+      "Push": "Deny",
       "IsLocked": true,
       "Priority": 0,
       "Status": "Active"
