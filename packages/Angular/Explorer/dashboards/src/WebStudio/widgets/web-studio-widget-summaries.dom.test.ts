@@ -15,6 +15,7 @@ function arm(key: string, overrides: Partial<VariantMetrics> = {}): VariantMetri
     return {
         VariantID: `SV-${key}`, VariantKey: key, Name: `Variant ${key}`, IsControl: key === 'A', IsHoldout: false, TrafficWeight: 1, TrafficShare: 0.5,
         Assigned: 100, Exposed: 100, Conversions: 10, ConversionRate: 0.1, LiftVsControl: null, CredibleLow: 0.05, CredibleHigh: 0.15, ProbBeatBest: 0.5, PValue: null,
+        ExpectedLoss: null, Eliminated: false, EliminationReason: null, EliminatedAt: null, EliminationProbBeatBest: null,
         ...overrides,
     };
 }
@@ -30,6 +31,7 @@ function analytics(overrides: Partial<SplitTestAnalytics> = {}): SplitTestAnalyt
         TotalAssigned: 200, TotalExposed: 200, TotalConversions: 30, ProbChallengerBeatsControl: 0.8, ChallengerKey: 'B', ControlKey: 'A', ChallengerPValue: 0.04,
         RecommendedWinner: null, InBurnIn: false, MinExposedPerArm: 100, Guardrails: [], GuardrailsHealthy: true, Series: { Days: [], Lines: [] },
         ExcludedMachineEventCount: 0, DayNumber: 3, DataNote: null,
+        ValueRemaining: null, ProbInROPE: null, ProbInROPEVsControl: null, RopeHalfWidth: null, BanditAlgorithm: null,
         ...overrides,
     };
 }
@@ -94,6 +96,15 @@ describe('LeadingArmOf', () => {
         expect(LeadingArmOf(analytics({ DataNote: 'Snapshot required for Manual goals.' }))).toBeNull();
         expect(LeadingArmOf(analytics({ TotalConversions: 0 }))).toBeNull();
         expect(LeadingArmOf(analytics({ TotalExposed: 0 }))).toBeNull();
+    });
+
+    it('never headlines an eliminated arm', () => {
+        const variants = [
+            arm('A', { ProbBeatBest: null, ConversionRate: 0.1 }),
+            arm('B', { ProbBeatBest: null, ConversionRate: 0.2 }),
+            arm('X', { ProbBeatBest: null, ConversionRate: 0.9, Eliminated: true, EliminationReason: 'manual' }),
+        ];
+        expect(LeadingArmOf(analytics({ Variants: variants }))?.VariantKey).toBe('B');
     });
 
     it('suppresses the leader on a tie or when every score is zero', () => {

@@ -114,6 +114,8 @@ async function loadDefinitionRows(provider: IMetadataProvider, filter: string): 
 /**
  * True when snapshots alone answer every goal the analytics evaluates — the primary goal and each
  * guardrail has a snapshot for every non-holdout arm — so the live assignment/event scan adds nothing.
+ * Eliminated arms are included on purpose: a missing snapshot for one must trigger the live load so
+ * its history is merged instead of erased.
  */
 export function SnapshotsCoverSplitTest(rows: Pick<SplitTestAnalyticsInput, 'Variants' | 'Goals' | 'Snapshots'>): boolean {
     const primary = PrimaryGoalOf(rows.Goals);

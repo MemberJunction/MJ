@@ -137,7 +137,7 @@ export function LeadingArmOf(analytics: SplitTestAnalytics | null): VariantMetri
     if (!analytics || !analytics.PrimaryGoalID || analytics.DataNote) return null;
     if (analytics.RecommendedWinner) return analytics.RecommendedWinner;
     if (analytics.TotalExposed <= 0 || analytics.TotalConversions <= 0) return null;
-    const arms = analytics.Variants.filter((v) => !v.IsHoldout && v.Exposed > 0);
+    const arms = analytics.Variants.filter((v) => !v.IsHoldout && !v.Eliminated && v.Exposed > 0);
     const usesProb = arms.some((v) => v.ProbBeatBest != null);
     const score = (v: VariantMetrics): number => (usesProb ? (v.ProbBeatBest ?? 0) : v.ConversionRate);
     const ranked = [...arms].sort((a, b) => score(b) - score(a));

@@ -154,8 +154,8 @@ export interface StartAudioOnlyRecordingStorageParams {
    */
   FileName?: string;
   /**
-   * @deprecated Track egresses are independent of the room's full recording and never stamp or clear
-   * `Conversation.RecordingFileID` / `Conversation.EgressID`. Ignored.
+   * When true, calls {@link CorrelateRecordingStart} on start to stamp `Conversation.EgressID`
+   * (and clear any prior `Conversation.RecordingFileID`) on the room's Meeting-Room Conversation.
    */
   CorrelateConversation?: boolean;
   /** When true, signals that E2EE is enabled on the room (server refuses cloud egress). */
@@ -185,6 +185,11 @@ export interface StartTrackRecordingStorageParams {
 export interface StopAndRegisterEgressRecordingParams {
   /** The LiveKit egress id to stop and register. */
   EgressID: string;
+  /**
+   * Optional expected LiveKit room name. When provided, server-side ownership verification checks that
+   * `EgressID` belongs to `RoomName` before stopping the egress.
+   */
+  RoomName?: string;
   /** Canonical recording capture mode (`'Composite'`, `'AudioOnly'`, or `'PerTrack'`). */
   RecordingMode?: MeetingRecordingMode;
   /** Optional LiveKit egress request type (`'room_composite'`, `'track'`, `'track_composite'`, etc.). */
@@ -774,13 +779,45 @@ export async function StartTrackEgressRecording(
 /**
  * Stops an active LiveKit egress recording (composite, audio-only, or per-track) and registers its output
  * into `MJ: Files` via {@link RegisterEgressRecordingFile}, returning `RecordingFileID`.
+ *
+ * **Authorization precondition:** This is a low-level server primitive that performs no user-role
+ * authorization itself. Callers MUST authorize the requesting user and verify egress/room ownership
+ * before calling `StopAndRegisterEgressRecording` (pass `params.RoomName` to additionally verify that
+ * `params.EgressID` belongs to the expected room before stopping).
  */
 export async function StopAndRegisterEgressRecording(
   params: StopAndRegisterEgressRecordingParams,
   contextUser: UserInfo,
   provider: IMetadataProvider,
 ): Promise<EgressRecordingRegistrationResult> {
-  const info = await new LiveKitEgressService().StopRecording(params.EgressID);
+  const egressService = new LiveKitEgressService();
+  if (params.RoomName !== undefined && params.RoomName.trim() === '') {
+    return {
+      Success: false,
+      ErrorMessage: 'RoomName must be a non-empty string when provided.',
+    };
+  }
+  const expectedRoom = params.RoomName?.trim();
+  if (expectedRoom) {
+    try {
+      const systemUser = UserCache.Instance.GetSystemUser() ?? contextUser;
+      const meetingID = await resolveMeetingIdByRoomName(expectedRoom, systemUser, provider);
+      await verifyAndResolveExplicitEgressForRoom(
+        expectedRoom,
+        meetingID,
+        params.EgressID,
+        egressService,
+        systemUser,
+        provider,
+      );
+    } catch (error) {
+      return {
+        Success: false,
+        ErrorMessage: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+  const info = await egressService.StopRecording(params.EgressID);
   return RegisterEgressRecordingFile(
     {
       EgressID: info.EgressID,
