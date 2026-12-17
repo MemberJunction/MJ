@@ -244,6 +244,76 @@ describe('Unified IOSNotificationHostAdapter contract (Slice 0B)', () => {
         }
     });
 
+    it('rejects dangerous schemes and open-redirect prefixes in DeepLink.Url, DeepLink.Route, and Payload.IconUrl', () => {
+        // Dangerous schemes in DeepLink.Url
+        expect(IsOSNotificationDeepLink({ Url: 'javascript:alert(1)' })).toBe(false);
+        expect(IsOSNotificationDeepLink({ Url: 'JAVASCRIPT:alert(1)' })).toBe(false);
+        expect(IsOSNotificationDeepLink({ Url: 'javascript://comment/%0aalert(1)' })).toBe(false);
+        expect(IsOSNotificationDeepLink({ Url: 'data:text/html,<script>alert(1)</script>' })).toBe(false);
+        expect(IsOSNotificationDeepLink({ Url: 'vbscript:msgbox(1)' })).toBe(false);
+        expect(IsOSNotificationDeepLink({ Url: 'file:///etc/passwd' })).toBe(false);
+        expect(IsOSNotificationDeepLink({ Url: 'blob:https://example.com/1234' })).toBe(false);
+        expect(IsOSNotificationDeepLink({ Url: '//attacker.example/phish' })).toBe(false);
+        expect(IsOSNotificationDeepLink({ Url: 'https://example.com/\r\nX-Injected: 1' })).toBe(false);
+
+        // Dangerous schemes and protocol-relative redirects in DeepLink.Route
+        expect(IsOSNotificationDeepLink({ Route: '//attacker.example/phish' })).toBe(false);
+        expect(IsOSNotificationDeepLink({ Route: 'javascript:alert(1)' })).toBe(false);
+        expect(IsOSNotificationDeepLink({ Route: 'https://attacker.example/phish' })).toBe(false);
+        expect(IsOSNotificationDeepLink({ Route: 'file:///etc/passwd' })).toBe(false);
+        expect(IsOSNotificationDeepLink({ Route: '/chat/\u0000evil' })).toBe(false);
+
+        // Dangerous schemes and protocol-relative URLs in Payload.IconUrl
+        expect(IsOSNotificationPayload({ Id: '1', Title: 'Hi', Body: 'Body', IconUrl: 'javascript:alert(1)' })).toBe(
+            false
+        );
+        expect(IsOSNotificationPayload({ Id: '1', Title: 'Hi', Body: 'Body', IconUrl: 'vbscript:msgbox(1)' })).toBe(
+            false
+        );
+        expect(IsOSNotificationPayload({ Id: '1', Title: 'Hi', Body: 'Body', IconUrl: 'file:///etc/passwd' })).toBe(
+            false
+        );
+        expect(
+            IsOSNotificationPayload({
+                Id: '1',
+                Title: 'Hi',
+                Body: 'Body',
+                IconUrl: 'data:image/svg+xml,<svg onload=alert(1)>',
+            })
+        ).toBe(false);
+        expect(
+            IsOSNotificationPayload({ Id: '1', Title: 'Hi', Body: 'Body', IconUrl: '//attacker.example/icon.png' })
+        ).toBe(false);
+        expect(
+            IsOSNotificationPayload({
+                Id: '1',
+                Title: 'Hi',
+                Body: 'Body',
+                Actions: [{ Id: 'bad', Title: 'Bad', DeepLink: { Url: 'javascript:alert(1)' } }],
+            })
+        ).toBe(false);
+
+        // Safe URLs, routes, and icon URLs continue to pass
+        expect(IsOSNotificationDeepLink({ Url: 'mj://chat/123' })).toBe(true);
+        expect(IsOSNotificationDeepLink({ Url: 'https://app.example.com/chat/123' })).toBe(true);
+        expect(IsOSNotificationDeepLink({ Url: 'http://localhost:4201/chat/123' })).toBe(true);
+        expect(IsOSNotificationDeepLink({ Url: '/chat/123' })).toBe(true);
+        expect(IsOSNotificationDeepLink({ Route: '/chat/123' })).toBe(true);
+        expect(IsOSNotificationDeepLink({ Route: 'app/conversations/123' })).toBe(true);
+        expect(
+            IsOSNotificationPayload({ Id: '1', Title: 'Hi', Body: 'Body', IconUrl: 'https://cdn.example.com/icon.png' })
+        ).toBe(true);
+        expect(
+            IsOSNotificationPayload({ Id: '1', Title: 'Hi', Body: 'Body', IconUrl: 'http://localhost:4201/icon.png' })
+        ).toBe(true);
+        expect(
+            IsOSNotificationPayload({ Id: '1', Title: 'Hi', Body: 'Body', IconUrl: '/assets/icons/bell.png' })
+        ).toBe(true);
+        expect(
+            IsOSNotificationPayload({ Id: '1', Title: 'Hi', Body: 'Body', IconUrl: 'assets/icons/bell.png' })
+        ).toBe(true);
+    });
+
     it('rejects incomplete objects in IsOSNotificationHostAdapter', () => {
         expect(IsOSNotificationHostAdapter(null)).toBe(false);
         expect(IsOSNotificationHostAdapter({})).toBe(false);

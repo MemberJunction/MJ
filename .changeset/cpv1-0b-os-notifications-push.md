@@ -5,8 +5,12 @@
 "@memberjunction/communication-expo-push": minor
 "@memberjunction/core-entities": minor
 "@memberjunction/server": minor
-"@memberjunction/ng-core-entity-forms": minor
+"@memberjunction/server-bootstrap": minor
 "@memberjunction/server-bootstrap-lite": minor
+"@memberjunction/ng-bootstrap": minor
+"@memberjunction/ng-bootstrap-lite": minor
+"@memberjunction/ng-core-entity-forms": minor
+"@memberjunction/integration-test-suite": minor
 ---
 
 Add unified OS notification L0 contract (`IOSNotificationHostAdapter`), `MJ: User Push Devices` schema and `Push` notification channel columns (SQL Server + PostgreSQL parity), and `NotificationEngine` push/desktopOS dispatch:

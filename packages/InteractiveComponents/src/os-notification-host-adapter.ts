@@ -223,11 +223,17 @@ export function IsOSNotificationDeepLink(value: RuntimeValue): value is OSNotifi
     if (!IsPlainObject(value)) {
         return false;
     }
-    const stringFields = ['ResourceTypeId', 'ResourceRecordId', 'EntityName', 'Route', 'Url'];
+    const stringFields = ['ResourceTypeId', 'ResourceRecordId', 'EntityName'];
     for (const field of stringFields) {
         if (!isOptionalNonEmptyString(value, field)) {
             return false;
         }
+    }
+    if (!isOptionalField(value, 'Route', isSafeDeepLinkRoute)) {
+        return false;
+    }
+    if (!isOptionalField(value, 'Url', isSafeDeepLinkUrl)) {
+        return false;
     }
     const config = Reflect.get(value, 'Config');
     if (config !== undefined && !IsJsonObject(config)) {
@@ -310,24 +316,83 @@ export function IsOSNotificationHostAdapter(value: RuntimeValue): value is IOSNo
     return requiredMethods.every((method) => typeof Reflect.get(value, method) === 'function');
 }
 
-function isOptionalNonEmptyString(obj: object, key: string): boolean {
+const ASCII_CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/;
+const URI_SCHEME_PREFIX_PATTERN = /^([a-zA-Z][a-zA-Z0-9+.-]*):/;
+const URI_AUTHORITY_SCHEME_PATTERN = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/\S/;
+const HTTP_SCHEME_PATTERN = /^https?:\/\/\S/i;
+const DISALLOWED_DEEP_LINK_SCHEMES: ReadonlySet<string> = new Set([
+    'javascript',
+    'data',
+    'vbscript',
+    'file',
+    'blob',
+]);
+
+function hasUnsafePrefix(trimmed: string): boolean {
+    return trimmed.startsWith('//') || trimmed.startsWith('/\\') || trimmed.startsWith('\\');
+}
+
+function isSafeDeepLinkUrl(value: RuntimeValue): boolean {
+    if (!IsNonEmptyString(value) || ASCII_CONTROL_CHAR_PATTERN.test(value)) {
+        return false;
+    }
+    const trimmed = value.trim();
+    if (hasUnsafePrefix(trimmed)) {
+        return false;
+    }
+    if (trimmed.startsWith('/')) {
+        return true;
+    }
+    const schemeMatch = URI_AUTHORITY_SCHEME_PATTERN.exec(trimmed);
+    if (!schemeMatch) {
+        return false;
+    }
+    return !DISALLOWED_DEEP_LINK_SCHEMES.has(schemeMatch[1].toLowerCase());
+}
+
+function isSafeDeepLinkRoute(value: RuntimeValue): boolean {
+    if (!IsNonEmptyString(value) || ASCII_CONTROL_CHAR_PATTERN.test(value)) {
+        return false;
+    }
+    const trimmed = value.trim();
+    if (hasUnsafePrefix(trimmed)) {
+        return false;
+    }
+    return !URI_SCHEME_PREFIX_PATTERN.test(trimmed);
+}
+
+function isSafeIconUrl(value: RuntimeValue): boolean {
+    if (!IsNonEmptyString(value) || ASCII_CONTROL_CHAR_PATTERN.test(value)) {
+        return false;
+    }
+    const trimmed = value.trim();
+    if (hasUnsafePrefix(trimmed)) {
+        return false;
+    }
+    if (HTTP_SCHEME_PATTERN.test(trimmed)) {
+        return true;
+    }
+    return !URI_SCHEME_PREFIX_PATTERN.test(trimmed);
+}
+
+function isOptionalField(obj: object, key: string, predicate: (value: RuntimeValue) => boolean): boolean {
     if (!(key in obj)) {
         return true;
     }
     const val = Reflect.get(obj, key);
-    return val === undefined || IsNonEmptyString(val);
+    return val === undefined || predicate(val);
+}
+
+function isOptionalNonEmptyString(obj: object, key: string): boolean {
+    return isOptionalField(obj, key, IsNonEmptyString);
 }
 
 function isOptionalBoolean(obj: object, key: string): boolean {
-    if (!(key in obj)) {
-        return true;
-    }
-    const val = Reflect.get(obj, key);
-    return val === undefined || typeof val === 'boolean';
+    return isOptionalField(obj, key, (val) => typeof val === 'boolean');
 }
 
 function validateOptionalPayloadFields(value: object): boolean {
-    if (!isOptionalNonEmptyString(value, 'IconUrl') || !isOptionalNonEmptyString(value, 'Tag')) {
+    if (!isOptionalField(value, 'IconUrl', isSafeIconUrl) || !isOptionalNonEmptyString(value, 'Tag')) {
         return false;
     }
     if (

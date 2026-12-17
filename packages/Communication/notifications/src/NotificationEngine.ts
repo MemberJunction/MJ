@@ -812,13 +812,14 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
       return summary;
     }
 
-    const devices = await this.loadActivePushDevices(params.userId, deliveryUser);
-    const expoDevices = devices.filter((d) => d.Provider === 'Expo' && Boolean(d.DeviceToken?.trim()));
-    const legacyTokens = expoDevices.length === 0
+    const devices = await this.loadUserPushDevices(params.userId, deliveryUser);
+    const allExpoDevices = devices.filter((d) => d.Provider === 'Expo' && Boolean(d.DeviceToken?.trim()));
+    const activeExpoDevices = allExpoDevices.filter((d) => d.IsActive);
+    const legacyTokens = allExpoDevices.length === 0
       ? await this.loadLegacyPushTokens(params.userId, deliveryUser)
       : [];
 
-    if (expoDevices.length === 0 && legacyTokens.length === 0) {
+    if (activeExpoDevices.length === 0 && legacyTokens.length === 0) {
       LogStatus(`[NotificationEngine] No active push devices registered for user ${params.userId} (type '${type.Name}').`);
       return summary;
     }
@@ -830,7 +831,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     }
     const providerName = this.requireConfiguredProvider(commEngine, NotificationEngine.ResolvePushProvider());
 
-    for (const device of expoDevices) {
+    for (const device of activeExpoDevices) {
       await this.dispatchToPushDevice(device, providerName, commEngine, params, type, commContextUser, summary, inAppNotificationId);
     }
     for (const token of legacyTokens) {
@@ -840,19 +841,23 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     return summary;
   }
 
-  /** Loads active `MJ: User Push Devices` strictly scoped to the recipient user under `deliveryUser`. */
-  private async loadActivePushDevices(userId: string, deliveryUser: UserInfo): Promise<MJUserPushDeviceEntity[]> {
+  /**
+   * Loads all `MJ: User Push Devices` rows (active and inactive) strictly scoped to the recipient
+   * user under `deliveryUser` so deactivated devices are not silently resurrected by the legacy
+   * `MJ: User Settings` fallback.
+   */
+  private async loadUserPushDevices(userId: string, deliveryUser: UserInfo): Promise<MJUserPushDeviceEntity[]> {
     const rv = this.ProviderToUse ? RunView.FromMetadataProvider(this.ProviderToUse) : new RunView();
     const result = await rv.RunView<MJUserPushDeviceEntity>(
       {
         EntityName: 'MJ: User Push Devices',
-        ExtraFilter: `UserID='${EscapeSQLString(userId)}' AND IsActive=1`,
+        ExtraFilter: `UserID='${EscapeSQLString(userId)}'`,
         ResultType: 'entity_object',
       },
       deliveryUser,
     );
     if (!result.Success) {
-      throw new Error(`Failed to load active push devices for user ${userId}: ${result.ErrorMessage}`);
+      throw new Error(`Failed to load push devices for user ${userId}: ${result.ErrorMessage}`);
     }
     return (result.Results ?? []).filter((d) => UUIDsEqual(d.UserID, userId));
   }

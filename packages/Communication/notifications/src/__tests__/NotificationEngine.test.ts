@@ -767,8 +767,8 @@ describe('NotificationEngine — Push channel routing, ExpoPushProvider dispatch
   const createMockDevice = (overrides: Partial<{
     ID: string;
     UserID: string;
-    Platform: 'iOS' | 'Android' | 'Web' | 'Desktop';
-    Provider: 'Expo' | 'WebPush' | 'APNs' | 'FCM';
+    Platform: import('@memberjunction/core-entities').MJUserPushDeviceEntity['Platform'];
+    Provider: import('@memberjunction/core-entities').MJUserPushDeviceEntity['Provider'];
     DeviceToken: string;
     IsActive: boolean;
     LastError: string | null;
@@ -1052,6 +1052,80 @@ describe('NotificationEngine — Push channel routing, ExpoPushProvider dispatch
     expect(summary.Attempted).toBe(0);
     const { CommunicationEngine } = await import('@memberjunction/communication-engine');
     expect(CommunicationEngine.Instance.SendSingleMessage).not.toHaveBeenCalled();
+  });
+
+  it('does NOT resurrect a deactivated DeviceNotRegistered token from legacy MJ: User Settings on subsequent sends', async () => {
+    const staleToken = 'ExponentPushToken[migrated-then-uninstalled]';
+    const device = createMockDevice({
+      ID: 'dev-1',
+      UserID: 'user-1',
+      Provider: 'Expo',
+      DeviceToken: staleToken,
+      IsActive: true,
+    });
+
+    mockRunView.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+      if (params.EntityName === 'MJ: User Push Devices') {
+        const rows = params.ExtraFilter?.includes('IsActive=1') ? [device].filter((d) => d.IsActive) : [device];
+        return { Success: true, Results: rows };
+      }
+      if (params.EntityName === 'MJ: User Settings') {
+        return {
+          Success: true,
+          Results: [
+            {
+              Value: JSON.stringify({
+                'install-1': { token: staleToken, platform: 'ios', updatedAt: '2026-12-01T00:00:00Z' },
+              }),
+            },
+          ],
+        };
+      }
+      return { Success: true, Results: [] };
+    });
+
+    const { CommunicationEngine } = await import('@memberjunction/communication-engine');
+    const sendMock = CommunicationEngine.Instance.SendSingleMessage as unknown as ReturnType<typeof vi.fn>;
+    sendMock.mockResolvedValue({ Success: false, Error: 'Device not registered (DeviceNotRegistered)' });
+
+    const typeEntity = pushType({ DefaultPush: true }) as unknown as import('@memberjunction/core-entities').MJUserNotificationTypeEntity;
+    const first = await engine.DispatchPushNotifications(
+      { userId: 'user-1', typeNameOrId: 'Agent Completion', title: '1', message: '1' },
+      typeEntity,
+      callerUser,
+    );
+    expect(first.Deactivated).toBe(1);
+    expect(device.IsActive).toBe(false);
+
+    sendMock.mockClear();
+    const second = await engine.DispatchPushNotifications(
+      { userId: 'user-1', typeNameOrId: 'Agent Completion', title: '2', message: '2' },
+      typeEntity,
+      callerUser,
+    );
+    expect(second.LegacyFallbackAttempted).toBe(0);
+    expect(second.Attempted).toBe(0);
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+
+  it('returns all 6 canonical DeliveryChannels keys from resolveDeliveryChannels (CM5 seam contract)', () => {
+    const channelEngine = engine as unknown as {
+      resolveDeliveryChannels(
+        p: { forceDeliveryChannels?: { inApp: boolean; email: boolean; sms: boolean; messaging?: boolean; push?: boolean; desktopOS?: boolean } },
+        prefs: unknown,
+        type: unknown,
+        roleIds?: string[],
+      ): unknown;
+    };
+    const out = channelEngine.resolveDeliveryChannels(
+      { forceDeliveryChannels: { inApp: false, email: true, sms: true } },
+      { Enabled: false },
+      { ID: 'type-1', AllowUserPreference: true, DefaultInApp: true, DefaultEmail: false, DefaultSMS: false, DefaultPush: false },
+      [],
+    );
+    expect(JSON.stringify(out)).toBe(
+      JSON.stringify({ inApp: false, email: true, sms: true, messaging: false, push: false, desktopOS: false }),
+    );
   });
 
   it('supports desktopOS dispatcher registration hook for Slice 1B and respects ceiling', async () => {
