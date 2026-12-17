@@ -51,7 +51,7 @@ import {
 import { ProfileVerdict } from './profile-verdict';
 import { PredictiveStudioAgentNotePolicy } from './agent-note-policy';
 import { AgentDecisionLog, type AgentDecision, type LogDiverged, type LoggedDecision } from './decision-log';
-import { ADD_REQUESTED_FIELDS_CALL, AgentSessionReplay, CLAIM_CALL, DROP_UNRESOLVED_CALL, EXCLUDE_EMPTY_FEATURES_CALL, EXCLUDE_IDENTIFIERS_CALL, EXCLUDE_LEAK_SUSPECTS_CALL, EXCLUDE_NAME_FLAGGED_CALL, PRESENT_PLAN_CALL, PROMPT_OUTPUT_CALL } from './session-replay';
+import { ADD_REQUESTED_FIELDS_CALL, AgentSessionReplay, CLAIM_CALL, DROP_UNRESOLVED_CALL, EXCLUDE_EMPTY_FEATURES_CALL, EXCLUDE_IDENTIFIERS_CALL, EXCLUDE_LABEL_FEATURES_CALL, EXCLUDE_LEAK_SUSPECTS_CALL, EXCLUDE_NAME_FLAGGED_CALL, PRESENT_PLAN_CALL, PROMPT_OUTPUT_CALL } from './session-replay';
 import { PredictiveStudioPipelineBuilder } from './pipeline-builder';
 import { PredictiveStudioPipelineBuilderAgent, type PredictiveStudioBuilderPayload } from './pipeline-builder-agent';
 import { PlanMetadataValidator, type LabelNamedAsInput, type TargetNearMiss } from './plan-metadata-validator';
@@ -755,16 +755,19 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
       return (await this.sidecarStoppedStep<P>(params, result, 'profile', true)) ?? result;
     }
     const verdict = profile.verdict ? ` Verdict: ${profile.verdict.kind}.` : '';
-    const identifiers = profile.verdict ? [] : AgentControlPath.IdentifierFeatures(payload, PredictiveStudioModelDevAgent.NearUniqueFieldsOf(json));
-    const leaks = profile.verdict ? [] : AgentControlPath.LeakSuspectFeatures(payload, PredictiveStudioModelDevAgent.StrongLeakFieldsOf(json));
-    const named = profile.verdict ? [] : AgentControlPath.NameFlaggedFeatures(payload, this.personRequestOf(params)).filter((f) => !identifiers.includes(f) && !leaks.includes(f));
-    const empty = profile.verdict ? [] : this.targetEmptyFeatures(payload, profile.emptyFields || []).filter((f) => !identifiers.includes(f) && !leaks.includes(f) && !named.includes(f));
-    const excluded = (identifiers.length > 0 ? ` Excluded as identifiers (a distinct value on nearly every row): ${identifiers.join(', ')}.` : '')
+    const labels = profile.verdict ? [] : AgentControlPath.LabelFeatures(payload);
+    const identifiers = profile.verdict ? [] : AgentControlPath.IdentifierFeatures(payload, PredictiveStudioModelDevAgent.NearUniqueFieldsOf(json)).filter((f) => !labels.includes(f));
+    const leaks = profile.verdict ? [] : AgentControlPath.LeakSuspectFeatures(payload, PredictiveStudioModelDevAgent.StrongLeakFieldsOf(json)).filter((f) => !labels.includes(f));
+    const named = profile.verdict ? [] : AgentControlPath.NameFlaggedFeatures(payload, this.personRequestOf(params)).filter((f) => !labels.includes(f) && !identifiers.includes(f) && !leaks.includes(f));
+    const empty = profile.verdict ? [] : this.targetEmptyFeatures(payload, profile.emptyFields || []).filter((f) => !labels.includes(f) && !identifiers.includes(f) && !leaks.includes(f) && !named.includes(f));
+    const excluded = (labels.length > 0 ? ` Excluded as the label itself: ${labels.join(', ')}.` : '')
+      + (identifiers.length > 0 ? ` Excluded as identifiers (a distinct value on nearly every row): ${identifiers.join(', ')}.` : '')
       + (leaks.length > 0 ? ` Excluded as leaks (implausibly strong alone): ${leaks.join(', ')}.` : '')
       + (named.length > 0 ? ` Excluded as leakage suspects by name (future or outcome information): ${named.join(', ')}.` : '')
       + (empty.length > 0 ? ` Excluded as empty on every development row: ${empty.join(', ')}.` : '');
     const rationale = `Profiled ${profile.resolvedRows} resolved development rows (${profile.minorityRows} in the smaller class, 0 holdout rows read), ${profile.computeSeconds.toFixed(2)} s of sidecar compute.${verdict}${excluded}`;
     const calls: AgentDecisionToolCall[] = [...(added ? [added] : []), { action: PROFILE_ACTION_NAME, paramsHash: hash, result: json }];
+    if (labels.length > 0) calls.push({ action: EXCLUDE_LABEL_FEATURES_CALL, paramsHash: hash, result: { Fields: labels } });
     if (identifiers.length > 0) calls.push({ action: EXCLUDE_IDENTIFIERS_CALL, paramsHash: hash, result: { Fields: identifiers } });
     if (leaks.length > 0) calls.push({ action: EXCLUDE_LEAK_SUSPECTS_CALL, paramsHash: hash, result: { Fields: leaks } });
     if (named.length > 0) calls.push({ action: EXCLUDE_NAME_FLAGGED_CALL, paramsHash: hash, result: { Fields: named } });

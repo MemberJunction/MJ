@@ -312,6 +312,36 @@ export class AgentControlPath {
       `${field} alone predicts the outcome implausibly well on the development rows (half of the outcome's uncertainty or more): it is recorded with or after the outcome, so it is excluded.`);
   }
 
+  /**
+   * The plan's candidate features that are the unit's label column on the label's own entity (the drafted unit's label
+   * column, else the target variable): a feature holding the value the model predicts hands it the answer (the MoreCheese
+   * M6 rebuild planned TotalGross as the only feature of a TotalGross regression; training refused it as empty, since
+   * the label read as of the decision date holds nothing yet). A same-named column on another entity is a real feature
+   * and stays.
+   */
+  public static LabelFeatures(payload: Pick<ModelingPlanSpec, 'CandidateFeatures' | 'TargetDefinition' | 'UnitDraft'>): string[] {
+    const rule = payload.UnitDraft?.LabelRule;
+    const label = rule && 'column' in rule ? rule.column : payload.TargetDefinition?.TargetVariable;
+    if (!label) return [];
+    const entities = new Set([payload.TargetDefinition?.EntityName, payload.TargetDefinition?.Unit?.GrainEntity, AgentControlPath.grainOf(payload.UnitDraft)]
+      .filter((e): e is string => typeof e === 'string' && e.trim().length > 0).map((e) => e.trim().toLowerCase()));
+    const wanted = label.trim().toLowerCase();
+    return (payload.CandidateFeatures || [])
+      .filter((f) => f.Name.trim().toLowerCase() === wanted && (!f.SourceRef || entities.has(f.SourceRef.trim().toLowerCase())))
+      .map((f) => f.Name);
+  }
+
+  /** The grain entity of a drafted unit's rows, or null. */
+  private static grainOf(unit: ModelingPlanSpec['UnitDraft']): string | null {
+    return unit && unit.UnitRows.kind === 'grain' ? unit.UnitRows.grainEntity : null;
+  }
+
+  /** The plan without the label `fields`, each with an `exclude` leakage note (see {@link ExcludeIdentifierFeatures}). */
+  public static ExcludeLabelFeatures<T extends Pick<ModelingPlanSpec, 'CandidateFeatures' | 'ProposedExperiments' | 'LeakageNotes'>>(payload: T, fields: readonly string[]): T {
+    return AgentControlPath.excludeFeatures(payload, fields, (field) =>
+      `${field} is the label the model predicts: a feature holding it gives the model the answer, so it is excluded. Propose features recorded before the decision date.`);
+  }
+
   /** The plan without the all-empty `fields`, each with an `exclude` leakage note (see {@link ExcludeIdentifierFeatures}). */
   public static ExcludeEmptyFeatures<T extends Pick<ModelingPlanSpec, 'CandidateFeatures' | 'ProposedExperiments' | 'LeakageNotes'>>(payload: T, fields: readonly string[]): T {
     return AgentControlPath.excludeFeatures(payload, fields, () => 'all values empty in development rows');
