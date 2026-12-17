@@ -29,7 +29,8 @@
 }
 
 .chat-overlay-live-call-grip,
-.chat-overlay-live-call-expand {
+.chat-overlay-live-call-expand,
+.chat-overlay-live-call-mic {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -60,8 +61,32 @@
     cursor: pointer;
 }
 
-.chat-overlay-live-call button:hover {
+.chat-overlay-live-call-mic {
+    flex: none;
+    width: 2.75rem;
+    padding: 0;
+    margin-inline-end: 0.125rem;
+    border-radius: var(--mj-radius-full);
+    cursor: pointer;
+    font-size: 1.125rem;
+}
+
+.chat-overlay-live-call-mic:disabled {
+    cursor: default;
+    opacity: 0.6;
+}
+
+.chat-overlay-live-call button:enabled:hover {
     background: var(--mj-status-success-hover);
+}
+
+.chat-overlay-live-call .chat-overlay-live-call-mic.is-muted {
+    background: var(--mj-text-primary);
+    color: var(--mj-text-inverse);
+}
+
+.chat-overlay-live-call .chat-overlay-live-call-mic.is-muted:enabled:hover {
+    background: color-mix(in srgb, var(--mj-text-primary) 85%, var(--mj-bg-surface));
 }
 
 .chat-overlay-live-call button:focus-visible {
@@ -97,14 +122,14 @@
     font-size: 0.875rem;
 }
 
-.chat-overlay-live-call .chat-overlay-stop-control:hover {
+.chat-overlay-live-call .chat-overlay-stop-control:enabled:hover {
     background: var(--mj-status-error-hover);
 }
 
-@media (max-width: 28rem) {
+@media (max-width: 30rem) {
     .chat-overlay-live-call--controlling {
         display: grid;
-        grid-template-columns: auto 1fr;
+        grid-template-columns: auto 1fr auto;
         border-radius: var(--mj-radius-lg);
     }
 
@@ -121,6 +146,7 @@
         font-size: 0.875rem;
     }
 
+    .chat-overlay-live-call-expand > i,
     .chat-overlay-live-call-action i {
         display: none;
     }

@@ -1009,6 +1009,12 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
       this.realtime.CaptureOffers$.subscribe(offers => { this.CaptureOffers = offers; this.recomputeUi(); }),
       // The call's microphone and the ones it can move to: the composer's device menu lists them.
       this.realtime.Microphone$.subscribe(microphone => this.onMicrophoneChanged(microphone)),
+      // The minimized call bar can change mute while this panel is hidden or unmounted.
+      this.realtime.MicrophoneMuted$.subscribe(muted => {
+        this.Muted = muted;
+        this.FocusPillMuted = muted;
+        this.cdr.markForCheck();
+      }),
       // The panels of the page on screen, which the Share menu offers under "This panel"; a shared one that goes away
       // ends its share.
       this.sharePanelRegistry.PanelsFor$(this.hostRef.nativeElement).subscribe(panels => {
@@ -3065,15 +3071,9 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   }
 
   /**
-   * The composer dock toggled the mic. Syncs the overlay's single {@link Muted} source (and
-   * the focus pill) and surfaces the {@link MuteChanged} / {@link ControlInvoked} outputs.
+   * Report the local action to the host. The session publishes mute state to all controls.
    */
   public OnComposerMuteChanged(muted: boolean): void {
-    if (muted !== this.Muted) {
-      this.Muted = muted;
-      this.FocusPillMuted = muted;
-      this.cdr.markForCheck();
-    }
     this.MuteChanged.emit(muted);
     this.ControlInvoked.emit('mute');
   }
@@ -3122,11 +3122,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    * {@link ControlInvoked}.
    */
   public ToggleMute(): void {
-    this.Muted = this.realtime.ToggleMute();
-    this.FocusPillMuted = this.Muted;
-    this.MuteChanged.emit(this.Muted);
-    this.ControlInvoked.emit('mute');
-    this.cdr.markForCheck();
+    this.OnComposerMuteChanged(this.realtime.ToggleMute());
   }
 
   /**

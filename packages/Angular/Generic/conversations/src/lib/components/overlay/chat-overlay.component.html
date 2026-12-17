@@ -29,6 +29,18 @@
                     Expand <i class="fa-solid fa-expand" aria-hidden="true"></i>
                 </span>
             </button>
+            @let muted = RealtimeSession.MicrophoneMuted$ | async;
+            @let canMute = RealtimeSession.CanMuteMicrophone;
+            @let micAction = !canMute ? 'Microphone unavailable' : muted ? 'Unmute microphone' : 'Mute microphone';
+            <button type="button" class="chat-overlay-live-call-mic"
+                    [class.is-muted]="muted"
+                    [disabled]="!canMute"
+                    [attr.aria-label]="micAction"
+                    [title]="micAction"
+                    (click)="RealtimeSession.ToggleMute()">
+                <i class="fa-solid" [class.fa-microphone]="canMute && !muted"
+                   [class.fa-microphone-slash]="!canMute || muted" aria-hidden="true"></i>
+            </button>
             @if (controlling) {
                 <button type="button" class="chat-overlay-stop-control"
                         (click)="TabControl.Revoke()">Stop control</button>

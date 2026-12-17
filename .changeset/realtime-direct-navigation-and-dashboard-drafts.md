@@ -1,10 +1,13 @@
 ---
 "@memberjunction/ai-agents": patch
 "@memberjunction/react-runtime": patch
+"@memberjunction/realtime-runtime": patch
 "@memberjunction/ng-conversations": patch
 "@memberjunction/ng-dashboards": patch
 "@memberjunction/ng-explorer-core": patch
 ---
+
+Users can mute and unmute the microphone from the minimized live call bar. The floating bar and expanded controls share the same microphone state.
 
 Realtime agents prefer direct app tools during screen sharing. Users can stop sharing and revoke control from the source indicator without leaving the call.
 

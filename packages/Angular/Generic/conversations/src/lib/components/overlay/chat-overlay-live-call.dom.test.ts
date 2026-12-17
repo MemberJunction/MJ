@@ -36,7 +36,14 @@ function render(hidden: boolean) {
         Revoke: vi.fn(),
         SetEnabled: vi.fn(),
     };
+    const muted = new BehaviorSubject(false);
     const voice = {
+        CanMuteMicrophone: true,
+        MicrophoneMuted$: muted,
+        ToggleMute: vi.fn(() => {
+            muted.next(!muted.value);
+            return muted.value;
+        }),
         Active$: active.asObservable(),
         get IsActive() { return active.value; },
         get ActiveConversationId() { return active.value ? 'call-conversation' : null; },
@@ -83,6 +90,50 @@ describe('Chat overlay live call control', () => {
     afterEach(() => {
         TestBed.resetTestingModule();
         vi.useRealTimers();
+    });
+
+    it('mutes the active call without opening the panel, revoking control or moving the pill', () => {
+        const { fixture, overlay, active, voice, control, pill, expand, root } = render(true);
+        active.next(true);
+        control.State$.next({ Available: true, Enabled: true, Message: '' });
+        fixture.detectChanges();
+        const mic = () => pill()?.querySelector<HTMLButtonElement>('.chat-overlay-live-call-mic');
+        expect(mic()?.getAttribute('aria-label')).toBe('Mute microphone');
+        mic()?.click();
+        fixture.detectChanges();
+        expect(voice.ToggleMute).toHaveBeenCalledOnce();
+        expect(mic()?.getAttribute('aria-label')).toBe('Unmute microphone');
+        expect(mic()?.querySelector('.fa-microphone-slash')).not.toBeNull();
+        expect(control.Revoke).not.toHaveBeenCalled();
+        expect(voice.SetMinimized).not.toHaveBeenCalled();
+        expect(overlay.State).toBe('collapsed');
+        expect(overlay.CallPosition).toBeNull();
+
+        expand()?.click();
+        fixture.detectChanges();
+        voice.MicrophoneMuted$.next(false);
+        root.querySelector<HTMLButtonElement>('button[aria-label="Minimize"]')?.click();
+        fixture.detectChanges();
+        expect(mic()?.getAttribute('aria-label')).toBe('Mute microphone');
+        voice.MicrophoneMuted$.next(true);
+        fixture.detectChanges();
+        mic()?.click();
+        fixture.detectChanges();
+        expect(voice.MicrophoneMuted$.value).toBe(false);
+        expect(mic()?.querySelector('.fa-microphone')).not.toBeNull();
+        expect(voice.ToggleMute).toHaveBeenCalledTimes(2);
+    });
+
+    it('disables mute while the call has no local microphone', () => {
+        const { fixture, active, voice, pill } = render(false);
+        voice.CanMuteMicrophone = false;
+        active.next(true);
+        fixture.detectChanges();
+        const mic = pill()?.querySelector<HTMLButtonElement>('.chat-overlay-live-call-mic');
+        expect(mic?.disabled).toBe(true);
+        expect(mic?.getAttribute('aria-label')).toBe('Microphone unavailable');
+        mic?.click();
+        expect(voice.ToggleMute).not.toHaveBeenCalled();
     });
 
     it('revokes tab control from the timer without expanding or ending the live call', () => {

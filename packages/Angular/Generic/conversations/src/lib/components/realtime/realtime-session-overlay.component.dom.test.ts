@@ -138,6 +138,7 @@ function fakeSession() {
     Captures$: captures$.asObservable(),
     CaptureOffers$: offers$.asObservable(),
     Microphone$: microphone$.asObservable(),
+    MicrophoneMuted$: new BehaviorSubject(false),
     AvatarNotice$: notice$.asObservable(),
     StartCamera: async (): Promise<RealtimeCaptureState> => {
       calls.push('StartCamera');
@@ -1157,6 +1158,21 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
     type Fixture = Awaited<ReturnType<typeof renderCall>>['f'];
     const noticeOf = (f: Fixture): HTMLElement | null => query(f, 'mj-alert.call-microphone-notice') as HTMLElement | null;
     const microphoneSelect = (f: Fixture): HTMLSelectElement => query(f, 'mj-realtime-composer .devices select') as HTMLSelectElement;
+
+    it('follows a mute change from the minimized bar without emitting another action', async () => {
+      const { f, service } = await renderCall('orb');
+      const changed = vi.fn();
+      f.componentInstance.MuteChanged.subscribe(changed);
+      service.MicrophoneMuted$.next(true);
+      await settle();
+      expect(f.componentInstance.Muted).toBe(true);
+      expect(f.componentInstance.FocusPillMuted).toBe(true);
+      service.MicrophoneMuted$.next(false);
+      await settle();
+      expect(f.componentInstance.Muted).toBe(false);
+      expect(f.componentInstance.FocusPillMuted).toBe(false);
+      expect(changed).not.toHaveBeenCalled();
+    });
 
     it('says under the banner, as an alert with no dismiss button, that the agent cannot hear the user', async () => {
       const { f, microphone$ } = await renderCall();
