@@ -10,6 +10,7 @@
 function noop() {}
 
 module.exports = {
+  LoadOpenAIRealtimeClient: noop,
   LoadGeminiRealtimeClient: noop,
   LoadGeminiEnterpriseRealtimeClient: noop,
   LoadElevenLabsRealtimeClient: noop,

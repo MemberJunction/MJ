@@ -63,7 +63,7 @@ function relativeTimeLabel(when: Date, now: Date = new Date()): string {
  * Convert a service-layer {@link ConversationListItem} (raw MJ entity + derived
  * message metadata) into a UI-ready {@link ConversationSummary}, assigning each
  * participating agent a stable color/initial. When no agents are known, falls
- * back to a single "Skip" placeholder participant.
+ * back to a single "Agent" placeholder participant.
  *
  * @param item The loaded conversation list item from the conversations service.
  * @returns The UI-shaped conversation summary for the list.
@@ -75,7 +75,7 @@ export function AdaptConversationToSummary(
     const activePalette = palette ?? GetMountedMobileTheme()?.Colors ?? Colors;
     const conv = item.entity;
     const agents: ConversationParticipantAgent[] = item.AgentIds.length === 0
-        ? [{ id: 'unknown', name: 'Skip', color: activePalette.agentFallback, initial: 'A' }]
+        ? [{ id: 'unknown', name: 'Agent', color: activePalette.agentFallback, initial: 'A' }]
         : item.AgentIds.map((id, idx) => {
             const name = item.AgentNames[idx] ?? 'Agent';
             return {

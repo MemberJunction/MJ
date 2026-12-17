@@ -102,7 +102,7 @@ async function clearUserSessionState(teardownProvider: boolean): Promise<void> {
  *   1. Auth0 (primary) — OAuth via expo-auth-session against the
  *      configured Auth0 tenant (`EXPO_PUBLIC_AUTH0_*`).
  *   2. MSAL (Azure AD) — same library, different tenant. Available once
- *      the `mjmobile://auth` redirect URI is registered in Azure AD.
+ *      the `memberjunction://auth` redirect URI is registered in Azure AD.
  *   3. Dev JWT paste (fallback) — manual JWT for ad-hoc API testing.
  *
  * On boot we attempt #1 → #2 → #3. The provider is "ready" once a token
@@ -350,8 +350,8 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                     }
                 }
 
-                // 3. Try stored dev token
-                const stored = await SecureStore.getItemAsync(DEV_TOKEN_KEY);
+                // 3. Try stored dev token (gracefully treat Keychain entitlement/read errors as absent)
+                const stored = await SecureStore.getItemAsync(DEV_TOKEN_KEY).catch(() => null);
                 if (stored) {
                     console.log('[MJProvider] using stored dev token');
                     if (!cancelled) await bootWith(stored, 'dev-token');

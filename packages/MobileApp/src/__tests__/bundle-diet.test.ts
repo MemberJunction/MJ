@@ -380,6 +380,7 @@ describe('ADR-3 Hermes Bundle Diet', () => {
 
         const realtimeStub = require(bundleDiet.REALTIME_DRIVERS_NOOP_STUB) as Record<string, () => void>;
         for (const loaderName of [
+            'LoadOpenAIRealtimeClient',
             'LoadGeminiRealtimeClient',
             'LoadGeminiEnterpriseRealtimeClient',
             'LoadElevenLabsRealtimeClient',
