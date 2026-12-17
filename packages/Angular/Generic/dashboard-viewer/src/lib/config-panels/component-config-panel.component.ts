@@ -1,4 +1,4 @@
-import { Component, ChangeDetectorRef } from '@angular/core';
+import { Component, ChangeDetectorRef, OnInit } from '@angular/core';
 import { RunView } from '@memberjunction/core';
 import type { MJComponentEntity } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
@@ -42,7 +42,7 @@ const MAX_LISTED = 200; // Caps picker DOM rows to keep filtering responsive on 
     templateUrl: './component-config-panel.component.html',
     styleUrls: ['./config-panel.component.css']
 })
-export class ComponentConfigPanelComponent extends BaseConfigPanel {
+export class ComponentConfigPanelComponent extends BaseConfigPanel implements OnInit {
     public Title = '';
     public ComponentName = '';
     public ComponentNamespace: string | null = null;
@@ -60,6 +60,10 @@ export class ComponentConfigPanelComponent extends BaseConfigPanel {
 
     constructor(cdr: ChangeDetectorRef) {
         super(cdr);
+    }
+
+    public ngOnInit(): void {
+        void this.loadComponents();
     }
 
     /** True when the active selection targets a Compiled Angular Part via `DriverClass`. */
