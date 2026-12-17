@@ -185,24 +185,28 @@ describe('AdminUsageAnalyticsService.AggregateSnapshot', () => {
     it('queries MJ: Audit Logs last-login rows with Status = Success (matching the DB CHECK constraint)', async () => {
         const svc = new AdminUsageAnalyticsService();
         const captured: RunViewParams[] = [];
-        const provider: IRunViewProvider = {
-            RunView: vi.fn(async () => ({ Success: true, Results: [], TotalRowCount: 0, RowCount: 0, StartTime: new Date(), EndTime: new Date(), UserViewRunID: '', ErrorMessage: '' })),
-            RunViews: vi.fn(async (params: RunViewParams[]): Promise<RunViewResult[]> => {
+        function emptyResult<T>(): RunViewResult<T> {
+            return {
+                Success: true,
+                Results: [],
+                TotalRowCount: 0,
+                RowCount: 0,
+                ExecutionTime: 0,
+                UserViewRunID: '',
+                ErrorMessage: '',
+            };
+        }
+        const provider: Pick<IRunViewProvider, 'RunView' | 'RunViews'> = {
+            async RunView<T>(_params: RunViewParams): Promise<RunViewResult<T>> {
+                return emptyResult<T>();
+            },
+            async RunViews<T>(params: RunViewParams[]): Promise<RunViewResult<T>[]> {
                 captured.push(...params);
-                return params.map(() => ({
-                    Success: true,
-                    Results: [],
-                    TotalRowCount: 0,
-                    RowCount: 0,
-                    StartTime: new Date(),
-                    EndTime: new Date(),
-                    UserViewRunID: '',
-                    ErrorMessage: '',
-                }));
-            }),
+                return params.map(() => emptyResult<T>());
+            },
         };
 
-        await svc.LoadSnapshot(30, provider, true);
+        await svc.LoadSnapshot(30, provider as unknown as IMetadataProvider);
 
         const lastLoginQuery = captured.find(
             (p) => p.EntityName === 'MJ: Audit Logs' && typeof p.ExtraFilter === 'string' && p.ExtraFilter.includes('Session Established'),
