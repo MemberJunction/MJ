@@ -57,7 +57,7 @@ vi.mock('../isolatedProvider.js', () => ({
     },
 }));
 
-import type { IMetadataProvider, RoleInfo, UserInfo } from '@memberjunction/core';
+import type { DatabaseProviderBase, IMetadataProvider, RoleInfo, UserInfo } from '@memberjunction/core';
 import type { MJMagicLinkInviteEntity } from '@memberjunction/core-entities';
 import { CommunicationEngine } from '@memberjunction/communication-engine';
 import type { MagicLinkConfig } from '../config.js';
@@ -331,7 +331,9 @@ describe('anonymous redemption ignores the delivery email', () => {
         const invite = { IdentityMode: 'anonymous', Email: 'recipient@example.com', RoleID: 'role-guest', ApplicationID: 'app-forms' } as object as MJMagicLinkInviteEntity;
         const role = { ID: 'role-guest', Name: 'External Guest' } as object as RoleInfo;
 
-        const result = await service['provisionUser'](invite, role, { ID: 'ctx' } as UserInfo);
+        // The anonymous principal is resolved, never written, so the redemption transaction's provider is untouched.
+        const provider = {} as object as DatabaseProviderBase;
+        const result = await service['provisionUser'](invite, role, { ID: 'ctx' } as UserInfo, provider);
 
         expect(result).toMatchObject({ success: true, userId: ANONYMOUS_USER_ID, email: 'anonymous@magic-link.local' });
     });

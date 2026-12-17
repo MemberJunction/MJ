@@ -87,6 +87,42 @@ describe('catalog transport', () => {
         expect(request).toHaveBeenCalledTimes(2);
     });
 
+    it('a forced metadata read asks the server to bypass its caches; ordinary and other-dataset reads do not', async () => {
+        const provider = new GraphQLDataProvider(true);
+        const request = vi.spyOn(provider, 'ExecuteGQL').mockResolvedValue({ GetDatasetByName: data });
+        await provider.GetDatasetByName('MJ_Metadata');
+        await provider.GetDatasetByName('MJ_Metadata', undefined, undefined, undefined, true);
+        await provider.GetDatasetByName('Custom', undefined, undefined, undefined, true);
+        expect(request.mock.calls.map(([query]) => query.includes('BypassCache: true'))).toEqual([false, true, false]);
+    });
+
+    it('an older server that rejects BypassCache is asked again without it, keeping the wire format', async () => {
+        const provider = new GraphQLDataProvider(true);
+        const request = vi.spyOn(provider, 'ExecuteGQL')
+            .mockRejectedValueOnce(new Error('Unknown argument "BypassCache" on field "Query.GetDatasetByName".'))
+            .mockResolvedValue({ GetDatasetByName: data });
+        const result = await provider.GetDatasetByName('MJ_Metadata', undefined, undefined, undefined, true);
+        expect(result.Success).toBe(true);
+        expect(request.mock.calls.map(([query]) => [query.includes('BypassCache'), query.includes('WireFormat: "columnar"')]))
+            .toEqual([[true, true], [false, true]]);
+        await provider.GetDatasetByName('MJ_Metadata', undefined, undefined, undefined, true);
+        expect(request.mock.calls[2][0].includes('BypassCache')).toBe(false);
+    });
+
+    it('a server that knows neither argument is asked once more with neither', async () => {
+        const provider = new GraphQLDataProvider(true);
+        const rejection = Object.assign(new Error('GraphQL validation failed'), {
+            response: { errors: [
+                { message: 'Unknown argument "WireFormat" on field "Query.GetDatasetByName".', extensions: { code: 'GRAPHQL_VALIDATION_FAILED' } },
+                { message: 'Unknown argument "BypassCache" on field "Query.GetDatasetByName".', extensions: { code: 'GRAPHQL_VALIDATION_FAILED' } },
+            ] },
+        });
+        const request = vi.spyOn(provider, 'ExecuteGQL').mockRejectedValueOnce(rejection).mockResolvedValue({ GetDatasetByName: data });
+        await provider.GetDatasetByName('MJ_Metadata', undefined, undefined, undefined, true);
+        expect(request).toHaveBeenCalledTimes(2);
+        expect(request.mock.calls[1][0]).not.toMatch(/BypassCache|WireFormat/);
+    });
+
     it('does not retry unrelated failures', async () => {
         const provider = new GraphQLDataProvider(true);
         const request = vi.spyOn(provider, 'ExecuteGQL').mockRejectedValue(new Error('dataset failed'));
