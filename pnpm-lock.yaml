@@ -9644,6 +9644,9 @@ importers:
       '@memberjunction/graphql-dataprovider':
         specifier: 6.3.0-edge.5
         version: link:../../../GraphQLDataProvider
+      '@memberjunction/interactive-component-types':
+        specifier: 6.3.0-edge.5
+        version: link:../../../InteractiveComponents
       '@memberjunction/ng-base-types':
         specifier: 6.3.0-edge.5
         version: link:../base-types
