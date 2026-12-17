@@ -117,6 +117,7 @@ function makeProviderStub(
             return [
                 { Scope: 'users', RowCount: stamp.users, MaxUpdatedAt: stamp.updatedAt },
                 { Scope: 'roles', RowCount: stamp.roles, MaxUpdatedAt: stamp.updatedAt },
+                { Scope: 'roledefs', RowCount: 0, MaxUpdatedAt: null },
             ];
         }
         queries.push(query);
@@ -571,6 +572,9 @@ describe('UserCache', () => {
             await UserCache.Instance.Refresh(stub.Provider);
             stub.Queries.length = 0;
 
+            // A peer writes the stamp only after a change, and a stamp notice now runs the database
+            // delta check: the database must show that change, or the check rightly finds nothing.
+            stub.Stamp.updatedAt = '2026-09-18T00:00:00.000Z';
             deliverCacheEvent({ CacheKey: USER_CACHE_STAMP_KEY, Category: 'default', Action: 'set' });
             await settle();
 
@@ -590,6 +594,7 @@ describe('UserCache', () => {
             stub.Written.length = 0;
 
             raiseEntityEvent('MJ: Users');                                                        // ours
+            stub.Stamp.updatedAt = '2026-09-18T00:00:00.000Z'; // the peer's change, which its stamp follows
             deliverCacheEvent({ CacheKey: USER_CACHE_STAMP_KEY, Category: 'default', Action: 'set' }); // theirs
             await settle();
 
@@ -953,7 +958,7 @@ describe('UserCache', () => {
             (stub.Provider as unknown as { ExecuteSQL: unknown }); // provider unchanged; the rows below are new
             const rows = [{ ID: 'id2', Name: 'Bob', Email: 'bob@example.com' }];
             stub.ExecuteSQL.mockImplementation(async (query: string) => {
-                if (query.includes('UNION ALL')) return [{ Scope: 'users', RowCount: 2, MaxUpdatedAt: '' }, { Scope: 'roles', RowCount: 0, MaxUpdatedAt: '' }];
+                if (query.includes('UNION ALL')) return [{ Scope: 'users', RowCount: 2, MaxUpdatedAt: '' }, { Scope: 'roles', RowCount: 0, MaxUpdatedAt: '' }, { Scope: 'roledefs', RowCount: 0, MaxUpdatedAt: '' }];
                 if (query.includes('vwUserRoles')) return [];
                 stub.Queries.push(query);
                 return query.includes('WHERE') ? rows : rows;

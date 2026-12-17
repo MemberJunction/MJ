@@ -125,7 +125,7 @@ const loadNgDashboardsMcpModule = {
   load: () => import('@memberjunction/ng-dashboards/mcp.module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./module (1 entries) ---
+// --- @memberjunction/ng-dashboards → ./module (11 entries) ---
 const loadNgDashboardsModule = {
   chunkId: '@memberjunction/ng-dashboards/module',
   load: () => import('@memberjunction/ng-dashboards/module').then(() => {})
@@ -356,7 +356,17 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::MCPResource': loadNgDashboardsMcpModule,
 
   // @memberjunction/ng-dashboards → ./module
+  'BaseDashboardPart::WebStudioBrandKitsWidget': loadNgDashboardsModule,
+  'BaseDashboardPart::WebStudioPagesWidget': loadNgDashboardsModule,
+  'BaseDashboardPart::WebStudioSplitTestsWidget': loadNgDashboardsModule,
+  'BaseDashboardPart::WebStudioVisitorsWidget': loadNgDashboardsModule,
+  'BaseResourceComponent::AgentRelaySlackResource': loadNgDashboardsModule,
+  'BaseResourceComponent::AgentRelayTeamsResource': loadNgDashboardsModule,
+  'BaseResourceComponent::BrandKitsResource': loadNgDashboardsModule,
   'BaseResourceComponent::DatabaseDesignerDashboard': loadNgDashboardsModule,
+  'BaseResourceComponent::PagesResource': loadNgDashboardsModule,
+  'BaseResourceComponent::SplitTestsResource': loadNgDashboardsModule,
+  'BaseResourceComponent::VisitorsResource': loadNgDashboardsModule,
 
   // @memberjunction/ng-dashboards → ./predictive-studio-dashboards.module
   'BaseFormPanel::form-panel:MJ: AI Agent Runs:decision-log': loadNgDashboardsPredictiveStudioDashboardsModule,
@@ -417,4 +427,4 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
 
 };
 
-export const LAZY_FEATURE_CONFIG_COUNT = 169;
+export const LAZY_FEATURE_CONFIG_COUNT = 179;

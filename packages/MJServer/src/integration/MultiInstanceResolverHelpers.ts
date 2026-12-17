@@ -117,6 +117,84 @@ export function ApplyMultiInstancePrimaryKeys(
     });
 }
 
+export interface LegacySiblingMapRow {
+    CompanyIntegrationID: string;
+    EntityID: string;
+    SyncEnabled?: boolean | null;
+}
+
+export interface LegacySiblingConnectionRow {
+    ID: string;
+    InstanceCode: string | null;
+    IsActive?: boolean | null;
+}
+
+export interface ClassifiedLegacySiblings {
+    OtherMappedEntityIDs: Set<string>;
+    OtherActiveEntityIDs: Set<string>;
+    OtherActiveCodedEntityIDs: Set<string>;
+}
+
+/**
+ * Classifies sibling entity-map rows on legacy single-PK tables into all mapped entities,
+ * active mapped entities (treating IsActive = null/undefined as active), and active coded
+ * entities. Fails closed (treats unresolved siblings as active + coded) when the sibling
+ * connection lookup failed or omitted an ID referenced by a map.
+ */
+export function ClassifyLegacySiblingMaps(
+    siblingMaps: ReadonlyArray<LegacySiblingMapRow>,
+    siblingConnections: ReadonlyArray<LegacySiblingConnectionRow>,
+    siblingLookupSucceeded: boolean
+): ClassifiedLegacySiblings {
+    const otherMappedEntityIDs = new Set<string>(
+        siblingMaps.map(r => String(r.EntityID).toLowerCase()).filter(Boolean)
+    );
+    const siblingCIIds = Array.from(
+        new Set(siblingMaps.map(r => String(r.CompanyIntegrationID)).filter(Boolean))
+    );
+
+    const activeSiblingHasCode = new Map<string, boolean>();
+    if (siblingLookupSucceeded) {
+        const foundSiblingIDs = new Set<string>();
+        for (const ci of siblingConnections) {
+            if (!ci.ID) continue;
+            const ciKey = String(ci.ID).toLowerCase();
+            foundSiblingIDs.add(ciKey);
+            if (ci.IsActive !== false) {
+                activeSiblingHasCode.set(ciKey, (ci.InstanceCode ?? '').trim().length > 0);
+            }
+        }
+        for (const id of siblingCIIds) {
+            if (!foundSiblingIDs.has(id.toLowerCase())) {
+                activeSiblingHasCode.set(id.toLowerCase(), true);
+            }
+        }
+    } else {
+        for (const id of siblingCIIds) {
+            activeSiblingHasCode.set(id.toLowerCase(), true);
+        }
+    }
+
+    const otherActiveEntityIDs = new Set<string>();
+    const otherActiveCodedEntityIDs = new Set<string>();
+    for (const r of siblingMaps) {
+        if (r.SyncEnabled === false) continue;
+        const ciKey = String(r.CompanyIntegrationID).toLowerCase();
+        if (!activeSiblingHasCode.has(ciKey)) continue;
+        const entKey = String(r.EntityID).toLowerCase();
+        otherActiveEntityIDs.add(entKey);
+        if (activeSiblingHasCode.get(ciKey)) {
+            otherActiveCodedEntityIDs.add(entKey);
+        }
+    }
+
+    return {
+        OtherMappedEntityIDs: otherMappedEntityIDs,
+        OtherActiveEntityIDs: otherActiveEntityIDs,
+        OtherActiveCodedEntityIDs: otherActiveCodedEntityIDs,
+    };
+}
+
 /**
  * Fail-closed check preventing a `Shared`-mode connection from targeting an existing legacy
  * single-PK table already mapped by another active connection.
@@ -132,12 +210,17 @@ export function CheckLegacySharedTableOverwriteConflict(
         { ID: string; Name: string; SchemaName: string; BaseTable: string; PrimaryKeys: ReadonlyArray<{ Name: string }> }
     >,
     otherActiveEntityIDs: ReadonlySet<string>,
-    derivedSchemaName?: string
+    derivedSchemaName?: string,
+    instanceCode?: string | null,
+    otherActiveCodedEntityIDs?: ReadonlySet<string>,
+    otherMappedEntityIDs?: ReadonlySet<string>
 ): string | null {
     const mode = (storageMode ?? 'Shared').trim();
     if (mode !== 'Shared') {
         return null;
     }
+    const thisHasInstanceCode = (instanceCode ?? '').trim().length > 0;
+    const mappedSet = otherMappedEntityIDs ?? otherActiveEntityIDs;
     const scopedSchema = derivedSchemaName?.trim().toLowerCase();
     for (const target of targetTables) {
         if (scopedSchema && target.SchemaName.toLowerCase() !== scopedSchema) {
@@ -150,11 +233,24 @@ export function CheckLegacySharedTableOverwriteConflict(
             pk => pk.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
         );
         if (hasInstancePK) continue;
-        if (otherActiveEntityIDs.has(existing.ID.toLowerCase())) {
+        const entityIdLower = existing.ID.toLowerCase();
+        // A coded connection must not overwrite rows left by any sibling connection (even paused).
+        if (thisHasInstanceCode && mappedSet.has(entityIdLower)) {
+            return (
+                `LEGACY_SHARED_TABLE_CONFLICT: Cannot apply connection '${companyIntegrationID}' in Shared storage mode ` +
+                `because table ${existing.SchemaName}.${existing.BaseTable} (${existing.Name}) is already mapped by another connection ` +
+                `and does not include ${INSTANCE_CODE_COLUMN} in its primary key. Run 'mj integrations upgrade-shared' to migrate the table to a composite key in place, or use StorageMode='Per Instance'.`
+            );
+        }
+        if (otherActiveEntityIDs.has(entityIdLower)) {
+            // Grandfather pre-#7592 NULL-code connections when every active sibling on the table is also NULL-code.
+            if (!thisHasInstanceCode && otherActiveCodedEntityIDs && !otherActiveCodedEntityIDs.has(entityIdLower)) {
+                continue;
+            }
             return (
                 `LEGACY_SHARED_TABLE_CONFLICT: Cannot apply connection '${companyIntegrationID}' in Shared storage mode ` +
                 `because table ${existing.SchemaName}.${existing.BaseTable} (${existing.Name}) is already mapped by another active connection ` +
-                `and does not include ${INSTANCE_CODE_COLUMN} in its primary key. Use StorageMode='Per Instance' or migrate the table to a composite key first.`
+                `and does not include ${INSTANCE_CODE_COLUMN} in its primary key. Run 'mj integrations upgrade-shared' to migrate the table to a composite key in place, or use StorageMode='Per Instance'.`
             );
         }
     }

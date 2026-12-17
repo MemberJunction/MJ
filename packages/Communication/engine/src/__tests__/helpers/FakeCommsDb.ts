@@ -44,11 +44,11 @@ interface FailureRule<TSubject> {
   When?: (subject: TSubject) => boolean;
 }
 
-type EntityControls = Pick<BaseEntity, 'Save' | 'Delete' | 'GetAll' | 'LatestResult'>;
+type EntityControls = Pick<BaseEntity, 'Load' | 'Save' | 'Delete' | 'GetAll' | 'LatestResult'>;
 type ConstraintCheck = (row: FakeRow, others: FakeRow[]) => string | null;
 type RowPredicate = (row: FakeRow, now: Date) => boolean;
 
-const CONTROL_MEMBERS = new Set(['Save', 'Delete', 'GetAll', 'LatestResult']);
+const CONTROL_MEMBERS = new Set(['Load', 'Save', 'Delete', 'GetAll', 'LatestResult']);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Columns whose names look like keys but are nvarchar in the schema, so they keep their casing. */
 const NVARCHAR_KEY_COLUMNS = new Set(['RecordID', 'ProviderMessageID', 'ProviderEventID']);
@@ -305,6 +305,9 @@ function firstViolation(checks: Array<string | null>): string | null {
 
 const SUPPRESSION_REASONS = ['User Unsubscribe', 'Hard Bounce', 'Spam Complaint', 'Invalid Address', 'Admin Block', 'Policy'];
 const SUPPRESSION_SOURCES = ['One-Click Header', 'Preference Center', 'Provider Webhook', 'Admin', 'API', 'Policy', 'Import'];
+const PREFERENCE_STATES = ['Pending', 'Opted In', 'Opted Out'];
+const PREFERENCE_OPT_IN_METHODS = ['Single', 'Double'];
+const PREFERENCE_CONSENT_SOURCES = ['One-Click Header', 'Preference Center', 'Signup Form', 'Provider Webhook', 'Admin', 'API', 'Import'];
 const LOG_STATUSES = ['Pending', 'In-Progress', 'Complete', 'Failed'];
 
 function checkSuppression(row: FakeRow): string | null {
@@ -362,8 +365,23 @@ function checkRunChunk(row: FakeRow, others: FakeRow[]): string | null {
   ]);
 }
 
+function checkPrincipalPreference(row: FakeRow): string | null {
+  const prefix = 'The INSERT statement conflicted with the CHECK constraint';
+  return firstViolation([
+    requireOneOf(row, 'State', PREFERENCE_STATES, 'CK_CommunicationPrincipalPreference_State'),
+    row.State === 'Pending' && (row.OptInMethod !== 'Double' || !isBlank(row.ConfirmedAt))
+      ? `${prefix} "CK_CommunicationPrincipalPreference_Pending".`
+      : null,
+    isBlank(row.OptInMethod)
+      ? null
+      : requireOneOf(row, 'OptInMethod', PREFERENCE_OPT_IN_METHODS, 'CK_CommunicationPrincipalPreference_OptInMethod'),
+    requireOneOf(row, 'ConsentSource', PREFERENCE_CONSENT_SOURCES, 'CK_CommunicationPrincipalPreference_ConsentSource'),
+  ]);
+}
+
 const CONSTRAINTS: Record<string, ConstraintCheck> = {
   'MJ: Communication Suppressions': checkSuppression,
+  'MJ: Communication Principal Preferences': checkPrincipalPreference,
   'MJ: Communication Logs': checkLog,
   'MJ: Communication Endpoints': checkEndpoint,
   'MJ: Communication Runs': checkRun,
@@ -386,13 +404,20 @@ export class FakeCommsDb {
   private readonly deleteFailures: Array<FailureRule<FakeRow>> = [];
   private readonly beforeSaveHooks: Array<{ EntityName: string; Hook: (row: FakeRow) => void }> = [];
 
+  /** Simulated DBMS platform key for dialect-aware SQL tests (`'sqlserver'` or `'postgresql'`). */
+  public PlatformKey: 'sqlserver' | 'postgresql' = 'sqlserver';
+
   /** The object the engine sees as `CommunicationEngineBase.Instance.ProviderToUse`. */
   public get Provider(): IMetadataProvider {
+    const db = this;
     const runViewSide: Pick<IRunViewProvider, 'RunView' | 'RunViews'> = {
       RunView: <T>(params: RunViewParams) => Promise.resolve(this.runView<T>(params)),
       RunViews: <T>(params: RunViewParams[]) => Promise.resolve(params.map((p) => this.runView<T>(p))),
     };
     const metadataSide: Pick<IMetadataProvider, 'GetEntityObject'> = Object.assign(runViewSide, {
+      get PlatformKey(): 'sqlserver' | 'postgresql' {
+        return db.PlatformKey;
+      },
       GetEntityObject: <T extends BaseEntity>(entityName: string) => Promise.resolve(this.materialize<T>(entityName, {}, true)),
       ExecuteSQL: <T>(sql: string, parameters?: FakeFieldValue[], options?: { description?: string }) =>
         Promise.resolve(this.executeSQL(sql, parameters ?? [], options?.description) as T[]),
@@ -403,6 +428,9 @@ export class FakeCommsDb {
   /** Every raw `ExecuteSQL` issued, by its `description`. */
   public readonly ExecuteSQLCalls: string[] = [];
 
+  /** Full trace of every raw `ExecuteSQL` statement and bound parameters. */
+  public readonly ExecuteSQLTrace: Array<{ sql: string; params: FakeFieldValue[]; description?: string }> = [];
+
   /**
    * Emulates the two conditional UPDATE … OUTPUT claims the send path issues (matched by their
    * `description`, not by parsing SQL). Like the real statement it is one atomic step, and an
@@ -410,6 +438,7 @@ export class FakeCommsDb {
    */
   private executeSQL(sql: string, parameters: FakeFieldValue[], description: string | undefined): Array<{ ID: string }> {
     this.ExecuteSQLCalls.push(description ?? sql);
+    this.ExecuteSQLTrace.push({ sql, params: [...parameters], description });
     const logs = this.table('MJ: Communication Logs');
     const claimable = (row: FakeRow): boolean => {
       const failure = this.takeFailure(this.saveFailures, 'MJ: Communication Logs', row);
@@ -420,7 +449,11 @@ export class FakeCommsDb {
       const row = logs.find((r) => sameText(r.ID, String(parameters[0])));
       if (!row) return [];
       const reclaimStale = Number(parameters[1]) === 1;
-      const staleBefore = Date.now() - Number(parameters[2]) * 60_000;
+      const now = typeof parameters[2] === 'string' ? new Date(parameters[2]) : new Date();
+      const staleBefore =
+        typeof parameters[3] === 'string'
+          ? Date.parse(parameters[3])
+          : Date.now() - Number(parameters[2]) * 60_000;
       const isStale =
         row.Status === 'In-Progress' &&
         isBlank(row.ProviderMessageID) &&
@@ -429,11 +462,14 @@ export class FakeCommsDb {
       const eligible = row.Status === 'Pending' || row.Status === 'Failed' || (reclaimStale && isStale);
       if (!eligible || !claimable(row)) return [];
       row.Status = 'In-Progress';
-      row.__mj_UpdatedAt = new Date();
+      row.__mj_UpdatedAt = now;
       return [{ ID: String(row.ID) }];
     }
     if (description === 'CommunicationSendService.claimDueDeferredLogs') {
-      const now = new Date();
+      const now =
+        parameters.length > 1 && parameters[1] != null
+          ? (parameters[1] instanceof Date ? parameters[1] : new Date(String(parameters[1])))
+          : new Date();
       const due = logs
         .filter((r) => r.Status === 'Pending' && r.Direction === 'Sending' && r.ScheduledAt instanceof Date && r.ScheduledAt <= now)
         .sort((a, b) => (a.ScheduledAt as Date).getTime() - (b.ScheduledAt as Date).getTime())
@@ -604,6 +640,17 @@ export class FakeCommsDb {
     const initial: FakeRow = isNew ? { ID: randomUUID().toUpperCase(), ...row } : { ...row };
 
     const controls: EntityControls = {
+      Load: async (id: string) => {
+        const found = this.table(entityName).find((stored) => sameText(stored.ID, id));
+        if (!found) {
+          latest = this.result('load', false, `Record '${id}' not found in ${entityName}`);
+          return false;
+        }
+        exists = true;
+        Object.assign(entity, { ...found });
+        latest = this.result('load', true, '');
+        return true;
+      },
       Save: async () => {
         const outcome = this.saveEntity(entityName, this.snapshot(entity), !exists);
         latest = this.result(exists ? 'update' : 'create', outcome.Stored !== null, outcome.Message);

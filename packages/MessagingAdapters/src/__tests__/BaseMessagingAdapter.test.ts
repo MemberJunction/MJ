@@ -9,10 +9,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { UserInfo, RunView } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
-import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import { AgentUserPolicyEngine, ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
+import { AIAgentPermissionHelper, AIEngineBase } from '@memberjunction/ai-engine-base';
 import { BaseMessagingAdapter, ResolveAgentResult } from '../base/BaseMessagingAdapter.js';
 import { IncomingMessage, FormattedResponse, MessagingAdapterSettings, AgentResponseMetadata } from '../base/types.js';
+import type { ReportArtifact } from '../base/report-artifact.js';
+import type { ArtifactPreview, DataPreview } from '../base/types.js';
+import type { ComponentSpec } from '@memberjunction/interactive-component-types';
+import type { ArtifactFileType } from '../base/artifact-file-exporter.js';
 
 // ─── Mock external modules ──────────────────────────────────────────────────
 
@@ -239,12 +243,16 @@ class TestAdapter extends BaseMessagingAdapter {
         this.FinalUpdates.push({ messageId, response });
     }
 
+    /** The metadata each formatResponse call received. */
+    public FormatMetadata: (AgentResponseMetadata | undefined)[] = [];
+
     protected async formatResponse(
         _result: ExecuteAgentResult | null,
         _agent: MJAIAgentEntityExtended,
         responseText: string,
-        _metadata?: AgentResponseMetadata
+        metadata?: AgentResponseMetadata
     ): Promise<FormattedResponse> {
+        this.FormatMetadata.push(metadata);
         return {
             PlainText: responseText,
             RichPayload: { formatted: true, text: responseText }
@@ -304,6 +312,62 @@ class TestAdapter extends BaseMessagingAdapter {
         this.Uploads.push(...files);
     }
 
+    /** The report LoadReportArtifact returns, and the artifact IDs it was asked for. */
+    public MockReport: ReportArtifact | null = null;
+    public ReportLoads: string[] = [];
+    protected override async LoadReportArtifact(artifactId: string, _contextUser: UserInfo): Promise<ReportArtifact | null> {
+        this.ReportLoads.push(artifactId);
+        return this.MockReport;
+    }
+
+    /** The preview LoadArtifactPreview returns, and the artifact IDs it was asked for. */
+    public MockPreview: ArtifactPreview | null = null;
+    public PreviewLoads: string[] = [];
+    protected override async LoadArtifactPreview(artifactId: string, _contextUser: UserInfo): Promise<ArtifactPreview | null> {
+        this.PreviewLoads.push(artifactId);
+        return this.MockPreview;
+    }
+
+    /** Each data table SendDataTable was asked to send, with the number of replies sent before it. */
+    public DataTables: { Preview: DataPreview; RepliesBefore: number }[] = [];
+    protected override async SendDataTable(_message: IncomingMessage, preview: DataPreview): Promise<void> {
+        this.DataTables.push({ Preview: preview, RepliesBefore: this.FinalMessages.length + this.FinalUpdates.length });
+    }
+
+    /** The file types LoadArtifactFileTypes returns, and each artifact it was asked about. */
+    public MockFileTypes: ArtifactFileType[] = [];
+    public FileTypeLoads: { ArtifactId: string; UserEmail: string }[] = [];
+    protected override async LoadArtifactFileTypes(_message: IncomingMessage, artifactId: string, contextUser: UserInfo): Promise<ArtifactFileType[]> {
+        this.FileTypeLoads.push({ ArtifactId: artifactId, UserEmail: contextUser.Email });
+        return this.MockFileTypes;
+    }
+
+    /** The picture RenderReportImage returns, and each render it was asked for. */
+    public MockReportImage: string | null = Buffer.from('png-bytes').toString('base64');
+    public ReportRenders: { spec: ComponentSpec; user: UserInfo }[] = [];
+    protected override async RenderReportImage(spec: ComponentSpec, contextUser: UserInfo): Promise<string | null> {
+        this.ReportRenders.push({ spec, user: contextUser });
+        return this.MockReportImage;
+    }
+
+    /** Each mockup RenderMockupImage was asked to draw. */
+    public MockupRenders: string[] = [];
+    /** When true, RenderMockupImage throws, as when no browser can start. */
+    public MockupFails = false;
+    protected override async RenderMockupImage(mockupHtml: string): Promise<string | null> {
+        this.MockupRenders.push(mockupHtml);
+        if (this.MockupFails) throw new Error('no browser');
+        return Buffer.from('mockup-png').toString('base64');
+    }
+
+    /** The copy RenderPreviewImage returns, and each image it was asked to draw. */
+    public MockImageCopy: string | null = Buffer.from('copy-jpeg').toString('base64');
+    public ImageCopies: { mimeType: string; data: string }[] = [];
+    protected override async RenderPreviewImage(mimeType: string, base64: string): Promise<string | null> {
+        this.ImageCopies.push({ mimeType, data: base64 });
+        return this.MockImageCopy;
+    }
+
     public get PlatformName(): string { return 'TestPlatform'; }
 
     /**
@@ -328,6 +392,13 @@ class DBHistoryTestAdapter extends SingleBotTestAdapter {
     protected override IsRollingConversation(message: IncomingMessage): boolean {
         const convType = (message.RawEvent?.['conversationType'] as string | undefined);
         return convType ? convType !== 'channel' : true;
+    }
+}
+
+/** A DBHistoryTestAdapter whose threads start with a message the bot posted on its own (a job alert). */
+class ThreadContextTestAdapter extends DBHistoryTestAdapter {
+    protected override async LoadThreadContext(_message: IncomingMessage): Promise<Array<{ role: 'assistant'; content: string }>> {
+        return [{ role: 'assistant', content: '**Job failed:** Nightly sync' }];
     }
 }
 
@@ -385,6 +456,8 @@ describe('BaseMessagingAdapter', () => {
         aiEngineState.permissions = [];
         aiEngineState.configCalls = [];
         vi.mocked(AIEngineBase.Instance.Config).mockClear();
+        // No agent user policy applies; MessagingChannelPolicy.test.ts covers the policy check.
+        vi.spyOn(AgentUserPolicyEngine.Instance, 'ResolvePolicyForAgentAndUser').mockResolvedValue({ status: 'none' });
 
         adapter = new TestAdapter(defaultSettings);
         // Mock RunView for agent lookup: first call = loadDefaultAgent, second = loadAvailableAgents
@@ -792,6 +865,264 @@ describe('BaseMessagingAdapter', () => {
         });
     });
 
+    describe('report artifacts', () => {
+        // A report is an artifact Explorer runs as a live React component. A chat card cannot run
+        // it, so the reply names the report and, when the setting allows, a picture follows.
+        const reportSpec = { name: 'SalesByRegion', title: 'Sales by Region', code: 'function SalesByRegion() {}' } as unknown as ComponentSpec;
+        const report: ReportArtifact = {
+            Summary: { Title: 'Sales by Region', Description: 'Revenue per region this quarter.' },
+            Spec: reportSpec,
+            Mockup: null,
+        };
+
+        async function replyWithReport(
+            settings: Partial<MessagingAdapterSettings>,
+            message: Partial<IncomingMessage>,
+            artifact: ReportArtifact = report
+        ): Promise<TestAdapter> {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockResolvedValue({
+                    ...wrapInConversationResult({ success: true, agentRun: { Message: 'Here is your report.' } }),
+                    artifactInfo: { artifactId: 'report-artifact-1', versionId: 'version-1', versionNumber: 1 },
+                }),
+            }) as ReturnType<typeof vi.fn>);
+            const a = new TestAdapter({ ...defaultSettings, ...settings });
+            await a.Initialize();
+            a.MockReport = artifact;
+            await a.HandleMessage(createMessage(message));
+            return a;
+        }
+
+        it('gives the reply the report title and description', async () => {
+            const a = await replyWithReport({}, { IsDirectMessage: true });
+
+            expect(a.ReportLoads).toEqual(['report-artifact-1']);
+            expect(a.FormatMetadata.at(-1)?.Report).toEqual(report.Summary);
+        });
+
+        it('posts a picture of the report in a direct message, rendered as the sender', async () => {
+            const a = await replyWithReport({ ReportPreviewImages: 'DirectMessages' }, { IsDirectMessage: true });
+
+            expect(a.ReportRenders).toHaveLength(1);
+            expect(a.ReportRenders[0].spec).toBe(reportSpec);
+            expect(a.ReportRenders[0].user.Email).toBe('alice@example.com');
+            expect(a.Uploads).toEqual([expect.objectContaining({
+                mimeType: 'image/png',
+                data: Buffer.from('png-bytes').toString('base64'),
+                fileName: 'Sales by Region.png',
+            })]);
+        });
+
+        it('posts a picture in a shared chat only when ReportPreviewImages is AllChats', async () => {
+            const sharedChat = { IsDirectMessage: false, IsBotMention: true };
+
+            const directOnly = await replyWithReport({ ReportPreviewImages: 'DirectMessages' }, sharedChat);
+            const allChats = await replyWithReport({ ReportPreviewImages: 'AllChats' }, sharedChat);
+
+            expect(directOnly.ReportRenders).toHaveLength(0);
+            expect(allChats.Uploads).toHaveLength(1);
+        });
+
+        it('posts a picture of the mockup, marked as a mockup, while the report has no code yet', async () => {
+            const requirementsOnly: ReportArtifact = {
+                ...report,
+                Spec: { name: 'SalesByRegion', title: 'Sales by Region' } as unknown as ComponentSpec,
+                Mockup: '<div>Mockup</div>',
+            };
+
+            const a = await replyWithReport({ ReportPreviewImages: 'DirectMessages' }, { IsDirectMessage: true }, requirementsOnly);
+
+            expect(a.ReportRenders).toHaveLength(0);
+            expect(a.MockupRenders).toEqual(['<div>Mockup</div>']);
+            expect(a.Uploads).toEqual([expect.objectContaining({
+                data: Buffer.from('mockup-png').toString('base64'),
+                fileName: 'Sales by Region mockup.png',
+                label: 'Sales by Region (mockup)',
+            })]);
+        });
+    });
+
+    describe('artifact previews', () => {
+        const preview: ArtifactPreview = {
+            Kind: 'data',
+            Title: 'Actions with more than 7 parameters',
+            TotalRowCount: 361,
+            SQL: 'SELECT Name FROM __mj.vwActions',
+            Columns: ['Action'],
+            Rows: [['Action 1']],
+            MoreTableCount: 0,
+        };
+
+        it('gives the reply the preview of the artifact the agent made', async () => {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockResolvedValue({
+                    ...wrapInConversationResult({ success: true, agentRun: { Message: 'Identified 361 actions.' } }),
+                    artifactInfo: { artifactId: 'data-artifact-1', versionId: 'version-1', versionNumber: 1 },
+                }),
+            }) as ReturnType<typeof vi.fn>);
+            const a = new TestAdapter(defaultSettings);
+            await a.Initialize();
+            a.MockPreview = preview;
+
+            await a.HandleMessage(createMessage({ IsDirectMessage: true }));
+
+            expect(a.PreviewLoads).toEqual(['data-artifact-1']);
+            expect(a.FormatMetadata.at(-1)?.Preview).toEqual(preview);
+        });
+
+        it('sends the data table after the reply', async () => {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockResolvedValue({
+                    ...wrapInConversationResult({ success: true, agentRun: { Message: 'Identified 361 actions.' } }),
+                    artifactInfo: { artifactId: 'data-artifact-1', versionId: 'version-1', versionNumber: 1 },
+                }),
+            }) as ReturnType<typeof vi.fn>);
+            const a = new TestAdapter(defaultSettings);
+            await a.Initialize();
+            a.MockPreview = preview;
+
+            await a.HandleMessage(createMessage({ IsDirectMessage: true }));
+
+            expect(a.DataTables).toEqual([{ Preview: preview, RepliesBefore: 1 }]);
+        });
+
+        it('puts the file types of the artifact, read as the sender, in the reply', async () => {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockResolvedValue({
+                    ...wrapInConversationResult({ success: true, agentRun: { Message: 'Here is the document.' } }),
+                    artifactInfo: { artifactId: 'document-artifact-1', versionId: 'version-1', versionNumber: 1 },
+                }),
+            }) as ReturnType<typeof vi.fn>);
+            const a = new TestAdapter(defaultSettings);
+            await a.Initialize();
+            a.MockPreview = null;
+            a.MockFileTypes = [{ Key: 'docx', Name: 'Word' }, { Key: 'md', Name: 'Markdown' }];
+
+            await a.HandleMessage(createMessage({ IsDirectMessage: true, SenderEmail: 'alice@example.com' }));
+
+            expect(a.FileTypeLoads).toEqual([{ ArtifactId: 'document-artifact-1', UserEmail: 'alice@example.com' }]);
+            expect(a.FormatMetadata.at(-1)?.FileTypes).toEqual([{ Key: 'docx', Name: 'Word' }, { Key: 'md', Name: 'Markdown' }]);
+        });
+    });
+
+    describe('picture previews', () => {
+        /** A PNG file header with the given pixel size. */
+        function pngBytes(width: number, height: number, totalBytes = 33): Buffer {
+            const bytes = Buffer.alloc(totalBytes);
+            Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bytes, 0);
+            bytes.writeUInt32BE(13, 8);
+            bytes.write('IHDR', 12, 'ascii');
+            bytes.writeUInt32BE(width, 16);
+            bytes.writeUInt32BE(height, 20);
+            return bytes;
+        }
+
+        function imagePreview(title: string, mimeType: string, bytes: Buffer): ArtifactPreview {
+            return { Kind: 'picture', Title: title, Facts: [], Picture: { Format: 'image', MimeType: mimeType, Data: bytes.toString('base64') } };
+        }
+
+        async function replyWithPreview(
+            preview: ArtifactPreview,
+            settings: Partial<MessagingAdapterSettings> = { ReportPreviewImages: 'DirectMessages' },
+            message: Partial<IncomingMessage> = { IsDirectMessage: true },
+            configure: (adapter: TestAdapter) => void = () => {}
+        ): Promise<TestAdapter> {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockResolvedValue({
+                    ...wrapInConversationResult({ success: true, agentRun: { Message: 'Here is the picture.' } }),
+                    artifactInfo: { artifactId: 'picture-artifact-1', versionId: 'version-1', versionNumber: 1 },
+                }),
+            }) as ReturnType<typeof vi.fn>);
+            const a = new TestAdapter({ ...defaultSettings, ...settings });
+            await a.Initialize();
+            a.MockPreview = preview;
+            configure(a);
+            await a.HandleMessage(createMessage(message));
+            return a;
+        }
+
+        it('draws an HTML picture with no scripts and posts it as a PNG named after the artifact', async () => {
+            const a = await replyWithPreview({ Kind: 'picture', Title: 'Org chart', Facts: [], Picture: { Format: 'html', Html: '<div>Org</div>' } });
+
+            expect(a.MockupRenders).toEqual(['<div>Org</div>']);
+            expect(a.Uploads).toEqual([{
+                modality: 'image',
+                mimeType: 'image/png',
+                data: Buffer.from('mockup-png').toString('base64'),
+                fileName: 'Org chart.png',
+                label: 'Org chart',
+            }]);
+        });
+
+        it('names the picture file with the characters a file name can hold', async () => {
+            const a = await replyWithPreview(imagePreview('Q3 / Q4: "Plan"', 'image/png', pngBytes(10, 10)));
+
+            expect(a.Uploads).toEqual([expect.objectContaining({ fileName: 'Q3 - Q4- -Plan-.png', label: 'Q3 / Q4: "Plan"' })]);
+        });
+
+        it('posts a small PNG as it is', async () => {
+            const bytes = pngBytes(800, 600);
+
+            const a = await replyWithPreview(imagePreview('Logo', 'image/png', bytes));
+
+            expect(a.ImageCopies).toEqual([]);
+            expect(a.Uploads).toEqual([expect.objectContaining({ mimeType: 'image/png', data: bytes.toString('base64'), fileName: 'Logo.png', label: 'Logo' })]);
+        });
+
+        it('posts a smaller JPEG copy of an image larger than 1024 x 1024 pixels', async () => {
+            const bytes = pngBytes(2000, 800);
+
+            const a = await replyWithPreview(imagePreview('Banner', 'image/png', bytes));
+
+            expect(a.ImageCopies).toEqual([{ mimeType: 'image/png', data: bytes.toString('base64') }]);
+            expect(a.Uploads).toEqual([expect.objectContaining({
+                mimeType: 'image/jpeg', data: Buffer.from('copy-jpeg').toString('base64'), fileName: 'Banner.jpg', label: 'Banner',
+            })]);
+        });
+
+        it('posts a copy of an image file larger than 1 MB', async () => {
+            const a = await replyWithPreview(imagePreview('Photo', 'image/png', pngBytes(800, 600, 1024 * 1024 + 1)));
+
+            expect(a.ImageCopies).toHaveLength(1);
+            expect(a.Uploads[0].mimeType).toBe('image/jpeg');
+        });
+
+        it('posts a copy of an SVG image, and of an image whose size cannot be read', async () => {
+            const svg = await replyWithPreview(imagePreview('Icon', 'image/svg+xml', Buffer.from('<svg/>')));
+            const broken = await replyWithPreview(imagePreview('Broken', 'image/png', Buffer.from('not a png')));
+
+            expect(svg.ImageCopies[0].mimeType).toBe('image/svg+xml');
+            expect(svg.Uploads[0]).toEqual(expect.objectContaining({ mimeType: 'image/jpeg', fileName: 'Icon.jpg' }));
+            expect(broken.ImageCopies).toHaveLength(1);
+        });
+
+        it('posts no picture when ReportPreviewImages does not allow it in the chat', async () => {
+            const preview = imagePreview('Logo', 'image/png', pngBytes(10, 10));
+
+            const off = await replyWithPreview(preview, {});
+            const sharedChat = await replyWithPreview(preview, { ReportPreviewImages: 'DirectMessages' }, { IsDirectMessage: false, IsBotMention: true });
+
+            expect(off.Uploads).toEqual([]);
+            expect(sharedChat.Uploads).toEqual([]);
+        });
+
+        it('posts nothing when no copy can be made, and the reply stays posted when drawing fails', async () => {
+            const noCopy = await replyWithPreview(imagePreview('Icon', 'image/svg+xml', Buffer.from('<svg/>')), undefined, undefined, (a) => { a.MockImageCopy = null; });
+            const failing = await replyWithPreview(
+                { Kind: 'picture', Title: 'Org chart', Facts: [], Picture: { Format: 'html', Html: '<div/>' } }, undefined, undefined,
+                (a) => { a.MockupFails = true; });
+
+            expect(noCopy.Uploads).toEqual([]);
+            expect(failing.Uploads).toEqual([]);
+            expect(failing.FinalMessages.length + failing.FinalUpdates.length).toBe(1);
+        });
+    });
+
     describe('UserCache singleton discipline (regression)', () => {
         // The bug: `new UserCache()` — the BaseSingleton constructor returns the SHARED instance,
         // then the subclass field initializer re-runs on it, emptying the process-wide cache. On
@@ -912,6 +1243,38 @@ describe('BaseMessagingAdapter', () => {
             const result = await adapter.testResolveAgent(msg, threadHistory);
             // Should use default agent (first result from loadDefaultAgent mock)
             expect((result.agent as Record<string, unknown>).Name).toBe('Default Agent');
+        });
+    });
+
+    describe('LockToDefaultAgent', () => {
+        let locked: TestAdapter;
+
+        beforeEach(async () => {
+            locked = new TestAdapter({ ...defaultSettings, LockToDefaultAgent: true });
+            await locked.Initialize();
+        });
+
+        it('does not switch agents when the message names another agent', async () => {
+            const result = await locked.testResolveAgent(createMessage({ MentionedAgentNames: ['Research Bot'] }));
+            expect((result.agent as Record<string, unknown>).Name).toBe('Default Agent');
+            expect(result.multiAgentNote).toBeNull();
+        });
+
+        it('does not switch agents when the thread history names another agent', async () => {
+            const history = [createMessage({ Text: 'Research Bot, find the numbers', MentionedAgentNames: ['Research Bot'] })];
+            const result = await locked.testResolveAgent(createMessage({ MentionedAgentNames: [] }), history);
+            expect((result.agent as Record<string, unknown>).Name).toBe('Default Agent');
+        });
+
+        it('sends a thread follow-up to the agent that last answered, even when the message names another agent', async () => {
+            const research = defaultTestAgents.find((agent) => agent.Name === 'Research Bot');
+            const result = await locked.testResolveAgent(
+                createMessage({ MentionedAgentNames: ['Marketing Agent'] }),
+                [],
+                undefined,
+                String(research?.ID),
+            );
+            expect((result.agent as Record<string, unknown>).Name).toBe('Research Bot');
         });
     });
 
@@ -1502,6 +1865,27 @@ describe('BaseMessagingAdapter', () => {
             ]);
         });
 
+        it('does not delegate to an agent that was deactivated after start', async () => {
+            const marketing = aiEngineState.agents.find(a => a['Name'] === 'Marketing Agent');
+            if (marketing) marketing['Status'] = 'Disabled';
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            let runCalls = 0;
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockImplementation(() => {
+                    runCalls++;
+                    return Promise.resolve(wrapInConversationResult({
+                        success: true,
+                        payload: { invokeAgent: 'Marketing Agent' },
+                        agentRun: { Message: 'Delegating to Marketing Agent...', Steps: [] },
+                    }));
+                }),
+            }) as ReturnType<typeof vi.fn>);
+
+            await adapter.HandleMessage(createMessage({ IsDirectMessage: true }));
+
+            expect(runCalls).toBe(1);
+        });
+
         it('should resolve fallback delegation targets via ResolveHandoffTarget and refuse sub-agents or action-only agents', async () => {
             const { AgentRunner, ResolveHandoffTarget } = await import('@memberjunction/ai-agents');
             vi.mocked(ResolveHandoffTarget).mockClear();
@@ -1791,6 +2175,200 @@ describe('BaseMessagingAdapter', () => {
                 'convo-created-1',
                 'convo-created-1',
             ]);
+        });
+    });
+
+    describe('progress message', () => {
+        it('shows step progress, not the raw model output of a loop agent', async () => {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn(async (params: {
+                    onStreaming: (chunk: { content: string; isComplete: boolean }) => void;
+                    onProgress: (progress: { step: string; message: string }) => void;
+                }) => {
+                    // A loop agent streams its decision as JSON, with no `kind`.
+                    params.onStreaming({ content: '{"taskComplete": false, "nextStep": {"type": "Sub-Agent"}}', isComplete: false });
+                    params.onProgress({ step: 'subagent_execution', message: 'Running Query Strategist' });
+                    return wrapInConversationResult({ success: true, agentRun: { Message: 'Done.', Steps: [] } });
+                }),
+                FollowHandoffs: vi.fn().mockResolvedValue([]),
+            }) as ReturnType<typeof vi.fn>);
+            const streamingAdapter = new TestAdapter({ ...defaultSettings, StreamingUpdateIntervalMs: 0 });
+            await streamingAdapter.Initialize();
+
+            await streamingAdapter.HandleMessage(createMessage({ Text: 'list the actions', IsDirectMessage: true }));
+
+            const progressTexts = streamingAdapter.SentMessages.map(m => m.content);
+            expect(progressTexts.some(t => t.includes('taskComplete'))).toBe(false);
+            expect(progressTexts.some(t => t.includes('Running Query Strategist'))).toBe(true);
+        });
+
+        it('shows the newest status that came too soon after the last update, when the wait ends', async () => {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn(async (params: {
+                    onProgress: (progress: { step: string; message: string }) => void;
+                }) => {
+                    params.onProgress({ step: 'prompt_execution', message: 'Analyzing your request...' });
+                    params.onProgress({ step: 'prompt_execution', message: 'Starting component generation...' });
+                    // Longer than the update interval, so the wait for the next update ends during the run.
+                    await new Promise(resolve => setTimeout(resolve, 300));
+                    return wrapInConversationResult({ success: true, agentRun: { Message: 'Done.', Steps: [] } });
+                }),
+                FollowHandoffs: vi.fn().mockResolvedValue([]),
+            }) as ReturnType<typeof vi.fn>);
+            const streamingAdapter = new TestAdapter({ ...defaultSettings, StreamingUpdateIntervalMs: 100 });
+            await streamingAdapter.Initialize();
+
+            await streamingAdapter.HandleMessage(createMessage({ Text: 'make a report', IsDirectMessage: true }));
+
+            const progressTexts = streamingAdapter.SentMessages.map(m => m.content);
+            expect(progressTexts).toContain('_Starting component generation..._');
+            expect(progressTexts).not.toContain('_Analyzing your request..._');
+        });
+
+        it('sends the final reply only after the status update that is being sent is done', async () => {
+            const events: string[] = [];
+            let showStatus: () => void = () => undefined;
+            const statusShown = new Promise<void>(resolve => { showStatus = resolve; });
+            class SlowStatusAdapter extends TestAdapter {
+                protected override async sendOrUpdateStreamingMessage(
+                    originalMessage: IncomingMessage,
+                    currentContent: string,
+                    existingMessageId: string | null,
+                    agent?: MJAIAgentEntityExtended
+                ): Promise<string> {
+                    if (currentContent.includes('Working on it')) {
+                        events.push('status started');
+                        await statusShown;
+                        events.push('status shown');
+                    }
+                    return super.sendOrUpdateStreamingMessage(originalMessage, currentContent, existingMessageId, agent);
+                }
+
+                protected override async updateFinalMessage(
+                    originalMessage: IncomingMessage,
+                    messageId: string,
+                    response: FormattedResponse
+                ): Promise<void> {
+                    events.push('final reply');
+                    return super.updateFinalMessage(originalMessage, messageId, response);
+                }
+            }
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn(async (params: {
+                    onProgress: (progress: { step: string; message: string }) => void;
+                }) => {
+                    params.onProgress({ step: 'prompt_execution', message: 'Working on it' });
+                    return wrapInConversationResult({ success: true, agentRun: { Message: 'Done.', Steps: [] } });
+                }),
+                FollowHandoffs: vi.fn().mockResolvedValue([]),
+            }) as ReturnType<typeof vi.fn>);
+            const slowAdapter = new SlowStatusAdapter({ ...defaultSettings, StreamingUpdateIntervalMs: 0 });
+            await slowAdapter.Initialize();
+
+            const handled = slowAdapter.HandleMessage(createMessage({ Text: 'make a report', IsDirectMessage: true }));
+            await vi.waitFor(() => expect(events).toContain('status started'));
+            // Time for the adapter to send the final reply if it does not wait for the status update.
+            await new Promise(resolve => setTimeout(resolve, 50));
+            showStatus();
+            await handled;
+
+            expect(events).toEqual(['status started', 'status shown', 'final reply']);
+        });
+
+        it('shows the newest status of an agent that got a handoff, when the wait ends', async () => {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            const targetAgent = { ID: 'marketing-id', Name: 'Marketing Agent' } as unknown as MJAIAgentEntityExtended;
+            const followHandoffsMock = vi.fn(async (input: {
+                hooks?: {
+                    OnHopStart?: (hopInfo: Record<string, unknown>, source: Record<string, unknown>) => Promise<{
+                        onProgress?: (p: { step: string; message: string }) => void;
+                    } | void>;
+                    OnHopEnd?: (hopInfo: Record<string, unknown>, outcome: Record<string, unknown>) => Promise<void>;
+                };
+                sourceResult: ExecuteAgentResult;
+            }) => {
+                const hopInfo = { hopIndex: 0, sourceAgent: { ID: 'agent-guid-123', Name: 'Default Agent' }, targetAgent };
+                const callbacks = await input.hooks?.OnHopStart?.(hopInfo, { agentResult: input.sourceResult });
+                callbacks?.onProgress?.({ step: 'prompt_execution', message: 'Analyzing your request...' });
+                callbacks?.onProgress?.({ step: 'prompt_execution', message: 'Starting component generation...' });
+                // Longer than the update interval, so the wait for the next update ends during the hop.
+                await new Promise(resolve => setTimeout(resolve, 300));
+                const outcome = {
+                    hopIndex: 0,
+                    targetAgent,
+                    agentResult: { success: true, agentRun: { Message: 'Done.', Steps: [] } } as unknown as ExecuteAgentResult,
+                };
+                await input.hooks?.OnHopEnd?.(hopInfo, outcome);
+                return [outcome];
+            });
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockResolvedValue(wrapInConversationResult({
+                    success: true,
+                    handoff: { targetAgentId: 'marketing-id', targetAgentName: 'Marketing Agent', handoffChain: ['agent-guid-123'] },
+                    agentRun: { Message: 'Bringing in Marketing Agent.', FinalStep: 'Handoff', Steps: [] },
+                })),
+                FollowHandoffs: followHandoffsMock,
+            }) as ReturnType<typeof vi.fn>);
+            const streamingAdapter = new TestAdapter({ ...defaultSettings, StreamingUpdateIntervalMs: 100 });
+            await streamingAdapter.Initialize();
+
+            await streamingAdapter.HandleMessage(createMessage({ Text: 'write marketing copy', IsDirectMessage: true }));
+
+            const progressTexts = streamingAdapter.SentMessages.map(m => m.content);
+            expect(progressTexts).toContain('_Starting component generation..._');
+            expect(progressTexts).not.toContain('_Analyzing your request..._');
+        });
+    });
+
+    describe('agent commands', () => {
+        // The Teams command menu lists one command per agent: the agent name in lower case, with hyphens.
+        beforeEach(async () => {
+            await adapter.Initialize();
+        });
+
+        it('routes a message that starts with an agent command to that agent', () => {
+            expect(adapter.testMatchAgentMentions('<@BOT123> marketing-agent write a blog post')).toEqual(['Marketing Agent']);
+            expect(adapter.testMatchAgentMentions('/research-bot find papers')).toEqual(['Research Bot']);
+        });
+
+        it('answers /agents with the agents the user may run, and runs no agent', async () => {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockClear();
+            aiEngineState.permissions = [
+                { AgentID: 'codesmith-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+            ];
+
+            await adapter.HandleMessage(createMessage({ Text: '<@BOT123> /agents', IsDirectMessage: true }));
+
+            const reply = adapter.FinalMessages.at(-1)?.PlainText ?? '';
+            expect(reply).toContain('Marketing Agent');
+            expect(reply).toContain('Research Bot');
+            expect(reply).not.toContain('Codesmith');
+            expect(AgentRunner).not.toHaveBeenCalled();
+        });
+
+        // The Teams command menu inserts the command title without the slash.
+        it('answers a message that is only "agents" with the agent list', async () => {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockClear();
+
+            await adapter.HandleMessage(createMessage({ Text: '<@BOT123> agents', IsBotMention: true }));
+
+            expect(adapter.FinalMessages.at(-1)?.PlainText ?? '').toContain('Marketing Agent');
+            expect(AgentRunner).not.toHaveBeenCalled();
+        });
+
+        it('reads a message that is only "new" as the new conversation command', async () => {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockClear();
+
+            await adapter.HandleMessage(createMessage({ Text: '<@BOT123> new', IsBotMention: true }));
+
+            expect(adapter.FinalMessages.at(-1)?.PlainText ?? '').toContain('Started a fresh conversation');
+            expect(AgentRunner).not.toHaveBeenCalled();
         });
     });
 
@@ -2312,6 +2890,112 @@ describe('BaseMessagingAdapter', () => {
             expect(JSON.stringify(available)).not.toContain('Secret Agent');
         });
 
+        it('never names an agent the user cannot view, whichever matcher pass found it', async () => {
+            const catalog = [
+                { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'public-id', Name: 'Public Helper', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'secret-id', Name: 'Secret Audit', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+            ];
+            const perms = [
+                { AgentID: 'secret-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+            ];
+            seedCatalog(catalog, perms);
+            const secAdapter = new TestAdapter(defaultSettings);
+            await secAdapter.Initialize();
+
+            /** What Alice gets back for `text`, routed through the real mention matchers. */
+            const outcomeFor = async (text: string) => {
+                const res = await secAdapter.testResolveAgent(
+                    createMessage({ Text: text, MentionedAgentNames: secAdapter.testMatchAgentMentions(text) }),
+                    [],
+                    alice
+                );
+                return { Agent: res.agent?.Name ?? null, Note: res.multiAgentNote, Refusal: res.refusalMessage ?? null };
+            };
+
+            // Each line matches Secret Audit in a different matcher pass; the second line of each pair
+            // names an agent that does not exist, and must give Alice the same result.
+            const pairs = [
+                ['@Secret Audit report', '@Bogus Agent report'],    // exact
+                ['@Secret report', '@Bogus report'],                // first-word prefix
+                ['Secret Audit report please', 'Bogus Agent report please'], // bare name at the start
+                ['please get me a secret audit report', 'please get me a bogus agent report'], // anywhere
+                ['@Public @Secret hi', '@Public @Bogus hi'],         // a second mention
+            ];
+            for (const [hidden, missing] of pairs) {
+                const hiddenOutcome = await outcomeFor(hidden);
+                expect(JSON.stringify(hiddenOutcome), hidden).not.toMatch(/secret/i);
+                expect(hiddenOutcome, hidden).toEqual(await outcomeFor(missing));
+            }
+        });
+
+        it('does not route to an agent that was deactivated after start', async () => {
+            const catalog = [
+                { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'public-id', Name: 'Public Helper', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+            ];
+            seedCatalog(catalog.map(a => ({ ...a })));
+            const secAdapter = new TestAdapter(defaultSettings);
+            await secAdapter.Initialize();
+            aiEngineState.agents = catalog.map(a => (a.ID === 'public-id' ? { ...a, Status: 'Disabled' } : { ...a }));
+
+            const res = await secAdapter.testResolveAgent(
+                createMessage({ Text: '@Public Helper hi', MentionedAgentNames: ['Public Helper'] }),
+                [],
+                alice
+            );
+
+            expect(res.agent?.Name).toBe('Default Agent');
+        });
+
+        it('does not route to an agent when its permissions cannot be read', async () => {
+            const catalog = [
+                { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'public-id', Name: 'Public Helper', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+            ];
+            seedCatalog(catalog);
+            const secAdapter = new TestAdapter(defaultSettings);
+            await secAdapter.Initialize();
+            vi.mocked(AIAgentPermissionHelper.GetEffectivePermissions).mockImplementation(async (agentId) => {
+                if (agentId === 'public-id') throw new Error('permission store unavailable');
+                return { canView: true, canRun: true, canEdit: false, canDelete: false, isOwner: false };
+            });
+
+            const res = await secAdapter.testResolveAgent(
+                createMessage({ Text: '@Public Helper hi', MentionedAgentNames: ['Public Helper'] }),
+                [],
+                alice
+            );
+
+            expect(res.agent?.Name).toBe('Default Agent');
+        });
+
+        it('gives the agent run only the agents the sender may run, in ALL_AVAILABLE_AGENTS', async () => {
+            const catalog = [
+                { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'public-id', Name: 'Public Helper', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'secret-id', Name: 'Secret Audit', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+            ];
+            const perms = [
+                { AgentID: 'secret-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+            ];
+            seedCatalog(catalog, perms);
+            const runInConversation = vi.fn().mockResolvedValue(wrapInConversationResult({
+                success: true, payload: 'ok', agentRun: { Message: 'ok', Steps: [] },
+            }));
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            vi.mocked(AgentRunner).mockImplementation(() => ({ RunAgentInConversation: runInConversation }) as ReturnType<typeof vi.fn>);
+            const secAdapter = new TestAdapter({ ...defaultSettings, AllowedAgentIDs: ['default-id', 'public-id', 'secret-id'] });
+            await secAdapter.Initialize();
+
+            await secAdapter.HandleMessage(createMessage({ IsDirectMessage: true, Text: 'hello' }));
+
+            const params = runInConversation.mock.calls[0][0] as { data?: { ALL_AVAILABLE_AGENTS?: Array<{ Name: string }> } };
+            const names = (params.data?.ALL_AVAILABLE_AGENTS ?? []).map(a => a.Name);
+            expect(names).toEqual(expect.arrayContaining(['Default Agent', 'Public Helper']));
+            expect(names).not.toContain('Secret Audit');
+        });
+
         it('enforces permissions on thread affinity when another user replies to an admin thread', async () => {
             const catalog = [
                 { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
@@ -2654,6 +3338,63 @@ describe('BaseMessagingAdapter', () => {
             expect(String(detailRunViewCalls[0].params.ExtraFilter)).toContain("ConversationID='teams-convo-1'");
         });
 
+        it('puts the thread context before the conversation history on every turn', async () => {
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            const observedMessages: Array<Array<{ role: string; content: string }>> = [];
+            let initCall = 0;
+            vi.mocked(RunView).mockImplementation(() => ({
+                RunView: vi.fn().mockImplementation((params: Record<string, unknown>) => {
+                    if (params.EntityName === 'MJ: Conversation Details') {
+                        // Returned newest-first (OrderBy: __mj_CreatedAt DESC)
+                        return {
+                            Success: true,
+                            Results: [
+                                { ID: 'd2', Role: 'AI', Message: 'The SFTP host refused the login.', AgentID: 'agent-1' },
+                                { ID: 'd1', Role: 'User', Message: 'Why did it fail?', AgentID: null },
+                            ],
+                        };
+                    }
+                    initCall++;
+                    if (initCall === 1) {
+                        return { Success: true, Results: [defaultTestAgents[0]] };
+                    }
+                    return { Success: true, Results: defaultTestAgents.map(a => ({ ...a })) };
+                }),
+            }) as unknown as RunView);
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockImplementation(
+                    async (params: { conversationMessages: Array<{ role: string; content: string }> }, opts: { conversationId?: string }) => {
+                        observedMessages.push([...params.conversationMessages]);
+                        return {
+                            agentResult: { success: true, agentRun: { Message: 'Done.', Steps: [] } },
+                            conversationId: opts.conversationId ?? 'alert-reply-convo-1',
+                            userMessageDetailId: 'u-det',
+                            agentResponseDetailId: 'a-det',
+                            artifactInfo: undefined,
+                        };
+                    }
+                ),
+                FollowHandoffs: vi.fn().mockResolvedValue([]),
+            }) as ReturnType<typeof vi.fn>);
+
+            const contextAdapter = new ThreadContextTestAdapter(defaultSettings);
+            await contextAdapter.Initialize();
+            const reply = { ThreadID: 'alerts;messageid=1', IsBotMention: true, RawEvent: { conversationType: 'channel' } };
+            await contextAdapter.HandleMessage(createMessage({ ...reply, MessageID: 'r-1', Text: 'Why did it fail?' }));
+            await contextAdapter.HandleMessage(createMessage({ ...reply, MessageID: 'r-2', Text: 'How do I fix it?' }));
+
+            expect(observedMessages[0]).toEqual([
+                { role: 'assistant', content: '**Job failed:** Nightly sync' },
+                { role: 'user', content: 'Why did it fail?' },
+            ]);
+            expect(observedMessages[1]).toEqual([
+                { role: 'assistant', content: '**Job failed:** Nightly sync' },
+                { role: 'user', content: 'Why did it fail?' },
+                { role: 'assistant', content: 'The SFTP host refused the login.' },
+                { role: 'user', content: 'How do I fix it?' },
+            ]);
+        });
+
         it('enforces permissions on remembered DB conversation agent when an unauthorized user replies', async () => {
             const { AgentRunner } = await import('@memberjunction/ai-agents');
             const runSpy = vi.fn().mockResolvedValue({
@@ -2714,7 +3455,7 @@ describe('BaseMessagingAdapter', () => {
             expect(lastMsg.PlainText).not.toContain('Research Bot');
         });
 
-        it('handles bare /new and /new <prompt> by resetting the MJ Conversation and clearing prior history', async () => {
+        it('handles bare /new and /new <prompt> for the fallback service account by resetting the MJ Conversation and clearing prior history', async () => {
             const { AgentRunner } = await import('@memberjunction/ai-agents');
             const observedConvoIds: Array<string | undefined> = [];
             const observedMessages: Array<Array<{ role: string; content: string }>> = [];
@@ -2739,7 +3480,7 @@ describe('BaseMessagingAdapter', () => {
                 FollowHandoffs: vi.fn().mockResolvedValue([]),
             }) as ReturnType<typeof vi.fn>);
 
-            const dbAdapter = new DBHistoryTestAdapter(defaultSettings);
+            const dbAdapter = new DBHistoryTestAdapter({ ...defaultSettings, AllowFallbackUser: true });
             await dbAdapter.Initialize();
 
             // Turn 1: creates convo-1 with Research Bot
@@ -2747,6 +3488,7 @@ describe('BaseMessagingAdapter', () => {
                 MessageID: 'm-1',
                 ThreadID: 'dm-reset',
                 IsDirectMessage: true,
+                SenderEmail: 'guest@external.org',
                 Text: '@Research Bot first topic',
                 MentionedAgentNames: ['Research Bot'],
             }));
@@ -2757,6 +3499,7 @@ describe('BaseMessagingAdapter', () => {
                 MessageID: 'm-2',
                 ThreadID: 'dm-reset',
                 IsDirectMessage: true,
+                SenderEmail: 'guest@external.org',
                 Text: '<@BOT123> /new',
             }));
             expect(observedConvoIds).toHaveLength(1);
@@ -2767,6 +3510,7 @@ describe('BaseMessagingAdapter', () => {
                 MessageID: 'm-3',
                 ThreadID: 'dm-reset',
                 IsDirectMessage: true,
+                SenderEmail: 'guest@external.org',
                 Text: 'fresh question',
             }));
             expect(observedConvoIds).toEqual([undefined, undefined]);
@@ -2777,11 +3521,51 @@ describe('BaseMessagingAdapter', () => {
                 MessageID: 'm-4',
                 ThreadID: 'dm-reset',
                 IsDirectMessage: true,
+                SenderEmail: 'guest@external.org',
                 Text: '/new @Sage start third topic',
             }));
             expect(observedConvoIds).toEqual([undefined, undefined, undefined]);
             expect(observedAgents).toEqual(['Research Bot', 'Default Agent', 'Sage']);
             expect(observedMessages[2]).toEqual([{ role: 'user', content: '@Sage start third topic' }]);
+        });
+
+        it('continues the home conversation of a mapped user and honors /new to start a fresh conversation', async () => {
+            const { AgentRunner, ResolveOrCreateHomeConversation } = await import('@memberjunction/ai-agents');
+            const observedConvoIds: Array<string | undefined> = [];
+            vi.mocked(ResolveOrCreateHomeConversation).mockResolvedValue(
+                { conversationId: 'home-convo-1' } as Awaited<ReturnType<typeof ResolveOrCreateHomeConversation>>
+            );
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockImplementation(
+                    async (_params: Record<string, unknown>, opts: { conversationId?: string }) => {
+                        observedConvoIds.push(opts.conversationId);
+                        return {
+                            agentResult: { success: true, agentRun: { Message: 'Reply.', Steps: [] } },
+                            conversationId: opts.conversationId ?? 'other-convo',
+                            userMessageDetailId: 'u-det',
+                            agentResponseDetailId: 'a-det',
+                            artifactInfo: undefined,
+                        };
+                    }
+                ),
+                FollowHandoffs: vi.fn().mockResolvedValue([]),
+            }) as ReturnType<typeof vi.fn>);
+
+            try {
+                const dbAdapter = new DBHistoryTestAdapter(defaultSettings);
+                await dbAdapter.Initialize();
+                const dm = { ThreadID: 'dm-home', IsDirectMessage: true, SenderEmail: alice.Email };
+
+                await dbAdapter.HandleMessage(createMessage({ ...dm, MessageID: 'h-1', Text: 'first topic' }));
+                await dbAdapter.HandleMessage(createMessage({ ...dm, MessageID: 'h-2', Text: '/new' }));
+                await dbAdapter.HandleMessage(createMessage({ ...dm, MessageID: 'h-3', Text: '/new second topic' }));
+                await dbAdapter.HandleMessage(createMessage({ ...dm, MessageID: 'h-4', Text: 'next question' }));
+
+                expect(observedConvoIds).toEqual(['home-convo-1', undefined, 'other-convo']);
+                expect(dbAdapter.FinalMessages.some(m => m.PlainText.includes('Started a fresh conversation'))).toBe(true);
+            } finally {
+                vi.mocked(ResolveOrCreateHomeConversation).mockResolvedValue({ conversationId: '' } as Awaited<ReturnType<typeof ResolveOrCreateHomeConversation>>);
+            }
         });
 
         it('rolls over rolling conversations after ConversationIdleTimeoutMs of inactivity while sliding on active turns', async () => {
@@ -2844,7 +3628,6 @@ describe('BaseMessagingAdapter', () => {
                 const { AgentRunner } = await import('@memberjunction/ai-agents');
                 const observedConvoIds: Array<string | undefined> = [];
                 let createdCount = 0;
-
                 vi.mocked(AgentRunner).mockImplementation(() => ({
                     RunAgentInConversation: vi.fn().mockImplementation(
                         async (_params: Record<string, unknown>, opts: { conversationId?: string }) => {
@@ -2860,7 +3643,6 @@ describe('BaseMessagingAdapter', () => {
                     ),
                     FollowHandoffs: vi.fn().mockResolvedValue([]),
                 }) as ReturnType<typeof vi.fn>);
-
                 const longAdapter = new DBHistoryTestAdapter({
                     ...defaultSettings,
                     ConversationIdleTimeoutMs: 48 * 60 * 60 * 1000, // 48 hours
@@ -2882,7 +3664,6 @@ describe('BaseMessagingAdapter', () => {
                 vi.useRealTimers();
             }
         });
-
         it('isolates per-(user, agent) home conversations in shared threads, on agent switch, and honors /new over home routing', async () => {
             const { AgentRunner, ResolveOrCreateHomeConversation } = await import('@memberjunction/ai-agents');
             const calls: Array<{ user: string; agent: string; conversationId?: string }> = [];

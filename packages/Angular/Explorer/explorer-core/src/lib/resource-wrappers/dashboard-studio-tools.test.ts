@@ -236,8 +236,8 @@ describe('AddPanel', () => {
     expect(r.Success).toBe(false);
     expect(host.AddPanel).not.toHaveBeenCalled();
   });
-  it('fails when the user cannot edit', async () => {
-    const r = await tool(makeHost({ IsEditing: () => false, CanEdit: () => false, EnterEditMode: () => false }), 'AddPanel').Handler({ dashboardId: 'd-1', partType: 'View', config: { entityName: 'MJ: Users' }, title: 'x' });
+  it.each([false, true])('rechecks edit permission even in an open draft (editing=%s)', async editing => {
+    const r = await tool(makeHost({ IsEditing: () => editing, CanEdit: () => false, EnterEditMode: () => false }), 'AddPanel').Handler({ dashboardId: 'd-1', partType: 'View', config: { entityName: 'MJ: Users' }, title: 'x' });
     expect(r.Success).toBe(false);
     expect(r.ErrorMessage).toContain('cannot edit');
   });

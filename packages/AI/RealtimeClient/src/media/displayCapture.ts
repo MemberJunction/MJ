@@ -30,6 +30,13 @@ export type DisplayCaptureSurface = 'screen' | 'window' | 'tab';
 /** What a capture turned out to be; `'unknown'` when the browser doesn't say. */
 export type CapturedDisplaySurface = DisplayCaptureSurface | 'unknown';
 
+/**
+ * WebRTC encoder content hint applied to a shared video track:
+ * - `'detail'`: optimizes for sharp text, diagrams, slides, and code.
+ * - `'motion'`: optimizes for smooth motion, video playback, and animations.
+ */
+export type DisplayCaptureContentHint = 'detail' | 'motion';
+
 /** How a panel capture was narrowed to its element. */
 export type PanelCaptureMethod = 'element' | 'region';
 
@@ -49,6 +56,8 @@ export interface DisplayCaptureOptions {
      * Chromium browsers read it. Ignored for a panel capture, which asks for this tab.
      */
     PreferredSurface?: DisplayCaptureSurface;
+    /** Offer this browser tab for a host that supports sharing its own UI. Keep the selected source fixed. */
+    PreferCurrentTab?: boolean;
     /**
      * Share only this element of the page. Needs Element or Region Capture (see
      * {@link GetDisplayCaptureSupport}); Element Capture is used where the browser has it. Element Capture emits
@@ -68,6 +77,10 @@ export interface DisplayCaptureOptions {
      * Defaults to `false`: the agent already hears the microphone.
      */
     IncludeAudio?: boolean;
+    /**
+     * Optional `contentHint` applied to the captured video track (`'detail'` for slides/code, `'motion'` for video).
+     */
+    ContentHint?: DisplayCaptureContentHint;
 }
 
 /** A live share. */
@@ -75,6 +88,10 @@ export interface DisplayCapture {
     readonly Stream: MediaStream;
     /** The shared video track. */
     readonly Track: MediaStreamTrack;
+    /** Captured tab or system audio track when {@link DisplayCaptureOptions.IncludeAudio} was enabled and provided by the browser. */
+    readonly AudioTrack?: MediaStreamTrack;
+    /** Video `contentHint` applied to {@link Track} when requested via {@link DisplayCaptureOptions.ContentHint}. */
+    readonly ContentHint?: DisplayCaptureContentHint;
     /** What is being shared now. It can change if the user switches surfaces mid-share. */
     readonly Surface: CapturedDisplaySurface;
     /** The browser's label for the shared surface, such as a window or tab title. */
@@ -189,8 +206,10 @@ export async function RequestDisplayCapture(options: DisplayCaptureOptions = {})
         stopTracks(stream);
         return failure('error', 'The shared stream has no video track.');
     }
+    const contentHint = applyContentHint(track, options.ContentHint);
+    const audioTrack = options.IncludeAudio ? stream.getAudioTracks()[0] : undefined;
     if (!options.Panel) {
-        return { Status: 'started', Capture: new ActiveDisplayCapture(stream, track) };
+        return { Status: 'started', Capture: new ActiveDisplayCapture(stream, track, undefined, audioTrack, contentHint) };
     }
     const narrowed = await narrowToPanel(track, options.Panel, support);
     if ('Status' in narrowed) {
@@ -198,19 +217,19 @@ export async function RequestDisplayCapture(options: DisplayCaptureOptions = {})
         return narrowed;
     }
     const panel: PanelShare = options.PanelLabel ? { ...narrowed, Label: options.PanelLabel } : narrowed;
-    return { Status: 'started', Capture: new ActiveDisplayCapture(stream, track, panel) };
+    return { Status: 'started', Capture: new ActiveDisplayCapture(stream, track, panel, audioTrack, contentHint) };
 }
 
-/** The picker request: this tab for a panel; otherwise any surface but this tab, with the preferred kind first. */
+/** Only a panel or an explicit host request offers the current tab, which can mirror the call UI. */
 function pickerOptions(options: DisplayCaptureOptions): PickerOptions {
     const audio = options.IncludeAudio ?? false;
-    if (options.Panel) {
+    if (options.Panel || options.PreferCurrentTab) {
         return {
             video: { displaySurface: PICKER_SURFACE.tab },
             audio,
             preferCurrentTab: true,
             selfBrowserSurface: 'include',
-            // Switching to another surface would leave the panel narrowing behind.
+            // Keep the chosen source stable for panel cropping and host identity checks.
             surfaceSwitching: 'exclude',
         };
     }
@@ -315,6 +334,20 @@ function stopTracks(stream: MediaStream): void {
     stream.getTracks().forEach((track) => track.stop());
 }
 
+/** Applies a requested WebRTC `contentHint` onto the captured video track when supported. */
+function applyContentHint(
+    track: MediaStreamTrack,
+    hint: DisplayCaptureContentHint | undefined
+): DisplayCaptureContentHint | undefined {
+    if (hint !== 'detail' && hint !== 'motion') {
+        return undefined;
+    }
+    if ('contentHint' in track) {
+        track.contentHint = hint;
+    }
+    return hint;
+}
+
 /**
  * The kind of surface a captured track shows, from the browser's `displaySurface` setting. It reads any display
  * track, including one captured elsewhere, such as a LiveKit screen share.
@@ -340,7 +373,9 @@ class ActiveDisplayCapture implements DisplayCapture {
     constructor(
         public readonly Stream: MediaStream,
         public readonly Track: MediaStreamTrack,
-        private readonly panel?: PanelShare
+        private readonly panel?: PanelShare,
+        public readonly AudioTrack?: MediaStreamTrack,
+        public readonly ContentHint?: DisplayCaptureContentHint
     ) {
         // `ended` fires when the user stops sharing from the browser's bar or the surface closes.
         Track.addEventListener('ended', () => this.end());

@@ -1,0 +1,350 @@
+[
+  {
+    "_comments": [
+      "https://aistudio.google.com/docs/models/gemini-live-1",
+      "BidiGenerateContent uses minimal thinking by default. At low, medium or high thinking, the driver switches to non-blocking tools and interactionStatus."
+    ],
+    "fields": {
+      "Name": "Gemini Live 1",
+      "PowerRank": 20,
+      "Description": "Google’s turn-based voice model for multilingual conversations and multi-step tool calls over the Gemini Live API. It accepts text, audio, inline images and JPEG video at up to 1 frame per second, and returns speech and transcripts.",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
+      "IsActive": true,
+      "SpeedRank": 10,
+      "CostRank": 4,
+      "InheritTypeModalities": false,
+      "ModelConfiguration": {
+        "Realtime": {
+          "IdleSignal": "turnComplete",
+          "Tooling": {
+            "SupportsBlockingExecution": true,
+            "SupportsScheduling": true
+          },
+          "TurnDetection": {
+            "Coverage": "audioActivityAndAllVideo"
+          },
+          "FullDuplex": false,
+          "ConnectionMaxSeconds": 600,
+          "SessionMaxSeconds": 1800,
+          "ReconnectBufferSeconds": 10
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "GeminiRealtime",
+            "APIName": "gemini-live-1",
+            "MaxInputTokens": 131072,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider",
+            "ModelConfiguration": {
+              "Realtime": {
+                "IdleSignal": "turnComplete",
+                "Tooling": {
+                  "SupportsBlockingExecution": true,
+                  "SupportsScheduling": true
+                },
+                "TurnDetection": {
+                  "Coverage": "audioActivityAndAllVideo"
+                },
+                "FullDuplex": false,
+                "ConnectionMaxSeconds": 600,
+                "SessionMaxSeconds": 1800,
+                "ReconnectBufferSeconds": 10,
+                "Pricing": {
+                  "AudioInput": {
+                    "Price": 3,
+                    "Unit": "Per 1M Tokens",
+                    "Currency": "USD"
+                  },
+                  "AudioOutput": {
+                    "Price": 12,
+                    "Unit": "Per 1M Tokens",
+                    "Currency": "USD"
+                  }
+                }
+              }
+            }
+          },
+          "primaryKey": {
+            "ID": "3DA527DA-B1F5-490F-A693-6F4CA92DCE0B"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-12-17T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "InputPricePerUnit": 0.75,
+            "OutputPricePerUnit": 4.5,
+            "CacheReadPricePerUnit": 0.0375,
+            "CacheWritePricePerUnit": null,
+            "Comments": "Google paid tier. Text output includes thinking. Audio costs $3 per million input tokens and $12 per million output tokens. Image and video input costs $1 per million tokens. Implicit cache reads cost $0.0375 for text, $0.15 for audio and $0.05 for images or video per million tokens."
+          },
+          "primaryKey": {
+            "ID": "3D896563-7BCD-4ADC-8757-6807DC84B2C4"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-12-17T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per Minute",
+            "ProcessingType": "Realtime",
+            "InputPricePerUnit": 0.005,
+            "OutputPricePerUnit": 0.018,
+            "CacheReadPricePerUnit": null,
+            "CacheWritePricePerUnit": null,
+            "Comments": "Google’s audio equivalents for token pricing. Video input at 1 frame per second adds approximately $0.015 per minute."
+          },
+          "primaryKey": {
+            "ID": "A13C0AC4-C62A-49C0-9B59-5A33CC354236"
+          }
+        }
+      ],
+      "MJ: AI Model Modalities": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Audio",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "FE47F9DE-44C4-4115-AAA0-B3509BA473E7"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Text",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "A0684226-0636-4D1F-A4A5-123554DF139B"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Image",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "7D866A91-AD8E-4108-89EA-84B4C6CA26A0"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Video",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "2A33DFB9-884D-463C-856D-E3B8FBD88B22"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Audio",
+            "Direction": "Output",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "50BE391C-1146-4697-AC98-1824A7DA8C92"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Text",
+            "Direction": "Output",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "916DA079-FCCB-4091-98BB-717C791C6A12"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "DCE3B1FE-E235-49B1-BD11-842ABFCCA36D"
+    }
+  },
+  {
+    "_comments": [
+      "https://aistudio.google.com/docs/live-api/duplex",
+      "Duplex accepts initial text context at creation and rejects discrete mid-session text turns. Active interactions last up to 24 hours. Reconnect on server drain using the same interaction ID.",
+      "https://aistudio.google.com/docs/pricing#gemini-live-duplex-1",
+      "Google bills session duration and reasoning tokens separately. MJ selects one default cost row per run. The video input surcharge is documented on the duration row."
+    ],
+    "fields": {
+      "Name": "Gemini Live Duplex 1",
+      "PowerRank": 17,
+      "Description": "Google’s full-duplex voice model for overlapping speech, live camera feeds and screen sharing through the Live Interactions API. It accepts continuous audio and JPEG video at up to 1 frame per second, returns speech and transcripts, and calls tools asynchronously. Optimized for English.",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
+      "IsActive": true,
+      "SpeedRank": 10,
+      "CostRank": 5,
+      "InheritTypeModalities": false,
+      "ModelConfiguration": {
+        "Realtime": {
+          "IdleSignal": "interactionStatus",
+          "Tooling": {
+            "SupportsBlockingExecution": false,
+            "SupportsScheduling": false
+          },
+          "FullDuplex": true,
+          "SessionMaxSeconds": 86400,
+          "TrustNativeResumption": true
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "GeminiRealtime",
+            "APIName": "gemini-live-duplex-1",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider",
+            "ModelConfiguration": {
+              "Realtime": {
+                "IdleSignal": "interactionStatus",
+                "Tooling": {
+                  "SupportsBlockingExecution": false,
+                  "SupportsScheduling": false
+                },
+                "FullDuplex": true,
+                "SessionMaxSeconds": 86400,
+                "TrustNativeResumption": true
+              }
+            }
+          },
+          "primaryKey": {
+            "ID": "481E62B9-6203-4950-AF52-BD2592CD7AC5"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-12-17T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per Minute",
+            "ProcessingType": "Realtime",
+            "InputPricePerUnit": 0.09,
+            "OutputPricePerUnit": 0,
+            "CacheReadPricePerUnit": null,
+            "CacheWritePricePerUnit": null,
+            "Comments": "Google bills active session time by the second, including silence. Audio costs $0.09 per minute. Inbound video adds $0.015 per minute while active, for a total of $0.105 per minute with video. Reasoning tokens are billed separately."
+          },
+          "primaryKey": {
+            "ID": "19D1FA4B-BF5D-43B2-A5F7-A7964037063B"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-12-17T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "InputPricePerUnit": 1.5,
+            "OutputPricePerUnit": 7.5,
+            "CacheReadPricePerUnit": 0.075,
+            "CacheWritePricePerUnit": null,
+            "Comments": "Google paid-tier reasoning token rates, including discounted implicit cache reads. Session duration is billed separately."
+          },
+          "primaryKey": {
+            "ID": "53ECAC34-7267-4E90-A5E3-4EABAF444259"
+          }
+        }
+      ],
+      "MJ: AI Model Modalities": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Audio",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "369E0A0B-B590-40CE-9035-F3623CAE8A03"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Video",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "844F3BD2-E343-4AEA-A10A-33BA22F36D8E"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Audio",
+            "Direction": "Output",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "D09A4CDB-CA3F-4AD5-9B5A-3EC0DAE33DCD"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Text",
+            "Direction": "Output",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "E9A4C957-E37E-4831-8B30-838D52AC16AD"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "2E6FEBB4-0F4D-409C-8DDE-EA2133A8FA02"
+    }
+  }
+]

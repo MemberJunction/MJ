@@ -17,15 +17,22 @@
 
 import type {
   LiveKitBackgroundEffect,
+  LiveKitByteStreamEvent,
   LiveKitDataMessage,
   LiveKitDevice,
+  LiveKitDeviceHotSwapEvent,
   LiveKitDisconnectReason,
   LiveKitLocalMediaState,
+  LiveKitNoiseFilterBackend,
   LiveKitParticipantView,
   LiveKitRoomConnectOptions,
   LiveKitRoomError,
   LiveKitRoomState,
+  LiveKitTextStreamEvent,
 } from './types';
+import type { LiveKitRaisedHandEntry } from './raise-hand-queue';
+import type { LiveKitReactionMessage } from './reaction-sync';
+import type { LiveKitCaptionSegment } from './captions';
 
 /** Base shape for every cancelable Before-event. Set {@link Cancel} to `true` to veto the action. */
 export interface LiveKitCancelableEvent {
@@ -71,6 +78,42 @@ export interface LiveKitBeforeDeviceSwitchEvent extends LiveKitCancelableEvent {
   DeviceId: string;
 }
 
+/** Fired before publishing a text stream (`SendText` / `StreamText`). Cancelable; {@link Text} and {@link Topic} are mutable. */
+export interface LiveKitBeforeSendTextEvent extends LiveKitCancelableEvent {
+  /** Text payload (empty string for streaming `StreamText` opens). Handlers MAY mutate this before send. */
+  Text: string;
+  /** Target topic identifier, if any. Handlers MAY mutate this before send. */
+  Topic?: string;
+  /** Optional recipient participant identities. */
+  DestinationIdentities?: string[];
+}
+
+/** Fired before uploading a file via `SendFile`. Cancelable. */
+export interface LiveKitBeforeSendFileEvent extends LiveKitCancelableEvent {
+  /** Original filename or generated fallback. */
+  FileName: string;
+  /** MIME content type. */
+  MimeType: string;
+  /** File size in bytes. */
+  Size: number;
+  /** Target topic identifier, if any. */
+  Topic?: string;
+  /** Optional recipient participant identities. */
+  DestinationIdentities?: string[];
+}
+
+/** Fired before invoking a remote LiveKit RPC method via `PerformRpc`. Cancelable. */
+export interface LiveKitBeforePerformRpcEvent extends LiveKitCancelableEvent {
+  /** Destination participant identity. */
+  DestinationIdentity: string;
+  /** Registered RPC method name. */
+  Method: string;
+  /** UTF-8 string payload — handlers MAY mutate this before send. */
+  Payload: string;
+  /** Optional response timeout in milliseconds. */
+  ResponseTimeoutMs?: number;
+}
+
 /** Fired when a participant joins the room. */
 export interface LiveKitParticipantJoinedEvent {
   /** The participant that joined. */
@@ -110,6 +153,9 @@ export interface LiveKitRoomEventMap {
   beforeMediaToggle: LiveKitBeforeMediaToggleEvent;
   beforeSendData: LiveKitBeforeSendDataEvent;
   beforeDeviceSwitch: LiveKitBeforeDeviceSwitchEvent;
+  beforeSendText: LiveKitBeforeSendTextEvent;
+  beforeSendFile: LiveKitBeforeSendFileEvent;
+  beforePerformRpc: LiveKitBeforePerformRpcEvent;
 
   // Informational notifications
   connected: { State: LiveKitRoomState };
@@ -120,15 +166,27 @@ export interface LiveKitRoomEventMap {
   participantLeft: LiveKitParticipantLeftEvent;
   activeSpeakersChanged: LiveKitActiveSpeakersEvent;
   dataReceived: LiveKitDataMessage;
+  textStreamReceived: LiveKitTextStreamEvent;
+  byteStreamReceived: LiveKitByteStreamEvent;
   localMediaChanged: LiveKitLocalMediaState;
   stateChanged: LiveKitRoomState;
   error: LiveKitRoomError;
   /** Browser autoplay policy changed whether remote audio can play (prompt the user to enable sound). */
   audioPlaybackChanged: { CanPlayback: boolean };
-  /** The Krisp noise filter was toggled on the local microphone. */
-  noiseFilterChanged: { Enabled: boolean };
+  /** The noise filter was toggled on the local microphone (includes active backend). */
+  noiseFilterChanged: { Enabled: boolean; Backend?: LiveKitNoiseFilterBackend; FallbackReason?: string };
   /** The camera background effect changed. */
   backgroundEffectChanged: { Effect: LiveKitBackgroundEffect };
+  /** A Bluetooth or USB media device disconnected or reconnected and recovery ran. */
+  deviceHotSwap: LiveKitDeviceHotSwapEvent;
+  /** Local WebAudio RMS activity changed while the microphone is muted. */
+  mutedSpeechDetected: { Speaking: boolean; Rms: number };
+  /** Chronological FIFO raise-hand queue updated (`mj.handRaised`). */
+  raisedHandsChanged: { RaisedHands: LiveKitRaisedHandEntry[] };
+  /** Transient emoji reaction burst received (`mj.reaction`). */
+  reactionReceived: LiveKitReactionMessage;
+  /** Live caption segment received (`lk.transcription`). */
+  captionReceived: LiveKitCaptionSegment;
 }
 
 /** A handler for a given event type. */

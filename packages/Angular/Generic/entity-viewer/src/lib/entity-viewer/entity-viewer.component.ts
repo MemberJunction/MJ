@@ -1,3 +1,5 @@
+import { RegisterAgentComponent } from '@memberjunction/ui-primitives-core/angular';
+import { ViewerAgent } from '../agent/view-agent';
 import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, ElementRef, ViewChild, NgZone, ViewContainerRef, ComponentRef, reflectComponentType } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { Subject, Subscription } from 'rxjs';
@@ -996,7 +998,9 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   private isInitialLoad: boolean = true;
 
   constructor(private cdr: ChangeDetectorRef, private ngZone: NgZone, private elementRef: ElementRef<HTMLElement>) {
-  super();}
+    super();
+    RegisterAgentComponent(ViewerAgent(this, () => this.ProviderToUse?.CurrentUser ?? null));
+  }
 
   /** IntersectionObserver used to detect when this viewer is re-attached/re-shown (Explorer caches +
    *  reattaches resource components without firing Angular lifecycle hooks). See {@link ngAfterViewInit}. */
@@ -2784,7 +2788,14 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     outputs.add(inst.recordOpened?.subscribe(r => this.onDynamicRecordOpened(r)));
     outputs.add(inst.configChanged?.subscribe(cfg =>
       this.onDynamicConfigChanged(option.viewTypeId, (cfg ?? {}) as Record<string, unknown>)));
-    outputs.add(inst.openRelatedRecordRequested?.subscribe(nav => this.OpenRelatedRecordRequested.emit(nav)));
+    // PascalCase is canonical; the camelCase name is the deprecated contract member still honored for
+    // external plug-ins. A renderer aliasing one emitter under both names is subscribed exactly once.
+    const relatedRecordEmitter = inst.OpenRelatedRecordRequested;
+    const legacyRelatedRecordEmitter = inst.openRelatedRecordRequested;
+    outputs.add(relatedRecordEmitter?.subscribe(nav => this.OpenRelatedRecordRequested.emit(nav)));
+    if (legacyRelatedRecordEmitter && legacyRelatedRecordEmitter !== relatedRecordEmitter) {
+      outputs.add(legacyRelatedRecordEmitter.subscribe(nav => this.OpenRelatedRecordRequested.emit(nav)));
+    }
     outputs.add(inst.DrilldownToGridRequested?.subscribe(req => this.DrilldownToGridRequested.emit(req)));
     outputs.add(inst.createRecordRequested?.subscribe(() => this.CreateRecordRequested.emit()));
     outputs.add(inst.dataRequest?.subscribe(req => this.onDynamicDataRequest(req)));

@@ -10,6 +10,11 @@ import {
     SearchSource,
     SearchFilters
 } from "@memberjunction/search-engine";
+import {
+    DocumentOutlineHint,
+    FormatOutlineAdvisoryMessage,
+    ResolveDocumentOutlineHints
+} from "./document-outline-hint.helper";
 
 /**
  * Formatted result item returned via the action's output parameters.
@@ -31,6 +36,7 @@ interface FormattedSearchResult {
     RecordName?: string;
     MatchedAt: string;
     RawMetadata?: string;
+    DocumentOutline?: DocumentOutlineHint;
 }
 
 /** The result code the Search action returns, without searching, inside a tenant-scoped agent run. */
@@ -106,8 +112,12 @@ export class SearchAction extends BaseAction {
                     "SEARCH_FAILED"
                 );
             }
-            // `!== undefined` or structural audience: any audience at all — even a malformed one the engine refused — withholds SourceCounts.
-            return this.buildSuccessResult(result, checked.query, params.Audience !== undefined || params.IsStructuralAudience === true);
+            // `!== undefined` or structural audience: any audience at all — even a malformed one the engine refused — withholds SourceCounts and outline hints.
+            const underAudience = params.Audience !== undefined || params.IsStructuralAudience === true;
+            const outlineHints = underAudience
+                ? new Map<number, DocumentOutlineHint>()
+                : await ResolveDocumentOutlineHints(result.Results, params.ContextUser, params.Provider);
+            return this.buildSuccessResult(result, checked.query, underAudience, outlineHints);
         } catch (error) {
             LogError(`SearchAction error: ${error instanceof Error ? error.message : String(error)}`);
             return this.createErrorResult(
@@ -175,19 +185,25 @@ export class SearchAction extends BaseAction {
      * The success envelope: Results, TotalCount and ElapsedMs, and SourceCounts only with no audience — they are counted
      * before the permission and audience passes, so they reveal the caller's unfiltered reach: never shown to a room.
      */
-    private buildSuccessResult(result: SearchResult, query: string, withholdSourceCounts: boolean): ActionResultSimple {
+    private buildSuccessResult(
+        result: SearchResult,
+        query: string,
+        withholdSourceCounts: boolean,
+        outlineHints: ReadonlyMap<number, DocumentOutlineHint>,
+    ): ActionResultSimple {
         const outputParams: ActionParam[] = [
-            { Name: "Results",      Value: this.formatResults(result.Results), Type: "Output" },
-            { Name: "TotalCount",   Value: result.TotalCount,                  Type: "Output" },
-            { Name: "ElapsedMs",    Value: result.ElapsedMs,                   Type: "Output" }
+            { Name: "Results",      Value: this.formatResults(result.Results, outlineHints), Type: "Output" },
+            { Name: "TotalCount",   Value: result.TotalCount,                                Type: "Output" },
+            { Name: "ElapsedMs",    Value: result.ElapsedMs,                                 Type: "Output" }
         ];
         if (!withholdSourceCounts) {
             outputParams.push({ Name: "SourceCounts", Value: result.SourceCounts, Type: "Output" });
         }
+        const advisory = FormatOutlineAdvisoryMessage(outlineHints);
         return {
             Success: true,
             ResultCode: "SUCCESS",
-            Message: `Found ${result.TotalCount} result(s) for "${query}" in ${result.ElapsedMs}ms`,
+            Message: `Found ${result.TotalCount} result(s) for "${query}" in ${result.ElapsedMs}ms${advisory}`,
             Params: outputParams
         };
     }
@@ -279,28 +295,35 @@ export class SearchAction extends BaseAction {
     /**
      * Convert SearchResultItem objects into serialization-safe formatted results.
      */
-    private formatResults(items: SearchResultItem[]): FormattedSearchResult[] {
-        return items.map(item => ({
-            ID: item.ID,
-            EntityName: item.EntityName,
-            RecordID: item.RecordID,
-            SourceType: item.SourceType,
-            ResultType: item.ResultType,
-            Title: item.Title,
-            Snippet: item.Snippet,
-            Score: item.Score,
-            ScoreBreakdown: {
-                Vector: item.ScoreBreakdown.Vector,
-                FullText: item.ScoreBreakdown.FullText,
-                Entity: item.ScoreBreakdown.Entity,
-                Storage: item.ScoreBreakdown.Storage
-            },
-            Tags: item.Tags,
-            EntityIcon: item.EntityIcon,
-            RecordName: item.RecordName,
-            MatchedAt: item.MatchedAt instanceof Date ? item.MatchedAt.toISOString() : String(item.MatchedAt),
-            RawMetadata: item.RawMetadata
-        }));
+    private formatResults(
+        items: SearchResultItem[],
+        outlineHints: ReadonlyMap<number, DocumentOutlineHint>,
+    ): FormattedSearchResult[] {
+        return items.map((item, index) => {
+            const outline = outlineHints.get(index);
+            return {
+                ID: item.ID,
+                EntityName: item.EntityName,
+                RecordID: item.RecordID,
+                SourceType: item.SourceType,
+                ResultType: item.ResultType,
+                Title: item.Title,
+                Snippet: item.Snippet,
+                Score: item.Score,
+                ScoreBreakdown: {
+                    Vector: item.ScoreBreakdown.Vector,
+                    FullText: item.ScoreBreakdown.FullText,
+                    Entity: item.ScoreBreakdown.Entity,
+                    Storage: item.ScoreBreakdown.Storage
+                },
+                Tags: item.Tags,
+                EntityIcon: item.EntityIcon,
+                RecordName: item.RecordName,
+                MatchedAt: item.MatchedAt instanceof Date ? item.MatchedAt.toISOString() : String(item.MatchedAt),
+                RawMetadata: item.RawMetadata,
+                ...(outline ? { DocumentOutline: outline } : {})
+            };
+        });
     }
 
     // ─── Parameter extraction helpers ─────────────────────────────────

@@ -55,6 +55,10 @@
     "./delete-options-input": {
       "types": "./dist/generic/DeleteOptionsInput.d.ts",
       "default": "./dist/generic/DeleteOptionsInput.js"
+    },
+    "./messaging-app-operations": {
+      "types": "./dist/operations/MessagingAppOperations.d.ts",
+      "default": "./dist/operations/MessagingAppOperations.js"
     }
   },
   "scripts": {
@@ -141,6 +145,7 @@
     "@memberjunction/ng-communications": "6.3.0-edge.5",
     "@memberjunction/notifications": "6.3.0-edge.5",
     "@memberjunction/postgresql-dataprovider": "6.3.0-edge.5",
+    "@memberjunction/public-pages-core": "6.3.0-edge.5",
     "@memberjunction/queue": "6.3.0-edge.5",
     "@memberjunction/record-cloning": "6.3.0-edge.5",
     "@memberjunction/record-comparison": "6.3.0-edge.5",
@@ -156,6 +161,7 @@
     "@memberjunction/schema-engine": "6.3.0-edge.5",
     "@memberjunction/search-engine": "6.3.0-edge.5",
     "@memberjunction/server-extensions-core": "6.3.0-edge.5",
+    "@memberjunction/split-tests": "6.3.0-edge.5",
     "@memberjunction/sql-dialect": "6.3.0-edge.5",
     "@memberjunction/sql-parser": "6.3.0-edge.5",
     "@memberjunction/sqlserver-dataprovider": "6.3.0-edge.5",
@@ -163,9 +169,11 @@
     "@memberjunction/tag-engine": "6.3.0-edge.5",
     "@memberjunction/tag-engine-base": "6.3.0-edge.5",
     "@memberjunction/task-graph": "6.3.0-edge.5",
+    "@memberjunction/teams-app-manifest": "6.3.0-edge.5",
     "@memberjunction/templates": "6.3.0-edge.5",
     "@memberjunction/testing-engine": "6.3.0-edge.5",
     "@memberjunction/testing-engine-base": "6.3.0-edge.5",
+    "@memberjunction/theme-engine": "6.3.0-edge.5",
     "@memberjunction/version-history": "6.3.0-edge.5",
     "@memberjunction/viewing-core": "6.3.0-edge.5",
     "@memberjunction/work-queue-core": "6.3.0-edge.5",
@@ -195,6 +203,7 @@
     "graphql-ws": "^5.14.0",
     "jsonwebtoken": "9.0.3",
     "jwks-rsa": "^3.2.2",
+    "lib0": "^0.2.99",
     "lru-cache": "^11.2.5",
     "mssql": "^12.2.0",
     "ora": "^8.0.1",
@@ -203,13 +212,11 @@
     "rxjs": "^7.8.2",
     "type-graphql": "2.0.0-beta.3",
     "typedi": "^0.10.0",
-    "uuid": "^13.0.0",
+    "uuid": "^13.0.1",
     "ws": "^8.23.0",
-    "lib0": "^0.2.99",
     "y-protocols": "^1.0.6",
     "yjs": "^13.6.24",
-    "zod": "^3.25.0",
-    "@memberjunction/theme-engine": "6.3.0-edge.5"
+    "zod": "^3.25.0"
   },
   "devDependencies": {
     "@memberjunction/conversations-runtime": "6.3.0-edge.5",

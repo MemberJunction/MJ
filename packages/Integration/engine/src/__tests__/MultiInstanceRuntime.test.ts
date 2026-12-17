@@ -144,14 +144,258 @@ describe('Multi-instance runtime isolation', () => {
         } as unknown as IMetadataProvider;
         vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue(provider);
 
-        vi.spyOn(RunView.prototype, 'RunView').mockResolvedValue({
-            Success: true,
-            Results: [{ CompanyIntegrationID: 'ci-sidecar', EntityID: legacy.ID }],
-        } as never);
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+            if (params.EntityName === 'MJ: Company Integrations') {
+                return { Success: true, Results: [{ ID: 'ci-sidecar', InstanceCode: null, IsActive: true }] } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            return {
+                Success: true,
+                Results: [{ CompanyIntegrationID: 'ci-sidecar', EntityID: legacy.ID }],
+            } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+        });
 
         const engine = new IntegrationEngine();
         const ci = { ID: 'ci-bluecypress', InstanceCode: 'bluecypress', StorageMode: 'Shared' } as MJCompanyIntegrationEntity;
         const maps = [{ ID: 'em-2', CompanyIntegrationID: 'ci-bluecypress', EntityID: legacy.ID, Entity: legacy.Name }] as ICompanyIntegrationEntityMap[];
+
+        await expect(
+            (engine as unknown as {
+                validateSharedSchemaSafety: (ci: MJCompanyIntegrationEntity, maps: ICompanyIntegrationEntityMap[], user: UserInfo) => Promise<void>;
+            }).validateSharedSchemaSafety(ci, maps, mockUser)
+        ).rejects.toThrow(/LEGACY_SHARED_TABLE_CONFLICT/);
+    });
+
+    it('IntegrationEngine legacy guard ignores paused sibling connections (IsActive=false) on the legacy NULL-code path', async () => {
+        const legacy = makeLegacyBlastEntity();
+        const provider = {
+            Entities: [legacy],
+            EntityByName: () => legacy,
+            EntityByID: () => legacy,
+        } as unknown as IMetadataProvider;
+        vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue(provider);
+
+        let ciFilter = '';
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+            if (params.EntityName === 'MJ: Company Integrations') {
+                ciFilter = params.ExtraFilter ?? '';
+                return {
+                    Success: true,
+                    Results: [{ ID: 'ci-paused', InstanceCode: 'company_10', IsActive: false }],
+                } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            return {
+                Success: true,
+                Results: [{ CompanyIntegrationID: 'ci-paused', EntityID: legacy.ID, SyncEnabled: true }],
+            } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+        });
+
+        const engine = new IntegrationEngine();
+        const ci = { ID: 'ci-legacy-null', Integration: 'rasa', InstanceCode: null, StorageMode: 'Shared' } as unknown as MJCompanyIntegrationEntity;
+        const maps = [{ ID: 'em-2', CompanyIntegrationID: 'ci-legacy-null', EntityID: legacy.ID, Entity: legacy.Name }] as ICompanyIntegrationEntityMap[];
+
+        await expect(
+            (engine as unknown as {
+                validateSharedSchemaSafety: (ci: MJCompanyIntegrationEntity, maps: ICompanyIntegrationEntityMap[], user: UserInfo) => Promise<void>;
+            }).validateSharedSchemaSafety(ci, maps, mockUser)
+        ).resolves.toBeUndefined();
+        // Must NOT drop IsActive IS NULL rows in SQL with IsActive=1
+        expect(ciFilter).not.toMatch(/IsActive\s*=\s*1/i);
+    });
+
+    it('IntegrationEngine legacy guard blocks a coded connection even when the sibling on the single-PK table is paused (IsActive=false)', async () => {
+        const legacy = makeLegacyBlastEntity();
+        const provider = {
+            Entities: [legacy],
+            EntityByName: () => legacy,
+            EntityByID: () => legacy,
+        } as unknown as IMetadataProvider;
+        vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue(provider);
+
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+            if (params.EntityName === 'MJ: Company Integrations') {
+                return {
+                    Success: true,
+                    Results: [{ ID: 'ci-paused', InstanceCode: null, IsActive: false }],
+                } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            return {
+                Success: true,
+                Results: [{ CompanyIntegrationID: 'ci-paused', EntityID: legacy.ID, SyncEnabled: true }],
+            } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+        });
+
+        const engine = new IntegrationEngine();
+        const ci = { ID: 'ci-coded', Integration: 'rasa', InstanceCode: 'bluecypress', StorageMode: 'Shared' } as MJCompanyIntegrationEntity;
+        const maps = [{ ID: 'em-2', CompanyIntegrationID: 'ci-coded', EntityID: legacy.ID, Entity: legacy.Name }] as ICompanyIntegrationEntityMap[];
+
+        await expect(
+            (engine as unknown as {
+                validateSharedSchemaSafety: (ci: MJCompanyIntegrationEntity, maps: ICompanyIntegrationEntityMap[], user: UserInfo) => Promise<void>;
+            }).validateSharedSchemaSafety(ci, maps, mockUser)
+        ).rejects.toThrow(/LEGACY_SHARED_TABLE_CONFLICT/);
+    });
+
+    it('IntegrationEngine legacy guard treats IsActive=NULL siblings as active (blocks mixed NULL + coded and coded + NULL)', async () => {
+        const legacy = makeLegacyBlastEntity();
+        const provider = {
+            Entities: [legacy],
+            EntityByName: () => legacy,
+            EntityByID: () => legacy,
+        } as unknown as IMetadataProvider;
+        vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue(provider);
+
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+            if (params.EntityName === 'MJ: Company Integrations') {
+                // Simulate SQL evaluating IsActive=1 if present (which wrongly drops IsActive=null!)
+                const all = [{ ID: 'ci-legacy-null-active', InstanceCode: 'company_10', IsActive: null }];
+                const filtered = /IsActive\s*=\s*1/i.test(params.ExtraFilter ?? '')
+                    ? all.filter(r => r.IsActive === true)
+                    : all;
+                return { Success: true, Results: filtered } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            return {
+                Success: true,
+                Results: [{ CompanyIntegrationID: 'ci-legacy-null-active', EntityID: legacy.ID, SyncEnabled: true }],
+            } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+        });
+
+        const engine = new IntegrationEngine();
+        const ci = { ID: 'ci-legacy-1', Integration: 'rasa', InstanceCode: null, StorageMode: 'Shared' } as unknown as MJCompanyIntegrationEntity;
+        const maps = [{ ID: 'em-1', CompanyIntegrationID: 'ci-legacy-1', EntityID: legacy.ID, Entity: legacy.Name }] as ICompanyIntegrationEntityMap[];
+
+        await expect(
+            (engine as unknown as {
+                validateSharedSchemaSafety: (ci: MJCompanyIntegrationEntity, maps: ICompanyIntegrationEntityMap[], user: UserInfo) => Promise<void>;
+            }).validateSharedSchemaSafety(ci, maps, mockUser)
+        ).rejects.toThrow(/LEGACY_SHARED_TABLE_CONFLICT/);
+    });
+
+    it('IntegrationEngine legacy guard fails closed when either entity-map or sibling-connection lookup fails', async () => {
+        const legacy = makeLegacyBlastEntity();
+        const provider = {
+            Entities: [legacy],
+            EntityByName: () => legacy,
+            EntityByID: () => legacy,
+        } as unknown as IMetadataProvider;
+        vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue(provider);
+
+        const engine = new IntegrationEngine();
+        const ci = { ID: 'ci-legacy-1', Integration: 'rasa', InstanceCode: null, StorageMode: 'Shared' } as unknown as MJCompanyIntegrationEntity;
+        const maps = [{ ID: 'em-1', CompanyIntegrationID: 'ci-legacy-1', EntityID: legacy.ID, Entity: legacy.Name }] as ICompanyIntegrationEntityMap[];
+
+        // First lookup fails
+        vi.spyOn(RunView.prototype, 'RunView').mockResolvedValueOnce({
+            Success: false,
+            ErrorMessage: 'DB timeout on entity maps',
+            Results: [],
+        } as unknown as Awaited<ReturnType<RunView['RunView']>>);
+        await expect(
+            (engine as unknown as {
+                validateSharedSchemaSafety: (ci: MJCompanyIntegrationEntity, maps: ICompanyIntegrationEntityMap[], user: UserInfo) => Promise<void>;
+            }).validateSharedSchemaSafety(ci, maps, mockUser)
+        ).rejects.toThrow(/LEGACY_SHARED_TABLE_CONFLICT/);
+
+        // Second lookup fails
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+            if (params.EntityName === 'MJ: Company Integrations') {
+                return { Success: false, ErrorMessage: 'DB timeout on CIs', Results: [] } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            return {
+                Success: true,
+                Results: [{ CompanyIntegrationID: 'ci-other', EntityID: legacy.ID, SyncEnabled: true }],
+            } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+        });
+        await expect(
+            (engine as unknown as {
+                validateSharedSchemaSafety: (ci: MJCompanyIntegrationEntity, maps: ICompanyIntegrationEntityMap[], user: UserInfo) => Promise<void>;
+            }).validateSharedSchemaSafety(ci, maps, mockUser)
+        ).rejects.toThrow(/LEGACY_SHARED_TABLE_CONFLICT/);
+
+        // Second lookup succeeds but omits a sibling ID referenced by an active map -> fail closed
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+            if (params.EntityName === 'MJ: Company Integrations') {
+                return { Success: true, Results: [] } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            return {
+                Success: true,
+                Results: [{ CompanyIntegrationID: 'ci-missing-row', EntityID: legacy.ID, SyncEnabled: true }],
+            } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+        });
+        await expect(
+            (engine as unknown as {
+                validateSharedSchemaSafety: (ci: MJCompanyIntegrationEntity, maps: ICompanyIntegrationEntityMap[], user: UserInfo) => Promise<void>;
+            }).validateSharedSchemaSafety(ci, maps, mockUser)
+        ).rejects.toThrow(/LEGACY_SHARED_TABLE_CONFLICT/);
+    });
+
+    it('IntegrationEngine legacy guard grandfathers pre-#7592 NULL-code connections sharing a single-PK table when all active siblings are also NULL-code and warns about overwrite risk', async () => {
+        const legacy = makeLegacyBlastEntity();
+        const provider = {
+            Entities: [legacy],
+            EntityByName: () => legacy,
+            EntityByID: () => legacy,
+        } as unknown as IMetadataProvider;
+        vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue(provider);
+
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+            if (params.EntityName === 'MJ: Company Integrations') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ID: 'ci-legacy-2', InstanceCode: null, IsActive: true },
+                        { ID: 'ci-legacy-3', InstanceCode: null, IsActive: null },
+                    ],
+                } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            return {
+                Success: true,
+                Results: [
+                    { CompanyIntegrationID: 'ci-legacy-2', EntityID: legacy.ID, SyncEnabled: true },
+                    { CompanyIntegrationID: 'ci-legacy-3', EntityID: legacy.ID, SyncEnabled: true },
+                ],
+            } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+        });
+
+        const engine = new IntegrationEngine();
+        const ci = { ID: 'ci-legacy-1', Integration: 'rasa', InstanceCode: null, StorageMode: 'Shared' } as unknown as MJCompanyIntegrationEntity;
+        const maps = [{ ID: 'em-1', CompanyIntegrationID: 'ci-legacy-1', EntityID: legacy.ID, Entity: legacy.Name }] as ICompanyIntegrationEntityMap[];
+
+        await expect(
+            (engine as unknown as {
+                validateSharedSchemaSafety: (ci: MJCompanyIntegrationEntity, maps: ICompanyIntegrationEntityMap[], user: UserInfo) => Promise<void>;
+            }).validateSharedSchemaSafety(ci, maps, mockUser)
+        ).resolves.toBeUndefined();
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        expect(warnSpy.mock.calls[0][0]).toMatch(/overwrite/i);
+        expect(warnSpy.mock.calls[0][0]).toContain('mj integrations upgrade-shared');
+    });
+
+    it('IntegrationEngine legacy guard still blocks a NULL-code connection when an active coded sibling maps the same legacy single-PK table', async () => {
+        const legacy = makeLegacyBlastEntity();
+        const provider = {
+            Entities: [legacy],
+            EntityByName: () => legacy,
+            EntityByID: () => legacy,
+        } as unknown as IMetadataProvider;
+        vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue(provider);
+
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+            if (params.EntityName === 'MJ: Company Integrations') {
+                return {
+                    Success: true,
+                    Results: [{ ID: 'ci-coded', InstanceCode: 'company_10' }],
+                } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            return {
+                Success: true,
+                Results: [{ CompanyIntegrationID: 'ci-coded', EntityID: legacy.ID }],
+            } as unknown as Awaited<ReturnType<RunView['RunView']>>;
+        });
+
+        const engine = new IntegrationEngine();
+        const ci = { ID: 'ci-legacy-1', Integration: 'rasa', InstanceCode: null, StorageMode: 'Shared' } as unknown as MJCompanyIntegrationEntity;
+        const maps = [{ ID: 'em-1', CompanyIntegrationID: 'ci-legacy-1', EntityID: legacy.ID, Entity: legacy.Name }] as ICompanyIntegrationEntityMap[];
 
         await expect(
             (engine as unknown as {

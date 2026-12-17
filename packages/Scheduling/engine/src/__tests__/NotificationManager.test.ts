@@ -15,11 +15,16 @@ import type { SendNotificationParams } from '@memberjunction/notifications';
 
 const sendNotification = vi.fn();
 const config = vi.fn();
+const hasMatchingScopedTargets = vi.fn();
 
 vi.mock('@memberjunction/notifications', () => ({
     NotificationEngine: {
         get Instance() {
-            return { Config: config, SendNotification: sendNotification };
+            return {
+                Config: config,
+                SendNotification: sendNotification,
+                HasMatchingScopedTargets: hasMatchingScopedTargets,
+            };
         },
     },
 }));
@@ -57,9 +62,9 @@ const params = (over: Partial<ScheduledJobNotificationParams> = {}): ScheduledJo
 });
 
 /** The engine delivered on exactly these channels. */
-const delivered = (over: Partial<{ inApp: boolean; email: boolean; sms: boolean }> = {}) => ({
+const delivered = (over: Partial<{ inApp: boolean; email: boolean; sms: boolean; messaging: boolean }> = {}) => ({
     success: true,
-    deliveryChannels: { inApp: true, email: false, sms: false, ...over },
+    deliveryChannels: { inApp: true, email: false, sms: false, messaging: false, ...over },
 });
 
 const sentParams = (): SendNotificationParams => sendNotification.mock.calls[0][0];
@@ -68,6 +73,7 @@ describe('NotificationManager.SendScheduledJobNotification', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         config.mockResolvedValue(undefined);
+        hasMatchingScopedTargets.mockReturnValue(false);
         sendNotification.mockResolvedValue(delivered());
     });
 
@@ -98,6 +104,7 @@ describe('the job\'s channel toggles are a ceiling, never an escalation', () => 
     beforeEach(() => {
         vi.clearAllMocks();
         config.mockResolvedValue(undefined);
+        hasMatchingScopedTargets.mockReturnValue(false);
         sendNotification.mockResolvedValue(delivered());
     });
 
@@ -105,12 +112,18 @@ describe('the job\'s channel toggles are a ceiling, never an escalation', () => 
         // Not merely silent — closed. A silent channel would let the notification TYPE's default
         // deliver an email for a job whose author explicitly left email off.
         await NotificationManager.SendScheduledJobNotification(params({ Channels: ['InApp'] }));
-        expect(sentParams().allowedDeliveryChannels).toEqual({ inApp: true, email: false, sms: false });
+        expect(sentParams().allowedDeliveryChannels).toEqual({ inApp: true, email: false, sms: false, messaging: true });
     });
 
     it('opens both when the job asked for both', async () => {
         await NotificationManager.SendScheduledJobNotification(params({ Channels: ['Email', 'InApp'] }));
-        expect(sentParams().allowedDeliveryChannels).toEqual({ inApp: true, email: true, sms: false });
+        expect(sentParams().allowedDeliveryChannels).toEqual({ inApp: true, email: true, sms: false, messaging: true });
+    });
+
+    it('lets chat app direct messages through only when the job asked for in-app', async () => {
+        // A job has no own toggle for chat apps; a direct message is an in-app message in the chat app.
+        await NotificationManager.SendScheduledJobNotification(params({ Channels: ['Email'] }));
+        expect(sentParams().allowedDeliveryChannels?.messaging).toBe(false);
     });
 
     it('always closes SMS — a job has no way to ask for it', async () => {
@@ -145,6 +158,11 @@ describe('an opted-out recipient is a decision, not a failure', () => {
     it('reports delivered when any single channel got through', async () => {
         sendNotification.mockResolvedValue(delivered({ inApp: false, email: true }));
         expect(await NotificationManager.SendScheduledJobNotification(params({ Channels: ['Email'] }))).toBe(true);
+    });
+
+    it('reports delivered when only a chat app direct message got through', async () => {
+        sendNotification.mockResolvedValue(delivered({ inApp: false, messaging: true }));
+        expect(await NotificationManager.SendScheduledJobNotification(params())).toBe(true);
     });
 });
 
@@ -203,6 +221,7 @@ describe('it never throws — job completion runs after this', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         config.mockResolvedValue(undefined);
+        hasMatchingScopedTargets.mockReturnValue(false);
         sendNotification.mockResolvedValue(delivered());
     });
 
@@ -226,5 +245,48 @@ describe('it never throws — job completion runs after this', () => {
     it('does nothing for a job with no channels enabled', async () => {
         expect(await NotificationManager.SendScheduledJobNotification(params({ Channels: [] }))).toBe(false);
         expect(sendNotification).not.toHaveBeenCalled();
+    });
+});
+
+describe('scoped channel targets for scheduled jobs', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        config.mockResolvedValue(undefined);
+        hasMatchingScopedTargets.mockReturnValue(false);
+        sendNotification.mockResolvedValue(delivered());
+    });
+
+    it('passes the Scheduled Job scope and RunStatus to NotificationEngine', async () => {
+        const provider = {
+            EntityByName: vi.fn((name: string) => (name === 'MJ: Scheduled Jobs' ? { ID: 'entity-jobs-id' } : undefined)),
+        } as unknown as IMetadataProvider;
+
+        await NotificationManager.SendScheduledJobNotification(params({ Provider: provider, RunStatus: 'Failed' }));
+
+        expect(sentParams().resourceEntityName).toBe('MJ: Scheduled Jobs');
+        expect(sentParams().resourceRecordId).toBe('run-1');
+        expect(sentParams().scope).toEqual({
+            primaryScopeEntityId: 'entity-jobs-id',
+            primaryScopeRecordId: 'job-1',
+            secondaryScopes: { status: 'Failed' },
+        });
+    });
+
+    it('delivers to matching scoped channel targets even when no recipient user or user channels are configured', async () => {
+        hasMatchingScopedTargets.mockReturnValue(true);
+        sendNotification.mockResolvedValue({
+            success: true,
+            deliveryChannels: { inApp: false, email: false, sms: false, messaging: false },
+            channelNotificationsSent: true,
+            messagingSent: true,
+        });
+
+        const ok = await NotificationManager.SendScheduledJobNotification(
+            params({ RecipientUserID: '', Channels: [], RunStatus: 'Failed' }),
+        );
+
+        expect(ok).toBe(true);
+        expect(sendNotification).toHaveBeenCalledTimes(1);
+        expect(sentParams().userId).toBeUndefined();
     });
 });

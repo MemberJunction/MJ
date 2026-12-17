@@ -1,0 +1,234 @@
+{
+  "fields": {
+    "Name": "Web Studio",
+    "Path": "web-studio",
+    "Description": "Author and publish public pages, govern brand kits and WCAG contrast, run split tests, and monitor visitor engagement.",
+    "Icon": "fa-solid fa-globe",
+    "DefaultForNewUser": false,
+    "Color": "#1d4ed8",
+    "DefaultSequence": 270,
+    "Status": "Active",
+    "DefaultNavItems": [
+      {
+        "Label": "Pages",
+        "Icon": "fa-solid fa-file-lines",
+        "ResourceType": "Custom",
+        "DriverClass": "PagesResource",
+        "isDefault": true
+      },
+      {
+        "Label": "Brand Kits",
+        "Icon": "fa-solid fa-palette",
+        "ResourceType": "Custom",
+        "DriverClass": "BrandKitsResource",
+        "isDefault": false
+      },
+      {
+        "Label": "Split Tests",
+        "Icon": "fa-solid fa-flask",
+        "ResourceType": "Custom",
+        "DriverClass": "SplitTestsResource",
+        "isDefault": false
+      },
+      {
+        "Label": "Visitors",
+        "Icon": "fa-solid fa-users",
+        "ResourceType": "Custom",
+        "DriverClass": "VisitorsResource",
+        "isDefault": false
+      }
+    ]
+  },
+  "relatedEntities": {
+    "MJ: Application Entities": [],
+    "MJ: Components": [
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "WebStudioPagesWidget",
+          "Namespace": "MJ/WebStudio",
+          "Version": "1.0.0",
+          "Title": "Web Studio Pages",
+          "Description": "Published, draft, and paused page counts with the most recently updated pages.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "WebStudioPagesWidget",
+          "Icon": "fa-solid fa-file-lines",
+          "Category": "Web Studio",
+          "SupportedSurfaces": "home,dashboard",
+          "Specification": {
+            "name": "WebStudioPagesWidget",
+            "namespace": "MJ/WebStudio",
+            "version": "1.0.0",
+            "title": "Web Studio Pages",
+            "description": "Published, draft, and paused page counts with the most recently updated pages.",
+            "type": "widget",
+            "driverClass": "WebStudioPagesWidget",
+            "defaultColSpan": 6,
+            "defaultRowSpan": 2,
+            "supportedSurfaces": [
+              "home",
+              "dashboard"
+            ],
+            "selfHeaded": false,
+            "properties": [
+              {
+                "name": "maxPages",
+                "type": "number",
+                "required": false,
+                "defaultValue": 5,
+                "description": "Maximum number of recently updated pages displayed."
+              }
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "3C709545-79CC-4F14-8C2F-BC5544022DCE"
+        }
+      },
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "WebStudioBrandKitsWidget",
+          "Namespace": "MJ/WebStudio",
+          "Version": "1.0.0",
+          "Title": "Brand Kits",
+          "Description": "Active brand kits with palette swatches, WCAG AA contrast status, and pinned pages and tests.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "WebStudioBrandKitsWidget",
+          "Icon": "fa-solid fa-palette",
+          "Category": "Web Studio",
+          "SupportedSurfaces": "home,dashboard",
+          "Specification": {
+            "name": "WebStudioBrandKitsWidget",
+            "namespace": "MJ/WebStudio",
+            "version": "1.0.0",
+            "title": "Brand Kits",
+            "description": "Active brand kits with palette swatches, WCAG AA contrast status, and pinned pages and tests.",
+            "type": "widget",
+            "driverClass": "WebStudioBrandKitsWidget",
+            "defaultColSpan": 6,
+            "defaultRowSpan": 2,
+            "supportedSurfaces": [
+              "home",
+              "dashboard"
+            ],
+            "selfHeaded": false,
+            "properties": [
+              {
+                "name": "maxKits",
+                "type": "number",
+                "required": false,
+                "defaultValue": 5,
+                "description": "Maximum number of brand kits displayed."
+              }
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "2C295A00-4285-4F07-A899-EEB7320156DF"
+        }
+      },
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "WebStudioSplitTestsWidget",
+          "Namespace": "MJ/WebStudio",
+          "Version": "1.0.0",
+          "Title": "Split Tests",
+          "Description": "Running split tests with leading arm, lift, probability of being best, guardrail health, and credible intervals.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "WebStudioSplitTestsWidget",
+          "Icon": "fa-solid fa-flask",
+          "Category": "Web Studio",
+          "SupportedSurfaces": "home,dashboard",
+          "Specification": {
+            "name": "WebStudioSplitTestsWidget",
+            "namespace": "MJ/WebStudio",
+            "version": "1.0.0",
+            "title": "Split Tests",
+            "description": "Running split tests with leading arm, lift, probability of being best, guardrail health, and credible intervals.",
+            "type": "widget",
+            "driverClass": "WebStudioSplitTestsWidget",
+            "defaultColSpan": 6,
+            "defaultRowSpan": 3,
+            "supportedSurfaces": [
+              "home",
+              "dashboard"
+            ],
+            "selfHeaded": false,
+            "properties": [
+              {
+                "name": "maxTests",
+                "type": "number",
+                "required": false,
+                "defaultValue": 3,
+                "description": "Maximum number of split tests displayed."
+              }
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "A7B0261F-39E5-4A6B-B693-5E6EC9B14C49"
+        }
+      },
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "WebStudioVisitorsWidget",
+          "Namespace": "MJ/WebStudio",
+          "Version": "1.0.0",
+          "Title": "Visitors",
+          "Description": "Visitor, identified-visitor, and engagement-event counts with the latest engagement stream.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "WebStudioVisitorsWidget",
+          "Icon": "fa-solid fa-users",
+          "Category": "Web Studio",
+          "SupportedSurfaces": "home,dashboard",
+          "Specification": {
+            "name": "WebStudioVisitorsWidget",
+            "namespace": "MJ/WebStudio",
+            "version": "1.0.0",
+            "title": "Visitors",
+            "description": "Visitor, identified-visitor, and engagement-event counts with the latest engagement stream.",
+            "type": "widget",
+            "driverClass": "WebStudioVisitorsWidget",
+            "defaultColSpan": 6,
+            "defaultRowSpan": 2,
+            "supportedSurfaces": [
+              "home",
+              "dashboard"
+            ],
+            "selfHeaded": false,
+            "properties": [
+              {
+                "name": "maxEvents",
+                "type": "number",
+                "required": false,
+                "defaultValue": 5,
+                "description": "Maximum number of engagement events displayed."
+              }
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "55A8E630-DEB1-488F-A6F6-0D6BB2921644"
+        }
+      }
+    ]
+  },
+  "primaryKey": {
+    "ID": "9BB3C4DA-062B-49A2-B11F-65807FC3C226"
+  }
+}

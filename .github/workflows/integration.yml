@@ -74,6 +74,8 @@ on:
       - 'turbo.json'
       - '.github/workflows/integration.yml'
       - '.github/actions/restore-sqlserver-db-snapshot/**'
+      - '.github/actions/mj-setup/**'
+      - '.github/actions/restore-pr-build-cache/action.yml'
       # The drift gate's own script. The changed-paths filter in the `changes` job below also
       # matches it, but that job only runs if the workflow starts at all — so without this entry
       # a script-only PR never reaches the filter and the gate cannot catch its own regressions.
@@ -82,6 +84,10 @@ on:
       # changes one must run the lane; the tier selection treats any path outside packages/ that
       # matched this filter as "run".
       - '.github/scripts/wait-for-mjapi.sh'
+      - '.github/scripts/integration-sql-images.sh'
+      - '.github/scripts/integration-build.mjs'
+      - '.github/scripts/pr-build-cache.mjs'
+      - '.github/scripts/lockfile-inputs.mjs'
       - '.github/scripts/check-fls-wire-bundles-ran.mjs'
       - '.github/scripts/select-integration-tier.mjs'
       # The PostgreSQL lane's ratchet and its list: a PR that edits either must run that lane.
@@ -168,23 +174,47 @@ jobs:
       vectors: ${{ steps.filter.outputs.vectors }}
       pg: ${{ steps.filter.outputs.pg }}
       integration: ${{ steps.tier.outputs.integration }}
+      share: ${{ steps.tier.outputs.integration == 'true' && (steps.filter.outputs.exercise_shared == 'true' || steps.plan.outputs.share == 'true') }}
       fingerprint: ${{ steps.fingerprint.outputs.fingerprint }}
     steps:
+      # Non-PR events use fixed decisions below. A PR needs the tested tree and
+      # both parents. Only verification of a previous pass needs older history.
       - name: Checkout repo
+        if: github.event_name == 'pull_request'
         uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           filter: blob:none
           persist-credentials: false
+          # Only selection uses this checkout. Git reads the patch and base tree
+          # from commits. Keep metadata (including JSONType inputs) for Turbo.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/migrations/
+            !/migrations-pg/
       - name: Check changed paths
         id: filter
         env:
-          PR_BASE_REF: ${{ github.base_ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git fetch --no-tags origin "$PR_BASE_REF"
-            # --no-renames: a file moved out of a watched directory must list its old path too.
-            CHANGED="$(git diff --name-only --no-renames "origin/$PR_BASE_REF...HEAD")"
+            # Compare the tested merge to its first parent, as the fingerprint does.
+            # A rename out of a watched directory must list its old path too.
+            if ! parents=$(git rev-list --parents -n 1 HEAD) ||
+               [[ "$parents" != "$GITHUB_SHA $PR_BASE_SHA $PR_HEAD_SHA" ]] ||
+               ! CHANGED=$(git diff --name-only --no-renames HEAD^1 HEAD); then
+              echo "::warning::Cannot verify the PR merge diff. Running all integration gates."
+              printf '%s\n' uncertain=true exercise_shared=true codegen=true cachestack=true migrations=true vectors=true pg=gate >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            # Exercise a changed producer on its own PR, even before next has a seed index.
+            if grep -Fxq -e '.github/scripts/integration-build.mjs' \
+                         -e '.github/scripts/pr-build-cache.mjs' \
+                         -e '.github/actions/restore-pr-build-cache/action.yml' <<< "$CHANGED"; then
+              echo "exercise_shared=true" >> "$GITHUB_OUTPUT"
+            fi
             # scripts/codegen-idempotency-check.mjs IS the gate: a change to it must run the gate,
             # or the gate cannot catch its own regressions. #4386's probe-cleanup hole sat cosmetic
             # and then went fatal under 6805744ae4 without a single run of the gate on the change
@@ -263,7 +293,7 @@ jobs:
       # merge's backstop.
       - name: Fingerprint the PR changes
         id: fingerprint
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.filter.outputs.uncertain != 'true'
         run: node .github/scripts/select-integration-tier.mjs fingerprint
 
       # The cache is only an index from fingerprint to run URL. The selection step verifies the
@@ -285,7 +315,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           FINGERPRINT: ${{ steps.fingerprint.outputs.fingerprint }}
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
+          if [[ "${{ github.event_name }}" != "pull_request" || "${{ steps.filter.outputs.uncertain }}" == "true" ]]; then
             echo "integration=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -295,6 +325,42 @@ jobs:
           npx --yes "turbo@${TURBO_VERSION:-2}" run build --dry=json "${FILTERS[@]}" > "$RUNNER_TEMP/build-graph.json" || true
           node .github/scripts/select-integration-tier.mjs --build-graph="$RUNNER_TEMP/build-graph.json" \
             --passed-marker=.integration-pass/run.txt --fingerprint="$FINGERPRINT" --pr="$PR_NUMBER"
+
+      # Prefer the tested base commit. A later merge may have finished first.
+      # If the base is still building, fall back to the latest available seed.
+      # Compare the existing dry run to next's tiny index. A lookup also catches
+      # eviction of the actual seed. Neither a cache nor a planning failure gates tests.
+      - name: Locate next's build seed
+        id: seed
+        if: github.event_name == 'pull_request' && steps.tier.outputs.integration == 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/cache
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
+          restore-keys: |
+            turbo-v1-${{ runner.os }}-
+          lookup-only: true
+
+      - name: Read build seed index
+        id: index
+        if: github.event_name == 'pull_request' && steps.tier.outputs.integration == 'true' && steps.seed.outputs.cache-matched-key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/seed-hashes.txt
+          key: turbo-index-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
+          restore-keys: |
+            turbo-index-v1-${{ runner.os }}-
+
+      - name: Estimate rebuild size
+        id: plan
+        if: github.event_name == 'pull_request' && steps.tier.outputs.integration == 'true' && steps.seed.outcome == 'success'
+        continue-on-error: true
+        env:
+          SEED_KEY: ${{ steps.seed.outputs.cache-matched-key }}
+          INDEX_KEY: ${{ steps.index.outputs.cache-matched-key }}
+        run: node .github/scripts/integration-build.mjs plan "$RUNNER_TEMP/build-graph.json"
 
   # Lockfile preflight (MJ#4650). Every heavy job below installs for itself, so a lockfile that
   # does not resolve used to fail ALL of them — each after minutes, each under a name implying the
@@ -320,6 +386,18 @@ jobs:
     steps:
       - name: Checkout repo
         uses: actions/checkout@v7
+        with:
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            **/package.json
+            /pnpm-lock.yaml
+            /pnpm-workspace.yaml
+            /patches/
+            /vendor/
+            /.github/scripts/lockfile-inputs.mjs
+      - name: Expand checkout for other pnpm inputs
+        run: node .github/scripts/lockfile-inputs.mjs || git sparse-checkout disable
 
       - name: Set up pnpm
         uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
@@ -384,6 +462,79 @@ jobs:
         working-directory: packages/AI/PredictiveStudio/Sidecar
         run: pnpm run test:python
 
+  emeans-service-pytest:
+    name: Clustering e-means service (pytest)
+    needs: [preflight]
+    if: github.event_name != 'schedule' || github.event.schedule == '0 6 * * *'
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install e-means service test dependencies
+        working-directory: packages/AI/Clustering/services/emeans
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt pytest httpx
+
+      - name: Run e-means service pytest suite
+        working-directory: packages/AI/Clustering/services/emeans
+        run: pytest -v test_app.py
+
+  # Only cold PRs pay for this runner. No matrix VM is allocated while it builds.
+  # A missing artifact (including a partial re-run) falls back to the normal seed.
+  integration-build:
+    name: Share a cold integration build
+    needs: [changes, preflight]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.share == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    env:
+      TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
+      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+      TURBO_API: ${{ vars.TURBO_API }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+      - name: Restore the turbo build seed from next
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/cache
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
+          restore-keys: |
+            turbo-v1-${{ runner.os }}-
+
+      # Reuse missing build entries from earlier revisions of this PR once,
+      # before packaging this attempt's graph for the deterministic workers.
+      - uses: ./.github/actions/restore-pr-build-cache
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+
+      - name: Build and collect integration graph
+        run: |
+          read -ra FILTERS <<< "$INTEGRATION_BUILD_FILTERS"
+          npx turbo build "${FILTERS[@]}" --summarize
+          node .github/scripts/integration-build.mjs stage .turbo/runs/*.json
+
+      - name: Share this graph within the PR attempt
+        uses: actions/upload-artifact@v7
+        with:
+          name: integration-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/integration-build
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
   integration-sqlserver:
     name: SQL Server deterministic (${{ matrix.worker }})
     # Each VM restores/migrates once. Keep the wire tests and their sequence-ordered
@@ -393,7 +544,7 @@ jobs:
       fail-fast: false
       matrix:
         worker: [1, 2, 3, client]
-    needs: [changes, preflight]
+    needs: [changes, preflight, integration-build]
     # Runs on PRs, merges, dispatch, and the NIGHTLY cron (with the mutation tier armed).
     # The weekly Sunday cron is the live-model lane's trigger — the deterministic suite
     # already ran that morning's nightly, so skip it there.
@@ -443,56 +594,8 @@ jobs:
       - name: Create docker network
         run: docker network create -d bridge local-net
 
-      - name: Create SQL Server container
-        # Retried, because the image pull is a hard dependency on a registry we do not control
-        # and a blip here reds `next` for everyone. Observed 2026-10-28 (run 40784682308), with
-        # nothing about the job changed and no other container-creation failure in the previous
-        # 100 runs:
-        #     Unable to find image 'mcr.microsoft.com/mssql/server:2022-latest' locally
-        #     docker: Error response from daemon: Get "https://mcr.microsoft.com/v2/":
-        #       net/http: request canceled (Client.Timeout exceeded while awaiting headers)
-        # MCR was simply unreachable for 15s. Exit 125 — the container never started, so every
-        # later step skipped and the whole tier reported failure.
-        #
-        # `docker rm -f` between attempts: a partially-created container holds the `sql` name,
-        # and without this the retry would fail on the name conflict rather than retry the pull.
-        run: |
-          for attempt in 1 2 3; do
-            if docker run --rm -d --network local-net --name sql \
-                 -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=VeryStr0ngP@ssw0rd" \
-                 -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest; then
-              exit 0
-            fi
-            docker rm -f sql >/dev/null 2>&1 || true
-            if [ "$attempt" -lt 3 ]; then
-              echo "::warning::SQL Server container did not start (attempt ${attempt}/3) — retrying in $((attempt * 10))s."
-              sleep $((attempt * 10))
-            fi
-          done
-          echo "::error::Could not pull or start the SQL Server image after 3 attempts — see the docker error above."
-          exit 1
-
-      # Poll until SQL Server actually answers a query, rather than a blind sleep. A cold
-      # container that merely started (but is still doing recovery/tempdb setup) will accept
-      # a connection yet stall the first heavy transaction — which is what tripped the sync
-      # push's 15s request timeout. Waiting for a real `SELECT 1` before migrate/sync ensures
-      # those run against a warm server. ~60s budget (30 × 2s); fails the step if never ready.
-      - name: Wait for SQL Server to be ready
-        run: |
-          for i in $(seq 1 30); do
-            if docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-                 /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
-              echo "SQL Server is ready (attempt $i)."
-              exit 0
-            fi
-            echo "Waiting for SQL Server... (attempt $i/30)"
-            sleep 2
-          done
-          echo "SQL Server did not become ready within the timeout." >&2
-          exit 1
-
-      - name: Create SQL database
-        run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
+      - name: Pull images and boot SQL Server during setup and build
+        run: bash .github/scripts/integration-sql-images.sh start --boot
 
       - uses: ./.github/actions/mj-setup
         with:
@@ -517,12 +620,29 @@ jobs:
       # Every job here that builds with turbo carries the step, including the lanes no PR
       # reaches today, so a lane that later gains a PR trigger is already covered.
       # integration-turbo-seed.test.mjs holds that, and the key prefix, to test.yml's save key.
+      - name: Restore this attempt's integration graph
+        id: shared
+        if: github.event_name == 'pull_request' && needs.integration-build.result == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: integration-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/integration-build
+
+      - name: Install completed download in the local Turbo cache
+        id: install-graph
+        if: steps.shared.outcome == 'success'
+        continue-on-error: true
+        run: |
+          mkdir -p "$TURBO_CACHE_DIR"
+          cp "$RUNNER_TEMP/integration-build/"* "$TURBO_CACHE_DIR/"
+
       - name: Restore the turbo build seed from next
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.install-graph.outcome != 'success'
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
 
@@ -537,6 +657,12 @@ jobs:
         run: |
           read -ra FILTERS <<< "$INTEGRATION_BUILD_FILTERS"
           npx turbo build "${FILTERS[@]}"
+
+      - name: Require successful image pulls and SQL Server readiness
+        run: bash .github/scripts/integration-sql-images.sh wait
+
+      - name: Create SQL database
+        run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
 
       # ── Provisioned-DB snapshot cache (v4: includes pre-baked first-run scheduled jobs) ──
       # Migrate + the two sync pushes + Entity Vector Sync - Daily rebuild a byte-identical
@@ -1228,7 +1354,7 @@ jobs:
     #
     # `complete` is true only when there was no gap and the suite met the ratchet: the pass record
     # below needs it, so a run that left metadata out is never recorded as a full pass.
-    needs: [changes, preflight]
+    needs: [changes, preflight, integration-build]
     if: |
       !cancelled() && needs.preflight.result == 'success' &&
       (github.event_name != 'schedule' || github.event.schedule == '0 6 * * *') &&
@@ -1289,12 +1415,29 @@ jobs:
           create-explorer-env: 'false'
 
       # The turbo build seed from next, as in integration-sqlserver (see the comment there).
+      - name: Restore this attempt's integration graph
+        id: shared
+        if: github.event_name == 'pull_request' && needs.integration-build.result == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: integration-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/integration-build
+
+      - name: Install completed download in the local Turbo cache
+        id: install-graph
+        if: steps.shared.outcome == 'success'
+        continue-on-error: true
+        run: |
+          mkdir -p "$TURBO_CACHE_DIR"
+          cp "$RUNNER_TEMP/integration-build/"* "$TURBO_CACHE_DIR/"
+
       - name: Restore the turbo build seed from next
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.install-graph.outcome != 'success'
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
 
@@ -1622,20 +1765,38 @@ jobs:
         if: steps.prereq.outputs.READY == 'true'
         run: docker network create -d bridge local-net
 
+      - name: Pull SQL Server images during setup and build
+        if: steps.prereq.outputs.READY == 'true'
+        run: bash .github/scripts/integration-sql-images.sh start
+
+      - if: steps.prereq.outputs.READY == 'true'
+        uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+
+      # next's turbo build seed, PR runs only: see the same step in integration-sqlserver.
+      - name: Restore the turbo build seed from next
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/cache
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
+          restore-keys: |
+            turbo-v1-${{ runner.os }}-
+
+      - name: Build integration graph + CLI + MJAPI
+        if: steps.prereq.outputs.READY == 'true'
+        run: |
+          read -ra FILTERS <<< "$INTEGRATION_BUILD_FILTERS"
+          npx turbo build "${FILTERS[@]}"
+
+      - name: Check SQL Server image pulls
+        if: steps.prereq.outputs.READY == 'true'
+        run: bash .github/scripts/integration-sql-images.sh wait
+
       - name: Create SQL Server container
         if: steps.prereq.outputs.READY == 'true'
-        # Retried, because the image pull is a hard dependency on a registry we do not control
-        # and a blip here reds `next` for everyone. Observed 2026-10-28 (run 40784682308), with
-        # nothing about the job changed and no other container-creation failure in the previous
-        # 100 runs:
-        #     Unable to find image 'mcr.microsoft.com/mssql/server:2022-latest' locally
-        #     docker: Error response from daemon: Get "https://mcr.microsoft.com/v2/":
-        #       net/http: request canceled (Client.Timeout exceeded while awaiting headers)
-        # MCR was simply unreachable for 15s. Exit 125 — the container never started, so every
-        # later step skipped and the whole tier reported failure.
-        #
-        # `docker rm -f` between attempts: a partially-created container holds the `sql` name,
-        # and without this the retry would fail on the name conflict rather than retry the pull.
+        # Retry transient container startup failures independently of the image pulls.
         run: |
           for attempt in 1 2 3; do
             if docker run --rm -d --network local-net --name sql \
@@ -1649,7 +1810,7 @@ jobs:
               sleep $((attempt * 10))
             fi
           done
-          echo "::error::Could not pull or start the SQL Server image after 3 attempts — see the docker error above."
+          echo "::error::Could not start SQL Server after 3 attempts — see the docker error above."
           exit 1
 
       - name: Wait for SQL Server to be ready
@@ -1669,27 +1830,6 @@ jobs:
       - name: Create SQL database
         if: steps.prereq.outputs.READY == 'true'
         run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
-
-      - if: steps.prereq.outputs.READY == 'true'
-        uses: ./.github/actions/mj-setup
-        with:
-          create-explorer-env: 'false'
-
-      # next's turbo build seed, PR runs only: see the same step in integration-sqlserver.
-      - name: Restore the turbo build seed from next
-        if: github.event_name == 'pull_request'
-        uses: actions/cache/restore@v6
-        with:
-          path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
-          restore-keys: |
-            turbo-v1-${{ runner.os }}-
-
-      - name: Build integration graph + CLI + MJAPI
-        if: steps.prereq.outputs.READY == 'true'
-        run: |
-          read -ra FILTERS <<< "$INTEGRATION_BUILD_FILTERS"
-          npx turbo build "${FILTERS[@]}"
 
       - name: Migrate + sync push (main and integration metadata)
         if: steps.prereq.outputs.READY == 'true'
@@ -1870,19 +2010,33 @@ jobs:
       - name: Create docker network
         run: docker network create -d bridge local-net
 
+      - name: Pull SQL Server images during setup and build
+        run: bash .github/scripts/integration-sql-images.sh start
+
+      - uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+
+      # next's turbo build seed, PR runs only: see the same step in integration-sqlserver.
+      - name: Restore the turbo build seed from next
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/cache
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
+          restore-keys: |
+            turbo-v1-${{ runner.os }}-
+
+      - name: Build integration graph + CLI + MJAPI
+        run: |
+          read -ra FILTERS <<< "$INTEGRATION_BUILD_FILTERS"
+          npx turbo build "${FILTERS[@]}"
+
+      - name: Check SQL Server image pulls
+        run: bash .github/scripts/integration-sql-images.sh wait
+
       - name: Create SQL Server container
-        # Retried, because the image pull is a hard dependency on a registry we do not control
-        # and a blip here reds `next` for everyone. Observed 2026-10-28 (run 40784682308), with
-        # nothing about the job changed and no other container-creation failure in the previous
-        # 100 runs:
-        #     Unable to find image 'mcr.microsoft.com/mssql/server:2022-latest' locally
-        #     docker: Error response from daemon: Get "https://mcr.microsoft.com/v2/":
-        #       net/http: request canceled (Client.Timeout exceeded while awaiting headers)
-        # MCR was simply unreachable for 15s. Exit 125 — the container never started, so every
-        # later step skipped and the whole tier reported failure.
-        #
-        # `docker rm -f` between attempts: a partially-created container holds the `sql` name,
-        # and without this the retry would fail on the name conflict rather than retry the pull.
+        # Retry transient container startup failures independently of the image pulls.
         run: |
           for attempt in 1 2 3; do
             if docker run --rm -d --network local-net --name sql \
@@ -1896,7 +2050,7 @@ jobs:
               sleep $((attempt * 10))
             fi
           done
-          echo "::error::Could not pull or start the SQL Server image after 3 attempts — see the docker error above."
+          echo "::error::Could not start SQL Server after 3 attempts — see the docker error above."
           exit 1
 
       - name: Wait for SQL Server to be ready
@@ -1914,25 +2068,6 @@ jobs:
 
       - name: Create SQL database
         run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
-
-      - uses: ./.github/actions/mj-setup
-        with:
-          create-explorer-env: 'false'
-
-      # next's turbo build seed, PR runs only: see the same step in integration-sqlserver.
-      - name: Restore the turbo build seed from next
-        if: github.event_name == 'pull_request'
-        uses: actions/cache/restore@v6
-        with:
-          path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
-          restore-keys: |
-            turbo-v1-${{ runner.os }}-
-
-      - name: Build integration graph + CLI + MJAPI
-        run: |
-          read -ra FILTERS <<< "$INTEGRATION_BUILD_FILTERS"
-          npx turbo build "${FILTERS[@]}"
 
       # Restore the provisioned full DB snapshot (v4, including pre-baked first-run scheduled jobs)
       # instead of running cold migrate + two sync pushes (~7.8-8.7 min). Restore-only here;
@@ -2072,19 +2207,31 @@ jobs:
       - name: Create docker network
         run: docker network create -d bridge local-net
 
+      - name: Pull SQL Server images during setup and build
+        run: bash .github/scripts/integration-sql-images.sh start
+
+      - uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+
+      # next's turbo build seed, PR runs only: see the same step in integration-sqlserver.
+      - name: Restore the turbo build seed from next
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/cache
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
+          restore-keys: |
+            turbo-v1-${{ runner.os }}-
+
+      - name: Build CLI + CodeGen graph
+        run: npx turbo build --filter=@memberjunction/cli --filter=@memberjunction/codegen-lib
+
+      - name: Check SQL Server image pulls
+        run: bash .github/scripts/integration-sql-images.sh wait
+
       - name: Create SQL Server container
-        # Retried, because the image pull is a hard dependency on a registry we do not control
-        # and a blip here reds `next` for everyone. Observed 2026-10-28 (run 40784682308), with
-        # nothing about the job changed and no other container-creation failure in the previous
-        # 100 runs:
-        #     Unable to find image 'mcr.microsoft.com/mssql/server:2022-latest' locally
-        #     docker: Error response from daemon: Get "https://mcr.microsoft.com/v2/":
-        #       net/http: request canceled (Client.Timeout exceeded while awaiting headers)
-        # MCR was simply unreachable for 15s. Exit 125 — the container never started, so every
-        # later step skipped and the whole tier reported failure.
-        #
-        # `docker rm -f` between attempts: a partially-created container holds the `sql` name,
-        # and without this the retry would fail on the name conflict rather than retry the pull.
+        # Retry transient container startup failures independently of the image pulls.
         run: |
           for attempt in 1 2 3; do
             if docker run --rm -d --network local-net --name sql \
@@ -2098,7 +2245,7 @@ jobs:
               sleep $((attempt * 10))
             fi
           done
-          echo "::error::Could not pull or start the SQL Server image after 3 attempts — see the docker error above."
+          echo "::error::Could not start SQL Server after 3 attempts — see the docker error above."
           exit 1
 
       - name: Wait for SQL Server to be ready
@@ -2116,23 +2263,6 @@ jobs:
 
       - name: Create SQL database
         run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
-
-      - uses: ./.github/actions/mj-setup
-        with:
-          create-explorer-env: 'false'
-
-      # next's turbo build seed, PR runs only: see the same step in integration-sqlserver.
-      - name: Restore the turbo build seed from next
-        if: github.event_name == 'pull_request'
-        uses: actions/cache/restore@v6
-        with:
-          path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
-          restore-keys: |
-            turbo-v1-${{ runner.os }}-
-
-      - name: Build CLI + CodeGen graph
-        run: npx turbo build --filter=@memberjunction/cli --filter=@memberjunction/codegen-lib
 
       # Restore the `base` DB snapshot (migrations + metadata/ ONLY — never metadata-optional/ or
       # ScheduledJobRun rows) instead of running cold migrate + sync push (~7.7 min). On PRs that
@@ -2309,6 +2439,29 @@ jobs:
       - name: Create docker network
         run: docker network create -d bridge local-net
 
+      - name: Pull SQL Server images during setup and build
+        run: bash .github/scripts/integration-sql-images.sh start
+
+      - uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+
+      # next's turbo build seed, PR runs only: see the same step in integration-sqlserver.
+      - name: Restore the turbo build seed from next
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/cache
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
+          restore-keys: |
+            turbo-v1-${{ runner.os }}-
+
+      - name: Build CLI + CodeGen + test framework
+        run: npx turbo build --filter=@memberjunction/cli --filter=@memberjunction/codegen-lib --filter=@memberjunction/testing-integration
+
+      - name: Check SQL Server image pulls
+        run: bash .github/scripts/integration-sql-images.sh wait
+
       - name: Create SQL Server container
         run: docker run --rm -d --network local-net --name sql -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=VeryStr0ngP@ssw0rd" -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest
 
@@ -2324,23 +2477,6 @@ jobs:
           done
           echo "SQL Server did not become ready within the timeout." >&2
           exit 1
-
-      - uses: ./.github/actions/mj-setup
-        with:
-          create-explorer-env: 'false'
-
-      # next's turbo build seed, PR runs only: see the same step in integration-sqlserver.
-      - name: Restore the turbo build seed from next
-        if: github.event_name == 'pull_request'
-        uses: actions/cache/restore@v6
-        with:
-          path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
-          restore-keys: |
-            turbo-v1-${{ runner.os }}-
-
-      - name: Build CLI + CodeGen + test framework
-        run: npx turbo build --filter=@memberjunction/cli --filter=@memberjunction/codegen-lib --filter=@memberjunction/testing-integration
 
       # The rig creates, bootstraps and drops its own database; there is no "Create SQL database"
       # step. Each CLI step's full output goes to a temp directory the rig prints at start.
@@ -2379,19 +2515,31 @@ jobs:
       - name: Create docker network
         run: docker network create -d bridge local-net
 
+      - name: Pull SQL Server images during setup and build
+        run: bash .github/scripts/integration-sql-images.sh start
+
+      - uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+
+      # next's turbo build seed, PR runs only: see the same step in integration-sqlserver.
+      - name: Restore the turbo build seed from next
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/cache
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
+          restore-keys: |
+            turbo-v1-${{ runner.os }}-
+
+      - name: Build CLI + CodeGen graph
+        run: npx turbo build --filter=@memberjunction/cli --filter=@memberjunction/codegen-lib
+
+      - name: Check SQL Server image pulls
+        run: bash .github/scripts/integration-sql-images.sh wait
+
       - name: Create SQL Server container
-        # Retried, because the image pull is a hard dependency on a registry we do not control
-        # and a blip here reds `next` for everyone. Observed 2026-10-28 (run 40784682308), with
-        # nothing about the job changed and no other container-creation failure in the previous
-        # 100 runs:
-        #     Unable to find image 'mcr.microsoft.com/mssql/server:2022-latest' locally
-        #     docker: Error response from daemon: Get "https://mcr.microsoft.com/v2/":
-        #       net/http: request canceled (Client.Timeout exceeded while awaiting headers)
-        # MCR was simply unreachable for 15s. Exit 125 — the container never started, so every
-        # later step skipped and the whole tier reported failure.
-        #
-        # `docker rm -f` between attempts: a partially-created container holds the `sql` name,
-        # and without this the retry would fail on the name conflict rather than retry the pull.
+        # Retry transient container startup failures independently of the image pulls.
         run: |
           for attempt in 1 2 3; do
             if docker run --rm -d --network local-net --name sql \
@@ -2405,7 +2553,7 @@ jobs:
               sleep $((attempt * 10))
             fi
           done
-          echo "::error::Could not pull or start the SQL Server image after 3 attempts — see the docker error above."
+          echo "::error::Could not start SQL Server after 3 attempts — see the docker error above."
           exit 1
 
       - name: Wait for SQL Server to be ready
@@ -2423,23 +2571,6 @@ jobs:
 
       - name: Create SQL database
         run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"
-
-      - uses: ./.github/actions/mj-setup
-        with:
-          create-explorer-env: 'false'
-
-      # next's turbo build seed, PR runs only: see the same step in integration-sqlserver.
-      - name: Restore the turbo build seed from next
-        if: github.event_name == 'pull_request'
-        uses: actions/cache/restore@v6
-        with:
-          path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
-          restore-keys: |
-            turbo-v1-${{ runner.os }}-
-
-      - name: Build CLI + CodeGen graph
-        run: npx turbo build --filter=@memberjunction/cli --filter=@memberjunction/codegen-lib
 
       - name: Migrate + sync push
         env:

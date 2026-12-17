@@ -8,7 +8,7 @@ import { RunView, UserInfo, IMetadataProvider, LogError } from '@memberjunction/
 import type { MJAIBridgeAgentIdentityEntity, MJAIBridgeProviderEntity } from '@memberjunction/core-entities';
 import { AIBridgeEngine, type StartBridgeSessionParams } from '@memberjunction/ai-bridge-server';
 import { CreateBridgeRealtimeSession } from '@memberjunction/ai-agents';
-import { BaseRealtimeBridge, type BridgeNativeSdkBinding } from '@memberjunction/ai-bridge-base';
+import { BaseRealtimeBridge, type BridgeConfiguration, type BridgeNativeSdkBinding } from '@memberjunction/ai-bridge-base';
 import { RealTeamsBindings, RealGraphCallsClient, PumpBackedAcsMedia, type TeamsBridge } from '@memberjunction/ai-bridge-teams';
 import type { TeamsMeetingsConfig } from '../types.js';
 import { IAgentSessionManager, DefaultAgentSessionManager } from '../sessionManager.js';
@@ -219,8 +219,8 @@ export class TeamsMeetingsService {
         return this.BuildBindSdk(graphClient);
     }
 
-    private buildSessionConfiguration(): Record<string, unknown> {
-        const config: Record<string, unknown> = {};
+    private buildSessionConfiguration(): BridgeConfiguration {
+        const config: BridgeConfiguration = {};
         if (this.config.tenantId) {
             config.TenantId = this.config.tenantId;
         }

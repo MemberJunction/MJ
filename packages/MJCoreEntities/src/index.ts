@@ -46,6 +46,15 @@ export * from './custom/ResourcePermissions/ResourcePermissionEngine';
 export * from './custom/ResourcePermissions/MJResourcePermissionEntityExtended';
 export * from './custom/ResourcePermissions/ResourceData';
 
+export * from './custom/MessagingApps/messaging-app-rules';
+export * from './custom/MessagingApps/messaging-app-input';
+export * from './custom/MessagingApps/MJMessagingAppEntityExtended';
+export * from './custom/MessagingApps/teams-publisher-details';
+export * from './custom/MessagingApps/agent-icon-rules';
+export * from './custom/MessagingApps/messaging-app-store';
+export * from './custom/MessagingApps/slack-app-manifest';
+export * from './custom/MessagingApps/slack-login';
+
 export * from './engines/component-metadata';
 export * from './engines/interactive-forms';
 export * from './engines/TypeTablesCache';
@@ -58,6 +67,7 @@ export * from './engines/RemoteOperationEngineBase';
 export * from './engines/UserInfoEngine';
 export * from './engines/UserRoutineEngine';
 export * from './engines/ApplicationSettingEngine';
+export * from './engines/MessagingAppEngine';
 export * from './engines/UserViewEngine';
 export * from './engines/FileStorageEngine';
 export * from './engines/MCPEngine';
