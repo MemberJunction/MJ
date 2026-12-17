@@ -1783,11 +1783,40 @@ import {
     WorkflowValidateServerOperation,
 } from '@memberjunction/task-graph';
 
-// @memberjunction/messaging-adapters (3 classes)
+// @memberjunction/messaging-adapters (32 classes)
 import {
+    AudioArtifactPreviewer,
+    BinaryArtifactPreviewer,
+    CodeArtifactFileExporter,
+    CodeArtifactPreviewer,
+    ComponentArtifactFileExporter,
+    CsvArtifactPreviewer,
+    DataArtifactFileExporter,
+    DataArtifactPreviewer,
+    DocxArtifactPreviewer,
     EmailUtilityMailboxExtension,
+    HtmlArtifactFileExporter,
+    HtmlArtifactPreviewer,
+    ImageArtifactPreviewer,
+    JsonArtifactFileExporter,
+    JsonArtifactPreviewer,
+    MLExperimentResultsArtifactPreviewer,
+    MarkdownArtifactFileExporter,
+    MarkdownArtifactPreviewer,
+    PdfArtifactPreviewer,
+    PlainTextArtifactPreviewer,
     SlackMessagingExtension,
+    SlideDeckArtifactFileExporter,
+    SlideDeckArtifactPreviewer,
+    SpreadsheetArtifactFileExporter,
+    SpreadsheetArtifactPreviewer,
+    StoredFileArtifactFileExporter,
+    SvgArtifactFileExporter,
+    SvgArtifactPreviewer,
     TeamsMessagingExtension,
+    VideoArtifactPreviewer,
+    VideoProductionArtifactPreviewer,
+    WhiteboardArtifactPreviewer,
 } from '@memberjunction/messaging-adapters';
 
 // @memberjunction/scheduling-engine (16 classes)
@@ -3753,9 +3782,38 @@ const CLASS_REGISTRATIONS_6: any[] = [
     WorkflowDraftServerOperation,
     WorkflowSaveServerOperation,
     WorkflowValidateServerOperation,
+    AudioArtifactPreviewer,
+    BinaryArtifactPreviewer,
+    CodeArtifactFileExporter,
+    CodeArtifactPreviewer,
+    ComponentArtifactFileExporter,
+    CsvArtifactPreviewer,
+    DataArtifactFileExporter,
+    DataArtifactPreviewer,
+    DocxArtifactPreviewer,
     EmailUtilityMailboxExtension,
+    HtmlArtifactFileExporter,
+    HtmlArtifactPreviewer,
+    ImageArtifactPreviewer,
+    JsonArtifactFileExporter,
+    JsonArtifactPreviewer,
+    MLExperimentResultsArtifactPreviewer,
+    MarkdownArtifactFileExporter,
+    MarkdownArtifactPreviewer,
+    PdfArtifactPreviewer,
+    PlainTextArtifactPreviewer,
     SlackMessagingExtension,
+    SlideDeckArtifactFileExporter,
+    SlideDeckArtifactPreviewer,
+    SpreadsheetArtifactFileExporter,
+    SpreadsheetArtifactPreviewer,
+    StoredFileArtifactFileExporter,
+    SvgArtifactFileExporter,
+    SvgArtifactPreviewer,
     TeamsMessagingExtension,
+    VideoArtifactPreviewer,
+    VideoProductionArtifactPreviewer,
+    WhiteboardArtifactPreviewer,
     ActionLogRetentionScheduledJobDriver,
     ActionScheduledJobDriver,
     AgentRunSweepScheduledJobDriver,
@@ -3836,6 +3894,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJContentSourceTypeEntityServer,
     MJConversationArtifactEntityServer,
     MJConversationBranchEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     MJConversationDetailArtifactEntityServer,
     MJConversationDetailAttachmentEntityServer,
     MJConversationDetailEntityServer,
@@ -3865,10 +3927,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJGraphExtractionEvaluationRunEntityServer,
     MJGraphLinkEntityServer,
     MJGraphMetricTriggerEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     MJGraphMetricTriggerEventEntityServer,
     MJGraphPermissionEntityServer,
     MJGraphScorecardMeasureEntityServer,
@@ -4040,6 +4098,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     BulkUpdateListItemStatusAction,
     BusinessDaysCalculatorAction,
     CSVParserAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     CalculateExpressionAction,
     CancelAgentWakeAction,
     CensusDataLookupAction,
@@ -4069,10 +4131,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     CreateSVGNetworkAction,
     CreateSVGSketchDiagramAction,
     CreateSVGWordCloudAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     CreateUserAction_core_actions,
     CreateUserViewAction,
     Create_Conversation_Record_Action,
@@ -4244,6 +4302,10 @@ const CLASS_REGISTRATIONS_8: any[] = [
     TestMCPConnectionAction,
     TestRuntimeActionAction,
     TextAnalyzerAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     TriggerAgentWakeAction,
     URLLinkValidatorAction,
     URLMetadataExtractorAction,
@@ -4273,10 +4335,6 @@ const CLASS_REGISTRATIONS_8: any[] = [
     MJWorkQueueSubscriptionEntityServer,
     MJWorkQueueTopicEntityServer,
     MJWorkQueueTransportEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     WorkQueueDiscardDeliveryServerOperation,
     WorkQueueGetBacklogServerOperation,
     WorkQueueGetSubscriptionStatsServerOperation,
@@ -4354,7 +4412,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1857;
+export const CLASS_REGISTRATIONS_COUNT = 1886;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
