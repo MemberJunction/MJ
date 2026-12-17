@@ -1,0 +1,686 @@
+/**
+ * @fileoverview Strict TypeScript types and Zod validation schema for
+ * `native-brand-app.v1.schema.json` (`brand-app.config.json`) white-label native app configs.
+ *
+ * All JSON schema property names match the canonical `brand-app.config.json` v1 contract
+ * (Section 9.2 of the Cross-Platform Native v1 Architecture Plan).
+ *
+ * @module @memberjunction/native-brand-builder
+ */
+
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { z } from 'zod';
+
+/** Official JSON Schema ID for `brand-app.config.json` v1 documents. */
+export const NATIVE_BRAND_SCHEMA_ID = 'https://memberjunction.org/schemas/native-brand-app.v1.json';
+
+/** Stamped output schema version written to `brand-stamped.json`. */
+export const NATIVE_BRAND_STAMP_SCHEMA_VERSION = '1.0' as const;
+
+/** Target platform selector for `mj-native-brand stamp`. */
+export type BrandStampTarget = 'mobile' | 'desktop' | 'all';
+
+/** 3-tier distribution model per ADR-5. */
+export type NativeBrandDistributionTier = 'container' | 'abm-private' | 'client-store';
+
+/** Pre-auth identity provider discovery strategy. */
+export type NativeBrandAuthDiscoveryMode = 'catalog' | 'static' | 'manual';
+
+/** Supported top-level navigation tabs for MobileApp / DesktopApp. */
+export type NativeBrandCapabilityTab =
+    | 'home'
+    | 'chats'
+    | 'apps'
+    | 'you'
+    | 'dashboards'
+    | 'explorer'
+    | 'artifacts';
+
+const HEX_COLOR_REGEX = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+const BRAND_SLUG_REGEX = /^(?:[a-z0-9][a-z0-9-]{1,62}[a-z0-9]|[a-z0-9]{2})$/;
+const URL_SCHEME_REGEX = /^[a-z][a-z0-9+.-]{1,63}$/;
+const IOS_BUNDLE_ID_REGEX = /^[a-zA-Z][a-zA-Z0-9-]*(?:\.[a-zA-Z][a-zA-Z0-9-]*)+$/;
+const ANDROID_PACKAGE_REGEX = /^[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*)+$/;
+const DESKTOP_APP_ID_REGEX = /^[a-zA-Z][a-zA-Z0-9_-]*(?:\.[a-zA-Z][a-zA-Z0-9_-]*)+$/;
+const EXECUTABLE_NAME_REGEX = /^[a-z0-9][a-z0-9-]{1,62}$/;
+const APPLE_TEAM_ID_REGEX = /^[A-Z0-9]{10}$/;
+const APP_STORE_ID_REGEX = /^[0-9]{5,20}$/;
+const CHANNEL_NAME_REGEX = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const NPM_PACKAGE_NAME_REGEX = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
+const ROUTE_PATH_REGEX = /^[a-z0-9][a-z0-9/_-]*$/;
+const HOSTNAME_REGEX = /^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
+const SAFE_LOGO_URL_REGEX = /^(?:https?:\/\/|\/|data:image\/(?:png|jpeg|webp|svg\+xml);)/i;
+
+const MAX_BORDER_RADIUS_PX = 64; // Matches ThemeEngine's upper border-radius token clamp (64px / 4rem)
+
+/** API endpoint and pre-auth discovery settings. */
+export interface NativeBrandApiConfig {
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    defaultServerUrl: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    allowServerSwitching: boolean;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    authDiscoveryMode: NativeBrandAuthDiscoveryMode;
+}
+
+/** iOS native bundle and store identity. */
+export interface NativeBrandIosIdentity {
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    bundleIdentifier: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    appleTeamId?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    appStoreId?: string;
+}
+
+/** Android native package identity. */
+export interface NativeBrandAndroidIdentity {
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    package: string;
+}
+
+/** Electron desktop installer and OS identity. */
+export interface NativeBrandDesktopIdentity {
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    appId: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    productName: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    executableName?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    linuxDesktopName?: string;
+}
+
+/** Cross-platform bundle, deep-link scheme, and Universal/App Link domain identity. */
+export interface NativeBrandIdentityConfig {
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    urlScheme: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    associatedDomains: string[];
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    ios: NativeBrandIosIdentity;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    android: NativeBrandAndroidIdentity;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    desktop: NativeBrandDesktopIdentity;
+}
+
+/** Optional synced brand logo URLs from `MJ: Brand Kits` or `GET /auth/login-screen`. */
+export interface NativeBrandLogoUrls {
+    // case-violation-ok-legacy-back-compat: mirrors ThemeLogos camelCase keys from @memberjunction/theme-engine
+    lightMarkURL?: string;
+    // case-violation-ok-legacy-back-compat: mirrors ThemeLogos camelCase keys from @memberjunction/theme-engine
+    darkMarkURL?: string;
+    // case-violation-ok-legacy-back-compat: mirrors ThemeLogos camelCase keys from @memberjunction/theme-engine
+    wordmarkURL?: string;
+    // case-violation-ok-legacy-back-compat: mirrors ThemeLogos camelCase keys from @memberjunction/theme-engine
+    monochromeURL?: string;
+}
+
+/** Source icon, splash, and tray template asset paths. */
+export interface NativeBrandAssetsConfig {
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    iconSourceSvgOrPng: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    adaptiveForeground?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    splashBackgroundColor: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    trayTemplateIcon?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    logos?: NativeBrandLogoUrls;
+}
+
+/** Build-time fallback theme seeds used before runtime `/auth/login-screen` hydration completes. */
+export interface NativeBrandThemeFallbackConfig {
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    primary: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    accent?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    tertiary?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    neutralChroma?: number;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    radius?: number;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    fontFamily?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    fontFamilyMono?: string;
+}
+
+/** Future v1.1 wearable & automotive flags preserved cleanly in schema. */
+export interface NativeBrandWearablesConfig {
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    watchOS?: boolean;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    wearOS?: boolean;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    carPlay?: boolean;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    androidAuto?: boolean;
+}
+
+/** Feature capability toggles stamped into native shells. */
+export interface NativeBrandCapabilitiesConfig {
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    tabs: NativeBrandCapabilityTab[];
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    desktopControlEnabled: boolean;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    realtimeVoiceEnabled: boolean;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    wearables?: NativeBrandWearablesConfig;
+}
+
+/** OTA and binary self-update channel & feed configuration (ADR-4). */
+export interface NativeBrandUpdatesConfig {
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    mobileChannel: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    mobileUpdateUrl?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    easProjectId?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    desktopFeedUrl?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    desktopChannel?: string;
+}
+
+/** Optional compiled Angular L3 OpenApp package included in branded DesktopApp builds. */
+export interface NativeBrandOpenAppConfig {
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    packageName: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    moduleName?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    displayName?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    routePath?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    enabled?: boolean;
+}
+
+/** Top-level declarative `brand-app.config.json` v1 configuration contract. */
+export interface NativeBrandAppConfig {
+    // case-violation-ok-legacy-back-compat: canonical JSON Schema $schema pointer
+    $schema?: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    slug: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    displayName: string;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    brandKitId?: string | null;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    distributionTier: NativeBrandDistributionTier;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    api: NativeBrandApiConfig;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    identity: NativeBrandIdentityConfig;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    assets: NativeBrandAssetsConfig;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    themeFallback: NativeBrandThemeFallbackConfig;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    capabilities: NativeBrandCapabilitiesConfig;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    updates: NativeBrandUpdatesConfig;
+    // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
+    openApps?: NativeBrandOpenAppConfig[];
+}
+
+/** Generated mobile icon/splash asset paths produced by `mj-native-brand stamp`. */
+export interface StampedMobileAssets {
+    // case-violation-ok-legacy-back-compat: stamped JSON manifest consumed by MobileApp/app.config.ts
+    iconPath: string;
+    // case-violation-ok-legacy-back-compat: stamped JSON manifest consumed by MobileApp/app.config.ts
+    adaptiveIconPath: string;
+    // case-violation-ok-legacy-back-compat: stamped JSON manifest consumed by MobileApp/app.config.ts
+    splashIconPath: string;
+    // case-violation-ok-legacy-back-compat: stamped JSON manifest consumed by MobileApp/app.config.ts
+    notificationIconPath: string;
+    // case-violation-ok-legacy-back-compat: stamped JSON manifest consumed by MobileApp/app.config.ts
+    faviconPath: string;
+    // case-violation-ok-legacy-back-compat: stamped JSON manifest consumed by MobileApp/app.config.ts
+    splashBackgroundColor: string;
+}
+
+/** Generated desktop icon/tray asset paths produced by `mj-native-brand stamp`. */
+export interface StampedDesktopAssets {
+    // case-violation-ok-legacy-back-compat: stamped JSON manifest consumed by DesktopApp/electron-builder.config.mjs
+    buildResourcesDir: string;
+    // case-violation-ok-legacy-back-compat: stamped JSON manifest consumed by DesktopApp/electron-builder.config.mjs
+    icnsPath: string;
+    // case-violation-ok-legacy-back-compat: stamped JSON manifest consumed by DesktopApp/electron-builder.config.mjs
+    icoPath: string;
+    // case-violation-ok-legacy-back-compat: stamped JSON manifest consumed by DesktopApp/electron-builder.config.mjs
+    pngPath: string;
+    // case-violation-ok-legacy-back-compat: stamped JSON manifest consumed by DesktopApp/electron-builder.config.mjs
+    linuxIconsDir: string;
+    // case-violation-ok-legacy-back-compat: stamped JSON manifest consumed by DesktopApp/electron-builder.config.mjs
+    trayDir: string;
+    // case-violation-ok-legacy-back-compat: stamped JSON manifest consumed by DesktopApp/electron-builder.config.mjs
+    trayIconPath: string;
+    // case-violation-ok-legacy-back-compat: stamped JSON manifest consumed by DesktopApp/electron-builder.config.mjs
+    trayTemplatePath: string;
+    // case-violation-ok-legacy-back-compat: stamped JSON manifest consumed by DesktopApp/electron-builder.config.mjs
+    trayTemplate2xPath: string;
+}
+
+/** Generated Desktop OpenApp L3 manifest emitted to `desktop/open-apps-manifest.json`. */
+export interface DesktopOpenAppsManifest {
+    // case-violation-ok-legacy-back-compat: serialized JSON manifest served over app://mj-shell/open-apps-manifest.json
+    schemaVersion: typeof NATIVE_BRAND_STAMP_SCHEMA_VERSION;
+    // case-violation-ok-legacy-back-compat: serialized JSON manifest served over app://mj-shell/open-apps-manifest.json
+    brandSlug: string;
+    // case-violation-ok-legacy-back-compat: serialized JSON manifest served over app://mj-shell/open-apps-manifest.json
+    openApps: Array<{
+        // case-violation-ok-legacy-back-compat: serialized JSON manifest entry
+        packageName: string;
+        // case-violation-ok-legacy-back-compat: serialized JSON manifest entry
+        moduleName: string | null;
+        // case-violation-ok-legacy-back-compat: serialized JSON manifest entry
+        displayName: string;
+        // case-violation-ok-legacy-back-compat: serialized JSON manifest entry
+        routePath: string;
+        // case-violation-ok-legacy-back-compat: serialized JSON manifest entry
+        enabled: boolean;
+    }>;
+}
+
+/**
+ * Strictly public, zero-secret runtime brand fallback payload exposed to the Desktop renderer
+ * via `app://mj-shell/brand-config.json` (and embedded in MobileApp `extra.mjBrand`).
+ * Never includes signing certificates, Apple Team IDs, API tokens, or local host filesystem paths.
+ */
+export interface DesktopSafeRuntimeBrandConfig {
+    // case-violation-ok-legacy-back-compat: serialized runtime JSON payload for app://mj-shell/brand-config.json
+    schemaVersion: typeof NATIVE_BRAND_STAMP_SCHEMA_VERSION;
+    // case-violation-ok-legacy-back-compat: serialized runtime JSON payload for app://mj-shell/brand-config.json
+    slug: string;
+    // case-violation-ok-legacy-back-compat: serialized runtime JSON payload for app://mj-shell/brand-config.json
+    displayName: string;
+    // case-violation-ok-legacy-back-compat: serialized runtime JSON payload for app://mj-shell/brand-config.json
+    productName: string;
+    // case-violation-ok-legacy-back-compat: serialized runtime JSON payload for app://mj-shell/brand-config.json
+    brandKitId: string | null;
+    // case-violation-ok-legacy-back-compat: serialized runtime JSON payload for app://mj-shell/brand-config.json
+    distributionTier: NativeBrandDistributionTier;
+    // case-violation-ok-legacy-back-compat: serialized runtime JSON payload for app://mj-shell/brand-config.json
+    api: NativeBrandApiConfig;
+    // case-violation-ok-legacy-back-compat: serialized runtime JSON payload for app://mj-shell/brand-config.json
+    identity: {
+        // case-violation-ok-legacy-back-compat: serialized runtime JSON payload
+        urlScheme: string;
+        // case-violation-ok-legacy-back-compat: serialized runtime JSON payload
+        associatedDomains: string[];
+    };
+    // case-violation-ok-legacy-back-compat: serialized runtime JSON payload for app://mj-shell/brand-config.json
+    themeFallback: NativeBrandThemeFallbackConfig;
+    // case-violation-ok-legacy-back-compat: serialized runtime JSON payload for app://mj-shell/brand-config.json
+    logos: NativeBrandLogoUrls;
+    // case-violation-ok-legacy-back-compat: serialized runtime JSON payload for app://mj-shell/brand-config.json
+    capabilities: NativeBrandCapabilitiesConfig;
+    // case-violation-ok-legacy-back-compat: serialized runtime JSON payload for app://mj-shell/brand-config.json
+    openApps: DesktopOpenAppsManifest['openApps'];
+}
+
+/** Resolved `brand-stamped.json` artifact consumed by `MobileApp/app.config.ts` and `DesktopApp/electron-builder.config.mjs`. */
+export interface StampedNativeBrandConfig {
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
+    schemaVersion: typeof NATIVE_BRAND_STAMP_SCHEMA_VERSION;
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
+    target: BrandStampTarget;
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
+    slug: string;
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
+    displayName: string;
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
+    brandKitId: string | null;
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
+    distributionTier: NativeBrandDistributionTier;
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
+    api: NativeBrandApiConfig;
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
+    identity: NativeBrandIdentityConfig;
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
+    themeFallback: NativeBrandThemeFallbackConfig;
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
+    capabilities: NativeBrandCapabilitiesConfig;
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
+    updates: NativeBrandUpdatesConfig;
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
+    logos: NativeBrandLogoUrls;
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
+    openApps: DesktopOpenAppsManifest['openApps'];
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
+    assets: {
+        // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract
+        splashBackgroundColor: string;
+        // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract
+        mobile?: StampedMobileAssets;
+        // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract
+        desktop?: StampedDesktopAssets;
+    };
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
+    themeCssPath: string;
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
+    desktopRuntimeConfigPath?: string;
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
+    openAppsManifestPath?: string;
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
+    openAppsRegistrationsPath?: string;
+    // case-violation-ok-legacy-back-compat: serialized brand-stamped.json contract consumed by Expo & electron-builder
+    desktopRuntimeConfig: DesktopSafeRuntimeBrandConfig;
+}
+
+function isValidHttpUrl(raw: string): boolean {
+    try {
+        const parsed = new URL(raw);
+        return (parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.hostname.length > 0;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Normalizes an associated domain entry by stripping an optional `applinks:` prefix and lowercasing,
+ * while strictly validating RFC 1035 hostname syntax.
+ */
+export function NormalizeAssociatedDomain(raw: string): string {
+    const trimmed = raw.trim().toLowerCase().replace(/^applinks:/, '');
+    if (!HOSTNAME_REGEX.test(trimmed)) {
+        throw new Error(
+            `Invalid associated domain "${raw}". Expected a valid DNS hostname (e.g. "app.acme-assoc.org").`
+        );
+    }
+    return trimmed;
+}
+
+/**
+ * Validates that an asset path string is non-empty, contains no NUL bytes, and has a supported
+ * image extension (`.svg` or `.png`).
+ */
+export function ValidateBrandAssetPath(raw: string, fieldName: string): string {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || trimmed.includes('\0')) {
+        throw new Error(`${fieldName} must be a non-empty file path without null bytes.`);
+    }
+    const ext = path.extname(trimmed).toLowerCase();
+    if (ext !== '.svg' && ext !== '.png') {
+        throw new Error(`${fieldName} ("${trimmed}") must point to an .svg or .png file.`);
+    }
+    return trimmed;
+}
+
+const HttpUrlSchema = z
+    .string()
+    .trim()
+    .refine(isValidHttpUrl, 'Must be a valid http:// or https:// URL');
+
+const OptionalHttpUrlSchema = z.preprocess(
+    (val) => (val === null || (typeof val === 'string' && val.trim() === '') ? undefined : val),
+    HttpUrlSchema.optional()
+);
+
+const HexColorSchema = z
+    .string()
+    .trim()
+    .regex(HEX_COLOR_REGEX, 'Must be a valid hex color (#RGB or #RRGGBB)');
+
+const SafeLogoUrlSchema = z
+    .string()
+    .trim()
+    .refine((val) => SAFE_LOGO_URL_REGEX.test(val), 'Logo URL must be http(s)://, root-relative /, or a safe image data URI');
+
+const AssociatedDomainSchema = z.string().transform((val, ctx) => {
+    try {
+        return NormalizeAssociatedDomain(val);
+    } catch (err) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: err instanceof Error ? err.message : String(err),
+        });
+        return z.NEVER;
+    }
+});
+
+function createAssetPathSchema(fieldName: string): z.ZodEffects<z.ZodString, string, string> {
+    return z.string().transform((val, ctx) => {
+        try {
+            return ValidateBrandAssetPath(val, fieldName);
+        } catch (err) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                message: err instanceof Error ? err.message : String(err),
+            });
+            return z.NEVER;
+        }
+    });
+}
+
+/** Zod schema for an optional compiled Angular L3 OpenApp entry. */
+export const NativeBrandOpenAppSchema = z
+    .object({
+        packageName: z
+            .string()
+            .trim()
+            .regex(NPM_PACKAGE_NAME_REGEX, 'openApps[].packageName must be a valid npm package name'),
+        moduleName: z.string().trim().min(1).max(120).optional(),
+        displayName: z.string().trim().min(1).max(80).optional(),
+        routePath: z
+            .string()
+            .trim()
+            .regex(ROUTE_PATH_REGEX, 'openApps[].routePath must be a lowercase URL path segment')
+            .optional(),
+        enabled: z.boolean().optional(),
+    })
+    .strict();
+
+/** Canonical Zod schema validating `brand-app.config.json` v1 payloads. */
+export const NativeBrandAppConfigSchema = z
+    .object({
+        $schema: z.string().trim().min(1).optional(),
+        slug: z
+            .string()
+            .trim()
+            .min(2)
+            .max(64)
+            .regex(BRAND_SLUG_REGEX, 'slug must be lowercase alphanumeric with internal hyphens (2-64 chars)'),
+        displayName: z.string().trim().min(2).max(80),
+        brandKitId: z.string().trim().min(1).max(128).nullable().optional(),
+        distributionTier: z.enum(['container', 'abm-private', 'client-store']).default('client-store'),
+        api: z
+            .object({
+                defaultServerUrl: HttpUrlSchema,
+                allowServerSwitching: z.boolean(),
+                authDiscoveryMode: z.enum(['catalog', 'static', 'manual']),
+            })
+            .strict(),
+        identity: z
+            .object({
+                urlScheme: z
+                    .string()
+                    .trim()
+                    .toLowerCase()
+                    .regex(URL_SCHEME_REGEX, 'identity.urlScheme must be a valid lowercase RFC 3986 scheme'),
+                associatedDomains: z.array(AssociatedDomainSchema),
+                ios: z
+                    .object({
+                        bundleIdentifier: z
+                            .string()
+                            .trim()
+                            .regex(IOS_BUNDLE_ID_REGEX, 'identity.ios.bundleIdentifier must be reverse-DNS'),
+                        appleTeamId: z
+                            .string()
+                            .trim()
+                            .regex(APPLE_TEAM_ID_REGEX, 'identity.ios.appleTeamId must be a 10-char alphanumeric Team ID')
+                            .optional(),
+                        appStoreId: z
+                            .string()
+                            .trim()
+                            .regex(APP_STORE_ID_REGEX, 'identity.ios.appStoreId must be numeric (5-20 digits)')
+                            .optional(),
+                    })
+                    .strict(),
+                android: z
+                    .object({
+                        package: z
+                            .string()
+                            .trim()
+                            .regex(ANDROID_PACKAGE_REGEX, 'identity.android.package must be reverse-DNS'),
+                    })
+                    .strict(),
+                desktop: z
+                    .object({
+                        appId: z
+                            .string()
+                            .trim()
+                            .regex(DESKTOP_APP_ID_REGEX, 'identity.desktop.appId must be reverse-DNS'),
+                        productName: z.string().trim().min(2).max(80),
+                        executableName: z
+                            .string()
+                            .trim()
+                            .regex(EXECUTABLE_NAME_REGEX, 'identity.desktop.executableName must be lowercase kebab-case')
+                            .optional(),
+                        linuxDesktopName: z.string().trim().min(2).max(80).optional(),
+                    })
+                    .strict(),
+            })
+            .strict(),
+        assets: z
+            .object({
+                iconSourceSvgOrPng: createAssetPathSchema('assets.iconSourceSvgOrPng'),
+                adaptiveForeground: createAssetPathSchema('assets.adaptiveForeground').optional(),
+                splashBackgroundColor: HexColorSchema,
+                trayTemplateIcon: createAssetPathSchema('assets.trayTemplateIcon').optional(),
+                logos: z
+                    .object({
+                        lightMarkURL: SafeLogoUrlSchema.optional(),
+                        darkMarkURL: SafeLogoUrlSchema.optional(),
+                        wordmarkURL: SafeLogoUrlSchema.optional(),
+                        monochromeURL: SafeLogoUrlSchema.optional(),
+                    })
+                    .strict()
+                    .optional(),
+            })
+            .strict(),
+        themeFallback: z
+            .object({
+                primary: HexColorSchema,
+                accent: HexColorSchema.optional(),
+                tertiary: HexColorSchema.optional(),
+                neutralChroma: z.number().finite().min(0).max(1).optional(),
+                radius: z.number().finite().min(0).max(MAX_BORDER_RADIUS_PX).optional(),
+                fontFamily: z.string().trim().min(1).max(200).optional(),
+                fontFamilyMono: z.string().trim().min(1).max(200).optional(),
+            })
+            .strict(),
+        capabilities: z
+            .object({
+                tabs: z
+                    .array(z.enum(['home', 'chats', 'apps', 'you', 'dashboards', 'explorer', 'artifacts']))
+                    .min(1, 'capabilities.tabs must contain at least one tab'),
+                desktopControlEnabled: z.boolean(),
+                realtimeVoiceEnabled: z.boolean(),
+                wearables: z
+                    .object({
+                        watchOS: z.boolean().optional(),
+                        wearOS: z.boolean().optional(),
+                        carPlay: z.boolean().optional(),
+                        androidAuto: z.boolean().optional(),
+                    })
+                    .strict()
+                    .optional(),
+            })
+            .strict(),
+        updates: z
+            .object({
+                mobileChannel: z
+                    .string()
+                    .trim()
+                    .regex(CHANNEL_NAME_REGEX, 'updates.mobileChannel must be a valid channel slug'),
+                mobileUpdateUrl: OptionalHttpUrlSchema,
+                easProjectId: z.string().trim().min(1).max(128).optional(),
+                desktopFeedUrl: OptionalHttpUrlSchema,
+                desktopChannel: z
+                    .string()
+                    .trim()
+                    .regex(CHANNEL_NAME_REGEX, 'updates.desktopChannel must be a valid channel slug')
+                    .optional(),
+            })
+            .strict(),
+        openApps: z.array(NativeBrandOpenAppSchema).optional(),
+    })
+    .strict();
+
+/** Structured result returned by {@link ValidateNativeBrandConfigSafe}. */
+export interface BrandConfigValidationResult {
+    readonly Valid: boolean;
+    readonly Config: NativeBrandAppConfig | null;
+    readonly Errors: readonly string[];
+}
+
+/**
+ * Strictly validates an unknown JSON value against {@link NativeBrandAppConfigSchema},
+ * throwing a descriptive error listing every failing path when invalid.
+ */
+export function ValidateNativeBrandConfig(input: unknown): NativeBrandAppConfig {
+    const result = NativeBrandAppConfigSchema.safeParse(input);
+    if (!result.success) {
+        const formatted = result.error.issues
+            .map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`)
+            .join('; ');
+        throw new Error(`Invalid native brand app config: ${formatted}`);
+    }
+    return result.data;
+}
+
+/**
+ * Non-throwing counterpart to {@link ValidateNativeBrandConfig} returning structured errors
+ * suitable for CLI diagnostics and `--json` reports.
+ */
+export function ValidateNativeBrandConfigSafe(input: unknown): BrandConfigValidationResult {
+    const result = NativeBrandAppConfigSchema.safeParse(input);
+    if (!result.success) {
+        return {
+            Valid: false,
+            Config: null,
+            Errors: result.error.issues.map(
+                (issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`
+            ),
+        };
+    }
+    return {
+        Valid: true,
+        Config: result.data,
+        Errors: [],
+    };
+}
+
+/**
+ * Reads, parses, and validates a `brand-app.config.json` file from disk.
+ */
+export function LoadNativeBrandConfigFromFile(configPath: string): {
+    readonly ConfigPath: string;
+    readonly ConfigDir: string;
+    readonly Config: NativeBrandAppConfig;
+} {
+    const resolvedPath = path.resolve(configPath);
+    if (!fs.existsSync(resolvedPath)) {
+        throw new Error(`Brand config file not found: ${resolvedPath}`);
+    }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(fs.readFileSync(resolvedPath, 'utf8'));
+    } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        throw new Error(`Failed to parse JSON in "${resolvedPath}": ${msg}`);
+    }
+    return {
+        ConfigPath: resolvedPath,
+        ConfigDir: path.dirname(resolvedPath),
+        Config: ValidateNativeBrandConfig(parsed),
+    };
+}

@@ -1,0 +1,346 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://memberjunction.org/schemas/native-brand-app.v1.json",
+  "title": "MemberJunction Native Brand App Configuration (v1)",
+  "description": "Declarative white-label configuration for stamping MemberJunction MobileApp (Expo/React Native) and DesktopApp (Electron) builds without editing MJ Core.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "slug",
+    "displayName",
+    "api",
+    "identity",
+    "assets",
+    "themeFallback",
+    "capabilities",
+    "updates"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional JSON Schema reference URL."
+    },
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$|^[a-z0-9]{2}$",
+      "minLength": 2,
+      "maxLength": 64,
+      "description": "Lowercase alphanumeric URL-safe brand identifier (used for Expo slug, executable defaults, and output directories)."
+    },
+    "displayName": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 80,
+      "description": "Human-readable branded application display name."
+    },
+    "brandKitId": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Optional MJ: Brand Kits UUID or lookup key used by mj-native-brand sync-brand-kit."
+    },
+    "distributionTier": {
+      "type": "string",
+      "enum": ["container", "abm-private", "client-store"],
+      "default": "client-store",
+      "description": "3-tier distribution model per ADR-5: container (multi-tenant MJ app), abm-private (ABM Custom / Managed Play Private), or client-store (client-owned App Store / Google Play)."
+    },
+    "api": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["defaultServerUrl", "allowServerSwitching", "authDiscoveryMode"],
+      "properties": {
+        "defaultServerUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://.+",
+          "description": "Default MJAPI base URL or GraphQL endpoint URL."
+        },
+        "allowServerSwitching": {
+          "type": "boolean",
+          "description": "Whether end users may switch API servers in the UI."
+        },
+        "authDiscoveryMode": {
+          "type": "string",
+          "enum": ["catalog", "static", "manual"],
+          "description": "Pre-auth provider discovery strategy (catalog = GET /auth/providers + /auth/login-screen)."
+        }
+      }
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["urlScheme", "associatedDomains", "ios", "android", "desktop"],
+      "properties": {
+        "urlScheme": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9+.-]{1,63}$",
+          "description": "Custom deep-link URL scheme (e.g. 'acmemembers' -> acmemembers://)."
+        },
+        "associatedDomains": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 253
+          },
+          "description": "Universal Links (iOS) and App Links (Android) hostnames."
+        },
+        "ios": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["bundleIdentifier"],
+          "properties": {
+            "bundleIdentifier": {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9-]*(\\.[a-zA-Z][a-zA-Z0-9-]*)+$",
+              "description": "Reverse-DNS iOS CFBundleIdentifier."
+            },
+            "appleTeamId": {
+              "type": "string",
+              "pattern": "^[A-Z0-9]{10}$",
+              "description": "Optional 10-character Apple Developer Team ID."
+            },
+            "appStoreId": {
+              "type": "string",
+              "pattern": "^[0-9]{5,20}$",
+              "description": "Optional Apple App Store numeric application ID."
+            }
+          }
+        },
+        "android": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["package"],
+          "properties": {
+            "package": {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$",
+              "description": "Reverse-DNS Android applicationId / package name."
+            }
+          }
+        },
+        "desktop": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["appId", "productName"],
+          "properties": {
+            "appId": {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*(\\.[a-zA-Z][a-zA-Z0-9_-]*)+$",
+              "description": "Reverse-DNS electron-builder appId."
+            },
+            "productName": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 80,
+              "description": "Desktop installer and application product name."
+            },
+            "executableName": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{1,62}$",
+              "description": "Optional Linux executable binary name (defaults to slug)."
+            },
+            "linuxDesktopName": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 80,
+              "description": "Optional Linux freedesktop menu entry Name (defaults to productName)."
+            }
+          }
+        }
+      }
+    },
+    "assets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["iconSourceSvgOrPng", "splashBackgroundColor"],
+      "properties": {
+        "iconSourceSvgOrPng": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Relative path to a square SVG or PNG source icon (recommended >= 1024x1024)."
+        },
+        "adaptiveForeground": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional relative path to an SVG or PNG foreground layer for Android adaptive icons."
+        },
+        "splashBackgroundColor": {
+          "type": "string",
+          "pattern": "^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$",
+          "description": "Hex background color for mobile splash screens."
+        },
+        "trayTemplateIcon": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional relative path to a monochrome SVG or PNG macOS/desktop tray template icon."
+        },
+        "logos": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional synced logo URLs from MJ: Brand Kits or GET /auth/login-screen.",
+          "properties": {
+            "lightMarkURL": { "type": "string" },
+            "darkMarkURL": { "type": "string" },
+            "wordmarkURL": { "type": "string" },
+            "monochromeURL": { "type": "string" }
+          }
+        }
+      }
+    },
+    "themeFallback": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["primary"],
+      "properties": {
+        "primary": {
+          "type": "string",
+          "pattern": "^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$",
+          "description": "Primary brand seed hex color (#RGB or #RRGGBB)."
+        },
+        "accent": {
+          "type": "string",
+          "pattern": "^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$",
+          "description": "Optional accent brand seed hex color."
+        },
+        "tertiary": {
+          "type": "string",
+          "pattern": "^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$",
+          "description": "Optional tertiary brand seed hex color."
+        },
+        "neutralChroma": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Optional OKLCH neutral chroma tint (0..1)."
+        },
+        "radius": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 64,
+          "description": "Optional base border radius in pixels (0..64)."
+        },
+        "fontFamily": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Optional body font stack fallback."
+        },
+        "fontFamilyMono": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Optional monospace font stack fallback."
+        }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tabs", "desktopControlEnabled", "realtimeVoiceEnabled"],
+      "properties": {
+        "tabs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": ["home", "chats", "apps", "you", "dashboards", "explorer", "artifacts"]
+          },
+          "description": "Enabled top-level navigation tabs."
+        },
+        "desktopControlEnabled": {
+          "type": "boolean",
+          "description": "Whether opt-in OS desktop control is enabled for this brand build."
+        },
+        "realtimeVoiceEnabled": {
+          "type": "boolean",
+          "description": "Whether LiveKit realtime voice/video calls are enabled."
+        },
+        "wearables": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "watchOS": { "type": "boolean" },
+            "wearOS": { "type": "boolean" },
+            "carPlay": { "type": "boolean" },
+            "androidAuto": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "updates": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mobileChannel"],
+      "properties": {
+        "mobileChannel": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "description": "Isolated Expo Updates channel name (e.g. 'acme-member-hub-prod')."
+        },
+        "mobileUpdateUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://.+",
+          "description": "Optional Expo Updates manifest URL (EAS Update or self-hosted Expo Updates endpoint per ADR-4)."
+        },
+        "easProjectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Optional EAS Project ID UUID used when mobileUpdateUrl is omitted."
+        },
+        "desktopFeedUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://.+",
+          "description": "Optional generic electron-updater feed URL for branded desktop binaries."
+        },
+        "desktopChannel": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "description": "Optional electron-updater release channel (defaults to 'latest')."
+        }
+      }
+    },
+    "openApps": {
+      "type": "array",
+      "description": "Optional list of compiled Angular L3 OpenApp packages bundled into branded DesktopApp builds.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["packageName"],
+        "properties": {
+          "packageName": {
+            "type": "string",
+            "pattern": "^(?:@[a-z0-9-~][a-z0-9-._~]*/)?[a-z0-9-~][a-z0-9-._~]*$",
+            "description": "NPM package name of the compiled Angular L3 OpenApp module."
+          },
+          "moduleName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "Optional exported Angular module or bootstrap symbol name."
+          },
+          "displayName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "description": "Optional display label for desktop shell navigation."
+          },
+          "routePath": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9/_-]*$",
+            "description": "Optional route slug registered inside the desktop shell."
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true,
+            "description": "Whether this OpenApp is enabled in the generated desktop manifest."
+          }
+        }
+      }
+    }
+  }
+}

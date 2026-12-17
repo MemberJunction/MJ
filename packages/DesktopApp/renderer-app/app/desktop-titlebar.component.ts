@@ -24,9 +24,9 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
         </span>
         <span class="mj-desk-titlebar-name" data-testid="desktop-app-title">
           @if (State.IsTearOffWindow) {
-            MemberJunction · Dashboard
+            {{ BrandTitle }} · Dashboard
           } @else {
-            MemberJunction Desktop
+            {{ BrandTitle }}
           }
         </span>
         <span
@@ -349,6 +349,14 @@ export class DesktopTitlebarComponent {
   @Output() MinimizeClicked = new EventEmitter<void>();
   @Output() MaximizeClicked = new EventEmitter<void>();
   @Output() CloseClicked = new EventEmitter<void>();
+
+  public get BrandTitle(): string {
+    return (
+      this.State.BrandConfig?.productName?.trim() ||
+      this.State.BrandConfig?.displayName?.trim() ||
+      'MemberJunction Desktop'
+    );
+  }
 
   public get ServerHostLabel(): string {
     try {

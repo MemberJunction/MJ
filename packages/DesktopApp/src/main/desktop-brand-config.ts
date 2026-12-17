@@ -1,0 +1,337 @@
+/**
+ * @fileoverview Safe runtime brand fallback loader and serializer for `@memberjunction/desktop-app`.
+ *
+ * Reads `MJ_BRAND_CONFIG` (or packaged `assets/brand-config.json`) and projects strictly
+ * public, zero-secret branding metadata exposed to the bundled Angular renderer via
+ * `app://mj-shell/brand-config.json` and `app://mj-shell/open-apps-manifest.json`.
+ */
+
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/** Default brand-neutral desktop runtime identity constants. */
+export const DEFAULT_DESKTOP_BRAND_SLUG = 'memberjunction';
+export const DEFAULT_DESKTOP_BRAND_DISPLAY_NAME = 'MemberJunction Desktop';
+export const DEFAULT_DESKTOP_BRAND_SCHEME = 'mj';
+export const DEFAULT_DESKTOP_BRAND_API_URL = 'http://localhost:4000/graphql';
+export const DEFAULT_DESKTOP_BRAND_PRIMARY_HEX = '#0076B6';
+export const DEFAULT_DESKTOP_BRAND_ACCENT_HEX = '#5CC0ED';
+
+/** OpenApp L3 package registration entry exposed via `app://mj-shell/open-apps-manifest.json`. */
+export interface DesktopRuntimeOpenAppEntry {
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/open-apps-manifest.json
+    readonly packageName: string;
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/open-apps-manifest.json
+    readonly moduleName: string | null;
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/open-apps-manifest.json
+    readonly displayName: string;
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/open-apps-manifest.json
+    readonly routePath: string;
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/open-apps-manifest.json
+    readonly enabled: boolean;
+}
+
+/** Manifest exposed at `app://mj-shell/open-apps-manifest.json`. */
+export interface DesktopRuntimeOpenAppsManifest {
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/open-apps-manifest.json
+    readonly schemaVersion: '1.0';
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/open-apps-manifest.json
+    readonly brandSlug: string;
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/open-apps-manifest.json
+    readonly openApps: readonly DesktopRuntimeOpenAppEntry[];
+}
+
+/**
+ * Strictly public, zero-secret brand fallback payload served over `app://mj-shell/brand-config.json`.
+ * Never carries signing credentials, Apple Team IDs, API tokens, or host filesystem paths.
+ */
+export interface DesktopSafeRuntimeBrandConfig {
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
+    readonly schemaVersion: '1.0';
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
+    readonly slug: string;
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
+    readonly displayName: string;
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
+    readonly productName: string;
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
+    readonly brandKitId: string | null;
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
+    readonly distributionTier: 'container' | 'abm-private' | 'client-store';
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
+    readonly api: {
+        // case-violation-ok-legacy-back-compat: canonical JSON contract
+        readonly defaultServerUrl: string;
+        // case-violation-ok-legacy-back-compat: canonical JSON contract
+        readonly allowServerSwitching: boolean;
+        // case-violation-ok-legacy-back-compat: canonical JSON contract
+        readonly authDiscoveryMode: 'catalog' | 'static' | 'manual';
+    };
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
+    readonly identity: {
+        // case-violation-ok-legacy-back-compat: canonical JSON contract
+        readonly urlScheme: string;
+        // case-violation-ok-legacy-back-compat: canonical JSON contract
+        readonly associatedDomains: readonly string[];
+    };
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
+    readonly themeFallback: {
+        // case-violation-ok-legacy-back-compat: canonical JSON contract
+        readonly primary: string;
+        // case-violation-ok-legacy-back-compat: canonical JSON contract
+        readonly accent?: string;
+        // case-violation-ok-legacy-back-compat: canonical JSON contract
+        readonly tertiary?: string;
+        // case-violation-ok-legacy-back-compat: canonical JSON contract
+        readonly neutralChroma?: number;
+        // case-violation-ok-legacy-back-compat: canonical JSON contract
+        readonly radius?: number;
+        // case-violation-ok-legacy-back-compat: canonical JSON contract
+        readonly fontFamily?: string;
+        // case-violation-ok-legacy-back-compat: canonical JSON contract
+        readonly fontFamilyMono?: string;
+    };
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
+    readonly logos: {
+        // case-violation-ok-legacy-back-compat: canonical JSON contract
+        readonly lightMarkURL?: string;
+        // case-violation-ok-legacy-back-compat: canonical JSON contract
+        readonly darkMarkURL?: string;
+        // case-violation-ok-legacy-back-compat: canonical JSON contract
+        readonly wordmarkURL?: string;
+        // case-violation-ok-legacy-back-compat: canonical JSON contract
+        readonly monochromeURL?: string;
+    };
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
+    readonly capabilities: {
+        // case-violation-ok-legacy-back-compat: canonical JSON contract
+        readonly tabs: readonly string[];
+        // case-violation-ok-legacy-back-compat: canonical JSON contract
+        readonly desktopControlEnabled: boolean;
+        // case-violation-ok-legacy-back-compat: canonical JSON contract
+        readonly realtimeVoiceEnabled: boolean;
+    };
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
+    readonly openApps: readonly DesktopRuntimeOpenAppEntry[];
+}
+
+/** Optional update feed metadata extracted from `MJ_BRAND_CONFIG` for main-process autoUpdater. */
+export interface DesktopBrandUpdateDefaults {
+    readonly FeedUrl?: string;
+    readonly Channel?: string;
+}
+
+/** Combined main-process resolved brand result. */
+export interface ResolvedDesktopBrandBundle {
+    readonly RuntimeConfig: DesktopSafeRuntimeBrandConfig;
+    readonly OpenAppsManifest: DesktopRuntimeOpenAppsManifest;
+    readonly UpdateDefaults: DesktopBrandUpdateDefaults;
+    readonly SourcePath: string | null;
+}
+
+const VALID_HEX_REGEX = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+const SAFE_LOGO_URL_REGEX = /^(?:https?:\/\/|\/|data:image\/(?:png|jpeg|webp|svg\+xml);)/i;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readNonEmptyString(value: unknown): string | undefined {
+    return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function readValidHex(value: unknown): string | undefined {
+    const str = readNonEmptyString(value);
+    return str && VALID_HEX_REGEX.test(str) ? str : undefined;
+}
+
+function readValidHttpUrl(value: unknown): string | undefined {
+    const str = readNonEmptyString(value);
+    if (!str) return undefined;
+    try {
+        const parsed = new URL(str);
+        return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? str : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+function sanitizeOpenApps(raw: unknown): DesktopRuntimeOpenAppEntry[] {
+    if (!Array.isArray(raw)) {
+        return [];
+    }
+    const entries: DesktopRuntimeOpenAppEntry[] = [];
+    for (const item of raw) {
+        if (!isRecord(item)) continue;
+        const packageName = readNonEmptyString(item['packageName']);
+        if (!packageName) continue;
+        entries.push({
+            packageName,
+            moduleName: readNonEmptyString(item['moduleName']) ?? null,
+            displayName: readNonEmptyString(item['displayName']) ?? packageName,
+            routePath: readNonEmptyString(item['routePath']) ?? packageName,
+            enabled: item['enabled'] !== false,
+        });
+    }
+    return entries;
+}
+
+function sanitizeLogos(raw: unknown): DesktopSafeRuntimeBrandConfig['logos'] {
+    if (!isRecord(raw)) return {};
+    const out: Record<string, string> = {};
+    for (const key of ['lightMarkURL', 'darkMarkURL', 'wordmarkURL', 'monochromeURL']) {
+        const candidate = readNonEmptyString(raw[key]);
+        if (candidate && SAFE_LOGO_URL_REGEX.test(candidate)) {
+            out[key] = candidate;
+        }
+    }
+    return out;
+}
+
+/**
+ * Projects any raw `brand-stamped.json` or `brand-config.json` object into a strictly
+ * sanitized, zero-secret {@link DesktopSafeRuntimeBrandConfig}.
+ */
+export function SanitizeDesktopRuntimeBrandConfig(raw: unknown): DesktopSafeRuntimeBrandConfig {
+    const root = isRecord(raw) ? raw : {};
+    const source = isRecord(root['desktopRuntimeConfig']) ? root['desktopRuntimeConfig'] : root;
+    const apiRaw = isRecord(source['api']) ? source['api'] : {};
+    const identityRaw = isRecord(source['identity']) ? source['identity'] : {};
+    const rootIdentityRaw = isRecord(root['identity']) ? root['identity'] : {};
+    const desktopIdentityRaw = isRecord(rootIdentityRaw['desktop']) ? rootIdentityRaw['desktop'] : {};
+    const themeRaw = isRecord(source['themeFallback']) ? source['themeFallback'] : {};
+    const capsRaw = isRecord(source['capabilities']) ? source['capabilities'] : {};
+    const assetsRaw = isRecord(root['assets']) ? root['assets'] : {};
+
+    const slug = readNonEmptyString(source['slug']) ?? DEFAULT_DESKTOP_BRAND_SLUG;
+    const displayName = readNonEmptyString(source['displayName']) ?? DEFAULT_DESKTOP_BRAND_DISPLAY_NAME;
+    const productName =
+        readNonEmptyString(source['productName']) ??
+        readNonEmptyString(desktopIdentityRaw['productName']) ??
+        displayName;
+    const rawTier = readNonEmptyString(source['distributionTier']);
+    const distributionTier: DesktopSafeRuntimeBrandConfig['distributionTier'] =
+        rawTier === 'abm-private' || rawTier === 'client-store' ? rawTier : 'container';
+
+    const rawAuthMode = readNonEmptyString(apiRaw['authDiscoveryMode']);
+    const authDiscoveryMode: 'catalog' | 'static' | 'manual' =
+        rawAuthMode === 'static' || rawAuthMode === 'manual' ? rawAuthMode : 'catalog';
+
+    const urlScheme = (readNonEmptyString(identityRaw['urlScheme']) ?? DEFAULT_DESKTOP_BRAND_SCHEME).toLowerCase();
+    const associatedDomains = Array.isArray(identityRaw['associatedDomains'])
+        ? identityRaw['associatedDomains']
+              .filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
+              .map((d) => d.trim().toLowerCase())
+        : [];
+
+    const primary = readValidHex(themeRaw['primary']) ?? DEFAULT_DESKTOP_BRAND_PRIMARY_HEX;
+    const accent = readValidHex(themeRaw['accent']);
+    const tertiary = readValidHex(themeRaw['tertiary']);
+    const neutralChroma =
+        typeof themeRaw['neutralChroma'] === 'number' && Number.isFinite(themeRaw['neutralChroma'])
+            ? themeRaw['neutralChroma']
+            : undefined;
+    const radius =
+        typeof themeRaw['radius'] === 'number' && Number.isFinite(themeRaw['radius'])
+            ? themeRaw['radius']
+            : undefined;
+    const fontFamily = readNonEmptyString(themeRaw['fontFamily']);
+    const fontFamilyMono = readNonEmptyString(themeRaw['fontFamilyMono']);
+
+    const tabs = Array.isArray(capsRaw['tabs'])
+        ? capsRaw['tabs'].filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+        : ['home', 'chats', 'apps', 'you'];
+
+    return {
+        schemaVersion: '1.0',
+        slug,
+        displayName,
+        productName,
+        brandKitId: readNonEmptyString(source['brandKitId']) ?? null,
+        distributionTier,
+        api: {
+            defaultServerUrl: readValidHttpUrl(apiRaw['defaultServerUrl']) ?? DEFAULT_DESKTOP_BRAND_API_URL,
+            allowServerSwitching:
+                typeof apiRaw['allowServerSwitching'] === 'boolean' ? apiRaw['allowServerSwitching'] : true,
+            authDiscoveryMode,
+        },
+        identity: {
+            urlScheme,
+            associatedDomains,
+        },
+        themeFallback: {
+            primary,
+            ...(accent ? { accent } : { accent: DEFAULT_DESKTOP_BRAND_ACCENT_HEX }),
+            ...(tertiary ? { tertiary } : {}),
+            ...(neutralChroma !== undefined ? { neutralChroma } : {}),
+            ...(radius !== undefined ? { radius } : {}),
+            ...(fontFamily ? { fontFamily } : {}),
+            ...(fontFamilyMono ? { fontFamilyMono } : {}),
+        },
+        logos: sanitizeLogos(source['logos'] ?? assetsRaw['logos']),
+        capabilities: {
+            tabs: tabs.length > 0 ? tabs : ['home', 'chats', 'apps', 'you'],
+            desktopControlEnabled:
+                typeof capsRaw['desktopControlEnabled'] === 'boolean' ? capsRaw['desktopControlEnabled'] : true,
+            realtimeVoiceEnabled:
+                typeof capsRaw['realtimeVoiceEnabled'] === 'boolean' ? capsRaw['realtimeVoiceEnabled'] : true,
+        },
+        openApps: sanitizeOpenApps(source['openApps']),
+    };
+}
+
+function resolveDefaultPackagedBrandConfigPath(): string {
+    const here = dirname(fileURLToPath(import.meta.url));
+    return resolve(here, '..', '..', 'assets', 'brand-config.json');
+}
+
+/**
+ * Resolves the active desktop brand runtime fallback bundle from:
+ * 1. Explicit `options.BrandConfigPath`
+ * 2. `env.MJ_BRAND_CONFIG`
+ * 3. Packaged `assets/brand-config.json` (staged by `prepare-package.mjs`)
+ * 4. Brand-neutral defaults (`MemberJunction Desktop`)
+ */
+export function ResolveDesktopRuntimeBrandBundle(options: {
+    readonly BrandConfigPath?: string;
+    readonly Env?: Readonly<Record<string, string | undefined>>;
+} = {}): ResolvedDesktopBrandBundle {
+    const env = options.Env ?? process.env;
+    const explicitPath = (options.BrandConfigPath ?? env['MJ_BRAND_CONFIG'] ?? '').trim();
+    const candidatePath =
+        explicitPath.length > 0 ? resolve(explicitPath) : resolveDefaultPackagedBrandConfigPath();
+
+    let parsedRaw: unknown = null;
+    let sourcePath: string | null = null;
+    if (existsSync(candidatePath)) {
+        try {
+            parsedRaw = JSON.parse(readFileSync(candidatePath, 'utf8'));
+            sourcePath = candidatePath;
+        } catch {
+            // Fall back cleanly to brand-neutral defaults if packaged JSON is unreadable
+            parsedRaw = null;
+        }
+    }
+
+    const runtimeConfig = SanitizeDesktopRuntimeBrandConfig(parsedRaw);
+    const openAppsManifest: DesktopRuntimeOpenAppsManifest = {
+        schemaVersion: '1.0',
+        brandSlug: runtimeConfig.slug,
+        openApps: runtimeConfig.openApps,
+    };
+
+    const rawUpdates = isRecord(parsedRaw) && isRecord(parsedRaw['updates']) ? parsedRaw['updates'] : {};
+    const updateFeedUrl = readValidHttpUrl(rawUpdates['desktopFeedUrl']);
+    const updateChannel = readNonEmptyString(rawUpdates['desktopChannel']);
+
+    return {
+        RuntimeConfig: runtimeConfig,
+        OpenAppsManifest: openAppsManifest,
+        UpdateDefaults: {
+            ...(updateFeedUrl ? { FeedUrl: updateFeedUrl } : {}),
+            ...(updateChannel ? { Channel: updateChannel } : {}),
+        },
+        SourcePath: sourcePath,
+    };
+}

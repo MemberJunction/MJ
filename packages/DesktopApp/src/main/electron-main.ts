@@ -87,6 +87,7 @@ import {
     DESKTOP_ASSET_BASE_URL,
     LocalAssetProtocolHandler,
 } from './local-asset-protocol.js';
+import { ResolveDesktopRuntimeBrandBundle } from './desktop-brand-config.js';
 import {
     DesktopDeepLinkRouter,
     DesktopNotificationManager,
@@ -538,6 +539,7 @@ export interface DesktopElectronBootstrapOptions {
     readonly AutoCheckUpdatesDelayMs?: number;
     readonly PreloadScriptPath?: string;
     readonly RendererDistDir?: string;
+    readonly BrandConfigPath?: string;
     readonly PreviewHtmlPath?: string;
     readonly PreviewScriptPath?: string;
     readonly OfflineHtmlPath?: string;
@@ -1301,6 +1303,7 @@ export async function CreateDefaultLocalAssetProtocolHandler(options: {
     readonly OfflineHtmlPath?: string;
     readonly OfflineScriptPath?: string;
     readonly UiPrimitivesStylesDir?: string;
+    readonly BrandConfigPath?: string;
 } = {}): Promise<LocalAssetProtocolHandler> {
     const handler = new LocalAssetProtocolHandler({ AssetBaseUrl: DESKTOP_ASSET_BASE_URL });
     const uiEntries = await CreateUiPrimitivesAssetEntries(options.UiPrimitivesStylesDir);
@@ -1354,6 +1357,24 @@ export async function CreateDefaultLocalAssetProtocolHandler(options: {
     }
 
     await registerCompanionSurfaceHtmlDocuments(handler, baseShellIndexHtml);
+
+    // Expose strictly sanitized, zero-secret runtime brand fallback & OpenApp L3 manifest over app://mj-shell
+    const brandBundle = ResolveDesktopRuntimeBrandBundle({ BrandConfigPath: options.BrandConfigPath });
+    await handler.RegisterTextAsset(
+        'brand-config.json',
+        `${JSON.stringify(brandBundle.RuntimeConfig, null, 2)}\n`,
+        'application/json; charset=utf-8',
+        'sha384',
+        APP_SHELL_HOST
+    );
+    await handler.RegisterTextAsset(
+        'open-apps-manifest.json',
+        `${JSON.stringify(brandBundle.OpenAppsManifest, null, 2)}\n`,
+        'application/json; charset=utf-8',
+        'sha384',
+        APP_SHELL_HOST
+    );
+
     return handler;
 }
 
@@ -1427,8 +1448,11 @@ export async function StartDesktopElectronApp(
     const autoUpdaterMod = options.AutoUpdaterModule ?? (await tryLoadOptionalAutoUpdater());
 
     const allowedIpcOrigins = BuildAllowedShellOrigins(launchOptions.TargetUrl);
-    const updateFeedUrl = options.UpdateFeedUrl ?? process.env.MJ_DESKTOP_FEED_URL;
-    const updateChannel = options.UpdateChannel ?? process.env.MJ_DESKTOP_UPDATE_CHANNEL;
+    const brandBundle = ResolveDesktopRuntimeBrandBundle({ BrandConfigPath: options.BrandConfigPath });
+    const updateFeedUrl =
+        options.UpdateFeedUrl ?? process.env.MJ_DESKTOP_FEED_URL ?? brandBundle.UpdateDefaults.FeedUrl;
+    const updateChannel =
+        options.UpdateChannel ?? process.env.MJ_DESKTOP_UPDATE_CHANNEL ?? brandBundle.UpdateDefaults.Channel;
     const adapters = BuildElectronHostAdapters(electronMod, {
         AllowedIpcOrigins: allowedIpcOrigins,
         AutoUpdaterModule: autoUpdaterMod,
@@ -1453,6 +1477,7 @@ export async function StartDesktopElectronApp(
         OfflineHtmlPath: options.OfflineHtmlPath,
         OfflineScriptPath: options.OfflineScriptPath,
         UiPrimitivesStylesDir: options.UiPrimitivesStylesDir,
+        BrandConfigPath: options.BrandConfigPath,
     });
 
     const userDataDir = options.UserDataDir ?? adapters.AppHost.GetPath('userData');

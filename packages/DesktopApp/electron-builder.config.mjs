@@ -4,11 +4,13 @@
  * with optional Azure Trusted Signing), and Linux (`AppImage` + `.deb` with `mj://` protocol).
  *
  * Brand-neutral defaults (`org.memberjunction.desktop` / `MemberJunction Desktop`) are fully
- * parameterizable via options or `MJ_DESKTOP_*` environment variables so Slice 3A
- * (`mj-native-brand`) can stamp white-label desktop builds without editing MJ Core.
+ * parameterizable via `MJ_BRAND_CONFIG` (`brand-stamped.json` produced by `mj-native-brand stamp`),
+ * `MJ_DESKTOP_*` environment variables, or explicit options so white-label desktop builds require
+ * zero edits to MJ Core.
  */
 
-import { dirname, resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -22,15 +24,201 @@ export const DEFAULT_DESKTOP_LINUX_MENU_NAME = 'MJ: Desktop';
 export const DEFAULT_DESKTOP_GITHUB_OWNER = 'MemberJunction';
 export const DEFAULT_DESKTOP_GITHUB_REPO = 'MJ';
 export const DEFAULT_DESKTOP_GITHUB_TAG_PREFIX = 'desktop-v';
+export const DEFAULT_DESKTOP_API_URL = 'http://localhost:4000/graphql';
+
+function resolveExistingPath(baseDir, candidate) {
+    if (typeof candidate !== 'string' || candidate.trim().length === 0) {
+        return undefined;
+    }
+    const full = isAbsolute(candidate) ? candidate : resolve(baseDir, candidate);
+    return existsSync(full) ? full : undefined;
+}
+
+/**
+ * Loads a stamped brand JSON file (`brand-stamped.json` or `brand-app.config.json`)
+ * referenced by `explicitPath` or `env.MJ_BRAND_CONFIG`. Returns `null` when unset.
+ */
+export function LoadDesktopBrandConfig(env = process.env, explicitPath = undefined) {
+    const rawPath = (explicitPath ?? env.MJ_BRAND_CONFIG ?? '').trim();
+    if (rawPath.length === 0) {
+        return null;
+    }
+    const resolvedPath = resolve(rawPath);
+    if (!existsSync(resolvedPath)) {
+        throw new Error(`MJ_BRAND_CONFIG file not found: ${resolvedPath}`);
+    }
+    let parsed;
+    try {
+        parsed = JSON.parse(readFileSync(resolvedPath, 'utf8'));
+    } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        throw new Error(`Failed to parse MJ_BRAND_CONFIG JSON at "${resolvedPath}": ${message}`);
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error(`MJ_BRAND_CONFIG at "${resolvedPath}" must be a JSON object.`);
+    }
+    return {
+        configPath: resolvedPath,
+        baseDir: dirname(resolvedPath),
+        payload: parsed,
+    };
+}
+
+/**
+ * Projects a loaded stamped brand payload into a strictly public, zero-secret runtime
+ * fallback object suitable for `app://mj-shell/brand-config.json`.
+ * Never includes Apple Team IDs, signing credentials, API tokens, or local host paths.
+ */
+export function BuildSafeDesktopBrandRuntimeConfig(loadedBrand = null) {
+    const payload = loadedBrand?.payload ?? null;
+    const runtimeSource =
+        payload?.desktopRuntimeConfig && typeof payload.desktopRuntimeConfig === 'object'
+            ? payload.desktopRuntimeConfig
+            : payload;
+
+    const slug =
+        typeof runtimeSource?.slug === 'string' && runtimeSource.slug.trim().length > 0
+            ? runtimeSource.slug.trim()
+            : 'memberjunction';
+    const displayName =
+        typeof runtimeSource?.displayName === 'string' && runtimeSource.displayName.trim().length > 0
+            ? runtimeSource.displayName.trim()
+            : DEFAULT_DESKTOP_PRODUCT_NAME;
+    const productName =
+        typeof runtimeSource?.productName === 'string' && runtimeSource.productName.trim().length > 0
+            ? runtimeSource.productName.trim()
+            : typeof payload?.identity?.desktop?.productName === 'string' &&
+                payload.identity.desktop.productName.trim().length > 0
+              ? payload.identity.desktop.productName.trim()
+              : displayName;
+    const urlScheme =
+        typeof runtimeSource?.identity?.urlScheme === 'string' && runtimeSource.identity.urlScheme.trim().length > 0
+            ? runtimeSource.identity.urlScheme.trim().toLowerCase()
+            : DEFAULT_DESKTOP_PROTOCOL_SCHEME;
+    const associatedDomains = Array.isArray(runtimeSource?.identity?.associatedDomains)
+        ? runtimeSource.identity.associatedDomains
+              .filter((d) => typeof d === 'string' && d.trim().length > 0)
+              .map((d) => d.trim().toLowerCase())
+        : [];
+    const defaultServerUrl =
+        typeof runtimeSource?.api?.defaultServerUrl === 'string' &&
+        runtimeSource.api.defaultServerUrl.trim().length > 0
+            ? runtimeSource.api.defaultServerUrl.trim()
+            : DEFAULT_DESKTOP_API_URL;
+    const allowServerSwitching =
+        typeof runtimeSource?.api?.allowServerSwitching === 'boolean'
+            ? runtimeSource.api.allowServerSwitching
+            : true;
+    const authDiscoveryMode =
+        runtimeSource?.api?.authDiscoveryMode === 'static' || runtimeSource?.api?.authDiscoveryMode === 'manual'
+            ? runtimeSource.api.authDiscoveryMode
+            : 'catalog';
+
+    const rawTheme =
+        runtimeSource?.themeFallback && typeof runtimeSource.themeFallback === 'object'
+            ? runtimeSource.themeFallback
+            : {};
+    const themeFallback = {
+        primary: typeof rawTheme.primary === 'string' && rawTheme.primary.trim().length > 0 ? rawTheme.primary.trim() : '#0076B6',
+        ...(typeof rawTheme.accent === 'string' && rawTheme.accent.trim().length > 0 ? { accent: rawTheme.accent.trim() } : {}),
+        ...(typeof rawTheme.tertiary === 'string' && rawTheme.tertiary.trim().length > 0 ? { tertiary: rawTheme.tertiary.trim() } : {}),
+        ...(typeof rawTheme.neutralChroma === 'number' && Number.isFinite(rawTheme.neutralChroma)
+            ? { neutralChroma: rawTheme.neutralChroma }
+            : {}),
+        ...(typeof rawTheme.radius === 'number' && Number.isFinite(rawTheme.radius) ? { radius: rawTheme.radius } : {}),
+        ...(typeof rawTheme.fontFamily === 'string' && rawTheme.fontFamily.trim().length > 0
+            ? { fontFamily: rawTheme.fontFamily.trim() }
+            : {}),
+        ...(typeof rawTheme.fontFamilyMono === 'string' && rawTheme.fontFamilyMono.trim().length > 0
+            ? { fontFamilyMono: rawTheme.fontFamilyMono.trim() }
+            : {}),
+    };
+
+    const rawLogos =
+        runtimeSource?.logos && typeof runtimeSource.logos === 'object'
+            ? runtimeSource.logos
+            : payload?.assets?.logos && typeof payload.assets.logos === 'object'
+              ? payload.assets.logos
+              : {};
+    const logos = {};
+    for (const key of ['lightMarkURL', 'darkMarkURL', 'wordmarkURL', 'monochromeURL']) {
+        if (typeof rawLogos[key] === 'string' && rawLogos[key].trim().length > 0) {
+            logos[key] = rawLogos[key].trim();
+        }
+    }
+
+    const rawOpenApps = Array.isArray(runtimeSource?.openApps) ? runtimeSource.openApps : [];
+    const openApps = rawOpenApps
+        .filter((item) => item && typeof item === 'object' && typeof item.packageName === 'string')
+        .map((item) => ({
+            packageName: item.packageName.trim(),
+            moduleName: typeof item.moduleName === 'string' ? item.moduleName.trim() : null,
+            displayName: typeof item.displayName === 'string' ? item.displayName.trim() : item.packageName.trim(),
+            routePath: typeof item.routePath === 'string' ? item.routePath.trim() : item.packageName.trim(),
+            enabled: item.enabled !== false,
+        }));
+
+    return {
+        schemaVersion: '1.0',
+        slug,
+        displayName,
+        productName,
+        brandKitId: typeof runtimeSource?.brandKitId === 'string' ? runtimeSource.brandKitId.trim() : null,
+        distributionTier:
+            runtimeSource?.distributionTier === 'abm-private' || runtimeSource?.distributionTier === 'client-store'
+                ? runtimeSource.distributionTier
+                : 'container',
+        api: {
+            defaultServerUrl,
+            allowServerSwitching,
+            authDiscoveryMode,
+        },
+        identity: {
+            urlScheme,
+            associatedDomains,
+        },
+        themeFallback,
+        logos,
+        capabilities: {
+            tabs: Array.isArray(runtimeSource?.capabilities?.tabs)
+                ? runtimeSource.capabilities.tabs.filter((t) => typeof t === 'string')
+                : ['home', 'chats', 'apps', 'you'],
+            desktopControlEnabled:
+                typeof runtimeSource?.capabilities?.desktopControlEnabled === 'boolean'
+                    ? runtimeSource.capabilities.desktopControlEnabled
+                    : true,
+            realtimeVoiceEnabled:
+                typeof runtimeSource?.capabilities?.realtimeVoiceEnabled === 'boolean'
+                    ? runtimeSource.capabilities.realtimeVoiceEnabled
+                    : true,
+        },
+        openApps,
+    };
+}
 
 /**
  * Resolves the `electron-updater` publish provider list.
- * When `desktopFeedUrl` (or `MJ_DESKTOP_FEED_URL`) is supplied, uses the `generic` provider
- * (enabling Slice 3A per-brand CDN/S3/R2 update feeds); otherwise targets GitHub Releases.
+ * When `desktopFeedUrl` (or `MJ_DESKTOP_FEED_URL` or `MJ_BRAND_CONFIG.updates.desktopFeedUrl`)
+ * is supplied, uses the `generic` provider (enabling Slice 3A per-brand CDN/S3/R2 update feeds);
+ * otherwise targets GitHub Releases.
  */
-export function BuildDesktopPublishConfig(options = {}, env = process.env) {
-    const feedUrl = (options.desktopFeedUrl ?? env.MJ_DESKTOP_FEED_URL ?? '').trim();
-    const channel = (options.updateChannel ?? env.MJ_DESKTOP_UPDATE_CHANNEL ?? 'latest').trim() || 'latest';
+export function BuildDesktopPublishConfig(options = {}, env = process.env, loadedBrand = undefined) {
+    const brand = loadedBrand === undefined ? LoadDesktopBrandConfig(env, options.brandConfigPath) : loadedBrand;
+    const brandUpdates = brand?.payload?.updates ?? {};
+
+    const feedUrl = (
+        options.desktopFeedUrl ??
+        env.MJ_DESKTOP_FEED_URL ??
+        brandUpdates.desktopFeedUrl ??
+        ''
+    ).trim();
+    const channel =
+        (
+            options.updateChannel ??
+            env.MJ_DESKTOP_UPDATE_CHANNEL ??
+            brandUpdates.desktopChannel ??
+            'latest'
+        ).trim() || 'latest';
 
     if (feedUrl.length > 0) {
         return [
@@ -113,16 +301,35 @@ export function ParseMacTargetArches(rawArch) {
  * Exported as a pure factory so Slice 3A and unit tests can parameterize and validate every field.
  */
 export function BuildElectronBuilderConfig(options = {}, env = process.env) {
-    const appId = (options.appId ?? env.MJ_DESKTOP_APP_ID ?? DEFAULT_DESKTOP_APP_ID).trim();
-    const productName = (options.productName ?? env.MJ_DESKTOP_PRODUCT_NAME ?? DEFAULT_DESKTOP_PRODUCT_NAME).trim();
+    const loadedBrand = LoadDesktopBrandConfig(env, options.brandConfigPath);
+    const brand = loadedBrand?.payload ?? null;
+    const brandDesktop = brand?.identity?.desktop ?? {};
+    const brandDesktopAssets = brand?.assets?.desktop ?? {};
+
+    const appId = (
+        options.appId ??
+        env.MJ_DESKTOP_APP_ID ??
+        brandDesktop.appId ??
+        DEFAULT_DESKTOP_APP_ID
+    ).trim();
+    const productName = (
+        options.productName ??
+        env.MJ_DESKTOP_PRODUCT_NAME ??
+        brandDesktop.productName ??
+        brand?.displayName ??
+        DEFAULT_DESKTOP_PRODUCT_NAME
+    ).trim();
     const executableName = (
         options.executableName ??
         env.MJ_DESKTOP_EXECUTABLE_NAME ??
+        brandDesktop.executableName ??
+        brand?.slug ??
         DEFAULT_DESKTOP_EXECUTABLE_NAME
     ).trim();
     const protocolScheme = (
         options.protocolScheme ??
         env.MJ_DESKTOP_PROTOCOL_SCHEME ??
+        brand?.identity?.urlScheme ??
         DEFAULT_DESKTOP_PROTOCOL_SCHEME
     )
         .trim()
@@ -130,15 +337,27 @@ export function BuildElectronBuilderConfig(options = {}, env = process.env) {
     const linuxDesktopName = (
         options.linuxDesktopName ??
         env.MJ_DESKTOP_LINUX_MENU_NAME ??
-        DEFAULT_DESKTOP_LINUX_MENU_NAME
+        brandDesktop.linuxDesktopName ??
+        (brand ? productName : DEFAULT_DESKTOP_LINUX_MENU_NAME)
     ).trim();
     const macArches = ParseMacTargetArches(options.macArch ?? env.MJ_DESKTOP_MAC_ARCH);
     const azureSignOptions = BuildWindowsAzureSignOptions(env);
-    const publish = BuildDesktopPublishConfig(options, env);
+    const publish = BuildDesktopPublishConfig(options, env, loadedBrand);
 
     const appDir = options.appDir ?? resolve(here, '.package-stage');
     const buildResourcesDir = options.buildResourcesDir ?? resolve(here, 'build');
     const outputDir = options.outputDir ?? resolve(here, 'release');
+
+    const brandBaseDir = loadedBrand?.baseDir ?? here;
+    const macIconPath =
+        resolveExistingPath(brandBaseDir, brandDesktopAssets.icnsPath) ??
+        resolve(buildResourcesDir, 'icon.icns');
+    const winIconPath =
+        resolveExistingPath(brandBaseDir, brandDesktopAssets.icoPath) ??
+        resolve(buildResourcesDir, 'icon.ico');
+    const linuxIconsPath =
+        resolveExistingPath(brandBaseDir, brandDesktopAssets.linuxIconsDir) ??
+        resolve(buildResourcesDir, 'icons');
 
     return {
         appId,
@@ -169,7 +388,7 @@ export function BuildElectronBuilderConfig(options = {}, env = process.env) {
         publish,
         mac: {
             category: 'public.app-category.productivity',
-            icon: resolve(buildResourcesDir, 'icon.icns'),
+            icon: macIconPath,
             hardenedRuntime: true,
             gatekeeperAssess: false,
             entitlements: resolve(buildResourcesDir, 'entitlements.mac.plist'),
@@ -199,7 +418,7 @@ export function BuildElectronBuilderConfig(options = {}, env = process.env) {
             ],
         },
         win: {
-            icon: resolve(buildResourcesDir, 'icon.ico'),
+            icon: winIconPath,
             target: [{ target: 'nsis', arch: ['x64', 'arm64'] }],
             ...(azureSignOptions ? { azureSignOptions } : {}),
         },
@@ -215,7 +434,7 @@ export function BuildElectronBuilderConfig(options = {}, env = process.env) {
         linux: {
             executableName,
             category: 'Office',
-            icon: resolve(buildResourcesDir, 'icons'),
+            icon: linuxIconsPath,
             maintainer: 'MemberJunction <maintainers@memberjunction.org>',
             desktop: {
                 entry: {

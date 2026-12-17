@@ -47,7 +47,13 @@ import {
   type ParsedExplorerDesktopDeepLink,
 } from '@memberjunction/ng-explorer-core';
 import { ReleaseRecordingShardsAtLogout } from '@memberjunction/realtime-runtime';
-import type { PublicLoginScreen } from '@memberjunction/theme-engine';
+import {
+  Derive,
+  EmitOverlayCss,
+  ResolveSeeds,
+  type PublicLoginScreen,
+} from '@memberjunction/theme-engine';
+import type { DesktopSafeRuntimeBrandConfig } from '../../src/main/desktop-brand-config';
 import type { CompanionRecentItem } from '../../src/main/desktop-companion-windows';
 
 /** Active top-level desktop navigation surface. */
@@ -79,6 +85,7 @@ export interface DesktopShellViewState {
   readonly StatusMessage: string | null;
   readonly ErrorMessage: string | null;
   readonly IsOffline: boolean;
+  readonly BrandConfig: DesktopSafeRuntimeBrandConfig | null;
   readonly LoginScreen: PublicLoginScreen | null;
   readonly DiscoveredProviders: readonly PublicAuthProviderInfo[];
   readonly ActiveSection: DesktopWorkspaceSection;
@@ -162,6 +169,7 @@ export class DesktopShellStateService implements OnDestroy {
       StatusMessage: null,
       ErrorMessage: null,
       IsOffline: typeof navigator !== 'undefined' ? !navigator.onLine : false,
+      BrandConfig: null,
       LoginScreen: null,
       DiscoveredProviders: [],
       ActiveSection: tearOffId ? 'dashboards' : 'chat',
@@ -211,10 +219,11 @@ export class DesktopShellStateService implements OnDestroy {
     return this.graphqlProvider;
   }
 
-  /** Initializes Electron bridge listeners, restores `safeStorage` session if present, and discovers server auth. */
+  /** Initializes Electron bridge listeners, loads stamped brand fallback, restores `safeStorage` session if present, and discovers server auth. */
   public async Initialize(): Promise<void> {
     this.wireWindowAndBridgeListeners();
     this.applyHashRoute(typeof window !== 'undefined' ? window.location.hash : '');
+    await this.loadStampedBrandFallback();
 
     if (this.bridge.IsElectron) {
       await this.refreshElectronBridgeState();
@@ -224,10 +233,87 @@ export class DesktopShellStateService implements OnDestroy {
     if (restoredSession) {
       await this.connectRestoredSession(restoredSession);
     } else {
+      const brandName = this.Snapshot.BrandConfig?.displayName;
       this.patchState({
         ConnectionStatus: 'disconnected',
-        StatusMessage: 'Enter your MJAPI server URL and click Discover or Local Dev Sign In.',
+        StatusMessage: brandName && brandName !== 'MemberJunction Desktop'
+          ? `Sign in to ${brandName} using your configured API workspace.`
+          : 'Enter your MJAPI server URL and click Discover or Local Dev Sign In.',
       });
+    }
+  }
+
+  private async loadStampedBrandFallback(): Promise<void> {
+    if (typeof fetch !== 'function' || typeof window === 'undefined') {
+      return;
+    }
+    const brandConfigUrl =
+      window.location?.protocol === 'app:'
+        ? 'app://mj-shell/brand-config.json'
+        : null;
+    if (!brandConfigUrl) {
+      return;
+    }
+    try {
+      const response = await fetch(brandConfigUrl, { method: 'GET' });
+      if (!response.ok) {
+        return;
+      }
+      const parsed = (await response.json()) as DesktopSafeRuntimeBrandConfig;
+      if (!parsed || typeof parsed !== 'object' || typeof parsed.slug !== 'string') {
+        return;
+      }
+      const nextServerUrl =
+        typeof parsed.api?.defaultServerUrl === 'string' && parsed.api.defaultServerUrl.trim().length > 0
+          ? parsed.api.defaultServerUrl.trim()
+          : this.Snapshot.ServerUrl;
+      this.patchState({
+        BrandConfig: parsed,
+        ServerUrl: nextServerUrl,
+      });
+      this.applyBrandFallbackTheme(parsed);
+      if (typeof document !== 'undefined' && parsed.displayName) {
+        document.title = parsed.displayName;
+      }
+    } catch {
+      // Non-fatal: continue with brand-neutral MemberJunction defaults
+    }
+  }
+
+  private applyBrandFallbackTheme(brandConfig: DesktopSafeRuntimeBrandConfig): void {
+    if (typeof document === 'undefined' || !brandConfig.themeFallback?.primary) {
+      return;
+    }
+    try {
+      const resolvedSeeds = ResolveSeeds({
+        primary: brandConfig.themeFallback.primary,
+        ...(brandConfig.themeFallback.accent ? { accent: brandConfig.themeFallback.accent } : {}),
+        ...(brandConfig.themeFallback.tertiary ? { tertiary: brandConfig.themeFallback.tertiary } : {}),
+        ...(brandConfig.themeFallback.neutralChroma !== undefined
+          ? { neutralChroma: brandConfig.themeFallback.neutralChroma }
+          : {}),
+        ...(brandConfig.themeFallback.radius !== undefined ? { radius: brandConfig.themeFallback.radius } : {}),
+      });
+      const derived = Derive(resolvedSeeds);
+      const css = EmitOverlayCss(brandConfig.slug, derived, {
+        overrides: {
+          '--mj-brand-primary': brandConfig.themeFallback.primary,
+          ...(brandConfig.themeFallback.accent
+            ? { '--mj-brand-accent': brandConfig.themeFallback.accent }
+            : {}),
+        },
+      });
+      const styleId = 'mj-desktop-brand-fallback-theme';
+      let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
+      if (!styleEl) {
+        styleEl = document.createElement('style');
+        styleEl.id = styleId;
+        document.head.appendChild(styleEl);
+      }
+      styleEl.textContent = css;
+      document.documentElement.setAttribute('data-theme-overlay', brandConfig.slug);
+    } catch {
+      // Non-fatal fallback
     }
   }
 

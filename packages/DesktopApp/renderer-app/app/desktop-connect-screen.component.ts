@@ -35,6 +35,7 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
               type="url"
               class="mj-connect-input"
               [value]="ServerUrlDraft"
+              [readonly]="State.BrandConfig?.api?.allowServerSwitching === false"
               (input)="OnServerUrlInput($event)"
               placeholder="http://localhost:4000/graphql"
               data-testid="desktop-server-url-input"
@@ -363,6 +364,7 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
 })
 export class DesktopConnectScreenComponent {
   private _state!: DesktopShellViewState;
+  private userEditedServerUrl = false;
   public ServerUrlDraft = 'http://localhost:4000/graphql';
   public DevEmailDraft = '';
   public BearerTokenDraft = '';
@@ -370,8 +372,9 @@ export class DesktopConnectScreenComponent {
   @Input({ required: true })
   public set State(value: DesktopShellViewState) {
     const firstBind = !this._state;
+    const prevServerUrl = this._state?.ServerUrl;
     this._state = value;
-    if (firstBind && value.ServerUrl) {
+    if ((firstBind || (!this.userEditedServerUrl && value.ServerUrl !== prevServerUrl)) && value.ServerUrl) {
       this.ServerUrlDraft = value.ServerUrl;
     }
   }
@@ -387,14 +390,26 @@ export class DesktopConnectScreenComponent {
 
   public get WorkspaceHeadline(): string {
     const themeName = this.State.LoginScreen?.ThemeName?.trim();
-    return themeName ? `Connect to ${themeName}` : 'Connect to MemberJunction';
+    if (themeName) {
+      return `Connect to ${themeName}`;
+    }
+    const brandName = this.State.BrandConfig?.displayName?.trim();
+    if (brandName && brandName !== 'MemberJunction Desktop') {
+      return `Connect to ${brandName}`;
+    }
+    return 'Connect to MemberJunction';
   }
 
   public get WorkspaceSubtitle(): string {
+    const brandName = this.State.BrandConfig?.displayName?.trim();
+    if (brandName && brandName !== 'MemberJunction Desktop') {
+      return `Sign in to your ${brandName} workspace with OS keychain security.`;
+    }
     return 'Sign in to your MemberJunction API workspace with OS keychain security.';
   }
 
   public OnServerUrlInput(event: Event): void {
+    this.userEditedServerUrl = true;
     this.ServerUrlDraft = (event.target as HTMLInputElement).value;
   }
 

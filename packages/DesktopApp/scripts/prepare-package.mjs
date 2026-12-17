@@ -22,8 +22,12 @@ import {
     writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+    BuildSafeDesktopBrandRuntimeConfig,
+    LoadDesktopBrandConfig,
+} from '../electron-builder.config.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(here, '..');
@@ -207,6 +211,50 @@ export function PrepareDesktopPackageStage(options = {}) {
             dereference: true,
         });
     }
+
+    // 2b. Overlay stamped brand runtime fallback (`brand-config.json`), OpenApps manifest, and tray icons
+    const env = options.env ?? process.env;
+    const loadedBrand = LoadDesktopBrandConfig(env, options.brandConfigPath);
+    const safeBrandRuntime = BuildSafeDesktopBrandRuntimeConfig(loadedBrand);
+    mkdirSync(join(outDir, 'assets'), { recursive: true });
+    writeFileSync(
+        join(outDir, 'assets', 'brand-config.json'),
+        `${JSON.stringify(safeBrandRuntime, null, 2)}\n`,
+        'utf8'
+    );
+    writeFileSync(
+        join(outDir, 'assets', 'open-apps-manifest.json'),
+        `${JSON.stringify(
+            {
+                schemaVersion: '1.0',
+                brandSlug: safeBrandRuntime.slug,
+                openApps: safeBrandRuntime.openApps,
+            },
+            null,
+            2
+        )}\n`,
+        'utf8'
+    );
+    if (loadedBrand?.payload?.assets?.desktop) {
+        const desktopAssets = loadedBrand.payload.assets.desktop;
+        const resolveAsset = (candidate) =>
+            typeof candidate === 'string' && candidate.trim().length > 0
+                ? isAbsolute(candidate)
+                    ? candidate
+                    : resolve(loadedBrand.baseDir, candidate)
+                : null;
+        mkdirSync(join(outDir, 'assets', 'tray'), { recursive: true });
+        for (const [key, destName] of [
+            ['trayIconPath', 'tray-icon.png'],
+            ['trayTemplatePath', 'trayTemplate.png'],
+            ['trayTemplate2xPath', 'trayTemplate@2x.png'],
+        ]) {
+            const srcPath = resolveAsset(desktopAssets[key]);
+            if (srcPath && existsSync(srcPath)) {
+                cpSync(srcPath, join(outDir, 'assets', 'tray', destName));
+            }
+        }
+    }
     for (const fileName of ['offline.html', 'offline.js', 'desktop-preview.html', 'desktop-preview.js']) {
         const srcFile = join(root, 'src', 'renderer', fileName);
         if (existsSync(srcFile)) {
@@ -245,11 +293,13 @@ export function PrepareDesktopPackageStage(options = {}) {
 
     // 5. Write minimal runtime package.json for electron-builder
     const runtimePkg = {
-        name: process.env.MJ_DESKTOP_PACKAGE_NAME?.trim() || 'memberjunction-desktop',
-        version: process.env.MJ_DESKTOP_VERSION?.trim() || sourcePkg.version,
+        name:
+            env.MJ_DESKTOP_PACKAGE_NAME?.trim() ||
+            (loadedBrand ? safeBrandRuntime.slug : 'memberjunction-desktop'),
+        version: env.MJ_DESKTOP_VERSION?.trim() || sourcePkg.version,
         description: sourcePkg.description,
-        homepage: process.env.MJ_DESKTOP_HOMEPAGE?.trim() || sourcePkg.homepage || 'https://memberjunction.org',
-        author: process.env.MJ_DESKTOP_AUTHOR?.trim() || 'MemberJunction',
+        homepage: env.MJ_DESKTOP_HOMEPAGE?.trim() || sourcePkg.homepage || 'https://memberjunction.org',
+        author: env.MJ_DESKTOP_AUTHOR?.trim() || 'MemberJunction',
         license: sourcePkg.license || 'BUSL-1.1',
         type: 'module',
         main: 'dist/main/electron-main.js',
