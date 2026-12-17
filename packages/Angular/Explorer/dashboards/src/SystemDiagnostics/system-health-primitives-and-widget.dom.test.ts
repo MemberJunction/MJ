@@ -134,6 +134,7 @@ describe('SystemHealthWidgetComponent & HealthObservatory Primitives (DOM)', () 
         ]);
 
         const provider = CreateFakeProvider({
+            currentUser: { Type: 'Owner', IsOwner: true },
             entities: [createErrorLogsEntityInfo()],
             entityByName: (name: string) => (name === 'MJ: Error Logs' ? createErrorLogsEntityInfo() : undefined),
             runViewResults: (_params: RunViewParams) => [
@@ -196,9 +197,34 @@ describe('SystemHealthWidgetComponent & HealthObservatory Primitives (DOM)', () 
         expect(navEvents.length).toBe(1);
         expect(navEvents[0].request).toMatchObject({
             type: 'OpenNavItem',
-            navItemName: 'Monitoring',
+            navItemName: 'System & Dev',
             appName: 'Admin',
         });
+    });
+
+    it('blocks SystemHealthWidgetComponent rendering and hides telemetry signals when the user lacks authorization', async () => {
+        const provider = CreateFakeProvider({
+            currentUser: { Type: 'User', IsOwner: false },
+            entities: [createErrorLogsEntityInfo()],
+        });
+
+        const fixture = renderComponentFixture(SystemHealthWidgetComponent, {
+            imports: [SystemHealthWidgetComponent],
+            providers: [{ provide: NavigationService, useValue: createNavServiceStub() }],
+            inputs: {
+                Provider: provider,
+            },
+        });
+
+        await fixture.componentInstance.loadContent();
+        fixture.detectChanges();
+
+        expect(fixture.componentInstance.IsAuthorized).toBe(false);
+        expect(fixture.componentInstance.ErrorMessage).toContain('permission');
+        expect(fixture.componentInstance.Signals).toEqual([]);
+        expect(queryAll(fixture, 'mj-stat-tile.sh-stat-tile').length).toBe(0);
+        expect(queryAll(fixture, 'mj-row.sh-signal-row').length).toBe(0);
+        expect(query(fixture, '.sh-error')?.textContent).toContain('permission');
     });
 
     it('renders HealthObservatoryComponent with <mj-badge>, <mj-surface>, and <mj-card> probes using UPPERCASE status union', async () => {

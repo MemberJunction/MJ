@@ -3,9 +3,10 @@
     flex-direction: column;
     height: 100%;
     background: var(--mj-bg-surface);
-    border-radius: 12px;
+    border: 1px solid var(--mj-border-default);
+    border-radius: var(--mj-radius-lg, 10px);
     overflow: hidden;
-    box-shadow: var(--mj-shadow-md);
+    box-shadow: none;
 }
 
 /* Header */
@@ -13,31 +14,31 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 20px 24px;
-    background: linear-gradient(135deg, var(--mj-color-brand-100) 0%, var(--mj-color-brand-200) 100%);
-    border-bottom: 1px solid var(--mj-color-accent-300);
+    padding: 14px 18px;
+    background: var(--mj-bg-surface);
+    border-bottom: 1px solid var(--mj-border-default);
 }
 
 .header-left {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
 }
 
 .header-left h3 {
     margin: 0;
-    font-size: 20px;
-    font-weight: 700;
-    color: var(--mj-color-brand-800);
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--mj-text-primary);
 }
 
 .count-badge {
-    padding: 4px 12px;
-    background: rgba(255, 255, 255, 0.7);
-    border-radius: 20px;
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--mj-color-brand-800);
+    padding: 2px 9px;
+    background: color-mix(in srgb, var(--mj-brand-primary) 14%, transparent);
+    border-radius: var(--mj-radius-full, 9999px);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--mj-brand-primary);
 }
 
 .header-right {
@@ -103,23 +104,24 @@
 
 /* Create Button */
 .create-btn {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 8px;
-    padding: 10px 20px;
+    gap: 6px;
+    height: 32px;
+    padding: 0 12px;
     background: var(--mj-brand-primary);
-    border: none;
-    border-radius: 8px;
-    font-size: 14px;
-    font-weight: 600;
+    border: 1px solid var(--mj-brand-primary);
+    border-radius: var(--mj-radius-md, 6px);
+    font-size: 12.5px;
+    font-weight: 500;
     color: var(--mj-text-inverse);
     cursor: pointer;
-    transition: all 0.2s ease;
+    transition: background 0.15s ease, border-color 0.15s ease;
 }
 
 .create-btn:hover {
-    transform: translateY(-1px);
-    box-shadow: var(--mj-shadow-brand-md);
+    background: var(--mj-brand-primary-hover);
+    border-color: var(--mj-brand-primary-hover);
 }
 
 /* Filter Tabs */
@@ -159,13 +161,13 @@
 }
 
 .filter-tab.has-warning .tab-count {
-    background: var(--mj-color-brand-100);
-    color: var(--mj-brand-primary-hover);
+    background: var(--mj-status-warning-bg);
+    color: var(--mj-status-warning-text);
 }
 
 .filter-tab.has-danger .tab-count {
-    background: var(--mj-color-error-100);
-    color: var(--mj-color-error-600);
+    background: var(--mj-status-error-bg);
+    color: var(--mj-status-error-text);
 }
 
 .tab-count {
@@ -234,7 +236,7 @@
 }
 
 .grid-row:hover {
-    background: var(--mj-color-brand-50);
+    background: var(--mj-bg-surface-hover);
 }
 
 .grid-row:last-child {
@@ -311,8 +313,8 @@
 }
 
 .status-badge.active {
-    background: var(--mj-color-success-100);
-    color: var(--mj-color-success-600);
+    background: var(--mj-status-success-bg);
+    color: var(--mj-status-success-text);
 }
 
 .status-badge.revoked {

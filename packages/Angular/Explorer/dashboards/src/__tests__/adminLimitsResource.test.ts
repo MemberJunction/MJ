@@ -261,7 +261,7 @@ describe('AdminLimitsResourceComponent & Explorer Governance Surface', () => {
         );
     });
 
-    it('registers AdminLimitsResource against BaseResourceComponent in ClassFactory and wires Admin DefaultNavItems', () => {
+    it('registers AdminLimitsResource against BaseResourceComponent in ClassFactory and wires it into AdminSystemDev', async () => {
         const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseResourceComponent, 'AdminLimitsResource');
         expect(reg).toBeDefined();
 
@@ -269,9 +269,12 @@ describe('AdminLimitsResourceComponent & Explorer Governance Surface', () => {
         const adminApp = JSON.parse(readFileSync(adminAppPath, 'utf8')) as {
             fields: { DefaultNavItems: Array<{ Label: string; DriverClass: string }> };
         };
-        const limitsNav = adminApp.fields.DefaultNavItems.find((i) => i.DriverClass === 'AdminLimitsResource');
-        expect(limitsNav).toBeDefined();
-        expect(limitsNav?.Label).toBe('Execution Limits');
+        const sysDevNav = adminApp.fields.DefaultNavItems.find((i) => i.DriverClass === 'AdminSystemDev');
+        expect(sysDevNav).toBeDefined();
+        expect(sysDevNav?.Label).toBe('System & Dev');
+
+        const sysDevSrc = readFileSync(resolve(DASHBOARDS_SRC, 'Admin/admin-system-dev.component.ts'), 'utf8');
+        expect(sysDevSrc).toContain("driverClass: 'AdminLimitsResource'");
     });
 
     it('enforces OnPush, <mj-page-layout>, zero raw color literals, and zero localStorage/sessionStorage', () => {

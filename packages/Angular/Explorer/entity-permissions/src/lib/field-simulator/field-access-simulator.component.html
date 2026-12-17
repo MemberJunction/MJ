@@ -20,12 +20,15 @@
   } @else if (LoadError) {
     <div class="sim-error"><i class="fa-solid fa-triangle-exclamation"></i> {{ LoadError }}</div>
   } @else {
-    <select class="mj-input sim-user-select" [value]="SelectedUserID ?? ''" (change)="OnUserSelectChange($event)" aria-label="Simulate as user">
-      <option value="">Choose a user…</option>
-      @for (u of Users; track u.ID) {
-        <option [value]="u.ID">{{ u.Name }}</option>
-      }
-    </select>
+    <span class="sim-select-wrap">
+      <select class="mj-input sim-user-select" [value]="SelectedUserID ?? ''" (change)="OnUserSelectChange($event)" aria-label="Simulate as user">
+        <option value="">Choose a user…</option>
+        @for (u of Users; track u.ID) {
+          <option [value]="u.ID">{{ u.Name }}</option>
+        }
+      </select>
+      <i class="fa-solid fa-chevron-down sim-select-caret" aria-hidden="true"></i>
+    </span>
     @if (SelectedUser; as u) {
       <div class="sim-user-roles">Roles: {{ u.RoleNames.length > 0 ? u.RoleNames.join(', ') : 'none' }}</div>
     }

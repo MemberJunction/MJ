@@ -551,9 +551,19 @@ export class CredentialsOverviewResourceComponent extends BaseResourceComponent 
 
     // === Navigation Actions ===
 
+    private navigateToChild(navName: string, adminSectionId: string, params?: Record<string, unknown>): void {
+        const cfg = this.Data?.Configuration as Record<string, unknown> | undefined;
+        const navFn = cfg?.['navigateToSection'];
+        if (typeof navFn === 'function') {
+            (navFn as (id: string, c?: Record<string, unknown>) => void)(adminSectionId, params);
+            return;
+        }
+        this.navigationService.OpenNavItemByName(navName, params);
+    }
+
     public CreateNewCredential(): void {
         // Navigate to Credentials tab with openCreatePanel flag to show the slide-in editor
-        this.navigationService.OpenNavItemByName('Credentials', {
+        this.navigateToChild('Credentials', 'credentials-list', {
             openCreatePanel: true
         });
     }
@@ -574,7 +584,7 @@ export class CredentialsOverviewResourceComponent extends BaseResourceComponent 
 
     public OnCategoryClick(category: CategoryStat): void {
         // Navigate to types nav item with category filter
-        this.navigationService.OpenNavItemByName('Types', {
+        this.navigateToChild('Types', 'credentials-types', {
             categoryFilter: category.category
         });
     }
@@ -586,7 +596,7 @@ export class CredentialsOverviewResourceComponent extends BaseResourceComponent 
 
     public OnTypeClick(typeStat: TypeStat): void {
         // Navigate to credentials nav item with type filter
-        this.navigationService.OpenNavItemByName('Credentials', {
+        this.navigateToChild('Credentials', 'credentials-list', {
             typeId: typeStat.typeId
         });
     }
@@ -608,7 +618,7 @@ export class CredentialsOverviewResourceComponent extends BaseResourceComponent 
     }
 
     public ViewAllCredentials(): void {
-        this.navigationService.OpenNavItemByName('Credentials');
+        this.navigateToChild('Credentials', 'credentials-list');
     }
 
     /** @deprecated Use {@link ViewAllCredentials}. */
@@ -617,7 +627,7 @@ export class CredentialsOverviewResourceComponent extends BaseResourceComponent 
     }
 
     public ViewAuditLog(): void {
-        this.navigationService.OpenNavItemByName('Audit Log');
+        this.navigateToChild('Audit Log', 'credentials-audit');
     }
 
     /** @deprecated Use {@link ViewAuditLog}. */
@@ -626,7 +636,7 @@ export class CredentialsOverviewResourceComponent extends BaseResourceComponent 
     }
 
     public ViewAllTypes(): void {
-        this.navigationService.OpenNavItemByName('Types');
+        this.navigateToChild('Types', 'credentials-types');
     }
 
     /** @deprecated Use {@link ViewAllTypes}. */
@@ -635,7 +645,7 @@ export class CredentialsOverviewResourceComponent extends BaseResourceComponent 
     }
 
     public ViewAllCategories(): void {
-        this.navigationService.OpenNavItemByName('Categories');
+        this.navigateToChild('Categories', 'credentials-categories');
     }
 
     /** @deprecated Use {@link ViewAllCategories}. */
@@ -644,7 +654,7 @@ export class CredentialsOverviewResourceComponent extends BaseResourceComponent 
     }
 
     public ViewExpiringCredentials(): void {
-        this.navigationService.OpenNavItemByName('Credentials', {
+        this.navigateToChild('Credentials', 'credentials-list', {
             filter: 'expiring'
         });
     }

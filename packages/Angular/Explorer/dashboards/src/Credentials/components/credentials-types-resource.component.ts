@@ -529,6 +529,14 @@ export class CredentialsTypesResourceComponent extends BaseResourceComponent imp
       return this.OnSearchChange(value);
     }
 
+    public ApplyNavigationConfig(config: Record<string, unknown>): void {
+        if (typeof config['categoryFilter'] === 'string') {
+            this.SelectedCategoryFilter = config['categoryFilter'];
+            this.applyFilters();
+            this.cdr.markForCheck();
+        }
+    }
+
     public OnCategoryFilterChange(category: string): void {
         this.SelectedCategoryFilter = category;
         this.applyFilters();

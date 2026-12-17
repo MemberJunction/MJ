@@ -59,6 +59,7 @@ vi.mock('@memberjunction/ng-shared', () => ({
 const configGate = { BlockNext: false, Release: (): void => undefined };
 
 vi.mock('@memberjunction/core-entities', () => ({
+    ResourceData: class { constructor(init?: Record<string, unknown>) { Object.assign(this, init); } },
     DashboardEngine: {
         Instance: {
             Config: vi.fn(() => {
@@ -88,6 +89,10 @@ vi.mock('@memberjunction/global', () => ({
 vi.mock('@memberjunction/ng-ui-components', () => ({
     MJLeftNavItem: class {},
     MJLeftNavSection: class {},
+}));
+
+vi.mock('@memberjunction/ng-base-application', () => ({
+    UserHasNavItemAuthorization: () => true,
 }));
 
 interface FakeView { name: string }

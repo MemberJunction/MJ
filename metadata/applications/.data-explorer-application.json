@@ -34,6 +34,14 @@
         "ResourceType": "Custom",
         "DriverClass": "ListsHubResource",
         "isDefault": false
+      },
+      {
+        "Label": "ERD",
+        "Icon": "fa-solid fa-diagram-project",
+        "ResourceType": "Dashboards",
+        "RecordID": "F4C9433E-F36B-1410-8DAB-00021F8B792E",
+        "AuthorizationName": "Data Explorer: ERD",
+        "isDefault": false
       }
     ]
   },

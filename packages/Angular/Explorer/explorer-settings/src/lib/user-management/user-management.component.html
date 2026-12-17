@@ -1,499 +1,359 @@
-<!--
-  Interior chrome — <mj-page-header-interior> is the body-level sibling of
-  <mj-page-header>. Same slot conventions ([toolbar] / [meta] / [actions]);
-  different visual shape (single-row card). See Section 10 of
-  explorer-chrome-conventions.
--->
-<mj-page-header-interior
-  AriaLabel="Filter users"
-  Title="Users"
-  Subtitle="Manage user accounts, roles, and access">
-  <!-- X-of-Y filtered count earns its meta spot per chrome conventions §2 —
-       tells the user how the search/filter is narrowing the data, signal at
-       any scale. Partition badges (active/inactive/owners) stay dropped —
-       they 1:1 mirror the filter chips in [toolbar] below. -->
-  <div meta>
-    <mj-stat-badge
-      [Count]="filteredUsers.length"
-      [Total]="users.length"
-      Label="users">
-    </mj-stat-badge>
-  </div>
-  <div toolbar>
-    <!-- Concise-chrome control bar: search · Filter. Status + Role live behind
-         the one Filter button; applied filters show as removable chips below
-         the card. On mobile the popover docks as a bottom sheet. -->
-    <mj-page-search
-      Placeholder="Search users by name or email..."
-      [Value]="filters$.value.search"
-      (ValueChange)="updateFilter({ search: $event })">
-    </mj-page-search>
-    <mj-filter-popover
-      Label="Filters"
-      Icon="fa-solid fa-filter"
-      [ActiveCount]="TotalActiveFilterCount"
-      [ShowClearAll]="TotalActiveFilterCount > 0"
-      (ClearAllRequested)="clearAllAppliedFilters()">
-      <mj-filter-panel
-        [Fields]="filterFields"
-        [Values]="filterValues"
-        (ValuesChange)="onFilterPanelChange($event)"
-        (Reset)="clearAllAppliedFilters()">
-      </mj-filter-panel>
-    </mj-filter-popover>
-  </div>
-  <div actions>
-    <mj-refresh-button [Loading]="isLoading" (Clicked)="refreshData()"></mj-refresh-button>
-    <button mjButton variant="secondary" size="sm" (click)="exportUsers()" aria-label="Export users to file">
-      <i class="fa-solid fa-download"></i> <span class="mj-action-label">Export</span>
-    </button>
-    <button mjButton variant="primary" size="sm" (click)="createNewUser()" aria-label="Add new user"
-      [disabled]="!CanCreateUsers" [title]="CanCreateUsers ? 'Add a new user' : Reasons.CreateUser">
-      <i class="fa-solid fa-plus"></i> <span class="mj-action-label">Add User</span>
-    </button>
-  </div>
-</mj-page-header-interior>
+<div class="id-page">
+  <mj-page-header-interior AriaLabel="Filter users">
+    <div meta>
+      <span class="id-count-pill">{{ filteredUsers.length }} of {{ users.length }} users</span>
+    </div>
+    <div toolbar class="id-toolbar__left">
+      <div class="id-search">
+        <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+        <input
+          type="search"
+          class="id-search__input"
+          placeholder="Search users by name or email..."
+          [value]="filters$.value.search"
+          (input)="updateFilter({ search: $any($event.target).value })"
+          aria-label="Search users" />
+      </div>
+      <div class="id-seg" role="group" aria-label="Filter by status">
+        <button type="button" class="id-seg__btn" [class.active]="filters$.value.status === 'all'" [attr.aria-pressed]="filters$.value.status === 'all'" (click)="updateFilter({ status: 'all' })">All</button>
+        <button type="button" class="id-seg__btn" [class.active]="filters$.value.status === 'active'" [attr.aria-pressed]="filters$.value.status === 'active'" (click)="updateFilter({ status: 'active' })">Active</button>
+        <button type="button" class="id-seg__btn" [class.active]="filters$.value.status === 'inactive'" [attr.aria-pressed]="filters$.value.status === 'inactive'" (click)="updateFilter({ status: 'inactive' })">Inactive</button>
+      </div>
+      <mj-filter-popover
+        Label="Filters"
+        Icon="fa-solid fa-filter"
+        [ActiveCount]="TotalActiveFilterCount"
+        [ShowClearAll]="TotalActiveFilterCount > 0"
+        (ClearAllRequested)="clearAllAppliedFilters()">
+        <mj-filter-panel
+          [Fields]="filterFields"
+          [Values]="filterValues"
+          (ValuesChange)="onFilterPanelChange($event)"
+          (Reset)="clearAllAppliedFilters()">
+        </mj-filter-panel>
+      </mj-filter-popover>
+    </div>
+    <div actions>
+      <mj-refresh-button [Loading]="isLoading" (Clicked)="refreshData()"></mj-refresh-button>
+      <button mjButton variant="secondary" size="sm" (click)="exportUsers()" aria-label="Export users to file">
+        <i class="fa-solid fa-download" aria-hidden="true"></i> <span class="mj-action-label">Export</span>
+      </button>
+      <button mjButton variant="primary" size="sm" (click)="createNewUser()" aria-label="Add new user"
+        [disabled]="!CanCreateUsers" [title]="CanCreateUsers ? 'Add a new user' : Reasons.CreateUser">
+        <i class="fa-solid fa-plus" aria-hidden="true"></i> <span class="mj-action-label">Add User</span>
+      </button>
+    </div>
+  </mj-page-header-interior>
 
-  <!-- Bulk Action Toolbar — contextual band shown above the list when users are selected. -->
   @if (hasSelection) {
-    <div class="bulk-action-toolbar" role="toolbar" aria-label="Bulk actions">
-      <div class="bulk-selection-info">
+    <div class="id-bulk-bar" role="toolbar" aria-label="Bulk actions">
+      <div class="id-bulk-bar__info">
         <i class="fa-solid fa-check-square" aria-hidden="true"></i>
         <span>{{ selectedCount }} user{{ selectedCount > 1 ? 's' : '' }} selected</span>
-        <button mjButton variant="flat" size="sm" (click)="clearSelection()" aria-label="Clear selection">
-          <i class="fa-solid fa-times" aria-hidden="true"></i>
-          Clear
-        </button>
       </div>
-      <div class="bulk-action-buttons">
+      <div class="id-bulk-bar__actions">
         <button mjButton variant="secondary" size="sm" (click)="confirmBulkAction('enable')" aria-label="Enable selected users"
           [disabled]="!CanChangeSelectedAccounts" [title]="CanChangeSelectedAccounts ? 'Enable selected users' : Reasons.ChangeOtherUser">
-          <i class="fa-solid fa-toggle-on" aria-hidden="true"></i>
-          <span class="btn-text">Enable</span>
+          <i class="fa-solid fa-toggle-on" aria-hidden="true"></i> Enable
         </button>
         <button mjButton variant="secondary" size="sm" (click)="confirmBulkAction('disable')" aria-label="Disable selected users"
           [disabled]="!CanChangeSelectedAccounts" [title]="CanChangeSelectedAccounts ? 'Disable selected users' : Reasons.ChangeOtherUser">
-          <i class="fa-solid fa-toggle-off" aria-hidden="true"></i>
-          <span class="btn-text">Disable</span>
+          <i class="fa-solid fa-toggle-off" aria-hidden="true"></i> Disable
         </button>
         <button mjButton variant="secondary" size="sm" (click)="openBulkRoleAssign()" aria-label="Assign role to selected users">
-          <i class="fa-solid fa-user-tag" aria-hidden="true"></i>
-          <span class="btn-text">Assign Role</span>
+          <i class="fa-solid fa-user-tag" aria-hidden="true"></i> Assign Role
         </button>
         <button mjButton variant="danger" size="sm" (click)="confirmBulkAction('delete')" aria-label="Delete selected users"
           [disabled]="!CanDeleteUsers" [title]="CanDeleteUsers ? 'Delete selected users' : Reasons.DeleteUser">
-          <i class="fa-solid fa-trash" aria-hidden="true"></i>
-          <span class="btn-text">Delete</span>
+          <i class="fa-solid fa-trash" aria-hidden="true"></i> Delete
         </button>
+        <button mjButton variant="flat" size="sm" (click)="clearSelection()" aria-label="Clear selection">Clear</button>
       </div>
     </div>
   }
 
-  <!-- Scrollable Content Section — owned by <mj-page-body-interior>. -->
-  <mj-page-body-interior>
-    <!-- Loading State -->
-    @if (isLoading) {
-      <div class="loading-container" role="status" aria-live="polite" aria-busy="true">
-        <mj-loading text="Loading users..." size="medium"></mj-loading>
-      </div>
+  @if (isLoading) {
+    <div class="id-loading" role="status" aria-live="polite" aria-busy="true">
+      <mj-loading text="Loading users..." size="medium"></mj-loading>
+    </div>
+  }
+
+  @if (error && !isLoading) {
+    <div class="id-error" role="alert" aria-live="assertive">
+      <mj-alert Variant="error" [Message]="error" />
+      <button type="button" mjButton variant="primary" size="sm" (click)="loadInitialData()" aria-label="Retry loading users">
+        <i class="fa-solid fa-refresh" aria-hidden="true"></i> Try Again
+      </button>
+    </div>
+  }
+
+  @if (!isLoading && !error) {
+    @if (!CanCreateUsers) {
+      <p class="owner-only-note" role="note">
+        <i class="fa-solid fa-lock" aria-hidden="true"></i>
+        {{ Reasons.ChangeOtherUser }}
+      </p>
     }
-
-    <!-- Error State -->
-    @if (error && !isLoading) {
-      <div class="error-container" role="alert" aria-live="assertive">
-        <div class="error-content">
-          <i class="fa-solid fa-exclamation-triangle error-icon" aria-hidden="true"></i>
-          <p class="error-message">{{ error }}</p>
-          <button type="button" mjButton variant="primary" class="retry-button" (click)="loadInitialData()" aria-label="Retry loading users">
-            <i class="fa-solid fa-refresh" aria-hidden="true"></i>
-            Try Again
-          </button>
-        </div>
-      </div>
-    }
-
-    <!-- Users List -->
-    @if (!isLoading && !error) {
-      @if (!CanCreateUsers) {
-        <p class="owner-only-note" role="note">
-          <i class="fa-solid fa-lock" aria-hidden="true"></i>
-          {{ Reasons.ChangeOtherUser }}
-        </p>
-      }
-      <div class="users-list" role="list" aria-label="Users list">
-          <!-- List Header with Select All -->
-          <div class="list-header">
-            <label class="select-all-label">
-              <input
-                type="checkbox"
-                class="checkbox"
-                [checked]="isAllSelected"
-                [indeterminate]="isIndeterminate"
-                (change)="toggleSelectAll()"
-                aria-label="Select all users"
-              />
-              <span class="select-all-text">Select All ({{ filteredUsers.length }})</span>
-            </label>
-            @if (hasSelection) {
-              <span class="selection-count">{{ selectedCount }} selected</span>
-            }
-          </div>
-
-          @for (user of filteredUsers; track user.ID) {
-            <div
-              class="user-card"
-              [class.expanded]="isUserExpanded(user.ID)"
-              [class.selected]="isUserSelected(user.ID)"
-              role="listitem"
-            >
-              <!-- User Card Header - Always Visible -->
-              <div
-                class="user-header"
-                (click)="toggleUserExpansion(user.ID)"
-                role="button"
-                [attr.aria-expanded]="isUserExpanded(user.ID)"
-                tabindex="0"
-                (keydown.enter)="toggleUserExpansion(user.ID)"
-              >
-                <!-- Selection Checkbox -->
-                <div class="user-selection" (click)="$event.stopPropagation()">
+    @if (filteredUsers.length > 0) {
+      <section class="id-panel">
+        <div class="id-table-wrap">
+          <table class="id-table" aria-label="Users list">
+            <thead>
+              <tr>
+                <th class="id-col-check">
                   <input
                     type="checkbox"
-                    class="checkbox"
-                    [checked]="isUserSelected(user.ID)"
-                    (change)="toggleUserSelection(user.ID, $event)"
-                    [attr.aria-label]="'Select ' + user.Name"
-                  />
-                </div>
-
-                <!-- User Info -->
-                <div class="user-info">
-                  <div class="user-avatar" aria-hidden="true">
-                    {{ getUserInitials(user) }}
-                  </div>
-                  <div class="user-details">
-                    <h3 class="user-name">{{ user.Name }}</h3>
-                    <p class="user-email">{{ user.Email }}</p>
-                  </div>
-                </div>
-
-                <!-- User Meta -->
-                <div class="user-meta">
-                  <span class="status-badge" [class]="getStatusClass(user)">
-                    <i [class]="'fa-solid ' + getStatusIcon(user)" aria-hidden="true"></i>
-                    {{ user.IsActive ? 'Active' : 'Inactive' }}
-                  </span>
-                  <div class="user-actions desktop-only" (click)="$event.stopPropagation()">
-                    <button
-                      mjButton variant="flat" size="sm"
-                      (click)="editUser(user)"
-                      [attr.aria-label]="'Edit ' + user.Name"
-                      title="Edit"
-                    >
-                      <i class="fa-solid fa-edit" aria-hidden="true"></i>
-                    </button>
-                    <button
-                      mjButton variant="flat" size="sm"
-                      (click)="toggleUserStatus(user)"
-                      [attr.aria-label]="(user.IsActive ? 'Deactivate ' : 'Activate ') + user.Name"
-                      [disabled]="!CanChangeAccount(user)"
-                      [title]="!CanChangeAccount(user) ? Reasons.ChangeOtherUser : (user.IsActive ? 'Deactivate' : 'Activate')"
-                    >
-                      <i [class]="user.IsActive ? 'fa-solid fa-toggle-on' : 'fa-solid fa-toggle-off'" aria-hidden="true"></i>
-                    </button>
-                    <button
-                      mjButton variant="danger" size="sm"
-                      (click)="confirmDeleteUser(user)"
-                      [attr.aria-label]="'Delete ' + user.Name"
-                      [disabled]="!CanDeleteUsers"
-                      [title]="CanDeleteUsers ? 'Delete' : Reasons.DeleteUser"
-                    >
-                      <i class="fa-solid fa-trash" aria-hidden="true"></i>
-                    </button>
-                  </div>
-                  <button class="expand-btn" aria-label="Toggle user details">
-                    <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+                    class="id-checkbox"
+                    [checked]="isAllSelected"
+                    [indeterminate]="isIndeterminate"
+                    (change)="toggleSelectAll()"
+                    aria-label="Select all users" />
+                </th>
+                <th [attr.aria-sort]="SortField === 'name' ? (SortDirection === 'asc' ? 'ascending' : 'descending') : 'none'">
+                  <button type="button" class="id-sort-btn" [class.is-sorted]="SortField === 'name'" (click)="ToggleSort('name')">
+                    User
+                    <i class="fa-solid" [class.fa-sort]="SortField !== 'name'" [class.fa-sort-up]="SortField === 'name' && SortDirection === 'asc'" [class.fa-sort-down]="SortField === 'name' && SortDirection === 'desc'" aria-hidden="true"></i>
                   </button>
-                </div>
-              </div>
-
-              <!-- User Card Content - Expanded -->
-              @if (isUserExpanded(user.ID)) {
-                <div class="user-content">
-                  <!-- Mobile Actions Bar -->
-                  <div class="mobile-actions-bar" (click)="$event.stopPropagation()">
-                    <span class="status-badge" [class]="getStatusClass(user)">
-                      <i [class]="'fa-solid ' + getStatusIcon(user)" aria-hidden="true"></i>
+                </th>
+                <th [attr.aria-sort]="SortField === 'type' ? (SortDirection === 'asc' ? 'ascending' : 'descending') : 'none'">
+                  <button type="button" class="id-sort-btn" [class.is-sorted]="SortField === 'type'" (click)="ToggleSort('type')">
+                    Type
+                    <i class="fa-solid" [class.fa-sort]="SortField !== 'type'" [class.fa-sort-up]="SortField === 'type' && SortDirection === 'asc'" [class.fa-sort-down]="SortField === 'type' && SortDirection === 'desc'" aria-hidden="true"></i>
+                  </button>
+                </th>
+                <th>Roles</th>
+                <th [attr.aria-sort]="SortField === 'status' ? (SortDirection === 'asc' ? 'ascending' : 'descending') : 'none'">
+                  <button type="button" class="id-sort-btn" [class.is-sorted]="SortField === 'status'" (click)="ToggleSort('status')">
+                    Status
+                    <i class="fa-solid" [class.fa-sort]="SortField !== 'status'" [class.fa-sort-up]="SortField === 'status' && SortDirection === 'asc'" [class.fa-sort-down]="SortField === 'status' && SortDirection === 'desc'" aria-hidden="true"></i>
+                  </button>
+                </th>
+                <th class="id-num">Actions</th>
+                <th class="id-col-chevron"></th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (user of filteredUsers; track user.ID) {
+                <tr
+                  class="id-table__row"
+                  [class.is-expanded]="isUserExpanded(user.ID)"
+                  [class.is-selected]="isUserSelected(user.ID)"
+                  (click)="toggleUserExpansion(user.ID)">
+                  <td class="id-col-check" (click)="$event.stopPropagation()">
+                    <input
+                      type="checkbox"
+                      class="id-checkbox"
+                      [checked]="isUserSelected(user.ID)"
+                      (change)="toggleUserSelection(user.ID, $event)"
+                      [attr.aria-label]="'Select ' + user.Name" />
+                  </td>
+                  <td>
+                    <div class="id-entity-cell">
+                      <span class="id-avatar" aria-hidden="true">{{ getUserInitials(user) }}</span>
+                      <div class="id-entity-text">
+                        <span class="id-name">{{ user.Name }}</span>
+                        <span class="id-sub">{{ user.Email }}</span>
+                      </div>
+                    </div>
+                  </td>
+                  <td><span class="id-pill id-pill--neutral">{{ user.Type }}</span></td>
+                  <td>
+                    <div class="id-chips">
+                      @for (role of getUserRoles(user.ID); track role.ID) {
+                        <span class="id-chip">{{ role.Name }}</span>
+                      } @empty {
+                        <span class="id-muted">None</span>
+                      }
+                    </div>
+                  </td>
+                  <td>
+                    <span class="id-pill" [class.id-pill--green]="user.IsActive" [class.id-pill--neutral]="!user.IsActive">
                       {{ user.IsActive ? 'Active' : 'Inactive' }}
                     </span>
-                    <div class="mobile-action-buttons">
+                  </td>
+                  <td class="id-num" (click)="$event.stopPropagation()">
+                    <div class="id-row-actions">
                       <button
-                        mjButton variant="flat" size="sm"
+                        type="button"
+                        class="id-icon-btn"
                         (click)="editUser(user)"
                         [attr.aria-label]="'Edit ' + user.Name"
-                      >
-                        <i class="fa-solid fa-edit" aria-hidden="true"></i>
-                        <span class="btn-label">Edit</span>
+                        title="Edit">
+                        <i class="fa-solid fa-pen" aria-hidden="true"></i>
                       </button>
                       <button
-                        mjButton variant="flat" size="sm"
+                        type="button"
+                        class="id-icon-btn"
                         (click)="toggleUserStatus(user)"
                         [attr.aria-label]="(user.IsActive ? 'Deactivate ' : 'Activate ') + user.Name"
                         [disabled]="!CanChangeAccount(user)"
-                        [title]="CanChangeAccount(user) ? '' : Reasons.ChangeOtherUser"
-                      >
+                        [title]="!CanChangeAccount(user) ? Reasons.ChangeOtherUser : (user.IsActive ? 'Deactivate' : 'Activate')">
                         <i [class]="user.IsActive ? 'fa-solid fa-toggle-on' : 'fa-solid fa-toggle-off'" aria-hidden="true"></i>
-                        <span class="btn-label">{{ user.IsActive ? 'Disable' : 'Enable' }}</span>
                       </button>
                       <button
-                        mjButton variant="danger" size="sm"
+                        type="button"
+                        class="id-icon-btn id-icon-btn--danger"
                         (click)="confirmDeleteUser(user)"
                         [attr.aria-label]="'Delete ' + user.Name"
                         [disabled]="!CanDeleteUsers"
-                        [title]="CanDeleteUsers ? '' : Reasons.DeleteUser"
-                      >
-                        <i class="fa-solid fa-trash" aria-hidden="true"></i>
-                        <span class="btn-label">Delete</span>
+                        [title]="CanDeleteUsers ? 'Delete' : Reasons.DeleteUser">
+                        <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
                       </button>
                     </div>
-                  </div>
+                  </td>
+                  <td class="id-col-chevron" (click)="$event.stopPropagation()">
+                    <button
+                      type="button"
+                      class="id-icon-btn"
+                      [attr.aria-expanded]="isUserExpanded(user.ID)"
+                      [attr.aria-label]="(isUserExpanded(user.ID) ? 'Collapse' : 'Expand') + ' details for ' + user.Name"
+                      (click)="toggleUserExpansion(user.ID)">
+                      <i class="fa-solid" [class.fa-chevron-up]="isUserExpanded(user.ID)" [class.fa-chevron-down]="!isUserExpanded(user.ID)" aria-hidden="true"></i>
+                    </button>
+                  </td>
+                </tr>
 
-                  <!-- User Stats -->
-                  <div class="user-stats">
-                    <div class="stat-item">
-                      <i class="fa-solid fa-user-tag" aria-hidden="true"></i>
-                      <span class="stat-label">Type:</span>
-                      <span class="stat-value">
-                        <i [class]="'fa-solid ' + getUserTypeIcon(user)" aria-hidden="true"></i>
-                        {{ user.Type }}
-                      </span>
-                    </div>
-                    <div class="stat-item">
-                      <i class="fa-solid fa-id-card" aria-hidden="true"></i>
-                      <span class="stat-label">Full Name:</span>
-                      <span class="stat-value">{{ user.FirstName }} {{ user.LastName }}</span>
-                    </div>
-                    <div class="stat-item">
-                      <i class="fa-solid fa-calendar" aria-hidden="true"></i>
-                      <span class="stat-label">Created:</span>
-                      <span class="stat-value">{{ user.__mj_CreatedAt | date:'short' }}</span>
-                    </div>
-                    <div class="stat-item">
-                      <i class="fa-solid fa-clock" aria-hidden="true"></i>
-                      <span class="stat-label">Updated:</span>
-                      <span class="stat-value">{{ user.__mj_UpdatedAt | date:'short' }}</span>
-                    </div>
-                  </div>
-
-                  <!-- User Roles Section -->
-                  <div class="roles-section">
-                    <h4 class="section-title">
-                      <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
-                      Assigned Roles
-                    </h4>
-                    @if (getUserRoles(user.ID).length > 0) {
-                      <div class="roles-grid">
-                        @for (role of getUserRoles(user.ID); track role.ID) {
-                          <div class="role-item">
-                            <i class="fa-solid fa-shield" aria-hidden="true"></i>
-                            {{ role.Name }}
-                          </div>
-                        }
+                @if (isUserExpanded(user.ID)) {
+                  <tr class="id-expand-row">
+                    <td colspan="7">
+                      <div class="id-meta-grid">
+                        <span class="id-meta-item"><i class="fa-solid fa-user-tag" aria-hidden="true"></i> Type: <strong>{{ user.Type }}</strong></span>
+                        <span class="id-meta-item"><i class="fa-solid fa-id-card" aria-hidden="true"></i> Full Name: <strong>{{ user.FirstName }} {{ user.LastName }}</strong></span>
+                        <span class="id-meta-item"><i class="fa-solid fa-calendar" aria-hidden="true"></i> Created: <strong>{{ user.__mj_CreatedAt | date:'short' }}</strong></span>
+                        <span class="id-meta-item"><i class="fa-solid fa-clock" aria-hidden="true"></i> Updated: <strong>{{ user.__mj_UpdatedAt | date:'short' }}</strong></span>
                       </div>
-                    } @else {
-                      <p class="no-roles">No roles assigned to this user</p>
-                    }
-                  </div>
-                </div>
+                    </td>
+                  </tr>
+                }
               }
-            </div>
-          }
-
-          @if (filteredUsers.length === 0) {
-            <mj-empty-state
-              [Variant]="IsListNarrowed ? 'no-results' : 'empty'"
-              Icon="fa-solid fa-users-slash"
-              Title="No users found"
-              Message="Try adjusting your filters or add a new user"
-              [ActionText]="IsListNarrowed ? 'Reset filters' : ''"
-              ActionIcon="fa-solid fa-rotate-left"
-              (Action)="resetAllFiltersAndSearch()" />
-          }
+            </tbody>
+          </table>
         </div>
+      </section>
+    } @else {
+      <mj-empty-state
+        [Variant]="IsListNarrowed ? 'no-results' : 'empty'"
+        Icon="fa-solid fa-users-slash"
+        Title="No users found"
+        Message="Try adjusting your filters or add a new user"
+        [ActionText]="IsListNarrowed ? 'Reset filters' : ''"
+        ActionIcon="fa-solid fa-rotate-left"
+        (Action)="resetAllFiltersAndSearch()" />
     }
-  </mj-page-body-interior>
+  }
+</div>
 
-  <!-- User Create/Edit Dialog -->
-  <mj-user-dialog
-    [data]="userDialogData"
-    [visible]="showUserDialog"
-    (result)="onUserDialogResult($event)">
-  </mj-user-dialog>
+<!-- User Create/Edit Dialog -->
+<mj-user-dialog
+  [data]="userDialogData"
+  [visible]="showUserDialog"
+  (result)="onUserDialogResult($event)">
+</mj-user-dialog>
 
-  <!-- Delete Confirmation Dialog -->
-  @if (showDeleteConfirm && selectedUser) {
-    <div
-      class="modal-backdrop"
-      (click)="showDeleteConfirm = false"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="delete-dialog-title"
-      aria-describedby="delete-dialog-desc"
-    >
-      <div class="modal-dialog" (click)="$event.stopPropagation()">
-        <div class="modal-header">
-          <h3 class="modal-title" id="delete-dialog-title">
-            <i class="fa-solid fa-exclamation-triangle text-danger" aria-hidden="true"></i>
-            Confirm Delete
-          </h3>
-          <button
-            class="modal-close"
-            (click)="showDeleteConfirm = false"
-            aria-label="Close dialog"
-          >
-            <i class="fa-solid fa-times" aria-hidden="true"></i>
-          </button>
-        </div>
-        <div class="modal-body" id="delete-dialog-desc">
-          <p>Are you sure you want to delete user <strong>{{ selectedUser.Name }}</strong>?</p>
-          <p class="text-muted">This action cannot be undone.</p>
-        </div>
-        <div class="modal-footer">
-          <button mjButton variant="danger" (click)="deleteUser()">
-            <i class="fa-solid fa-trash" aria-hidden="true"></i>
-            Delete User
-          </button>
-          <button mjButton (click)="showDeleteConfirm = false">
-            Cancel
-          </button>
-        </div>
+<!-- Delete Confirmation Dialog -->
+@if (showDeleteConfirm && selectedUser) {
+  <div class="modal-backdrop" (click)="showDeleteConfirm = false" role="dialog" aria-modal="true" aria-labelledby="delete-dialog-title" aria-describedby="delete-dialog-desc">
+    <div class="modal-dialog" (click)="$event.stopPropagation()">
+      <div class="modal-header">
+        <h3 class="modal-title" id="delete-dialog-title">
+          <i class="fa-solid fa-exclamation-triangle text-danger" aria-hidden="true"></i>
+          Confirm Delete
+        </h3>
+        <button class="modal-close" (click)="showDeleteConfirm = false" aria-label="Close dialog">
+          <i class="fa-solid fa-times" aria-hidden="true"></i>
+        </button>
+      </div>
+      <div class="modal-body" id="delete-dialog-desc">
+        <p>Are you sure you want to delete user <strong>{{ selectedUser.Name }}</strong>?</p>
+        <p class="text-muted">This action cannot be undone.</p>
+      </div>
+      <div class="modal-footer">
+        <button mjButton variant="danger" (click)="deleteUser()">
+          <i class="fa-solid fa-trash" aria-hidden="true"></i> Delete User
+        </button>
+        <button mjButton (click)="showDeleteConfirm = false">Cancel</button>
       </div>
     </div>
-  }
+  </div>
+}
 
-  <!-- Bulk Action Confirmation Dialog -->
-  @if (showBulkActionConfirm) {
-    <div
-      class="modal-backdrop"
-      (click)="cancelBulkAction()"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="bulk-action-dialog-title"
-      aria-describedby="bulk-action-dialog-desc"
-    >
-      <div class="modal-dialog" (click)="$event.stopPropagation()">
-        <div class="modal-header">
-          <h3 class="modal-title" id="bulk-action-dialog-title">
-            @if (bulkActionType === 'delete') {
-              <i class="fa-solid fa-exclamation-triangle text-danger" aria-hidden="true"></i>
-            } @else if (bulkActionType === 'enable') {
-              <i class="fa-solid fa-toggle-on text-success" aria-hidden="true"></i>
-            } @else {
-              <i class="fa-solid fa-toggle-off text-warning" aria-hidden="true"></i>
-            }
-            {{ getBulkActionTitle() }}
-          </h3>
-          <button
-            class="modal-close"
-            (click)="cancelBulkAction()"
-            aria-label="Close dialog"
-          >
-            <i class="fa-solid fa-times" aria-hidden="true"></i>
-          </button>
-        </div>
-        <div class="modal-body" id="bulk-action-dialog-desc">
-          <p>{{ getBulkActionMessage() }}</p>
+<!-- Bulk Action Confirmation Dialog -->
+@if (showBulkActionConfirm) {
+  <div class="modal-backdrop" (click)="cancelBulkAction()" role="dialog" aria-modal="true" aria-labelledby="bulk-action-dialog-title" aria-describedby="bulk-action-dialog-desc">
+    <div class="modal-dialog" (click)="$event.stopPropagation()">
+      <div class="modal-header">
+        <h3 class="modal-title" id="bulk-action-dialog-title">
           @if (bulkActionType === 'delete') {
-            <p class="text-muted">This action cannot be undone.</p>
+            <i class="fa-solid fa-exclamation-triangle text-danger" aria-hidden="true"></i>
+          } @else if (bulkActionType === 'enable') {
+            <i class="fa-solid fa-toggle-on text-success" aria-hidden="true"></i>
+          } @else {
+            <i class="fa-solid fa-toggle-off text-warning" aria-hidden="true"></i>
           }
-        </div>
-        <div class="modal-footer">
-          <button mjButton
-            [variant]="bulkActionType === 'delete' ? 'danger' : 'primary'"
-            (click)="executeBulkAction()"
-            [disabled]="isLoading"
-          >
-            @if (isLoading) {
-              <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
-              Processing...
-            } @else {
-              @if (bulkActionType === 'delete') {
-                <i class="fa-solid fa-trash" aria-hidden="true"></i>
-              } @else if (bulkActionType === 'enable') {
-                <i class="fa-solid fa-toggle-on" aria-hidden="true"></i>
-              } @else {
-                <i class="fa-solid fa-toggle-off" aria-hidden="true"></i>
-              }
-              {{ getBulkActionButtonText() }}
-            }
-          </button>
-          <button mjButton (click)="cancelBulkAction()" [disabled]="isLoading">
-            Cancel
-          </button>
-        </div>
+          {{ getBulkActionTitle() }}
+        </h3>
+        <button class="modal-close" (click)="cancelBulkAction()" aria-label="Close dialog">
+          <i class="fa-solid fa-times" aria-hidden="true"></i>
+        </button>
+      </div>
+      <div class="modal-body" id="bulk-action-dialog-desc">
+        <p>{{ getBulkActionMessage() }}</p>
+        @if (bulkActionType === 'delete') {
+          <p class="text-muted">This action cannot be undone.</p>
+        }
+      </div>
+      <div class="modal-footer">
+        <button mjButton [variant]="bulkActionType === 'delete' ? 'danger' : 'primary'" (click)="executeBulkAction()" [disabled]="isLoading">
+          @if (isLoading) {
+            <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> Processing...
+          } @else {
+            {{ getBulkActionButtonText() }}
+          }
+        </button>
+        <button mjButton (click)="cancelBulkAction()" [disabled]="isLoading">Cancel</button>
       </div>
     </div>
-  }
+  </div>
+}
 
-  <!-- Bulk Role Assignment Dialog -->
-  @if (showBulkRoleAssign) {
-    <div
-      class="modal-backdrop"
-      (click)="cancelBulkRoleAssign()"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="bulk-role-dialog-title"
-      aria-describedby="bulk-role-dialog-desc"
-    >
-      <div class="modal-dialog" (click)="$event.stopPropagation()">
-        <div class="modal-header">
-          <h3 class="modal-title" id="bulk-role-dialog-title">
-            <i class="fa-solid fa-user-tag" aria-hidden="true"></i>
-            Assign Role to {{ selectedCount }} User{{ selectedCount > 1 ? 's' : '' }}
-          </h3>
-          <button
-            class="modal-close"
-            (click)="cancelBulkRoleAssign()"
-            aria-label="Close dialog"
-          >
-            <i class="fa-solid fa-times" aria-hidden="true"></i>
-          </button>
-        </div>
-        <div class="modal-body" id="bulk-role-dialog-desc">
-          <p>Select a role to assign to the selected users:</p>
-          <div class="form-field">
-            <span class="field-label" id="bulk-role-label">Role</span>
-            <mj-dropdown
-              AriaLabelledBy="bulk-role-label"
-              [Data]="AssignableRoles"
-              TextField="Name"
-              ValueField="ID"
-              [ValuePrimitive]="true"
-              Placeholder="Select a role..."
-              [ngModel]="BulkRoleId || null"
-              (ngModelChange)="BulkRoleId = $event ?? ''"
-            />
-
-          </div>
-        </div>
-        <div class="modal-footer">
-          <button
-            mjButton variant="primary"
-            (click)="executeBulkRoleAssign()"
-            [disabled]="!bulkRoleId || isLoading"
-          >
-            @if (isLoading) {
-              <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
-              Assigning...
-            } @else {
-              <i class="fa-solid fa-user-tag" aria-hidden="true"></i>
-              Assign Role
-            }
-          </button>
-          <button mjButton (click)="cancelBulkRoleAssign()" [disabled]="isLoading">
-            Cancel
-          </button>
+<!-- Bulk Role Assignment Dialog -->
+@if (showBulkRoleAssign) {
+  <div class="modal-backdrop" (click)="cancelBulkRoleAssign()" role="dialog" aria-modal="true" aria-labelledby="bulk-role-dialog-title" aria-describedby="bulk-role-dialog-desc">
+    <div class="modal-dialog" (click)="$event.stopPropagation()">
+      <div class="modal-header">
+        <h3 class="modal-title" id="bulk-role-dialog-title">
+          <i class="fa-solid fa-user-tag" aria-hidden="true"></i>
+          Assign Role to {{ selectedCount }} User{{ selectedCount > 1 ? 's' : '' }}
+        </h3>
+        <button class="modal-close" (click)="cancelBulkRoleAssign()" aria-label="Close dialog">
+          <i class="fa-solid fa-times" aria-hidden="true"></i>
+        </button>
+      </div>
+      <div class="modal-body" id="bulk-role-dialog-desc">
+        <p>Select a role to assign to the selected users:</p>
+        <div class="form-field">
+          <span class="field-label" id="bulk-role-label">Role</span>
+          <mj-dropdown
+            AriaLabelledBy="bulk-role-label"
+            [Data]="AssignableRoles"
+            TextField="Name"
+            ValueField="ID"
+            [ValuePrimitive]="true"
+            Placeholder="Select a role..."
+            [ngModel]="BulkRoleId || null"
+            (ngModelChange)="BulkRoleId = $event ?? ''" />
         </div>
       </div>
+      <div class="modal-footer">
+        <button mjButton variant="primary" (click)="executeBulkRoleAssign()" [disabled]="!bulkRoleId || isLoading">
+          @if (isLoading) {
+            <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> Assigning...
+          } @else {
+            <i class="fa-solid fa-user-tag" aria-hidden="true"></i> Assign Role
+          }
+        </button>
+        <button mjButton (click)="cancelBulkRoleAssign()" [disabled]="isLoading">Cancel</button>
+      </div>
     </div>
-  }
+  </div>
+}

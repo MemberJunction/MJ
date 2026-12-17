@@ -159,8 +159,8 @@ describe('UserManagementComponent — Owner-only controls (DOM)', () => {
 
     expect(f.componentInstance.ActionError).toBe('You may only modify your own user record.');
     expect(f.componentInstance.error).toBeNull();
-    expect(query(f, '.error-container')).toBeNull();
-    expect(queryAll(f, '.users-list .user-card')).toHaveLength(2);
+    expect(query(f, '.id-error')).toBeNull();
+    expect(queryAll(f, '.id-table .id-table__row')).toHaveLength(2);
     expect(other.IsActive).toBe(true);
   });
 });
