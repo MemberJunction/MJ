@@ -78,6 +78,12 @@ describe('web-studio-prefs', () => {
         expect(NormalizeVisitorsPrefs({ Filters: { Traffic: 'Machine' } }).Filters.Traffic).toBe('Machine');
     });
 
+    it('drops saved dropdown filters outside the entity value lists (they reach SQL and agent context)', () => {
+        const filters = NormalizeVisitorsPrefs({ Filters: { EventType: "x' OR 1=1", IdentityConfidence: 'Very Sure', Channel: 'Fax' } }).Filters;
+        expect(filters).toEqual({ SearchText: '', EventType: null, IdentityConfidence: null, Traffic: null, Channel: null });
+        expect(NormalizeVisitorsPrefs({ Filters: { IdentityConfidence: 'Self Asserted' } }).Filters.IdentityConfidence).toBe('Self Asserted');
+    });
+
     it('detects Visitors filter query params', () => {
         expect(HasVisitorFilterParams({})).toBe(false);
         expect(HasVisitorFilterParams({ kit: 'x', q: '' })).toBe(false);

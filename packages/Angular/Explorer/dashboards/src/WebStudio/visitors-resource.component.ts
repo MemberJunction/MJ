@@ -1,37 +1,69 @@
 import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, OnDestroy, ViewChild, inject } from '@angular/core';
-import { LogError, RunView } from '@memberjunction/core';
+import { LogError, RunView, RunViewParams, RunViewResult } from '@memberjunction/core';
 import { MJVisitorEntity, ResourceData } from '@memberjunction/core-entities';
-import { IndexByUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { IsValidUUID, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
-import { interval, takeUntil } from 'rxjs';
+import { Subject, interval, switchMap, takeUntil, timer } from 'rxjs';
 import { AgentToolResult, ValidateEnumParam, ValidateStringParam } from '../shared/agent-tool-validation';
 import { BuildVisitorsAgentContext } from './visitors-agent-context';
 import {
+    BuildStreamFilter,
+    EmptySearchMatches,
+    EntityBaseViewRef,
+    MatchPageIDs,
+    MatchVariantIDs,
+    ResolveEntityBaseView,
+    ResolveVisitorBaseView,
+    SearchNeedle,
+    StreamSearchMatches,
+    StreamSubqueryViews,
+} from './visitors-filter-sql';
+import {
+    BuildInspectorQueries,
+    BuildPageVisitorsQuery,
+    BuildStreamPageQuery,
+    BuildUsersByIDQuery,
+    BuildVisitorCountQueries,
+    CountOf,
+    IsPagePastEnd,
+    LastPageIndex,
+    PAGE_LOOKUP_QUERY,
+    ParseVisitorCounts,
+    VARIANT_LOOKUP_QUERY,
+} from './visitors-queries';
+import {
     BreakdownItem,
     BuildStreamRows,
-    ComputeVisitorKpis,
-    ConsentBreakdown,
+    CHANNEL_ORDER,
+    ConsentBreakdownFromCounts,
     CountActiveFilters,
     DefaultInspectedVisitorID,
-    DistinctValues,
+    EVENT_TYPE_ORDER,
+    EmptyVisitorCounts,
     EmptyVisitorFilters,
-    FilterStreamRows,
-    FindVisitor,
     IDENTITY_ORDER,
-    IdentityBreakdown,
+    IdentityBreakdownFromCounts,
+    KpisFromCounts,
+    MissingUserIDs,
     PageLookupRow,
+    PageVisitorIDs,
+    SanitizeVisitorFilters,
     StreamEventRow,
     StreamRow,
+    ToVisitorStreamRow,
     TrafficClass,
-    UserLookupRow,
+    UserNameRow,
     VariantLookupRow,
+    VisitorCountSnapshot,
     VisitorDisplayName,
     VisitorKpis,
     VisitorRow,
     VisitorStreamFilters,
+    VisitorStreamRawRow,
+    VisitorStreamRow,
 } from './visitors-view-model';
-import { LoadAllWithKeyset, RowsOf } from './web-studio-data';
+import { RowsOf } from './web-studio-data';
 import {
     ClampInspectorWidth,
     DEFAULT_INSPECTOR_WIDTH_PX,
@@ -46,11 +78,16 @@ import {
     VisitorsPrefs,
 } from './web-studio-prefs';
 
-/** Event fields the stream reads (a `simple` projection — the stream can be large). */
-const EVENT_FIELDS: Array<keyof StreamEventRow> = ['ID', 'VisitorID', 'EventType', 'Channel', 'SourceEntity', 'SourceRecordID', 'SplitTestVariantID', 'IsMachineEvent', 'OccurredAt', 'PageURL', 'UTMSource', 'UTMCampaign'];
-
 /** Traffic filter values. */
 const TRAFFIC_VALUES: readonly TrafficClass[] = ['Human', 'Machine'];
+
+/** Fallback when the provider has no `MJ: Users` metadata name for its base view. */
+const DEFAULT_USER_BASE_VIEW: EntityBaseViewRef = { SchemaName: '__mj', BaseView: 'vwUsers' };
+
+/** Stable, user-facing failure messages (raw provider diagnostics stay in the log). */
+const LOAD_ERROR_MESSAGE = 'The visitor data could not be loaded. Try again in a moment.';
+const PAGE_ERROR_MESSAGE = 'This page of the engagement stream could not be loaded.';
+const INSPECTOR_ERROR_MESSAGE = 'This visitor profile could not be loaded.';
 
 /** Per-instance suffix so two Visitors surfaces never share an inspector element id. */
 let nextInspectorInstance = 0;
@@ -60,21 +97,69 @@ function filterParamsKey(type: string | null | undefined, identity: string | nul
     return JSON.stringify([type || '', identity || '', traffic || '', channel || '']);
 }
 
+/** Identity of a filter state (normalized search + dropdowns), independent of the page. */
+function filtersKey(f: VisitorStreamFilters): string {
+    return JSON.stringify([SearchNeedle(f.SearchText), f.EventType, f.IdentityConfidence, f.Traffic, f.Channel]);
+}
+
+/** Identity of a stream request: filter state + page. */
+function streamRequestKey(f: VisitorStreamFilters, page: number): string {
+    return `${filtersKey(f)}#${page}`;
+}
+
+/** Filter-panel fields. Options come from the full entity value lists, never from one page of rows. */
+function buildFilterFields(): FilterFieldConfig[] {
+    const options = (values: readonly string[]): FilterFieldConfig['options'] => [{ text: 'All', value: null }, ...values.map((v) => ({ text: v, value: v }))];
+    return [
+        { key: 'EventType', type: 'dropdown', label: 'Event type', icon: 'fa-solid fa-bolt', options: options(EVENT_TYPE_ORDER), filterable: true },
+        { key: 'IdentityConfidence', type: 'dropdown', label: 'Identity', icon: 'fa-solid fa-id-badge', options: options(IDENTITY_ORDER) },
+        { key: 'Traffic', type: 'chips', label: 'Traffic', icon: 'fa-solid fa-robot', chipOptions: [{ text: 'All', value: null }, ...TRAFFIC_VALUES.map((t) => ({ text: t, value: t }))] },
+        { key: 'Channel', type: 'dropdown', label: 'Channel', icon: 'fa-solid fa-tower-broadcast', options: options(CHANNEL_ORDER) },
+    ];
+}
+
 /** Selected-visitor inspector view-model. */
 export interface InspectedVisitor {
     Visitor: VisitorRow;
     DisplayName: string;
+    /** Every engagement event of this visitor (server `count_only`). */
     EventCount: number;
     /** First- and last-touch attribution snapshots. */
     Touches: Array<{ Label: string; Data: VisitorRow['FirstTouchAttributionObject'] }>;
 }
 
 /**
- * Web Studio → Visitors. Thin L3 host over real `MJ: Visitors` + `MJ: Engagement Events` (newest
- * first), resolving visitor names (`MJ: Users`), page paths (`MJ: Pages`) and variant keys
- * (`MJ: Split Test Variants`). Read-only: a live stream with search + filters, KPI cards, and a
- * profile & consent inspector for the selected visitor. While live, the stream re-reads every
- * {@link VisitorsResourceComponent.STREAM_REFRESH_MS} ms.
+ * An immutable stream request, captured before the first `await`: the filters and the target
+ * page never change while the request is in flight, whatever the user does meanwhile.
+ */
+interface StreamRequest {
+    Filters: VisitorStreamFilters;
+    Page: number;
+    Key: string;
+}
+
+/** A fetched page ready to commit (its request may differ from the asked one after a clamp). */
+interface FetchedPage {
+    Request: StreamRequest;
+    Result: RunViewResult;
+}
+
+/**
+ * Web Studio → Visitors. Thin L3 host over `MJ: Visitors` + `MJ: Engagement Events`, read with
+ * bounded client retrieval — paging, counting, search and filtering all happen server-side:
+ * - KPI cards + inspector breakdowns are 10 `count_only` queries (no rows), sent as their own
+ *   all-`count_only` `RunViews` (one SQL statement) in parallel with the stream page.
+ * - The stream is one server page ({@link VisitorsResourceComponent.PAGE_SIZE} rows, newest first)
+ *   with search + filters applied as a server-side `ExtraFilter`; search text travels only as the
+ *   bound `@pattern` parameter.
+ * - Only the visitors / users the page references are hydrated; the inspector loads one visitor.
+ * - `MJ: Pages` / `MJ: Split Test Variants` lookups are cached until a manual refresh.
+ * While live, the KPIs + current page re-read every {@link VisitorsResourceComponent.STREAM_REFRESH_MS} ms.
+ *
+ * Request ownership: `IsLoading` belongs to the newest full load, `IsLoadingPage` to the newest
+ * stream-page load; a full load takes over stream loading synchronously. Each load snapshots its
+ * request before awaiting and checks its generation after every `await`, so a superseded load
+ * never writes rows, flags, errors or caches.
  *
  * 🚨 SAFETY BOUNDARY 🚨 (full statement in visitors-agent-context.ts) — agent tools are refresh /
  * search / filter / pause only, and the agent context never carries visitor identities.
@@ -90,29 +175,41 @@ export interface InspectedVisitor {
 export class VisitorsResourceComponent extends BaseResourceComponent implements AfterViewInit, OnDestroy {
     /** Live-stream re-read interval while not paused. */
     public static readonly STREAM_REFRESH_MS = 30_000; // 30s keeps the stream fresh without hammering the API
+    public static readonly PAGE_SIZE = 50; // 50 events per server page balances scannability and payload size
+    public static readonly SEARCH_DEBOUNCE_MS = 250; // 250ms input debounce before issuing server-side search
 
     private readonly cdr = inject(ChangeDetectorRef);
 
+    /** True while the KPIs + stream are (re)loading. */
     public IsLoading = false;
+    /** True while only the stream page is loading (page / filter / search change) — KPIs stay visible. */
+    public IsLoadingPage = false;
+    /** True once the first load completed (the full-page loader is only for the very first load). */
+    public HasLoaded = false;
     public IsPaused = false;
+    /** Full-load failure (KPIs / first page). Replaces the page before the first load, a banner after it. */
     public ErrorMessage: string | null = null;
+    /** Recoverable stream-page failure, shown inside the stream card with a Retry. */
+    public PageErrorMessage: string | null = null;
     public LastRefreshedAt: Date | null = null;
 
-    public Visitors: VisitorRow[] = [];
-    private events: StreamEventRow[] = [];
-    private pages: PageLookupRow[] = [];
-    private variants: VariantLookupRow[] = [];
-    private users: UserLookupRow[] = [];
-
-    public AllRows: StreamRow[] = [];
-    public FilteredRows: StreamRow[] = [];
-    public Kpis: VisitorKpis = ComputeVisitorKpis([], []);
-    public IdentityItems: BreakdownItem[] = [];
-    public ConsentItems: BreakdownItem[] = [];
+    /** The current server page of the stream, resolved for display. */
+    public Rows: StreamRow[] = [];
+    /** 0-based index of the page shown in {@link Rows} (committed together with the rows). */
+    public CurrentPage = 0;
+    /** Events matching the current search + filters, across all pages. */
+    public TotalFilteredCount = 0;
+    public Kpis: VisitorKpis = KpisFromCounts(EmptyVisitorCounts());
+    public IdentityItems: BreakdownItem[] = IdentityBreakdownFromCounts(EmptyVisitorCounts());
+    public ConsentItems: BreakdownItem[] = ConsentBreakdownFromCounts(EmptyVisitorCounts());
     public Filters: VisitorStreamFilters = EmptyVisitorFilters();
-    public FilterFields: FilterFieldConfig[] = [];
+    public readonly FilterFields: FilterFieldConfig[] = buildFilterFields();
+    /** The visitor the user (or a navigation) wants inspected — set before its profile loads. */
     public SelectedVisitorID: string | null = null;
+    /** The loaded profile; may lag {@link SelectedVisitorID} while loading (then it is cleared). */
     public Inspected: InspectedVisitor | null = null;
+    public IsLoadingInspector = false;
+    public InspectorError: string | null = null;
 
     /** Width of the profile & consent inspector (right column), set by the splitter. */
     public InspectorWidthPx = DEFAULT_INSPECTOR_WIDTH_PX;
@@ -127,18 +224,48 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
 
     /** The stream · splitter · inspector grid — measured to clamp the inspector to the space available. */
     @ViewChild('vsMain') private mainRef?: ElementRef<HTMLElement>;
+    /** The scrolling table wrapper — reset to the top on explicit paging. */
+    @ViewChild('vsTableWrap') private tableWrapRef?: ElementRef<HTMLElement>;
 
     /** Stages query params delivered before the saved prefs are restored (see {@link PrefsRestoreGate}). */
     private readonly prefsGate = new PrefsRestoreGate();
-    /** `?visitor=<VisitorID>` awaiting the visitor rows (opaque ID — never a display name). */
+    /** `?visitor=<VisitorID>` awaiting the next committed page (opaque ID — never a display name). */
     private requestedVisitorID: string | null = null;
-    /** True once one load has populated `Visitors` — an unknown requested visitor is then dropped. */
-    private dataLoaded = false;
-    /** Key of the dropdown filters this surface last pushed, so their echo keeps the private search text. */
+    /** The last `?visitor=` value external navigation supplied, so an unchanged one is never replayed. */
+    private lastExternalVisitorParam: string | null = null;
+    /** Key of the dropdown filters this surface last pushed, so their echo is recognised as such. */
     private lastPushedFilterKey: string | null = null;
 
+    /** Cached lookups — loaded once, reloaded only by a manual refresh (which advances the generation). */
+    private pages: PageLookupRow[] = [];
+    private variants: VariantLookupRow[] = [];
+    private lookupsLoaded = false;
+    private lookupGeneration = 0;
+    private lookupsPromise: Promise<void> | null = null;
+    /** Users already resolved for visitor names (cleared by a manual refresh). */
+    private readonly userCache = new UUIDMap<UserNameRow>();
+    /** Visitors referenced by the current page (narrow rows). */
+    private pageVisitors: VisitorStreamRow[] = [];
+
+    /** The in-flight stream-page load (deduplicated by key) and the last page that committed. */
+    private pendingStreamKey: string | null = null;
+    private pendingStreamPromise: Promise<void> | null = null;
+    private completedStreamKey: string | null = null;
+    /** Page of the last failed stream request — what the stream card's Retry reloads. */
+    private failedStreamPage: number | null = null;
+
+    /** Search debounce: each keystroke restarts the timer; `searchCancel$` kills a pending one. */
+    private readonly searchInput$ = new Subject<void>();
+    private readonly searchCancel$ = new Subject<void>();
+    private searchPending = false;
+
     private viewReady = false;
+    /** Stale-response guards: full loads, stream page loads, inspector loads. */
     private loadGeneration = 0;
+    private streamGeneration = 0;
+    private inspectorGeneration = 0;
+    /** Visitor whose profile load is in flight (a background refresh never supersedes it). */
+    private inspectorInFlightID: string | null = null;
     private dragStartX = 0;
     private dragStartWidthPx = DEFAULT_INSPECTOR_WIDTH_PX;
     /** The pointer that started the drag — other pointers (a second touch, a pen) are ignored. */
@@ -158,6 +285,15 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
         super.ngOnInit();
         // Params delivered synchronously by super.ngOnInit() were staged; apply them over the restored prefs.
         this.restorePrefs(this.prefsGate.Open(this.GetQueryParams()));
+        this.searchInput$
+            .pipe(
+                switchMap(() => timer(VisitorsResourceComponent.SEARCH_DEBOUNCE_MS).pipe(takeUntil(this.searchCancel$))),
+                takeUntil(this.destroy$),
+            )
+            .subscribe(() => {
+                this.searchPending = false;
+                void this.loadStreamPage(0);
+            });
         await this.LoadData();
         this.startLiveRefresh();
         this.NotifyLoadComplete();
@@ -183,18 +319,26 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
         return 'fa-solid fa-users';
     }
 
+    /**
+     * External navigation (deep link, back/forward). The echo of this surface's own filter sync is an
+     * acknowledgement only. Otherwise the params describe the complete filter state; the stream
+     * reloads only when that state changed, and `?visitor=` is applied only when it changed.
+     */
     protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
         if (!this.prefsGate.Accept(params)) return;
         if (this.isOwnFilterEcho(params)) {
-            // Our own dropdown-filter sync coming back: keep the private search text it never carried.
             this.lastPushedFilterKey = null;
-            this.Filters = { ...this.filtersFromParams(params), SearchText: this.Filters.SearchText };
-        } else {
-            this.applyFilterParams(params);
+            return;
         }
-        this.requestVisitor(params['visitor']);
+        const searchWasPending = this.takePendingSearch();
+        const previous = filtersKey(this.Filters);
+        this.applyFilterParams(params);
+        const filtersChanged = searchWasPending || filtersKey(this.Filters) !== previous;
+        this.applyExternalVisitorParam(params['visitor'], filtersChanged);
         this.persistPrefs();
-        this.applyFilters();
+        this.publishAgentContext();
+        this.cdr.markForCheck();
+        if (filtersChanged) void this.loadStreamPage(0);
     }
 
     /**
@@ -206,12 +350,15 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
         this.InspectorWidthPx = prefs.InspectorWidthPx;
         this.InspectorCollapsed = prefs.InspectorCollapsed;
         this.IsPaused = prefs.IsPaused;
-        this.requestedVisitorID = params['visitor'] || null;
+        this.lastExternalVisitorParam = params['visitor'] || null;
+        this.requestedVisitorID = this.lastExternalVisitorParam;
         if (HasVisitorFilterParams(params)) {
             this.applyFilterParams(params);
+            // A consumed `?q=` is private search text: drop it from the tab params straight away.
+            if (params['q'] != null) this.pushFilterParams();
             return;
         }
-        this.Filters = { ...prefs.Filters };
+        this.Filters = SanitizeVisitorFilters({ ...prefs.Filters });
         if (CountActiveFilters(this.Filters) > 0) this.pushFilterParams();
     }
 
@@ -231,44 +378,46 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
         this.Filters = this.filtersFromParams(params);
     }
 
+    /** URL params → filters; values outside the entity value lists are dropped. */
     private filtersFromParams(params: Record<string, string>): VisitorStreamFilters {
-        const traffic = params['traffic'];
-        return {
+        return SanitizeVisitorFilters({
             SearchText: params['q'] ?? '',
             EventType: params['type'] || null,
             IdentityConfidence: params['identity'] || null,
-            Traffic: traffic === 'Human' || traffic === 'Machine' ? traffic : null,
+            Traffic: params['traffic'] === 'Human' || params['traffic'] === 'Machine' ? params['traffic'] : null,
             Channel: params['channel'] || null,
-        };
+        });
     }
 
     /**
      * True when `params` are the echo of this surface's own {@link pushFilterParams}: the same dropdown
-     * filters and no `q` (search text is private and never published, so an echo can't carry one).
+     * filters and no `q` (the push removes `q`, so an echo can't carry one).
      */
     private isOwnFilterEcho(params: Record<string, string>): boolean {
         if (this.lastPushedFilterKey === null || params['q'] != null) return false;
         return filterParamsKey(params['type'], params['identity'], params['traffic'], params['channel']) === this.lastPushedFilterKey;
     }
 
-    /** Records `?visitor=` (an opaque ID) and selects it once the visitor rows are loaded. */
-    private requestVisitor(visitorID: string | undefined): void {
-        if (!visitorID) return;
-        this.requestedVisitorID = visitorID;
-        this.selectRequestedVisitor();
-    }
-
     /**
-     * Selects the requested visitor (matched with `UUIDsEqual`) and reveals the inspector. Waits while
-     * the first load is pending; a request for a visitor that isn't in the loaded rows is dropped.
+     * Applies `?visitor=` only when it differs from the last external value: a new ID selects that
+     * visitor (deferred until the new page commits when the filters changed too); a removed one
+     * clears the selection. An unchanged value is never replayed.
      */
-    private selectRequestedVisitor(): void {
-        if (!this.requestedVisitorID || !this.dataLoaded) return;
-        const visitor = FindVisitor(this.Visitors, this.requestedVisitorID);
-        this.requestedVisitorID = null;
-        if (!visitor) return;
-        this.SelectedVisitorID = visitor.ID;
-        this.InspectorCollapsed = false;
+    private applyExternalVisitorParam(raw: string | undefined, deferToNextPage: boolean): void {
+        const value = raw || null;
+        const previous = this.lastExternalVisitorParam;
+        this.lastExternalVisitorParam = value;
+        if (value === previous) return;
+        if (value === null) {
+            this.clearSelection();
+            if (this.HasLoaded && !deferToNextPage) void this.selectDefaultVisitor();
+            return;
+        }
+        if (deferToNextPage || !this.HasLoaded) {
+            this.requestedVisitorID = value;
+            return;
+        }
+        void this.loadInspector(value, true);
     }
 
     // ── View helpers ─────────────────────────────────────────────────────────────────────────
@@ -281,6 +430,33 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
         return { EventType: this.Filters.EventType, IdentityConfidence: this.Filters.IdentityConfidence, Traffic: this.Filters.Traffic, Channel: this.Filters.Channel };
     }
 
+    public get TotalPages(): number {
+        return LastPageIndex(this.TotalFilteredCount, VisitorsResourceComponent.PAGE_SIZE) + 1;
+    }
+
+    public get HasPreviousPage(): boolean {
+        return this.CurrentPage > 0;
+    }
+
+    public get HasNextPage(): boolean {
+        return (this.CurrentPage + 1) * VisitorsResourceComponent.PAGE_SIZE < this.TotalFilteredCount;
+    }
+
+    /** 1-based index of the first row on this page (0 when nothing matches). */
+    public get PageRangeStart(): number {
+        return this.Rows.length > 0 ? this.CurrentPage * VisitorsResourceComponent.PAGE_SIZE + 1 : 0;
+    }
+
+    /** 1-based index of the last row on this page. */
+    public get PageRangeEnd(): number {
+        return Math.min(this.TotalFilteredCount, this.CurrentPage * VisitorsResourceComponent.PAGE_SIZE + this.Rows.length);
+    }
+
+    /** True when the loaded profile is the selected visitor's (a stale or other profile never counts). */
+    public get InspectedMatchesSelection(): boolean {
+        return !!this.Inspected && UUIDsEqual(this.Inspected.Visitor.ID, this.SelectedVisitorID);
+    }
+
     public IdentityClass(identity: string): string {
         return identity.toLowerCase().replace(/\s+/g, '-');
     }
@@ -291,40 +467,36 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
 
     // ── Loading ──────────────────────────────────────────────────────────────────────────────
 
-    /** Loads visitors, events (newest first) and the name/page/variant lookups in one batch. */
-    public async LoadData(): Promise<void> {
-        const generation = ++this.loadGeneration;
+    /**
+     * Manual refresh (refresh button, Retry, `RefreshVisitors`): reloads the page / variant lookups
+     * and forgets resolved user names, then reloads KPIs + the current page.
+     */
+    public async RefreshData(): Promise<void> {
+        await this.LoadData(true);
+    }
+
+    /**
+     * Loads the KPI / breakdown counts (one all-`count_only` batch) in parallel with the current stream
+     * page, then hydrates that page's visitors. Takes over stream loading synchronously: a pending page
+     * load is superseded and its `IsLoadingPage` handed to this load's `IsLoading`.
+     */
+    public async LoadData(reloadLookups = false): Promise<void> {
+        if (reloadLookups) this.invalidateLookups();
+        const searchWasPending = this.takePendingSearch();
+        const loadGeneration = ++this.loadGeneration;
+        const streamGeneration = ++this.streamGeneration;
+        const request = this.snapshotRequest(searchWasPending ? 0 : this.CurrentPage);
+        this.IsLoadingPage = false;
+        this.pendingStreamKey = null;
+        this.pendingStreamPromise = null;
         this.IsLoading = true;
-        this.ErrorMessage = null;
         this.cdr.markForCheck();
         try {
-            const p = this.ProviderToUse;
-            const [visitors, events, [pages, variants, users]] = await Promise.all([
-                LoadAllWithKeyset<MJVisitorEntity>(p, { EntityName: 'MJ: Visitors', ResultType: 'entity_object' }),
-                LoadAllWithKeyset<StreamEventRow>(p, { EntityName: 'MJ: Engagement Events', Fields: EVENT_FIELDS, ResultType: 'simple' }),
-                RunView.FromMetadataProvider(p).RunViews(
-                    [
-                        { EntityName: 'MJ: Pages', Fields: ['ID', 'Name', 'Slug', 'ParentPageID'], ResultType: 'simple' },
-                        { EntityName: 'MJ: Split Test Variants', Fields: ['ID', 'VariantKey', 'Name'], ResultType: 'simple' },
-                        { EntityName: 'MJ: Users', Fields: ['ID', 'Name'], ResultType: 'simple' },
-                    ],
-                    p.CurrentUser,
-                ),
-            ]);
-            if (generation !== this.loadGeneration) return;
-            this.Visitors = [...visitors].sort((a, b) => new Date(b.LastSeenAt).getTime() - new Date(a.LastSeenAt).getTime());
-            this.events = [...events].sort((a, b) => new Date(b.OccurredAt).getTime() - new Date(a.OccurredAt).getTime());
-            this.pages = RowsOf<PageLookupRow>(pages, 'MJ: Pages');
-            this.variants = RowsOf<VariantLookupRow>(variants, 'MJ: Split Test Variants');
-            this.users = RowsOf<UserLookupRow>(users, 'MJ: Users');
-            this.dataLoaded = true;
-            this.rebuild();
-            this.LastRefreshedAt = new Date();
+            await this.runFullLoad(request, loadGeneration, streamGeneration);
         } catch (err) {
-            this.ErrorMessage = err instanceof Error ? err.message : String(err);
-            LogError(`VisitorsResource: ${this.ErrorMessage}`);
+            if (loadGeneration === this.loadGeneration) this.handleLoadError(err);
         } finally {
-            if (generation === this.loadGeneration) {
+            if (loadGeneration === this.loadGeneration) {
                 this.IsLoading = false;
                 this.publishAgentContext();
                 this.cdr.markForCheck();
@@ -332,51 +504,377 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
         }
     }
 
-    private rebuild(): void {
-        this.AllRows = BuildStreamRows(this.events, { Visitors: this.Visitors, Pages: this.pages, Variants: this.variants, Users: this.users });
-        this.Kpis = ComputeVisitorKpis(this.Visitors, this.events);
-        this.IdentityItems = IdentityBreakdown(this.Visitors);
-        this.ConsentItems = ConsentBreakdown(this.Visitors);
-        this.FilterFields = this.buildFilterFields();
-        this.selectRequestedVisitor();
-        if (!this.SelectedVisitorID || !FindVisitor(this.Visitors, this.SelectedVisitorID)) {
-            this.SelectedVisitorID = DefaultInspectedVisitorID(this.AllRows, this.Visitors);
+    private async runFullLoad(request: StreamRequest, loadGeneration: number, streamGeneration: number): Promise<void> {
+        const isCurrentStream = (): boolean => streamGeneration === this.streamGeneration;
+        const [countResults, page] = await Promise.all([this.runViews(BuildVisitorCountQueries()), this.fetchPage(request, isCurrentStream)]);
+        if (loadGeneration !== this.loadGeneration) return;
+        this.applyCounts(ParseVisitorCounts(countResults));
+        this.LastRefreshedAt = new Date();
+        this.ErrorMessage = null;
+        if (page && isCurrentStream()) await this.commitPage(page, streamGeneration, true, false);
+    }
+
+    /**
+     * Loads one stream page for a snapshot of the current filters. An identical request already in
+     * flight is shared; an identical committed page with nothing pending is not re-sent. `CurrentPage`
+     * changes only when the page commits.
+     */
+    private loadStreamPage(targetPage: number, resetScroll = false): Promise<void> {
+        const request = this.snapshotRequest(targetPage);
+        if (this.pendingStreamPromise) {
+            if (request.Key === this.pendingStreamKey) return this.pendingStreamPromise;
+        } else if (request.Key === this.completedStreamKey) {
+            return Promise.resolve();
         }
-        this.applyFilters();
+        const generation = ++this.streamGeneration;
+        this.IsLoadingPage = true;
+        this.cdr.markForCheck();
+        const promise = this.runStreamPage(request, generation, resetScroll);
+        this.pendingStreamKey = request.Key;
+        this.pendingStreamPromise = promise;
+        return promise;
     }
 
-    private buildFilterFields(): FilterFieldConfig[] {
-        const options = (values: readonly string[]): FilterFieldConfig['options'] => [{ text: 'All', value: null }, ...values.map((v) => ({ text: v, value: v }))];
-        return [
-            { key: 'EventType', type: 'dropdown', label: 'Event type', icon: 'fa-solid fa-bolt', options: options(DistinctValues(this.AllRows, (r) => r.EventType)), filterable: true },
-            { key: 'IdentityConfidence', type: 'dropdown', label: 'Identity', icon: 'fa-solid fa-id-badge', options: options(IDENTITY_ORDER) },
-            { key: 'Traffic', type: 'chips', label: 'Traffic', icon: 'fa-solid fa-robot', chipOptions: [{ text: 'All', value: null }, ...TRAFFIC_VALUES.map((t) => ({ text: t, value: t }))] },
-            { key: 'Channel', type: 'dropdown', label: 'Channel', icon: 'fa-solid fa-tower-broadcast', options: options(DistinctValues(this.AllRows, (r) => r.Channel)) },
-        ];
+    private async runStreamPage(request: StreamRequest, generation: number, resetScroll: boolean): Promise<void> {
+        const isCurrent = (): boolean => generation === this.streamGeneration;
+        try {
+            const page = await this.fetchPage(request, isCurrent);
+            if (page && isCurrent()) await this.commitPage(page, generation, false, resetScroll);
+        } catch (err) {
+            if (isCurrent()) this.handlePageError(err, request.Page);
+        } finally {
+            if (isCurrent()) {
+                this.IsLoadingPage = false;
+                this.pendingStreamKey = null;
+                this.pendingStreamPromise = null;
+                this.publishAgentContext();
+                this.cdr.markForCheck();
+            }
+        }
     }
 
-    private applyFilters(): void {
-        this.FilteredRows = FilterStreamRows(this.AllRows, this.Filters);
-        this.refreshInspector();
+    /**
+     * Fetches a request's page; when rows disappeared under a non-first page (live refresh), refetches
+     * the last page that still exists — same generation, same refresh intent. `null` once superseded.
+     */
+    private async fetchPage(request: StreamRequest, isCurrent: () => boolean): Promise<FetchedPage | null> {
+        const result = await this.fetchStreamEvents(request);
+        if (!isCurrent()) return null;
+        const total = result.TotalRowCount ?? 0;
+        if (!IsPagePastEnd(request.Page, VisitorsResourceComponent.PAGE_SIZE, total)) return { Request: request, Result: result };
+        const lastPage = LastPageIndex(total, VisitorsResourceComponent.PAGE_SIZE);
+        const clamped: StreamRequest = { ...request, Page: lastPage, Key: streamRequestKey(request.Filters, lastPage) };
+        const clampedResult = await this.fetchStreamEvents(clamped);
+        return isCurrent() ? { Request: clamped, Result: clampedResult } : null;
+    }
+
+    /**
+     * The page's events. Lookups are always ready first (search needs them for page / variant matches,
+     * rows need them for paths); when they are missing and there is no search they ride in the same batch.
+     */
+    private async fetchStreamEvents(request: StreamRequest): Promise<RunViewResult> {
+        const searching = !!SearchNeedle(request.Filters.SearchText);
+        if (!this.lookupsLoaded && !this.lookupsPromise && !searching) {
+            const generation = this.lookupGeneration;
+            const batch = this.runViews([this.streamQuery(request, EmptySearchMatches()), PAGE_LOOKUP_QUERY, VARIANT_LOOKUP_QUERY]);
+            this.trackLookups(batch.then((r) => this.commitLookups(generation, r[1], r[2])));
+            const [result] = await batch;
+            await this.ensureLookups();
+            return result;
+        }
+        await this.ensureLookups();
+        const matches: StreamSearchMatches = searching
+            ? { PageIDs: MatchPageIDs(this.pages, request.Filters.SearchText), VariantIDs: MatchVariantIDs(this.variants, request.Filters.SearchText) }
+            : EmptySearchMatches();
+        const [result] = await this.runViews([this.streamQuery(request, matches)]);
+        return result;
+    }
+
+    private streamQuery(request: StreamRequest, matches: StreamSearchMatches): RunViewParams {
+        const filter = BuildStreamFilter(request.Filters, this.subqueryViews(), matches);
+        return BuildStreamPageQuery(request.Page, VisitorsResourceComponent.PAGE_SIZE, filter);
+    }
+
+    /**
+     * Commits a fetched page atomically: hydrates only the referenced visitors / users, then sets rows,
+     * page index, total and request bookkeeping together, and syncs the inspector.
+     */
+    private async commitPage(page: FetchedPage, generation: number, fullRefresh: boolean, resetScroll: boolean): Promise<void> {
+        const events = RowsOf<StreamEventRow>(page.Result, 'MJ: Engagement Events');
+        const total = page.Result.TotalRowCount ?? page.Request.Page * VisitorsResourceComponent.PAGE_SIZE + events.length;
+        const visitors = await this.hydratePageVisitors(events);
+        if (generation !== this.streamGeneration) return;
+        const committedPage = total === 0 ? 0 : page.Request.Page; // nothing matches: the next match starts on page 1
+        this.pageVisitors = visitors;
+        this.TotalFilteredCount = total;
+        this.CurrentPage = committedPage;
+        this.Rows = BuildStreamRows(events, { Visitors: visitors, Pages: this.pages, Variants: this.variants, Users: [...this.userCache.Values()] });
+        this.completedStreamKey = streamRequestKey(page.Request.Filters, committedPage);
+        this.PageErrorMessage = null;
+        this.failedStreamPage = null;
+        this.HasLoaded = true;
+        if (resetScroll) this.resetStreamScroll();
+        this.cdr.markForCheck();
+        await this.syncInspectorAfterLoad(fullRefresh);
+    }
+
+    /** Narrow `simple` read of exactly the visitors on this page (≤ PAGE_SIZE IDs), plus their missing users. */
+    private async hydratePageVisitors(events: readonly StreamEventRow[]): Promise<VisitorStreamRow[]> {
+        const ids = PageVisitorIDs(events);
+        if (ids.length === 0) return [];
+        const [result] = await this.runViews([BuildPageVisitorsQuery(ids)]);
+        const visitors = RowsOf<VisitorStreamRawRow>(result, 'MJ: Visitors').map(ToVisitorStreamRow);
+        await this.ensureUsers(visitors);
+        return visitors;
+    }
+
+    /** Fetches only the linked `MJ: Users` the cache does not hold yet; a refresh in between discards them. */
+    private async ensureUsers(visitors: readonly Pick<VisitorStreamRow, 'PrincipalEntity' | 'PrincipalRecordID'>[]): Promise<void> {
+        const generation = this.lookupGeneration;
+        const missing = MissingUserIDs(visitors, this.userCache);
+        if (missing.length === 0) return;
+        const [result] = await this.runViews([BuildUsersByIDQuery(missing)]);
+        const users = RowsOf<UserNameRow>(result, 'MJ: Users');
+        if (generation !== this.lookupGeneration) return;
+        for (const user of users) this.userCache.Set(user.ID, user);
+    }
+
+    // ── Lookups (pages / variants), shared by every concurrent load ──────────────────────────
+
+    /** Resolves once the page / variant lookups of the CURRENT generation are loaded. */
+    private async ensureLookups(): Promise<void> {
+        while (!this.lookupsLoaded) {
+            if (!this.lookupsPromise) {
+                const generation = this.lookupGeneration;
+                this.trackLookups(this.runViews([PAGE_LOOKUP_QUERY, VARIANT_LOOKUP_QUERY]).then((r) => this.commitLookups(generation, r[0], r[1])));
+            }
+            await this.lookupsPromise;
+        }
+    }
+
+    /** Registers the shared in-flight lookup load; it clears itself once settled. */
+    private trackLookups(load: Promise<void>): void {
+        const tracked: Promise<void> = load.finally(() => {
+            if (this.lookupsPromise === tracked) this.lookupsPromise = null;
+        });
+        tracked.catch(() => undefined); // failures surface through the load that awaits it
+        this.lookupsPromise = tracked;
+    }
+
+    /** Commits lookup rows only for the generation that requested them. */
+    private commitLookups(generation: number, pages: RunViewResult | undefined, variants: RunViewResult | undefined): void {
+        const pageRows = RowsOf<PageLookupRow>(pages, 'MJ: Pages');
+        const variantRows = RowsOf<VariantLookupRow>(variants, 'MJ: Split Test Variants');
+        if (generation !== this.lookupGeneration) return;
+        this.pages = pageRows;
+        this.variants = variantRows;
+        this.lookupsLoaded = true;
+    }
+
+    /** Manual refresh: a new lookup generation; older in-flight lookup / user loads can no longer write. */
+    private invalidateLookups(): void {
+        this.lookupGeneration++;
+        this.lookupsLoaded = false;
+        this.lookupsPromise = null;
+        this.userCache.Clear();
+    }
+
+    // ── Request helpers ──────────────────────────────────────────────────────────────────────
+
+    private snapshotRequest(page: number): StreamRequest {
+        const filters: VisitorStreamFilters = { ...this.Filters };
+        return { Filters: filters, Page: page, Key: streamRequestKey(filters, page) };
+    }
+
+    private subqueryViews(): StreamSubqueryViews {
+        const p = this.ProviderToUse;
+        const users = p.EntityByName('MJ: Users');
+        return {
+            Visitors: ResolveVisitorBaseView(p.EntityByName('MJ: Visitors')),
+            Users: users ? ResolveEntityBaseView(users, DEFAULT_USER_BASE_VIEW) : null,
+        };
+    }
+
+    private applyCounts(counts: VisitorCountSnapshot): void {
+        this.Kpis = KpisFromCounts(counts);
+        this.IdentityItems = IdentityBreakdownFromCounts(counts);
+        this.ConsentItems = ConsentBreakdownFromCounts(counts);
+    }
+
+    private async runViews(queries: RunViewParams[]): Promise<RunViewResult[]> {
+        const p = this.ProviderToUse;
+        return RunView.FromMetadataProvider(p).RunViews(queries, p.CurrentUser);
+    }
+
+    private handleLoadError(err: unknown): void {
+        this.ErrorMessage = LOAD_ERROR_MESSAGE;
+        LogError(`VisitorsResource: loading failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    /** A stream-page failure keeps the committed page; the failed request is never treated as done. */
+    private handlePageError(err: unknown, page: number): void {
+        this.PageErrorMessage = PAGE_ERROR_MESSAGE;
+        this.completedStreamKey = null;
+        this.failedStreamPage = page;
+        LogError(`VisitorsResource: loading a stream page failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    /** Retries the page that failed (Retry in the stream card) with the current filters. */
+    public RetryStreamPage(): void {
+        this.completedStreamKey = null;
+        void this.loadStreamPage(this.failedStreamPage ?? this.CurrentPage, true);
+    }
+
+    private resetStreamScroll(): void {
+        const wrap = this.tableWrapRef?.nativeElement;
+        if (wrap) wrap.scrollTop = 0;
+    }
+
+    // ── Inspector (one visitor) ──────────────────────────────────────────────────────────────
+
+    /**
+     * After a page commits: honour a pending `?visitor=`, else default to the newest human visitor on
+     * the page; a full refresh also re-reads the selected visitor (its event count may have grown),
+     * unless that visitor's profile is already loading.
+     */
+    private async syncInspectorAfterLoad(fullRefresh: boolean): Promise<void> {
+        if (this.requestedVisitorID) {
+            const requested = this.requestedVisitorID;
+            this.requestedVisitorID = null;
+            await this.loadInspector(requested, true);
+            return;
+        }
+        if (!this.SelectedVisitorID) {
+            await this.selectDefaultVisitor();
+            return;
+        }
+        if (fullRefresh && !UUIDsEqual(this.inspectorInFlightID, this.SelectedVisitorID)) {
+            await this.loadInspector(this.SelectedVisitorID, false);
+        }
+    }
+
+    private async selectDefaultVisitor(): Promise<void> {
+        const id = DefaultInspectedVisitorID(this.Rows, this.pageVisitors);
+        if (id) {
+            await this.loadInspector(id, false);
+        } else {
+            this.clearSelection();
+        }
+    }
+
+    /** No selection and no profile; any in-flight profile load is invalidated. */
+    private clearSelection(): void {
+        this.inspectorGeneration++;
+        this.inspectorInFlightID = null;
+        this.SelectedVisitorID = null;
+        this.Inspected = null;
+        this.InspectorError = null;
+        this.IsLoadingInspector = false;
         this.publishAgentContext();
         this.cdr.markForCheck();
     }
 
-    private refreshInspector(): void {
-        const visitor = FindVisitor(this.Visitors, this.SelectedVisitorID);
-        if (!visitor) {
-            this.Inspected = null;
+    /**
+     * Loads ONE visitor (full entity) and its total event count in one `RunViews`. The selection moves
+     * immediately and a different visitor's profile is cleared, so the inspector never shows one visitor
+     * while another is highlighted. A deep-linked visitor that is malformed or missing falls back to the
+     * page default; a selected visitor that disappeared clears the selection.
+     */
+    private async loadInspector(visitorID: string, fromDeepLink: boolean): Promise<void> {
+        if (!IsValidUUID(visitorID)) {
+            if (fromDeepLink) await this.selectDefaultVisitor(); // never sent to SQL
             return;
         }
+        const generation = this.beginInspectorLoad(visitorID);
+        try {
+            const [visitorResult, countResult] = await this.runViews(BuildInspectorQueries(visitorID));
+            if (generation !== this.inspectorGeneration) return;
+            const visitor = RowsOf<MJVisitorEntity>(visitorResult, 'MJ: Visitors')[0];
+            if (!visitor) {
+                await this.onInspectedVisitorMissing(fromDeepLink);
+                return;
+            }
+            const eventCount = CountOf(countResult, 'MJ: Engagement Events');
+            await this.ensureUsers([visitor]);
+            if (generation !== this.inspectorGeneration) return;
+            this.showInspected(visitor, eventCount, fromDeepLink);
+        } catch (err) {
+            if (generation === this.inspectorGeneration) {
+                this.InspectorError = INSPECTOR_ERROR_MESSAGE;
+                LogError(`VisitorsResource: loading the visitor profile failed: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        } finally {
+            if (generation === this.inspectorGeneration) {
+                this.IsLoadingInspector = false;
+                this.inspectorInFlightID = null;
+                this.publishAgentContext();
+                this.cdr.markForCheck();
+            }
+        }
+    }
+
+    /** Moves the selection to `visitorID` and owns the inspector loading state; returns the generation. */
+    private beginInspectorLoad(visitorID: string): number {
+        const generation = ++this.inspectorGeneration;
+        if (!UUIDsEqual(this.Inspected?.Visitor.ID, visitorID)) this.Inspected = null;
+        this.SelectedVisitorID = visitorID;
+        this.InspectorError = null;
+        this.IsLoadingInspector = true;
+        this.inspectorInFlightID = visitorID;
+        this.publishAgentContext();
+        this.cdr.markForCheck();
+        return generation;
+    }
+
+    private async onInspectedVisitorMissing(fromDeepLink: boolean): Promise<void> {
+        if (fromDeepLink) {
+            await this.selectDefaultVisitor();
+            return;
+        }
+        this.clearSelection(); // the selected visitor no longer exists
+    }
+
+    private showInspected(visitor: MJVisitorEntity, eventCount: number, reveal: boolean): void {
+        this.SelectedVisitorID = visitor.ID;
+        if (reveal) this.InspectorCollapsed = false; // the navigation asked to show this visitor
         this.Inspected = {
             Visitor: visitor,
-            DisplayName: VisitorDisplayName(visitor, IndexByUUID(this.users)),
-            EventCount: this.AllRows.filter((r) => !!r.VisitorID && UUIDsEqual(r.VisitorID, visitor.ID)).length,
+            DisplayName: VisitorDisplayName(visitor, this.userCache),
+            EventCount: eventCount,
             Touches: [
                 { Label: 'First touch', Data: visitor.FirstTouchAttributionObject },
                 { Label: 'Last touch', Data: visitor.LastTouchAttributionObject },
             ],
         };
+    }
+
+    /** Retry in the inspector after a failed profile load. */
+    public RetryInspector(): void {
+        if (this.SelectedVisitorID) void this.loadInspector(this.SelectedVisitorID, false);
+    }
+
+    // ── Pagination ───────────────────────────────────────────────────────────────────────────
+
+    /** Next page; a search still waiting on its debounce is applied instead (from page 1). */
+    public async NextPage(): Promise<void> {
+        if (this.IsLoading || this.IsLoadingPage) return;
+        if (this.takePendingSearch()) {
+            await this.loadStreamPage(0);
+            return;
+        }
+        if (!this.HasNextPage) return;
+        await this.loadStreamPage(this.CurrentPage + 1, true);
+    }
+
+    /** Previous page; a search still waiting on its debounce is applied instead (from page 1). */
+    public async PreviousPage(): Promise<void> {
+        if (this.IsLoading || this.IsLoadingPage) return;
+        if (this.takePendingSearch()) {
+            await this.loadStreamPage(0);
+            return;
+        }
+        if (!this.HasPreviousPage) return;
+        await this.loadStreamPage(this.CurrentPage - 1, true);
     }
 
     // ── Live stream ──────────────────────────────────────────────────────────────────────────
@@ -387,7 +885,8 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
             .subscribe(() => {
                 const visible = (!this.Data || !this.ParentTabId || this.navigationService.IsTabShowingResource(this.ParentTabId, this.Data))
                     && (typeof document === 'undefined' || !document.hidden);
-                if (!this.IsPaused && !this.IsLoading && visible) {
+                // A live tick re-reads KPIs + the current page only — never the cached lookups.
+                if (!this.IsPaused && !this.IsLoading && !this.IsLoadingPage && visible) {
                     void this.LoadData();
                 }
             });
@@ -398,7 +897,7 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
         this.persistPrefs();
         this.publishAgentContext();
         this.cdr.markForCheck();
-        if (!this.IsPaused) void this.LoadData();
+        if (!this.IsPaused) void this.LoadData(); // a resume re-reads KPIs + the current page (lookups stay cached)
     }
 
     // ── Inspector layout (splitter + collapse) ───────────────────────────────────────────────
@@ -513,47 +1012,80 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
 
     // ── Search, filters, selection ───────────────────────────────────────────────────────────
 
+    /** Search box input: state + prefs update now; the server query waits for the debounce. */
     public OnSearch(text: string): void {
         this.Filters = { ...this.Filters, SearchText: text };
         this.persistPrefs();
-        this.applyFilters();
+        this.publishAgentContext();
+        this.cdr.markForCheck();
+        this.searchPending = true;
+        this.searchInput$.next();
+    }
+
+    /**
+     * Cancels a search still waiting on its debounce so it can never fire later (and reset the page).
+     * Returns whether one was pending — the caller then applies the current search itself.
+     */
+    private takePendingSearch(): boolean {
+        const wasPending = this.searchPending;
+        this.searchPending = false;
+        this.searchCancel$.next();
+        return wasPending;
+    }
+
+    /** Immediate (non-debounced) search, used by the agent tool; resolves once the page is loaded. */
+    private applySearchNow(text: string): Promise<void> {
+        this.takePendingSearch();
+        this.Filters = { ...this.Filters, SearchText: text };
+        this.persistPrefs();
+        this.publishAgentContext();
+        return this.loadStreamPage(0);
     }
 
     public OnFilterValuesChange(values: Record<string, unknown>): void {
+        void this.applyFilterValues(values);
+    }
+
+    /** Applies the dropdown / chip filters, mirrors them to the URL and reloads page 1 of the stream. */
+    private applyFilterValues(values: Record<string, unknown>): Promise<void> {
+        this.takePendingSearch();
         const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
-        const traffic = str(values['Traffic']);
-        this.Filters = {
-            ...this.Filters,
+        this.Filters = SanitizeVisitorFilters({
+            SearchText: this.Filters.SearchText,
             EventType: str(values['EventType']),
             IdentityConfidence: str(values['IdentityConfidence']),
-            Traffic: traffic === 'Human' || traffic === 'Machine' ? traffic : null,
+            Traffic: values['Traffic'] === 'Human' || values['Traffic'] === 'Machine' ? values['Traffic'] : null,
             Channel: str(values['Channel']),
-        };
+        });
         this.pushFilterParams();
         this.persistPrefs();
-        this.applyFilters();
+        this.publishAgentContext();
+        return this.loadStreamPage(0);
     }
 
     public ResetFilters(): void {
+        this.takePendingSearch();
         this.Filters = { ...EmptyVisitorFilters(), SearchText: this.Filters.SearchText };
         this.pushFilterParams();
         this.persistPrefs();
-        this.applyFilters();
+        this.publishAgentContext();
+        void this.loadStreamPage(0);
     }
 
-    /** Mirrors the dropdown filters (never the private search text) to the URL; its echo is recognised. */
+    /**
+     * Mirrors the dropdown filters to the URL and removes any consumed `?q=` (search text is private and
+     * never published); the echo is recognised by {@link isOwnFilterEcho}.
+     */
     private pushFilterParams(): void {
         const f = this.Filters;
         this.lastPushedFilterKey = filterParamsKey(f.EventType, f.IdentityConfidence, f.Traffic, f.Channel);
-        this.UpdateQueryParams({ type: f.EventType, identity: f.IdentityConfidence, traffic: f.Traffic, channel: f.Channel });
+        this.UpdateQueryParams({ q: null, type: f.EventType, identity: f.IdentityConfidence, traffic: f.Traffic, channel: f.Channel });
     }
 
     public SelectRow(row: StreamRow): void {
         if (!row.VisitorID) return;
-        this.SelectedVisitorID = row.VisitorID;
-        this.refreshInspector();
-        this.publishAgentContext();
-        this.cdr.markForCheck();
+        if (UUIDsEqual(row.VisitorID, this.SelectedVisitorID) && (this.InspectedMatchesSelection || this.IsLoadingInspector)) return;
+        void this.loadInspector(row.VisitorID, false);
     }
 
     public IsSelected(row: StreamRow): boolean {
@@ -564,17 +1096,19 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
 
     private publishAgentContext(): void {
         if (!this.viewReady) return;
+        // Identity + consent describe the selected visitor only when its own profile is loaded.
+        const inspected = this.InspectedMatchesSelection ? this.Inspected : null;
         this.navigationService.SetAgentContext(
             this,
             BuildVisitorsAgentContext({
                 Kpis: this.Kpis,
                 Filters: this.Filters,
-                FilteredEventCount: this.FilteredRows.length,
+                FilteredEventCount: this.TotalFilteredCount,
                 IsPaused: this.IsPaused,
                 IsLoading: this.IsLoading,
-                HasSelectedVisitor: !!this.Inspected,
-                SelectedVisitorIdentity: this.Inspected?.Visitor.IdentityConfidence ?? null,
-                SelectedVisitorConsent: this.Inspected?.Visitor.TrackingConsentState ?? null,
+                HasSelectedVisitor: !!inspected,
+                SelectedVisitorIdentity: inspected?.Visitor.IdentityConfidence ?? null,
+                SelectedVisitorConsent: inspected?.Visitor.TrackingConsentState ?? null,
             }),
         );
     }
@@ -606,30 +1140,40 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
     }
 
     private async handleRefresh(): Promise<AgentToolResult & { Data?: Record<string, unknown> }> {
-        await this.LoadData();
+        await this.RefreshData();
         return this.ErrorMessage ? { Success: false, ErrorMessage: this.ErrorMessage } : { Success: true, Data: { EventCount: this.Kpis.EventCount, VisitorCount: this.Kpis.VisitorCount } };
     }
 
     private async handleSearch(params: Record<string, unknown>): Promise<AgentToolResult & { Data?: Record<string, unknown> }> {
         const check = ValidateStringParam(params['query'], 'query');
         if (!check.ok) return check.result;
-        this.OnSearch(check.value.trim());
-        return { Success: true, Data: { MatchingEventCount: this.FilteredRows.length } };
+        await this.applySearchNow(check.value.trim());
+        return this.filterToolResult();
     }
 
     private async handleTraffic(params: Record<string, unknown>): Promise<AgentToolResult & { Data?: Record<string, unknown> }> {
         const check = ValidateEnumParam(params['traffic'], ['Human', 'Machine', 'All'] as const, 'traffic');
         if (!check.ok) return check.result;
-        this.OnFilterValuesChange({ ...this.FilterValues, Traffic: check.value === 'All' ? null : check.value });
-        return { Success: true, Data: { MatchingEventCount: this.FilteredRows.length } };
+        await this.applyFilterValues({ ...this.FilterValues, Traffic: check.value === 'All' ? null : check.value });
+        return this.filterToolResult();
     }
 
     private async handleIdentity(params: Record<string, unknown>): Promise<AgentToolResult & { Data?: Record<string, unknown> }> {
         const allowed: ReadonlyArray<MJVisitorEntity['IdentityConfidence'] | 'All'> = [...IDENTITY_ORDER, 'All'];
         const check = ValidateEnumParam(params['identity'], allowed, 'identity');
         if (!check.ok) return check.result;
-        this.OnFilterValuesChange({ ...this.FilterValues, IdentityConfidence: check.value === 'All' ? null : check.value });
-        return { Success: true, Data: { MatchingEventCount: this.FilteredRows.length } };
+        await this.applyFilterValues({ ...this.FilterValues, IdentityConfidence: check.value === 'All' ? null : check.value });
+        return this.filterToolResult();
+    }
+
+    /**
+     * Result of a search / filter tool once the stream has settled (a newer request that replaced the
+     * tool's own is awaited too): the true server-filtered count, or a stable failure message.
+     */
+    private async filterToolResult(): Promise<AgentToolResult & { Data?: Record<string, unknown> }> {
+        while (this.pendingStreamPromise) await this.pendingStreamPromise;
+        const failure = this.PageErrorMessage;
+        return failure ? { Success: false, ErrorMessage: failure } : { Success: true, Data: { MatchingEventCount: this.TotalFilteredCount } };
     }
 
     private async handleTogglePause(): Promise<AgentToolResult & { Data?: Record<string, unknown> }> {

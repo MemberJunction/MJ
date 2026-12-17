@@ -31,13 +31,14 @@ consent and erasure across the two — see [Coordinating with MJ Pages](#coordin
 | `MountEngagementBeaconRoute` | Mount helper | Mounts the router through `ApiRoute()` for hosts that build their own Express app; MJAPI mounts the beacon itself at startup |
 | `PublicTrackingContext` | Type (`@memberjunction/global`) | Framework-neutral attribution, consent and allowlisted tracking envelope shared by public surfaces |
 
-![Web Studio Visitors view: live MJ: Engagement Events stream with draggable inspector splitter, identity confidence, human and machine classification, and Visitor profile & consent inspector](./assets/web-studio-home-widgets/03-visitors-splitter-desktop.png)
+![Web Studio Visitors view: server-paged MJ: Engagement Events stream showing 1–50 of 27,554 events with Previous/Next controls, count_only KPI cards, draggable inspector splitter, identity confidence, human and machine classification, and Visitor profile & consent inspector](./assets/web-studio-home-widgets/05-visitors-server-paged.png)
 
-*MJ Explorer **Web Studio → Visitors** (`VisitorsResource`) showing the live `MJ: Engagement Events`
-stream with a draggable, collapsible `Visitor profile & consent` splitter persisted via `UserInfoEngine`,
-identity confidence (`Verified`, `Self Asserted`, `Enrichment Inferred`, `Anonymous`), and `IsMachineEvent`
-bot classification. Workflow audience enrollment and goal exits are managed separately in the **Workflows**
-application (see [Workflows and Task Graphs](WORKFLOW_AND_TASK_GRAPH_GUIDE.md)).*
+*MJ Explorer **Web Studio → Visitors** (`VisitorsResource`) showing the server-paged `MJ: Engagement Events`
+stream (50 rows per page with `Previous` / `Next` controls and coalesced `count_only` KPI and breakdown cards),
+a draggable, collapsible `Visitor profile & consent` splitter persisted via `UserInfoEngine` (hydrating only the
+selected visitor), identity confidence (`Verified`, `Self Asserted`, `Enrichment Inferred`, `Anonymous`), and
+`IsMachineEvent` bot classification. Workflow audience enrollment and goal exits are managed separately in the
+**Workflows** application (see [Workflows and Task Graphs](WORKFLOW_AND_TASK_GRAPH_GUIDE.md)).*
 
 ![Home Dashboard Add a part Component picker listing all four compiled Web Studio widgets](./assets/web-studio-home-widgets/04-home-dashboard-web-studio-picker.png)
 
