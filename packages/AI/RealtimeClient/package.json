@@ -42,6 +42,8 @@
   "dependencies": {
     "@memberjunction/global": "6.3.0-edge.5",
     "@memberjunction/ai": "6.3.0-edge.5",
+    "@memberjunction/ai-openai-live-protocol": "6.3.0-edge.5",
+    "@memberjunction/ai-gemini-live-protocol": "6.3.0-edge.5",
     "@google/genai": "^2.16.0",
     "rxjs": "^7.8.2"
   },

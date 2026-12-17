@@ -1,12 +1,12 @@
 import {
     DEFAULT_REALTIME_AUDIO_TRACKS,
-    GeminiDuplexEvents,
     RealtimeConnectionSetup,
     type ClientRealtimeSessionConfig,
     type RealtimeReconnectFailureCode,
     type RealtimeSessionError,
     type RealtimeTranscript,
 } from '@memberjunction/ai';
+import { GeminiDuplexEventProcessor } from '@memberjunction/ai-gemini-live-protocol';
 import { RegisterClass } from '@memberjunction/global';
 import { RealtimeAudioMeter } from '../audio/audioMeter';
 import {
@@ -17,7 +17,7 @@ import {
 } from '../generic/baseRealtimeClient';
 import { NominalVideoFrameIntervalMs } from '../media/videoPacing';
 import { ReadGeminiRequestedTracks, StartGeminiCamera } from './geminiVideoInput';
-import type { IRealtimeAudioSink, IRealtimeDataChannel, IRealtimePeerConnection, IRealtimeRtpSender } from './openAIRealtimeClient';
+import type { IRealtimeAudioSink, IRealtimeDataChannel, IRealtimePeerConnection, IRealtimeRtpSender } from '../generic/realtimeWebRTC';
 
 interface DuplexPeer extends IRealtimePeerConnection {
     ondatachannel?: ((event: RTCDataChannelEvent) => void) | null;
@@ -31,7 +31,7 @@ interface DuplexPeer extends IRealtimePeerConnection {
 interface Interaction {
     id: string;
     token: string;
-    events: GeminiDuplexEvents;
+    events: GeminiDuplexEventProcessor;
     microphone: MediaStream;
     camera?: MediaStream;
 }
@@ -94,7 +94,7 @@ export class GeminiDuplexClient extends BaseRealtimeClient {
         this.ApplySessionConfigTiming(config);
         const interaction: Interaction = {
             id, token: config.EphemeralToken, microphone: micStream, camera: cameraStream,
-            events: new GeminiDuplexEvents({
+            events: new GeminiDuplexEventProcessor({
                 OnTranscript: transcript => this.onTranscript(transcript),
                 OnToolCall: call => {
                     if (this.closing) return;
@@ -262,16 +262,16 @@ export class GeminiDuplexClient extends BaseRealtimeClient {
         channel.onmessage = (event: MessageEvent<string | ArrayBuffer>) => {
             if (this.connection !== link) return;
             const json = typeof event.data === 'string' ? event.data : new TextDecoder().decode(event.data);
-            const type = interaction.events.Receive(json);
-            if (type === 'interaction.connected') {
+            const signal = interaction.events.Receive(json);
+            if (signal === 'connected') {
                 link.channel = channel;
                 link.setup.Confirm();
             }
-            if (type === 'interaction.completed' || type === 'interaction.cancelled') {
+            if (signal === 'ended') {
                 link.complete.Confirm();
                 if (!this.closing) this.onProviderError({ Fatal: true, Message: 'Gemini Duplex interaction ended' });
             }
-            if (type === 'interaction.requires_reconnection' && !this.closing) {
+            if (signal === 'reconnect' && !this.closing) {
                 link.draining = true;
                 void this.TriggerReconnect('connection-ending');
             }
@@ -310,7 +310,7 @@ export class GeminiDuplexClient extends BaseRealtimeClient {
         if (this.connection) {
             const link = this.connection;
             try {
-                if (link.channel.readyState === 'open') link.channel.send(JSON.stringify({ event_type: 'interaction.disconnect' }));
+                if (link.channel.readyState === 'open') link.channel.send(GeminiDuplexEventProcessor.Disconnect());
             } catch {
                 // A lost connection cannot be detached on the wire.
             }
@@ -356,7 +356,7 @@ export class GeminiDuplexClient extends BaseRealtimeClient {
             !this.IsTrackEstablished('video', 'inbound') || mimeType !== 'image/jpeg' || !data) return false;
         const now = Date.now();
         if (this.lastVideoAt != null && now - this.lastVideoAt < NominalVideoFrameIntervalMs(this.InboundVideoRate)) return false;
-        const frame = JSON.stringify({ event_type: 'input.video.append', mime_type: mimeType, data });
+        const frame = GeminiDuplexEventProcessor.AppendVideo(data);
         // Base64 and the JSON envelope are ASCII. Reserve the channel for tool replies on oversized frames.
         if (frame.length > (link.peer.sctp?.maxMessageSize || SCTP_FALLBACK_BYTES)) return false;
         try {
@@ -418,7 +418,7 @@ export class GeminiDuplexClient extends BaseRealtimeClient {
         this.stopCapture();
         try {
             if (link?.setup.IsConfirmed && link.channel.readyState === 'open') {
-                link.channel.send(JSON.stringify({ event_type: 'interaction.complete' }));
+                link.channel.send(GeminiDuplexEventProcessor.Complete());
                 await link.complete.Wait(COMPLETION_WAIT_MS);
             }
         } catch {

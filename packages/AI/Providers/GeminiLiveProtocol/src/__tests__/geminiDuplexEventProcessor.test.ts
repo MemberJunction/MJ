@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { GeminiDuplexEvents } from '../generic/geminiDuplexEvents';
+import { GeminiDuplexEventProcessor } from '../index';
 
 const frames = {
     ModelStart: { event_type: 'output.transcript.start', transcript_id: 'm', source: 'model' },
@@ -16,12 +16,12 @@ const frames = {
 };
 
 function capture() {
-    const handlers = { OnTranscript: vi.fn(), OnUsage: vi.fn(), OnToolCall: vi.fn(), OnError: vi.fn() };
-    const events = new GeminiDuplexEvents(handlers);
+    const handlers = { OnTranscript: vi.fn(), OnUsage: vi.fn(), OnToolCall: vi.fn(), OnError: vi.fn(), OnAudio: vi.fn() };
+    const events = new GeminiDuplexEventProcessor(handlers);
     return { events, ...handlers, receive: (frame: object) => events.Receive(JSON.stringify(frame)) };
 }
 
-describe('GeminiDuplexEvents', () => {
+describe('GeminiDuplexEventProcessor', () => {
     it('keeps simultaneous speakers separate, drops interim and echoed text and flushes once', () => {
         const { events, receive, OnTranscript } = capture();
         [
@@ -77,9 +77,47 @@ describe('GeminiDuplexEvents', () => {
 
     it('distinguishes invalid JSON from fatal provider errors and hides token-bearing URLs', () => {
         const { events, receive, OnError } = capture();
-        expect(events.Receive('{')).toBe('');
+        expect(events.Receive('{')).toBeUndefined();
         expect(OnError).toHaveBeenCalledWith(expect.objectContaining({ Fatal: false }));
         receive({ event_type: 'error', error: { code: 403, message: 'Invalid ?auth_token=secret' } });
         expect(OnError).toHaveBeenLastCalledWith({ Message: 'Gemini Live interaction failed', Code: '403', Fatal: true });
+    });
+
+    it('distinguishes attachment, drain and terminal events from ordinary data', () => {
+        const { receive, OnAudio, OnUsage, OnError } = capture();
+        expect(receive({ event_type: 'interaction.connected' })).toBe('connected');
+        expect(receive({ event_type: 'output.audio.append', data: 'AQI=' })).toBeUndefined();
+        expect(OnAudio).toHaveBeenCalledWith('AQI=');
+        expect(receive({ event_type: 'interaction.requires_reconnection' })).toBe('reconnect');
+        expect(receive({ ...frames.Usage, event_type: 'interaction.completed' })).toBe('ended');
+        expect(OnUsage).toHaveBeenCalledOnce();
+        expect(receive({ event_type: 'interaction.cancelled' })).toBe('ended');
+        expect(receive({ event_type: 'step.delta' })).toBeUndefined();
+        expect(OnError).not.toHaveBeenCalled();
+    });
+
+    it('encodes Gemini control, PCM and JPEG envelopes without transport state', () => {
+        expect(JSON.parse(GeminiDuplexEventProcessor.Connect('live-id'))).toEqual({ event_type: 'interaction.connect', id: 'live-id' });
+        expect(JSON.parse(GeminiDuplexEventProcessor.Disconnect())).toEqual({ event_type: 'interaction.disconnect' });
+        expect(JSON.parse(GeminiDuplexEventProcessor.Complete())).toEqual({ event_type: 'interaction.complete' });
+        expect(JSON.parse(GeminiDuplexEventProcessor.AppendAudio('AQI='))).toEqual({ event_type: 'input.audio.append', data: 'AQI=' });
+        expect(JSON.parse(GeminiDuplexEventProcessor.AppendVideo('AAAA'))).toEqual({
+            event_type: 'input.video.append', mime_type: 'image/jpeg', data: 'AAAA',
+        });
+    });
+
+    it('retains transcript, tool and accounting state across a transport drain, then clears it on reset', () => {
+        const { receive, events, OnTranscript, OnUsage } = capture();
+        [frames.ModelStart, frames.ModelDelta, frames.Tool, frames.Usage,
+            { event_type: 'interaction.requires_reconnection' }, { event_type: 'interaction.connected' },
+            frames.Usage, frames.ModelStop].forEach(receive);
+        expect(OnTranscript).toHaveBeenLastCalledWith({ Role: 'assistant', Text: 'Checking', IsFinal: true });
+        expect(OnUsage).toHaveBeenCalledOnce();
+        expect(JSON.parse(events.ToolResult('a', '{}')).name).toBe('lookup');
+        receive({ ...frames.Tool, call_id: 'pending' });
+        events.Reset();
+        expect(() => events.ToolResult('pending', '{}')).toThrow(/no matching call/);
+        receive(frames.Usage);
+        expect(OnUsage).toHaveBeenCalledTimes(2);
     });
 });

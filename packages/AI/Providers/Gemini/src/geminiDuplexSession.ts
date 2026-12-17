@@ -1,10 +1,11 @@
 import {
-    AsConfigRecord, ClampSessionSecondsValue, ExtractRealtimeTimingConfig, GeminiDuplexEvents,
+    AsConfigRecord, ClampSessionSecondsValue, ExtractRealtimeTimingConfig,
     IsPcmAudioMimeType, REALTIME_CONNECTION_SETUP_TIMEOUT_MS, RealtimeConnectionSetup, RealtimeDroppedInputReporter,
     type ClientRealtimeSessionConfig, type IRealtimeSession, type JSONObject, type RealtimeInputFrame,
     type RealtimeSessionCapabilities, type RealtimeSessionError, type RealtimeSessionParams, type RealtimeToolCall,
     type RealtimeToolDefinition, type RealtimeTranscript, type RealtimeUsage,
 } from '@memberjunction/ai';
+import { GeminiDuplexEventProcessor, type GeminiDuplexLifecycle } from '@memberjunction/ai-gemini-live-protocol';
 import { ResolveGeminiLiveProfile, ResolveGeminiThinkingLevel } from './geminiLiveProfiles';
 
 const INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
@@ -133,7 +134,7 @@ export class GeminiDuplexSession implements IRealtimeSession {
     private usage?: (usage: RealtimeUsage) => void;
     private error?: (error: RealtimeSessionError) => void;
     private closeHandler?: () => void;
-    private readonly events = new GeminiDuplexEvents({
+    private readonly events = new GeminiDuplexEventProcessor({
         OnAudio: data => {
             if (this.config.OutputMode !== 'listen-only' && this.output) {
                 const pcm = Buffer.from(data, 'base64');
@@ -159,6 +160,8 @@ export class GeminiDuplexSession implements IRealtimeSession {
     }
 
     private async connect(): Promise<void> {
+        const id = this.config.SessionConfig.interactionId;
+        if (typeof id !== 'string' || !id) throw new Error('Gemini Duplex requires an interaction ID');
         const url = new URL('wss://generativelanguage.googleapis.com/v1beta/interactions/live');
         url.searchParams.set('auth_token', this.config.EphemeralToken);
         const socket = new WebSocket(url);
@@ -168,13 +171,13 @@ export class GeminiDuplexSession implements IRealtimeSession {
         this.setup = setup;
         socket.onopen = () => {
             if (this.socket !== socket || this.ended) return;
-            socket.send(JSON.stringify({ event_type: 'interaction.connect', id: this.config.SessionConfig.interactionId }));
+            socket.send(GeminiDuplexEventProcessor.Connect(id));
         };
         socket.onmessage = event => {
             if (this.socket !== socket) return;
             const data: string | ArrayBuffer = event.data;
-            const type = this.events.Receive(typeof data === 'string' ? data : new TextDecoder().decode(data));
-            this.lifecycle(type, setup);
+            const signal = this.events.Receive(typeof data === 'string' ? data : new TextDecoder().decode(data));
+            this.lifecycle(signal, setup);
         };
         socket.onerror = () => {
             if (this.socket !== socket) return;
@@ -197,15 +200,15 @@ export class GeminiDuplexSession implements IRealtimeSession {
         }
     }
 
-    private lifecycle(type: string, setup: RealtimeConnectionSetup): void {
-        if (type === 'interaction.connected') setup.Confirm();
-        if (type === 'interaction.requires_reconnection' && !this.ended && !this.draining && setup.IsConfirmed) {
+    private lifecycle(signal: GeminiDuplexLifecycle | undefined, setup: RealtimeConnectionSetup): void {
+        if (signal === 'connected') setup.Confirm();
+        if (signal === 'reconnect' && !this.ended && !this.draining && setup.IsConfirmed) {
             this.draining = true;
             this.stopSilence();
-            this.socket?.send(JSON.stringify({ event_type: 'interaction.disconnect' }));
+            this.socket?.send(GeminiDuplexEventProcessor.Disconnect());
             this.socket?.close();
         }
-        if (type === 'interaction.completed' || type === 'interaction.cancelled') {
+        if (signal === 'ended') {
             this.completed.Confirm();
             if (!this.ended) this.fail('Gemini Duplex interaction ended');
         }
@@ -234,7 +237,7 @@ export class GeminiDuplexSession implements IRealtimeSession {
 
     private sendAudio(data: string): void {
         this.lastAudio = Date.now();
-        this.sendOrQueue(JSON.stringify({ event_type: 'input.audio.append', data }));
+        this.sendOrQueue(GeminiDuplexEventProcessor.AppendAudio(data));
     }
 
     /** The interaction survives an orderly drain. Hold speech and asynchronous results until the next ACK. */
@@ -262,7 +265,7 @@ export class GeminiDuplexSession implements IRealtimeSession {
             const now = Date.now();
             if (this.lastVideo !== undefined && now - this.lastVideo < 1000) return;
             this.lastVideo = now;
-            this.socket.send(JSON.stringify({ event_type: 'input.video.append', mime_type: mime, data: Buffer.from(frame.Data).toString('base64') }));
+            this.socket.send(GeminiDuplexEventProcessor.AppendVideo(Buffer.from(frame.Data).toString('base64')));
         } else {
             this.dropped.Report(frame);
         }
@@ -301,6 +304,7 @@ export class GeminiDuplexSession implements IRealtimeSession {
         this.setup?.Fail(new Error('Gemini Duplex closed before confirming setup'));
         this.pendingFrames.length = 0;
         this.events.Flush();
+        this.events.Reset();
         const socket = this.socket;
         this.socket = undefined;
         socket?.close();
@@ -312,7 +316,7 @@ export class GeminiDuplexSession implements IRealtimeSession {
         this.stopSilence();
         try {
             if (this.socket?.readyState === WebSocket.OPEN && !this.draining) {
-                this.socket.send(JSON.stringify({ event_type: 'interaction.complete' }));
+                this.socket.send(GeminiDuplexEventProcessor.Complete());
                 await this.completed.Wait(COMPLETION_WAIT_MS).catch(() => undefined);
             }
         } finally {

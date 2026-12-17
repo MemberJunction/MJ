@@ -87,6 +87,11 @@ describe('MintGeminiDuplexSession', () => {
 });
 
 describe('GeminiDuplexSession', () => {
+    it('rejects incomplete interaction metadata before opening a socket', async () => {
+        await expect(GeminiDuplexSession.Open({ ...config, SessionConfig: {} }, [])).rejects.toThrow('interaction ID');
+        expect(sockets).toHaveLength(0);
+    });
+
     it('waits for ACK, fills gaps with PCM silence and sends JPEG at most once a second', async () => {
         const opening = GeminiDuplexSession.Open(config, []);
         const socket = sockets[0];
@@ -127,9 +132,15 @@ describe('GeminiDuplexSession', () => {
         session.OnOutput(output);
         socket.Emit({ event_type: 'output.transcript.start', transcript_id: 'm', source: 'model' });
         socket.Emit({ event_type: 'output.transcript.delta', transcript_id: 'm', text: 'Checking' });
+        socket.Emit({ event_type: 'output.transcript.start', transcript_id: 'u', source: 'user' });
+        socket.Emit({ event_type: 'output.transcript.delta', transcript_id: 'u', text: 'Thanks' });
+        socket.Emit({ event_type: 'output.transcript.stop', transcript_id: 'u' });
         socket.Emit({ event_type: 'function_call', name: 'lookup', call_id: 'a', arguments: { city: 'Seattle' } });
         socket.Emit({ ...finalUsage, event_type: 'interaction.status_update' });
         expect(tool).toHaveBeenCalledTimes(1);
+        expect(tool).toHaveBeenCalledWith({ CallID: 'a', ToolName: 'lookup', Arguments: '{"city":"Seattle"}' });
+        expect(transcript).toHaveBeenLastCalledWith({ Role: 'user', Text: 'Thanks', IsFinal: true });
+        expect(usage).toHaveBeenCalledWith(expect.objectContaining({ DurationSeconds: 7 }));
         socket.Emit({ event_type: 'interaction.requires_reconnection' });
         expect(socket.sent.at(-1)).toEqual({ event_type: 'interaction.disconnect' });
         session.SendInput(mic);

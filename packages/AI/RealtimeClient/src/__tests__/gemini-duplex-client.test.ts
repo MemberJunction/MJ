@@ -107,6 +107,8 @@ describe('Gemini Live Duplex 1 browser transport', () => {
 
     it('keeps overlapping speech separate, yields to tools, and sends exactly one matching result', async () => {
         const { client, events, channel } = await connect();
+        const usage = vi.fn();
+        client.OnUsage(usage);
         channel.EmitServer({ event_type: 'output.audio.start' });
         expect(client.IsBusy).toBe(false);
         channel.EmitServer({ event_type: 'output.transcript.start', transcript_id: 'm', source: 'model' });
@@ -117,6 +119,8 @@ describe('Gemini Live Duplex 1 browser transport', () => {
         expect(client.IsAudioPlaying).toBe(true);
         expect(events.interruptions).toEqual([]);
         channel.EmitServer({ event_type: 'function_call', name: 'lookup', call_id: 'a', arguments: { city: 'Seattle' } });
+        channel.EmitServer({ event_type: 'interaction.status_update', usage: { total_audio_seconds: 7 } });
+        expect(usage).toHaveBeenCalledWith(expect.objectContaining({ DurationSeconds: 7 }));
         channel.EmitServer({ event_type: 'output.transcript.stop', transcript_id: 'm' });
         expect(client.IsBusy).toBe(false);
         expect(events.states.at(-1)).toBe('speaking'); // No trailing listening event over a pending tool.

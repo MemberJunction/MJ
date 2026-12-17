@@ -1,6 +1,6 @@
 # @memberjunction/ai-realtime-client
 
-Framework-agnostic **browser-side** abstraction for provider-direct realtime (voice and video) sessions: the `BaseRealtimeClient` contract plus the provider drivers (`OpenAIRealtimeClient`, `OpenAILiveClient`, `GeminiRealtimeClient`, `GeminiEnterpriseRealtimeClient`, `ElevenLabsRealtimeClient`, `AssemblyAIRealtimeClient`, `xAIRealtimeClient`, `HuggingFaceRealtimeClient`), the shared PCM audio plane (`src/audio/`) the websocket drivers build on, the browser media code in the `/media` entry (capture, video playout, the media stage) and the video conformance kit in the `/testing` entry.
+Framework-agnostic **browser-side** abstraction for provider-direct realtime (voice and video) sessions: the `BaseRealtimeClient` contract plus the provider drivers (`OpenAIRealtimeClient`, `OpenAILiveClient`, `GeminiRealtimeClient`, `GeminiDuplexClient`, `GeminiEnterpriseRealtimeClient`, `ElevenLabsRealtimeClient`, `AssemblyAIRealtimeClient`, `xAIRealtimeClient`, `HuggingFaceRealtimeClient`), the shared PCM audio plane (`src/audio/`) the websocket drivers build on, the browser media code in the `/media` entry (capture, video playout, the media stage) and the video conformance kit in the `/testing` entry.
 
 This package is the **client-side mirror** of the server's `BaseRealtimeModel` pattern (`@memberjunction/ai`). In the **client-direct topology**, the MJ server mints a session config (`ClientRealtimeSessionConfig`) through its server driver, and the browser resolves the matching *client* driver through the MemberJunction `ClassFactory` using the config's `Provider` string as the registration key. The browser owns the provider socket (lowest audio latency — frames never transit the MJ server), or, for a provider with no browser-safe credential, a socket to MJAPI's realtime relay. Either way **prompt and tool authority stay server-side**: the client applies the server-built `SessionConfig` verbatim, and a relay session's setup is written by the server.
 
@@ -12,7 +12,7 @@ For the full architecture — topologies, the co-agent model, channels, narratio
 npm install @memberjunction/ai-realtime-client
 ```
 
-Dependencies are intentionally tiny: `@memberjunction/global` (ClassFactory), `@memberjunction/ai` (the shared `ClientRealtimeSessionConfig` / `RealtimeVideoFrame` / `JSONObject` types), `rxjs`, and `@google/genai` (the Gemini Live SDK). **No Angular, no DOM framework** — the package is plain TypeScript so it can be consumed by any browser host and unit-tested in plain Node. A consumer that imports only `/media` bundles no driver and no `@google/genai`.
+The browser drivers use `@memberjunction/global`, `@memberjunction/ai`, `rxjs`, and `@google/genai`. They share `@memberjunction/ai-gemini-live-protocol` and `@memberjunction/ai-openai-live-protocol` with the corresponding server drivers. **No Angular, no DOM framework** — the package is plain TypeScript so it can be consumed by any browser host and unit-tested in plain Node. A consumer that imports only `/media` bundles no driver and no `@google/genai`.
 
 ## Entry points
 
