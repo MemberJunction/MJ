@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { Component } from '@angular/core';
+import { Component, inject } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { AgentClientService } from '@memberjunction/ng-agent-client';
@@ -11,11 +11,14 @@ import { RealtimeSessionService } from '../../services/realtime-session.service'
 import { RealtimeTabControlService } from '../../services/realtime-tab-control.service';
 import type { ConversationChatAreaComponent } from '../conversation/conversation-chat-area.component';
 import { ChatAgentsOverlayComponent } from './chat-overlay.component';
+import { FLOATING_CALL_HOST } from './floating-call-host';
 
 @Component({
     selector: 'mj-conversation-chat-area',
     standalone: true,
-    template: '',
+    template: `@if (session.IsActive && !session.IsMinimized) {
+        <button type="button" aria-label="Minimize" (click)="host.Collapse()">Minimize</button>
+    }`,
     inputs: [
         'Provider', 'environmentId', 'currentUser', 'conversationId', 'conversation', 'isNewConversation',
         'pendingMessage', 'pendingAttachments', 'pendingMessageConversationId', 'composerDraft',
@@ -24,6 +27,8 @@ import { ChatAgentsOverlayComponent } from './chat-overlay.component';
     ] satisfies (keyof ConversationChatAreaComponent)[],
 })
 class StubChatAreaComponent {
+    readonly host = inject(FLOATING_CALL_HOST);
+    readonly session = inject(RealtimeSessionService);
     conversationId: string | null = null;
     overlayMode = false;
 }
@@ -36,11 +41,19 @@ function render(hidden: boolean) {
         Revoke: vi.fn(),
         SetEnabled: vi.fn(),
     };
+    const muted = new BehaviorSubject(false);
     const voice = {
+        CanMuteMicrophone: true,
+        MicrophoneMuted$: muted,
+        ToggleMute: vi.fn(() => {
+            muted.next(!muted.value);
+            return muted.value;
+        }),
         Active$: active.asObservable(),
         get IsActive() { return active.value; },
         get ActiveConversationId() { return active.value ? 'call-conversation' : null; },
         ActiveSessionElapsedMs: 65000,
+        IsMinimized: false,
         SetMinimized: vi.fn(),
     };
     const bridge = {
@@ -83,6 +96,50 @@ describe('Chat overlay live call control', () => {
     afterEach(() => {
         TestBed.resetTestingModule();
         vi.useRealTimers();
+    });
+
+    it('mutes the active call without opening the panel, revoking control or moving the pill', () => {
+        const { fixture, overlay, active, voice, control, pill, expand, root } = render(true);
+        active.next(true);
+        control.State$.next({ Available: true, Enabled: true, Message: '' });
+        fixture.detectChanges();
+        const mic = () => pill()?.querySelector<HTMLButtonElement>('.chat-overlay-live-call-mic');
+        expect(mic()?.getAttribute('aria-label')).toBe('Mute microphone');
+        mic()?.click();
+        fixture.detectChanges();
+        expect(voice.ToggleMute).toHaveBeenCalledOnce();
+        expect(mic()?.getAttribute('aria-label')).toBe('Unmute microphone');
+        expect(mic()?.querySelector('.fa-microphone-slash')).not.toBeNull();
+        expect(control.Revoke).not.toHaveBeenCalled();
+        expect(voice.SetMinimized).not.toHaveBeenCalled();
+        expect(overlay.State).toBe('collapsed');
+        expect(overlay.CallPosition).toBeNull();
+
+        expand()?.click();
+        fixture.detectChanges();
+        voice.MicrophoneMuted$.next(false);
+        root.querySelector<HTMLButtonElement>('button[aria-label="Minimize"]')?.click();
+        fixture.detectChanges();
+        expect(mic()?.getAttribute('aria-label')).toBe('Mute microphone');
+        voice.MicrophoneMuted$.next(true);
+        fixture.detectChanges();
+        mic()?.click();
+        fixture.detectChanges();
+        expect(voice.MicrophoneMuted$.value).toBe(false);
+        expect(mic()?.querySelector('.fa-microphone')).not.toBeNull();
+        expect(voice.ToggleMute).toHaveBeenCalledTimes(2);
+    });
+
+    it('disables mute while the call has no local microphone', () => {
+        const { fixture, active, voice, pill } = render(false);
+        voice.CanMuteMicrophone = false;
+        active.next(true);
+        fixture.detectChanges();
+        const mic = pill()?.querySelector<HTMLButtonElement>('.chat-overlay-live-call-mic');
+        expect(mic?.disabled).toBe(true);
+        expect(mic?.getAttribute('aria-label')).toBe('Microphone unavailable');
+        mic?.click();
+        expect(voice.ToggleMute).not.toHaveBeenCalled();
     });
 
     it('revokes tab control from the timer without expanding or ending the live call', () => {
@@ -132,6 +189,44 @@ describe('Chat overlay live call control', () => {
         expect(pill()).toBeNull();
         expect(launcher()?.style.bottom).toBe(bottom);
         expect(overlay.IsHidden).toBe(hidden);
+    });
+
+    it('leaves one header and restores the saved chat size after resizing a live call', () => {
+        const { fixture, root, overlay, active, expand, voice, pill } = render(false);
+        overlay.PanelWidth = 570;
+        overlay.PanelHeight = 700;
+        active.next(true);
+        fixture.detectChanges();
+        expand()?.click();
+        fixture.detectChanges();
+        const panel = () => root.querySelector<HTMLElement>('.chat-overlay-panel');
+        expect(root.querySelector('.chat-overlay-header')).toBeNull();
+        expect(root.querySelectorAll('[aria-label="Minimize"]')).toHaveLength(1);
+        expect(panel()?.style.height).toBe('500px');
+        const host = fixture.debugElement.query(By.directive(StubChatAreaComponent)).injector.get(FLOATING_CALL_HOST);
+        host.ToggleMaximize();
+        expect(host.Maximized).toBe(true);
+        host.ToggleMaximize();
+        overlay.OnResizeStart(new MouseEvent('mousedown', { clientX: 300, clientY: 300 }), 'top-left');
+        document.dispatchEvent(new MouseEvent('mousemove', { clientX: 240, clientY: 240 }));
+        document.dispatchEvent(new MouseEvent('mouseup'));
+        expect(panel()?.style.height).toBe('560px');
+        expect(panel()?.style.width).toBe('480px');
+        expect(panel()?.style.getPropertyValue('--call-height-delta')).toBe('60px');
+        host.Collapse();
+        expect(pill()).not.toBeNull();
+        expect(voice.IsActive).toBe(true);
+        expand()?.click();
+        fixture.detectChanges();
+        expect(panel()?.style.height).toBe('560px');
+        active.next(false);
+        fixture.detectChanges();
+        expect(root.querySelector('.chat-overlay-header')).not.toBeNull();
+        expect(panel()?.style.height).toBe('700px');
+        expect(panel()?.style.width).toBe('570px');
+        active.next(true);
+        fixture.detectChanges();
+        expect(panel()?.style.height).toBe('500px');
     });
 
     it('moves by the grip, keeps the position through minimize, and forgets it at hangup', () => {
