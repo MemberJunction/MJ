@@ -10,18 +10,34 @@
         Size="sm"
         Level="elevated"
         Elevation="sm" />
-      <mj-stat-tile
-        class="wst-kpi-tile"
-        Label="Guardrails Healthy"
-        [Value]="HealthyGuardrailCount"
-        [IconName]="HealthyGuardrailCount === AnalyzedCount ? 'check' : 'alert-triangle'"
-        [IconTone]="HealthyGuardrailCount === AnalyzedCount ? 'success' : 'error'"
-        Size="sm"
-        Level="elevated"
-        Elevation="sm"
-        [BadgeText]="AnalyzedCount > 0 ? HealthyGuardrailCount + ' of ' + AnalyzedCount : null"
-        [BadgeTone]="HealthyGuardrailCount === AnalyzedCount ? 'success' : 'error'"
-        BadgeVariant="subtle" />
+      @if (HasEvaluableGuardrails) {
+        <mj-stat-tile
+          class="wst-kpi-tile wst-guardrail-kpi"
+          Label="Guardrails Healthy"
+          [Value]="HealthyGuardrailCount"
+          [IconName]="AllGuardrailsHealthy ? 'check' : 'alert-triangle'"
+          [IconTone]="AllGuardrailsHealthy ? 'success' : 'error'"
+          Size="sm"
+          Level="elevated"
+          Elevation="sm"
+          [BadgeText]="HealthyGuardrailCount + ' of ' + EvaluableGuardrailCount"
+          [BadgeTone]="AllGuardrailsHealthy ? 'success' : 'error'"
+          BadgeVariant="subtle" />
+      } @else {
+        <!-- No shown test has guardrails with enough data: a neutral "unavailable" tile, never a green check. -->
+        <mj-stat-tile
+          class="wst-kpi-tile wst-guardrail-kpi"
+          Label="Guardrails Healthy"
+          Value="—"
+          IconName="info"
+          IconTone="neutral"
+          Size="sm"
+          Level="elevated"
+          Elevation="sm"
+          BadgeText="Not enough data"
+          BadgeTone="neutral"
+          BadgeVariant="subtle" />
+      }
     </div>
   </mj-surface>
 
@@ -48,7 +64,7 @@
               <span class="wst-row-title">{{ card.Name }}</span>
               <span class="wst-row-stats">
                 @if (card.LeadingKey) {
-                  <mj-badge class="wst-leader" Tone="info" Variant="outline" Size="xs" Pill>{{ card.LeadingKey }}</mj-badge>
+                  <mj-badge class="wst-leader" Tone="info" Variant="outline" Size="xs" Pill [attr.title]="card.LeadingKey">{{ card.LeadingKey }}</mj-badge>
                 }
                 <span class="wst-stat">Lift <strong>{{ card.LiftLabel }}</strong></span>
                 <span class="wst-stat">P(best) <strong>{{ card.ProbBestLabel }}</strong></span>
@@ -68,7 +84,7 @@
                   <text class="wst-axis-label" [attr.x]="t.Position" [attr.y]="chart.AxisY + 14" text-anchor="middle">{{ t.Label }}</text>
                 }
                 @for (r of chart.Rows; track r.VariantID) {
-                  <text class="wst-arm-label" [attr.x]="chart.PlotLeft - 8" [attr.y]="r.Y + 4" text-anchor="end">{{ r.Label }}</text>
+                  <text class="wst-arm-label" [attr.x]="chart.LabelX" [attr.y]="r.Y + 4" text-anchor="end"><title>{{ r.LabelTitle }}</title>{{ r.LabelText }}</text>
                   <line class="wst-whisker" [attr.data-series]="r.ColorIndex" [attr.x1]="r.LowX" [attr.x2]="r.HighX" [attr.y1]="r.Y" [attr.y2]="r.Y" />
                   <line class="wst-whisker-cap" [attr.data-series]="r.ColorIndex" [attr.x1]="r.LowX" [attr.x2]="r.LowX" [attr.y1]="r.Y - 5" [attr.y2]="r.Y + 5" />
                   <line class="wst-whisker-cap" [attr.data-series]="r.ColorIndex" [attr.x1]="r.HighX" [attr.x2]="r.HighX" [attr.y1]="r.Y - 5" [attr.y2]="r.Y + 5" />

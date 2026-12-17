@@ -258,11 +258,20 @@
 }
 
 .st-key {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
+  /* Hugs short keys as a square badge; long keys (up to 64 chars) grow to a bounded width and ellipsize
+     — the full key is in the title attribute and the variant sub-line. */
+  display: inline-block;
+  flex: 0 1 auto;
+  box-sizing: border-box;
+  min-width: 28px;
+  max-width: 9rem;
   height: 28px;
+  line-height: 26px;
+  padding: 0 var(--mj-space-1-5);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   border-radius: var(--mj-radius-md);
   font-weight: 700;
   font-size: var(--mj-text-sm);
@@ -274,6 +283,7 @@
 .st-variant-text {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
 .st-variant-name {
@@ -283,6 +293,9 @@
 .st-variant-sub {
   font-size: var(--mj-text-xs);
   color: var(--mj-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Narrow hosts (e.g. the Split Test entity form): tighter cells so more columns fit before scrolling. */
@@ -300,8 +313,10 @@
   }
 
   .st-key {
-    width: 24px;
+    min-width: 24px;
+    max-width: 7rem;
     height: 24px;
+    line-height: 22px;
     font-size: var(--mj-text-xs);
   }
 }
@@ -321,12 +336,16 @@
   }
 
   .st-key {
-    width: 20px;
+    min-width: 20px;
+    max-width: 5rem;
     height: 20px;
+    line-height: 18px;
+    padding: 0 var(--mj-space-1);
     border-radius: var(--mj-radius-sm);
   }
 
-  .st-variant-sub {
+  /* Keep the Control / Holdout / Treatment designation; drop only the redundant key echo. */
+  .st-variant-subkey {
     display: none;
   }
 }
@@ -357,6 +376,11 @@
 @container st-widget (max-width: 1100px) {
   .st-bottom {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Narrow widths always stack, so the Layout toggle would change the saved preference with no visible effect. */
+  .st-charts-toolbar {
+    display: none;
   }
 }
 

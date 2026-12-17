@@ -1,5 +1,5 @@
-import { ComponentFixture } from '@angular/core/testing';
-import { EMPTY } from 'rxjs';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { BehaviorSubject, EMPTY, Observable, of } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RunViewParams } from '@memberjunction/core';
 import { ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
@@ -79,7 +79,7 @@ function createProvider() {
 function createNavigationStub() {
     return {
         QueryParamChanged$: EMPTY,
-        ObserveTabQueryParams: vi.fn(() => EMPTY),
+        ObserveTabQueryParams: vi.fn((): Observable<Record<string, string>> => EMPTY),
         IsTabShowingResource: vi.fn(() => true),
         UpdateTabQueryParams: vi.fn(),
         SetAgentContext: vi.fn(),
@@ -96,8 +96,7 @@ async function settle(fixture: ComponentFixture<VisitorsResourceComponent>): Pro
     fixture.detectChanges();
 }
 
-async function render(queryParams: Record<string, string> = {}) {
-    const nav = createNavigationStub();
+async function render(queryParams: Record<string, string> = {}, nav = createNavigationStub()) {
     const notifySpy = vi.spyOn(VisitorsResourceComponent.prototype as object as { NotifyLoadComplete: () => void }, 'NotifyLoadComplete');
     const fixture = RenderComponentFixture(VisitorsResourceComponent, {
         imports: [WebStudioDashboardsModule],
@@ -393,4 +392,111 @@ describe('VisitorsResourceComponent — persisted layout, pause + filters (DOM)'
         fixture.detectChanges();
         expect(Query(fixture, '[data-testid="vs-inspector"]')).not.toBeNull();
     });
+
+    it('preserves saved layout when the tab synchronously replays a deep link (H1)', async () => {
+        const stub = installUserSettings(saved({ InspectorWidthPx: 511, InspectorCollapsed: true, IsPaused: true }));
+        const params = { traffic: 'Machine' };
+        const nav = { ...createNavigationStub(), ObserveTabQueryParams: vi.fn(() => of(params)) };
+        const { fixture, component } = await render(params, nav);
+        expect(component.Filters.Traffic).toBe('Machine'); // the staged deep link was applied over the restored prefs
+        expect(component.InspectorWidthPx).toBe(511);
+        fixture.destroy();
+        await FlushPendingUserJsonSetting(VISITORS_PREFS_KEY);
+        expect(JSON.parse(stub.GetSetting(VISITORS_PREFS_KEY) ?? '{}')).toMatchObject({ InspectorWidthPx: 511, InspectorCollapsed: true, IsPaused: true });
+    });
+
+    it('selects ?visitor=<VisitorID> after load, and again when the param changes later (H2)', async () => {
+        installUserSettings(saved({ InspectorCollapsed: true }));
+        const { fixture, component } = await render({ visitor: MARCUS.toLowerCase() });
+        expect(component.SelectedVisitorID).toBe(MARCUS);
+        expect(component.InspectorCollapsed).toBe(false); // the navigation asked to show this visitor
+        expect(Query(fixture, '[data-testid="vs-profile-name"]')?.textContent).toContain('Marcus Hale');
+        const access = component as object as { OnQueryParamsChanged(p: Record<string, string>, s: 'popstate' | 'deeplink'): void };
+        access.OnQueryParamsChanged({ visitor: ANON }, 'popstate');
+        expect(component.SelectedVisitorID).toBe(ANON);
+        expect(component.Filters.SearchText).toBe(''); // an opaque ID — never turned into a search
+    });
+
+    it('ignores a ?visitor= that matches no loaded visitor', async () => {
+        installUserSettings();
+        const { component } = await render({ visitor: 'VI000000-0000-4000-8000-0000000000FF' });
+        expect(component.SelectedVisitorID).toBe(ELENA); // default: newest human event
+    });
+
+    it('keeps restored and typed search text when its own filter sync echoes back through the tab (M3)', async () => {
+        installUserSettings(saved({ Filters: { SearchText: 'expose', Traffic: 'Human' } }));
+        const nav = echoingNavigationStub();
+        const { component } = await render({}, nav);
+        expect(nav.UpdateTabQueryParams).toHaveBeenCalledWith('tab-1', { type: null, identity: null, traffic: 'Human', channel: null }, expect.anything());
+        expect(component.Filters).toMatchObject({ SearchText: 'expose', Traffic: 'Human' });
+        component.OnSearch('elena');
+        component.OnFilterValuesChange({ Traffic: null, EventType: null, IdentityConfidence: 'Verified', Channel: null });
+        expect(component.Filters).toMatchObject({ SearchText: 'elena', IdentityConfidence: 'Verified', Traffic: null });
+        expect(component.FilteredRows.map((r) => r.EventID)).toEqual(['e1']);
+        // External navigation is still a complete filter state.
+        nav.Emit({ channel: 'Web' });
+        expect(component.Filters).toMatchObject({ SearchText: '', IdentityConfidence: null, Channel: 'Web' });
+        // Search text never reaches the URL.
+        expect(JSON.stringify(nav.UpdateTabQueryParams.mock.calls)).not.toMatch(/expose|elena|"q"/);
+    });
+
+    it('gives each instance a unique inspector id and drops aria-controls while the inspector is collapsed (L3)', async () => {
+        installUserSettings();
+        const first = await render();
+        const id = (f: typeof first.fixture) => (Query(f, '[data-testid="vs-inspector"]') as HTMLElement).id;
+        const secondFixture = TestBed.createComponent(VisitorsResourceComponent); // a second instance, never initialized
+        const secondID = secondFixture.componentInstance.InspectorElementId;
+        secondFixture.destroy();
+        expect(id(first.fixture)).toBe(first.component.InspectorElementId);
+        expect(secondID).not.toBe(first.component.InspectorElementId);
+        const toggle = Query(first.fixture, '[data-testid="vs-inspector-toggle"]') as HTMLButtonElement;
+        expect(toggle.getAttribute('aria-controls')).toBe(id(first.fixture));
+        expect(splitter(first.fixture).getAttribute('aria-controls')).toBe(id(first.fixture));
+        toggle.click();
+        first.fixture.detectChanges();
+        expect(toggle.getAttribute('aria-controls')).toBeNull();
+    });
+
+    it('ends the drag on window blur and ignores moves from another pointer (L2)', async () => {
+        installUserSettings();
+        const { fixture, component } = await render();
+        splitter(fixture).dispatchEvent(pointerWithId('pointerdown', 800, 7));
+        window.dispatchEvent(pointerWithId('pointermove', 700, 9)); // a second pointer — ignored
+        expect(component.InspectorWidthPx).toBe(DEFAULT_INSPECTOR_WIDTH_PX);
+        window.dispatchEvent(pointerWithId('pointermove', 780, 7));
+        expect(component.InspectorWidthPx).toBe(DEFAULT_INSPECTOR_WIDTH_PX + 20);
+        window.dispatchEvent(pointerWithId('pointerup', 780, 9)); // another pointer's release does not end this drag
+        expect(component.IsResizingInspector).toBe(true);
+        window.dispatchEvent(new Event('blur'));
+        expect(component.IsResizingInspector).toBe(false);
+    });
 });
+
+/** A pointer event carrying a `pointerId` (jsdom has no PointerEvent constructor). */
+function pointerWithId(type: string, clientX: number, pointerId: number): PointerEvent {
+    const event = pointer(type, clientX);
+    Object.defineProperty(event, 'pointerId', { value: pointerId });
+    return event;
+}
+
+/**
+ * A navigation stub whose tab params live in a BehaviorSubject: `UpdateTabQueryParams` merges (null
+ * removes) and re-emits, so the component receives the echo of its own URL writes like in Explorer.
+ */
+function echoingNavigationStub() {
+    const params$ = new BehaviorSubject<Record<string, string>>({});
+    const merge = (_tabId: string, update: Record<string, string | null>): void => {
+        const next = { ...params$.value };
+        for (const [key, value] of Object.entries(update)) {
+            if (value == null) delete next[key];
+            else next[key] = value;
+        }
+        params$.next(next);
+    };
+    return {
+        ...createNavigationStub(),
+        ObserveTabQueryParams: vi.fn(() => params$.asObservable()),
+        UpdateTabQueryParams: vi.fn(merge),
+        Emit: (next: Record<string, string>) => params$.next(next),
+    };
+}

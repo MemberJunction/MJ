@@ -60,7 +60,7 @@ function makeProvider(options: { entityNames?: string[]; events?: StreamEventRow
             options.queries?.push(params);
             if (options.fail) throw new Error('Visitor query exploded');
             switch (params.EntityName) {
-                case 'MJ: Visitors': return VISITORS;
+                case 'MJ: Visitors': return visitorRows(params);
                 case 'MJ: Engagement Events': return options.events ?? EVENTS;
                 case 'MJ: Pages': return PAGES;
                 case 'MJ: Split Test Variants': return VARIANTS;
@@ -69,6 +69,19 @@ function makeProvider(options: { entityNames?: string[]; events?: StreamEventRow
             }
         },
     });
+}
+
+/** A query's `ExtraFilter` as plain text ('' when absent or platform-specific). */
+function filterOf(params: RunViewParams): string {
+    return typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
+}
+
+/** Visitors a query asks for: an `ID IN (...)` lookup, the identified count, or every visitor. */
+function visitorRows(params: RunViewParams): VisitorFixture[] {
+    const filter = filterOf(params);
+    if (filter.startsWith('ID IN')) return VISITORS.filter(v => filter.includes(`'${v.ID}'`));
+    if (filter.includes("IdentityConfidence <> 'Anonymous'")) return VISITORS.filter(v => v.IdentityConfidence !== 'Anonymous');
+    return VISITORS;
 }
 
 function makeHostProps(overrides: Partial<WidgetHostProps> = {}): WidgetHostProps {
@@ -115,13 +128,16 @@ describe('WebStudioVisitorsWidgetComponent', () => {
         expect((meta.Properties ?? []).map(p => p.name)).toEqual(['maxEvents']);
     });
 
-    it('batches one bounded RunViews and renders KPIs plus the resolved stream', async () => {
+    it('counts globally, loads the newest maxEvents events, and resolves exactly their visitors', async () => {
         const queries: RunViewParams[] = [];
         const { fixture } = render(makeProvider({ queries }));
         await flushWidgetLoad(fixture);
-        expect(queries.map(q => q.EntityName)).toEqual(ALL_ENTITIES);
-        expect(queries[0].MaxRows).toBe(200);
-        expect(queries[1]).toMatchObject({ OrderBy: 'OccurredAt DESC', MaxRows: 100, ResultType: 'simple' });
+        expect(queries.map(q => q.EntityName)).toEqual(['MJ: Visitors', 'MJ: Visitors', 'MJ: Engagement Events', 'MJ: Pages', 'MJ: Split Test Variants', 'MJ: Users', 'MJ: Visitors']);
+        expect(queries[0]).toMatchObject({ ResultType: 'count_only' });
+        expect(queries[0].ExtraFilter).toBeUndefined();
+        expect(queries[1]).toMatchObject({ ResultType: 'count_only', ExtraFilter: "IdentityConfidence <> 'Anonymous'" });
+        expect(queries[2]).toMatchObject({ OrderBy: 'OccurredAt DESC', MaxRows: 5, ResultType: 'simple' });
+        expect(queries[6]).toMatchObject({ ExtraFilter: "ID IN ('V1', 'V2', 'V3')", ResultType: 'entity_object' });
 
         const comp = fixture.componentInstance;
         expect(comp.VisitorCount).toBe(3);
@@ -142,8 +158,9 @@ describe('WebStudioVisitorsWidgetComponent', () => {
         const queries: RunViewParams[] = [];
         const { fixture } = render(makeProvider({ entityNames: ['MJ: Visitors'], queries }));
         await flushWidgetLoad(fixture);
-        expect(queries.map(q => q.EntityName)).toEqual(['MJ: Visitors']);
+        expect(queries.map(q => q.EntityName)).toEqual(['MJ: Visitors', 'MJ: Visitors']);
         expect(fixture.componentInstance.VisitorCount).toBe(3);
+        expect(fixture.componentInstance.IdentifiedCount).toBe(2);
         expect(fixture.componentInstance.EventCount).toBe(0);
         expect(fixture.nativeElement.textContent).toContain('No engagement events yet.');
     });
@@ -187,12 +204,56 @@ describe('WebStudioVisitorsWidgetComponent', () => {
 
         comp.WidgetHostProps = null;
         comp.OnOpenEvent(item);
-        expect(navSpy.SwitchToApp).toHaveBeenCalledWith('APP-WS', 'Visitors', { q: 'Ada Lovelace' });
+        expect(navSpy.SwitchToApp).toHaveBeenCalledWith('APP-WS', 'Visitors', { visitor: 'V1' });
 
         comp.Panel = { id: 'panel-1', title: 'Visitors', partTypeId: '', config: { type: 'Component' } };
         const events: DashboardNavRequestEvent[] = [];
         comp.NavigationRequested.subscribe(e => events.push(e));
         comp.OnOpenEvent(item);
         expect(events[0].request).toMatchObject({ type: 'OpenNavItem', appName: 'Web Studio', navItemName: 'Visitors' });
+    });
+    it('keeps visitor display names out of navigation parameters', async () => {
+        const { fixture, navSpy } = render(makeProvider());
+        await flushWidgetLoad(fixture);
+
+        const component = fixture.componentInstance;
+        const item = component.Stream[0];
+        component.OnOpenEvent(item);
+
+        expect(JSON.stringify(navSpy.SwitchToApp.mock.calls)).not.toContain(item.VisitorName);
+        expect(navSpy.SwitchToApp).toHaveBeenLastCalledWith('APP-WS', 'Visitors', { visitor: 'V1' });
+
+        // A row with no visitor opens Visitors with any earlier visitor target cleared — never a `q`.
+        const anonymous = component.Stream[3];
+        expect(anonymous.VisitorID).toBeNull();
+        component.OnOpenEvent(anonymous);
+        expect(navSpy.SwitchToApp).toHaveBeenLastCalledWith('APP-WS', 'Visitors', { visitor: null });
+
+        component.Panel = { id: 'panel-1', title: 'Visitors', partTypeId: '', config: { type: 'Component' } };
+        const events: DashboardNavRequestEvent[] = [];
+        component.NavigationRequested.subscribe(e => events.push(e));
+        component.OnOpenEvent(item);
+        expect(JSON.stringify(events[0].request)).not.toContain(item.VisitorName);
+        expect(events[0].request).toMatchObject({ queryParams: { visitor: 'V1' } });
+    });
+
+    it('resolves only the visitors referenced by the displayed events', async () => {
+        const queries: RunViewParams[] = [];
+        const { fixture } = render(makeProvider({ queries }), c => (c.MaxEvents = 2));
+        await flushWidgetLoad(fixture);
+        const lookup = queries.find(q => filterOf(q).startsWith('ID IN'));
+        expect(lookup?.ExtraFilter).toBe("ID IN ('V1', 'V2')");
+        expect(fixture.componentInstance.Stream.map(r => r.Identity)).toEqual(['Verified', 'Anonymous']);
+        // KPIs stay global (count_only), independent of how many events are displayed.
+        expect(fixture.componentInstance.VisitorCount).toBe(3);
+        expect(fixture.componentInstance.IdentifiedCount).toBe(2);
+    });
+
+    it('skips the visitor lookup when no displayed event has a visitor', async () => {
+        const queries: RunViewParams[] = [];
+        const { fixture } = render(makeProvider({ queries, events: [event('E9', null)] }));
+        await flushWidgetLoad(fixture);
+        expect(queries.some(q => filterOf(q).startsWith('ID IN'))).toBe(false);
+        expect(fixture.componentInstance.Stream[0].VisitorName).toBe('Unknown visitor');
     });
 });

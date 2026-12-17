@@ -1338,5 +1338,84 @@ describe('PagesWorkspaceComponent — persisted resizable layout (DOM)', () => {
         expect(getItem).not.toHaveBeenCalled();
         expect(setItem).not.toHaveBeenCalled();
     });
+
+    it('M9: New page while the rail is collapsed expands and persists the rail, shows the form and focuses the name', async () => {
+        settings.set(PAGES_WORKSPACE_LAYOUT_SETTING, JSON.stringify({ RailCollapsed: true }));
+        const { fixture } = await render(makeVersions(true));
+        const ws = fixture.componentInstance;
+        expect(Query(fixture, '[data-testid="pw-rail"]')).toBeNull();
+        ws.StartNewPage();
+        fixture.detectChanges();
+        expect(ws.RailCollapsed).toBe(false);
+        expect(lastSavedLayout()?.RailCollapsed).toBe(false);
+        expect(Query(fixture, '[data-testid="pw-new-page-form"]')).not.toBeNull();
+        expect(document.activeElement).toBe(Query(fixture, '[data-testid="pw-new-page-name"]'));
+    });
+
+    it('L1: flushes pending preference writes on destroy and swallows a rejected flush', async () => {
+        const flush = vi.spyOn(UserInfoEngine.Instance, 'FlushPendingSettings').mockRejectedValue(new Error('offline'));
+        const { fixture } = await render(makeVersions(true));
+        fixture.destroy();
+        expect(flush).toHaveBeenCalledTimes(1);
+        await Promise.resolve(); // the rejection is handled — vitest would fail on an unhandled one
+    });
+
+    it('L2: ignores a second pointer during a drag and only the initiating pointer ends it', async () => {
+        const { fixture } = await render(makeVersions(true));
+        const ws = fixture.componentInstance;
+        const handle = Query(fixture, '[data-testid="pw-rail-splitter"]') as HTMLElement;
+        identifiedPointer(handle, 'pointerdown', 100, 1);
+        identifiedPointer(handle, 'pointerdown', 300, 2); // second touch: no hijack
+        identifiedPointer(window, 'pointermove', 140, 2);
+        expect(ws.RailWidthPx).toBe(260);
+        identifiedPointer(window, 'pointermove', 140, 1);
+        expect(ws.RailWidthPx).toBe(300);
+        identifiedPointer(window, 'pointerup', 140, 2);
+        expect(ws.IsResizing).toBe(true);
+        identifiedPointer(window, 'pointerup', 140, 1);
+        expect(ws.IsResizing).toBe(false);
+        expect(lastSavedLayout()?.RailWidthPx).toBe(300);
+    });
+
+    it('L2: window blur and lost pointer capture end a drag (keeping its value) so it never sticks', async () => {
+        const { fixture } = await render(makeVersions(true));
+        const ws = fixture.componentInstance;
+        const handle = Query(fixture, '[data-testid="pw-rail-splitter"]') as HTMLElement;
+        const captured = new Set<number>();
+        Object.assign(handle, {
+            setPointerCapture: (id: number) => captured.add(id),
+            hasPointerCapture: (id: number) => captured.has(id),
+            releasePointerCapture: (id: number) => captured.delete(id),
+        });
+        identifiedPointer(handle, 'pointerdown', 100, 7);
+        expect(captured.has(7)).toBe(true);
+        identifiedPointer(window, 'pointermove', 120, 7);
+        window.dispatchEvent(new Event('blur'));
+        expect(ws.IsResizing).toBe(false);
+        expect(captured.has(7)).toBe(false);
+        expect(lastSavedLayout()?.RailWidthPx).toBe(280);
+
+        identifiedPointer(handle, 'pointerdown', 100, 8);
+        handle.dispatchEvent(new Event('lostpointercapture'));
+        expect(ws.IsResizing).toBe(false);
+    });
+
+    it('L3: collapsed toggles drop aria-controls (the controlled pane is removed)', async () => {
+        const { fixture } = await render(makeVersions(true));
+        Click(fixture, '[data-testid="pw-toggle-rail"]');
+        Click(fixture, '[data-testid="pw-toggle-preview"]');
+        fixture.detectChanges();
+        expect(Attr(fixture, '[data-testid="pw-toggle-rail"]', 'aria-controls')).toBeNull();
+        expect(Attr(fixture, '[data-testid="pw-toggle-preview"]', 'aria-controls')).toBeNull();
+        Click(fixture, '[data-testid="pw-toggle-preview"]');
+        fixture.detectChanges();
+        expect(Attr(fixture, '[data-testid="pw-toggle-preview"]', 'aria-controls')).toBe(Query(fixture, '[data-testid="pw-preview"]')?.id);
+    });
 });
 
+/** A pointer-ish event carrying a `pointerId` (jsdom has no `PointerEvent` constructor). */
+function identifiedPointer(target: EventTarget, type: 'pointerdown' | 'pointermove' | 'pointerup', clientX: number, pointerId: number): void {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX });
+    Object.defineProperty(event, 'pointerId', { value: pointerId });
+    target.dispatchEvent(event);
+}

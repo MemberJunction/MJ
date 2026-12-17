@@ -1,6 +1,6 @@
 import { ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { EMPTY } from 'rxjs';
+import { EMPTY, Observable, of } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RunView, RunViewParams } from '@memberjunction/core';
 import {
@@ -94,7 +94,7 @@ function createProvider() {
 function createNavigationStub() {
     return {
         QueryParamChanged$: EMPTY,
-        ObserveTabQueryParams: vi.fn(() => EMPTY),
+        ObserveTabQueryParams: vi.fn((): Observable<Record<string, string>> => EMPTY),
         IsTabShowingResource: vi.fn(() => true),
         UpdateTabQueryParams: vi.fn(),
         SetAgentContext: vi.fn(),
@@ -111,8 +111,7 @@ async function settle(fixture: ComponentFixture<BrandKitsResourceComponent>): Pr
     fixture.detectChanges();
 }
 
-async function render(queryParams: Record<string, string> = {}) {
-    const nav = createNavigationStub();
+async function render(queryParams: Record<string, string> = {}, nav = createNavigationStub()) {
     const notifySpy = vi.spyOn(BrandKitsResourceComponent.prototype as object as { NotifyLoadComplete: () => void }, 'NotifyLoadComplete');
     const fixture = RenderComponentFixture(BrandKitsResourceComponent, {
         imports: [WebStudioDashboardsModule],
@@ -371,5 +370,17 @@ describe('BrandKitsResourceComponent — persisted prefs (DOM)', () => {
         overview.CollapsedSectionsChange.emit(['palette']);
         await FlushPendingUserJsonSetting(BRAND_KITS_PREFS_KEY);
         expect(savedPrefs(stub)).toMatchObject({ CollapsedSections: ['palette'] });
+    });
+
+    it('keeps saved prefs when the tab synchronously replays a ?kit= deep link before they are restored (H1)', async () => {
+        const stub = installUserSettings({ [BRAND_KITS_PREFS_KEY]: JSON.stringify({ LastKitID: KIT_ID, CollapsedSections: ['assets', 'palette'] }) });
+        const params = { kit: OTHER_KIT_ID };
+        const nav = { ...createNavigationStub(), ObserveTabQueryParams: vi.fn(() => of(params)) };
+        const { fixture, component } = await render(params, nav);
+        expect(component.SelectedKit?.ID).toBe(OTHER_KIT_ID);
+        expect(component.CollapsedSections).toEqual(['assets', 'palette']);
+        fixture.destroy();
+        await FlushPendingUserJsonSetting(BRAND_KITS_PREFS_KEY);
+        expect(JSON.parse(stub.GetSetting(BRAND_KITS_PREFS_KEY) ?? '{}')).toEqual({ LastKitID: KIT_ID, CollapsedSections: ['assets', 'palette'] });
     });
 });

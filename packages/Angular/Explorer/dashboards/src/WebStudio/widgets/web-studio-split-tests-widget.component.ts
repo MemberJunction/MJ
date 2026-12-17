@@ -26,7 +26,7 @@ import {
     FormatPercent,
     INTERVAL_CHART_WIDTH,
     IntervalChartGeometry,
-    LoadSplitTestAnalyticsData,
+    LoadSplitTestSummaryData,
     SplitTestAnalytics,
     VariantMetrics,
 } from '@memberjunction/ng-pages';
@@ -43,7 +43,14 @@ import {
     MJStatTileComponent,
     MJSurfaceComponent,
 } from '@memberjunction/ui-primitives-core/angular';
+import { WebStudioWidgetBase } from './web-studio-widget-base';
 import { OpenInWebStudio, ResolveMaxSetting, WidgetErrorMessage } from './web-studio-widget-helpers';
+import {
+    GuardrailPresentationState,
+    GuardrailStateOf,
+    LeadingArmOf,
+    SummarizeGuardrailKpi,
+} from './web-studio-widget-summaries';
 
 /** Registered ClassFactory key for {@link WebStudioSplitTestsWidgetComponent}. */
 export const WEB_STUDIO_SPLIT_TESTS_WIDGET_CLASS = 'WebStudioSplitTestsWidget';
@@ -54,10 +61,16 @@ const DEFAULT_MAX_TESTS = 3; // Each card carries a chart, so 3 keeps a half-wid
 /** Row height of the compact credible-interval chart (SVG units = CSS px). */
 export const WIDGET_INTERVAL_ROW_HEIGHT = 26; // dot (r=5) + ±6 caps + the 10px point label, tighter than the dashboard's 38
 
+/** Font size (px) of the compact chart's arm labels — must match `.wst-arm-label` so truncation fits the gutter. */
+export const WIDGET_ARM_LABEL_FONT_SIZE = 11; // one step smaller than the dashboard's 12px labels for the compact card
+
+/** Gap (px) between an arm label's right edge and the plot. */
+export const WIDGET_ARM_LABEL_OFFSET = 8; // tighter than the dashboard's 12px to give the compact gutter more label room
+
 /** Upper bound on one compact interval chart's height. */
 export const MAX_WIDGET_INTERVAL_CHART_HEIGHT = 200; // ~6 arms at 26px plus axis padding; many-arm tests compress rows instead
 
-/** Entities {@link LoadSplitTestAnalyticsData} reads; analytics are skipped when any is absent. */
+/** Entities {@link LoadSplitTestSummaryData} may read; analytics are skipped when any is absent. */
 const ANALYTICS_ENTITIES: readonly string[] = [
     'MJ: Split Test Variants',
     'MJ: Split Test Goals',
@@ -78,9 +91,9 @@ export interface WebStudioSplitTestCard {
     LeadingKey: string | null;
     LiftLabel: string;
     ProbBestLabel: string;
+    GuardrailState: GuardrailPresentationState;
     GuardrailLabel: string;
     GuardrailTone: WebStudioSplitTestTone;
-    GuardrailsHealthy: boolean | null;
     Note: string | null;
     Chart: IntervalChartGeometry | null;
 }
@@ -117,7 +130,7 @@ interface CardSource {
     styleUrls: ['./web-studio-split-tests-widget.component.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class WebStudioSplitTestsWidgetComponent extends BaseDashboardPart {
+export class WebStudioSplitTestsWidgetComponent extends WebStudioWidgetBase {
     public static readonly WidgetDiscoveryMetadata: WidgetDiscoveryMetadata = BuildWidgetDiscoveryFromCompiledClass(
         WEB_STUDIO_SPLIT_TESTS_WIDGET_CLASS,
         {
@@ -156,8 +169,10 @@ export class WebStudioSplitTestsWidgetComponent extends BaseDashboardPart {
     @Output() UserSettingsChanged = new EventEmitter<JsonObject>();
 
     public RunningCount = 0;
+    /** Tests whose evaluable guardrails are all within limit. */
     public HealthyGuardrailCount = 0;
-    public AnalyzedCount = 0;
+    /** Tests whose guardrails had enough data to evaluate (insufficient / unconfigured tests excluded). */
+    public EvaluableGuardrailCount = 0;
     public Cards: WebStudioSplitTestCard[] = [];
     /** Measured chart width in CSS px (= SVG units); the shared default until the host is measured. */
     public ChartWidth = INTERVAL_CHART_WIDTH;
@@ -167,8 +182,6 @@ export class WebStudioSplitTestsWidgetComponent extends BaseDashboardPart {
     private cardSources: CardSource[] = [];
     private resizeObserver: ResizeObserver | null = null;
     private observedHost: HTMLElement | null = null;
-    private loadGeneration = 0;
-    private isDestroyed = false;
 
     constructor(cdr: ChangeDetectorRef) {
         super(cdr);
@@ -188,41 +201,30 @@ export class WebStudioSplitTestsWidgetComponent extends BaseDashboardPart {
         return `0 0 ${chart.Width} ${chart.Height}`;
     }
 
-    protected override initialize(): void {
-        queueMicrotask(() => {
-            void this.loadContent();
-        });
+    /** True when at least one shown test has guardrails with enough data to judge. */
+    public get HasEvaluableGuardrails(): boolean {
+        return this.EvaluableGuardrailCount > 0;
+    }
+
+    public get AllGuardrailsHealthy(): boolean {
+        return this.HasEvaluableGuardrails && this.HealthyGuardrailCount === this.EvaluableGuardrailCount;
     }
 
     protected override cleanup(): void {
-        this.isDestroyed = true;
+        super.cleanup();
         this.resizeObserver?.disconnect();
         this.resizeObserver = null;
         this.observedHost = null;
     }
 
     public async loadContent(): Promise<void> {
-        this.ErrorMessage = null;
-        const provider = this.ProviderToUse;
-        if (!provider || typeof provider.EntityByName !== 'function' || !provider.EntityByName('MJ: Split Tests')) {
-            this.resetTests();
-            return;
-        }
-        const generation = ++this.loadGeneration;
-        this.IsLoading = true;
-        this.cdr.markForCheck();
-        try {
-            await this.loadTests(provider, generation);
-        } catch (err) {
-            if (generation !== this.loadGeneration) return;
-            this.ErrorMessage = WidgetErrorMessage(err instanceof Error ? err : String(err), 'Unable to load split tests.');
-            this.resetTests();
-        } finally {
-            if (generation === this.loadGeneration) {
-                this.IsLoading = false;
-                this.cdr.markForCheck();
-            }
-        }
+        await this.RunLoad({
+            RequiredEntity: 'MJ: Split Tests',
+            Fetch: provider => this.fetchTests(provider, this.EffectiveMaxTests),
+            Apply: data => this.applyCards(data),
+            Reset: () => this.resetTests(),
+            ErrorFallback: 'Unable to load split tests.',
+        });
     }
 
     public OnOpenTest(card: WebStudioSplitTestCard): void {
@@ -232,7 +234,8 @@ export class WebStudioSplitTestsWidgetComponent extends BaseDashboardPart {
         );
     }
 
-    private async loadTests(provider: IMetadataProvider, generation: number): Promise<void> {
+    /** Loads the tests, then a snapshot-first summary for each shown test (live scans only when snapshots are missing). */
+    private async fetchTests(provider: IMetadataProvider, maxTests: number): Promise<SplitTestsWidgetData> {
         const result = await RunView.FromMetadataProvider(provider).RunView<MJSplitTestEntity>({
             EntityName: 'MJ: Split Tests',
             OrderBy: 'StartedAt DESC, Name',
@@ -240,23 +243,22 @@ export class WebStudioSplitTestsWidgetComponent extends BaseDashboardPart {
         });
         if (!result.Success) throw new Error(result.ErrorMessage || 'Unable to load split tests.');
         const running = result.Results.filter(t => t.Status === 'Running');
-        const chosen = (running.length > 0 ? running : result.Results).slice(0, this.EffectiveMaxTests);
+        const chosen = (running.length > 0 ? running : result.Results).slice(0, maxTests);
         const canAnalyze = ANALYTICS_ENTITIES.every(name => Boolean(provider.EntityByName(name)));
         const analyses = await Promise.all(chosen.map(test => loadAnalytics(provider, test, canAnalyze)));
-        if (generation !== this.loadGeneration) return;
-        this.RunningCount = running.length;
-        this.applyCards(chosen, analyses);
+        return { RunningCount: running.length, Tests: chosen, Analyses: analyses };
     }
 
-    private applyCards(tests: readonly MJSplitTestEntity[], analyses: readonly AnalyticsOutcome[]): void {
-        this.cardSources = analyses.map(a => ({
+    private applyCards(data: SplitTestsWidgetData): void {
+        this.RunningCount = data.RunningCount;
+        this.cardSources = data.Analyses.map(a => ({
             Analytics: a.Analytics,
             ColorMap: a.Analytics ? BuildVariantColorIndexMap(a.Analytics.Variants) : new UUIDMap<number>(),
         }));
-        this.Cards = tests.map((test, i) => toCard(test, analyses[i]));
-        const analyzed = analyses.filter(a => a.Analytics != null);
-        this.AnalyzedCount = analyzed.length;
-        this.HealthyGuardrailCount = analyzed.filter(a => a.Analytics?.GuardrailsHealthy).length;
+        this.Cards = data.Tests.map((test, i) => toCard(test, data.Analyses[i]));
+        const kpi = SummarizeGuardrailKpi(this.Cards.map(c => c.GuardrailState));
+        this.HealthyGuardrailCount = kpi.HealthyCount;
+        this.EvaluableGuardrailCount = kpi.EvaluableCount;
         this.rebuildCharts();
     }
 
@@ -269,6 +271,8 @@ export class WebStudioSplitTestsWidgetComponent extends BaseDashboardPart {
                       Width: this.ChartWidth,
                       RowHeight: WIDGET_INTERVAL_ROW_HEIGHT,
                       MaxHeight: MAX_WIDGET_INTERVAL_CHART_HEIGHT,
+                      LabelFontSize: WIDGET_ARM_LABEL_FONT_SIZE,
+                      LabelOffset: WIDGET_ARM_LABEL_OFFSET,
                   })
                 : null;
             return { ...card, Chart: chart };
@@ -279,7 +283,7 @@ export class WebStudioSplitTestsWidgetComponent extends BaseDashboardPart {
         if (host === this.observedHost) return;
         this.resizeObserver?.disconnect();
         this.observedHost = host;
-        if (!host || typeof ResizeObserver === 'undefined' || this.isDestroyed) return;
+        if (!host || typeof ResizeObserver === 'undefined' || this.IsDestroyed) return;
         if (!this.resizeObserver) {
             this.resizeObserver = new ResizeObserver(entries => this.onChartHostResize(entries));
         }
@@ -288,7 +292,7 @@ export class WebStudioSplitTestsWidgetComponent extends BaseDashboardPart {
 
     private onChartHostResize(entries: readonly ResizeObserverEntry[]): void {
         const width = Math.round(entries[0]?.contentRect.width ?? 0);
-        if (width < 1 || width === this.ChartWidth || this.isDestroyed) return;
+        if (width < 1 || width === this.ChartWidth || this.IsDestroyed) return;
         this.ChartWidth = width;
         this.rebuildCharts();
         this.cdr.markForCheck();
@@ -298,11 +302,17 @@ export class WebStudioSplitTestsWidgetComponent extends BaseDashboardPart {
     private resetTests(): void {
         this.RunningCount = 0;
         this.HealthyGuardrailCount = 0;
-        this.AnalyzedCount = 0;
+        this.EvaluableGuardrailCount = 0;
         this.Cards = [];
         this.cardSources = [];
-        this.cdr.markForCheck();
     }
+}
+
+/** One load's result: the running count, the shown tests and their analytics (same order). */
+interface SplitTestsWidgetData {
+    RunningCount: number;
+    Tests: MJSplitTestEntity[];
+    Analyses: AnalyticsOutcome[];
 }
 
 /** Analytics for one test, or the reason it is unavailable. */
@@ -314,21 +324,11 @@ interface AnalyticsOutcome {
 async function loadAnalytics(provider: IMetadataProvider, test: MJSplitTestEntity, canAnalyze: boolean): Promise<AnalyticsOutcome> {
     if (!canAnalyze) return { Analytics: null, Note: 'Analytics unavailable.' };
     try {
-        const analytics = await LoadSplitTestAnalyticsData(provider, test);
+        const analytics = await LoadSplitTestSummaryData(provider, test);
         return { Analytics: analytics, Note: analytics.DataNote ?? (analytics.Variants.length === 0 ? 'No variants yet.' : null) };
     } catch (err) {
         return { Analytics: null, Note: WidgetErrorMessage(err instanceof Error ? err : String(err), 'Analytics failed to load.') };
     }
-}
-
-/** The arm to headline: the recommended winner, else the highest P(best), else the highest rate. */
-function leadingArm(analytics: SplitTestAnalytics | null): VariantMetrics | null {
-    if (!analytics) return null;
-    if (analytics.RecommendedWinner) return analytics.RecommendedWinner;
-    const arms = analytics.Variants.filter(v => !v.IsHoldout);
-    if (arms.length === 0) return null;
-    const score = (v: VariantMetrics): number => v.ProbBeatBest ?? v.ConversionRate;
-    return arms.reduce((best, v) => (score(v) > score(best) ? v : best), arms[0]);
 }
 
 function liftLabel(arm: VariantMetrics | null): string {
@@ -339,13 +339,13 @@ function liftLabel(arm: VariantMetrics | null): string {
     return `${sign}${FormatPercent(arm.LiftVsControl)}`;
 }
 
-function guardrailBadge(analytics: SplitTestAnalytics | null): Pick<WebStudioSplitTestCard, 'GuardrailLabel' | 'GuardrailTone' | 'GuardrailsHealthy'> {
-    if (!analytics) return { GuardrailLabel: 'No data', GuardrailTone: 'neutral', GuardrailsHealthy: null };
-    if (analytics.Guardrails.length === 0) return { GuardrailLabel: 'No guardrails', GuardrailTone: 'neutral', GuardrailsHealthy: true };
-    return analytics.GuardrailsHealthy
-        ? { GuardrailLabel: 'Guardrails healthy', GuardrailTone: 'success', GuardrailsHealthy: true }
-        : { GuardrailLabel: 'Guardrail breached', GuardrailTone: 'error', GuardrailsHealthy: false };
-}
+/** Badge copy + tone for each guardrail presentation state. */
+const GUARDRAIL_BADGES: Record<GuardrailPresentationState, Pick<WebStudioSplitTestCard, 'GuardrailLabel' | 'GuardrailTone'>> = {
+    healthy: { GuardrailLabel: 'Guardrails healthy', GuardrailTone: 'success' },
+    breached: { GuardrailLabel: 'Guardrail breached', GuardrailTone: 'error' },
+    insufficient: { GuardrailLabel: 'Not enough data', GuardrailTone: 'neutral' },
+    unconfigured: { GuardrailLabel: 'No guardrails', GuardrailTone: 'neutral' },
+};
 
 function statusTone(status: MJSplitTestEntity['Status']): WebStudioSplitTestTone {
     switch (status) {
@@ -365,7 +365,8 @@ function statusTone(status: MJSplitTestEntity['Status']): WebStudioSplitTestTone
 }
 
 function toCard(test: MJSplitTestEntity, outcome: AnalyticsOutcome): WebStudioSplitTestCard {
-    const arm = leadingArm(outcome.Analytics);
+    const arm = LeadingArmOf(outcome.Analytics);
+    const guardrailState = GuardrailStateOf(outcome.Analytics);
     return {
         ID: test.ID,
         Name: test.Name,
@@ -374,7 +375,8 @@ function toCard(test: MJSplitTestEntity, outcome: AnalyticsOutcome): WebStudioSp
         LeadingKey: arm?.VariantKey ?? null,
         LiftLabel: liftLabel(arm),
         ProbBestLabel: FormatPercent(arm?.ProbBeatBest),
-        ...guardrailBadge(outcome.Analytics),
+        GuardrailState: guardrailState,
+        ...GUARDRAIL_BADGES[guardrailState],
         Note: outcome.Note,
         Chart: null,
     };

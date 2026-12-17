@@ -34,7 +34,7 @@ import { AgentToolResult, ValidateStringParam } from '../shared/agent-tool-valid
 import { BuildWebStudioBrandKitsAgentContext } from './brand-kits-agent-context';
 import { NamedAgentRow, ResolveNamedRow } from './web-studio-agent-helpers';
 import { RowsOf } from './web-studio-data';
-import { BRAND_KITS_PREFS_KEY, BrandKitsPrefs, DefaultBrandKitsPrefs, NormalizeBrandKitSections, NormalizeBrandKitsPrefs } from './web-studio-prefs';
+import { BRAND_KITS_PREFS_KEY, BrandKitsPrefs, DefaultBrandKitsPrefs, NormalizeBrandKitSections, NormalizeBrandKitsPrefs, PrefsRestoreGate } from './web-studio-prefs';
 
 /** Page projection used for pin counts. */
 type PagePinRow = Pick<MJPageEntity, 'ID' | 'BrandID' | 'BrandKitID' | 'SplitTestID' | 'Status'>;
@@ -94,6 +94,8 @@ export class BrandKitsResourceComponent extends BaseResourceComponent implements
 
     /** Restored `MJ: User Settings` prefs; `LastKitID` is only honoured when no `?kit=` deep link is present. */
     private prefs: BrandKitsPrefs = DefaultBrandKitsPrefs();
+    /** Stages query params delivered before the saved prefs are restored (see {@link PrefsRestoreGate}). */
+    private readonly prefsGate = new PrefsRestoreGate();
 
     private policyFlags = { AllowGeneratedImages: false, AllowGeneratedVideo: false, AllowSyntheticPeople: false };
     private loadGeneration = 0;
@@ -103,14 +105,15 @@ export class BrandKitsResourceComponent extends BaseResourceComponent implements
         super.ngOnInit();
         this.prefs = ReadUserJsonSetting(BRAND_KITS_PREFS_KEY, DefaultBrandKitsPrefs(), NormalizeBrandKitsPrefs);
         this.CollapsedSections = [...this.prefs.CollapsedSections];
-        this.SelectedKitID = this.GetQueryParams()['kit'] || null;
+        // Params delivered synchronously by super.ngOnInit() were staged; apply them over the restored prefs.
+        this.SelectedKitID = this.prefsGate.Open(this.GetQueryParams())['kit'] || null;
         await this.LoadData();
         this.NotifyLoadComplete();
     }
 
     override ngOnDestroy(): void {
-        void FlushPendingUserJsonSetting(BRAND_KITS_PREFS_KEY);
         super.ngOnDestroy();
+        FlushPendingUserJsonSetting(BRAND_KITS_PREFS_KEY).catch((err) => LogError(`BrandKitsResource: flushing prefs failed: ${err}`));
     }
 
     ngAfterViewInit(): void {
@@ -128,6 +131,7 @@ export class BrandKitsResourceComponent extends BaseResourceComponent implements
     }
 
     protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        if (!this.prefsGate.Accept(params)) return;
         const kitID = params['kit'] || null;
         if (kitID) {
             if (!UUIDsEqual(kitID, this.SelectedKitID)) {
@@ -218,6 +222,7 @@ export class BrandKitsResourceComponent extends BaseResourceComponent implements
     }
 
     private persistPrefs(): void {
+        if (!this.prefsGate.IsOpen) return; // never serialize a partially initialized state
         this.prefs = { LastKitID: this.SelectedKitID, CollapsedSections: [...this.CollapsedSections] };
         WriteUserJsonSettingDebounced(BRAND_KITS_PREFS_KEY, this.prefs);
     }

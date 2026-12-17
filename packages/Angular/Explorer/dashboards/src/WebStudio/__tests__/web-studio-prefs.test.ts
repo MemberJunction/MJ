@@ -5,12 +5,15 @@ import {
     HasVisitorFilterParams,
     MAX_INSPECTOR_WIDTH_PX,
     MIN_INSPECTOR_WIDTH_PX,
+    MIN_STREAM_COLUMN_WIDTH_PX,
+    MaxInspectorWidthFor,
     NormalizeBrandKitSections,
     NormalizeBrandKitsPrefs,
     NormalizeSplitTestLayout,
     NormalizeSplitTestPanels,
     NormalizeSplitTestsPrefs,
     NormalizeVisitorsPrefs,
+    PrefsRestoreGate,
 } from '../web-studio-prefs';
 
 describe('web-studio-prefs', () => {
@@ -20,6 +23,27 @@ describe('web-studio-prefs', () => {
         expect(ClampInspectorWidth(400.4)).toBe(400);
         expect(ClampInspectorWidth(Number.NaN)).toBe(DEFAULT_INSPECTOR_WIDTH_PX);
         expect(ClampInspectorWidth(Number.POSITIVE_INFINITY)).toBe(DEFAULT_INSPECTOR_WIDTH_PX);
+    });
+
+    it('clamps inspector widths against the available workspace width', () => {
+        expect(MaxInspectorWidthFor(0)).toBe(MAX_INSPECTOR_WIDTH_PX);
+        expect(MaxInspectorWidthFor(null)).toBe(MAX_INSPECTOR_WIDTH_PX);
+        expect(MaxInspectorWidthFor(2000)).toBe(MAX_INSPECTOR_WIDTH_PX);
+        expect(MaxInspectorWidthFor(MIN_STREAM_COLUMN_WIDTH_PX + 400)).toBe(400);
+        expect(MaxInspectorWidthFor(300)).toBe(MIN_INSPECTOR_WIDTH_PX);
+        expect(ClampInspectorWidth(560, MIN_STREAM_COLUMN_WIDTH_PX + 420)).toBe(420);
+        expect(ClampInspectorWidth(Number.NaN, MIN_STREAM_COLUMN_WIDTH_PX + 300)).toBe(300);
+    });
+
+    it('PrefsRestoreGate stages params until opened, then hands back the latest', () => {
+        const gate = new PrefsRestoreGate();
+        expect(gate.IsOpen).toBe(false);
+        expect(gate.Accept({ test: 'A' })).toBe(false);
+        expect(gate.Accept({ test: 'B' })).toBe(false);
+        expect(gate.Open({ test: 'fallback' })).toEqual({ test: 'B' });
+        expect(gate.IsOpen).toBe(true);
+        expect(gate.Accept({ test: 'C' })).toBe(true);
+        expect(new PrefsRestoreGate().Open({ kit: 'K' })).toEqual({ kit: 'K' });
     });
 
     it('normalizes Brand Kits prefs: unknown / duplicate sections dropped, blank kit ID nulled', () => {

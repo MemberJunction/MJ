@@ -8,7 +8,7 @@ import {
     Output,
     inject,
 } from '@angular/core';
-import { RunView } from '@memberjunction/core';
+import { IMetadataProvider, RunView } from '@memberjunction/core';
 import type { MJPageEntity } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 import type { JsonObject, WidgetHostProps } from '@memberjunction/interactive-component-types';
@@ -31,7 +31,9 @@ import {
     MJStatTileComponent,
     MJSurfaceComponent,
 } from '@memberjunction/ui-primitives-core/angular';
-import { OpenInWebStudio, ResolveMaxSetting, WidgetErrorMessage } from './web-studio-widget-helpers';
+import { WebStudioWidgetBase } from './web-studio-widget-base';
+import { OpenInWebStudio, ResolveMaxSetting } from './web-studio-widget-helpers';
+import { CountPagesByStatus } from './web-studio-widget-summaries';
 
 /** Registered ClassFactory key for {@link WebStudioPagesWidgetComponent}. */
 export const WEB_STUDIO_PAGES_WIDGET_CLASS = 'WebStudioPagesWidget';
@@ -79,7 +81,7 @@ export interface WebStudioPageItem {
     styleUrls: ['./web-studio-pages-widget.component.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class WebStudioPagesWidgetComponent extends BaseDashboardPart {
+export class WebStudioPagesWidgetComponent extends WebStudioWidgetBase {
     public static readonly WidgetDiscoveryMetadata: WidgetDiscoveryMetadata = BuildWidgetDiscoveryFromCompiledClass(
         WEB_STUDIO_PAGES_WIDGET_CLASS,
         {
@@ -133,50 +135,40 @@ export class WebStudioPagesWidgetComponent extends BaseDashboardPart {
         return ResolveMaxSetting(this, this.WidgetHostProps, 'maxPages', this.MaxPages);
     }
 
-    protected override initialize(): void {
-        queueMicrotask(() => {
-            void this.loadContent();
-        });
-    }
-
     public async loadContent(): Promise<void> {
-        this.ErrorMessage = null;
-        const provider = this.ProviderToUse;
-        if (!provider || typeof provider.EntityByName !== 'function' || !provider.EntityByName('MJ: Pages')) {
-            this.resetPages();
-            return;
-        }
-        this.IsLoading = true;
-        this.cdr.markForCheck();
-        try {
-            const result = await RunView.FromMetadataProvider(provider).RunView<PageSummaryRow>({
-                EntityName: 'MJ: Pages',
-                Fields: ['ID', 'Name', 'Slug', 'Status', '__mj_UpdatedAt'],
-                OrderBy: '__mj_UpdatedAt DESC',
-                ResultType: 'simple',
-            });
-            if (!result.Success) throw new Error(result.ErrorMessage || 'Unable to load pages.');
-            this.applyPages(result.Results);
-        } catch (err) {
-            this.ErrorMessage = WidgetErrorMessage(err instanceof Error ? err : String(err), 'Unable to load pages.');
-            this.resetPages();
-        } finally {
-            this.IsLoading = false;
-            this.cdr.markForCheck();
-        }
+        await this.RunLoad({
+            RequiredEntity: 'MJ: Pages',
+            Fetch: provider => this.fetchPages(provider),
+            Apply: rows => this.applyPages(rows),
+            Reset: () => this.resetPages(),
+            ErrorFallback: 'Unable to load pages.',
+        });
     }
 
     public OnOpenPage(item: WebStudioPageItem): void {
         OpenInWebStudio(
             { Part: this, HostProps: this.WidgetHostProps, Navigation: this.navigationService, AppManager: this.appManager },
-            { Section: 'Pages', QueryParams: { page: item.ID }, EntityName: 'MJ: Pages', RecordID: item.ID },
+            // Explicitly open Compose and drop any stale preview variant left in the Pages tab config.
+            { Section: 'Pages', QueryParams: { page: item.ID, panel: 'compose', variant: null }, EntityName: 'MJ: Pages', RecordID: item.ID },
         );
     }
 
+    private async fetchPages(provider: IMetadataProvider): Promise<PageSummaryRow[]> {
+        const result = await RunView.FromMetadataProvider(provider).RunView<PageSummaryRow>({
+            EntityName: 'MJ: Pages',
+            Fields: ['ID', 'Name', 'Slug', 'Status', '__mj_UpdatedAt'],
+            OrderBy: '__mj_UpdatedAt DESC',
+            ResultType: 'simple',
+        });
+        if (!result.Success) throw new Error(result.ErrorMessage || 'Unable to load pages.');
+        return result.Results;
+    }
+
     private applyPages(rows: readonly PageSummaryRow[]): void {
-        this.PublishedCount = rows.filter(r => r.Status === 'Published').length;
-        this.DraftCount = rows.filter(r => r.Status === 'Draft').length;
-        this.PausedCount = rows.filter(r => r.Status === 'Paused').length;
+        const counts = CountPagesByStatus(rows);
+        this.PublishedCount = counts.Published;
+        this.DraftCount = counts.Draft;
+        this.PausedCount = counts.Paused;
         this.RecentPages = rows.slice(0, this.EffectiveMaxPages).map(toPageItem);
     }
 
@@ -185,7 +177,6 @@ export class WebStudioPagesWidgetComponent extends BaseDashboardPart {
         this.DraftCount = 0;
         this.PausedCount = 0;
         this.RecentPages = [];
-        this.cdr.markForCheck();
     }
 }
 

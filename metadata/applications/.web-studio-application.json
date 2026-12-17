@@ -67,11 +67,21 @@
             "type": "widget",
             "driverClass": "WebStudioPagesWidget",
             "defaultColSpan": 6,
+            "defaultRowSpan": 2,
             "supportedSurfaces": [
               "home",
               "dashboard"
             ],
-            "selfHeaded": false
+            "selfHeaded": false,
+            "properties": [
+              {
+                "name": "maxPages",
+                "type": "number",
+                "required": false,
+                "defaultValue": 5,
+                "description": "Maximum number of recently updated pages displayed."
+              }
+            ]
           }
         },
         "primaryKey": {
@@ -103,11 +113,21 @@
             "type": "widget",
             "driverClass": "WebStudioBrandKitsWidget",
             "defaultColSpan": 6,
+            "defaultRowSpan": 2,
             "supportedSurfaces": [
               "home",
               "dashboard"
             ],
-            "selfHeaded": false
+            "selfHeaded": false,
+            "properties": [
+              {
+                "name": "maxKits",
+                "type": "number",
+                "required": false,
+                "defaultValue": 5,
+                "description": "Maximum number of brand kits displayed."
+              }
+            ]
           }
         },
         "primaryKey": {
@@ -139,11 +159,21 @@
             "type": "widget",
             "driverClass": "WebStudioSplitTestsWidget",
             "defaultColSpan": 6,
+            "defaultRowSpan": 3,
             "supportedSurfaces": [
               "home",
               "dashboard"
             ],
-            "selfHeaded": false
+            "selfHeaded": false,
+            "properties": [
+              {
+                "name": "maxTests",
+                "type": "number",
+                "required": false,
+                "defaultValue": 3,
+                "description": "Maximum number of split tests displayed."
+              }
+            ]
           }
         },
         "primaryKey": {
@@ -175,11 +205,21 @@
             "type": "widget",
             "driverClass": "WebStudioVisitorsWidget",
             "defaultColSpan": 6,
+            "defaultRowSpan": 2,
             "supportedSurfaces": [
               "home",
               "dashboard"
             ],
-            "selfHeaded": false
+            "selfHeaded": false,
+            "properties": [
+              {
+                "name": "maxEvents",
+                "type": "number",
+                "required": false,
+                "defaultValue": 5,
+                "description": "Maximum number of engagement events displayed."
+              }
+            ]
           }
         },
         "primaryKey": {

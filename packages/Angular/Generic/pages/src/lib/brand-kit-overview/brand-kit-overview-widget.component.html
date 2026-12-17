@@ -24,7 +24,7 @@
           <div>
             <h3 class="bk-card-title">
               <button type="button" class="bk-section-toggle" data-testid="bk-toggle-palette"
-                [attr.aria-expanded]="!IsSectionCollapsed('palette')" [attr.aria-controls]="SectionBodyId('palette')" (click)="ToggleSection('palette')">
+                [attr.aria-expanded]="!IsSectionCollapsed('palette')" [attr.aria-controls]="IsSectionCollapsed('palette') ? null : SectionBodyId('palette')" (click)="ToggleSection('palette')">
                 <i class="fa-solid fa-chevron-down bk-section-chevron" [class.bk-section-chevron--collapsed]="IsSectionCollapsed('palette')" aria-hidden="true"></i>
                 <span>Palette</span>
               </button>
@@ -81,7 +81,7 @@
           <div>
             <h3 class="bk-card-title">
               <button type="button" class="bk-section-toggle" data-testid="bk-toggle-typography"
-                [attr.aria-expanded]="!IsSectionCollapsed('typography')" [attr.aria-controls]="SectionBodyId('typography')" (click)="ToggleSection('typography')">
+                [attr.aria-expanded]="!IsSectionCollapsed('typography')" [attr.aria-controls]="IsSectionCollapsed('typography') ? null : SectionBodyId('typography')" (click)="ToggleSection('typography')">
                 <i class="fa-solid fa-chevron-down bk-section-chevron" [class.bk-section-chevron--collapsed]="IsSectionCollapsed('typography')" aria-hidden="true"></i>
                 <span>Typography scale</span>
               </button>
@@ -114,7 +114,7 @@
           <div>
             <h3 class="bk-card-title">
               <button type="button" class="bk-section-toggle" data-testid="bk-toggle-assets"
-                [attr.aria-expanded]="!IsSectionCollapsed('assets')" [attr.aria-controls]="SectionBodyId('assets')" (click)="ToggleSection('assets')">
+                [attr.aria-expanded]="!IsSectionCollapsed('assets')" [attr.aria-controls]="IsSectionCollapsed('assets') ? null : SectionBodyId('assets')" (click)="ToggleSection('assets')">
                 <i class="fa-solid fa-chevron-down bk-section-chevron" [class.bk-section-chevron--collapsed]="IsSectionCollapsed('assets')" aria-hidden="true"></i>
                 <span>Logo assets</span>
               </button>
@@ -165,7 +165,7 @@
           <div>
             <h3 class="bk-card-title">
               <button type="button" class="bk-section-toggle" data-testid="bk-toggle-guardrails"
-                [attr.aria-expanded]="!IsSectionCollapsed('guardrails')" [attr.aria-controls]="SectionBodyId('guardrails')" (click)="ToggleSection('guardrails')">
+                [attr.aria-expanded]="!IsSectionCollapsed('guardrails')" [attr.aria-controls]="IsSectionCollapsed('guardrails') ? null : SectionBodyId('guardrails')" (click)="ToggleSection('guardrails')">
                 <i class="fa-solid fa-chevron-down bk-section-chevron" [class.bk-section-chevron--collapsed]="IsSectionCollapsed('guardrails')" aria-hidden="true"></i>
                 <span>NeverInvent guardrails</span>
               </button>

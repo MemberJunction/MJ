@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, inject, Input, OnDestroy, OnInit, Output } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, EventEmitter, inject, Input, OnDestroy, OnInit, Output, ViewChild } from '@angular/core';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 import { LogError, RunView } from '@memberjunction/core';
 import { BrandKitEngine, MJPageEntity, MJPageVersionEntity, UserInfoEngine } from '@memberjunction/core-entities';
@@ -232,8 +232,29 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
     private layout: PagesWorkspaceLayout = DefaultPagesWorkspaceLayout();
     /** The splitter drag in progress (window pointer listeners are attached only while set). */
     private activeDrag: SplitterDragStart | null = null;
-    private readonly onWindowPointerMove = (event: PointerEvent): void => this.applyDragMove(event.clientX);
-    private readonly onWindowPointerUp = (): void => this.endSplitterDrag(true);
+    /** Pointer that started the active drag — other pointers (a second touch, a pen) are ignored. */
+    private dragPointerId: number | null = null;
+    /** Splitter handle holding pointer capture for the active drag (released when the drag ends). */
+    private dragCaptureTarget: Element | null = null;
+    private readonly onWindowPointerMove = (event: PointerEvent): void => {
+        if (this.isDragPointer(event)) this.applyDragMove(event.clientX);
+    };
+    private readonly onWindowPointerUp = (event: PointerEvent): void => {
+        if (this.isDragPointer(event)) this.endSplitterDrag(true);
+    };
+    /** Window blur / lost capture: the release may never arrive, so end the drag and keep its value. */
+    private readonly onDragInterrupted = (): void => this.endSplitterDrag(true);
+    /** Set by `StartNewPage()`; the name input focuses itself once the form renders. */
+    private focusNewPageNameOnRender = false;
+
+    /** The new-page name input; focused once after `StartNewPage()` reveals the form. */
+    @ViewChild('np')
+    private set newPageNameInput(ref: ElementRef<HTMLInputElement> | undefined) {
+        if (ref && this.focusNewPageNameOnRender) {
+            this.focusNewPageNameOnRender = false;
+            ref.nativeElement.focus();
+        }
+    }
 
     /**
      * The page to open. Changing it after init loads that page — unless the working spec has
@@ -399,6 +420,7 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
 
     public ngOnDestroy(): void {
         this.endSplitterDrag(false);
+        this.flushPreferences();
     }
 
     /**
@@ -1343,8 +1365,15 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
 
     // ── New page ──────────────────────────────────────────────────────────────────────────────
 
-    /** Opens the inline "new page" form. */
+    /**
+     * Opens the inline "new page" form. The form lives in the page-list rail, so a collapsed rail is
+     * expanded (and that choice persisted) first — otherwise the action would do nothing visible.
+     */
     public StartNewPage(): void {
+        if (this.layout.RailCollapsed) {
+            this.updateLayout({ RailCollapsed: false });
+        }
+        this.focusNewPageNameOnRender = true;
         this.ShowNewPageForm = true;
         this.NewPageName = '';
         this.NewPageSlug = '';
@@ -1510,14 +1539,49 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
      */
     public OnSplitterPointerDown(event: PointerEvent, splitter: PagesWorkspaceSplitter, track: HTMLElement | null = null): void {
         if (event.button !== 0) return;
+        if (this.activeDrag) {
+            if (event.pointerId !== this.dragPointerId) return; // a second pointer never hijacks a drag in progress
+            this.endSplitterDrag(false); // same pointer pressing again: its release was missed — drop the stale drag
+        }
         event.preventDefault();
-        this.endSplitterDrag(false);
         const trackWidth = track?.getBoundingClientRect().width ?? 0;
         this.activeDrag = { Splitter: splitter, StartClientX: event.clientX, StartValue: this.SplitterValue(splitter), TrackWidthPx: trackWidth };
+        this.dragPointerId = event.pointerId;
+        this.capturePointer(event);
         window.addEventListener('pointermove', this.onWindowPointerMove);
         window.addEventListener('pointerup', this.onWindowPointerUp);
         window.addEventListener('pointercancel', this.onWindowPointerUp);
+        window.addEventListener('blur', this.onDragInterrupted);
         this.cdr.markForCheck();
+    }
+
+    /** True for events from the pointer that started the drag (any pointer when the id is unknown). */
+    private isDragPointer(event: PointerEvent): boolean {
+        return this.dragPointerId == null || event.pointerId == null || event.pointerId === this.dragPointerId;
+    }
+
+    /** Captures the drag's pointer on the splitter handle where supported, and ends the drag if capture is lost. */
+    private capturePointer(event: PointerEvent): void {
+        const target = event.currentTarget instanceof Element ? event.currentTarget : null;
+        if (!target || typeof target.setPointerCapture !== 'function') return;
+        try {
+            target.setPointerCapture(event.pointerId);
+            target.addEventListener('lostpointercapture', this.onDragInterrupted);
+            this.dragCaptureTarget = target;
+        } catch {
+            // Synthetic / already-released pointers cannot be captured — window listeners still track the drag.
+        }
+    }
+
+    /** Releases pointer capture and its listener (idempotent). */
+    private releasePointerCapture(): void {
+        const target = this.dragCaptureTarget;
+        this.dragCaptureTarget = null;
+        if (!target) return;
+        target.removeEventListener('lostpointercapture', this.onDragInterrupted);
+        if (this.dragPointerId != null && typeof target.hasPointerCapture === 'function' && target.hasPointerCapture(this.dragPointerId)) {
+            target.releasePointerCapture(this.dragPointerId);
+        }
     }
 
     private keyTarget(key: string, splitter: PagesWorkspaceSplitter): number | null {
@@ -1548,9 +1612,12 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
     private endSplitterDrag(persist: boolean): void {
         if (!this.activeDrag) return;
         this.activeDrag = null;
+        this.releasePointerCapture();
+        this.dragPointerId = null;
         window.removeEventListener('pointermove', this.onWindowPointerMove);
         window.removeEventListener('pointerup', this.onWindowPointerUp);
         window.removeEventListener('pointercancel', this.onWindowPointerUp);
+        window.removeEventListener('blur', this.onDragInterrupted);
         if (persist) {
             this.persistLayout();
         }
@@ -1586,6 +1653,17 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
             return UserInfoEngine.Instance.GetSetting(key);
         } catch {
             return undefined; // engine not configured (embedded/test host): fall back to defaults
+        }
+    }
+
+    /** Writes any debounced preference change now (teardown can precede the debounce timer). */
+    private flushPreferences(): void {
+        try {
+            UserInfoEngine.Instance.FlushPendingSettings().catch((err: unknown) => {
+                LogError(`PagesWorkspace: could not flush preferences: ${err instanceof Error ? err.message : String(err)}`);
+            });
+        } catch {
+            // engine not configured (embedded/test host): nothing was queued
         }
     }
 

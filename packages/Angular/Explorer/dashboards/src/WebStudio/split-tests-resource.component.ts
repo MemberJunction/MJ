@@ -16,6 +16,7 @@ import {
     NormalizeSplitTestPanels,
     NormalizeSplitTestsPrefs,
     SPLIT_TESTS_PREFS_KEY,
+    PrefsRestoreGate,
     SplitTestsPrefs,
 } from './web-studio-prefs';
 
@@ -72,8 +73,16 @@ export class SplitTestsResourceComponent extends BaseResourceComponent implement
     /** Restored `MJ: User Settings` prefs; `LastTestID` is only honoured when no `?test=` deep link is present. */
     private prefs: SplitTestsPrefs = DefaultSplitTestsPrefs();
 
+    /** Stages query params delivered before the saved prefs are restored (see {@link PrefsRestoreGate}). */
+    private readonly prefsGate = new PrefsRestoreGate();
+
     private pages: TargetPageRow[] = [];
-    private loadGeneration = 0;
+    /** Bumped per test-list load; a stale list response is discarded. Independent of analytics loads. */
+    private listLoadGeneration = 0;
+    /** Bumped per selected-test analytics load; a stale analytics response is discarded. */
+    private analyticsLoadGeneration = 0;
+    /** True while the test list is in flight — a selection requested meanwhile is recorded, not loaded. */
+    private isListLoading = false;
     private viewReady = false;
 
     override async ngOnInit(): Promise<void> {
@@ -81,14 +90,15 @@ export class SplitTestsResourceComponent extends BaseResourceComponent implement
         this.prefs = ReadUserJsonSetting(SPLIT_TESTS_PREFS_KEY, DefaultSplitTestsPrefs(), NormalizeSplitTestsPrefs);
         this.ChartLayout = this.prefs.ChartLayout;
         this.CollapsedPanels = [...this.prefs.CollapsedPanels];
-        this.SelectedTestID = this.GetQueryParams()['test'] || null;
+        // Params delivered synchronously by super.ngOnInit() were staged; apply them over the restored prefs.
+        this.SelectedTestID = this.prefsGate.Open(this.GetQueryParams())['test'] || null;
         await this.LoadData();
         this.NotifyLoadComplete();
     }
 
     override ngOnDestroy(): void {
-        void FlushPendingUserJsonSetting(SPLIT_TESTS_PREFS_KEY);
         super.ngOnDestroy();
+        FlushPendingUserJsonSetting(SPLIT_TESTS_PREFS_KEY).catch((err) => LogError(`SplitTestsResource: flushing prefs failed: ${err}`));
     }
 
     ngAfterViewInit(): void {
@@ -106,15 +116,18 @@ export class SplitTestsResourceComponent extends BaseResourceComponent implement
     }
 
     protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        if (!this.prefsGate.Accept(params)) return;
         const testID = params['test'] || null;
         if (testID) {
             if (!UUIDsEqual(testID, this.SelectedTestID)) {
+                // While the list is loading, only record the request: the list load selects the latest one.
                 this.SelectedTestID = testID;
                 this.persistPrefs();
-                void this.selectTest(testID);
+                if (!this.isListLoading) void this.selectTest(testID);
             }
             return;
         }
+        if (this.isListLoading) return; // the list load resolves the default selection itself
         const defaultID = this.Tests.find((t) => t.Status === 'Running')?.ID ?? this.Tests[0]?.ID ?? null;
         if (defaultID && !UUIDsEqual(defaultID, this.SelectedTestID)) {
             void this.selectTest(defaultID);
@@ -149,12 +162,29 @@ export class SplitTestsResourceComponent extends BaseResourceComponent implement
 
     // ── Loading ──────────────────────────────────────────────────────────────────────────────
 
-    /** Loads the test list (and Page targets), then the selected test's rows. */
+    /**
+     * Loads the test list (and Page targets), then the selected test's rows. A selection requested
+     * while the list is in flight (deep link, popstate) is recorded in `SelectedTestID` and honoured
+     * once the list arrives — it never cancels the list load.
+     */
     public async LoadData(): Promise<void> {
-        const generation = ++this.loadGeneration;
+        const generation = ++this.listLoadGeneration;
+        this.isListLoading = true;
         this.IsLoading = true;
         this.ErrorMessage = null;
         this.cdr.markForCheck();
+        const loaded = await this.loadTestList(generation);
+        if (generation !== this.listLoadGeneration) return;
+        this.isListLoading = false;
+        if (loaded) {
+            await this.selectTest(this.resolveInitialTestID());
+            return;
+        }
+        this.finishLoading();
+    }
+
+    /** Reads the tests + Page targets; false (with `ErrorMessage` set) when the current load failed. */
+    private async loadTestList(generation: number): Promise<boolean> {
         try {
             const p = this.ProviderToUse;
             const [tests, pages] = await RunView.FromMetadataProvider(p).RunViews(
@@ -164,20 +194,21 @@ export class SplitTestsResourceComponent extends BaseResourceComponent implement
                 ],
                 p.CurrentUser,
             );
-            if (generation !== this.loadGeneration) return;
+            if (generation !== this.listLoadGeneration) return false;
             this.Tests = RowsOf<MJSplitTestEntity>(tests, 'MJ: Split Tests');
             this.pages = RowsOf<TargetPageRow>(pages, 'MJ: Pages');
-            await this.loadTest(this.resolveInitialTestID(), generation);
+            return true;
         } catch (err) {
-            // A superseded request's failure must not overwrite a newer selection's state.
-            if (generation === this.loadGeneration) this.fail(err);
-        } finally {
-            if (generation === this.loadGeneration) {
-                this.IsLoading = false;
-                this.publishAgentContext();
-                this.cdr.markForCheck();
-            }
+            // A superseded list load's failure must not overwrite a newer load's state.
+            if (generation === this.listLoadGeneration) this.fail(err);
+            return false;
         }
+    }
+
+    private finishLoading(): void {
+        this.IsLoading = false;
+        this.publishAgentContext();
+        this.cdr.markForCheck();
     }
 
     /**
@@ -198,7 +229,7 @@ export class SplitTestsResourceComponent extends BaseResourceComponent implement
         this.SelectedTestID = testID;
         this.UpdateQueryParams({ test: testID });
         this.persistPrefs();
-        await this.selectTest(testID);
+        if (!this.isListLoading) await this.selectTest(testID);
     }
 
     /** Two-way partner of `<mj-split-test-analytics [ChartLayout]>`; persists the choice. */
@@ -216,25 +247,23 @@ export class SplitTestsResourceComponent extends BaseResourceComponent implement
     }
 
     private persistPrefs(): void {
+        if (!this.prefsGate.IsOpen) return; // never serialize a partially initialized state
         this.prefs = { LastTestID: this.SelectedTestID, ChartLayout: this.ChartLayout, CollapsedPanels: [...this.CollapsedPanels] };
         WriteUserJsonSettingDebounced(SPLIT_TESTS_PREFS_KEY, this.prefs);
     }
 
-    private async selectTest(testID: string): Promise<void> {
-        const generation = ++this.loadGeneration;
+    private async selectTest(testID: string | null): Promise<void> {
+        const generation = ++this.analyticsLoadGeneration;
         this.IsLoading = true;
         this.cdr.markForCheck();
         try {
             await this.loadTest(testID, generation);
         } catch (err) {
             // A superseded request's failure must not overwrite a newer selection's state.
-            if (generation === this.loadGeneration) this.fail(err);
+            if (generation === this.analyticsLoadGeneration) this.fail(err);
         } finally {
-            if (generation === this.loadGeneration) {
-                this.IsLoading = false;
-                this.publishAgentContext();
-                this.cdr.markForCheck();
-            }
+            // A list reload started meanwhile owns IsLoading until it settles.
+            if (generation === this.analyticsLoadGeneration && !this.isListLoading) this.finishLoading();
         }
     }
 
@@ -247,7 +276,7 @@ export class SplitTestsResourceComponent extends BaseResourceComponent implement
             return;
         }
         const analytics = await LoadSplitTestAnalyticsData(this.ProviderToUse, this.SelectedTest);
-        if (generation !== this.loadGeneration) return;
+        if (generation !== this.analyticsLoadGeneration) return;
         this.Analytics = analytics;
         this.TargetSlug = this.targetSlugFor(this.SelectedTest);
         this.ErrorMessage = null;

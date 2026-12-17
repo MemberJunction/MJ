@@ -1,8 +1,8 @@
 import { ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { EMPTY } from 'rxjs';
+import { EMPTY, Observable, of } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, Mock, vi } from 'vitest';
-import { RunViewParams } from '@memberjunction/core';
+import { IMetadataProvider, RunViewParams, RunViewResult } from '@memberjunction/core';
 import { MJPageEntity, MJSplitTestEntity, MJSplitTestGoalEntity, MJSplitTestVariantEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { CancelPendingUserJsonSetting, FlushPendingUserJsonSetting, NavigationService } from '@memberjunction/ng-shared';
@@ -91,7 +91,7 @@ function createProvider(tests: TestRow[]) {
 function createNavigationStub() {
     return {
         QueryParamChanged$: EMPTY,
-        ObserveTabQueryParams: vi.fn(() => EMPTY),
+        ObserveTabQueryParams: vi.fn((): Observable<Record<string, string>> => EMPTY),
         IsTabShowingResource: vi.fn(() => true),
         UpdateTabQueryParams: vi.fn(),
         SetAgentContext: vi.fn(),
@@ -108,8 +108,7 @@ async function settle(fixture: ComponentFixture<SplitTestsResourceComponent>): P
     fixture.detectChanges();
 }
 
-async function render(queryParams: Record<string, string> = {}, tests = [testRow(TEST_ID, 'Summit 2027 Hero CTA', 'Running'), testRow(OTHER_TEST_ID, 'Renewal Subject', 'Draft')]) {
-    const nav = createNavigationStub();
+async function render(queryParams: Record<string, string> = {}, tests = [testRow(TEST_ID, 'Summit 2027 Hero CTA', 'Running'), testRow(OTHER_TEST_ID, 'Renewal Subject', 'Draft')], nav = createNavigationStub()) {
     const notifySpy = vi.spyOn(SplitTestsResourceComponent.prototype as object as { NotifyLoadComplete: () => void }, 'NotifyLoadComplete');
     const fixture = RenderComponentFixture(SplitTestsResourceComponent, {
         imports: [WebStudioDashboardsModule],
@@ -435,5 +434,64 @@ describe('SplitTestsResourceComponent — persisted prefs (DOM)', () => {
         widget.CollapsedPanelsChange.emit(['line']);
         await FlushPendingUserJsonSetting(SPLIT_TESTS_PREFS_KEY);
         expect(savedPrefs(stub)).toMatchObject({ ChartLayout: 'split', CollapsedPanels: ['line'] });
+    });
+
+    it('keeps saved prefs when the tab synchronously replays a ?test= deep link before they are restored (H1)', async () => {
+        const stub = installUserSettings({ [SPLIT_TESTS_PREFS_KEY]: JSON.stringify({ LastTestID: TEST_ID, ChartLayout: 'stacked', CollapsedPanels: ['line'] }) });
+        const params = { test: OTHER_TEST_ID };
+        const nav = { ...createNavigationStub(), ObserveTabQueryParams: vi.fn(() => of(params)) };
+        const { fixture, component } = await render(params, undefined, nav);
+        expect(component.SelectedTestID).toBe(OTHER_TEST_ID);
+        expect(component.ChartLayout).toBe('stacked');
+        expect(component.CollapsedPanels).toEqual(['line']);
+        fixture.destroy();
+        await FlushPendingUserJsonSetting(SPLIT_TESTS_PREFS_KEY);
+        expect(JSON.parse(stub.GetSetting(SPLIT_TESTS_PREFS_KEY) ?? '{}')).toEqual({ LastTestID: TEST_ID, ChartLayout: 'stacked', CollapsedPanels: ['line'] });
+    });
+});
+
+/** Holds the `MJ: Split Tests` list request until `release()` — everything else resolves normally. */
+function gateTestList(provider: IMetadataProvider): { release: () => void } {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const batch = provider as object as { RunViews(list: RunViewParams[]): Promise<RunViewResult[]> };
+    const original = batch.RunViews.bind(batch);
+    batch.RunViews = async (list: RunViewParams[]) => {
+        if (list[0]?.EntityName === 'MJ: Split Tests') await gate;
+        return original(list);
+    };
+    return { release };
+}
+
+describe('SplitTestsResourceComponent — list-load vs deep-link race (DOM)', () => {
+    afterEach(() => {
+        CancelPendingUserJsonSetting();
+        vi.restoreAllMocks();
+    });
+
+    it('records a ?test= delivered while the list is loading and selects it once the list arrives (M2)', async () => {
+        installUserSettings();
+        const tests = [testRow(TEST_ID, 'Summit 2027 Hero CTA', 'Running'), testRow(OTHER_TEST_ID, 'Renewal Subject', 'Draft')];
+        const provider = createProvider(tests);
+        const { release } = gateTestList(provider);
+        const fixture = RenderComponentFixture(SplitTestsResourceComponent, {
+            imports: [WebStudioDashboardsModule],
+            providers: [{ provide: NavigationService, useValue: createNavigationStub() }],
+            inputs: { Provider: provider, ParentTabId: 'tab-1' },
+            setup: (instance) => {
+                instance.Data = new ResourceData({ Configuration: { queryParams: {} } });
+            },
+        });
+        const component = fixture.componentInstance;
+        const access = component as object as { OnQueryParamsChanged(p: Record<string, string>, s: 'popstate' | 'deeplink'): void };
+        access.OnQueryParamsChanged({ test: 'ST000000-0000-4000-8000-0000000000FF' }, 'deeplink'); // superseded request
+        access.OnQueryParamsChanged({ test: OTHER_TEST_ID }, 'popstate'); // latest request wins
+        expect(component.Tests).toHaveLength(0);
+        release();
+        await settle(fixture);
+        expect(component.Tests.map((t) => t.ID)).toEqual([TEST_ID, OTHER_TEST_ID]);
+        expect(component.SelectedTestID).toBe(OTHER_TEST_ID);
+        expect(component.SelectedTest?.Name).toBe('Renewal Subject');
+        expect(component.IsLoading).toBe(false);
     });
 });

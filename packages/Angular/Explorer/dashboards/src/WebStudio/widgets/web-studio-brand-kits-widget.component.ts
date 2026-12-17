@@ -9,7 +9,7 @@ import {
     inject,
 } from '@angular/core';
 import { IMetadataProvider, RunView, RunViewParams } from '@memberjunction/core';
-import type { MJBrandKitEntity, MJPageEntity, MJSplitTestEntity } from '@memberjunction/core-entities';
+import type { MJBrandKitEntity } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 import type { JsonObject, WidgetHostProps } from '@memberjunction/interactive-component-types';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
@@ -18,7 +18,6 @@ import {
     BuildWidgetDiscoveryFromCompiledClass,
     WidgetDiscoveryMetadata,
 } from '@memberjunction/ng-dashboard-viewer';
-import { BuildPaletteAudit, CountKitPins, SafeStyleObject, SafeWebTokens } from '@memberjunction/ng-pages';
 import { NavigationService } from '@memberjunction/ng-shared';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import {
@@ -33,7 +32,16 @@ import {
     MJSurfaceComponent,
 } from '@memberjunction/ui-primitives-core/angular';
 import { RowsOf } from '../web-studio-data';
-import { OpenInWebStudio, ResolveMaxSetting, WidgetErrorMessage } from './web-studio-widget-helpers';
+import { WebStudioWidgetBase } from './web-studio-widget-base';
+import { OpenInWebStudio, ResolveMaxSetting } from './web-studio-widget-helpers';
+import {
+    BrandKitPagePinRow,
+    BrandKitSplitTestPinRow,
+    BrandKitSummary,
+    BrandKitSummaryItem,
+    BrandKitSwatchSummary,
+    SummarizeBrandKits,
+} from './web-studio-widget-summaries';
 
 /** Registered ClassFactory key for {@link WebStudioBrandKitsWidgetComponent}. */
 export const WEB_STUDIO_BRAND_KITS_WIDGET_CLASS = 'WebStudioBrandKitsWidget';
@@ -41,30 +49,11 @@ export const WEB_STUDIO_BRAND_KITS_WIDGET_CLASS = 'WebStudioBrandKitsWidget';
 /** Default maximum number of brand kits listed inside {@link WebStudioBrandKitsWidgetComponent}. */
 const DEFAULT_MAX_KITS = 5; // Keeps the widget compact on Home and Dashboard half-width cards
 
-/** Most palette swatch dots drawn per kit row. */
-const MAX_SWATCH_DOTS = 5; // Five dots fit beside the kit name in a half-width tile without wrapping
-
-/** Pin projection of `MJ: Pages` (`ResultType: 'simple'`). */
-type PagePinRow = Pick<MJPageEntity, 'ID' | 'BrandID' | 'BrandKitID' | 'SplitTestID' | 'Status'>;
-/** Pin projection of `MJ: Split Tests` (`ResultType: 'simple'`). */
-type SplitTestPinRow = Pick<MJSplitTestEntity, 'ID' | 'Status'>;
-
 /** One palette dot rendered on a kit row (color is bound data, not a stylesheet color). */
-export interface WebStudioBrandKitSwatch {
-    Name: string;
-    Hex: string;
-}
+export type WebStudioBrandKitSwatch = BrandKitSwatchSummary;
 
 /** Display model for one brand kit row rendered in {@link WebStudioBrandKitsWidgetComponent}. */
-export interface WebStudioBrandKitItem {
-    ID: string;
-    Name: string;
-    IsDefault: boolean;
-    Swatches: WebStudioBrandKitSwatch[];
-    PassesAA: boolean;
-    PinnedPageCount: number;
-    SplitTestCount: number;
-}
+export type WebStudioBrandKitItem = BrandKitSummaryItem;
 
 /**
  * Standalone compiled dashboard widget summarizing active Brand Kits — palette swatches, live
@@ -91,7 +80,7 @@ export interface WebStudioBrandKitItem {
     styleUrls: ['./web-studio-brand-kits-widget.component.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class WebStudioBrandKitsWidgetComponent extends BaseDashboardPart {
+export class WebStudioBrandKitsWidgetComponent extends WebStudioWidgetBase {
     public static readonly WidgetDiscoveryMetadata: WidgetDiscoveryMetadata = BuildWidgetDiscoveryFromCompiledClass(
         WEB_STUDIO_BRAND_KITS_WIDGET_CLASS,
         {
@@ -144,30 +133,14 @@ export class WebStudioBrandKitsWidgetComponent extends BaseDashboardPart {
         return ResolveMaxSetting(this, this.WidgetHostProps, 'maxKits', this.MaxKits);
     }
 
-    protected override initialize(): void {
-        queueMicrotask(() => {
-            void this.loadContent();
-        });
-    }
-
     public async loadContent(): Promise<void> {
-        this.ErrorMessage = null;
-        const provider = this.ProviderToUse;
-        if (!provider || typeof provider.EntityByName !== 'function' || !provider.EntityByName('MJ: Brand Kits')) {
-            this.resetKits();
-            return;
-        }
-        this.IsLoading = true;
-        this.cdr.markForCheck();
-        try {
-            await this.loadKits(provider);
-        } catch (err) {
-            this.ErrorMessage = WidgetErrorMessage(err instanceof Error ? err : String(err), 'Unable to load brand kits.');
-            this.resetKits();
-        } finally {
-            this.IsLoading = false;
-            this.cdr.markForCheck();
-        }
+        await this.RunLoad({
+            RequiredEntity: 'MJ: Brand Kits',
+            Fetch: provider => this.fetchKits(provider),
+            Apply: summary => this.applyKits(summary),
+            Reset: () => this.resetKits(),
+            ErrorFallback: 'Unable to load brand kits.',
+        });
     }
 
     public OnOpenKit(item: WebStudioBrandKitItem): void {
@@ -178,7 +151,7 @@ export class WebStudioBrandKitsWidgetComponent extends BaseDashboardPart {
     }
 
     /** One batched `RunViews`: kits, plus the optional page / split-test pin projections. */
-    private async loadKits(provider: IMetadataProvider): Promise<void> {
+    private async fetchKits(provider: IMetadataProvider): Promise<BrandKitSummary> {
         const hasPages = Boolean(provider.EntityByName('MJ: Pages'));
         const hasTests = Boolean(provider.EntityByName('MJ: Split Tests'));
         const queries: RunViewParams[] = [{ EntityName: 'MJ: Brand Kits', OrderBy: 'Name', ResultType: 'entity_object' }];
@@ -186,41 +159,22 @@ export class WebStudioBrandKitsWidgetComponent extends BaseDashboardPart {
         if (hasTests) queries.push({ EntityName: 'MJ: Split Tests', Fields: ['ID', 'Status'], ResultType: 'simple' });
         const results = await RunView.FromMetadataProvider(provider).RunViews(queries, provider.CurrentUser);
         const kits = RowsOf<MJBrandKitEntity>(results[0], 'MJ: Brand Kits');
-        const pages = hasPages ? RowsOf<PagePinRow>(results[1], 'MJ: Pages') : [];
-        const tests = hasTests ? RowsOf<SplitTestPinRow>(results[hasPages ? 2 : 1], 'MJ: Split Tests') : [];
-        this.applyKits(kits, pages, tests);
+        const pages = hasPages ? RowsOf<BrandKitPagePinRow>(results[1], 'MJ: Pages') : [];
+        const tests = hasTests ? RowsOf<BrandKitSplitTestPinRow>(results[hasPages ? 2 : 1], 'MJ: Split Tests') : [];
+        return SummarizeBrandKits(kits, pages, tests);
     }
 
-    private applyKits(kits: readonly MJBrandKitEntity[], pages: readonly PagePinRow[], tests: readonly SplitTestPinRow[]): void {
-        const active = kits
-            .filter(k => k.Status === 'Active')
-            .sort((a, b) => Number(b.IsDefault) - Number(a.IsDefault) || a.Name.localeCompare(b.Name));
-        const items = active.map(kit => toKitItem(kit, pages, tests));
-        this.ActiveKitCount = items.length;
-        this.PassingAACount = items.filter(k => k.PassesAA).length;
-        this.Kits = items.slice(0, this.EffectiveMaxKits);
+    private applyKits(summary: BrandKitSummary): void {
+        this.ActiveKitCount = summary.ActiveKitCount;
+        this.PassingAACount = summary.PassingAACount;
+        this.Kits = summary.Items.slice(0, this.EffectiveMaxKits);
     }
 
     private resetKits(): void {
         this.ActiveKitCount = 0;
         this.PassingAACount = 0;
         this.Kits = [];
-        this.cdr.markForCheck();
     }
-}
-
-function toKitItem(kit: MJBrandKitEntity, pages: readonly PagePinRow[], tests: readonly SplitTestPinRow[]): WebStudioBrandKitItem {
-    const audit = BuildPaletteAudit(SafeStyleObject(kit), SafeWebTokens(kit));
-    const pins = CountKitPins(kit.ID, pages, tests);
-    return {
-        ID: kit.ID,
-        Name: kit.Name,
-        IsDefault: kit.IsDefault,
-        Swatches: audit.Swatches.slice(0, MAX_SWATCH_DOTS).map(s => ({ Name: s.Name, Hex: s.Hex })),
-        PassesAA: audit.PassesAA,
-        PinnedPageCount: pins.PinnedPageCount,
-        SplitTestCount: pins.SplitTestCount,
-    };
 }
 
 /**

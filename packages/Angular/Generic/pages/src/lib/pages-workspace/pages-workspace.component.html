@@ -13,11 +13,11 @@
 
       @if (ShowNewPageForm) {
         <div class="pw-new-page" data-testid="pw-new-page-form">
-          <label class="pw-label" for="pw-new-page-name">Name</label>
-          <input id="pw-new-page-name" type="text" class="mj-input" #np [value]="NewPageName"
+          <label class="pw-label" [attr.for]="RailId + '-new-page-name'">Name</label>
+          <input [id]="RailId + '-new-page-name'" type="text" class="mj-input" #np [value]="NewPageName"
             data-testid="pw-new-page-name" (input)="OnNewPageNameInput(np.value)" />
-          <label class="pw-label" for="pw-new-page-slug">Slug</label>
-          <input id="pw-new-page-slug" type="text" class="mj-input" #ns [value]="NewPageSlug" [attr.maxlength]="MaxPageSlugLength"
+          <label class="pw-label" [attr.for]="RailId + '-new-page-slug'">Slug</label>
+          <input [id]="RailId + '-new-page-slug'" type="text" class="mj-input" #ns [value]="NewPageSlug" [attr.maxlength]="MaxPageSlugLength"
             data-testid="pw-new-page-slug" (input)="OnNewPageSlugInput(ns.value)" />
           @if (NewPageError) {
             <p class="pw-error" role="alert" data-testid="pw-new-page-error">{{ NewPageError }}</p>
@@ -66,7 +66,7 @@
     <div class="pw-main-header">
       <button type="button" mjButton Variant="icon" Size="sm" data-testid="pw-toggle-rail"
         [AriaLabel]="RailCollapsed ? 'Show page list' : 'Hide page list'"
-        [attr.aria-expanded]="!RailCollapsed" [attr.aria-controls]="RailId" (click)="ToggleRail()">
+        [attr.aria-expanded]="!RailCollapsed" [attr.aria-controls]="RailCollapsed ? null : RailId" (click)="ToggleRail()">
         <i class="fa-solid" [class.fa-angles-left]="!RailCollapsed" [class.fa-angles-right]="RailCollapsed" aria-hidden="true"></i>
       </button>
       <mj-tab-nav class="pw-tab-nav" [Tabs]="PanelTabs" [ActiveKey]="ActivePanel" (TabChange)="SetActivePanel($event)"></mj-tab-nav>
@@ -183,7 +183,7 @@
             </div>
             <div class="pw-button-row">
               <button type="button" mjButton Variant="flat" Size="sm" data-testid="pw-toggle-preview"
-                [attr.aria-expanded]="!PreviewCollapsed" [attr.aria-controls]="PreviewId" (click)="TogglePreview()">
+                [attr.aria-expanded]="!PreviewCollapsed" [attr.aria-controls]="PreviewCollapsed ? null : PreviewId" (click)="TogglePreview()">
                 <i class="fa-solid" [class.fa-eye-slash]="!PreviewCollapsed" [class.fa-eye]="PreviewCollapsed" aria-hidden="true"></i>
                 {{ PreviewCollapsed ? 'Show preview' : 'Hide preview' }}
               </button>

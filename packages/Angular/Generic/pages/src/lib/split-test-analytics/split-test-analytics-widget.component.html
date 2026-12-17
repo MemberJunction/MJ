@@ -87,10 +87,10 @@
               <tr data-testid="st-variant-row" [class.st-row--winner]="IsRecommendedWinner(v)">
                 <td>
                   <div class="st-variant">
-                    <span class="st-key" [attr.data-series]="ColorIndexOf(v, i)">{{ v.VariantKey }}</span>
+                    <span class="st-key" data-testid="st-key" [attr.data-series]="ColorIndexOf(v, i)" [attr.title]="v.VariantKey">{{ v.VariantKey }}</span>
                     <div class="st-variant-text">
                       <span class="st-variant-name">{{ v.Name }}</span>
-                      <span class="st-variant-sub">{{ v.IsControl ? 'Control' : v.IsHoldout ? 'Holdout' : 'Treatment' }} · key {{ v.VariantKey }}</span>
+                      <span class="st-variant-sub"><span class="st-variant-role" data-testid="st-variant-role">{{ v.IsControl ? 'Control' : v.IsHoldout ? 'Holdout' : 'Treatment' }}</span><span class="st-variant-subkey"> · key {{ v.VariantKey }}</span></span>
                     </div>
                   </div>
                 </td>
@@ -110,7 +110,8 @@
       }
     </section>
 
-    <div class="st-charts-toolbar">
+    <!-- Hidden by a container query while narrow widths force the stacked layout (the choice would do nothing). -->
+    <div class="st-charts-toolbar" data-testid="st-charts-toolbar">
       <button mjButton Variant="flat" Size="sm" type="button" data-testid="st-layout-toggle" (click)="ToggleChartLayout()"
         [attr.title]="ChartLayout === 'split' ? 'Show the charts one above the other, full width' : 'Show the charts side by side'">
         <i class="fa-solid" [class.fa-table-list]="ChartLayout === 'split'" [class.fa-table-columns]="ChartLayout === 'stacked'" aria-hidden="true"></i>
@@ -199,7 +200,7 @@
                 <text class="st-axis-label" [attr.x]="t.Position" [attr.y]="IntervalChart.AxisY + 16" text-anchor="middle">{{ t.Label }}</text>
               }
               @for (r of IntervalChart.Rows; track r.Key) {
-                <text class="st-row-label" [attr.x]="IntervalChart.PlotLeft - 12" [attr.y]="r.Y + 4" text-anchor="end">{{ r.Label }}</text>
+                <text class="st-row-label" data-testid="st-row-label" [attr.x]="IntervalChart.LabelX" [attr.y]="r.Y + 4" text-anchor="end"><title>{{ r.LabelTitle }}</title>{{ r.LabelText }}</text>
                 <line class="st-whisker" [attr.data-series]="r.ColorIndex" [attr.x1]="r.LowX" [attr.x2]="r.HighX" [attr.y1]="r.Y" [attr.y2]="r.Y" />
                 <line class="st-whisker-cap" [attr.data-series]="r.ColorIndex" [attr.x1]="r.LowX" [attr.x2]="r.LowX" [attr.y1]="r.Y - 6" [attr.y2]="r.Y + 6" />
                 <line class="st-whisker-cap" [attr.data-series]="r.ColorIndex" [attr.x1]="r.HighX" [attr.x2]="r.HighX" [attr.y1]="r.Y - 6" [attr.y2]="r.Y + 6" />

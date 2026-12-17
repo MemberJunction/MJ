@@ -22,8 +22,12 @@ export type WebStudioRecordEntity = 'MJ: Pages' | 'MJ: Brand Kits' | 'MJ: Split 
 export interface WebStudioNavTarget {
     /** Web Studio nav item to open. */
     Section: WebStudioSection;
-    /** Deep-link query params the section's resource reads (`page`, `kit`, `test`, `q`). */
-    QueryParams: Record<string, string>;
+    /**
+     * Deep-link query params the section's resource reads (`page`, `panel`, `variant`, `kit`, `test`,
+     * `visitor`). A `null` value removes that param from the target tab, so a stale value left by an
+     * earlier visit never leaks into this navigation.
+     */
+    QueryParams: Record<string, string | null>;
     /** Entity of the record behind the row (record-open fallback). */
     EntityName: WebStudioRecordEntity;
     /** Primary key of the record behind the row; null when the row has no record. */
@@ -66,7 +70,7 @@ export function ResolveMaxSetting(part: BaseDashboardPart, hostProps: WidgetHost
  */
 export function OpenInWebStudio(host: WebStudioNavHost, target: WebStudioNavTarget): void {
     if (host.Part.Panel && host.Part.NavigationRequested.observers.length > 0) {
-        host.Part.RequestOpenNavItem(target.Section, WEB_STUDIO_APP_NAME, target.QueryParams);
+        host.Part.RequestOpenNavItem(target.Section, WEB_STUDIO_APP_NAME, ToStringQueryParams(target.QueryParams));
         return;
     }
     if (host.HostProps?.onOpenRecord && target.RecordID) {
@@ -86,6 +90,19 @@ export function OpenInWebStudio(host: WebStudioNavHost, target: WebStudioNavTarg
     if (target.RecordID) {
         host.Navigation.OpenEntityRecord(target.EntityName, CompositeKey.FromID(target.RecordID)); // first-pk-ok: MJ core entity union keyed by ID
     }
+}
+
+/**
+ * Query params for a host contract that only carries strings (`OpenNavItem` requests): a removal
+ * (`null`) becomes an empty value, which overwrites the stale param in the merged tab config and
+ * which every Web Studio resource reads as absent (`params[x] || null`).
+ */
+export function ToStringQueryParams(params: Record<string, string | null>): Record<string, string> {
+    const result: Record<string, string> = {};
+    for (const [key, value] of Object.entries(params)) {
+        result[key] = value ?? '';
+    }
+    return result;
 }
 
 /** Human-readable message for a caught load error. */

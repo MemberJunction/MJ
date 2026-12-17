@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComponentFixture } from '@angular/core/testing';
 import type { EntityInfo, IMetadataProvider, RunViewParams } from '@memberjunction/core';
-import type { MJSplitTestGoalEntity, MJSplitTestVariantEntity } from '@memberjunction/core-entities';
+import type { MJSplitTestGoalEntity, MJSplitTestSnapshotEntity, MJSplitTestVariantEntity } from '@memberjunction/core-entities';
 import { MJGlobal } from '@memberjunction/global';
 import type { WidgetHostProps } from '@memberjunction/interactive-component-types';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
@@ -59,19 +59,36 @@ function buildWorld(): { Assignments: SplitTestAssignmentRow[]; Events: Engageme
 const WORLD = buildWorld();
 const ALL_ENTITIES = ['MJ: Split Tests', 'MJ: Split Test Variants', 'MJ: Split Test Goals', 'MJ: Split Test Snapshots', 'MJ: Split Test Assignments', 'MJ: Engagement Events'];
 
-function rowsFor(params: RunViewParams, tests: SplitTestRow[]): object[] {
+/** A guardrail goal on the hero test: Form Submit rate must stay under `threshold` (both arms have 120 exposures). */
+function guardrail(threshold: number): Partial<MJSplitTestGoalEntity> {
+    return { ID: 'G-GUARD', SplitTestID: HERO.ID, Name: 'Bounce guard', GoalRole: 'Guardrail', GoalKind: 'Engagement Event', Direction: 'Minimize', GuardrailKillThreshold: threshold, ConfigurationObject: { EventType: 'Form Submit', Channel: 'Web' } };
+}
+
+/** Latest snapshots for every hero arm on the primary goal (A 12/120, B 30/120). */
+const SNAPSHOTS: Partial<MJSplitTestSnapshotEntity>[] = [['A', 12], ['B', 30]].map(([k, conv]) => ({
+    SplitTestID: HERO.ID, SplitTestVariantID: `SV-${k}`, SplitTestGoalID: 'G1', AssignedCount: PER_ARM, ExposedCount: PER_ARM, ConversionsCount: Number(conv),
+    ConversionRate: Number(conv) / PER_ARM, BayesianProbBeatBest: null, FrequentistPValue: null, CredibleIntervalLow: null, CredibleIntervalHigh: null, SnapshotAt: new Date(START + 4 * DAY),
+}));
+
+interface WorldOptions {
+    Goals?: Partial<MJSplitTestGoalEntity>[];
+    Snapshots?: Partial<MJSplitTestSnapshotEntity>[];
+}
+
+function rowsFor(params: RunViewParams, tests: SplitTestRow[], world: WorldOptions = {}): object[] {
     const forHero = typeof params.ExtraFilter === 'string' && params.ExtraFilter.includes(HERO.ID);
     switch (params.EntityName) {
         case 'MJ: Split Tests': return tests;
         case 'MJ: Split Test Variants': return forHero ? VARIANTS : [];
-        case 'MJ: Split Test Goals': return forHero ? GOALS : [];
+        case 'MJ: Split Test Goals': return forHero ? (world.Goals ?? GOALS) : [];
+        case 'MJ: Split Test Snapshots': return forHero ? (world.Snapshots ?? []) : [];
         case 'MJ: Split Test Assignments': return forHero ? WORLD.Assignments : [];
         case 'MJ: Engagement Events': return forHero ? WORLD.Events : [];
         default: return [];
     }
 }
 
-function makeProvider(options: { entityNames?: string[]; tests?: SplitTestRow[]; fail?: boolean; queried?: string[] } = {}): IMetadataProvider {
+function makeProvider(options: { entityNames?: string[]; tests?: SplitTestRow[]; fail?: boolean; queried?: string[]; world?: WorldOptions } = {}): IMetadataProvider {
     const entities: Array<Partial<EntityInfo>> = (options.entityNames ?? ALL_ENTITIES).map(Name => ({ Name, Fields: [] }));
     return CreateFakeProvider<object>({
         entities,
@@ -79,7 +96,7 @@ function makeProvider(options: { entityNames?: string[]; tests?: SplitTestRow[];
         runViewResults: (params: RunViewParams) => {
             options.queried?.push(params.EntityName ?? '');
             if (options.fail) throw new Error('Split test query exploded');
-            return rowsFor(params, options.tests ?? [HERO, EMPTY, DRAFT]);
+            return rowsFor(params, options.tests ?? [HERO, EMPTY, DRAFT], options.world);
         },
     });
 }
@@ -189,11 +206,15 @@ describe('WebStudioSplitTestsWidgetComponent', () => {
         expect(hero.LeadingKey).toBe('B');
         expect(hero.LiftLabel.startsWith('+')).toBe(true);
         expect(hero.ProbBestLabel).toMatch(/%$/);
+        expect(hero.GuardrailState).toBe('unconfigured');
         expect(hero.GuardrailLabel).toBe('No guardrails');
         expect(hero.Chart?.Rows).toHaveLength(2);
         expect(comp.Cards[1].Chart).toBeNull();
         expect(comp.Cards[1].Note).toBe('No variants yet.');
-        expect(comp.AnalyzedCount).toBe(2);
+        // Neither test has guardrails to evaluate: the KPI is neutral, never a green "all healthy".
+        expect(comp.EvaluableGuardrailCount).toBe(0);
+        expect(comp.HasEvaluableGuardrails).toBe(false);
+        expect(fixture.nativeElement.querySelector('mj-stat-tile.wst-guardrail-kpi')?.getAttribute('BadgeText')).toBe('Not enough data');
 
         expect(QueryAll(fixture, 'mj-card.wst-card')).toHaveLength(2);
         expect(QueryAll(fixture, 'mj-row.wst-row')).toHaveLength(2);
@@ -259,7 +280,8 @@ describe('WebStudioSplitTestsWidgetComponent', () => {
         const comp = fixture.componentInstance;
         expect(comp.Cards).toHaveLength(2);
         expect(comp.Cards.every(c => c.Chart === null && c.Note === 'Analytics unavailable.')).toBe(true);
-        expect(comp.AnalyzedCount).toBe(0);
+        expect(comp.Cards.every(c => c.GuardrailState === 'insufficient' && c.LeadingKey === null)).toBe(true);
+        expect(comp.EvaluableGuardrailCount).toBe(0);
     });
 
     it('does nothing when MJ: Split Tests is absent', async () => {
@@ -314,5 +336,63 @@ describe('WebStudioSplitTestsWidgetComponent', () => {
         comp.NavigationRequested.subscribe(e => events.push(e));
         comp.OnOpenTest(card);
         expect(events[0].request).toMatchObject({ type: 'OpenNavItem', appName: 'Web Studio', navItemName: 'Split Tests', queryParams: { test: 'T-HERO' } });
+    });
+    it('counts a test whose guardrails are within limit as healthy', async () => {
+        const { fixture } = render(makeProvider({ tests: [HERO, EMPTY], world: { Goals: [...GOALS, guardrail(0.5)] } }));
+        await flushWidgetLoad(fixture);
+        const comp = fixture.componentInstance;
+        // The goal-less test is unconfigured and excluded from the KPI denominator.
+        expect(comp.Cards.map(c => c.GuardrailState)).toEqual(['healthy', 'unconfigured']);
+        expect(comp.HealthyGuardrailCount).toBe(1);
+        expect(comp.EvaluableGuardrailCount).toBe(1);
+        expect(comp.AllGuardrailsHealthy).toBe(true);
+    });
+
+    it('counts a breached guardrail against the KPI', async () => {
+        const { fixture } = render(makeProvider({ tests: [HERO], world: { Goals: [...GOALS, guardrail(0.15)] } }));
+        await flushWidgetLoad(fixture);
+        const comp = fixture.componentInstance;
+        expect(comp.Cards[0]).toMatchObject({ GuardrailState: 'breached', GuardrailTone: 'error' });
+        expect(comp.HealthyGuardrailCount).toBe(0);
+        expect(comp.EvaluableGuardrailCount).toBe(1);
+        expect(comp.AllGuardrailsHealthy).toBe(false);
+    });
+
+    it('reads snapshots first and never scans assignments / events when snapshots cover every goal', async () => {
+        const queried: string[] = [];
+        const { fixture } = render(makeProvider({ tests: [HERO], queried, world: { Snapshots: SNAPSHOTS } }));
+        await flushWidgetLoad(fixture);
+        expect(queried).not.toContain('MJ: Split Test Assignments');
+        expect(queried).not.toContain('MJ: Engagement Events');
+        expect(fixture.componentInstance.Cards[0].LeadingKey).toBe('B');
+    });
+
+    it('falls back to the live scans when snapshots are missing', async () => {
+        const queried: string[] = [];
+        const { fixture } = render(makeProvider({ tests: [HERO], queried }));
+        await flushWidgetLoad(fixture);
+        expect(queried).toContain('MJ: Split Test Assignments');
+        expect(queried).toContain('MJ: Engagement Events');
+    });
+
+    it('draws arm labels at the chart label edge with a truncated key and a full-key <title>', async () => {
+        const longKey = 'homepage-hero-variant-with-a-very-long-descriptive-key-1234567890';
+        const original = VARIANTS[1].VariantKey;
+        VARIANTS[1].VariantKey = longKey;
+        try {
+            const { fixture } = render(makeProvider({ tests: [HERO] }));
+            await flushWidgetLoad(fixture);
+            const chart = fixture.componentInstance.Cards[0].Chart!;
+            const labels = Array.from(chartSvg(fixture).querySelectorAll('text.wst-arm-label'));
+            expect(labels).toHaveLength(2);
+            const long = labels.find(l => l.querySelector('title')?.textContent === longKey)!;
+            expect(long).toBeTruthy();
+            expect(long.getAttribute('x')).toBe(String(chart.LabelX));
+            const visible = Array.from(long.childNodes).filter(n => n.nodeType === Node.TEXT_NODE).map(n => n.textContent ?? '').join('');
+            expect(visible).not.toContain(longKey.slice(-10));
+            expect(visible).toContain('…');
+        } finally {
+            VARIANTS[1].VariantKey = original;
+        }
     });
 });

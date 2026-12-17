@@ -10,7 +10,16 @@
 import { CompositeKey, IMetadataProvider, RunView, RunViewParams, RunViewResult } from '@memberjunction/core';
 import type { MJSplitTestGoalEntity, MJSplitTestSnapshotEntity, MJSplitTestVariantEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString } from '@memberjunction/global';
-import { ComputeSplitTestAnalytics, EngagementEventRow, SplitTestAnalytics, SplitTestAssignmentRow, SplitTestRow } from './split-test-analytics';
+import {
+    ComputeSplitTestAnalytics,
+    EngagementEventRow,
+    LatestSnapshotsForGoal,
+    PrimaryGoalOf,
+    SplitTestAnalytics,
+    SplitTestAnalyticsInput,
+    SplitTestAssignmentRow,
+    SplitTestRow,
+} from './split-test-analytics';
 
 /** Keyset page size when scanning a test's full assignment / event sets. */
 export const SPLIT_TEST_KEYSET_PAGE_SIZE = 500; // matches the MJ RunView keyset seek batch convention (KEYSET_PAGINATION_GUIDE)
@@ -78,31 +87,84 @@ async function loadAllWithKeyset<T extends object>(
     return all;
 }
 
+/** Variants, goals and snapshots for one test — the cheap, bounded rows every load starts from. */
+interface SplitTestDefinitionRows {
+    Variants: MJSplitTestVariantEntity[];
+    Goals: MJSplitTestGoalEntity[];
+    Snapshots: MJSplitTestSnapshotEntity[];
+}
+
+/** Loads one test's variants, goals and snapshots in a single batched `RunViews`. */
+async function loadDefinitionRows(provider: IMetadataProvider, filter: string): Promise<SplitTestDefinitionRows> {
+    const [variants, goals, snapshots] = await RunView.FromMetadataProvider(provider).RunViews(
+        [
+            { EntityName: 'MJ: Split Test Variants', ExtraFilter: filter, OrderBy: 'VariantKey', ResultType: 'entity_object' },
+            { EntityName: 'MJ: Split Test Goals', ExtraFilter: filter, OrderBy: 'Name', ResultType: 'entity_object' },
+            { EntityName: 'MJ: Split Test Snapshots', ExtraFilter: filter, OrderBy: 'SnapshotAt DESC', ResultType: 'entity_object' },
+        ],
+        provider.CurrentUser,
+    );
+    return {
+        Variants: SplitTestRowsOf<MJSplitTestVariantEntity>(variants, 'MJ: Split Test Variants'),
+        Goals: SplitTestRowsOf<MJSplitTestGoalEntity>(goals, 'MJ: Split Test Goals'),
+        Snapshots: SplitTestRowsOf<MJSplitTestSnapshotEntity>(snapshots, 'MJ: Split Test Snapshots'),
+    };
+}
+
+/**
+ * True when snapshots alone answer every goal the analytics evaluates — the primary goal and each
+ * guardrail has a snapshot for every non-holdout arm — so the live assignment/event scan adds nothing.
+ */
+export function SnapshotsCoverSplitTest(rows: Pick<SplitTestAnalyticsInput, 'Variants' | 'Goals' | 'Snapshots'>): boolean {
+    const primary = PrimaryGoalOf(rows.Goals);
+    const active = rows.Variants.filter((v) => !v.IsHoldout);
+    if (!primary || active.length === 0) {
+        return false;
+    }
+    const evaluated = [primary, ...rows.Goals.filter((g) => g.GoalRole === 'Guardrail')];
+    return evaluated.every((goal) => {
+        const latest = LatestSnapshotsForGoal(rows.Snapshots, goal.ID);
+        return active.every((v) => latest.Has(v.ID));
+    });
+}
+
 /**
  * Loads one split test's variants, goals, snapshots, assignments and engagement events through
  * `provider` (as `provider.CurrentUser`) and computes its analytics. Throws when any load fails.
  */
 export async function LoadSplitTestAnalyticsData(provider: IMetadataProvider, test: SplitTestRow, now: Date = new Date()): Promise<SplitTestAnalytics> {
     const filter = `SplitTestID='${EscapeSQLString(test.ID)}'`;
-    const [[variants, goals, snapshots], assignments, events] = await Promise.all([
-        RunView.FromMetadataProvider(provider).RunViews(
-            [
-                { EntityName: 'MJ: Split Test Variants', ExtraFilter: filter, OrderBy: 'VariantKey', ResultType: 'entity_object' },
-                { EntityName: 'MJ: Split Test Goals', ExtraFilter: filter, OrderBy: 'Name', ResultType: 'entity_object' },
-                { EntityName: 'MJ: Split Test Snapshots', ExtraFilter: filter, OrderBy: 'SnapshotAt DESC', ResultType: 'entity_object' },
-            ],
-            provider.CurrentUser,
-        ),
-        loadAllWithKeyset<SplitTestAssignmentRow>(provider, { EntityName: 'MJ: Split Test Assignments', ExtraFilter: filter, Fields: ASSIGNMENT_FIELDS, ResultType: 'simple' }),
-        loadAllWithKeyset<EngagementEventRow>(provider, { EntityName: 'MJ: Engagement Events', ExtraFilter: filter, Fields: EVENT_FIELDS, ResultType: 'simple' }),
+    const [definition, assignments, events] = await Promise.all([
+        loadDefinitionRows(provider, filter),
+        loadLiveAssignments(provider, filter),
+        loadLiveEvents(provider, filter),
     ]);
-    return ComputeSplitTestAnalytics({
-        Test: test,
-        Variants: SplitTestRowsOf<MJSplitTestVariantEntity>(variants, 'MJ: Split Test Variants'),
-        Goals: SplitTestRowsOf<MJSplitTestGoalEntity>(goals, 'MJ: Split Test Goals'),
-        Snapshots: SplitTestRowsOf<MJSplitTestSnapshotEntity>(snapshots, 'MJ: Split Test Snapshots'),
-        Assignments: assignments,
-        Events: events,
-        Now: now,
-    });
+    return ComputeSplitTestAnalytics({ Test: test, ...definition, Assignments: assignments, Events: events, Now: now });
+}
+
+/**
+ * Snapshot-first summary load for compact surfaces (e.g. a Home card). Loads variants, goals and
+ * snapshots first; when snapshots cover every evaluated goal it computes from them alone and never
+ * scans the test's assignment / engagement-event tables. Only when snapshots are missing does it fall
+ * back to the live keyset scans. The cumulative `Series` is empty on the snapshot path — the full
+ * analytics surface ({@link LoadSplitTestAnalyticsData}) owns historical series.
+ */
+export async function LoadSplitTestSummaryData(provider: IMetadataProvider, test: SplitTestRow, now: Date = new Date()): Promise<SplitTestAnalytics> {
+    const filter = `SplitTestID='${EscapeSQLString(test.ID)}'`;
+    const definition = await loadDefinitionRows(provider, filter);
+    if (SnapshotsCoverSplitTest(definition)) {
+        return ComputeSplitTestAnalytics({ Test: test, ...definition, Assignments: [], Events: [], Now: now });
+    }
+    const [assignments, events] = await Promise.all([loadLiveAssignments(provider, filter), loadLiveEvents(provider, filter)]);
+    return ComputeSplitTestAnalytics({ Test: test, ...definition, Assignments: assignments, Events: events, Now: now });
+}
+
+/** Every assignment row for a test (keyset-paginated `simple` projection). */
+function loadLiveAssignments(provider: IMetadataProvider, filter: string): Promise<SplitTestAssignmentRow[]> {
+    return loadAllWithKeyset<SplitTestAssignmentRow>(provider, { EntityName: 'MJ: Split Test Assignments', ExtraFilter: filter, Fields: ASSIGNMENT_FIELDS, ResultType: 'simple' });
+}
+
+/** Every engagement-event row for a test (keyset-paginated `simple` projection). */
+function loadLiveEvents(provider: IMetadataProvider, filter: string): Promise<EngagementEventRow[]> {
+    return loadAllWithKeyset<EngagementEventRow>(provider, { EntityName: 'MJ: Engagement Events', ExtraFilter: filter, Fields: EVENT_FIELDS, ResultType: 'simple' });
 }

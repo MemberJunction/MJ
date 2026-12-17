@@ -158,3 +158,14 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Variant keys can be 64 characters: the leader badge grows with its key up to a bounded width, then
+   ellipsizes (the full key is in its title). The selector targets the host, not the badge internals. */
+.wst-leader {
+  display: inline-flex;
+  max-width: min(100%, 16rem);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

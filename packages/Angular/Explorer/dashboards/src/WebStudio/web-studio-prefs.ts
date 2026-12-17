@@ -18,6 +18,8 @@ export const MIN_INSPECTOR_WIDTH_PX = 280;
 export const MAX_INSPECTOR_WIDTH_PX = 560;
 /** Matches the stream:inspector proportion the surface shipped with on a typical 1440px viewport. */
 export const DEFAULT_INSPECTOR_WIDTH_PX = 360;
+/** Narrowest engagement-stream column (incl. the splitter gutter) the inspector may squeeze it to — keeps Occurred / Visitor / Identity readable. */
+export const MIN_STREAM_COLUMN_WIDTH_PX = 336;
 /** One arrow-key press moves the splitter by a 16px grid step — fine enough to tune, coarse enough to be felt. */
 export const INSPECTOR_KEYBOARD_STEP_PX = 16;
 
@@ -70,10 +72,56 @@ export function NormalizeMemberList<T extends string>(value: UserSettingValue | 
     return out;
 }
 
-/** Clamps a width into the inspector's range; non-finite input yields the default. */
-export function ClampInspectorWidth(px: number): number {
-    if (!Number.isFinite(px)) return DEFAULT_INSPECTOR_WIDTH_PX;
-    return Math.round(Math.min(MAX_INSPECTOR_WIDTH_PX, Math.max(MIN_INSPECTOR_WIDTH_PX, px)));
+/**
+ * The widest inspector the workspace can hold: {@link MAX_INSPECTOR_WIDTH_PX}, reduced so the stream
+ * keeps {@link MIN_STREAM_COLUMN_WIDTH_PX}, never below {@link MIN_INSPECTOR_WIDTH_PX}. An unknown /
+ * unmeasured container (`0`, `null`, non-finite — e.g. SSR or a detached view) imposes no extra limit.
+ */
+export function MaxInspectorWidthFor(containerWidthPx: number | null | undefined): number {
+    if (containerWidthPx == null || !Number.isFinite(containerWidthPx) || containerWidthPx <= 0) return MAX_INSPECTOR_WIDTH_PX;
+    return Math.max(MIN_INSPECTOR_WIDTH_PX, Math.min(MAX_INSPECTOR_WIDTH_PX, Math.floor(containerWidthPx - MIN_STREAM_COLUMN_WIDTH_PX)));
+}
+
+/**
+ * Clamps a width into the inspector's range — and, when the workspace width is known, against the
+ * space actually available beside the stream. Non-finite input yields the default.
+ */
+export function ClampInspectorWidth(px: number, containerWidthPx?: number | null): number {
+    if (!Number.isFinite(px)) return Math.min(DEFAULT_INSPECTOR_WIDTH_PX, MaxInspectorWidthFor(containerWidthPx));
+    return Math.round(Math.min(MaxInspectorWidthFor(containerWidthPx), Math.max(MIN_INSPECTOR_WIDTH_PX, px)));
+}
+
+/**
+ * Initialization gate for a resource that restores saved prefs AND reacts to query params.
+ * `BaseResourceComponent.ngOnInit()` can deliver the tab's params synchronously, before the subclass
+ * has restored its saved layout; acting on them then (and persisting) would serialize default layout
+ * over the user's saved prefs. Until {@link Open} is called, {@link Accept} only stages the latest
+ * params; {@link Open} hands them back so they are applied over the restored state, after which
+ * persistence is safe ({@link IsOpen}).
+ */
+export class PrefsRestoreGate {
+    private open = false;
+    private staged: Record<string, string> | null = null;
+
+    /** True once prefs are restored — only then may the resource persist. */
+    public get IsOpen(): boolean {
+        return this.open;
+    }
+
+    /** True when `params` should be applied now; otherwise stages them for {@link Open}. */
+    public Accept(params: Record<string, string>): boolean {
+        if (this.open) return true;
+        this.staged = { ...params };
+        return false;
+    }
+
+    /** Marks prefs restored and returns the params to apply: the latest staged delivery, else `fallback`. */
+    public Open(fallback: Record<string, string>): Record<string, string> {
+        const params = this.staged ?? fallback;
+        this.staged = null;
+        this.open = true;
+        return params;
+    }
 }
 
 export function DefaultBrandKitsPrefs(): BrandKitsPrefs {

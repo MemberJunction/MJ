@@ -9,7 +9,10 @@ import {
     END_LABEL_MIN_GAP,
     EndLabelX,
     EstimateEndLabelWidth,
+    EstimateTextWidth,
+    MIN_END_LABEL_GAP,
     MIN_X_TICK_GAP,
+    TruncateTextToWidth,
     TruncateEndLabelKey,
     FormatDayLabel,
     FormatPercent,
@@ -239,7 +242,8 @@ describe('endpoint labels stay inside the viewBox', () => {
         })!;
         expect(chart.Series.some((s) => s.HasLeaderLine)).toBe(true);
         for (const s of chart.Series) {
-            expect(s.EndLabelText).toBe(`${TruncateEndLabelKey(s.Key)} 100.0%`);
+            expect(s.EndLabelText.endsWith(' 100.0%')).toBe(true);
+            expect(s.EndLabelText.startsWith(TruncateEndLabelKey(s.Key).replace('…', '').slice(0, 4))).toBe(true);
             expect(s.EndTitle).toBe(`${s.Key} · ${s.Key === keys[0] ? 'Arm 0' : s.Key === keys[1] ? 'Arm 1' : 'Arm 2'} (100.0%)`);
             expect(EndLabelX(s)).toBeGreaterThanOrEqual(0);
             expect(EndLabelX(s) + EstimateEndLabelWidth(s.EndLabelText)).toBeLessThanOrEqual(chart.Width);
@@ -305,11 +309,13 @@ function expectLineChartSane(chart: NonNullable<ReturnType<typeof BuildLineChart
         expect(EndLabelX(s)).toBeGreaterThanOrEqual(0);
         expect(EndLabelX(s) + EstimateEndLabelWidth(s.EndLabelText)).toBeLessThanOrEqual(chart.Width);
         expect(s.EndLabelY).toBeGreaterThanOrEqual(chart.PlotTop);
-        expect(s.EndLabelY).toBeLessThanOrEqual(chart.PlotBottom);
+        expect(s.EndLabelY + 4).toBeLessThanOrEqual(chart.PlotBottom); // baseline (template draws at EndLabelY + 4)
+        expect(s.EndLabelY + 4).toBeLessThanOrEqual(chart.Height);
     }
+    expect(chart.EndLabelGap).toBeGreaterThanOrEqual(MIN_END_LABEL_GAP);
     const ys = chart.Series.map((s) => s.EndLabelY).sort((a, b) => a - b);
     for (let i = 1; i < ys.length; i++) {
-        expect(ys[i] - ys[i - 1]).toBeGreaterThanOrEqual(END_LABEL_MIN_GAP - 1e-9);
+        expect(ys[i] - ys[i - 1]).toBeGreaterThanOrEqual(chart.EndLabelGap - 1e-9);
     }
 }
 
@@ -349,7 +355,11 @@ describe('responsive line chart (options.Width / Height / MaxHeight)', () => {
         expect(BuildLineChart(armSeries(2, 5), undefined, { Width: 0 })!.Width).toBe(LINE_CHART_WIDTH);
         expect(BuildLineChart(armSeries(2, 5), undefined, { Width: 1000.6 })!.Width).toBe(1001);
         expect(BuildLineChart(armSeries(2, 5), undefined, { Height: 200 })!.Height).toBe(200);
-        expect(BuildLineChart(armSeries(20, 5), undefined, { MaxHeight: 260 })!.Height).toBe(260);
+        // 20 stacked labels cannot fit 260 even at the tightest gap, so the chart grows just enough.
+        const tall = BuildLineChart(armSeries(20, 5), undefined, { MaxHeight: 260 })!;
+        expect(tall.Height).toBeGreaterThanOrEqual(260);
+        expect(tall.EndLabelGap).toBe(MIN_END_LABEL_GAP);
+        expectLineChartSane(tall);
         expect(BuildLineChart(armSeries(2, 5), undefined, { Height: 400, MaxHeight: 220 })!.Height).toBe(220);
     });
 
@@ -407,5 +417,93 @@ describe('responsive interval chart (options.Width / RowHeight / MaxHeight)', ()
         const tiny = BuildIntervalChart(sixIntervalArms(), undefined, { MaxHeight: 50 })!;
         expect(tiny.RowHeight).toBe(MIN_INTERVAL_ROW_HEIGHT);
         expect(BuildIntervalChart(sixIntervalArms(), undefined, { RowHeight: 5 })!.RowHeight).toBe(MIN_INTERVAL_ROW_HEIGHT);
+    });
+});
+
+describe('font-aware label estimates and width-aware truncation (M7)', () => {
+    it('estimates wide glyphs conservatively (Arial Bold measures "WWWWWWWWWW 100.0%" at 144.2px @ 11px)', () => {
+        expect(EstimateEndLabelWidth('WWWWWWWWWW 100.0%')).toBeGreaterThanOrEqual(144.2);
+        expect(EstimateTextWidth('homepage-v2', 11)).toBeGreaterThanOrEqual(70.9);
+        expect(EstimateTextWidth('iii', 12)).toBeLessThan(EstimateTextWidth('WWW', 12));
+    });
+
+    it('truncates to a width budget with an ellipsis, leaving short text untouched', () => {
+        expect(TruncateTextToWidth('A', 50, 12)).toBe('A');
+        const cut = TruncateTextToWidth('W'.repeat(64), 60, 12);
+        expect(cut.endsWith('…')).toBe(true);
+        expect(EstimateTextWidth(cut, 12)).toBeLessThanOrEqual(60);
+        expect(TruncateTextToWidth('WWWW', 1, 12)).toBe('…');
+    });
+
+    it('keeps W-heavy and 64-char endpoint labels inside [0, Width] with the full key in <title>', () => {
+        for (const key of ['WWWWWWWWWW', 'M'.repeat(64), 'hero-cta-variant-'.padEnd(64, 'x')]) {
+            for (const width of [280, 320, 640, 1440]) {
+                const chart = BuildLineChart(
+                    { Days: ['2027-02-01', '2027-02-02'], Lines: [{ VariantID: key, VariantKey: key, Name: 'Arm', IsControl: true, Rates: [1, 1] }] },
+                    undefined,
+                    { Width: width },
+                )!;
+                expectLineChartSane(chart);
+                expect(chart.Series[0].EndTitle).toContain(key);
+            }
+        }
+    });
+
+    it('truncates 64-char interval row labels to the gutter and never crosses x = 0', () => {
+        const long = 'W'.repeat(64);
+        for (const width of [220, 360, 512, 1440]) {
+            const chart = BuildIntervalChart([metric(long, 0.1, 0.08, 0.12, true), metric('homepage-v2', 0.12, 0.1, 0.14, false)], undefined, { Width: width })!;
+            for (const r of chart.Rows) {
+                expect(r.LabelTitle).toBe(r.Key);
+                expect(chart.LabelX - EstimateTextWidth(r.LabelText, 12)).toBeGreaterThanOrEqual(0);
+                expect(chart.LabelX).toBeLessThan(chart.PlotLeft);
+            }
+            expect(chart.Rows[0].LabelText.endsWith('…')).toBe(true);
+            expect(chart.Rows[1].LabelText).toBe(width >= 360 ? 'homepage-v2' : chart.Rows[1].LabelText);
+            expect(chart.PlotRight - chart.PlotLeft).toBeGreaterThan(width * 0.5);
+        }
+    });
+
+    it('honors a host label font size and offset (compact Home card)', () => {
+        const chart = BuildIntervalChart([metric('homepage-v2', 0.1, 0.08, 0.12, true)], undefined, { Width: 300, LabelFontSize: 11, LabelOffset: 8 })!;
+        expect(chart.LabelX).toBe(chart.PlotLeft - 8);
+        expect(chart.LabelX - EstimateTextWidth(chart.Rows[0].LabelText, 11)).toBeGreaterThanOrEqual(0);
+        expect(chart.Rows[0].LabelText).toBe('homepage-v2');
+    });
+});
+
+describe('labels never leave [0, Height] under tight height bounds (M8)', () => {
+    it('8 arms with MaxHeight 140 keep every end-label baseline inside the plot', () => {
+        const chart = BuildLineChart(convergingSeries(8), undefined, { MaxHeight: 140 })!;
+        expectLineChartSane(chart);
+    });
+
+    it('sweeps 8–20 arms across tight and loose MaxHeight bounds', () => {
+        for (let arms = 8; arms <= 20; arms++) {
+            for (const maxHeight of [100, 140, 200, 260, 400]) {
+                const chart = BuildLineChart(armSeries(arms, 6), undefined, { MaxHeight: maxHeight, Width: 640 })!;
+                expectLineChartSane(chart);
+                if (chart.Height > Math.max(maxHeight, 140)) {
+                    expect(chart.EndLabelGap).toBe(MIN_END_LABEL_GAP); // grew only because labels hit the floor
+                }
+            }
+        }
+    });
+
+    it('interval charts for 8–20 arms: rows compress to fit MaxHeight, never below the floor, labels inside the SVG', () => {
+        for (let arms = 8; arms <= 20; arms++) {
+            const variants = Array.from({ length: arms }, (_v, i) => metric(`arm-${i}`, 0.05 + i * 0.002, 0.04 + i * 0.002, 0.07 + i * 0.002, i === 0));
+            for (const maxHeight of [200, 260, 400]) {
+                const chart = BuildIntervalChart(variants, undefined, { MaxHeight: maxHeight })!;
+                expect(chart.RowHeight).toBeGreaterThanOrEqual(MIN_INTERVAL_ROW_HEIGHT);
+                const feasible = chart.RowHeight > MIN_INTERVAL_ROW_HEIGHT;
+                if (feasible) expect(chart.Height).toBeLessThanOrEqual(maxHeight);
+                expect(chart.Height).toBe(14 + chart.RowHeight * arms + 24);
+                for (const r of chart.Rows) {
+                    expect(r.Y - 10 - 8).toBeGreaterThanOrEqual(0); // point label top (10px text above Y-10)
+                    expect(r.Y + 4).toBeLessThanOrEqual(chart.AxisY); // row label baseline above the axis
+                }
+            }
+        }
     });
 });

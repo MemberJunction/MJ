@@ -10,7 +10,7 @@ import {
 } from '@angular/core';
 import { IMetadataProvider, RunView, RunViewParams, RunViewResult } from '@memberjunction/core';
 import type { MJVisitorEntity } from '@memberjunction/core-entities';
-import { RegisterClass } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
 import type { JsonObject, WidgetHostProps } from '@memberjunction/interactive-component-types';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
 import {
@@ -34,7 +34,6 @@ import {
 import { RowsOf } from '../web-studio-data';
 import {
     BuildStreamRows,
-    ComputeVisitorKpis,
     PageLookupRow,
     StreamEventRow,
     StreamRow,
@@ -42,7 +41,9 @@ import {
     VariantLookupRow,
     VisitorRow,
 } from '../visitors-view-model';
-import { OpenInWebStudio, ResolveMaxSetting, WidgetErrorMessage } from './web-studio-widget-helpers';
+import { WebStudioWidgetBase } from './web-studio-widget-base';
+import { OpenInWebStudio, ResolveMaxSetting } from './web-studio-widget-helpers';
+import { ReferencedVisitorIDs } from './web-studio-widget-summaries';
 
 /** Registered ClassFactory key for {@link WebStudioVisitorsWidgetComponent}. */
 export const WEB_STUDIO_VISITORS_WIDGET_CLASS = 'WebStudioVisitorsWidget';
@@ -50,11 +51,8 @@ export const WEB_STUDIO_VISITORS_WIDGET_CLASS = 'WebStudioVisitorsWidget';
 /** Default maximum number of engagement events listed inside {@link WebStudioVisitorsWidgetComponent}. */
 const DEFAULT_MAX_EVENTS = 5; // Keeps the widget compact on Home and Dashboard half-width cards
 
-/** Most recently seen visitors sampled for the identity KPIs and the stream's name lookup. */
-const VISITOR_SAMPLE_LIMIT = 200; // A Home summary, not the full Visitors surface (which keyset-scans every row)
-
-/** Newest engagement events sampled for the event KPI and the stream. */
-const EVENT_SAMPLE_LIMIT = 100; // Enough recent traffic for a glanceable stream without scanning the event log
+/** Visitors whose identity is resolved to anyone (`IdentityConfidence` other than Anonymous). */
+const IDENTIFIED_VISITOR_FILTER = "IdentityConfidence <> 'Anonymous'";
 
 /** Event fields the stream resolver reads (`simple` projection). */
 const EVENT_FIELDS: Array<keyof StreamEventRow> = [
@@ -73,8 +71,16 @@ export interface WebStudioVisitorStreamItem {
     Traffic: StreamRow['Traffic'];
 }
 
-/** Lookup slots of the batched load (in request order after visitors + events). */
+/** Lookup slots of the batched load (in request order after the counts + events). */
 type LookupSlot = 'MJ: Pages' | 'MJ: Split Test Variants' | 'MJ: Users';
+
+/** Everything one load resolves: global counts plus the newest events with their lookups. */
+interface VisitorsWidgetData {
+    VisitorCount: number;
+    IdentifiedCount: number;
+    EventCount: number;
+    Stream: StreamRow[];
+}
 
 /**
  * Standalone compiled dashboard widget summarizing Web Studio visitor traffic — visitor, identified
@@ -101,7 +107,7 @@ type LookupSlot = 'MJ: Pages' | 'MJ: Split Test Variants' | 'MJ: Users';
     styleUrls: ['./web-studio-visitors-widget.component.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class WebStudioVisitorsWidgetComponent extends BaseDashboardPart {
+export class WebStudioVisitorsWidgetComponent extends WebStudioWidgetBase {
     public static readonly WidgetDiscoveryMetadata: WidgetDiscoveryMetadata = BuildWidgetDiscoveryFromCompiledClass(
         WEB_STUDIO_VISITORS_WIDGET_CLASS,
         {
@@ -155,76 +161,77 @@ export class WebStudioVisitorsWidgetComponent extends BaseDashboardPart {
         return ResolveMaxSetting(this, this.WidgetHostProps, 'maxEvents', this.MaxEvents);
     }
 
-    protected override initialize(): void {
-        queueMicrotask(() => {
-            void this.loadContent();
+    public async loadContent(): Promise<void> {
+        await this.RunLoad({
+            RequiredEntity: 'MJ: Visitors',
+            Fetch: provider => this.fetchVisitors(provider, this.EffectiveMaxEvents),
+            Apply: data => this.applyVisitors(data),
+            Reset: () => this.resetVisitors(),
+            ErrorFallback: 'Unable to load visitors.',
         });
     }
 
-    public async loadContent(): Promise<void> {
-        this.ErrorMessage = null;
-        const provider = this.ProviderToUse;
-        if (!provider || typeof provider.EntityByName !== 'function' || !provider.EntityByName('MJ: Visitors')) {
-            this.resetVisitors();
-            return;
-        }
-        this.IsLoading = true;
-        this.cdr.markForCheck();
-        try {
-            await this.loadVisitors(provider);
-        } catch (err) {
-            this.ErrorMessage = WidgetErrorMessage(err instanceof Error ? err : String(err), 'Unable to load visitors.');
-            this.resetVisitors();
-        } finally {
-            this.IsLoading = false;
-            this.cdr.markForCheck();
-        }
-    }
-
+    /**
+     * Opens the Visitors surface on this row's visitor by its opaque ID. The resolved display name
+     * (a linked user, enrichment name or key hash) is personal data and never enters a URL; a row
+     * with no visitor opens Visitors with any previously targeted visitor cleared.
+     */
     public OnOpenEvent(item: WebStudioVisitorStreamItem): void {
         OpenInWebStudio(
             { Part: this, HostProps: this.WidgetHostProps, Navigation: this.navigationService, AppManager: this.appManager },
-            { Section: 'Visitors', QueryParams: { q: item.VisitorName }, EntityName: 'MJ: Visitors', RecordID: item.VisitorID },
+            { Section: 'Visitors', QueryParams: { visitor: item.VisitorID ?? null }, EntityName: 'MJ: Visitors', RecordID: item.VisitorID },
         );
     }
 
-    /** One batched `RunViews`: visitors, plus the optional events and name / page / variant lookups. */
-    private async loadVisitors(provider: IMetadataProvider): Promise<void> {
+    /**
+     * Two round trips: (1) global visitor + identified counts (`count_only`), the newest `maxEvents`
+     * events and the page / variant / user lookups in one `RunViews`; (2) exactly the visitors those
+     * events reference, so every displayed row resolves its identity regardless of how many visitors exist.
+     */
+    private async fetchVisitors(provider: IMetadataProvider, maxEvents: number): Promise<VisitorsWidgetData> {
         const hasEvents = Boolean(provider.EntityByName('MJ: Engagement Events'));
         const lookups = (['MJ: Pages', 'MJ: Split Test Variants', 'MJ: Users'] as const).filter(name => Boolean(provider.EntityByName(name)));
         const queries: RunViewParams[] = [
-            // entity_object so VisitorDisplayName can read the typed EnrichmentProfileObject
-            { EntityName: 'MJ: Visitors', OrderBy: 'LastSeenAt DESC', MaxRows: VISITOR_SAMPLE_LIMIT, ResultType: 'entity_object' },
+            { EntityName: 'MJ: Visitors', ResultType: 'count_only' },
+            { EntityName: 'MJ: Visitors', ExtraFilter: IDENTIFIED_VISITOR_FILTER, ResultType: 'count_only' },
             ...(hasEvents
-                ? [{ EntityName: 'MJ: Engagement Events', Fields: EVENT_FIELDS, OrderBy: 'OccurredAt DESC', MaxRows: EVENT_SAMPLE_LIMIT, ResultType: 'simple' as const }]
+                ? [{ EntityName: 'MJ: Engagement Events', Fields: EVENT_FIELDS, OrderBy: 'OccurredAt DESC', MaxRows: maxEvents, ResultType: 'simple' as const }]
                 : []),
             ...lookups.map(lookupQuery),
         ];
-        const results = await RunView.FromMetadataProvider(provider).RunViews(queries, provider.CurrentUser);
-        const visitors = RowsOf<MJVisitorEntity>(results[0], 'MJ: Visitors');
-        const events = hasEvents ? RowsOf<StreamEventRow>(results[1], 'MJ: Engagement Events') : [];
-        const lookupResults = results.slice(hasEvents ? 2 : 1);
+        const rv = RunView.FromMetadataProvider(provider);
+        const results = await rv.RunViews(queries, provider.CurrentUser);
+        const events = hasEvents ? RowsOf<StreamEventRow>(results[2], 'MJ: Engagement Events').slice(0, maxEvents) : [];
+        const lookupResults = results.slice(hasEvents ? 3 : 2);
         const slot = <T>(name: LookupSlot): T[] => {
             const index = lookups.indexOf(name);
             return index >= 0 ? RowsOf<T>(lookupResults[index], name) : [];
         };
-        this.applyVisitors(visitors, events, slot<PageLookupRow>('MJ: Pages'), slot<VariantLookupRow>('MJ: Split Test Variants'), slot<UserLookupRow>('MJ: Users'), results);
+        const visitors = await this.fetchReferencedVisitors(rv, provider, events);
+        return {
+            VisitorCount: countOf(results[0], 'MJ: Visitors'),
+            IdentifiedCount: countOf(results[1], 'MJ: Visitors'),
+            EventCount: hasEvents ? Math.max(events.length, results[2]?.TotalRowCount ?? 0) : 0,
+            Stream: BuildStreamRows(events, { Visitors: visitors, Pages: slot<PageLookupRow>('MJ: Pages'), Variants: slot<VariantLookupRow>('MJ: Split Test Variants'), Users: slot<UserLookupRow>('MJ: Users') }),
+        };
     }
 
-    private applyVisitors(
-        visitors: readonly VisitorRow[],
-        events: readonly StreamEventRow[],
-        pages: readonly PageLookupRow[],
-        variants: readonly VariantLookupRow[],
-        users: readonly UserLookupRow[],
-        results: readonly RunViewResult[],
-    ): void {
-        const kpis = ComputeVisitorKpis(visitors, events);
-        this.VisitorCount = Math.max(kpis.VisitorCount, results[0]?.TotalRowCount ?? 0);
-        this.IdentifiedCount = kpis.IdentifiedCount;
-        this.EventCount = events.length > 0 ? Math.max(kpis.EventCount, results[1]?.TotalRowCount ?? 0) : 0;
-        const rows = BuildStreamRows(events, { Visitors: visitors, Pages: pages, Variants: variants, Users: users });
-        this.Stream = rows.slice(0, this.EffectiveMaxEvents).map(toStreamItem);
+    /** Loads exactly the visitors the displayed events reference (entity_object: `VisitorDisplayName` reads the typed enrichment profile). */
+    private async fetchReferencedVisitors(rv: RunView, provider: IMetadataProvider, events: readonly StreamEventRow[]): Promise<VisitorRow[]> {
+        const ids = ReferencedVisitorIDs(events);
+        if (ids.length === 0) return [];
+        const result = await rv.RunView<MJVisitorEntity>(
+            { EntityName: 'MJ: Visitors', ExtraFilter: `ID IN (${ids.map(id => `'${EscapeSQLString(id)}'`).join(', ')})`, ResultType: 'entity_object' },
+            provider.CurrentUser,
+        );
+        return RowsOf<MJVisitorEntity>(result, 'MJ: Visitors');
+    }
+
+    private applyVisitors(data: VisitorsWidgetData): void {
+        this.VisitorCount = data.VisitorCount;
+        this.IdentifiedCount = data.IdentifiedCount;
+        this.EventCount = data.EventCount;
+        this.Stream = data.Stream.map(toStreamItem);
     }
 
     private resetVisitors(): void {
@@ -232,8 +239,15 @@ export class WebStudioVisitorsWidgetComponent extends BaseDashboardPart {
         this.IdentifiedCount = 0;
         this.EventCount = 0;
         this.Stream = [];
-        this.cdr.markForCheck();
     }
+}
+
+/** Total matching rows of a `count_only` slot. Throws when the slot failed. */
+function countOf(result: RunViewResult | undefined, entityName: string): number {
+    if (!result || !result.Success) {
+        throw new Error(`Counting ${entityName} failed: ${result?.ErrorMessage || 'no result returned'}`);
+    }
+    return result.TotalRowCount ?? 0;
 }
 
 function lookupQuery(name: LookupSlot): RunViewParams {

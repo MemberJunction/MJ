@@ -594,6 +594,30 @@ describe('SplitTestAnalyticsWidgetComponent — layout + collapsible panels', ()
         TestBed.resetTestingModule();
     });
 
+    it('M7: truncates 64-char interval row labels with the full key in <title>, and titles the table key badge', async () => {
+        const base = sixArmAnalytics();
+        const longKey = (k: string): string => `${k}${'w'.repeat(63)}`;
+        const analytics: SplitTestAnalytics = { ...base, Variants: base.Variants.map((v) => ({ ...v, VariantKey: longKey(v.VariantKey) })) };
+        const fixture = render({ Test: TEST, Analytics: analytics });
+        await settle(fixture);
+        const labels = QueryAll(fixture, '[data-testid="st-row-label"]');
+        expect(labels.length).toBe(6);
+        for (const label of labels) {
+            const title = label.querySelector('title')?.textContent ?? '';
+            expect(title).toHaveLength(64);
+            expect((label.textContent ?? '').replace(title, '').endsWith('…')).toBe(true);
+        }
+        const badge = Query(fixture, '[data-testid="st-key"]');
+        expect(badge?.getAttribute('title')).toBe(longKey('A'));
+        expect(QueryAll(fixture, '[data-testid="st-variant-role"]').map((e) => e.textContent?.trim())).toContain('Control');
+    });
+
+    it('L4: the layout toolbar is a stable hook the narrow-width container query hides', async () => {
+        const fixture = render({ Test: TEST, Analytics: sixArmAnalytics() });
+        await settle(fixture);
+        expect(Query(fixture, '[data-testid="st-charts-toolbar"] [data-testid="st-layout-toggle"]')).not.toBeNull();
+    });
+
     it('toggles the chart layout, emitting ChartLayoutChange and switching the grid class', async () => {
         const fixture = render({ Test: TEST, Analytics: sixArmAnalytics() });
         await settle(fixture);

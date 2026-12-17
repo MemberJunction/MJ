@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ComponentFixture } from '@angular/core/testing';
 import type { EntityInfo, IMetadataProvider, RunViewParams } from '@memberjunction/core';
+import type { RunViewResult } from '@memberjunction/core';
+import type { MJPageEntity } from '@memberjunction/core-entities';
 import { MJGlobal } from '@memberjunction/global';
 import type { WidgetHostProps } from '@memberjunction/interactive-component-types';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
@@ -17,7 +19,7 @@ interface PageRow {
     ID: string;
     Name: string;
     Slug: string;
-    Status: 'Published' | 'Draft' | 'Paused' | 'Archived';
+    Status: MJPageEntity['Status'];
     __mj_UpdatedAt: Date;
 }
 
@@ -159,7 +161,8 @@ describe('WebStudioPagesWidgetComponent', () => {
         comp.NavigationRequested.subscribe(e => events.push(e));
         comp.OnOpenPage(comp.RecentPages[0]);
         expect(events).toHaveLength(1);
-        expect(events[0].request).toMatchObject({ type: 'OpenNavItem', appName: 'Web Studio', navItemName: 'Pages', queryParams: { page: 'P1' } });
+        // The string-only OpenNavItem contract carries the stale-variant removal as an empty value.
+        expect(events[0].request).toMatchObject({ type: 'OpenNavItem', appName: 'Web Studio', navItemName: 'Pages', queryParams: { page: 'P1', panel: 'compose', variant: '' } });
         expect(navSpy.SwitchToApp).not.toHaveBeenCalled();
     });
 
@@ -175,11 +178,49 @@ describe('WebStudioPagesWidgetComponent', () => {
         comp.WidgetHostProps = null;
         comp.OnOpenPage(comp.RecentPages[1]);
         expect(appManagerSpy.GetAppByName).toHaveBeenCalledWith('Web Studio');
-        expect(navSpy.SwitchToApp).toHaveBeenCalledWith('APP-WS', 'Pages', { page: 'P2' });
+        expect(navSpy.SwitchToApp).toHaveBeenCalledWith('APP-WS', 'Pages', { page: 'P2', panel: 'compose', variant: null });
 
         appManagerSpy.GetAppByName.mockReturnValue(undefined);
         comp.OnOpenPage(comp.RecentPages[1]);
         expect(navSpy.OpenEntityRecord).toHaveBeenCalledTimes(1);
         expect(navSpy.OpenEntityRecord.mock.calls[0][0]).toBe('MJ: Pages');
+    });
+    it('runs ONE load when the dashboard renderer sets Panel before ngOnInit', async () => {
+        let queries = 0;
+        const panel = { id: 'panel-1', title: 'Pages', partTypeId: '', config: { type: 'Component' as const } };
+        const { fixture } = render(makeProvider({ onQuery: () => queries++ }), c => {
+            // ComponentPartComponent assigns Panel (→ onPanelChanged) before Angular runs ngOnInit.
+            c.Panel = panel;
+            c.Panel = { ...panel, title: 'Pages (renamed)' };
+        });
+        await flushWidgetLoad(fixture);
+        expect(queries).toBe(1);
+        expect(fixture.componentInstance.RecentPages).toHaveLength(4);
+    });
+
+    it('never shows a superseded response, nor touches state after destroy', async () => {
+        const pending: Array<(rows: PageRow[]) => void> = [];
+        const provider = makeProvider();
+        const deferred = provider as IMetadataProvider & { RunView: (p: RunViewParams) => Promise<RunViewResult> };
+        deferred.RunView = () =>
+            new Promise<RunViewResult>(resolve => pending.push(rows => resolve({ Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length } as RunViewResult)));
+        const { fixture } = render(provider);
+        await flushWidgetLoad(fixture);
+        const comp = fixture.componentInstance;
+        void comp.loadContent(); // a second, newer load while the first is in flight
+        expect(pending).toHaveLength(2);
+
+        pending[1]([PAGES[0]]); // newest resolves first
+        await flushWidgetLoad(fixture);
+        pending[0](PAGES); // the stale response lands last
+        await flushWidgetLoad(fixture);
+        expect(comp.RecentPages.map(p => p.ID)).toEqual(['P1']);
+        expect(comp.IsLoading).toBe(false);
+
+        void comp.loadContent();
+        fixture.destroy();
+        pending[2](PAGES);
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        expect(comp.RecentPages.map(p => p.ID)).toEqual(['P1']);
     });
 });

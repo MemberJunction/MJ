@@ -288,6 +288,8 @@ describe('BrandKitOverviewWidgetComponent collapsible sections (DOM)', () => {
         expect(input).toEqual(['assets']);
         expect(Attr(fixture, '[data-testid="bk-toggle-palette"]', 'aria-expanded')).toBe('false');
         expect(Query(fixture, '[data-testid="bk-body-palette"]')).toBeNull();
+        expect(Attr(fixture, '[data-testid="bk-toggle-palette"]', 'aria-controls')).toBeNull(); // never points at a removed body
+        expect(Attr(fixture, '[data-testid="bk-toggle-assets"]', 'aria-controls')).toBeNull();
         expect(QueryAll(fixture, '[data-testid="bk-swatch"]')).toHaveLength(0);
         // Header content stays visible while collapsed.
         expect(Query(fixture, '[data-testid="bk-wcag-status"]')).not.toBeNull();

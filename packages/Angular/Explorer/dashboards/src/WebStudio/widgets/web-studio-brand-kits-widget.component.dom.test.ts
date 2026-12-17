@@ -30,7 +30,7 @@ class FakeKit {
     constructor(
         public ID: string,
         public Name: string,
-        public Status: 'Active' | 'Inactive',
+        public Status: MJBrandKitEntity['Status'],
         public IsDefault: boolean,
         private readonly style: Style | null,
     ) {}
