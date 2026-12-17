@@ -17,6 +17,7 @@ export class MJCollectionArtifactFormComponent extends BaseFormComponent {
         this.initSections([
             { sectionKey: 'linkIdentifiers', sectionName: 'Link Identifiers', isExpanded: true },
             { sectionKey: 'linkDetails', sectionName: 'Link Details', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }

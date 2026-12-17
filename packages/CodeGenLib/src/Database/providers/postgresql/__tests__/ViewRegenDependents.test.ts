@@ -54,4 +54,12 @@ describe('PostgreSQL view regeneration: dependents removed by DROP ... CASCADE',
         expect(views).toBeGreaterThan(-1);
         expect(fns).toBeGreaterThan(views);
     });
+
+    it('captures and re-asserts view reloptions and security_invoker/security_barrier when regenerating a view over an RLS-protected table', () => {
+        const sql = block();
+        expect(sql).toContain('v_target_reloptions TEXT[]');
+        expect(sql).toContain('tc.relrowsecurity = TRUE');
+        expect(sql).toContain('SET (security_invoker = true, security_barrier = true)');
+        expect(sql).toContain('reloptions  TEXT[]');
+    });
 });

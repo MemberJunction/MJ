@@ -13,7 +13,7 @@ This branch carries only these two design docs — you build the feature; the de
 authors do PR review. Orientation:
 
 - **Reading order:** this doc top to bottom, then the test plan, plus two existing
-  documents this feature builds on directly: `plans/model-configuration.md` (the
+  documents this feature builds on directly: `plans/complete/model-configuration.md` (the
   shipped `ModelConfiguration` cascade §4.1 extends — including the lockstep-copies
   contract and 4-step update ordering) and the tool-calling support audit in this
   directory (the source data for per-model/vendor flag values). §11 here and §8 of
@@ -119,7 +119,7 @@ and must ship atomically with its testing/eval work.
 ### 4.1 The `ModelConfiguration` bag — **already exists; extend it, don't duplicate it**
 
 The column this plan originally proposed **already shipped** (August 2026 — see
-`plans/model-configuration.md`, status *complete*): a `ModelConfiguration` JSONType
+`plans/complete/model-configuration.md`, status *complete*): a `ModelConfiguration` JSONType
 column on **three** catalog entities, forming an inherit-with-override cascade
 resolved base-first with per-key deep merge:
 
@@ -192,7 +192,7 @@ and an annoying reversal later.
   lockstep copies of `IAIModelConfiguration` (JSONType source +
   `packages/AI/Core/src/generic/modelConfiguration.ts`), re-push the JSONType
   metadata, re-run CodeGen. Follow the 4-step ordering documented in
-  `plans/model-configuration.md`.
+  `plans/complete/model-configuration.md`.
 - **One migration** in `migrations/v2/` for the genuinely new columns:
   `AIPrompt.UseNativeToolCalling`, `AIPromptModel.UseNativeToolCalling` (§4.2 —
   pending the §9.6 decision), and `AIPromptRun.ToolCallingMode` (§4.3), with

@@ -1,0 +1,152 @@
+{
+  "TestId": "C52696AE-827C-4726-9680-D2F5DD38B86C",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "3e96a4da",
+  "RecordedAt": "2026-12-09T17:09:13.069Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "We are in Component Studio on the Components tab. The task requires opening Form Studio, so I'll click the 'Form Studio' tab link in the top bar.",
+      "UrlBefore": "http://localhost:4200/app/component-studio",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Form Studio",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 495,
+            "YMin": 13,
+            "XMax": 641,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/component-studio/Form%20Studio"
+      }
+    },
+    {
+      "Instruction": "We are now in Form Studio. Next, click the '+ New' button (index 12, 'New form') above the Forms rail to start a new form.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Form%20Studio",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "New form",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-form-builder-resource[1]/div[1]/as-split[1]/as-split-area[1]/aside[1]/div[1]/button[3]",
+          "BoundingBox": {
+            "XMin": 563,
+            "YMin": 73,
+            "XMax": 625,
+            "YMax": 99
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Form%20Studio"
+      }
+    },
+    {
+      "Instruction": "Clicking '+ New' worked: the center pane now shows 'Pick an entity to start'. Next, I will click the 'Pick entity…' button (index 23) in the center toolbar to open the entity picker popover.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Form%20Studio",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Pick entity…",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-form-builder-resource[1]/div[1]/as-split[1]/as-split-area[2]/section[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 519,
+            "YMin": 70,
+            "XMax": 640,
+            "YMax": 114
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Form%20Studio"
+      }
+    },
+    {
+      "Instruction": "The entity picker popover is open with the 'Search entities…' textbox at index 24. I will type 'People' into it to filter the entity list.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Form%20Studio",
+      "Action": {
+        "Method": "type",
+        "Text": "People",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search entities…",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-form-builder-resource[1]/div[1]/as-split[1]/as-split-area[2]/section[1]/div[1]/div[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 528,
+            "YMin": 127,
+            "XMax": 830,
+            "YMax": 160
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Form%20Studio"
+      }
+    },
+    {
+      "Instruction": "The entity list is filtered to 'People' (MJ_BizApps_Common: People) at index 33. I will click it to select the entity.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Form%20Studio",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "li",
+          "Name": "People\nMJ_BizApps_Common: People",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-form-builder-resource[1]/div[1]/as-split[1]/as-split-area[2]/section[1]/div[1]/div[1]/div[1]/ul[1]/li[1]",
+          "BoundingBox": {
+            "XMin": 524,
+            "YMin": 168,
+            "XMax": 834,
+            "YMax": 210
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Form%20Studio"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/component-studio/Form%20Studio",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

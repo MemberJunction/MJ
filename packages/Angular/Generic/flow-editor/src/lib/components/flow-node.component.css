@@ -240,7 +240,7 @@ mj-flow-node {
   font-size: 9px;
   font-weight: 700;
   letter-spacing: 0.5px;
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-success);
   background: var(--mj-status-success);
   border: none;
   border-radius: var(--mj-radius-sm);

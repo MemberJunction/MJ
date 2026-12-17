@@ -135,6 +135,14 @@ export interface OpenEntityRecordEvent {
       (refreshRequested)="onRefreshRequested()">
     </mj-erd-diagram>
   `,
+  styles: [`
+    :host {
+      display: block;
+      width: 100%;
+      height: 100%;
+      min-height: 0;
+    }
+  `],
   changeDetection: ChangeDetectionStrategy.OnPush
 })
 export class MJEntityERDComponent extends BaseAngularComponent implements OnChanges {

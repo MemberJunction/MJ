@@ -16,9 +16,12 @@ export type {
     NetworkDiagnosticObserver,
     GraphQLResponseHeaders,
     ResponseHeaderObserver,
+    SmartFilterPreviewParams,
+    SmartFilterPreviewResult,
 } from './graphQLDataProvider';
 export * from './graphQLTransactionGroup';
 export { FieldMapper } from './FieldMapper';
+export { DeserializeColumnarRows, COLUMNAR_OMITTED_SENTINEL } from './columnarWireFormat';
 export { SanitizeGraphQLError, ToSafeGraphQLError, SafeGraphQLError } from './sanitizeGraphQLError';
 export { IsGraphQLMutation, FirstGraphQLOperationKind, ExtractGraphQLOperationName } from './graphQLOperationKind';
 export type { GraphQLOperationKind } from './graphQLOperationKind';
@@ -58,12 +61,36 @@ export type {
     ClusterAnalysisInfo,
     ClusterAnalysisMetrics
 } from './graphQLClusterClient';
+export {
+    CheckCanonDocumentSoleSourceWithLogging,
+    GraphQLCanonStewardClient,
+} from './graphQLCanonStewardClient';
+export type {
+    CanonReviewQueueItemWire,
+    CanonReviewQueueGroupMemberRefWire,
+    CanonReviewQueueGroupWire,
+    CanonReviewQueueGroupsClientResult,
+    CanonBatchSettleItemWire,
+    CanonBatchSettleClientResult,
+    CanonFleetAutonomyThresholdsWire,
+    CanonFleetOverruleReasonCountWire,
+    CanonFleetDecisionClassRowWire,
+    CanonFleetGraphSummaryWire,
+    CanonFleetViewPayloadWire,
+    CanonFleetViewClientResult,
+    CanonSoleSourceConceptWarningWire,
+    CanonSoleSourceWarningClientResult
+} from './graphQLCanonStewardClient';
 export { GraphQLLiveKitClient } from './graphQLLiveKitClient';
 export type {
     MintLiveKitClientTokenInput,
     LiveKitClientTokenResult,
     StartLiveKitAgentRoomSessionInput,
     LiveKitAgentRoomSessionResult,
+    LiveKitRoomAgentInfo,
+    LiveKitRecordingMode,
+    LiveKitRecordingOptions,
+    LiveKitRecordingStorageStatus,
     LiveKitRecordingResult,
     LiveKitAgentVisionResult,
     LiveKitRoomTurnState,
@@ -76,6 +103,7 @@ export type {
 } from './graphQLLiveKitClient';
 export { GraphQLHandoffClient } from './graphQLHandoffClient';
 export type {
+    HandoffContext,
     HandoffOfferInfo,
     HandoffOfferStatus,
     HandoffOfferChange,
@@ -150,7 +178,7 @@ export type {
     SourceObjectSelectionInput
 } from './graphQLIntegrationClient';
 export { GraphQLConversationClient } from './graphQLConversationClient';
-export type { ConversationRunEvent, ConversationTailResult } from './graphQLConversationClient';
+export type { ConversationRunEvent, ConversationTailResult, HomeConversationResult } from './graphQLConversationClient';
 export { GraphQLRealtimeSessionClient, IsKnownRealtimeSessionVerificationErrorCode } from './graphQLRealtimeSessionClient';
 export type {
     RealtimeSessionVerificationState,
@@ -163,6 +191,7 @@ export type {
 
 export { GraphQLMeetingClient } from './graphQLMeetingClient';
 export type {
+  GraphQLMeetingExecutor,
   MeetingInfo,
   MeetingParticipantInfo,
   DialInPhoneNumberInfo,
@@ -171,7 +200,37 @@ export type {
   UpdateMeetingInput,
   RSVPMeetingInput,
   MeetingResult,
+  MeetingRecordingSegmentInfo,
   StartMeetingResult,
+  MeetingChatAttachmentInfo,
+  MeetingChatMessageInfo,
+  SendMeetingChatMessageInput,
+  SendMeetingChatMessageResult,
+  ToggleMeetingChatReactionInput,
+  UpdateMeetingChatPolicyInput,
+  MeetingCaptionsResult,
+  CreateInstantMeetingInput,
+  ModerationActionResult,
+  MuteAllFailedIdentityInfo,
+  MuteAllResult,
+  PromoteToCoHostInput,
+  HostMuteParticipantInput,
+  RemoveAndBanParticipantInput,
+  LockMeetingInput,
+  SetParticipantScreenShareInput,
+  UpdateMeetingScreenSharePolicyInput,
+  WaitingRoomLobbyMessageInfo,
+  WaitingRoomEntryInfo,
+  GuestMeetingPreviewInfo,
+  GuestMeetingSessionResult,
+  WaitingRoomAdmissionResult,
+  CreateMeetingGuestInviteInput,
+  CreateMeetingGuestInviteResult,
+  StartGuestMeetingSessionInput,
+  RequestWaitingRoomAdmissionInput,
+  PollGuestAdmissionInput,
+  PostWaitingRoomLobbyMessageInput,
+  DecideWaitingRoomEntryInput,
 } from './graphQLMeetingClient';
 
 export { ClientTabInvalidationMultiplexer } from './ClientTabInvalidationMultiplexer';

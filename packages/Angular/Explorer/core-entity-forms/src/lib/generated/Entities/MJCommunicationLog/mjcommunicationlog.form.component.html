@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="messageIdentification"
         SectionName="Message Identification"
-        Icon="fa fa-id-badge"
+        Icon="fa-solid fa-id-badge"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -51,7 +51,7 @@
     <mj-collapsible-panel
         SectionKey="messageDetails"
         SectionName="Message Details"
-        Icon="fa fa-envelope"
+        Icon="fa-solid fa-envelope"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -101,7 +101,7 @@
     <mj-collapsible-panel
         SectionKey="details"
         SectionName="Details"
-        Icon="fa fa-align-left"
+        Icon="fa-solid fa-align-left"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -228,6 +228,22 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="SenderAddress"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="ExternalThreadKey"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
 
     </mj-collapsible-panel>
 
@@ -235,7 +251,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -267,7 +283,7 @@
     <mj-collapsible-panel
         SectionKey="mJCommunicationPrincipalPreferences"
         SectionName="Communication Principal Preferences"
-        Icon="fa fa-table"
+        Icon="fa-solid fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -292,7 +308,7 @@
     <mj-collapsible-panel
         SectionKey="mJCommunicationConsentAuditLogs"
         SectionName="Communication Consent Audit Logs"
-        Icon="fa fa-table"
+        Icon="fa-solid fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -317,7 +333,7 @@
     <mj-collapsible-panel
         SectionKey="mJCommunicationActivities"
         SectionName="Communication Activities"
-        Icon="fa fa-table"
+        Icon="fa-solid fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"
@@ -342,7 +358,7 @@
     <mj-collapsible-panel
         SectionKey="mJCommunicationSuppressions"
         SectionName="Communication Suppressions"
-        Icon="fa fa-table"
+        Icon="fa-solid fa-table"
         Variant="related-entity"
         [Form]="this"
         [FormContext]="formContext"

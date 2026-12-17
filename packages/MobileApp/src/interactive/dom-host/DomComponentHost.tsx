@@ -1,19 +1,46 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
-import { Metadata } from '@memberjunction/core';
+import { Metadata, type IMetadataProvider, type IRemoteOperationProvider } from '@memberjunction/core';
 import type { ComponentSpec } from '@memberjunction/react-runtime';
 import { createRuntimeUtilities, resolveEntityRecordKey } from '@memberjunction/react-runtime';
-import type { ComponentUtilities } from '@memberjunction/interactive-component-types';
+import {
+    IsJsonObject,
+    IsNonEmptyString,
+    WidgetEventNames,
+    type ComponentStyles,
+    type ComponentUtilities,
+    type JsonObject,
+    type RuntimeValue,
+    type WidgetInvokeActionRequest,
+    type WidgetInvokeActionResult,
+    type WidgetOpenRecordRequest,
+    type WidgetRecordKeyField,
+    type WidgetSizeClass,
+    type WidgetSurface,
+} from '@memberjunction/interactive-component-types';
 import { router } from 'expo-router';
 import { Colors, Radius, Spacing, Type } from '@/theme/tokens';
 import { BuildHostPage } from './host-page';
 import { CapturedData } from '../captured-data';
 import { CapturedDataFallback } from '../CapturedDataFallback';
 import {
+    ExecuteAllowlistedRemoteOperation,
+    ResolveMobileWidgetHostProps,
+    type MobileWidgetHostProps,
+    type ResolvedMobileWidgetHost,
+} from '../widget-host-bridge';
+import {
+    DecodeBridgeRunViewResult,
+    EncodeBridgeRunViewResult,
+    NormalizeBridgeRunQueryResult,
     ParsePageMessage,
     SerializeNativeMessage,
+    type BridgeEntityMeta,
     type BridgeMethod,
+    type BridgeRunQueryResult,
+    type BridgeRunViewParams,
+    type BridgeRunViewResult,
     type DomHostLibrary,
     type InitMessage,
 } from './bridge-protocol';
@@ -22,102 +49,129 @@ import {
  * @fileoverview The native half of the DOM host: a WebView plus the bridge that serves it.
  *
  * The page renders; this answers. Every MemberJunction call the component makes arrives here as a
- * named request and is executed against the app's own provider — the same `RunView` the native
- * renderer hands components directly. The WebView never holds a token, so a component cannot do
- * anything here that the signed-in user could not already do.
- *
- * Sizing is driven from the page. A chart decides its own height after its first paint, so the
- * container cannot know it up front; the page measures and reports, and this grows to match.
+ * named request and is executed against the app's own provider — with P11 `RunView` Date vs
+ * `RunQuery` string normalization over `postMessage`, `WidgetHostProps` upward intents, and
+ * closed allowlist enforcement for `ops.Execute` against `spec.dataRequirements.remoteOperations`.
  */
 
-/** What the host needs to mount a component. */
+/** What the host needs to mount a component in a WebView, including optional WidgetHostProps. */
 export type DomComponentHostProps = {
     /** The spec to render. */
     Spec: ComponentSpec;
     /** Library definitions from `MJ: Component Libraries`, for the globals the spec declares. */
     Libraries: DomHostLibrary[];
     /** Theme-resolved styles, matching what the native renderer passes. */
-    Styles: unknown;
+    Styles: ComponentStyles | JsonObject | RuntimeValue;
     /** This user's saved settings for the component. */
-    SavedUserSettings: Record<string, unknown>;
+    SavedUserSettings: JsonObject;
     /** Called when the component saves settings, so the host persists them the usual way. */
-    OnSaveUserSettings: (settings: Record<string, unknown>) => void;
+    OnSaveUserSettings: (settings: JsonObject) => void;
     /** Called when the component raises a notification. */
     OnNotify: (message: string, style: string) => void;
+    /** Optional unified WidgetHostProps descriptor (`componentRole: 'widget'`). */
+    WidgetHost?: MobileWidgetHostProps;
+    /** Optional WidgetHostProps direct field: layout size class. */
+    sizeClass?: WidgetSizeClass;  // case-violation-ok-legacy-back-compat: AC-MOB-2 WidgetHostProps prop contract
+    /** Optional WidgetHostProps direct field: stable placement ID. */
+    placementId?: string;  // case-violation-ok-legacy-back-compat: AC-MOB-2 WidgetHostProps prop contract
+    /** Optional WidgetHostProps direct field: target surface kind. */
+    surfaceKind?: WidgetSurface;  // case-violation-ok-legacy-back-compat: AC-MOB-2 WidgetHostProps prop contract
+    /** Optional WidgetHostProps direct field: hydrated placement settings. */
+    settings?: Readonly<JsonObject>;  // case-violation-ok-legacy-back-compat: AC-MOB-2 WidgetHostProps prop contract
+    /** Optional WidgetHostProps direct field: upward record-open intent callback. */
+    onRecordOpenRequested?: (request: WidgetOpenRecordRequest) => void | Promise<void>;  // case-violation-ok-legacy-back-compat: AC-MOB-2 WidgetHostProps prop contract
+    /** Optional WidgetHostProps direct field: upward action invocation intent callback. */
+    onActionRequested?: (  // case-violation-ok-legacy-back-compat: AC-MOB-2 WidgetHostProps prop contract
+        request: WidgetInvokeActionRequest,
+    ) => Promise<WidgetInvokeActionResult> | WidgetInvokeActionResult;
+    /** Optional P7 asset base URL override for local packaged WebView assets. */
+    AssetBaseUrl?: string;
 };
 
+/** Context injected into {@link ServeDomBridgeRequest} for bridge RPC execution and testing. */
+export interface DomBridgeRequestContext {
+    Spec: ComponentSpec;
+    WidgetHost: ResolvedMobileWidgetHost;
+    Utilities?: ComponentUtilities;
+    Provider?: IMetadataProvider | IRemoteOperationProvider | null;
+}
+
 /** Height used before the page reports its own — tall enough that a chart is not clipped on arrival. */
-const INITIAL_HEIGHT = 260;
+const INITIAL_HEIGHT = 260; // 260px pre-measurement height before ResizeObserver reports content height
 
 /** Upper bound on reported height, so a runaway layout cannot produce an unscrollable screen. */
-const MAX_HEIGHT = 4000;
+const MAX_HEIGHT = 4000; // 4000px safety ceiling to prevent runaway WebView layouts
 
-/**
- * The utilities object the native side serves bridge requests from.
- *
- * Built by the same `createRuntimeUtilities()` the natively-rendered path uses, so the two
- * renderers cannot diverge in what a component can do — a capability added there appears here
- * without anyone remembering to mirror it. Memoized because building it configures engines.
- */
 let sharedUtilities: ComponentUtilities | null = null;
 
 /** Lazily builds the shared utilities object. */
-function Utilities(): ComponentUtilities {
+function getUtilities(): ComponentUtilities {
     if (!sharedUtilities) {
         sharedUtilities = createRuntimeUtilities().buildUtilities(false, Metadata.Provider);
     }
     return sharedUtilities;
 }
 
-/**
- * Executes one bridged request against this app's provider.
- *
- * Dispatches onto the real `ComponentUtilities` rather than reimplementing each call. The method
- * list is closed on purpose: an open, `eval`-shaped bridge would let page content reach anything the
- * app can reach, so this resolves only the named members of the component contract, and an unknown
- * method is an error rather than a silent no-op.
- *
- * `md.Entities` is trimmed deliberately — the full `EntityInfo` graph is large and self-referential,
- * and a component asking for it wants to know what exists, not to traverse the model.
- *
- * @param method The requested call.
- * @param args Its arguments, as sent by the page.
- */
-async function ServeRequest(
-    method: BridgeMethod,
-    args: unknown[],
-    captured: CapturedData,
-): Promise<unknown> {
-    const u = Utilities();
+function buildBridgeEntityMetadata(u: ComponentUtilities): BridgeEntityMeta[] {
+    return (u.md.Entities ?? []).map((e) => ({
+        Name: e.Name,
+        Fields: Array.isArray(e.Fields)
+            ? e.Fields.map((f) => ({
+                  Name: f.Name,
+                  CodeName: f.CodeName,
+                  Type: f.Type,
+                  TSType: f.TSType,
+              }))
+            : [],
+    }));
+}
 
-    /** Records a view or query result, so a crash in the page can still show the rows. */
-    const record = (source: string, result: unknown): unknown => {
+/**
+ * Executes one bridged request against the app's provider with P11 normalization and
+ * closed `ops.Execute` allowlist enforcement against `spec.dataRequirements.remoteOperations`.
+ */
+export async function ServeDomBridgeRequest(
+    method: BridgeMethod,
+    args: RuntimeValue[],
+    captured: CapturedData,
+    context: DomBridgeRequestContext,
+): Promise<RuntimeValue> {
+    const u = context.Utilities ?? getUtilities();
+    const entityMeta = buildBridgeEntityMetadata(u);
+
+    const record = (source: string, result: BridgeRunViewResult | BridgeRunQueryResult): void => {
         try {
-            captured.Record(source, (result as { Results?: unknown })?.Results);
+            captured.Record(source, result.Results);
         } catch {
             /* best effort — capturing must never change what the component received */
         }
-        return result;
     };
 
     switch (method) {
-        // Capture is nearly free here: every data call the page makes already funnels through this
-        // one place, so there is nothing to wrap.
         case 'rv.RunView': {
             const p = args[0] as Parameters<typeof u.rv.RunView>[0];
-            return record(String(p?.EntityName ?? 'View'), await u.rv.RunView(p));
+            const rawResult = (await u.rv.RunView(p)) as BridgeRunViewResult;
+            const decoded = DecodeBridgeRunViewResult(rawResult, p as BridgeRunViewParams, entityMeta);
+            record(String(p?.EntityName ?? 'View'), decoded);
+            return EncodeBridgeRunViewResult(p as BridgeRunViewParams, rawResult, entityMeta);
         }
         case 'rv.RunViews': {
             const p = args[0] as Parameters<typeof u.rv.RunViews>[0];
-            const results = await u.rv.RunViews(p);
-            (results ?? []).forEach((r, i) => record(String(p?.[i]?.EntityName ?? `View ${i + 1}`), r));
-            return results;
+            const rawResults = (await u.rv.RunViews(p)) as BridgeRunViewResult[];
+            return (rawResults ?? []).map((res, i) => {
+                const viewParams = p?.[i] as BridgeRunViewParams | undefined;
+                const decoded = DecodeBridgeRunViewResult(res, viewParams, entityMeta);
+                record(String(viewParams?.EntityName ?? `View ${i + 1}`), decoded);
+                return EncodeBridgeRunViewResult(viewParams, res, entityMeta);
+            });
         }
         case 'rq.RunQuery': {
             const p = args[0] as Parameters<typeof u.rq.RunQuery>[0];
-            return record(String(p?.QueryName ?? p?.QueryID ?? 'Query'), await u.rq.RunQuery(p));
+            const rawResult = (await u.rq.RunQuery(p)) as BridgeRunQueryResult;
+            const normalized = NormalizeBridgeRunQueryResult(rawResult);
+            record(String(p?.QueryName ?? p?.QueryID ?? 'Query'), normalized);
+            return normalized;
         }
-
         case 'md.Entities':
             return (u.md.Entities ?? []).map((e) => ({
                 Name: e.Name,
@@ -126,37 +180,51 @@ async function ServeRequest(
                 Description: e.Description,
             }));
 
+        case 'ops.Execute': {
+            const operationKey = typeof args[0] === 'string' ? args[0] : '';
+            const input = IsJsonObject(args[1]) ? args[1] : {};
+            return ExecuteAllowlistedRemoteOperation(context.Spec, operationKey, input, context.Provider);
+        }
+
+        case 'widget.InvokeAction': {
+            const req = IsJsonObject(args[0]) ? args[0] : {};
+            const actionName = typeof req['actionName'] === 'string' ? req['actionName'] : '';
+            if (!IsNonEmptyString(actionName)) {
+                return {
+                    success: false,
+                    resultCode: 'INVALID_ACTION_REQUEST',
+                    message: 'widget.InvokeAction requires a non-empty actionName.',
+                };
+            }
+            const actionReq: WidgetInvokeActionRequest = {
+                actionName,
+                actionId: typeof req['actionId'] === 'string' ? req['actionId'] : undefined,
+                params: IsJsonObject(req['params']) ? req['params'] : undefined,
+            };
+            return context.WidgetHost.WidgetProps.onInvokeAction(actionReq);
+        }
+
         case 'ai.ExecutePrompt':
-            return Require(u.ai, 'ai').ExecutePrompt(args[0] as never);
+            return requireCapability(u.ai, 'ai').ExecutePrompt(args[0] as never);
         case 'ai.EmbedText':
-            return Require(u.ai, 'ai').EmbedText(args[0] as never);
+            return requireCapability(u.ai, 'ai').EmbedText(args[0] as never);
 
         case 'ml.listModels':
-            return Require(u.ml, 'ml').listModels(args[0] as never);
+            return requireCapability(u.ml, 'ml').listModels(args[0] as never);
         case 'ml.score':
-            return Require(u.ml, 'ml').score(args[0] as string, args[1] as never, args[2] as never);
+            return requireCapability(u.ml, 'ml').score(args[0] as string, args[1] as never, args[2] as never);
 
         case 'search.Search':
-            return Require(u.search, 'search').Search(args[0] as never);
+            return requireCapability(u.search, 'search').Search(args[0] as never);
         case 'search.PreviewSearch':
-            return Require(u.search, 'search').PreviewSearch(args[0] as string, args[1] as number | undefined);
+            return requireCapability(u.search, 'search').PreviewSearch(args[0] as string, args[1] as number | undefined);
 
         default:
             throw new Error(`Unsupported bridge method: ${String(method)}`);
     }
 }
 
-/**
- * Narrows an optional capability, failing with a message a component author can act on.
- *
- * The component contract says these may be absent, so a component should have a fallback — but when
- * it does not, "the ml capability is not available in this environment" beats a `TypeError` on
- * `undefined`.
- *
- * @param value The capability, if the host has one.
- * @param name Its name in `ComponentUtilities`.
- */
-function Require<T>(value: T | undefined, name: string): T {
+function requireCapability<T>(value: T | undefined, name: string): T {
     if (!value) {
         throw new Error(`The ${name} capability is not available in this environment.`);
     }
@@ -164,7 +232,7 @@ function Require<T>(value: T | undefined, name: string): T {
 }
 
 /**
- * Renders a component inside a real browser document.
+ * Renders a component inside a real browser document backed by P7 local React 19 assets.
  *
  * @param props See {@link DomComponentHostProps}.
  */
@@ -175,35 +243,72 @@ export function DomComponentHost({
     SavedUserSettings,
     OnSaveUserSettings,
     OnNotify,
+    WidgetHost,
+    sizeClass,
+    placementId,
+    surfaceKind,
+    settings,
+    onRecordOpenRequested,
+    onActionRequested,
+    AssetBaseUrl,
 }: DomComponentHostProps): React.ReactElement {
     const webRef = useRef<WebView>(null);
     const [height, setHeight] = useState(INITIAL_HEIGHT);
     const [ready, setReady] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    // Rows the component fetched, so a page that fails to draw can still show them.
     const captured = useRef(new CapturedData()).current;
     const [failed, setFailed] = useState(false);
 
-    // Built once per library set: rebuilding the HTML would reload the page and remount the
-    // component, discarding whatever state the user had built up in it.
-    const html = useMemo(() => BuildHostPage(Libraries), [Libraries]);
+    const mergedWidgetHost = useMemo<MobileWidgetHostProps | undefined>(() => {
+        if (
+            !WidgetHost
+            && sizeClass === undefined
+            && placementId === undefined
+            && surfaceKind === undefined
+            && settings === undefined
+            && !onRecordOpenRequested
+            && !onActionRequested
+        ) {
+            return undefined;
+        }
+        return {
+            ...WidgetHost,
+            ...(sizeClass !== undefined ? { sizeClass } : {}),
+            ...(placementId !== undefined ? { placementId } : {}),
+            ...(surfaceKind !== undefined ? { surfaceKind } : {}),
+            ...(settings !== undefined ? { settings } : {}),
+            ...(onRecordOpenRequested ? { onRecordOpenRequested } : {}),
+            ...(onActionRequested ? { onActionRequested } : {}),
+        };
+    }, [WidgetHost, sizeClass, placementId, surfaceKind, settings, onRecordOpenRequested, onActionRequested]);
 
-    /** Pushes a message into the page. */
+    const resolvedWidgetHost = useMemo(
+        () =>
+            ResolveMobileWidgetHostProps(Spec, mergedWidgetHost, {
+                SavedUserSettings,
+                OnNotify,
+                OnSaveUserSettings,
+            }),
+        [Spec, mergedWidgetHost, SavedUserSettings, OnNotify, OnSaveUserSettings],
+    );
+
+    const html = useMemo(() => BuildHostPage(Libraries, { AssetBaseUrl }), [Libraries, AssetBaseUrl]);
+
     const post = useCallback((message: Parameters<typeof SerializeNativeMessage>[0]) => {
         webRef.current?.injectJavaScript(SerializeNativeMessage(message));
     }, []);
 
-    /** Hands the page everything it needs, once the document has loaded. */
     const sendInit = useCallback(() => {
         const init: InitMessage = {
             Type: 'init',
-            Spec: Spec as unknown,
+            Spec,
             Libraries,
             Styles,
             SavedUserSettings,
+            WidgetHost: resolvedWidgetHost.HasWidgetHost ? resolvedWidgetHost.SerializableState : null,
         };
         post(init);
-    }, [Spec, Libraries, Styles, SavedUserSettings, post]);
+    }, [Spec, Libraries, Styles, SavedUserSettings, resolvedWidgetHost, post]);
 
     const onMessage = useCallback(
         (event: WebViewMessageEvent) => {
@@ -220,20 +325,18 @@ export function DomComponentHost({
                     return;
 
                 case 'error':
-                    // Reported, not fatal: the page draws the message itself and may still be
-                    // showing a partially working component, so this only records it.
                     setError(message.Message);
                     setReady(true);
-                    // Only a page that never mounted is treated as failed. One that reported an
-                    // error after rendering may be perfectly usable, and replacing it with a table
-                    // would take away a working component.
                     if (!ready) setFailed(true);
                     return;
 
                 case 'rpc':
-                    void ServeRequest(message.Method, message.Args, captured)
+                    void ServeDomBridgeRequest(message.Method, message.Args, captured, {
+                        Spec,
+                        WidgetHost: resolvedWidgetHost,
+                    })
                         .then((value) => post({ Type: 'rpc-result', ID: message.ID, Value: value }))
-                        .catch((e: unknown) =>
+                        .catch((e: Error | string) =>
                             post({
                                 Type: 'rpc-result',
                                 ID: message.ID,
@@ -243,14 +346,19 @@ export function DomComponentHost({
                     return;
 
                 case 'callback':
-                    HandleCallback(message.Name, message.Args, OnSaveUserSettings, OnNotify);
+                    handleBridgeCallback(
+                        message.Name,
+                        message.Args,
+                        resolvedWidgetHost,
+                        OnSaveUserSettings,
+                        OnNotify,
+                    );
                     return;
             }
         },
-        [post, OnSaveUserSettings, OnNotify, captured, ready],
+        [post, Spec, resolvedWidgetHost, OnSaveUserSettings, OnNotify, captured, ready],
     );
 
-    // A page that never rendered, but whose data arrived, shows the data rather than an error.
     if (failed && captured.HasData) {
         return <CapturedDataFallback Reason={error ?? undefined} Tables={captured.ToTables()} />;
     }
@@ -259,25 +367,20 @@ export function DomComponentHost({
         <View style={styles.wrap}>
             <WebView
                 ref={webRef}
-                // `baseUrl` gives the document an origin, without which iOS refuses the
-                // cross-origin script loads the whole page depends on.
                 source={{ html, baseUrl: 'https://localhost' }}
                 originWhitelist={['*']}
                 onLoadEnd={sendInit}
                 onMessage={onMessage}
                 style={[styles.web, { height }]}
-                // The component is a panel in a scrolling native screen; its own scrolling would
-                // trap the gesture and make the page under it feel stuck.
                 scrollEnabled={false}
                 nestedScrollEnabled={false}
                 javaScriptEnabled
                 domStorageEnabled
-                // A component must not be able to navigate the host somewhere else.
                 setSupportMultipleWindows={false}
                 onShouldStartLoadWithRequest={(req) => req.url.startsWith('https://localhost')}
-                // The document itself failing to load is the one case the page cannot report,
-                // because the page never ran.
-                onError={() => setError('This component could not be loaded. It needs a connection the first time it runs.')}
+                onError={() =>
+                    setError('This component could not be loaded. It needs a connection the first time it runs.')
+                }
             />
 
             {!ready ? (
@@ -287,31 +390,70 @@ export function DomComponentHost({
                 </View>
             ) : null}
 
-            {/* Only when the page never came up: once it is running it renders its own message,
-                and showing the same sentence twice reads as two separate failures. */}
             {error && !ready ? <Text style={styles.errorText}>{error}</Text> : null}
         </View>
     );
 }
 
-/**
- * Acts on a callback the component raised.
- *
- * `OpenEntityRecord` goes through the runtime's shared resolver, so a record opened from a
- * DOM-hosted component lands in the same place as one opened from a natively rendered one.
- */
-function HandleCallback(
+function extractPrimaryKey(primaryKeyRaw: RuntimeValue): WidgetOpenRecordRequest['primaryKey'] {
+    if (IsJsonObject(primaryKeyRaw)) {
+        const out: Record<string, string | number> = {};
+        for (const [k, v] of Object.entries(primaryKeyRaw)) {
+            if (typeof v === 'string' || typeof v === 'number') {
+                out[k] = v;
+            }
+        }
+        return out;
+    }
+    if (Array.isArray(primaryKeyRaw)) {
+        const out: WidgetRecordKeyField[] = [];
+        for (const item of primaryKeyRaw) {
+            if (IsJsonObject(item)) {
+                const fieldName = item['fieldName'];
+                const val = item['value'];
+                if (typeof fieldName === 'string' && (typeof val === 'string' || typeof val === 'number')) {
+                    out.push({ fieldName, value: val });
+                }
+            }
+        }
+        return out;
+    }
+    return {};
+}
+
+function handleBridgeCallback(
     name: string,
-    args: unknown[],
-    onSaveUserSettings: (settings: Record<string, unknown>) => void,
+    args: RuntimeValue[],
+    widgetHost: ResolvedMobileWidgetHost,
+    onSaveUserSettings: (settings: JsonObject) => void,
     onNotify: (message: string, style: string) => void,
 ): void {
     switch (name) {
+        case 'OpenRecord': {
+            const req = IsJsonObject(args[0]) ? args[0] : {};
+            const entityName = typeof req['entityName'] === 'string' ? req['entityName'] : '';
+            if (!entityName) return;
+            const openReq: WidgetOpenRecordRequest = {
+                entityName,
+                primaryKey: extractPrimaryKey(req['primaryKey']),
+            };
+            void widgetHost.WidgetProps.onOpenRecord(openReq);
+            return;
+        }
         case 'OpenEntityRecord': {
             const entityName = String(args[0] ?? '');
+            const keyArg = args[1];
+            if (!entityName) return;
+            if (widgetHost.HasWidgetHost && IsJsonObject(keyArg)) {
+                void widgetHost.WidgetProps.onOpenRecord({
+                    entityName,
+                    primaryKey: extractPrimaryKey(keyArg),
+                });
+                return;
+            }
             const provider = Metadata.Provider;
-            if (!entityName || !provider) return;
-            void resolveEntityRecordKey(entityName, args[1] as never, provider).then((resolved) => {
+            if (!provider) return;
+            void resolveEntityRecordKey(entityName, keyArg as never, provider).then((resolved) => {
                 if (!resolved) return;
                 router.push({
                     pathname: '/explorer/record/[id]',
@@ -324,18 +466,43 @@ function HandleCallback(
             onNotify(String(args[0] ?? ''), String(args[1] ?? 'info'));
             return;
         case 'SaveUserSettings':
-            onSaveUserSettings((args[0] ?? {}) as Record<string, unknown>);
+            onSaveUserSettings(IsJsonObject(args[0]) ? args[0] : {});
             return;
-        case 'NotifyEvent':
-            // Accepted and dropped, matching the native renderer: no host container listens yet.
+        case 'NotifyEvent': {
+            const eventName = typeof args[0] === 'string' ? args[0] : '';
+            const eventArgs = IsJsonObject(args[1]) ? args[1] : null;
+            if (!eventArgs) return;
+            if (eventName === WidgetEventNames.RecordOpenRequested && IsJsonObject(eventArgs['request'])) {
+                const req = eventArgs['request'];
+                const entityName = typeof req['entityName'] === 'string' ? req['entityName'] : '';
+                if (entityName) {
+                    const openReq: WidgetOpenRecordRequest = {
+                        entityName,
+                        primaryKey: extractPrimaryKey(req['primaryKey']),
+                    };
+                    void widgetHost.WidgetProps.onOpenRecord(openReq);
+                }
+            } else if (eventName === WidgetEventNames.ActionRequested && IsJsonObject(eventArgs['request'])) {
+                const req = eventArgs['request'];
+                const actionName = typeof req['actionName'] === 'string' ? req['actionName'] : '';
+                if (actionName) {
+                    const actionReq: WidgetInvokeActionRequest = {
+                        actionName,
+                        actionId: typeof req['actionId'] === 'string' ? req['actionId'] : undefined,
+                        params: IsJsonObject(req['params']) ? req['params'] : undefined,
+                    };
+                    void widgetHost.WidgetProps.onInvokeAction(actionReq);
+                }
+            } else if (eventName === WidgetEventNames.UserSettingsSaveRequested && IsJsonObject(eventArgs['settings'])) {
+                void widgetHost.WidgetProps.onSaveUserSettings(eventArgs['settings']);
+            }
             return;
+        }
     }
 }
 
 const styles = StyleSheet.create({
     wrap: { position: 'relative' },
-    // Transparent so the native card colour shows through rather than a white block; the page
-    // paints no background of its own for the same reason.
     web: { backgroundColor: 'transparent', width: '100%' },
     overlay: {
         ...StyleSheet.absoluteFillObject,

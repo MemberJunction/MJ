@@ -1,7 +1,7 @@
 import { BaseSingleton, MJGlobal, MJEventType, IsValueEncrypted, ENCRYPTED_SENTINEL } from "@memberjunction/global";
 import { AggregateResult, DatasetItemFilterType, DatasetResultType, IMetadataProvider, ILocalStorageProvider, LocalStorageWriteOptions } from "./interfaces";
 import { InMemoryLocalStorageProvider } from "./InMemoryLocalStorageProvider";
-import { AggregateExpression, RunViewParams, RunViewParametersKey, IsMaterializedDataSource, NormalizeAlternateBaseViewName } from "../views/runView";
+import { AggregateExpression, GetServerSecurityPredicates, RunViewParams, RunViewParametersKey, IsMaterializedDataSource, NormalizeAlternateBaseViewName } from "../views/runView";
 import { GetEffectiveAlternateBaseViewName } from "./alternateBaseViews";
 import { ViewPropertyValuesKey } from "../views/viewProperties";
 import { CompositeFilter } from "./filters/compositeFilter";
@@ -118,10 +118,11 @@ function deepFreezeCacheValue<T>(value: T): T {
  */
 const fullyFrozenResultArrays = new WeakSet<object>();
 
-/** Adds `payload.results` to {@link fullyFrozenResultArrays} when it is an array. */
+/** Only the array reached by the walk can be trusted. A getter could return a different array on each read. */
 function markResultsFullyFrozen(payload: object): void {
-    if ('results' in payload && Array.isArray(payload.results)) {
-        fullyFrozenResultArrays.add(payload.results);
+    const results = Object.getOwnPropertyDescriptor(payload, 'results')?.value;
+    if (Array.isArray(results) && deeplyFrozenCacheObjects.has(results)) {
+        fullyFrozenResultArrays.add(results);
     }
 }
 
@@ -693,6 +694,15 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
      */
     public static get Instance(): LocalCacheManager {
         return super.getInstance<LocalCacheManager>();
+    }
+
+    /**
+     * True only for result arrays recorded by this cache after a successful freeze walk.
+     * A caller's shallow Object.freeze is insufficient. Consumers must still handle Date
+     * internal slots, binary buffers and accessors, which a freeze cannot make immutable.
+     */
+    public static IsFullyFrozenResultArray(rows: readonly object[]): boolean {
+        return fullyFrozenResultArrays.has(rows);
     }
 
     private _storageProvider: ILocalStorageProvider | null = null;
@@ -1279,7 +1289,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         const entityName = this.extractEntityFromFingerprint(fingerprint);
         if (!entityName) return null;
 
-        const current = this.computeSchemaSignature(undefined, entityName);
+        const current = this.computeSchemaSignature(undefined, entityName, data.schemaHash);
         if (!current || current.Hash === data.schemaHash) return null;
 
         return {
@@ -2132,6 +2142,13 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
                     await this.applyEntityChangesToSlot(fingerprint, changes, nowISO, savesComplete);
                 } catch (err) {
                     LogError(`LocalCacheManager: failed to apply batched changes to "${fingerprint}": ${(err as Error).message}`);
+                    try {
+                        await this.InvalidateRunViewResult(fingerprint);
+                    } catch (invalidateErr) {
+                        LogError(
+                            `LocalCacheManager: failed to invalidate "${fingerprint}" after maintenance error: ${(invalidateErr as Error).message}`,
+                        );
+                    }
                 }
             }));
         }
@@ -2562,7 +2579,11 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             return null;
         }
         try {
-            return cfSegments.map(cfJson => CompositeFilter.FromJSON(cfJson));
+            const filters = cfSegments.map(cfJson => CompositeFilter.FromJSON(cfJson));
+            if (filters.some(f => CompositeFilter.HasUnsupportedInMemoryFeatures(f.ToDescriptor()))) {
+                return null;
+            }
+            return filters;
         } catch {
             return null;
         }
@@ -3092,6 +3113,15 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             parts.push(`rls:${this.HashSecuritySegment(rls)}`);
         }
 
+        // Server-authored PreRunView security predicates (Finding 427): attached via the
+        // AttachServerSecurityPredicate Symbol channel. Hash into the fingerprint so callers
+        // with different server security predicates never share a cache slot, and
+        // hasNarrowingSegment classifies the slot as filtered.
+        const serverSecurityPredicates = GetServerSecurityPredicates(params);
+        if (serverSecurityPredicates.length > 0) {
+            parts.push(`sec:${this.HashSecuritySegment(serverSecurityPredicates.join(' AND '))}`);
+        }
+
         // Field-Level-Security segment — the column counterpart of `rls:`.
         //
         // A slot holds the columns one permission class may read, on both tiers: the server
@@ -3275,13 +3305,16 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
      * @returns A hex string hash
      */
     private simpleHash(str: string): string {
-        let hash = 5381;
-        for (let i = 0; i < str.length; i++) {
-            const char = str.charCodeAt(i);
-            hash = ((hash << 5) + hash) + char; // hash * 33 + char
+        return (this.appendHash(5381, str) >>> 0).toString(16);
+    }
+
+    /** Same low 32 bits as the original djb2 shift/add. Feed UTF-16 code units
+     * so the fingerprint stays identical across old and new cache readers. */
+    private appendHash(hash: number, text: string): number {
+        for (let i = 0; i < text.length; i++) {
+            hash = Math.imul(hash, 33) + text.charCodeAt(i);
         }
-        // Convert to hex and ensure positive
-        return (hash >>> 0).toString(16);
+        return hash;
     }
 
     /**
@@ -3293,28 +3326,38 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
      * @returns The schema hash string, or undefined if the entity can't be resolved
      */
     public ComputeSchemaHash(provider: IMetadataProvider | undefined, entityName: string): string | undefined {
-        return this.computeSchemaSignature(provider, entityName)?.Hash;
+        return this.computeSchemaSignature(provider, entityName, false)?.Hash;
     }
 
     /**
      * The entity's schema hash (see {@link ComputeSchemaHash}) together with its schema stamp: the
      * newest `__mj_UpdatedAt` across the entity row and its field rows, as an ISO string, or
-     * undefined when the metadata carries no timestamps.
+     * undefined when the metadata carries no timestamps. Writers always need
+     * the stamp. Pass false for hash-only, or the stored hash on a read so
+     * only a mismatch needs the cross-process timestamp comparison.
      */
-    private computeSchemaSignature(provider: IMetadataProvider | undefined, entityName: string): SchemaSignature | undefined {
+    private computeSchemaSignature(provider: IMetadataProvider | undefined, entityName: string, stampUnlessMatching?: string | false): SchemaSignature | undefined {
         try {
             const md = provider ?? new Metadata();
             const entity = md.EntityByName(entityName);
-            if (!entity || !entity.Fields || entity.Fields.length === 0) return undefined;
-            // Use natural sequence order (EntityInfo.Fields is sorted by Sequence).
-            // This detects field additions, removals, AND reorderings.
-            const fieldNames = entity.Fields.map(f => f.Name).join('|');
+            const fields = entity?.Fields;
+            if (!fields?.length) return undefined;
+            // Feed the exact ordered join('|') without allocating a name array
+            // or concatenated string. Re-read the names even on warm hits.
+            let value = 5381; // djb2 seed
+            for (let i = 0; i < fields.length; i++) {
+                if (i) value = this.appendHash(value, '|');
+                value = this.appendHash(value, String(fields[i].Name ?? ''));
+            }
+            const hash = (value >>> 0).toString(16);
+            if (stampUnlessMatching === false || stampUnlessMatching === hash) return { Hash: hash };
+
             let newest = LocalCacheManager.timestampMs(entity.__mj_UpdatedAt);
-            for (const field of entity.Fields) {
+            for (const field of fields) {
                 newest = Math.max(newest, LocalCacheManager.timestampMs(field.__mj_UpdatedAt));
             }
             return {
-                Hash: this.simpleHash(fieldNames),
+                Hash: hash,
                 Stamp: newest > 0 ? new Date(newest).toISOString() : undefined,
             };
         } catch {
@@ -3373,6 +3416,16 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         if (!this.activeProviderSharesReferences()) {
             return payload;
         }
+        return LocalCacheManager.FreezeSharedCachePayload(payload);
+    }
+
+    /**
+     * Freeze a payload in place before sharing its references, including when a storage
+     * provider promotes deserialized rows to a local cache. Only a completed walk here
+     * can establish the proof consumed by {@link IsFullyFrozenResultArray}. Wire flags
+     * and a shallow Object.freeze are insufficient. Previously walked subtrees are reused.
+     */
+    public static FreezeSharedCachePayload<T>(payload: T): T {
         try {
             deepFreezeCacheValue(payload);
             if (payload !== null && typeof payload === 'object') {
@@ -3667,16 +3720,27 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             return out;
         }
 
+        // A pending write may finish while storage is returning an older
+        // snapshot. Exclude it up front, then check for newly pending writes
+        // on receipt. Preseed the output to preserve first-request order.
+        const eligible: string[] = [];
+        for (const fp of fingerprints) {
+            if (out.has(fp)) continue;
+            out.set(fp, null);
+            if (this.isPendingInBatch(fp)) this._stats.misses++;
+            else eligible.push(fp);
+        }
+        if (!eligible.length) return out;
         try {
-            const raw = await this._storageProvider.GetItems<CachedRunViewData>(fingerprints, CacheCategory.RunViewCache);
-            for (const [fp, parsed] of raw) {
-                out.set(fp, this.isPendingInBatch(fp) ? null : this.materializeCachedRunViewResult(fp, parsed, 'serve'));
+            const raw = await this._storageProvider.GetItems<CachedRunViewData>(eligible, CacheCategory.RunViewCache);
+            for (const fp of eligible) {
+                if (this.isPendingInBatch(fp)) this._stats.misses++;
+                else out.set(fp, this.materializeCachedRunViewResult(fp, raw.get(fp), 'serve'));
             }
             return out;
         } catch (e) {
             LogError(`LocalCacheManager.GetRunViewResults failed: ${e}`);
-            // Defensive: count every requested key as a miss and return null entries.
-            for (const fp of new Set(fingerprints)) {
+            for (const fp of eligible) {
                 this._stats.misses++;
                 out.set(fp, null);
             }
@@ -4524,7 +4588,8 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         queryName?: string,
         parameters?: Record<string, unknown>,
         connectionPrefix?: string,
-        categoryPath?: string
+        categoryPath?: string,
+        callerScope?: string
     ): string {
         const name = queryName?.trim() || 'Unknown';
         const id = queryId || '_';
@@ -4538,12 +4603,16 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         // when absent/unresolvable, so uncategorized and runtime-created queries keep a stable key.
         const category = (categoryPath && categoryPath.trim()) ? categoryPath.trim().toLowerCase() : '_';
 
-        // Format: QueryName|QueryID|Category|Params[|Connection]
+        // Format: QueryName|QueryID|Category|Params[|Connection][|rls:<hash>]
         const parts = [name, id, category, params];
 
         // Only include connection if provided
         if (connection) {
             parts.push(connection);
+        }
+
+        if (callerScope && callerScope.trim().length > 0) {
+            parts.push(`rls:${this.HashSecuritySegment(callerScope.trim())}`);
         }
 
         return parts.join('|');
@@ -5068,14 +5137,17 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
     }
 
     /**
-     * True when the registry must stay in this process: the storage is shared with other
-     * processes, so a persisted registry would be one key every server overwrites with its own
-     * view (and publishes to every peer on each write), and a booting server would adopt another
-     * server's accounting. Entries written by other processes are found through the provider's
+     * True when the registry must stay in this process: either the storage is shared across a
+     * multi-server fleet (`SharedAcrossProcesses`), or the provider explicitly requests a
+     * process/tab-local registry (`ProcessLocalRegistry`, e.g. browser tabs sharing IndexedDB
+     * through a SharedWorker without multi-server fleet semantics). Keeping the registry in
+     * memory prevents peers/tabs from overwriting one shared registry key with their own
+     * accounting. Entries written by other processes are found through the provider's
      * per-entity index instead ({@link resolveFingerprintsForEntity}).
      */
     private registryIsProcessLocalOnly(): boolean {
-        return this._storageProvider?.SharedAcrossProcesses === true;
+        return this._storageProvider?.SharedAcrossProcesses === true
+            || this._storageProvider?.ProcessLocalRegistry === true;
     }
 
     /**

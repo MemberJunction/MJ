@@ -52,6 +52,13 @@ const ROSTER: Array<{
         expect: (a) => [[`PayloadScope='/analysis'`, a.PayloadScope === '/analysis', a.PayloadScope ?? 'null']],
     },
     {
+        agent: 'IT: Payload Delete-Guard Child', prompt: 'IT: Payload Child - System Prompt',
+        expect: (a) => [
+            ['PayloadDownstreamPaths=["customer.*","analysis.*"]', (a.PayloadDownstreamPaths ?? '').includes('customer.*') && (a.PayloadDownstreamPaths ?? '').includes('analysis.*'), a.PayloadDownstreamPaths ?? 'null'],
+            ['PayloadUpstreamPaths=["analysis.*:add,update"]', (a.PayloadUpstreamPaths ?? '').includes('analysis.*:add,update'), a.PayloadUpstreamPaths ?? 'null'],
+        ],
+    },
+    {
         agent: 'IT: Self-Write Restricted', prompt: 'IT: Self-Write Restricted - System Prompt',
         expect: (a) => [['PayloadSelfWritePaths=["notes.*"]', (a.PayloadSelfWritePaths ?? '').includes('notes.*'), a.PayloadSelfWritePaths ?? 'null']],
     },
@@ -149,7 +156,7 @@ async function main(): Promise<void> {
     // --- sub-agent parenting
     console.log('\n▶ Sub-agent wiring');
     const parent = ai.Agents.find((a) => eq(a.Name, 'IT: Payload Parent'));
-    for (const childName of ['IT: Payload Child', 'IT: Payload Scoped Child']) {
+    for (const childName of ['IT: Payload Child', 'IT: Payload Scoped Child', 'IT: Payload Delete-Guard Child']) {
         const child = ai.Agents.find((a) => eq(a.Name, childName));
         check(`${childName}.ParentID = IT: Payload Parent`, !!parent && !!child && eq(child.ParentID ?? '', parent.ID));
     }

@@ -1,53 +1,25 @@
 /**
- * @fileoverview The HTML document that hosts a component in a real DOM.
+ * @fileoverview The HTML document that hosts a component in a real DOM WebView.
  *
- * ## Why this exists
- *
- * Roughly a third of this deployment's registered components declare Chart.js, ApexCharts, AG Grid,
- * Leaflet or antd. Those do not fail to render natively for want of effort — they draw into an
- * `HTMLCanvasElement` or mount `HTMLElement`s, and React Native has neither. Reimplementing them
- * against `react-native-svg` would mean re-deriving each library's configuration surface and
- * getting it subtly wrong forever, on a moving target.
- *
- * A WebView *is* a browser. Given one, the component can run the same way it runs on the desktop:
- * the same react-runtime UMD bundle, the same CDN libraries the component registry names, the same
- * compile path, the same DOM. That is parity by construction rather than parity by imitation.
- *
- * ## What is deliberately not in the page
- *
- * Any credential. The page cannot call `RunView` — it has no provider and no token, and giving it
- * one would put this app's session inside a document that just executed third-party library code.
- * Instead `utilities` and `callbacks` are proxied to the native side over the bridge, which owns
- * the one authenticated provider. The page asks; the app decides and answers.
- *
- * ## Relationship to the native renderer
- *
- * This is the second of two renderers, not a replacement. Components that can run natively still
- * do — they are faster, they scroll like the rest of the app, and they inherit its typography.
- * This one is for the components that genuinely need a browser.
+ * Resolves React 19, Babel Standalone, `@memberjunction/react-runtime`, `tokens.css`,
+ * `primitives.css`, and SRI integrity metadata exclusively through the P7 host asset resolver
+ * (`ResolveDomHostCoreAssets` backed by `@memberjunction/react-runtime`). Injects
+ * `props.primitives` (strictly isolated from `props.components`), `WidgetHostProps`,
+ * `utilities.ops.Execute`, and P11 `RunView` Date vs `RunQuery` ISO-string revival.
  */
 
 import type { DomHostLibrary } from './bridge-protocol';
+import {
+    ResolveDomHostCoreAssets,
+    type DomHostAssetEntry,
+    type DomHostCoreAssetOptions,
+} from './library-definitions';
 
-/**
- * The react-runtime UMD bundle, pinned to the version this app depends on.
- *
- * The same artifact `@memberjunction/react-test-harness` loads into Playwright, so the component is
- * compiled by exactly the code that compiles it everywhere else. It is fetched rather than bundled
- * because it is large and the WebView caches it; the trade is that DOM-host rendering needs a
- * network on first use, which the fallback copy explains.
- */
-const RUNTIME_UMD_URL = 'https://unpkg.com/@memberjunction/react-runtime@6.1.0/dist/runtime.umd.js';
-
-/** React, ReactDOM and Babel, matching `getCoreRuntimeLibraries()` in the runtime. */
-const CORE_SCRIPTS = [
-    'https://unpkg.com/react@18.2.0/umd/react.production.min.js',
-    'https://unpkg.com/react-dom@18.2.0/umd/react-dom.production.min.js',
-    'https://unpkg.com/@babel/standalone@7.29.1/babel.min.js',
-];
+/** Options controlling {@link BuildHostPage}. */
+export type BuildHostPageOptions = DomHostCoreAssetOptions;
 
 /** Escapes a string for safe inclusion in an HTML attribute or text node. */
-function EscapeHtml(value: string): string {
+function escapeHtml(value: string): string {
     return value
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
@@ -55,21 +27,58 @@ function EscapeHtml(value: string): string {
         .replace(/"/g, '&quot;');
 }
 
+function formatStylesheetLink(entry: {
+    Url: string;
+    Integrity?: string | null;
+    CrossOrigin?: 'anonymous' | 'use-credentials' | null;
+}): string {
+    const integrityAttr = entry.Integrity ? ` integrity="${escapeHtml(entry.Integrity)}"` : '';
+    const crossOriginAttr = entry.Integrity
+        ? ` crossorigin="${escapeHtml(entry.CrossOrigin || 'anonymous')}"`
+        : '';
+    return `<link rel="stylesheet" href="${escapeHtml(entry.Url)}"${integrityAttr}${crossOriginAttr}>`;
+}
+
+function serializeAssetEntry(entry: DomHostAssetEntry): {
+    Url: string;
+    Integrity: string | null;
+    CrossOrigin: string | null;
+} {
+    return {
+        Url: entry.Url,
+        Integrity: entry.Integrity ?? null,
+        CrossOrigin: entry.CrossOrigin ?? null,
+    };
+}
+
 /**
- * Builds the host document.
+ * Builds the P7 host-resolved HTML document for WebView interactive component execution.
  *
- * Takes no spec: the page boots empty and waits for an `init` message. That ordering matters —
- * a spec inlined into the HTML would have to be re-escaped into a script tag, and component code
- * containing `</script>` (entirely legal inside a string) would terminate the document early.
- * Everything that varies arrives over the bridge as JSON instead.
- *
- * @param libraries The libraries to load before mounting, from the component registry.
+ * @param libraries The libraries to load before mounting, from `MJ: Component Libraries`.
+ * @param options Optional P7 asset base URL, debug mode, pinned versions, and Gate G10 SRI hashes.
  */
-export function BuildHostPage(libraries: readonly DomHostLibrary[]): string {
-    const cssLinks = libraries
+export function BuildHostPage(
+    libraries: readonly DomHostLibrary[],
+    options: BuildHostPageOptions = {},
+): string {
+    const coreAssets = ResolveDomHostCoreAssets(options);
+    const baseStylesheetLinks = [
+        formatStylesheetLink(coreAssets.TokensCss),
+        formatStylesheetLink(coreAssets.PrimitivesCss),
+    ];
+    const libCssLinks = libraries
         .filter((l) => !!l.CdnCssUrl)
-        .map((l) => `<link rel="stylesheet" href="${EscapeHtml(l.CdnCssUrl as string)}">`)
-        .join('\n    ');
+        .map((l) =>
+            formatStylesheetLink({
+                Url: l.CdnCssUrl as string,
+                Integrity: null,
+                CrossOrigin: null,
+            }),
+        );
+    const cssLinks = [...baseStylesheetLinks, ...libCssLinks].join('\n  ');
+
+    const coreScriptDescriptors = coreAssets.CoreScripts.map(serializeAssetEntry);
+    const runtimeScriptDescriptor = serializeAssetEntry(coreAssets.RuntimeScript);
 
     return `<!DOCTYPE html>
 <html>
@@ -78,12 +87,12 @@ export function BuildHostPage(libraries: readonly DomHostLibrary[]): string {
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
   <style>
     /* The page is a panel inside a native screen, not a web page: no margins of its own, and a
-       transparent ground so the native surface colour shows through. */
+       transparent ground so the native surface colour shows through via --mj-* tokens. */
     html, body { margin: 0; padding: 0; background: transparent; }
-    body { font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #1e293b; }
+    body { font: 14px var(--mj-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif); color: var(--mj-text-primary, #1e293b); }
     #root { padding: 2px; }
-    .mj-host-error { padding: 12px; font-size: 13px; color: #991b1b; background: #fef2f2;
-                     border: 1px solid #fecaca; border-radius: 10px; }
+    .mj-host-error { padding: 12px; font-size: 13px; color: var(--mj-status-error-text, #991b1b); background: var(--mj-status-error-bg, #fef2f2);
+                     border: 1px solid var(--mj-status-error-border, #fecaca); border-radius: var(--mj-radius-lg, 10px); }
   </style>
   ${cssLinks}
 </head>
@@ -103,8 +112,6 @@ export function BuildHostPage(libraries: readonly DomHostLibrary[]): string {
       if (root) { root.innerHTML = '<div class="mj-host-error"></div>'; root.firstChild.textContent = String(message); }
     }
 
-    // Anything thrown outside React's tree — a library failing to initialise, an async callback —
-    // would otherwise leave a blank panel with no explanation on the native side.
     window.addEventListener('error', function (e) { fail(e.message || 'Script error'); });
     window.addEventListener('unhandledrejection', function (e) {
       fail((e.reason && e.reason.message) || 'Unhandled promise rejection');
@@ -120,6 +127,25 @@ export function BuildHostPage(libraries: readonly DomHostLibrary[]): string {
     }
     function callback(name, args) { send({ Type: 'callback', Name: name, Args: args }); }
 
+    /** Revives { __mjBridgeDateIso } sentinels inside RunView results into real Date instances. */
+    function reviveBridgeDates(value) {
+      if (!value || typeof value !== 'object') { return value; }
+      if (Array.isArray(value)) {
+        for (var i = 0; i < value.length; i++) { value[i] = reviveBridgeDates(value[i]); }
+        return value;
+      }
+      var keys = Object.keys(value);
+      if (keys.length === 1 && keys[0] === '__mjBridgeDateIso' && typeof value.__mjBridgeDateIso === 'string') {
+        var dt = new Date(value.__mjBridgeDateIso);
+        return isNaN(dt.getTime()) ? value.__mjBridgeDateIso : dt;
+      }
+      for (var j = 0; j < keys.length; j++) {
+        var k = keys[j];
+        value[k] = reviveBridgeDates(value[k]);
+      }
+      return value;
+    }
+
     window.__mjReceive = function (raw) {
       var msg;
       try { msg = JSON.parse(raw); } catch (e) { return; }
@@ -133,10 +159,16 @@ export function BuildHostPage(libraries: readonly DomHostLibrary[]): string {
       if (msg.Type === 'init') { mount(msg).catch(function (e) { fail(e && e.message ? e.message : e); }); }
     };
 
-    function loadScript(url) {
+    function loadScript(entry) {
+      var url = typeof entry === 'string' ? entry : entry.Url;
       return new Promise(function (resolve, reject) {
         var s = document.createElement('script');
-        s.src = url; s.async = false;
+        s.src = url;
+        s.async = false;
+        if (entry && typeof entry === 'object' && entry.Integrity) {
+          s.integrity = entry.Integrity;
+          s.crossOrigin = entry.CrossOrigin || 'anonymous';
+        }
         s.onload = resolve;
         s.onerror = function () { reject(new Error('Could not load ' + url)); };
         document.head.appendChild(s);
@@ -149,21 +181,101 @@ export function BuildHostPage(libraries: readonly DomHostLibrary[]): string {
       if (h > 0) send({ Type: 'height', Pixels: h });
     }
 
-    async function mount(init) {
-      // Core first and in order: ReactDOM's UMD factory captures window.React at execution time,
-      // which is the same reason the web loader sequences these rather than racing them.
-      for (var i = 0; i < CORE.length; i++) { await loadScript(CORE[i]); }
-      await loadScript(RUNTIME_URL);
+    /** Builds host-controlled props.primitives backed by tokens.css and primitives.css. */
+    function buildHostPrimitives(React) {
+      if (window.MJUIPrimitives && typeof window.MJUIPrimitives.CreateUIPrimitiveRegistry === 'function') {
+        return window.MJUIPrimitives.CreateUIPrimitiveRegistry();
+      }
+      var h = React.createElement;
+      function part(cls) {
+        return function (p) { return h('div', { className: cls + (p.className ? ' ' + p.className : '') }, p.children); };
+      }
+      function Surface(p) {
+        var lvl = p.Level || p.level || 'base';
+        return h('div', { className: 'mj-surface mj-surface--level-' + lvl }, p.children);
+      }
+      function Row(p) {
+        var cls = 'mj-row' + (p.Interactive || p.interactive ? ' is-interactive' : '');
+        return h('div', { className: cls, onClick: p.OnAfterSelect || p.onClick }, p.children);
+      }
+      function Badge(p) {
+        var tone = p.Tone || p.tone || 'neutral';
+        return h('span', { className: 'mj-badge mj-badge--tone-' + tone }, p.children);
+      }
+      function Metric(p) {
+        var label = p.Label || p.label || '';
+        var value = p.Value !== undefined ? p.Value : p.value;
+        return h('div', { className: 'mj-metric' }, [
+          label ? h('span', { key: 'l', className: 'mj-metric__label' }, label) : null,
+          h('span', { key: 'v', className: 'mj-metric__value' }, value !== undefined ? String(value) : '')
+        ]);
+      }
+      function Card(p) {
+        var lvl = p.Level || p.level || 'base';
+        return h('div', { className: 'mj-card mj-card--level-' + lvl, onClick: p.OnAfterActivate || p.onClick }, p.children);
+      }
+      function StatTile(p) {
+        return h(Card, { Level: 'base', Interactive: p.Interactive, OnAfterActivate: p.OnAfterActivate },
+          h(Metric, { Label: p.Label, Value: p.Value })
+        );
+      }
+      function Icon(p) {
+        var name = p.Name || p.name || '';
+        return h('span', { className: 'mj-icon', 'aria-hidden': p.Decorative ? 'true' : undefined }, name);
+      }
+      function EmptyState(p) {
+        return h('div', { className: 'mj-empty-state' }, [
+          h('strong', { key: 't' }, p.Title || p.title || ''),
+          p.Message || p.message ? h('p', { key: 'm' }, p.Message || p.message) : null
+        ]);
+      }
+      function ProgressRing(p) {
+        var val = typeof p.Value === 'number' ? p.Value : (typeof p.value === 'number' ? p.value : 0);
+        return h('div', { className: 'mj-progress-ring', role: 'progressbar', 'aria-valuenow': val }, String(Math.round(val)) + '%');
+      }
+      function Button(p) {
+        var variant = p.Variant || p.variant || 'primary';
+        return h('button', {
+          type: 'button',
+          className: 'mj-button mj-button--variant-' + variant,
+          disabled: Boolean(p.Disabled || p.disabled),
+          onClick: p.OnPress || p.onPress || p.onClick
+        }, p.children !== undefined ? p.children : (p.Label || p.label || ''));
+      }
+      return {
+        Surface: Surface,
+        SurfaceHeader: part('mj-surface__header'),
+        SurfaceBody: part('mj-surface__body'),
+        SurfaceFooter: part('mj-surface__footer'),
+        Row: Row,
+        RowLeading: part('mj-row__leading'),
+        RowContent: part('mj-row__content'),
+        RowTrailing: part('mj-row__trailing'),
+        Badge: Badge,
+        Metric: Metric,
+        Card: Card,
+        CardHeader: part('mj-card__header'),
+        CardBody: part('mj-card__body'),
+        CardFooter: part('mj-card__footer'),
+        StatTile: StatTile,
+        Icon: Icon,
+        EmptyState: EmptyState,
+        ProgressRing: ProgressRing,
+        Button: Button
+      };
+    }
 
-      // Then the component's own libraries, by the URLs the component registry gave us.
+    async function mount(init) {
+      for (var i = 0; i < CORE.length; i++) { await loadScript(CORE[i]); }
+      await loadScript(RUNTIME_ASSET);
+
       var libs = {};
       for (var j = 0; j < init.Libraries.length; j++) {
         var lib = init.Libraries[j];
         try {
-          await loadScript(lib.CdnUrl);
+          await loadScript({ Url: lib.CdnUrl, Integrity: lib.Integrity || null, CrossOrigin: lib.CrossOrigin || null });
           libs[lib.GlobalVariable] = window[lib.GlobalVariable];
         } catch (e) {
-          // One unavailable library should cost the component that library, not the whole render.
           send({ Type: 'error', Message: 'Library ' + lib.Name + ' failed to load' });
         }
       }
@@ -175,14 +287,9 @@ export function BuildHostPage(libraries: readonly DomHostLibrary[]): string {
         React: window.React, ReactDOM: window.ReactDOM, libraries: libs
       });
 
-      // A content hash is what the native path derives here, so two revisions of one component
-      // name cannot collide in a long-lived registry. This page renders exactly one component and
-      // is torn down with it, so its registry cannot have a second revision to collide with — and
-      // depending on a helper the PUBLISHED runtime bundle may predate would couple the page to a
-      // specific release for no benefit.
       var result = await runtime.manager.loadHierarchy(init.Spec, {
         defaultNamespace: 'Global',
-        defaultVersion: init.Spec.version || 'mobile-dom-host',
+        defaultVersion: (init.Spec && init.Spec.version) || 'mobile-dom-host',
         returnType: 'both'
       });
       if (!result.success || !result.rootComponent) {
@@ -190,23 +297,16 @@ export function BuildHostPage(libraries: readonly DomHostLibrary[]): string {
         throw new Error((first.componentName ? first.componentName + ': ' : '') + (first.message || 'Component failed to load'));
       }
 
-      // The same prop bag the native renderer builds. Every member is proxied to the native side,
-      // which serves it from the SAME ComponentUtilities object the native renderer hands
-      // components directly — so a capability added there reaches here without being mirrored.
-      //
-      // md.GetEntityObject, ai.VectorService and geoDataEngine are absent on purpose. The first two
-      // return live objects with methods; geoDataEngine.ResolvePointToLocation is SYNCHRONOUS, and a
-      // bridge can only answer asynchronously — a component reading .country off the returned
-      // Promise would get undefined and draw a map with no labels on it. The contract already
-      // requires components to cope with an absent capability, and absence is detectable where
-      // silently-wrong is not.
       var utilities = {
         rv: {
-          RunView: function (p) { return rpc('rv.RunView', [p]); },
-          RunViews: function (p) { return rpc('rv.RunViews', [p]); }
+          RunView: function (p) { return rpc('rv.RunView', [p]).then(reviveBridgeDates); },
+          RunViews: function (p) { return rpc('rv.RunViews', [p]).then(reviveBridgeDates); }
         },
         rq: { RunQuery: function (p) { return rpc('rq.RunQuery', [p]); } },
         md: { Entities: [] },
+        ops: {
+          Execute: function (operationKey, input) { return rpc('ops.Execute', [operationKey, input || {}]); }
+        },
         ai: {
           ExecutePrompt: function (p) { return rpc('ai.ExecutePrompt', [p]); },
           EmbedText: function (p) { return rpc('ai.EmbedText', [p]); }
@@ -222,8 +322,6 @@ export function BuildHostPage(libraries: readonly DomHostLibrary[]): string {
       };
       try { utilities.md.Entities = await rpc('md.Entities', []); } catch (e) { /* non-fatal */ }
 
-      // buildComponentProps is a module export, not a member of the object createReactRuntime
-      // returns — that object carries the compiler, registry, resolver and manager only.
       var props = RT.buildComponentProps({}, init.SavedUserSettings || {}, utilities, {
         OpenEntityRecord: function (entityName, key) { callback('OpenEntityRecord', [entityName, key]); },
         CreateSimpleNotification: function (message, style) { callback('CreateSimpleNotification', [message, style]); },
@@ -231,8 +329,28 @@ export function BuildHostPage(libraries: readonly DomHostLibrary[]): string {
         RegisterMethod: function () {}
       }, result.components || {}, init.Styles);
       props.libraries = libs;
+      props.primitives = buildHostPrimitives(window.React);
       props.savedUserSettings = init.SavedUserSettings || {};
       props.onSaveUserSettings = function (s) { callback('SaveUserSettings', [s]); };
+
+      if (init.WidgetHost) {
+        var wh = init.WidgetHost;
+        props.componentRole = wh.componentRole || 'widget';
+        props.surface = wh.surface;
+        props.surfaceKind = wh.surfaceKind || wh.surface;
+        props.placementId = wh.placementId;
+        props.sizeClass = wh.sizeClass;
+        props.hostContext = wh.hostContext;
+        props.userSettings = wh.userSettings || init.SavedUserSettings || {};
+        props.settings = wh.settings || props.userSettings;
+        if (wh.settingsSchema) { props.settingsSchema = wh.settingsSchema; }
+        props.onOpenRecord = function (req) { callback('OpenRecord', [req]); };
+        props.onRecordOpenRequested = props.onOpenRecord;
+        props.onInvokeAction = function (req) { return rpc('widget.InvokeAction', [req]); };
+        props.onActionRequested = props.onInvokeAction;
+        props.onNotify = function (req) { callback('CreateSimpleNotification', [req && req.message, (req && req.severity) || 'info']); };
+        props.onSaveUserSettings = function (s) { callback('SaveUserSettings', [s]); };
+      }
 
       var Root = result.rootComponent.component || result.rootComponent;
       var Boundary = RT.createErrorBoundary(window.React, { logErrors: true, recovery: 'retry' });
@@ -240,18 +358,14 @@ export function BuildHostPage(libraries: readonly DomHostLibrary[]): string {
         .render(window.React.createElement(Boundary, null, window.React.createElement(Root, props)));
 
       send({ Type: 'ready' });
-      // Charts and grids size themselves after their own first paint, so one height report on
-      // mount is always too early. An observer keeps the native container honest as it settles.
       reportHeight();
       if (window.ResizeObserver) { new ResizeObserver(reportHeight).observe(document.body); }
       setTimeout(reportHeight, 300);
       setTimeout(reportHeight, 1200);
     }
 
-    var CORE = ${JSON.stringify(CORE_SCRIPTS)};
-    var RUNTIME_URL = ${JSON.stringify(RUNTIME_UMD_URL)};
-    // No "I am ready" ping: this script runs synchronously in the body, so window.__mjReceive
-    // exists before the load event the native side waits for.
+    var CORE = ${JSON.stringify(coreScriptDescriptors)};
+    var RUNTIME_ASSET = ${JSON.stringify(runtimeScriptDescriptor)};
   })();
   </script>
 </body>

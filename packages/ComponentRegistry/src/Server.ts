@@ -6,7 +6,10 @@ import {
   RunView,
   LogStatus,
   LogError,
-  IMetadataProvider
+  IMetadataProvider,
+  RLSSessionContext,
+  UserInfo,
+  WellKnownUserSource
 } from '@memberjunction/core';
 import { MJComponentEntity, MJComponentRegistryEntity } from '@memberjunction/core-entities';
 import { setupSQLServerClient, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
@@ -238,6 +241,20 @@ export class ComponentRegistryAPIServer {
   }
   
   /**
+   * Resolves the active user context for Component Registry database operations: preserves any
+   * ambient user bound by an enclosing host (router mode) and otherwise resolves the explicit
+   * System user so every query carries a deterministic native RLS session stamp.
+   */
+  protected async resolveContextUser(): Promise<UserInfo | undefined> {
+    const ambient = RLSSessionContext.Instance.GetAmbientUser();
+    if (ambient) {
+      return ambient;
+    }
+    const systemUser = await WellKnownUserSource.Instance.GetSystemUser(this.Provider);
+    return systemUser ?? undefined;
+  }
+
+  /**
    * Load the registry metadata from the database.
    * This is called automatically if a registryId is provided in the configuration.
    * 
@@ -248,15 +265,18 @@ export class ComponentRegistryAPIServer {
     if (!componentRegistrySettings?.registryId) {
       return;
     }
-    
-    this.registry = await this.metadata.GetEntityObject<MJComponentRegistryEntity>('MJ: Component Registries');
-    const loaded = await this.registry.Load(componentRegistrySettings.registryId);
-    
-    if (!loaded) {
-      throw new Error(`Failed to load registry with ID: ${componentRegistrySettings.registryId}`);
-    }
-    
-    LogStatus(`Loaded registry: ${this.registry.Name}`);
+
+    const contextUser = await this.resolveContextUser();
+    await RLSSessionContext.Instance.RunWithUser(contextUser ?? null, async () => {
+      this.registry = await this.metadata.GetEntityObject<MJComponentRegistryEntity>('MJ: Component Registries', contextUser);
+      const loaded = await this.registry.Load(componentRegistrySettings.registryId);
+
+      if (!loaded) {
+        throw new Error(`Failed to load registry with ID: ${componentRegistrySettings.registryId}`);
+      }
+
+      LogStatus(`Loaded registry: ${this.registry.Name}`);
+    });
   }
   
   /**
@@ -285,6 +305,18 @@ export class ComponentRegistryAPIServer {
       // JSON parsing
       target.use(express.json());
     }
+
+    // Bind native RLS session identity for all Component Registry HTTP routes (preserving any
+    // outer ambient request user when mounted in router mode, otherwise binding the System user).
+    target.use((_req: Request, _res: Response, next: NextFunction) => {
+      this.resolveContextUser()
+        .then((contextUser) => {
+          RLSSessionContext.Instance.RunWithUser(contextUser ?? null, () => {
+            next();
+          });
+        })
+        .catch((err) => next(err));
+    });
 
     // Auth middleware applies in both modes (if enabled)
     if (componentRegistrySettings?.requireAuth) {
@@ -448,12 +480,13 @@ export class ComponentRegistryAPIServer {
    */
   protected async getHealth(req: Request, res: Response): Promise<void> {
     try {
+      const contextUser = await this.resolveContextUser();
       const rv = new RunView();
       const result = await rv.RunView({
         EntityName: 'MJ: Components',
         ExtraFilter: this.getComponentFilter(),
         ResultType: 'count_only'
-      });
+      }, contextUser);
       
       res.json({
         status: 'healthy',
@@ -483,12 +516,13 @@ export class ComponentRegistryAPIServer {
       const baseFilter = this.getComponentFilter();
       const filter = `${baseFilter} AND Status = 'Published'`;
       
+      const contextUser = await this.resolveContextUser();
       const rv = new RunView();
       const result = await rv.RunView<MJComponentEntity>({
         EntityName: 'MJ: Components',
         ExtraFilter: filter,
         OrderBy: 'Namespace, Name, VersionSequence DESC' 
-      });
+      }, contextUser);
       
       if (!result.Success) {
         res.status(500).json({ error: result.ErrorMessage });
@@ -542,12 +576,13 @@ export class ComponentRegistryAPIServer {
         filter += ` AND Type = '${escapedType}'`;
       }
       
+      const contextUser = await this.resolveContextUser();
       const rv = new RunView();
       const result = await rv.RunView<MJComponentEntity>({
         EntityName: 'MJ: Components',
         ExtraFilter: filter,
         OrderBy: 'Namespace, Name, VersionSequence DESC' 
-      });
+      }, contextUser);
       
       if (!result.Success) {
         res.status(500).json({ error: result.ErrorMessage });
@@ -616,6 +651,7 @@ export class ComponentRegistryAPIServer {
         filter += ` AND Version = '${escapedVersion}'`;
       }
       
+      const contextUser = await this.resolveContextUser();
       const rv = new RunView();
       const result = await rv.RunView<MJComponentEntity>({
         EntityName: 'MJ: Components',
@@ -623,7 +659,7 @@ export class ComponentRegistryAPIServer {
         OrderBy: 'VersionSequence DESC',
         MaxRows: 1,
         SkipTotalRowCount: true
-      });
+      }, contextUser);
       
       if (!result.Success || !result.Results?.length) {
         res.status(404).json({ error: 'Component not found' });

@@ -2,7 +2,7 @@ import { Command } from '@oclif/core';
 import { ListInstalledApps } from '@memberjunction/open-app-engine';
 import ora from 'ora-classic';
 import chalk from 'chalk';
-import { BuildContextUser, BuildGitHubOptions } from '../../utils/open-app-context.js';
+import { BuildContextUser, BuildGitHubOptions, CloseConnectionPool } from '../../utils/open-app-context.js';
 import { CheckAppsForUpdates, FormatUpdateCheckReport, type UpdateCheckLine } from '../../utils/update-check.js';
 import { BuildAppVersionLookups } from '../../utils/app-source-lookups.js';
 import { GetValidatedConfig } from '../../config.js';
@@ -54,6 +54,9 @@ export default class AppCheckUpdates extends Command {
       spinner.fail('Failed to check for updates');
       const message = error instanceof Error ? error.message : String(error);
       this.error(message);
+    } finally {
+      spinner.stop();
+      await CloseConnectionPool?.().catch(() => undefined);
     }
   }
 }

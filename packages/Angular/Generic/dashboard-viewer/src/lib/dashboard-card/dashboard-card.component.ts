@@ -46,6 +46,8 @@ export class DashboardCardComponent {
     @Input() CanEdit = false;
     /** Whether the card offers Delete. */
     @Input() CanDelete = false;
+    /** Optional per-user thumbnail data URL overriding `Dashboard.Thumbnail` when present. */
+    @Input() ThumbnailOverride: string | null = null;
 
     /** A click on the card outside its buttons. */
     @Output() CardClick = new EventEmitter<DashboardCardClickEvent>();
@@ -70,6 +72,14 @@ export class DashboardCardComponent {
     /** True for a Config dashboard with no parts. Uses the cached preview, so the JSON is parsed once. */
     public get IsNotSetUp(): boolean {
         return this.Dashboard.Type === 'Config' && this.LayoutPreview === null;
+    }
+
+    /** Effective thumbnail URL: per-user `ThumbnailOverride` first, falling back to `Dashboard.Thumbnail`. */
+    public get EffectiveThumbnail(): string | null {
+        const override = this.ThumbnailOverride?.trim();
+        if (override) return override;
+        const saved = this.Dashboard.Thumbnail?.trim();
+        return saved || null;
     }
 
     /** The name, with the search text marked. */

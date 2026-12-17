@@ -1,6 +1,7 @@
-import { Injectable, NgZone } from '@angular/core';
-import { BehaviorSubject, Observable, Subject, fromEvent } from 'rxjs';
-import { filter, map, shareReplay } from 'rxjs/operators';
+import { Injectable, NgZone, OnDestroy } from '@angular/core';
+import { BehaviorSubject, Observable, Subject } from 'rxjs';
+import { map, shareReplay } from 'rxjs/operators';
+import { UserInfoEngine } from '@memberjunction/core-entities';
 import {
   ConversationNotification,
   NotificationItem,
@@ -13,6 +14,15 @@ import {
   DEFAULT_NOTIFICATION_PREFERENCES
 } from '../models/notification.model';
 
+interface WindowWithWebkitAudio extends Window {
+  webkitAudioContext?: typeof AudioContext;
+}
+
+interface NotificationBroadcastMessage {
+  timestamp: number;
+  state: NotificationState;
+}
+
 /**
  * Service for managing notifications across conversations
  * Provides real-time notification tracking, persistence, and cross-tab synchronization
@@ -20,9 +30,10 @@ import {
 @Injectable({
   providedIn: 'root'
 })
-export class NotificationService {
-  private readonly STORAGE_KEY = 'mj_conversation_notifications';
-  private readonly STORAGE_EVENT_KEY = 'mj_notification_change';
+export class NotificationService implements OnDestroy {
+  private static readonly USER_SETTING_KEY = 'mj.conversations.notifications.v1';
+  private static readonly BROADCAST_CHANNEL_NAME = 'mj-conversation-notifications';
+  private broadcastChannel: BroadcastChannel | null = null;
 
   // Internal state
   private _notifications$ = new BehaviorSubject<Record<string, ConversationNotification>>({});
@@ -85,6 +96,13 @@ export class NotificationService {
   constructor(private ngZone: NgZone) {
     this.loadFromStorage();
     this.setupStorageListener();
+  }
+
+  ngOnDestroy(): void {
+    if (this.broadcastChannel) {
+      this.broadcastChannel.close();
+      this.broadcastChannel = null;
+    }
   }
 
   /**
@@ -552,7 +570,15 @@ export class NotificationService {
     }
 
     // Create and play a subtle notification sound
-    const audioContext = new (window.AudioContext || (window as any).webkitAudioContext)();
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const audioWindow = window as WindowWithWebkitAudio;
+    const AudioCtx = window.AudioContext ?? audioWindow.webkitAudioContext;
+    if (!AudioCtx) {
+      return;
+    }
+    const audioContext = new AudioCtx();
     const oscillator = audioContext.createOscillator();
     const gainNode = audioContext.createGain();
 
@@ -571,21 +597,25 @@ export class NotificationService {
 
   private loadFromStorage(): void {
     try {
-      const stored = localStorage.getItem(this.STORAGE_KEY);
+      const stored = UserInfoEngine.Instance.GetSetting(NotificationService.USER_SETTING_KEY);
       if (stored) {
-        const state: NotificationState = JSON.parse(stored);
-
-        // Restore notifications
-        this._notifications$.next(state.conversations || {});
-
-        // Restore preferences
-        this._preferences$.next({
-          ...DEFAULT_NOTIFICATION_PREFERENCES,
-          ...state.preferences
-        });
+        const state = JSON.parse(stored) as Partial<NotificationState>;
+        this.applyNotificationState(state);
       }
     } catch (error) {
-      console.error('Error loading notification state from storage:', error);
+      console.error('Error loading notification state from UserInfoEngine:', error);
+    }
+  }
+
+  private applyNotificationState(state: Partial<NotificationState>): void {
+    if (state.conversations) {
+      this._notifications$.next(state.conversations);
+    }
+    if (state.preferences) {
+      this._preferences$.next({
+        ...DEFAULT_NOTIFICATION_PREFERENCES,
+        ...state.preferences
+      });
     }
   }
 
@@ -596,37 +626,56 @@ export class NotificationService {
         preferences: this._preferences$.value,
         lastUpdated: new Date()
       };
-      localStorage.setItem(this.STORAGE_KEY, JSON.stringify(state));
+      UserInfoEngine.Instance.SetSettingDebounced(
+        NotificationService.USER_SETTING_KEY,
+        JSON.stringify(state)
+      );
     } catch (error) {
-      console.error('Error saving notification state to storage:', error);
+      console.error('Error saving notification state via UserInfoEngine:', error);
     }
   }
 
   private broadcastChange(): void {
     try {
-      // Broadcast to other tabs via storage event
-      const event = {
+      if (!this.broadcastChannel) {
+        return;
+      }
+      const message: NotificationBroadcastMessage = {
         timestamp: Date.now(),
-        data: this._notifications$.value
+        state: {
+          conversations: this._notifications$.value,
+          preferences: this._preferences$.value,
+          lastUpdated: new Date()
+        }
       };
-      localStorage.setItem(this.STORAGE_EVENT_KEY, JSON.stringify(event));
+      this.broadcastChannel.postMessage(message);
     } catch (error) {
       console.error('Error broadcasting notification change:', error);
     }
   }
 
   private setupStorageListener(): void {
-    // Listen for changes from other tabs
-    this.ngZone.runOutsideAngular(() => {
-      fromEvent<StorageEvent>(window, 'storage')
-        .pipe(
-          filter(event => event.key === this.STORAGE_KEY || event.key === this.STORAGE_EVENT_KEY)
-        )
-        .subscribe(event => {
+    if (typeof BroadcastChannel === 'undefined') {
+      return;
+    }
+    try {
+      this.broadcastChannel = new BroadcastChannel(NotificationService.BROADCAST_CHANNEL_NAME);
+      this.ngZone.runOutsideAngular(() => {
+        if (!this.broadcastChannel) {
+          return;
+        }
+        this.broadcastChannel.onmessage = (event: MessageEvent<NotificationBroadcastMessage>) => {
+          const payload = event.data;
+          if (!payload || !payload.state) {
+            return;
+          }
           this.ngZone.run(() => {
-            this.loadFromStorage();
+            this.applyNotificationState(payload.state);
           });
-        });
-    });
+        };
+      });
+    } catch (error) {
+      console.error('Error initializing notification BroadcastChannel:', error);
+    }
   }
 }

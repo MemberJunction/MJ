@@ -14,16 +14,16 @@ import type {
 } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 
-const DEFAULT_GRAPH_NAME = 'MJ Canon';
-
 /**
  * Server implementation of the `Graph.FindPath` remote operation: the fewest-hop path between two
- * nodes of a semantic graph that the caller may see, through `CanonGraphEngine.FindPathBetween`
- * (the same code the `Find Graph Path` action runs).
+ * nodes of a semantic graph that the caller may see, through `CanonGraphEngine.FindPathAcrossGraphs`
+ * (the same code the `Find Graph Path` action runs). With no `GraphName` every active Canon graph the
+ * caller can read is searched and a name found in more than one comes back `AmbiguousEndpoint` (D52);
+ * there is no default graph. A present-but-blank `GraphName` fails closed with `GraphNotFound`.
  *
- * No `Authorize` override: the operation is read-only, and every node is checked as the caller
- * during the search, so a caller gets only what they could already read. A record the caller cannot
- * see gives the same `NoPath` answer as an unconnected one.
+ * No `Authorize` override: the operation is read-only, and every graph and node is checked as the
+ * caller during the search, so a caller gets only what they could already read. A record the caller
+ * cannot see gives the same `NoPath` answer as an unconnected one.
  */
 @RegisterClass(BaseRemotableOperation, 'Graph.FindPath')
 export class GraphFindPathServerOperation extends GraphFindPathOperation {
@@ -31,8 +31,29 @@ export class GraphFindPathServerOperation extends GraphFindPathOperation {
         if (!HasEndpoint(input?.From) || !HasEndpoint(input?.To)) {
             throw new Error('From and To are required: each is { EntityName, RecordID } or { Concept }.');
         }
-        const graphName = input.GraphName?.trim() || DEFAULT_GRAPH_NAME;
-        const result = await CanonGraphEngine.Instance.FindPathBetween(graphName, input.From, input.To, TraversalOptionsOf(input), user, provider);
+        let requestedGraphs: string[] | undefined;
+        if (input.GraphName !== undefined && input.GraphName !== null) {
+            const trimmedGraphName = input.GraphName.trim();
+            if (trimmedGraphName.length === 0) {
+                return FindPathOutputOf(
+                    {
+                        Status: 'GraphNotFound',
+                        Path: { Found: false, Nodes: [], Edges: [], PathWeight: 0, Message: 'No active graph name was provided.' },
+                        Candidates: [],
+                    },
+                    provider,
+                );
+            }
+            requestedGraphs = [trimmedGraphName];
+        }
+        const result = await CanonGraphEngine.Instance.FindPathAcrossGraphs(
+            requestedGraphs,
+            input.From,
+            input.To,
+            TraversalOptionsOf(input),
+            user,
+            provider,
+        );
         return FindPathOutputOf(result, provider);
     }
 }
@@ -60,15 +81,32 @@ export function TraversalOptionsOf(input: GraphFindPathInput): GraphTraversalOpt
 
 /** The wire form of an engine path result. */
 export function FindPathOutputOf(result: GraphPathRequestResult, provider?: IMetadataProvider): GraphFindPathOutput {
+    if (result.Status === 'InvalidParameter') {
+        throw new Error(result.Path.Message ?? 'Invalid graph path search parameters.');
+    }
+    const wireStatus: GraphFindPathOutput['Status'] =
+        result.Status === 'NodeLimitReached' || result.Status === 'EndpointUnavailable'
+            ? 'NoPath'
+            : result.Status;
     return {
-        Status: result.Status,
+        Status: wireStatus,
         Nodes: result.Path.Nodes.map(nodeOf),
         Edges: result.Path.Edges.map(edgeOf),
         PathWeight: result.Path.PathWeight,
-        PromptText: result.Status === 'Found' || result.Status === 'NoPath' ? GraphEngine.Instance.DescribePathForPrompt(result.Path, provider) : '',
+        PromptText: wireStatus === 'Found' || wireStatus === 'NoPath' ? GraphEngine.Instance.DescribePathForPrompt(result.Path, provider) : '',
         Endpoint: result.Endpoint,
-        Candidates: result.Candidates.map((c) => ({ Name: c.Node.Label, RecordID: c.Node.RecordID, Description: c.Node.Description, Score: c.Score })),
+        Candidates: result.Candidates.map((c) => ({
+            Name: c.Node.Label,
+            RecordID: c.Node.RecordID,
+            ...(c.GraphName ? { GraphName: c.GraphName } : {}),
+            ...(c.GraphID ? { GraphID: c.GraphID } : {}),
+            ...(c.Status ? { Status: c.Status } : {}),
+            Description: c.Node.Description,
+            Score: c.Score,
+        })),
         Message: result.Path.Message,
+        ...(result.Status === 'NodeLimitReached' || result.Path.LimitReached === true ? { LimitReached: true } : {}),
+        ...(result.Status === 'EndpointUnavailable' ? { EndpointUnavailable: true } : {}),
     };
 }
 
@@ -88,7 +126,8 @@ function edgeOf(edge: GraphEdgeView): GraphFindPathEdge {
         Weight: edge.Weight,
         Description: edge.Description,
         Origin: edge.Origin,
-        Status: edge.Status,
+        // Map Provisional edges onto Proposed on the existing wire contract until Wave 5.3 extends GraphFindPathEdge.
+        Status: edge.Status === 'Provisional' ? 'Proposed' : edge.Status,
     };
 }
 

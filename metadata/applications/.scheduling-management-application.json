@@ -3,9 +3,9 @@
     "Name": "Scheduling",
     "Description": "Manage and monitor scheduled jobs and tasks",
     "Icon": "fa-solid fa-calendar-check",
-    "DefaultForNewUser": true,
+    "DefaultForNewUser": false,
     "Color": "#0076b6",
-    "DefaultSequence": 1003,
+    "DefaultSequence": 960,
     "DefaultNavItems": [
       {
         "Label": "Dashboard",
@@ -29,13 +29,56 @@
     ]
   },
   "relatedEntities": {
-    "MJ: Application Entities": []
+    "MJ: Application Entities": [],
+    "MJ: Components": [
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "SchedulingHealthWidget",
+          "Namespace": "MJ/Scheduling",
+          "Version": "1.0.0",
+          "Title": "Scheduling Health",
+          "Description": "Scheduled job health score, active jobs, lock alerts, and recent executions.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "SchedulingHealthWidget",
+          "Icon": "fa-solid fa-calendar-check",
+          "Category": "Operations",
+          "SupportedSurfaces": "home,dashboard,tray",
+          "Specification": {
+            "name": "SchedulingHealthWidget",
+            "namespace": "MJ/Scheduling",
+            "version": "1.0.0",
+            "title": "Scheduling Health",
+            "description": "Scheduled job health score, active jobs, lock alerts, and recent executions.",
+            "type": "widget",
+            "driverClass": "SchedulingHealthWidget",
+            "defaultColSpan": 6,
+            "supportedSurfaces": [
+              "home",
+              "dashboard",
+              "tray"
+            ],
+            "selfHeaded": false
+          }
+        },
+        "primaryKey": {
+          "ID": "C2ABC138-17EE-4E8A-9DAF-41E903BADE9F"
+        },
+        "sync": {
+          "lastModified": "2026-12-02T00:03:07.366Z",
+          "checksum": "80314848731ae56723c9c5652533bc7eb1a0e1e951ca2456fd4733e51be0d059"
+        }
+      }
+    ]
   },
   "primaryKey": {
     "ID": "09CBDAE2-4F2A-4F01-BA8C-C7EB4AFAC36A"
   },
   "sync": {
-    "lastModified": "2026-02-01T14:16:21.877Z",
-    "checksum": "706f12e0e0f06bbdfb6a08220067f9104557ff1f2a273bff1afa2befe48b18e5"
+    "lastModified": "2026-12-10T03:04:58.208Z",
+    "checksum": "79f48816ef8e5bab84d6c37fdd2140e48257cf83df815ffc649ee6d5f8df0631"
   }
 }

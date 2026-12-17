@@ -1,0 +1,168 @@
+[
+  {
+    "fields": {
+      "Name": "Evaluate Canon Metric Triggers",
+      "Description": "Evaluates active MJ: Graph Metric Triggers across one named graph or all active Canon graphs the caller can manage (Wave 8 Slice 8.2 / Decisions A55, A56, A60, A61, S10, S13/S19). Runs each measuring query as RunAsUserID and persists Breached, Recovered, or Error events.",
+      "DriverClass": "Evaluate Canon Metric Triggers",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-bell",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional name or ID of a specific Canon graph to evaluate.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8200001-8B21-4F2B-9C01-000000000011"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.874Z",
+            "checksum": "734e77920e00c28542bd0ff115a262bb7e1b8528a29c0352de27b3bce8b38bd5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TriggerID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional specific MJ: Graph Metric Triggers UUID to evaluate.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8200001-8B21-4F2B-9C01-000000000012"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.887Z",
+            "checksum": "cb72ee6017c49b9482038f6ac0dbaa8b48a75dfb851946a29b25ddc55d539819"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ScheduledJobRunID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Scheduled Job Runs UUID linked onto raised trigger events.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8200001-8B21-4F2B-9C01-000000000013"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.899Z",
+            "checksum": "3fe8f2911385f83dd4608809e69980a7d9341d30e2599b381d28eabc5fbd6f53"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "GraphsEvaluatedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of graphs evaluated.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8200001-8B21-4F2B-9C01-000000000014"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.912Z",
+            "checksum": "fb3fcf80e4f4b1b8b690ba6483c9d69373926c2daf6e6fe667e008fbfcb4adbe"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BreachedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of threshold breach events raised.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8200001-8B21-4F2B-9C01-000000000015"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.924Z",
+            "checksum": "7948528b8d68f02e53ce52fad518ef753f84261dfea4f18b10374bc7589f1003"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecoveredCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of recovery events raised.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8200001-8B21-4F2B-9C01-000000000016"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.939Z",
+            "checksum": "1dfefd887631b7a2a7984b98dc2e0c9257f37b20ee0ba4baa13bcded614aa570"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ErrorCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of error events raised.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8200001-8B21-4F2B-9C01-000000000017"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.951Z",
+            "checksum": "6a769d05c3e884657bdcbd4184edc37c61c82829749e873c282e3de468775520"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ResultsJSON",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON array of EvaluateCanonMetricTriggersResult entries.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F8200001-8B21-4F2B-9C01-000000000018"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.961Z",
+            "checksum": "d936f2ebe8ec34706528fcd7d088b121842e393ff3331e2cc3a0c99c29cb9ea2"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "F8200001-8B21-4F2B-9C01-000000000010"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:46.862Z",
+      "checksum": "5167ea7461ccbd265526045fb4162a6955311b6cd8df49542082fe9c619f2a41"
+    }
+  }
+]

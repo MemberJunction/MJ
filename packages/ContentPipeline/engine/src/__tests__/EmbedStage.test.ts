@@ -8,8 +8,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { StageContext, WorkingRecord, WorkingRecordIdentity } from '@memberjunction/content-pipeline-base';
 import { KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
+import { FileStorageEngine } from '@memberjunction/storage';
 import { AIEmbeddingRunner, type EmbeddingContent, type EmbeddingContentBlock } from '@memberjunction/ai-prompts';
 import * as contentAutotagging from '@memberjunction/content-autotagging';
+import { MAX_INLINE_MEDIA_BYTES } from '../ContentMediaLoader.js';
 import { EmbedContentItemStage, EmbedStage } from '../stages/EmbedStage.js';
 import type { VectorRoute } from '../VectorRouting.js';
 // Importing the barrel fires every stage's @RegisterClass, which is what a host does via
@@ -47,7 +49,7 @@ function chunk(key: string, text: string | null, status?: string): WorkingRecord
 function internals(stage: EmbedStage) {
     return stage as unknown as {
         vectorIdFor(r: WorkingRecord, item: unknown): string;
-        textFor(r: WorkingRecord): string;
+        FormatEmbedText(r: WorkingRecord, itemTitle?: string | null): string;
         BuildVectorMetadata(r: WorkingRecord, route: unknown, tags: string[], context: StageContext): Record<string, unknown>;
         operationFor(r: WorkingRecord): string;
     };
@@ -123,7 +125,7 @@ describe('what Embed writes to the store', () => {
     it('puts the decorator ahead of the text, so a chunk still reads in context', () => {
         const record = chunk('c1', 'the body');
         record.Propose('Decorator', 'From: Quarterly Report', 5, 'Segment');
-        expect(internals(new EmbedStage()).textFor(record)).toBe('From: Quarterly Report\n\nthe body');
+        expect(internals(new EmbedStage()).FormatEmbedText(record)).toBe('From: Quarterly Report\n\nthe body');
     });
 
     it('prepends SegmentTitle and falls back to Transcript when a media chunk has empty Text', async () => {
@@ -134,7 +136,7 @@ describe('what Embed writes to the store', () => {
         record.SetExtension('Pipeline', 'transcript', 'Host: Here is the configuration panel.');
 
         expect((await new EmbedStage().Run(record, contextWith())).Status).toBe('Complete');
-        expect(internals(new EmbedStage()).textFor(record)).toBe(
+        expect(internals(new EmbedStage()).FormatEmbedText(record)).toBe(
             'Source: Demo Video\n\nChapter 2\nHost: Here is the configuration panel.',
         );
     });
@@ -304,12 +306,13 @@ describe('multimodal EmbedStage hooks and mixed-batch routing', () => {
 
         expect(results.every((r) => r.Outcome.Status === 'Complete')).toBe(true);
         expect(runEmbeddingSpy).toHaveBeenCalledTimes(2);
-        expect(runEmbeddingSpy.mock.calls[0][0].Texts).toEqual(['Quarterly membership policy summary.']);
+        // W3: owning item title ('Media Item') is prepended once when not already in decorator/segmentTitle/body
+        expect(runEmbeddingSpy.mock.calls[0][0].Texts).toEqual(['Media Item\nQuarterly membership policy summary.']);
         const sentContents = runEmbeddingSpy.mock.calls[1][0].Contents as EmbeddingContent[];
         expect(sentContents).toHaveLength(2);
-        // Video chunk fuses text + video_url; textless image chunk sends pure image_url block
+        // Video chunk fuses text (with owning item title) + video_url; textless image chunk sends pure image_url block
         expect(sentContents[0]).toEqual([
-            { type: 'text', content: 'Walkthrough of the renewal dashboard' },
+            { type: 'text', content: 'Media Item\nWalkthrough of the renewal dashboard' },
             { type: 'video_url', content: 'AAAA', mimeType: 'video/mp4' },
         ]);
         expect(sentContents[1]).toEqual([
@@ -496,5 +499,436 @@ describe('multimodal EmbedStage hooks and mixed-batch routing', () => {
         expect(errRes.find((r) => r.Key === 'bad-media')?.Outcome.Status).toBe('Retry');
         expect(errRes.find((r) => r.Key === 'good-text')?.Outcome.Status).toBe('Complete');
         expect(upsertSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('allows a hydrated textless image chunk through Run and resolves route.Item.FileID via ContentMediaLoader for AIEmbeddingRunner', async () => {
+        const pngBytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+        const fileID = '11111111-1111-4111-8111-111111111111';
+        const hydratedChunk = chunk('img-hydrated-1', '');
+        hydratedChunk.Propose('Modality', 'image', 6, 'Segment');
+        hydratedChunk.SetExtension('Pipeline', 'contentItemID', 'ITEM-IMG-1');
+
+        // Run permits hydrated non-text chunk through to Finalize so route.Item.FileID can be resolved lazily
+        const runOutcome = await new EmbedStage().Run(hydratedChunk, contextWith());
+        expect(runOutcome.Status).toBe('Complete');
+
+        vi.spyOn(FileStorageEngine.Instance, 'ResolveFileObject').mockResolvedValue({
+            Account: {} as never,
+            ObjectKey: 'canon/diagram.png',
+            Driver: {
+                GetObject: async () => Buffer.from(pngBytes),
+            } as never,
+        });
+        const runEmbeddingSpy = vi.spyOn(AIEmbeddingRunner.prototype, 'RunEmbedding').mockResolvedValue({
+            Success: true,
+            Vectors: [[0.42, 0.58]],
+            PromptRunID: null,
+            TokensUsed: 12,
+            Cost: 0,
+            ErrorMessage: null,
+            ExecutionTimeMs: 2,
+            ModelID: 'MODEL-GEMINI-EMBED-2',
+        });
+        const upsertSpy = vi.spyOn(contentAutotagging, 'UpsertVectorRecords').mockResolvedValue({ success: true } as never);
+
+        const provider = {
+            EntityByName: () => undefined,
+            GetEntityObject: async () => ({
+                ID: fileID,
+                Name: 'diagram.png',
+                ContentType: 'image/png',
+                ProviderID: 'PROV-1',
+                ProviderKey: 'canon/diagram.png',
+                InnerLoad: async () => true,
+            }),
+        };
+        const route: VectorRoute = {
+            GroupKey: 'M1::idx',
+            Directives: undefined,
+            Item: {
+                ID: 'ITEM-IMG-1',
+                FileID: fileID,
+                ContentSourceID: 'S1',
+                ContentSourceTypeID: 'T1',
+                ContentTypeID: 'CT1',
+                Name: 'Escalation Diagram',
+                Description: null,
+                URL: 'https://example.test/diagram.png',
+                GetAll: () => ({ ID: 'ITEM-IMG-1', Name: 'Escalation Diagram' }),
+            } as never,
+            Infrastructure: {
+                embeddingModelID: 'MODEL-GEMINI-EMBED-2',
+                dimensions: 2,
+                indexName: 'canon-idx',
+                vectorDB: { IsReadOnly: false } as never,
+                providerConfig: {} as never,
+            } as never,
+        };
+        const ctx = { ...contextWith(), Provider: provider as never };
+        const stage = new EmbedStage();
+        const embedAndStore = (
+            stage as unknown as {
+                embedAndStore(
+                    group: Array<{ Record: WorkingRecord; Route: VectorRoute }>,
+                    tags: ReadonlyMap<string, string[]>,
+                    context: StageContext,
+                ): Promise<Array<{ Key: string; Outcome: { Status: string } }>>;
+            }
+        ).embedAndStore.bind(stage);
+
+        const results = await embedAndStore([{ Record: hydratedChunk, Route: route }], new Map(), ctx);
+        expect(results).toEqual([{ Key: 'img-hydrated-1', Outcome: expect.objectContaining({ Status: 'Complete' }) }]);
+        expect(runEmbeddingSpy).toHaveBeenCalledTimes(1);
+        expect(runEmbeddingSpy.mock.calls[0][0].Contents).toEqual([
+            [
+                {
+                    type: 'image_url',
+                    content: `data:image/png;base64,${Buffer.from(pngBytes).toString('base64')}`,
+                    mimeType: 'image/png',
+                    fileName: 'diagram.png',
+                    fileSize: pngBytes.byteLength,
+                },
+            ],
+        ]);
+        expect(upsertSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('marks an oversized media FileID (> 20 MiB) as Fatal in EmbedStage without calling AIEmbeddingRunner', async () => {
+        const fileID = '22222222-2222-4222-8222-222222222222';
+        const oversizedChunk = chunk('img-oversized-1', '');
+        oversizedChunk.Propose('Modality', 'image', 6, 'Segment');
+        oversizedChunk.SetExtension('Pipeline', 'contentItemID', 'ITEM-BIG-1');
+
+        vi.spyOn(FileStorageEngine.Instance, 'ResolveFileObject').mockResolvedValue({
+            Account: {} as never,
+            ObjectKey: 'canon/huge.png',
+            Driver: {
+                GetObject: async () => Buffer.alloc(MAX_INLINE_MEDIA_BYTES + 1),
+            } as never,
+        });
+        const runEmbeddingSpy = vi.spyOn(AIEmbeddingRunner.prototype, 'RunEmbedding');
+
+        const provider = {
+            EntityByName: () => undefined,
+            GetEntityObject: async () => ({
+                ID: fileID,
+                Name: 'huge.png',
+                ContentType: 'image/png',
+                ProviderID: 'PROV-1',
+                ProviderKey: 'canon/huge.png',
+                InnerLoad: async () => true,
+            }),
+        };
+        const route: VectorRoute = {
+            GroupKey: 'M1::idx',
+            Directives: undefined,
+            Item: {
+                ID: 'ITEM-BIG-1',
+                FileID: fileID,
+                ContentSourceID: 'S1',
+                ContentSourceTypeID: 'T1',
+                ContentTypeID: 'CT1',
+                Name: 'Huge Image',
+                Description: null,
+                URL: 'https://example.test/huge.png',
+                GetAll: () => ({ ID: 'ITEM-BIG-1', Name: 'Huge Image' }),
+            } as never,
+            Infrastructure: {
+                embeddingModelID: 'M1',
+                dimensions: 2,
+                indexName: 'canon-idx',
+                vectorDB: { IsReadOnly: false } as never,
+                providerConfig: {} as never,
+            } as never,
+        };
+        const ctx = { ...contextWith(), Provider: provider as never };
+        const stage = new EmbedStage();
+        const embedAndStore = (
+            stage as unknown as {
+                embedAndStore(
+                    group: Array<{ Record: WorkingRecord; Route: VectorRoute }>,
+                    tags: ReadonlyMap<string, string[]>,
+                    context: StageContext,
+                ): Promise<Array<{ Key: string; Outcome: { Status: string; Message?: string } }>>;
+            }
+        ).embedAndStore.bind(stage);
+
+        const results = await embedAndStore([{ Record: oversizedChunk, Route: route }], new Map(), ctx);
+        expect(results[0].Outcome.Status).toBe('Failed');
+        expect(results[0].Outcome.Message).toContain('exceeds maximum inline media size');
+        expect(runEmbeddingSpy).not.toHaveBeenCalled();
+    });
+
+    it('W3: deduplicates whole-phrase titles without suppressing short titles inside unrelated words', async () => {
+        const chunkWithDecor = chunk('c-decor', 'Body paragraph.');
+        chunkWithDecor.Propose('Decorator', 'Annual Report 2025 | Finance', 8, 'Extract');
+        const chunkWithSegTitle = chunk('c-seg', 'Body paragraph.');
+        chunkWithSegTitle.SetExtension('Pipeline', 'segmentTitle', 'Annual Report 2025 — Section 1');
+        const shortTitleChunk = chunk('c-short', 'Model details.');
+        shortTitleChunk.Propose('Decorator', 'Email Digest', 8, 'Extract');
+
+        const runEmbeddingSpy = vi.spyOn(AIEmbeddingRunner.prototype, 'RunEmbedding').mockResolvedValue({
+            Success: true,
+            Vectors: [[0.1, 0.2], [0.3, 0.4]],
+            PromptRunID: null,
+            TokensUsed: 10,
+            Cost: 0,
+            ErrorMessage: null,
+            ExecutionTimeMs: 1,
+            ModelID: 'M1',
+        });
+        vi.spyOn(contentAutotagging, 'UpsertVectorRecords').mockResolvedValue({ success: true } as never);
+
+        const stage = new EmbedStage();
+        const route: VectorRoute = {
+            GroupKey: 'M1::idx',
+            Directives: undefined,
+            Item: {
+                ID: 'I-TITLE',
+                ContentSourceID: 'S1',
+                ContentSourceTypeID: 'T1',
+                ContentTypeID: 'CT1',
+                Name: 'Annual Report 2025',
+                Description: null,
+                URL: 'https://example.test/report',
+                GetAll: () => ({ ID: 'I-TITLE', Name: 'Annual Report 2025' }),
+            } as never,
+            Infrastructure: {
+                embeddingModelID: 'M1',
+                dimensions: 2,
+                indexName: 'idx',
+                vectorDB: { IsReadOnly: false } as never,
+                providerConfig: {} as never,
+            } as never,
+        };
+        const ctx = { ...contextWith(), Provider: { EntityByName: () => undefined } as never };
+        const embedAndStore = (
+            stage as unknown as {
+                embedAndStore(
+                    group: Array<{ Record: WorkingRecord; Route: VectorRoute }>,
+                    tags: ReadonlyMap<string, string[]>,
+                    context: StageContext,
+                ): Promise<Array<{ Key: string; Outcome: { Status: string } }>>;
+            }
+        ).embedAndStore.bind(stage);
+
+        await embedAndStore(
+            [
+                { Record: chunkWithDecor, Route: route },
+                { Record: chunkWithSegTitle, Route: route },
+            ],
+            new Map(),
+            ctx,
+        );
+
+        expect(runEmbeddingSpy.mock.calls[0][0].Texts).toEqual([
+            'Annual Report 2025 | Finance\n\nBody paragraph.',
+            'Annual Report 2025 — Section 1\nBody paragraph.',
+        ]);
+
+        // Short title "AI" must NOT be suppressed just because Decorator contains "Email"
+        const formatted = (
+            stage as unknown as { FormatEmbedText(rec: WorkingRecord, itemTitle?: string | null): string }
+        ).FormatEmbedText(shortTitleChunk, 'AI');
+        expect(formatted).toBe('Email Digest\n\nAI\nModel details.');
+    });
+
+    it('W1: slices timed video chunks from a single temp file, clamps inline cap to 20 MiB, cleans up temp files, and falls back to text on text-only models', async () => {
+        const videoChunk1 = chunk('vid-1', 'Opening minute');
+        videoChunk1.Propose('Modality', 'video', 8, 'Segment');
+        videoChunk1.SetExtension('Pipeline', 'contentItemID', 'ITEM-VID');
+        videoChunk1.SetExtension('Pipeline', 'startMs', 0);
+        videoChunk1.SetExtension('Pipeline', 'endMs', 60_000);
+
+        const videoChunk2 = chunk('vid-2', 'Second minute');
+        videoChunk2.Propose('Modality', 'video', 8, 'Segment');
+        videoChunk2.SetExtension('Pipeline', 'contentItemID', 'ITEM-VID');
+        videoChunk2.SetExtension('Pipeline', 'startMs', 60_000);
+        videoChunk2.SetExtension('Pipeline', 'endMs', 120_000);
+
+        let cleanedUp = 0;
+        let downloadCalls = 0;
+        const sliceCalls: Array<{ FilePath: string; StartMs: number; EndMs: number; MaxBytes: number }> = [];
+        let allowVideo = true;
+
+        class TestClipEmbedStage extends EmbedStage {
+            protected override async ResolveModelCapabilities() {
+                return {
+                    SupportedMimeTypes: allowVideo ? ['video/mp4', 'audio/mpeg'] : [],
+                    MaxFileSize: 100 * 1024 * 1024, // 100 MiB driver metadata with HasFileAPI: false -> must clamp to 20 MiB
+                    MaxFilesPerRequest: 1,
+                    HasFileAPI: false,
+                    MaxVideoDurationSeconds: 120,
+                };
+            }
+            protected override async DownloadMediaTempFile() {
+                downloadCalls++;
+                return {
+                    FilePath: '/tmp/fake-demo.mp4',
+                    MimeType: 'video/mp4',
+                    FileName: 'demo.mp4',
+                    Cleanup: async () => {
+                        cleanedUp++;
+                    },
+                };
+            }
+            protected override async SliceMediaFile(filePath: string, startMs: number, endMs: number, _mimeType: string, maxBytes: number) {
+                sliceCalls.push({ FilePath: filePath, StartMs: startMs, EndMs: endMs, MaxBytes: maxBytes });
+                return { Bytes: new Uint8Array([9, 8, 7]), MimeType: 'video/mp4' };
+            }
+        }
+
+        const route: VectorRoute = {
+            GroupKey: 'M1::idx',
+            Directives: undefined,
+            Item: {
+                ID: 'ITEM-VID',
+                FileID: 'FILE-VID-1',
+                ContentSourceID: 'S1',
+                ContentSourceTypeID: 'T1',
+                ContentTypeID: 'CT1',
+                Name: 'Product Demo',
+                Description: null,
+                URL: 'https://example.test/demo.mp4',
+                GetAll: () => ({ ID: 'ITEM-VID', Name: 'Product Demo' }),
+            } as never,
+            Infrastructure: {
+                embeddingModelID: 'M1',
+                dimensions: 2,
+                indexName: 'idx',
+                vectorDB: { IsReadOnly: false } as never,
+                providerConfig: {} as never,
+            } as never,
+        };
+        const ctx = { ...contextWith(), Provider: { EntityByName: () => undefined } as never };
+
+        const runEmbeddingSpy = vi.spyOn(AIEmbeddingRunner.prototype, 'RunEmbedding').mockImplementation(async (params) => ({
+            Success: true,
+            Vectors: (params.Texts ?? params.Contents ?? []).map(() => [0.5, 0.5]),
+            PromptRunID: null,
+            TokensUsed: 10,
+            Cost: 0,
+            ErrorMessage: null,
+            ExecutionTimeMs: 1,
+            ModelID: 'M1',
+        }));
+        vi.spyOn(contentAutotagging, 'UpsertVectorRecords').mockResolvedValue({ success: true } as never);
+        vi.spyOn(contentAutotagging, 'LoadContentItemTags').mockResolvedValue(new Map());
+
+        const stage = new TestClipEmbedStage();
+        vi.spyOn(stage as unknown as { RouteRecords: () => Promise<Map<string, VectorRoute>> }, 'RouteRecords').mockResolvedValue(
+            new Map([
+                [videoChunk1.Identity.Key, route],
+                [videoChunk2.Identity.Key, route],
+            ]),
+        );
+
+        // Case 1: multimodal model -> slices both clips from on-disk path with 20 MiB inline clamp
+        const multimodalOutcomes = await stage.Finalize([videoChunk1, videoChunk2], ctx);
+        expect(multimodalOutcomes.every((o) => o.Outcome.Status === 'Complete')).toBe(true);
+        expect(sliceCalls).toEqual([
+            { FilePath: '/tmp/fake-demo.mp4', StartMs: 0, EndMs: 60_000, MaxBytes: 20 * 1024 * 1024 },
+            { FilePath: '/tmp/fake-demo.mp4', StartMs: 60_000, EndMs: 120_000, MaxBytes: 20 * 1024 * 1024 },
+        ]);
+        expect(runEmbeddingSpy.mock.calls[0][0].Contents).toHaveLength(2);
+
+        // Case 2: text-only model -> falls back cleanly to Texts even for explicit embedContent blocks
+        allowVideo = false;
+        runEmbeddingSpy.mockClear();
+        const explicitVideoChunk = chunk('vid-explicit', 'Explicit video transcript');
+        explicitVideoChunk.Propose('Modality', 'video', 8, 'Segment');
+        explicitVideoChunk.SetExtension('Pipeline', 'embedContent', [
+            { type: 'video_url', content: 'AAAA', mimeType: 'video/mp4' },
+        ]);
+        vi.spyOn(stage as unknown as { RouteRecords: () => Promise<Map<string, VectorRoute>> }, 'RouteRecords').mockResolvedValue(
+            new Map([[explicitVideoChunk.Identity.Key, route]]),
+        );
+        const fallbackOutcomes = await stage.Finalize([explicitVideoChunk], ctx);
+        expect(fallbackOutcomes[0].Outcome.Status).toBe('Complete');
+        expect(runEmbeddingSpy.mock.calls[0][0].Texts).toEqual(['Product Demo\nExplicit video transcript']);
+        expect(runEmbeddingSpy.mock.calls[0][0].Contents).toBeUndefined();
+        expect(downloadCalls).toBe(1);
+        expect(cleanedUp).toBe(1); // base EmbedStage caches and cleans up temp files even when subclass overrides DownloadMediaTempFile
+    });
+
+    it('gates explicit embedContent/mediaBlocks on text-only models even when Modality is text or unset, and caches ResolveModelCapabilities per Finalize', async () => {
+        let capsCalls = 0;
+        class TextOnlyEmbedStage extends EmbedStage {
+            protected override async ResolveModelCapabilities() {
+                capsCalls++;
+                return {
+                    SupportedMimeTypes: [],
+                    MaxFileSize: 0,
+                    MaxFilesPerRequest: 1,
+                    HasFileAPI: false,
+                };
+            }
+        }
+
+        const route: VectorRoute = {
+            GroupKey: 'M-TXT::idx',
+            Directives: undefined,
+            Item: {
+                ID: 'I-TXT',
+                ContentSourceID: 'S1',
+                ContentSourceTypeID: 'T1',
+                ContentTypeID: 'CT1',
+                Name: 'Report',
+                Description: null,
+                URL: 'https://example.test/report',
+                GetAll: () => ({ ID: 'I-TXT', Name: 'Report' }),
+            } as never,
+            Infrastructure: {
+                embeddingModelID: 'M-TXT',
+                dimensions: 2,
+                indexName: 'idx',
+                vectorDB: { IsReadOnly: false } as never,
+                providerConfig: {} as never,
+            } as never,
+        };
+        const ctx = { ...contextWith(), Provider: { EntityByName: () => undefined } as never };
+
+        const runEmbeddingSpy = vi.spyOn(AIEmbeddingRunner.prototype, 'RunEmbedding').mockImplementation(async (params) => ({
+            Success: true,
+            Vectors: (params.Texts ?? params.Contents ?? []).map(() => [0.2, 0.8]),
+            PromptRunID: null,
+            TokensUsed: 5,
+            Cost: 0,
+            ErrorMessage: null,
+            ExecutionTimeMs: 1,
+            ModelID: 'M-TXT',
+        }));
+        vi.spyOn(contentAutotagging, 'UpsertVectorRecords').mockResolvedValue({ success: true } as never);
+        vi.spyOn(contentAutotagging, 'LoadContentItemTags').mockResolvedValue(new Map());
+
+        // Chunk 1: Modality is 'text' (or unset), but has explicit image embedContent + fallback text
+        const textWithImage = chunk('c-mixed', 'Caption text');
+        textWithImage.Propose('Modality', 'text', 8, 'Segment');
+        textWithImage.SetExtension('Pipeline', 'embedContent', [
+            { type: 'image_url', content: 'AAAA', mimeType: 'image/png' },
+        ]);
+
+        // Chunk 2: Modality unset (null), has mediaBlocks and NO text -> skipped cleanly on text-only model without sending unsupported blocks
+        const textlessImage = chunk('c-textless', '');
+        textlessImage.SetExtension('Pipeline', 'mediaBlocks', [
+            { Kind: 'image', MimeType: 'image/png', Bytes: new Uint8Array([1, 2, 3]) },
+        ]);
+
+        const stage = new TextOnlyEmbedStage();
+        vi.spyOn(stage as unknown as { RouteRecords: () => Promise<Map<string, VectorRoute>> }, 'RouteRecords').mockResolvedValue(
+            new Map([
+                [textWithImage.Identity.Key, route],
+                [textlessImage.Identity.Key, route],
+            ]),
+        );
+
+        const outcomes = await stage.Finalize([textWithImage, textlessImage], ctx);
+        expect(outcomes.find((o) => o.Key === 'c-mixed')?.Outcome.Status).toBe('Complete');
+        expect(outcomes.find((o) => o.Key === 'c-textless')?.Outcome.Status).toBe('Skipped');
+        expect(runEmbeddingSpy).toHaveBeenCalledTimes(1);
+        expect(runEmbeddingSpy.mock.calls[0][0].Texts).toEqual(['Report\nCaption text']);
+        expect(runEmbeddingSpy.mock.calls[0][0].Contents).toBeUndefined();
+        // Per-Finalize model capability cache: resolved only once for both chunks on M-TXT
+        expect(capsCalls).toBe(1);
     });
 });

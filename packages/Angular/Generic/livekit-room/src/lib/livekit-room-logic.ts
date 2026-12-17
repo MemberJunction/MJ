@@ -7,7 +7,12 @@
  * @module @memberjunction/ng-livekit-room
  */
 
-import type { LiveKitParticipantView, LiveKitRoomState } from '@memberjunction/livekit-room-core';
+import {
+  ReadAgentStateAttribute,
+  type LiveKitAgentState,
+  type LiveKitParticipantView,
+  type LiveKitRoomState,
+} from '@memberjunction/livekit-room-core';
 import type { LiveKitAgentVisualState } from './components/livekit-agent-state.component';
 
 /**
@@ -129,13 +134,27 @@ export function selectSplitSpeaker(state: LiveKitRoomState): LiveKitParticipantV
   return SelectSplitSpeaker(state);
 }
 
+/** Maps canonical {@link LiveKitAgentState} (including `'initializing'`) to visual {@link LiveKitAgentVisualState}. */
+export function MapAgentStateToVisual(state: LiveKitAgentState): LiveKitAgentVisualState {
+  return state === 'initializing' ? 'idle' : state;
+}
+
 /**
- * Derives the agent's visual state: an explicit data-channel signal wins; otherwise it's inferred from
- * speaking activity (agent speaking → speaking, local speaking → listening, else idle).
+ * Derives the agent's visual state: an explicit data-channel signal wins, then a canonical `lk.agent.state`
+ * participant attribute on a remote agent, otherwise speaking-activity heuristics (agent speaking → speaking,
+ * local speaking → listening, else idle).
  */
 export function DeriveAgentState(state: LiveKitRoomState, signal: LiveKitAgentVisualState | null): LiveKitAgentVisualState {
   if (signal) {
     return signal;
+  }
+  for (const participant of state.Remote) {
+    if (participant.Role === 'agent') {
+      const attrState = ReadAgentStateAttribute(participant.Attributes);
+      if (attrState !== null) {
+        return MapAgentStateToVisual(attrState);
+      }
+    }
   }
   // Any agent speaking (multi-agent room) → speaking; not just the first-joined agent.
   if (state.Remote.some((p) => p.Role === 'agent' && p.IsSpeaking)) {

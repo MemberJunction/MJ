@@ -1,6 +1,6 @@
 ```ts
 interface WhileOperation {
-    condition: string;  // Boolean expression evaluated before each iteration
+    condition: string;  // Boolean expression evaluated before each iteration (reads `payload.*` and `scratchpad.*`)
     itemVariable?: string;  // Variable name for attempt context (default: "attempt")
     maxIterations?: number;  // Maximum iterations. `undefined` takes the default (100); any other value is the limit,
     continueOnError?: boolean;  // Continue processing if an iteration fails (default: false)

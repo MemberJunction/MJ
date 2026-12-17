@@ -14,7 +14,7 @@
         {
           "type": "aggregates-cache",
           "config": {
-            "entityName": "MJ: User Settings"
+            "entityName": "MJ: Roles"
           }
         }
       ]
@@ -25,7 +25,7 @@
     "ID": "B6BB8D80-80EF-4EF3-AAE2-14E6B2EAC4F0"
   },
   "sync": {
-    "lastModified": "2026-08-08T01:12:43.750Z",
-    "checksum": "7617fa35e10d74bd30722f510e569db11deb513f3e78c82263e78184a9aca8a1"
+    "lastModified": "2026-12-07T19:59:07.889Z",
+    "checksum": "dfb2808cd406f4e47792a04d6ec645e6138b2fb867dbdb60e6dcf35ee3b6119c"
   }
 }

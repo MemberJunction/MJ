@@ -23,11 +23,27 @@
  * @module @memberjunction/search-engine
  */
 
+import type { UserInfo } from '@memberjunction/core';
 import type { DimensionExplanation, SearchContext } from './search.types';
 import type { SearchScopePermissionLevel, SearchScopePermissionSource } from '../permissions/SearchScopePermissionResolver';
 
 /** Which kind of retrieval lane a {@link LaneExplanation} describes. */
-export type LaneKind = 'ExternalIndex' | 'Entity' | 'StorageAccount';
+export type LaneKind = 'ExternalIndex' | 'Entity' | 'StorageAccount' | 'Graph';
+
+/**
+ * A semantic graph trained by a content source that populates one of this scope's vector indexes
+ * (U4 / F10). Advisory: the graph is NOT searched unless explicitly bound via `MJ: Search Scope Graphs`
+ * (or legacy `ScopeConfig.graphNames` fallback). Filtered to graphs the caller is allowed to read.
+ */
+export interface IndexBackedGraphExplanation {
+    VectorIndexID: string;
+    VectorIndexName: string | null;
+    ContentSourceID: string;
+    ContentSourceName: string;
+    GraphID: string;
+    GraphName: string;
+    AlreadyBoundInScope: boolean;
+}
 
 /**
  * What happened to one retrieval lane.
@@ -132,6 +148,12 @@ export interface ScopeExplanation {
     Unbounded: boolean;
     /** The effective context after resolution — what the lane templates were rendered against. */
     ResolvedContext?: SearchContext;
+    /**
+     * Semantic graphs fed by content sources behind this scope's vector indexes (U4 / F10),
+     * filtered to graphs the caller may read. Advisory only — graphs are searched only when
+     * bound via `MJ: Search Scope Graphs` (D8).
+     */
+    IndexBackedGraphs?: IndexBackedGraphExplanation[];
 }
 
 /** Input to {@link ScopeExplanation}-producing dry runs. */
@@ -148,6 +170,8 @@ export interface ExplainScopeInput {
     AIAgentID?: string | null;
     /** Skill principal, if a skill would be active. */
     AISkillID?: string | null;
+    /** Optional additional audience readers (e.g. a shared conversation's participants) used to intersect graph visibility in dry-run explanations (Finding 411). */
+    AudienceReaders?: readonly UserInfo[];
 }
 
 /**
@@ -167,6 +191,13 @@ export function SummarizeExplanation(explanation: ScopeExplanation): string[] {
         lines.push(`  Reachable: ${explanation.Reachable ? 'YES' : 'NO'} — ${describeEntitlement(ent)}`);
         if (ent) lines.push(`  Why: ${ent.Reason}`);
         lines.push(...summarizeDimensions(explanation.Dimensions), ...summarizeLanes(explanation));
+        if (explanation.IndexBackedGraphs && explanation.IndexBackedGraphs.length > 0) {
+            lines.push('  Index-backed graphs (from content sources feeding scope vector indexes):');
+            for (const g of explanation.IndexBackedGraphs) {
+                const status = g.AlreadyBoundInScope ? 'bound' : 'not bound in scope';
+                lines.push(`    - ${g.GraphName} (${g.GraphID}) via source "${g.ContentSourceName}" -> index "${g.VectorIndexName ?? g.VectorIndexID}" [${status}]`);
+            }
+        }
     }
     for (const d of explanation.Diagnostics) lines.push(`  note: ${d}`);
     return lines;

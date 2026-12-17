@@ -6,19 +6,21 @@
  */
 
 import { WellKnownField, WorkingRecordEntity } from '@memberjunction/content-pipeline-base';
+import type { LookupEntityName } from './LookupNames.js';
 
 /** How one well-known field maps onto a column. */
 export interface FieldMapping {
     Column: string;
     /**
      * `Lookup`: the column is a foreign key but the working record carries the related row's name (a stage
-     * sees `'html'`, not a GUID). It hydrates from the view's name column and commits by name lookup.
+     * sees `'html'`, not a GUID). It hydrates from the view's name column, or from the ID when the view has no
+     * name column (an IS-A extension's), and commits by name lookup (`LookupNames`).
      */
     Kind: 'Text' | 'Date' | 'Lookup';
     /** For `Lookup`: the view's denormalized name column. */
     ReadColumn?: string;
     /** For `Lookup`: the entity the name resolves against. */
-    LookupEntity?: 'MJ: Content File Types' | 'MJ: Content Types';
+    LookupEntity?: LookupEntityName;
 }
 
 /** The field map for one entity. A field absent here does not persist on it. */
@@ -58,11 +60,23 @@ export function GetEntityFieldMap(entity: WorkingRecordEntity): EntityFieldMap {
 const StatusFields: Record<WorkingRecordEntity, readonly string[]> = {
     'Content Item': ['ExtractionStatus', 'TaggingStatus', 'SegmentationStatus', 'EmbeddingStatus'],
     'Content Source': [],
-    'Content Item Chunk': ['TaggingStatus', 'EmbeddingStatus'],
+    'Content Item Chunk': ['TaggingStatus', 'EmbeddingStatus', 'SummaryStatus'],
 };
+
+/**
+ * Status columns belonging to opt-in stages. `null` means the stage was not requested for the
+ * record, so downstream resets and completion signals leave `null` untouched instead of queuing
+ * or marking the stage `Skipped`.
+ */
+const OPTIONAL_STATUS_FIELDS: ReadonlySet<string> = new Set(['SummaryStatus']);
 
 export function GetStatusFields(entity: WorkingRecordEntity): readonly string[] {
     return StatusFields[entity];
+}
+
+/** True when `statusField` belongs to an opt-in stage whose `null` value means "not opted in". */
+export function IsOptionalStatusField(statusField: string): boolean {
+    return OPTIONAL_STATUS_FIELDS.has(statusField);
 }
 
 /** The entities the pipeline operates on — all MJ core entities with a single-column `ID` key. */

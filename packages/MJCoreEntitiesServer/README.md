@@ -145,6 +145,14 @@ the backing `MJ: Templates` + `MJ: Template Contents` records and stamps `Templa
 document — a duplicate-detection or search document — can be authored (and shipped as metadata with
 `@file:`) without hand-building its template.
 
+### MJUserViewEntityServer
+
+Extends `MJUserViewEntityExtended` for `MJ: User Views` with server-side Smart Filter prompt generation and per-user field-level security (FLS) schema filtering:
+
+- **Acting-User Resolution**: Resolves the acting user via `ContextCurrentUser ?? md.CurrentUser` across `BuildTemplateData` and `BuildRelatedViewsDescription`.
+- **FLS-Safe Root Schema**: Filters out fields returned by `entityInfo.GetDeniedReadFields(user)` when assembling `fieldsDescription` without mutating `EntityInfo.Fields`, and includes pinned `AlternateBaseView` context only when `IsUsable` is true.
+- **Related & List Entity Gating**: Suppresses foreign-key annotations (`fkey to ...`), related-entity view blocks, and `MJ: Lists` / `MJ: List Details` schema metadata whenever the acting user lacks `CanRead` on the target entity or has zero readable fields.
+
 ## Architecture
 
 ### Entity Registration
@@ -524,6 +532,19 @@ When contributing new server-side entities:
 3. Include comprehensive tests
 4. Ensure no client-side dependencies
 5. Update this README with new entities
+
+### Action Code Approval Enforcement (`MJActionEntityServer`)
+
+For both `'Generated'` and `'Runtime'` actions (`MJ: Actions`), `MJActionEntityServer.Save()` enforces server-side approval governance:
+- Brand-new code-bearing actions (`!IsSaved`, including `CodeLocked = true` Generated actions or Runtime actions created with `Code` pre-populated) are always forced to `CodeApprovalStatus = 'Pending'` with null approval metadata so initial creation cannot self-approve in the same save.
+- Transitioning an existing saved action's `CodeApprovalStatus` to `'Approved'` without editing `Code` or `UserPrompt` requires `ContextCurrentUser` and populates `CodeApprovedByUserID` and `CodeApprovedAt` server-side (ignoring client-supplied stamp values).
+- Any edit to `Code`, `UserPrompt`, or `Type` (into `'Generated'`/`'Runtime'`), or automated code regeneration, forces `CodeApprovalStatus = 'Pending'` and clears `CodeApprovedByUserID` and `CodeApprovedAt`, taking precedence over a simultaneous `'Approved'` transition in the same save.
+
+### Graph Concept Governance & Evidence Retraction (`MJGraphConceptEntityServer`)
+
+`MJGraphConceptEntityServer` enforces default-deny field governance and provenance-aware deletion on `MJ: Graph Concepts`:
+- **Inverted Field Governance (`IsGovernedConceptFieldName` / `HasGovernedConceptFieldChanges`)**: On saved `Approved`, `Deprecated`, or `Provisional` concepts, every dirty updatable column (and `'Use'` transaction variable) except `Status` and `__mj*` system audit columns requires `Graph: Approve Edges`. Any newly added business column is automatically governed without maintaining an allowlist.
+- **Pipeline Evidence Retraction (`CheckDeleteRefusal` / `Delete`)**: Deleting `Approved`, `Deprecated`, or `Provisional` concepts requires `Graph: Approve Edges`, except pipeline-originated (`Origin === 'Inferred'`, non-`Deprecated`) concepts deleted inside `GRAPH_PIPELINE_EVIDENCE_RETRACTION_OPERATION`. Persisted `Status` and `Origin` (`OldValue`) are checked so in-memory tampering cannot bypass governance.
 
 ## License
 

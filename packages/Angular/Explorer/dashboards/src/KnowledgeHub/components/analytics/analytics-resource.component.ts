@@ -455,10 +455,50 @@ export class AnalyticsResourceComponent extends BaseResourceComponent implements
     async ngAfterViewInit(): Promise<void> {
         await UserInfoEngine.Instance.Config(false);
         this.loadAnalyticsPreferences();
+        this.applyQueryParams(this.GetQueryParams());
         this.loadAllData();
         this.emitAgentContext();
         this.registerAgentTools();
         this.NotifyLoadComplete();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        const tab = params['tab'];
+        if (tab && IsValidAnalyticsTab(tab) && tab !== this.ActiveTab) {
+            this.ActiveTab = tab;
+            this.CloseDrillDown();
+        }
+        if (params['range'] && params['range'] !== this.ActiveDateRange) {
+            this.ActiveDateRange = params['range'];
+            this.rebuildAllAggregations();
+        }
+        if (typeof params['entity'] === 'string' && params['entity'] !== this.EntityFilter) {
+            this.EntityFilter = params['entity'] || 'All Entities';
+            this.rebuildAllAggregations();
+        }
+        this.emitAgentContext();
+        this.cdr.detectChanges();
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        const tab = params['tab'];
+        if (tab && IsValidAnalyticsTab(tab)) {
+            this.ActiveTab = tab;
+        }
+        if (params['range']) {
+            this.ActiveDateRange = params['range'];
+        }
+        if (typeof params['entity'] === 'string' && params['entity']) {
+            this.EntityFilter = params['entity'];
+        }
+    }
+
+    private syncQueryParams(): void {
+        this.UpdateQueryParams({
+            tab: this.ActiveTab !== 'overview' ? this.ActiveTab : null,
+            range: this.ActiveDateRange !== '30D' ? this.ActiveDateRange : null,
+            entity: this.EntityFilter !== 'All Entities' ? this.EntityFilter : null,
+        });
     }
 
     /**
@@ -720,6 +760,7 @@ export class AnalyticsResourceComponent extends BaseResourceComponent implements
         this.ActiveTab = tabId;
         this.CloseDrillDown();
         this.persistAnalyticsPreferences();
+        this.syncQueryParams();
         this.emitAgentContext();
         this.cdr.detectChanges();
     }
@@ -729,6 +770,7 @@ export class AnalyticsResourceComponent extends BaseResourceComponent implements
         this.CloseDrillDown();
         this.rebuildAllAggregations();
         this.persistAnalyticsPreferences();
+        this.syncQueryParams();
         this.emitAgentContext();
         this.cdr.detectChanges();
     }
@@ -738,6 +780,7 @@ export class AnalyticsResourceComponent extends BaseResourceComponent implements
         this.CloseDrillDown();
         this.rebuildAllAggregations();
         this.persistAnalyticsPreferences();
+        this.syncQueryParams();
         this.emitAgentContext();
         this.cdr.detectChanges();
     }

@@ -1,0 +1,51 @@
+.filter-builder-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 220px;
+  max-height: 62vh;
+  overflow: auto;
+  color: var(--mj-text-primary);
+}
+
+.filter-builder-ai-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+  border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 28%, var(--mj-border-default));
+}
+
+.filter-builder-ai-banner-content {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.filter-builder-ai-banner-icon {
+  color: var(--mj-brand-primary);
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.filter-builder-ai-banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.filter-builder-ai-banner-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--mj-text-primary);
+}
+
+.filter-builder-ai-banner-note {
+  font-size: 12px;
+  color: var(--mj-text-secondary);
+}

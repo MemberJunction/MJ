@@ -367,8 +367,17 @@ Uses are counted in holes (and their filter arguments), `{% if %}` / `{% elif %}
 - Any use in an inline if is conditional: its condition (a `Condition` use) and its branches. A parameter used in an
   inline if is required only when it is also used unconditionally elsewhere.
 - A `{% for %}` body is **not** conditional. A loop at the top level makes its iterable required.
-- `default(…)` makes only the hole it sits in optional. Only a hole has filters, so a use in a `{% set %}` value or a
-  composition argument outside every `{% if %}` is required.
+- `default(…)` makes only the hole it sits in optional, or the composition argument it wraps
+  (`Child(X=X | default('ARP'))`). A use in a `{% set %}` value outside every `{% if %}` is required.
+- A composition argument that is the parameter itself (`Child(X=X)`) passes nothing when the parameter has no value,
+  so it does not make the parameter required on its own: the parameter is required exactly when the composed query's
+  parameter is. `Parameters()` reads only this template, so it reports such a parameter as optional and lists the
+  composed parameters in `ForwardedTo`; saving the query resolves them against the composed queries' stored parameter
+  rows, and the stored `IsRequired` is the result. A chain of pass-throughs resolves one level at a time, because
+  each composed query's row was set the same way when it was saved. A composed query that cannot be read leaves the
+  parameter optional, with a note in the extraction message.
+- Any other composition argument that reads the parameter (`Lo=Floor + 4`) always passes a value, so it makes the
+  parameter required like a hole does.
 
 | Template | Region | Search |
 |---|---|---|
@@ -912,8 +921,8 @@ token, `if` / `elif`, a `for` loop with `loop.first`, and whitespace control.
 
 | Name | InferredType | IsRequired | DefaultValue | Filters | Why |
 |---|---|---|---|---|---|
-| `Year` | number | true | null | `sqlNumber` | Used outside every `if` (the `set`, the composition argument, a hole). |
-| `Region` | string | true | null | `sqlString` | Used outside every `if`. |
+| `Year` | number | true | null | `sqlNumber` | Used outside every `if` (the `set`, the arithmetic composition argument, a hole). |
+| `Region` | string | true | null | `sqlString` | Used outside every `if` (a hole; the pass-through alone would leave it to `Regional Targets`). |
 | `StartDate` | date | false | `'2020-01-01'` | `default`, `sqlDate` | Its only use has `default`. |
 | `Statuses` | array | false | null | `sqlIn` | Used only in an `if` condition and body. |
 | `Search` | string | false | null | `sqlLikeContains` | Only inside an `if`. |

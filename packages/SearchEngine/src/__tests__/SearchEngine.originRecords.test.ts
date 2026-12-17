@@ -226,14 +226,14 @@ describe('SearchEngine.VerifyOriginRecords (origin-record gate)', () => {
         expect(out.map(r => r.RecordID)).toEqual([chunkA]);
     });
 
-    it('verifies the origin with the origin entity\'s own row filter, in one RunViews batch with one view per origin entity', async () => {
+    it('verifies the origin as the acting user (so RunViews enforces the origin entity\'s own rewritten RLS without duplicating raw RLS into ExtraFilter), in one RunViews batch with one view per origin entity', async () => {
         serve(chainDb([fileA, fileB]));
         await engine.TestFilterByPermissions([makeResult(chunkA, CHUNKS), makeResult(chunkB, CHUNKS)], user);
         const fileCalls = runViewCallsFor(FILES);
         expect(fileCalls).toHaveLength(1);
-        expect(fileCalls[0].ExtraFilter).toContain(`ID IN ('${fileA}','${fileB}')`);
-        expect(fileCalls[0].ExtraFilter).toContain('ID IN (SELECT ...)');
+        expect(fileCalls[0].ExtraFilter).toBe(`ID IN ('${fileA}','${fileB}')`);
         expect(mockRunViewsFn).toHaveBeenCalledTimes(1);
+        expect(mockRunViewsFn).toHaveBeenCalledWith(expect.anything(), user);
     });
 
     it('caps every lookup at the number of ids it asks for, so UserViewMaxRows cannot truncate it', async () => {

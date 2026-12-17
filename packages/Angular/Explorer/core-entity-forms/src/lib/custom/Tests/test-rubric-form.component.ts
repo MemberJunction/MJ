@@ -12,7 +12,7 @@ import { MJTestRubricFormComponent } from '../../generated/Entities/MJTestRubric
     <div class="rubric-form">
       <div class="rubric-header">
         <h2><i class="fas fa-clipboard-list"></i> {{ record.Name || 'Test Rubric' }}</h2>
-        <span class="status-badge" [style.background-color]="record.Status === 'Active' ? 'var(--mj-status-success)' : 'var(--mj-text-disabled)'">
+        <span class="status-badge" [class.status-badge--active]="record.Status === 'Active'">
           {{ record.Status }}
         </span>
       </div>
@@ -47,7 +47,8 @@ import { MJTestRubricFormComponent } from '../../generated/Entities/MJTestRubric
     .rubric-form { padding: 20px; }
     .rubric-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; }
     .rubric-header h2 { margin: 0; font-size: 20px; display: flex; align-items: center; gap: 12px; }
-    .status-badge { padding: 4px 12px; border-radius: 12px; color: var(--mj-text-inverse); font-size: 12px; font-weight: 600; }
+    .status-badge { padding: 4px 12px; border-radius: 12px; background: var(--mj-bg-surface-sunken); color: var(--mj-text-secondary); font-size: 12px; font-weight: 600; }
+    .status-badge--active { background: var(--mj-status-success); color: var(--mj-status-on-success); }
     .rubric-content { background: var(--mj-bg-surface); padding: 24px; border-radius: 8px; }
     .field-group { margin-bottom: 20px; }
     .field-group label { display: block; margin-bottom: 8px; font-weight: 600; color: var(--mj-text-primary); }

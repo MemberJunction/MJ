@@ -970,6 +970,21 @@ export abstract class FileStorageBase implements StorageObjectKeyNormalizer {
   }
 
   /**
+   * The physical key this driver reads and writes `objectName` under in its bucket or container: the name with any
+   * root or prefix the driver adds. Code that has a third party write an object this driver must later read (a media
+   * server uploading a recording) writes it here, so both sides mean the same object.
+   *
+   * The default is the name unchanged, right for every driver that adds no root of its own. A driver with a key prefix
+   * (S3) overrides it.
+   *
+   * @param objectName - An object name as callers of this driver spell it
+   * @returns The key in the bucket or container
+   */
+  public GetStorageKey(objectName: string): string {
+    return objectName;
+  }
+
+  /**
    * Initialize storage provider with optional configuration.
    *
    * ## Standard Usage Pattern

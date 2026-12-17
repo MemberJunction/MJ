@@ -45,7 +45,8 @@ function sqlHelpers(ctx: IntegrationCheckContext) {
     // replaces fails on PostgreSQL with `function sysdatetimeoffset() does not exist`, which took
     // out this bundle's fixture setup before a single assertion ran.
     const nowUTC = (): string => d.CurrentTimestampUTC();
-    const exec = (sql: string) => db.ExecuteSQL<Record<string, unknown>>(sql);
+    const exec = (sql: string) =>
+        db.ExecuteSQL<Record<string, unknown>>(sql, undefined, { description: 'open-app-teardown fixture SQL' }, ctx.User);
     const count = async (table: string, where: string): Promise<number> => {
         const rows = await exec(`SELECT COUNT(*) AS n FROM ${T(table)} WHERE ${where}`);
         return rows && rows[0] ? Number(rows[0].n) : 0;

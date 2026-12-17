@@ -4,67 +4,228 @@
   height: 100%;
 }
 
+/* The immersive stage: a calm near-black canvas in both themes, so video and the AI presence read clearly. Every
+   colour derives from semantic tokens (or neutral black/white opacities) through these room-local properties. */
 .lk-room {
+  --lk-stage-bg: color-mix(in srgb, var(--mj-bg-surface-sunken) 20%, black);
+  --lk-stage-surface: color-mix(in srgb, var(--mj-bg-surface-sunken) 30%, black);
+  --lk-stage-text: color-mix(in srgb, white 94%, transparent);
+  --lk-stage-text-muted: color-mix(in srgb, white 62%, transparent);
+  --lk-stage-border: color-mix(in srgb, white 12%, transparent);
+  --lk-pill-bg: color-mix(in srgb, white 7%, transparent);
+  --lk-pill-bg-hover: color-mix(in srgb, white 14%, transparent);
+  --lk-ai-accent: var(--mj-agent-accent-violet);
+  position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
   height: 100%;
   min-height: 320px;
-  background: var(--mj-bg-page, #0b1220);
-  color: var(--mj-text-primary, #334155);
+  background: var(--lk-stage-bg);
+  color: var(--lk-stage-text);
   border-radius: 12px;
   overflow: hidden;
 }
 
-/* ── Header ───────────────────────────────────────────── */
-/* Text on the header's surface uses the text tokens; inverse text is for colored backgrounds. */
-.lk-room__header {
+/* ── Minimal floating top bar ─────────────────────────── */
+/* Floats OVER the stage (absolute, gradient scrim): it takes no layout height, so the stage keeps the full room. */
+.lk-room__topbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 30;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  min-height: var(--lk-topbar-height, 48px);
+  padding: 6px 14px;
+  background: linear-gradient(180deg, color-mix(in srgb, black 35%, transparent) 0%, transparent 100%);
+  color: var(--lk-stage-text);
+}
+.lk-room__top-left,
+.lk-room__top-center,
+.lk-room__top-right {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 10px 16px;
-  background: var(--mj-bg-surface, #111a2b);
-  color: var(--mj-text-primary, #fff);
-  border-bottom: 1px solid var(--mj-border-subtle, rgba(255, 255, 255, 0.08));
+  gap: 10px;
+  min-width: 0;
+}
+.lk-room__top-center {
+  justify-content: center;
+}
+.lk-room__top-right {
+  justify-content: flex-end;
 }
 .lk-room__title {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-weight: 600;
+  min-width: 0;
+  font-size: 0.92rem;
+  font-weight: 700;
+}
+.lk-room__title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .lk-room__status-dot {
   font-size: 0.5rem;
-  color: var(--mj-text-disabled, #94a3b8);
+  color: var(--lk-stage-text-muted);
 }
 .lk-room__status-dot--connected {
-  color: var(--mj-status-success, #22c55e);
+  color: var(--mj-status-success);
 }
 .lk-room__status-dot--connecting,
 .lk-room__status-dot--reconnecting {
-  color: var(--mj-status-warning, #f59e0b);
+  color: var(--mj-status-warning);
 }
 .lk-room__status-dot--error,
 .lk-room__status-dot--disconnected {
-  color: var(--mj-status-error, #ef4444);
+  color: var(--mj-status-error);
 }
-.lk-room__header-right {
+/* A stage pill: back, timer, AI presence, Invite. */
+.lk-room__pill {
   display: inline-flex;
   align-items: center;
-  gap: 14px;
+  gap: 7px;
+  flex-shrink: 0;
+  padding: 5px 12px;
+  border: 1px solid var(--lk-stage-border);
+  border-radius: var(--mj-radius-full);
+  background: var(--lk-pill-bg);
+  color: var(--lk-stage-text);
+  font-size: 0.78rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.lk-room__pill:hover {
+  background: var(--lk-pill-bg-hover);
+}
+.lk-room__pill:focus-visible,
+.lk-room__mode-btn:focus-visible,
+.lk-room__drawer-tab:focus-visible,
+.lk-room__drawer-close:focus-visible,
+.lk-room__menu-item:focus-visible,
+.lk-room__layout-option:focus-visible {
+  outline: none;
+  box-shadow: var(--mj-focus-ring);
+}
+.lk-room__pill--static {
+  cursor: default;
+}
+.lk-room__pill--static:hover {
+  background: var(--lk-pill-bg);
+}
+.lk-room__timer {
+  font-variant-numeric: tabular-nums;
+}
+.lk-room__rec-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--mj-radius-full);
+  background: var(--mj-status-error);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--mj-status-error) 25%, transparent);
+}
+.lk-room__pill--ai {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-color: color-mix(in srgb, var(--lk-ai-accent) 50%, transparent);
+  background: color-mix(in srgb, var(--lk-ai-accent) 18%, transparent);
+}
+.lk-room__pill--ai:hover {
+  background: color-mix(in srgb, var(--lk-ai-accent) 28%, transparent);
+}
+/* The pill sits on the always-dark stage scrim, so its label uses the stage text colour in BOTH themes. */
+.lk-room__pill-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--lk-stage-text);
+}
+/* The agent's live visual state as a leading dot on the AI presence pill (ShowAgentState). */
+.lk-room__pill-state {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--mj-radius-full);
+  background: var(--lk-stage-text-muted);
+}
+.lk-room__pill-state--listening {
+  background: var(--mj-status-success);
+}
+.lk-room__pill-state--thinking {
+  background: var(--mj-status-warning);
+  animation: lk-pill-state-pulse 1.2s ease-in-out infinite;
+}
+.lk-room__pill-state--speaking {
+  background: var(--lk-ai-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--lk-ai-accent) 35%, transparent);
+  animation: lk-pill-state-pulse 0.9s ease-in-out infinite;
+}
+@keyframes lk-pill-state-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lk-room__pill-state {
+    animation: none;
+  }
+}
+/* The diagnostics (Stats) trigger matches the translucent top-bar pills in both themes: it reads the
+   --lk-diag-toggle-* properties the drawer exposes instead of its light-surface defaults. */
+.lk-room__top-right {
+  --lk-diag-toggle-bg: var(--lk-pill-bg);
+  --lk-diag-toggle-bg-hover: var(--lk-pill-bg-hover);
+  --lk-diag-toggle-border: var(--lk-stage-border);
+  --lk-diag-toggle-text: var(--lk-stage-text-muted);
+  --lk-diag-toggle-text-hover: var(--lk-stage-text);
+}
+/* Stage | Whiteboard switcher. */
+.lk-room__mode-switch {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--lk-stage-border);
+  border-radius: var(--mj-radius-full);
+  background: color-mix(in srgb, black 30%, transparent);
+}
+.lk-room__mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: none;
+  border-radius: var(--mj-radius-full);
+  background: transparent;
+  color: var(--lk-stage-text-muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.lk-room__mode-btn:hover {
+  color: var(--lk-stage-text);
+}
+.lk-room__mode-btn--active,
+.lk-room__mode-btn--active:hover {
+  background: var(--mj-brand-primary);
+  color: var(--mj-brand-on-primary);
 }
 .lk-room__count {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.82rem;
-  color: var(--mj-text-secondary, #fff);
-  opacity: 0.85;
+  font-size: 0.78rem;
+  color: var(--lk-stage-text-muted);
 }
 .lk-room__e2ee {
   font-size: 0.72rem;
-  color: var(--mj-status-success, #22c55e);
-  margin-left: 6px;
+  color: var(--mj-status-success);
 }
 .lk-room__sound-banner {
   display: flex;
@@ -76,27 +237,290 @@
   border: none;
   cursor: pointer;
   font-size: 0.85rem;
-  color: var(--mj-text-inverse, #fff);
-  background: var(--mj-brand-primary, #0076b6);
+  color: var(--mj-brand-on-primary);
+  background: var(--mj-brand-primary);
+}
+.lk-room__e2ee-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: var(--mj-status-warning-bg);
+  color: var(--mj-status-warning-text);
+  border-bottom: 1px solid var(--mj-status-warning-border);
+  font-size: 0.82rem;
+}
+.lk-room__e2ee-banner-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.lk-room__hotswap-toast {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: var(--mj-status-info-bg);
+  color: var(--mj-status-info-text);
+  border-bottom: 1px solid var(--mj-status-info-border);
+  font-size: 0.82rem;
+}
+.lk-room__muted-speech {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: var(--mj-status-warning-bg);
+  color: var(--mj-status-warning-text);
+  border-bottom: 1px solid var(--mj-status-warning-border);
+  font-size: 0.84rem;
+  font-weight: 500;
+}
+.lk-room__muted-speech-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.lk-room__muted-speech-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.lk-room__banner-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: currentColor;
+  cursor: pointer;
+}
+.lk-room__banner-close:hover {
+  background: var(--mj-bg-surface-hover);
+}
+.lk-room__banner-close:focus-visible {
+  outline: none;
+  box-shadow: var(--mj-focus-ring);
+}
+.lk-room__ptt-badge {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 35;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: var(--mj-radius-full);
+  background: var(--mj-status-success-bg);
+  color: var(--mj-status-success-text);
+  border: 1px solid var(--mj-status-success-border);
+  font-size: 0.78rem;
+  font-weight: 600;
+  box-shadow: var(--mj-shadow-sm);
 }
 
 /* ── Body & stage ─────────────────────────────────────── */
+/* The top bar floats over the stage; the body only reserves the host's optional top-bar clearance. */
 .lk-room__body {
   flex: 1;
   display: flex;
   min-height: 0;
+  padding-top: var(--lk-topbar-clearance, 0px);
+}
+/* The stage column stacks the stage over its own bottom bands (captions, then the dock). The dock is a flex item in
+   flow, never an overlay, so its band grows with it when its controls wrap to a second row (narrow viewports, drawer
+   open) and the stage — the positioned box <mj-media-stage> fills with inset: 0 — shrinks to match. No tile, AI tile
+   action, whiteboard status bar or picture-in-picture box can ever sit under the dock, with no pixel clearance to
+   keep in sync with the dock's height. */
+.lk-room__stage-col {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
 }
 .lk-room__stage {
   position: relative;
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-width: 0;
-  padding: 14px;
+  min-height: 0;
+  padding: calc(var(--lk-topbar-height, 48px) + 8px) 14px 8px;
   overflow: hidden;
 }
+.lk-room__reactions-overlay {
+  position: absolute;
+  left: 20px;
+  bottom: 20px;
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 8px;
+  pointer-events: none;
+  z-index: 25;
+}
+.lk-room__reaction-burst {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: var(--mj-radius-full);
+  background: color-mix(in srgb, var(--mj-bg-surface-elevated, var(--mj-bg-surface)) 92%, transparent);
+  border: 1px solid var(--mj-border-default);
+  box-shadow: var(--mj-shadow-md);
+  color: var(--mj-text-primary);
+  animation: lk-reaction-rise 0.35s ease-out;
+}
+.lk-room__reaction-emoji {
+  font-size: 1.3rem;
+  line-height: 1;
+}
+.lk-room__reaction-sender {
+  font-size: var(--mj-text-xs);
+  font-weight: var(--mj-font-semibold);
+}
+@keyframes lk-reaction-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+/* Captions sit in their own band between the stage and the dock, outside the stage box, so picture-in-picture boxes
+   (which stack from the stage's bottom-right corner) never cover them. */
+.lk-room__captions-dock {
+  flex-shrink: 0;
+  padding: 0 14px;
+}
+/* ── The one coordinated right drawer ─────────────────── */
+/* On desktop the drawer starts BELOW the floating top bar (its height plus a gap), and stacks above it, so the top
+   bar's controls can never cover the drawer's title or close button. */
 .lk-room__panel {
-  width: 320px;
+  position: relative;
+  z-index: 31;
+  width: 360px;
   flex-shrink: 0;
   min-height: 0;
+}
+.lk-room__drawer {
+  display: flex;
+  flex-direction: column;
+  margin: calc(var(--lk-topbar-height, 48px) + 8px) 14px 8px 0;
+  border: 1px solid var(--mj-border-default);
+  border-radius: 16px;
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  overflow: hidden;
+  box-shadow: var(--mj-shadow-lg);
+}
+.lk-room__drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--mj-border-subtle);
+}
+.lk-room__drawer-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+.lk-room__drawer-icon--ai {
+  color: var(--lk-ai-accent);
+}
+.lk-room__drawer-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--mj-text-muted);
+  cursor: pointer;
+}
+.lk-room__drawer-close:hover {
+  background: var(--mj-bg-surface-hover);
+  color: var(--mj-text-primary);
+}
+.lk-room__drawer-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--mj-border-subtle);
+  background: var(--mj-bg-surface-card);
+}
+.lk-room__drawer-tab {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--mj-text-secondary);
+  font-size: 0.76rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.lk-room__drawer-tab:hover {
+  background: var(--mj-bg-surface-hover);
+}
+.lk-room__drawer-tab--active,
+.lk-room__drawer-tab--active:hover {
+  background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
+  color: var(--mj-text-primary);
+}
+.lk-room__drawer-count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: var(--mj-radius-full);
+  background: var(--mj-brand-primary);
+  color: var(--mj-brand-on-primary);
+  font-size: 0.66rem;
+  line-height: 18px;
+}
+/* The AI count badge: the agent accent mixed toward --mj-text-primary (darker in light, lighter in dark) so its
+   --mj-brand-on-primary label clears 4.5:1 in both themes (≈5.9:1 light, ≈8.2:1 dark at this size). */
+.lk-room__drawer-count--ai {
+  background: color-mix(in srgb, var(--lk-ai-accent) 78%, var(--mj-text-primary));
+  color: var(--mj-brand-on-primary);
+}
+.lk-room__drawer-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.lk-room__drawer-pane {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.lk-room__drawer-pane--scroll {
+  overflow-y: auto;
+}
+.lk-room__memory-empty {
+  margin: auto 0;
 }
 
 /* Grid layout — responsive auto-fit, sized by participant count */
@@ -118,6 +542,63 @@
 .lk-room__grid-tile {
   min-height: 0;
 }
+.lk-room__grid-tile--spotlight {
+  border: 2px solid var(--mj-brand-primary);
+  border-radius: var(--mj-radius-md);
+}
+/* Larger rooms only: a slim translucent strip (small rooms keep these options in the dock's layout popover). */
+.lk-room__gallery-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 4px 10px;
+  border: 1px solid var(--lk-stage-border);
+  border-radius: var(--mj-radius-full);
+  background: var(--lk-pill-bg);
+}
+.lk-room__gallery-controls,
+.lk-room__gallery-pager {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.lk-room__gallery-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--mj-text-xs);
+  color: var(--lk-stage-text-muted);
+}
+.lk-room__gallery-select {
+  padding: 3px 8px;
+  border: 1px solid var(--mj-border-default);
+  border-radius: var(--mj-radius-sm);
+  background: var(--mj-bg-surface-card);
+  color: var(--mj-text-primary);
+  font-size: var(--mj-text-xs);
+}
+.lk-room__spotlight-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: var(--mj-radius-full);
+  border: 1px solid var(--mj-brand-primary);
+  background: color-mix(in srgb, var(--mj-brand-primary) 22%, transparent);
+  color: var(--lk-stage-text);
+  font-size: var(--mj-text-xs);
+  font-weight: var(--mj-font-semibold);
+}
+.lk-room__gallery-page {
+  font-size: var(--mj-text-xs);
+  font-weight: var(--mj-font-semibold);
+  color: var(--lk-stage-text-muted);
+  font-variant-numeric: tabular-nums;
+}
 .lk-room__empty {
   grid-column: 1 / -1;
   display: flex;
@@ -125,7 +606,7 @@
   align-items: center;
   justify-content: center;
   gap: 10px;
-  color: var(--mj-text-disabled, #94a3b8);
+  color: var(--lk-stage-text-muted);
   font-size: 1rem;
 }
 .lk-room__empty i {
@@ -163,18 +644,69 @@
   aspect-ratio: 1 / 1;
 }
 
-/* ── Footer / controls ─────────────────────────────────── */
+/* ── The single floating dock ──────────────────────────── */
+/* The footer is the stage column's bottom band: transparent around the dock pill, in flow below the stage (never over
+   it), and the anchor the dock popovers open above (bottom: calc(100% + 6px)). Positioned without a z-index, it sets no
+   stacking context (see popover-stacking.test.ts), so the popovers still paint above the host's floating toolbars. */
 .lk-room__footer {
   position: relative;
-  background: var(--mj-bg-surface, #111a2b);
-  border-top: 1px solid var(--mj-border-subtle, rgba(255, 255, 255, 0.08));
+  flex-shrink: 0;
+  display: flex;
+  justify-content: center;
+  padding: 4px 14px 12px;
 }
+.lk-room__dock {
+  display: flex;
+  justify-content: center;
+  max-width: 100%;
+}
+/* The More popover: host-projected controls and secondary actions. Always in the DOM (hidden while closed). */
+.lk-room__more-popover {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  translate: -50% 0;
+  z-index: 55;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 240px;
+  max-width: min(720px, calc(100% - 24px));
+  padding: 8px;
+  border-radius: 12px;
+  background: var(--mj-bg-surface-elevated);
+  border: 1px solid var(--mj-border-default);
+  box-shadow: var(--mj-shadow-lg);
+  color: var(--mj-text-primary);
+}
+.lk-room__more-popover[hidden] {
+  display: none;
+}
+.lk-room__menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--mj-text-primary);
+  font-size: 0.84rem;
+  text-align: left;
+  cursor: pointer;
+}
+.lk-room__menu-item:hover {
+  background: var(--mj-bg-surface-hover);
+}
+/* Control-bar popovers (Devices, Layout) stack above everything a host floats over the stage — MJ Meet's share
+   toolbar (z 38), agents/turn panels (z 40), notices (z 41) and host drawers (z 44-45) — so the bar's own popover is
+   never painted over. They stay below modal backdrops (z 60) and the bar's leave/reaction menus (z 60-62). */
 .lk-room__device-popover {
   position: absolute;
-  bottom: 64px;
+  bottom: calc(100% + 6px); /* above the whole footer, including any projected action strip */
   left: 50%;
   transform: translateX(-50%);
-  z-index: 20;
+  z-index: 55;
 }
 
 /* Split layout — screen share + speaker with a draggable divider */
@@ -201,28 +733,45 @@
   width: 4px;
   height: 48px;
   border-radius: 4px;
-  background: var(--mj-border-strong, #cbd5e1);
+  background: var(--lk-stage-border);
 }
 .lk-room__splitter:hover span {
-  background: var(--mj-brand-primary, #0076b6);
+  background: var(--mj-brand-primary);
 }
 
 /* Layout switcher popover */
 .lk-room__layout-popover {
   position: absolute;
-  bottom: 64px;
+  bottom: calc(100% + 6px); /* above the whole footer, including any projected action strip */
   left: 50%;
   transform: translateX(-50%);
-  z-index: 20;
+  z-index: 55;
   display: flex;
   flex-direction: column;
   gap: 2px;
   padding: 6px;
   border-radius: 10px;
-  background: var(--mj-bg-surface-elevated, #fff);
-  border: 1px solid var(--mj-border-default, #e2e8f0);
+  background: var(--mj-bg-surface-elevated);
+  border: 1px solid var(--mj-border-default);
   box-shadow: var(--mj-shadow-lg);
-  min-width: 180px;
+  color: var(--mj-text-primary);
+  min-width: 220px;
+}
+.lk-room__popover-label {
+  padding: 6px 12px 2px;
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--mj-text-muted);
+}
+.lk-room__popover-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  font-size: 0.84rem;
 }
 .lk-room__layout-option {
   display: flex;
@@ -234,14 +783,14 @@
   cursor: pointer;
   text-align: left;
   background: transparent;
-  color: var(--mj-text-primary, #334155);
+  color: var(--mj-text-primary);
 }
 .lk-room__layout-option:hover {
-  background: var(--mj-bg-surface-hover, #e2e8f0);
+  background: var(--mj-bg-surface-hover);
 }
 .lk-room__layout-option--active {
-  color: var(--mj-text-inverse, #fff);
-  background: var(--mj-brand-primary, #0076b6);
+  color: var(--mj-brand-on-primary);
+  background: var(--mj-brand-primary);
 }
 
 /* Where a hidden self-view comes back from: the top-left corner, where the user's own tile was (first in the grid). */
@@ -278,4 +827,186 @@
 .lk-room__lobby {
   height: 100%;
   background: var(--mj-bg-page);
+}
+
+/* ── Studio whiteboard mode ───────────────────────────── */
+/* A compact participant filmstrip above the board; the board takes the rest of the stage. */
+.lk-room__studio {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+.lk-room__studio-strip {
+  flex-shrink: 0;
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+}
+.lk-room__strip-tile {
+  flex: 0 1 180px;
+  min-width: 140px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border: 1px solid var(--lk-stage-border);
+  border-radius: 11px;
+  background: var(--lk-stage-surface);
+}
+.lk-room__strip-tile--speaking {
+  border-color: var(--mj-brand-primary);
+}
+.lk-room__strip-tile--agent {
+  border-color: color-mix(in srgb, var(--lk-ai-accent) 45%, transparent);
+}
+.lk-room__strip-avatar {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--mj-radius-full);
+  background: var(--mj-brand-primary);
+  color: var(--mj-brand-on-primary);
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+.lk-room__strip-tile--agent .lk-room__strip-avatar {
+  background: var(--lk-ai-accent);
+}
+.lk-room__strip-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.lk-room__strip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.78rem;
+}
+.lk-room__strip-status {
+  font-size: 0.7rem;
+  color: var(--lk-stage-text-muted);
+}
+.lk-room__board {
+  flex: 1;
+  min-height: 0;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid var(--lk-stage-border);
+}
+
+/* ── Organic AI presence tile ─────────────────────────── */
+.lk-ai-tile {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 12px;
+  background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--lk-ai-accent) 28%, transparent) 0%, transparent 65%);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lk-ai-accent) 35%, transparent);
+}
+.lk-ai-tile__presence {
+  display: grid;
+  place-items: center;
+}
+.lk-ai-tile__orb {
+  display: grid;
+  place-items: center;
+  width: 88px;
+  height: 88px;
+  border-radius: var(--mj-radius-full);
+  background: radial-gradient(
+    circle at 35% 35%,
+    color-mix(in srgb, var(--lk-ai-accent) 70%, white),
+    var(--lk-ai-accent) 55%,
+    var(--mj-brand-primary-active) 100%
+  );
+  color: color-mix(in srgb, white 95%, transparent);
+  font-size: 1.8rem;
+  box-shadow:
+    0 0 42px color-mix(in srgb, var(--lk-ai-accent) 55%, transparent),
+    0 0 0 12px color-mix(in srgb, var(--lk-ai-accent) 12%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .lk-ai-tile__orb {
+    animation: lk-ai-orb-breathe 3.2s ease-in-out infinite;
+  }
+  .lk-ai-tile--speaking .lk-ai-tile__orb {
+    animation-duration: 1.4s;
+  }
+}
+@keyframes lk-ai-orb-breathe {
+  0%,
+  100% {
+    scale: 1;
+  }
+  50% {
+    scale: 1.05;
+  }
+}
+.lk-ai-tile--paused .lk-ai-tile__orb {
+  animation: none;
+  opacity: 0.55;
+  filter: grayscale(0.6);
+}
+.lk-ai-tile--compact .lk-ai-tile__orb {
+  width: 44px;
+  height: 44px;
+  font-size: 1rem;
+  box-shadow: 0 0 18px color-mix(in srgb, var(--lk-ai-accent) 45%, transparent);
+}
+.lk-ai-tile__avatar {
+  width: 88px;
+  height: 88px;
+  border-radius: var(--mj-radius-full);
+  object-fit: cover;
+}
+.lk-ai-tile__status {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  padding: 3px 9px;
+  border-radius: var(--mj-radius-full);
+  border: 1px solid color-mix(in srgb, var(--lk-ai-accent) 45%, transparent);
+  background: color-mix(in srgb, black 55%, transparent);
+  color: var(--lk-stage-text);
+  font-size: 0.7rem;
+  font-weight: 600;
+  pointer-events: none;
+}
+/* Pause / Tune: quiet, centred below the orb, above the tile's name footer. The buttons are mjButtons, tinted
+   through the directive's public --mj-button-* properties. */
+.lk-ai-tile__quick {
+  --mj-button-secondary-bg: color-mix(in srgb, black 55%, transparent);
+  --mj-button-secondary-bg-hover: color-mix(in srgb, var(--lk-ai-accent) 45%, black);
+  --mj-button-secondary-border: color-mix(in srgb, var(--lk-ai-accent) 40%, transparent);
+  --mj-button-secondary-text: color-mix(in srgb, white 92%, transparent);
+  --mj-button-secondary-text-hover: color-mix(in srgb, white 100%, transparent);
+  position: absolute;
+  left: 50%;
+  bottom: 44px;
+  translate: -50% 0;
+  display: flex;
+  gap: 6px;
+}
+.lk-ai-tile--compact .lk-ai-tile__quick {
+  display: none;
+}
+
+/* Narrow screens: the one drawer becomes a full-width sheet over the stage instead of squeezing it to a sliver. */
+@media (max-width: 767px) {
+  .lk-room__panel {
+    position: absolute;
+    inset: 0;
+    z-index: 40;
+    width: auto;
+  }
+  .lk-room__drawer {
+    margin: 0;
+    border-radius: 0;
+    border: 0;
+  }
 }

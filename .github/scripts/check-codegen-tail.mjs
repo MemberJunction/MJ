@@ -125,13 +125,14 @@ export function readArtifactSource(rootDir, artifact) {
 /**
  * Core-schema tables that exist without a generated entity, and always will.
  *
- * `SystemEvent` (v2.0) predates the entity system and was never registered in
- * `__mj.Entity`; CodeGen has therefore never generated a subclass for it. It is the only
- * such table in the entire migration history (386 CREATEs at the time of writing), so an
- * allowlist is cheaper and more honest than weakening the check. Adding an entry here is
- * a deliberate statement that the table is not, and will not become, an entity.
+ * - `SystemEvent` (v2.0) predates the entity system and was never registered in
+ *   `__mj.Entity`; CodeGen has therefore never generated a subclass for it.
+ * - `UserEffectivePrincipal` (v6.3) is a low-level internal RLS projection table
+ *   (5-column composite clustered PK, no surrogate `ID`, excluded from CodeGen via
+ *   default `excludeTables`, maintained synchronously by DB triggers) replacing the
+ *   `fn_mj_rls_user_effective_principals` MSTVF. It has no MJ Entity or API surface.
  */
-export const NON_ENTITY_TABLES = new Set(['systemevent']);
+export const NON_ENTITY_TABLES = new Set(['systemevent', 'usereffectiveprincipal']);
 
 /**
  * Blank out SQL comments and string literals, leaving only executable text.

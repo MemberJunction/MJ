@@ -56,6 +56,11 @@ vi.mock('@memberjunction/core', () => ({
         }
     },
     UserInfo: class UserInfo { ID = 'user-1'; },
+    RLSSessionContext: {
+        Instance: {
+            RunWithUser: <T>(_user: object | null | undefined, fn: () => T): T => fn(),
+        },
+    },
     Metadata: class {},
     IMetadataProvider: class {},
     LocalCacheManager: { Instance: { IsInitialized: false } },
@@ -63,8 +68,12 @@ vi.mock('@memberjunction/core', () => ({
     LogStatusEx: vi.fn(),
     IsVerboseLoggingEnabled: vi.fn(() => false),
     RunView: class {
-        async RunView(): Promise<{ Success: boolean; Results: unknown[]; TotalRowCount: number }> {
+        async RunView(params: { EntityName: string }): Promise<{ Success: boolean; Results: unknown[]; TotalRowCount: number }> {
             dbCalls.runView++;
+            if (params.EntityName === 'MJ: Scheduled Job Runs') {
+                // The dead-holder check after a lock is won: no run is left Running in these tests.
+                return { Success: true, Results: [], TotalRowCount: 0 };
+            }
             return { Success: true, Results: [{ ID: 'newest', __mj_UpdatedAt: jobTable.newest }], TotalRowCount: jobTable.count };
         }
     },
@@ -93,7 +102,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
     }
     return {
         BaseSingleton,
-        ToEpochMs: actual.ToEpochMs,
+        ToEpochMs: actual.ToEpochMs, UUIDSet: actual.UUIDSet,
         UUIDsEqual: (a: string, b: string) => a === b,
         RegisterClass: () => () => undefined,
         MJGlobal: { Instance: { ClassFactory: { CreateInstance: createInstance } } },

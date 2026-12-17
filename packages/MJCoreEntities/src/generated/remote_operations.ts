@@ -506,7 +506,7 @@ export interface GraphFindPathEndpoint {
 
 /** Input for `Graph.FindPath`. */
 export interface GraphFindPathInput {
-    /** Name or ID of an active graph. Default: "MJ Canon". */
+    /** Optional name or ID of an active graph. When omitted, searches every active Canon graph the caller can read. */
     GraphName?: string;
     /** Start of the path. */
     From: GraphFindPathEndpoint;
@@ -551,10 +551,14 @@ export interface GraphFindPathEdge {
     Status: 'Proposed' | 'Approved' | 'Rejected';
 }
 
-/** A concept an ambiguous endpoint fits, for the caller to choose from. */
+/** A concept an ambiguous endpoint fits, for the caller to choose from (includes owning graph and status per D52). */
 export interface GraphFindPathCandidate {
     Name: string;
     RecordID: string;
+    GraphName?: string;
+    GraphID?: string;
+    /** The concept's status (an `MJ: Graph Concepts` Status value); a wire contract, so it is not narrowed here. */
+    Status?: string;
     Description: string | null;
     Score: number;
 }
@@ -580,6 +584,157 @@ export interface GraphFindPathOutput {
     Endpoint?: 'From' | 'To';
     Candidates: GraphFindPathCandidate[];
     Message?: string;
+    /** True when the path search hit its bounded node budget before exhausting the graph (Finding 320 / D38). */
+    LimitReached?: boolean;
+    /** True when one or both endpoints could not be traversed (e.g. inactive/deprecated entity under D45, Finding 320). */
+    EndpointUnavailable?: boolean;
+}
+
+/** Supported messaging platform names (matching CommunicationProvider.Name). */
+export type MessagingAppsPlatform = 'Microsoft Teams' | 'Slack';
+
+/** A validation problem on one input field of `MessagingApps.Save`. */
+export interface MessagingAppsFieldError {
+  Field: string;
+  Message: string;
+}
+
+/** Organization-wide Teams publisher details. */
+export interface MessagingAppsPublisherDetails {
+  PublisherName: string;
+  WebsiteURL: string;
+  PrivacyURL: string;
+  TermsURL: string;
+  DefaultTenantID?: string | null;
+  AccentColor?: string | null;
+}
+
+/** Live runtime state of one messaging app on this server. */
+export interface MessagingAppsAppState {
+  AppID: string;
+  WebhookPath: string | null;
+  State: 'Running' | 'Disabled' | 'Failed';
+  Reason?: string | null;
+}
+
+/** Provider-specific configuration of a MessagingApp. */
+export interface MessagingAppsConfiguration {
+  AppVersion?: string | null;
+  ShortName?: string | null;
+  FullName?: string | null;
+  ShortDescription?: string | null;
+  FullDescription?: string | null;
+  Scopes?: Array<'personal' | 'team' | 'groupChat'> | null;
+  RequestFileUploadPermission?: boolean | null;
+  SendArtifactFiles?: boolean | null;
+  SocketMode?: boolean | null;
+}
+
+/** Runtime status of one messaging provider on this server. */
+export interface MessagingAppsProviderInfo {
+  ProviderID: string;
+  ProviderName: string;
+  Enabled: boolean;
+  EndpointBaseURL: string | null;
+  States: MessagingAppsAppState[];
+}
+
+/** Input of `MessagingApps.GetStatus`. */
+export interface MessagingAppsGetStatusInput {}
+
+/** Output of `MessagingApps.GetStatus`. */
+export interface MessagingAppsGetStatusOutput {
+  Providers: MessagingAppsProviderInfo[];
+  PublisherDetails: MessagingAppsPublisherDetails | null;
+  MissingPublisherFields: string[];
+}
+
+/** Input of `MessagingApps.VerifyCredentials`. With `AppID`, omitted fields use stored credentials. */
+export interface MessagingAppsVerifyCredentialsInput {
+  CommunicationProviderID?: string | null;
+  ProviderName?: MessagingAppsPlatform | null;
+  AppID?: string | null;
+  ExternalAppID?: string | null;
+  TenantID?: string | null;
+  ClientSecret?: string | null;
+  BotToken?: string | null;
+}
+
+/** Output of `MessagingApps.VerifyCredentials`. */
+export interface MessagingAppsVerifyCredentialsOutput {
+  Success: boolean;
+  Message: string;
+}
+
+/** Input of `MessagingApps.Save`. */
+export interface MessagingAppsSaveInput {
+  AppID?: string | null;
+  CommunicationProviderID?: string | null;
+  ProviderName?: MessagingAppsPlatform | null;
+  Name: string;
+  ExternalAppID: string;
+  RoutingMode?: 'All Agents' | 'Assigned Agents' | null;
+  /** Agent IDs served when RoutingMode is Assigned Agents (first or DefaultAgentID is marked IsDefault). */
+  AgentIDs?: string[] | null;
+  DefaultAgentID?: string | null;
+  IsDefault?: boolean | null;
+  Status?: 'Active' | 'Disabled' | null;
+  WebhookPath?: string | null;
+  /** Teams: tenant GUID or botframework.com. Empty on update keeps stored value. */
+  TenantID?: string | null;
+  /** Teams: client secret. Empty on update keeps stored value. */
+  ClientSecret?: string | null;
+  /** Slack: bot token (xoxb-). Empty on update keeps stored value. */
+  BotToken?: string | null;
+  /** Slack: signing secret. Empty on update keeps stored value. */
+  SigningSecret?: string | null;
+  /** Slack: app-level token (xapp-) for Socket Mode. Empty on update keeps stored value. */
+  AppToken?: string | null;
+  Configuration?: MessagingAppsConfiguration | null;
+}
+
+/** Output of `MessagingApps.Save`. */
+export interface MessagingAppsSaveOutput {
+  Success: boolean;
+  Errors: MessagingAppsFieldError[];
+  AppID: string | null;
+  WebhookPath: string | null;
+  EndpointURL: string | null;
+}
+
+/** Input of `MessagingApps.BuildManifest`. */
+export interface MessagingAppsBuildManifestInput {
+  /** Existing app ID. Required for Teams packages; optional for Slack new-app manifest previews. */
+  AppID?: string | null;
+  CommunicationProviderID?: string | null;
+  ProviderName?: MessagingAppsPlatform | null;
+  AgentIDs?: string[] | null;
+  Name?: string | null;
+  ShortDescription?: string | null;
+  FullDescription?: string | null;
+  SendArtifactFiles?: boolean | null;
+  SocketMode?: boolean | null;
+}
+
+/** Output of `MessagingApps.BuildManifest`. */
+export interface MessagingAppsBuildManifestOutput {
+  ProviderName: string;
+  /** Teams: zip file name. */
+  FileName?: string | null;
+  /** Teams: base64-encoded app package zip. */
+  ZipBase64?: string | null;
+  /** Teams: incremented package version saved on the app. */
+  AppVersion?: string | null;
+  /** Slack: manifest JSON string. */
+  ManifestJSON?: string | null;
+  /** Slack: prefilled Slack app creation URL. */
+  CreateAppURL?: string | null;
+  /** Slack: reserved webhook path for the new app. */
+  WebhookPath?: string | null;
+  /** Slack: public request URL (null in Socket Mode). */
+  RequestURL?: string | null;
+  /** Slack: public agent icon URL if available. */
+  IconURL?: string | null;
 }
 
 /** The control action to apply to a running/paused experiment session. */
@@ -829,7 +984,8 @@ export type PredictiveStudioTransitionRefusal =
     | { readonly kind: 'not-servable'; readonly reason: string }
     | { readonly kind: 'model-not-found'; readonly modelId: string }
     | { readonly kind: 'reason-required' }
-    | { readonly kind: 'incumbent-not-current'; readonly comparedWith: string; readonly current: string };
+    | { readonly kind: 'incumbent-not-current'; readonly comparedWith: string; readonly current: string }
+    | { readonly kind: 'feature-version-not-activated'; readonly featureName: string; readonly pipelineVersion: number };
 
 /** Output of `PredictiveStudio.PromoteModel`: whether the gate applied the transition, the model's status, and why not. */
 export interface PredictiveStudioPromoteModelOutput {
@@ -1911,6 +2067,30 @@ export interface TaskGraphSubmitOutput {
     errorMessage?: string;
 }
 
+export type TelemetryConsentTier = 'Off' | 'HealthOnly' | 'HealthAndAggregatedUsage' | 'HealthAndMetadataEvents';
+
+/** The operation takes no input: it reads the consent of this install. */
+export interface TelemetryGetConsentInput {}
+
+export interface TelemetrySetConsentInput {
+    ConsentTier: TelemetryConsentTier;
+}
+
+export interface TelemetryConsentOutput {
+    ConsentTier: TelemetryConsentTier;
+    InstallID: string;
+    EndpointURL: string;
+    /** True when MJ Central set the tier. The tier cannot be changed here. */
+    ManagedByEnvironment: boolean;
+    KeyRegistered: boolean;
+    ConsentChangedAt: string | null;
+    /** True when this server runs scheduled jobs. Without it nothing is sent. */
+    SchedulerRunning: boolean;
+    PendingCount: number;
+    DeadLetterCount: number;
+    LastDeliveredAt: string | null;
+}
+
 /** Input for `Template.Run`. */
 export interface TemplateRunInput {
     /** The `MJ: Templates` ID to render. */
@@ -2584,7 +2764,7 @@ export class CommunicationsRevokeSuppressionOperation extends BaseRemotableOpera
 // ============================================================
 /**
  * Simulate Communications Compliance Gate
- * Runs the Communications V2 ComplianceGate in dry-run simulation mode for a sender, optional principal, preference, message class, and jurisdiction.
+ * Runs the Communications ComplianceGate in dry-run simulation mode for a sender, optional principal, preference, message class, and jurisdiction.
  * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
  * under 'Communications.SimulateComplianceGate'. This generated base provides the typed contract only (client-safe).
  */
@@ -2801,7 +2981,7 @@ export class DiagnosticsUploadClientCaptureOperation extends BaseRemotableOperat
 // ============================================================
 /**
  * Find Graph Path
- * Find the fewest-hop path between two nodes of a semantic graph (default MJ Canon) that the caller may see. Each endpoint is a record or a concept name, synonym or ID; an endpoint that fits several concepts comes back AmbiguousEndpoint with the candidates. Read-only. Implemented by GraphFindPathServerOperation in @memberjunction/core-entities-server over GraphEngine.FindPath.
+ * Find the fewest-hop path between two nodes of active semantic graphs (all active Canon graphs the caller can read when GraphName is omitted) that the caller may see. Each endpoint is a record or a concept name, synonym or ID; an endpoint that fits several concepts comes back AmbiguousEndpoint with the candidates and their graphs. Read-only. Implemented by GraphFindPathServerOperation in @memberjunction/core-entities-server over CanonGraphEngine.FindPathAcrossGraphs.
  * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
  * under 'Graph.FindPath'. This generated base provides the typed contract only (client-safe).
  */
@@ -2809,7 +2989,71 @@ export class GraphFindPathOperation extends BaseRemotableOperation<GraphFindPath
     public readonly OperationKey = "Graph.FindPath";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_75cf012a87110c1f";
+    public readonly ContractFingerprint = "ro_fp_63fd90dbc7130620";
+}
+
+// ============================================================
+// MessagingApps.BuildManifest — Build Messaging App Manifest
+// ============================================================
+/**
+ * Build Messaging App Manifest
+ * Builds a Teams app package zip (incrementing its AppVersion) or a Slack app manifest JSON and creation link. Needs create or update permission on MJ: Messaging Apps. Implemented by MessagingAppsBuildManifestServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'MessagingApps.BuildManifest'. This generated base provides the typed contract only (client-safe).
+ */
+export class MessagingAppsBuildManifestOperation extends BaseRemotableOperation<MessagingAppsBuildManifestInput, MessagingAppsBuildManifestOutput> {
+    public readonly OperationKey = "MessagingApps.BuildManifest";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_958cfc9ea3c86c52";
+}
+
+// ============================================================
+// MessagingApps.GetStatus — Get Messaging Apps Status
+// ============================================================
+/**
+ * Get Messaging Apps Status
+ * Returns server extension status, public endpoint base URLs, live app states per messaging Communication Provider, and Teams publisher details. Needs read permission on MJ: Messaging Apps. Implemented by MessagingAppsGetStatusServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'MessagingApps.GetStatus'. This generated base provides the typed contract only (client-safe).
+ */
+export class MessagingAppsGetStatusOperation extends BaseRemotableOperation<MessagingAppsGetStatusInput, MessagingAppsGetStatusOutput> {
+    public readonly OperationKey = "MessagingApps.GetStatus";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_8427bd25e798559d";
+}
+
+// ============================================================
+// MessagingApps.Save — Save Messaging App
+// ============================================================
+/**
+ * Save Messaging App
+ * Validates and atomically saves a MessagingApp, its MessagingAppAgent assignments, and its encrypted Credential as the caller. Implemented by MessagingAppsSaveServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'MessagingApps.Save'. This generated base provides the typed contract only (client-safe).
+ */
+export class MessagingAppsSaveOperation extends BaseRemotableOperation<MessagingAppsSaveInput, MessagingAppsSaveOutput> {
+    public readonly OperationKey = "MessagingApps.Save";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_d662e144c8af2aa7";
+}
+
+// ============================================================
+// MessagingApps.VerifyCredentials — Verify Messaging App Credentials
+// ============================================================
+/**
+ * Verify Messaging App Credentials
+ * Verifies Teams or Slack app credentials server-side without exposing secrets. With AppID, empty fields use stored credentials. Needs create or update permission on MJ: Messaging Apps. Implemented by MessagingAppsVerifyCredentialsServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'MessagingApps.VerifyCredentials'. This generated base provides the typed contract only (client-safe).
+ */
+export class MessagingAppsVerifyCredentialsOperation extends BaseRemotableOperation<MessagingAppsVerifyCredentialsInput, MessagingAppsVerifyCredentialsOutput> {
+    public readonly OperationKey = "MessagingApps.VerifyCredentials";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_be465f2ef15ae944";
 }
 
 // ============================================================
@@ -2894,7 +3138,7 @@ export class PredictiveStudioPromoteModelOperation extends BaseRemotableOperatio
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiredScope = "predictive:execute";
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_707dcd50e5ccc5f2";
+    public readonly ContractFingerprint = "ro_fp_3468a5f4b34aa417";
 }
 
 // ============================================================
@@ -3421,6 +3665,40 @@ export class TaskGraphUpdateTaskInputOperation extends BaseRemotableOperation<Ta
     public readonly RequiredScope = "taskgraph:execute";
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_f58b441dd7e1d28a";
+}
+
+// ============================================================
+// Telemetry.GetConsent — Get Telemetry Consent
+// ============================================================
+/**
+ * Get Telemetry Consent
+ * Returns the telemetry consent tier of this install, the install ID, the receiver address, whether MJ Central manages the tier, whether this server runs scheduled jobs, and the outbound queue counts. Implemented by TelemetryGetConsentServerOperation in @memberjunction/health.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Telemetry.GetConsent'. This generated base provides the typed contract only (client-safe).
+ */
+export class TelemetryGetConsentOperation extends BaseRemotableOperation<TelemetryGetConsentInput, TelemetryConsentOutput> {
+    public readonly OperationKey = "Telemetry.GetConsent";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope = "telemetry:manage";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_4ebbb644b120e769";
+}
+
+// ============================================================
+// Telemetry.SetConsent — Set Telemetry Consent
+// ============================================================
+/**
+ * Set Telemetry Consent
+ * Sets the telemetry consent tier of this install and returns the new consent state. Fails when MJ Central manages the tier. Implemented by TelemetrySetConsentServerOperation in @memberjunction/health.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Telemetry.SetConsent'. This generated base provides the typed contract only (client-safe).
+ */
+export class TelemetrySetConsentOperation extends BaseRemotableOperation<TelemetrySetConsentInput, TelemetryConsentOutput> {
+    public readonly OperationKey = "Telemetry.SetConsent";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope = "telemetry:manage";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_2089ec34e4eaf5f9";
 }
 
 // ============================================================

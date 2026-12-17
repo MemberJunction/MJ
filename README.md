@@ -85,7 +85,8 @@ const result = await ai.ChatCompletion({
 ### Communication & Automation
 - **Multi-channel messaging** — Email (SendGrid, Gmail, MSGraph), SMS (Twilio)
 - **Actions framework** — Metadata-driven business logic for workflows and agents
-- **Durable work queues & isolated workflows** — [TaskGraph](./packages/TaskGraph/README.md) (`InProcess`/`Worker`/`Process`/`Container` isolation, queued dispatch, `Enqueue` fan-out) and [WorkQueue](./packages/WorkQueue/README.md) across Database, AWS SQS, Azure Service Bus, and Google Cloud Pub/Sub ([spec](./.mj/specs/epic-2-task-graph-isolation-and-workqueue/spec.md))
+- **Durable work queues & isolated workflows** — [TaskGraph](./packages/TaskGraph/README.md) (`InProcess`/`Worker`/`Process`/`Container` isolation, queued dispatch, `Enqueue` fan-out) and [WorkQueue](./packages/WorkQueue/README.md) across Database, AWS SQS, Azure Service Bus, and Google Cloud Pub/Sub
+- **Public-facing marketing & engagement** — Server-rendered public pages, Brand Kits, cross-channel split tests, visitor identity and engagement events, audience sends, and workflow enrollment, all on the same entities and permissions. Start with the [Public-Facing Architecture Guide](./guides/PUBLIC_FACING_ARCHITECTURE_GUIDE.md), then the [MJ Pages](./guides/MJ_PAGES_GUIDE.md), [Brand Kits](./guides/BRAND_KITS_AND_BRANDS_GUIDE.md), [Split Tests](./guides/SPLIT_TESTS_GUIDE.md), [Visitors & Engagement Events](./guides/VISITORS_AND_ENGAGEMENT_EVENTS_GUIDE.md), [Communications](./guides/COMMUNICATIONS_GUIDE.md) and [Workflows](./guides/WORKFLOW_AND_TASK_GRAPH_GUIDE.md) guides
 - **Scheduled jobs** — Cron-based scheduling with distributed locking
 - **Template engine** — Nunjucks templates with AI-powered content generation
 
@@ -327,6 +328,7 @@ AI infrastructure -- model abstractions, provider implementations, vector operat
 | [Engine](./packages/AI/Engine/README.md) | `@memberjunction/aiengine` | AI orchestration engine handling automatic execution of Entity AI Actions using AI Models |
 | [Prompts](./packages/AI/Prompts/README.md) | `@memberjunction/ai-prompts` | Prompt execution engine with hierarchical template composition, system placeholders, parallel execution, and output validation |
 | [Agents](./packages/AI/Agents/README.md) | `@memberjunction/ai-agents` | AI agent execution and management with metadata-driven agent types and sub-agent delegation |
+| [Clustering](./packages/AI/Clustering/README.md) | `@memberjunction/clustering-engine` | Pluggable `BaseClusterAlgorithm` clustering (`InProcessClusterDriver` and optional streaming `RemoteEMeansClusterDriver`), Auto-K (Silhouette/X-Means), seeded reproducibility, sampled UMAP/silhouette, and `MJ: Cluster Analysis` persistence |
 | [Reranker](./packages/AI/Reranker/README.md) | `@memberjunction/ai-reranker` | AI reranker service and LLM-based reranking for two-stage retrieval |
 
 #### Protocol and Server Packages
@@ -421,7 +423,7 @@ Vector storage, search, and synchronization (10 packages).
 | [Core](./packages/AI/Vectors/Core/README.md) | `@memberjunction/ai-vectors` | Core vector operations and abstractions for entity vectorization |
 | [Database](./packages/AI/Vectors/Database/README.md) | `@memberjunction/ai-vectordb` | Vector database abstraction layer (index management, query operations) |
 | [Dupe](./packages/AI/Vectors/Dupe/README.md) | `@memberjunction/ai-vector-dupe` | Duplicate record detection using vector similarity |
-| [Memory](./packages/AI/Vectors/Memory/README.md) | `@memberjunction/ai-vectors-memory` | In-memory vector utilities |
+| [Memory](./packages/AI/Vectors/Memory/README.md) | `@memberjunction/ai-vectors-memory` | In-memory vector similarity search, seeded clustering, and bounded silhouette scoring |
 | [Sync](./packages/AI/Vectors/Sync/README.md) | `@memberjunction/ai-vector-sync` | Synchronization between MemberJunction entities and vector databases |
 
 #### [AI / AgentManager](./packages/AI/AgentManager/README.md)
@@ -468,7 +470,7 @@ The MJExplorer application -- MemberJunction's primary Angular-based UI for brow
 
 | Package | npm | Description |
 |---------|-----|-------------|
-| [base-forms](./packages/Angular/Generic/base-forms) | `@memberjunction/ng-base-forms` | Base form components, field rendering, and validation framework |
+| [base-forms](./packages/Angular/Generic/base-forms) | `@memberjunction/ng-base-forms` | Base form components, field rendering, validation framework, and tabbed record inspector drawer |
 | [core-entity-forms](./packages/Angular/Explorer/core-entity-forms/README.md) | `@memberjunction/ng-core-entity-forms` | Auto-generated and custom entity forms with dynamic form loading and registration |
 | [entity-form-dialog](./packages/Angular/Explorer/entity-form-dialog/README.md) | `@memberjunction/ng-entity-form-dialog` | Modal dialog for displaying and editing any entity record |
 **Data Grids & Lists**
@@ -519,7 +521,7 @@ Reusable Angular components and services shared across MemberJunction applicatio
 
 | Package | npm | Description |
 |---------|-----|-------------|
-| [entity-viewer](./packages/Angular/Generic/entity-viewer/README.md) | `@memberjunction/ng-entity-viewer` | Components for viewing entity data in multiple formats (grid, cards) with filtering, selection, and shared data management |
+| [entity-viewer](./packages/Angular/Generic/entity-viewer/README.md) | `@memberjunction/ng-entity-viewer` | Components for viewing entity data across pluggable view types (grid, cards, timeline, map, calendar, kanban, chart, pivot) with visual filter pills, AI filter preview, granular resource sharing, view categories, and columnar/keyset query planning |
 | [entity-communication](./packages/Angular/Generic/entity-communication/README.md) | `@memberjunction/ng-entity-communications` | Components to allow a user to select templates, preview messages, and send them |
 | [entity-relationship-diagram](./packages/Angular/Generic/entity-relationship-diagram/README.md) | `@memberjunction/ng-entity-relationship-diagram` | Entity Relationship Diagram (ERD) component for visualizing entity relationships using D3.js force-directed graphs |
 | [data-context](./packages/Angular/Generic/data-context/README.md) | `@memberjunction/ng-data-context` | Component and pop-up window to display and edit the contents of a data context |
@@ -572,7 +574,7 @@ Reusable Angular components and services shared across MemberJunction applicatio
 | [file-storage](./packages/Angular/Generic/file-storage/README.md) | `@memberjunction/ng-file-storage` | Components for managing files and related operations |
 | [export-service](./packages/Angular/Generic/export-service/README.md) | `@memberjunction/ng-export-service` | Export service and dialog for exporting data to Excel, CSV, and JSON |
 | [list-management](./packages/Angular/Generic/list-management/README.md) | `@memberjunction/ng-list-management` | Components for managing entity list membership with responsive UI |
-| [react](./packages/Angular/Generic/react/README.md) | `@memberjunction/ng-react` | Angular components for hosting React components in MemberJunction applications |
+| [react](./packages/Angular/Generic/react/README.md) | `@memberjunction/ng-react` | Angular components for hosting React components with in-realm and opaque-origin sandboxed FLS data/view bridges |
 | [user-avatar](./packages/Angular/Generic/user-avatar/README.md) | `@memberjunction/ng-user-avatar` | User Avatar Service -- manages user avatar synchronization from auth providers and avatar operations |
 | [versions](./packages/Angular/Generic/versions/README.md) | `@memberjunction/ng-versions` | Version History Components -- label creation, detail viewing, and slide panel |
 
@@ -619,11 +621,12 @@ Secure credential management (1 package).
 
 ### [React](./packages/React/README.md)
 
-React component infrastructure for the MemberJunction platform (4 packages).
+React component infrastructure for the MemberJunction platform (3 packages).
 
 | Package | npm | Description |
 |---------|-----|-------------|
-| [runtime](./packages/React/runtime/README.md) | `@memberjunction/react-runtime` | Platform-agnostic component runtime with Babel compilation, registry, and error boundaries |
+| [runtime](./packages/React/runtime/README.md) | `@memberjunction/react-runtime` | Platform-agnostic component runtime with Babel compilation (`jsx`, `tsx`, and pure-TS `ts` utility parts), `utilities.views`, registry, and error boundaries |
+| [linter](./packages/React/linter/README.md) | `@memberjunction/react-linter` | Static AST rules, `.d.ts` contract synthesis, and strict TypeScript checking for JSX, TSX, and TS utility parts |
 | [test-harness](./packages/React/test-harness/README.md) | `@memberjunction/react-test-harness` | Playwright-based test harness for validating React components |
 
 ### [Scheduling](./packages/Scheduling/README.md)
@@ -717,11 +720,13 @@ Packages at the top level of the `packages/` directory, not part of a multi-pack
 | [DocUtils](./packages/DocUtils/README.md) | `@memberjunction/doc-utils` | Dynamic retrieval and caching of MJ object model documentation |
 | [Encryption](./packages/Encryption/README.md) | `@memberjunction/encryption` | Field-level AES-256-GCM/CBC encryption with pluggable key sources |
 | [ExternalChangeDetection](./packages/ExternalChangeDetection/README.md) | `@memberjunction/external-change-detection` | Detection of entity changes made by external systems |
-| [InteractiveComponents](./packages/InteractiveComponents/README.md) | `@memberjunction/interactive-component-types` | Type specifications for MJ interactive UI components |
+| [InteractiveComponents](./packages/InteractiveComponents/README.md) | `@memberjunction/interactive-component-types` | Type specifications for MJ interactive UI components (`jsx`, `tsx`, and pure-TS `ts` utility parts, `utilities.views`, and data requirements) |
 | [MetadataSync](./packages/MetadataSync/README.md) | `@memberjunction/metadata-sync` | Metadata synchronization CLI tool |
 | [MJExportEngine](./packages/MJExportEngine/README.md) | `@memberjunction/export-engine` | Export engine for Excel, CSV, and JSON with sampling and formatting |
 | [MJQueue](./packages/MJQueue/README.md) | `@memberjunction/queue` | Server-side queue management |
 | [QueryGen](./packages/QueryGen/README.md) | `@memberjunction/query-gen` | AI-powered SQL query template generation with automatic testing and refinement |
+| [SplitTests](./packages/SplitTests/README.md) | `@memberjunction/split-tests` | Server-side experimentation engine with stratified audience partitioning, HMAC cross-channel carryover, Bayesian/frequentist statistics, bandits, guardrail kill-switches, and Core Actions |
+| [SplitTestsClient](./packages/SplitTestsClient/README.md) | `@memberjunction/split-tests-client` | Zero-server-dependency split test surface adapters and `?mj_stg=` carryover helpers for Pages, Comms, Prompts, Agents, Checkout, and Guided Tours |
 | [TaskGraph](./packages/TaskGraph/README.md) | `@memberjunction/task-graph` | DAG workflow orchestration with per-graph isolation runners, queued dispatch, and durable `Enqueue` steps |
 | [VersionHistory](./packages/VersionHistory/README.md) | `@memberjunction/version-history` | Label-based versioning, dependency-graph snapshots, cross-entity diffs, and point-in-time restore |
 | [WorkQueue](./packages/WorkQueue/README.md) | `@memberjunction/work-queue-engine` | Durable work queue across Database, AWS SNS/SQS (`work-queue-aws`), Azure Service Bus (`work-queue-azure`), and GCP Pub/Sub (`work-queue-gcp`) |

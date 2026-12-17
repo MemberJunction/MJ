@@ -1,0 +1,15 @@
+[
+  {
+    "fields": {
+      "Name": "Conversation Support Read",
+      "Description": "Logged when a user holding the Support & Compliance role reads a conversation or conversation child record owned by another user."
+    },
+    "primaryKey": {
+      "ID": "C4A9E210-8D3F-4B61-A72E-5F1B8C304D01"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:34.956Z",
+      "checksum": "8e062dad3394c5d14352b497373d7eb648ff1773f08d0f98a837fb2ea3464465"
+    }
+  }
+]

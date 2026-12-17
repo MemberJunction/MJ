@@ -977,6 +977,11 @@ export class WorkspaceStateManager {
       return;
     }
 
+    const existing = config.tabs.find(tab => tab.id === tabId);
+    if (!existing || existing.title === newTitle) {
+      return;
+    }
+
     const updatedTabs = config.tabs.map(tab =>
       tab.id === tabId ? { ...tab, title: newTitle } : tab
     );

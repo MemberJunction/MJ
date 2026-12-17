@@ -1,0 +1,1684 @@
+{
+  "SchemaVersion": "canon-slice44-questions/v1",
+  "DraftedAtIso": "2026-12-02T15:36:59.282Z",
+  "DrafterModel": {
+    "ModelName": "Gemini 2.5 Flash",
+    "VendorName": "Google",
+    "APIName": "gemini-2.5-flash",
+    "ObservedRuntimeModelIDs": [
+      "gemini-2.5-flash"
+    ]
+  },
+  "AnsweringModelPlanned": {
+    "ModelName": "GPT-4o-mini",
+    "VendorName": "OpenAI",
+    "APIName": "gpt-4o-mini"
+  },
+  "DraftingTelemetry": {
+    "RequestedModel": "gemini-2.5-flash",
+    "VendorName": "Google",
+    "ObservedRuntimeModelIDs": [
+      "gemini-2.5-flash"
+    ],
+    "CallCount": 6,
+    "InputTokens": 23098,
+    "OutputTokens": 15389,
+    "TotalTokens": 38487,
+    "MeasuredCostUSD": 0.045402
+  },
+  "QuestionCounts": {
+    "Total": 60,
+    "MJCanon": {
+      "Total": 30,
+      "GeneralKnowledge": 15,
+      "DocumentOnly": 15
+    },
+    "CWRSTestGraph": {
+      "Total": 30,
+      "GeneralKnowledge": 15,
+      "DocumentOnly": 15
+    }
+  },
+  "Graphs": [
+    {
+      "GraphName": "MJ Canon",
+      "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+      "Domain": "MemberJunction Core Metadata & Canon Schema",
+      "Questions": [
+        {
+          "QuestionID": "mj-canon-gk-001",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: Users"
+          ],
+          "QuestionText": "What is the base table name for the 'MJ: Users' entity and what are its foreign key target entities?",
+          "CanonicalAnswer": "The base table for 'MJ: Users' is User, and its foreign key target entities are MJ: Entities and MJ: Employees.",
+          "RequiredFacts": [
+            {
+              "FactID": "f1",
+              "Label": "Base table",
+              "RequiredPhrases": [
+                "User"
+              ]
+            },
+            {
+              "FactID": "f2",
+              "Label": "FK targets",
+              "RequiredPhrases": [
+                "MJ: Entities",
+                "MJ: Employees"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-gk-002",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: Roles"
+          ],
+          "QuestionText": "What is the base table name for the 'MJ: Roles' entity, and does it define any foreign keys?",
+          "CanonicalAnswer": "The base table for 'MJ: Roles' is Role, and it has no foreign keys defined.",
+          "RequiredFacts": [
+            {
+              "FactID": "f1",
+              "Label": "Base table",
+              "RequiredPhrases": [
+                "Role"
+              ]
+            },
+            {
+              "FactID": "f2",
+              "Label": "Foreign keys",
+              "RequiredPhrases": [
+                "no foreign keys",
+                "zero"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-gk-003",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: User Roles"
+          ],
+          "QuestionText": "What is the base table name for the 'MJ: User Roles' entity and what foreign keys does it have?",
+          "CanonicalAnswer": "The base table for 'MJ: User Roles' is UserRole, with foreign keys pointing to MJ: Users and MJ: Roles.",
+          "RequiredFacts": [
+            {
+              "FactID": "f1",
+              "Label": "Base table",
+              "RequiredPhrases": [
+                "UserRole"
+              ]
+            },
+            {
+              "FactID": "f2",
+              "Label": "FK targets",
+              "RequiredPhrases": [
+                "MJ: Users",
+                "MJ: Roles"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-gk-004",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: Entities"
+          ],
+          "QuestionText": "What is the base table name for the 'MJ: Entities' catalog and what is its foreign key relationship?",
+          "CanonicalAnswer": "The base table for 'MJ: Entities' is Entity, and it has a self-referencing foreign key pointing to MJ: Entities.",
+          "RequiredFacts": [
+            {
+              "FactID": "f1",
+              "Label": "Base table",
+              "RequiredPhrases": [
+                "Entity"
+              ]
+            },
+            {
+              "FactID": "f2",
+              "Label": "FK targets",
+              "RequiredPhrases": [
+                "MJ: Entities"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-gk-005",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: Entity Fields"
+          ],
+          "QuestionText": "What is the base table name for the 'MJ: Entity Fields' entity and what are its foreign key targets?",
+          "CanonicalAnswer": "The base table for 'MJ: Entity Fields' is EntityField, and its foreign key target entities are MJ: Entities and MJ: Encryption Keys.",
+          "RequiredFacts": [
+            {
+              "FactID": "f1",
+              "Label": "Base table",
+              "RequiredPhrases": [
+                "EntityField"
+              ]
+            },
+            {
+              "FactID": "f2",
+              "Label": "FK targets",
+              "RequiredPhrases": [
+                "MJ: Entities",
+                "MJ: Encryption Keys"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-gk-006",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: Entity Permissions"
+          ],
+          "QuestionText": "What base table does 'MJ: Entity Permissions' use and which entities are its foreign key targets?",
+          "CanonicalAnswer": "The base table for 'MJ: Entity Permissions' is EntityPermission. Its foreign key targets are MJ: Entities, MJ: Roles, and MJ: Row Level Security Filters.",
+          "RequiredFacts": [
+            {
+              "FactID": "f1",
+              "Label": "Base table",
+              "RequiredPhrases": [
+                "EntityPermission"
+              ]
+            },
+            {
+              "FactID": "f2",
+              "Label": "FK targets",
+              "RequiredPhrases": [
+                "MJ: Entities",
+                "MJ: Roles",
+                "MJ: Row Level Security Filters"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-gk-007",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: Applications"
+          ],
+          "QuestionText": "What is the base table name for 'MJ: Applications' and does it list any foreign keys?",
+          "CanonicalAnswer": "The base table for 'MJ: Applications' is Application, and it does not define any foreign keys.",
+          "RequiredFacts": [
+            {
+              "FactID": "f1",
+              "Label": "Base table",
+              "RequiredPhrases": [
+                "Application"
+              ]
+            },
+            {
+              "FactID": "f2",
+              "Label": "Foreign keys",
+              "RequiredPhrases": [
+                "no foreign keys",
+                "none"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-gk-008",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: Queries"
+          ],
+          "QuestionText": "What is the base table name for 'MJ: Queries' and what are its foreign key target entities?",
+          "CanonicalAnswer": "The base table for 'MJ: Queries' is Query. Its foreign key targets are MJ: Query Categories, MJ: AI Models, MJ: SQL Dialects, MJ: External Data Sources, and MJ: Users.",
+          "RequiredFacts": [
+            {
+              "FactID": "f1",
+              "Label": "Base table",
+              "RequiredPhrases": [
+                "Query"
+              ]
+            },
+            {
+              "FactID": "f2",
+              "Label": "FK targets",
+              "RequiredPhrases": [
+                "MJ: Query Categories",
+                "MJ: AI Models",
+                "MJ: SQL Dialects",
+                "MJ: External Data Sources",
+                "MJ: Users"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-gk-009",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: Actions"
+          ],
+          "QuestionText": "What is the base table name for the 'MJ: Actions' entity and what are its foreign key targets?",
+          "CanonicalAnswer": "The base table for 'MJ: Actions' is Action. Its foreign key targets are MJ: Action Categories, MJ: Users, MJ: Actions, MJ: AI Prompts, and MJ: AI Agents.",
+          "RequiredFacts": [
+            {
+              "FactID": "f1",
+              "Label": "Base table",
+              "RequiredPhrases": [
+                "Action"
+              ]
+            },
+            {
+              "FactID": "f2",
+              "Label": "FK targets",
+              "RequiredPhrases": [
+                "MJ: Action Categories",
+                "MJ: Users",
+                "MJ: Actions",
+                "MJ: AI Prompts",
+                "MJ: AI Agents"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-gk-010",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: AI Models"
+          ],
+          "QuestionText": "What is the base table name for 'MJ: AI Models' and what are its foreign key target entities?",
+          "CanonicalAnswer": "The base table for 'MJ: AI Models' is AIModel, with foreign keys pointing to MJ: AI Model Types and MJ: AI Models.",
+          "RequiredFacts": [
+            {
+              "FactID": "f1",
+              "Label": "Base table",
+              "RequiredPhrases": [
+                "AIModel"
+              ]
+            },
+            {
+              "FactID": "f2",
+              "Label": "FK targets",
+              "RequiredPhrases": [
+                "MJ: AI Model Types",
+                "MJ: AI Models"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-gk-011",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: AI Agents"
+          ],
+          "QuestionText": "What is the base table for 'MJ: AI Agents' and what entities are targeted by its foreign keys?",
+          "CanonicalAnswer": "The base table for 'MJ: AI Agents' is AIAgent. Its foreign key targets include MJ: AI Agents, MJ: AI Prompts, MJ: AI Agent Types, MJ: Artifact Types, MJ: Users, MJ: File Storage Providers, MJ: AI Agent Categories, MJ: File Storage Accounts, and MJ: Collections.",
+          "RequiredFacts": [
+            {
+              "FactID": "f1",
+              "Label": "Base table",
+              "RequiredPhrases": [
+                "AIAgent"
+              ]
+            },
+            {
+              "FactID": "f2",
+              "Label": "FK targets",
+              "RequiredPhrases": [
+                "MJ: AI Agents",
+                "MJ: AI Prompts",
+                "MJ: AI Agent Types",
+                "MJ: Artifact Types",
+                "MJ: Users",
+                "MJ: File Storage Providers",
+                "MJ: AI Agent Categories",
+                "MJ: File Storage Accounts",
+                "MJ: Collections"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-gk-012",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: AI Prompts"
+          ],
+          "QuestionText": "What is the base table name for 'MJ: AI Prompts' and what are its foreign key target entities?",
+          "CanonicalAnswer": "The base table for 'MJ: AI Prompts' is AIPrompt, and its foreign key targets are MJ: Templates, MJ: AI Prompt Categories, MJ: AI Prompt Types, MJ: AI Model Types, and MJ: AI Prompts.",
+          "RequiredFacts": [
+            {
+              "FactID": "f1",
+              "Label": "Base table",
+              "RequiredPhrases": [
+                "AIPrompt"
+              ]
+            },
+            {
+              "FactID": "f2",
+              "Label": "FK targets",
+              "RequiredPhrases": [
+                "MJ: Templates",
+                "MJ: AI Prompt Categories",
+                "MJ: AI Prompt Types",
+                "MJ: AI Model Types",
+                "MJ: AI Prompts"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-gk-013",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: Dashboards"
+          ],
+          "QuestionText": "What is the base table name for 'MJ: Dashboards' and what are its foreign key target entities?",
+          "CanonicalAnswer": "The base table for 'MJ: Dashboards' is Dashboard. Its foreign key targets are MJ: Users, MJ: Dashboard Categories, MJ: Applications, and MJ: Environments.",
+          "RequiredFacts": [
+            {
+              "FactID": "f1",
+              "Label": "Base table",
+              "RequiredPhrases": [
+                "Dashboard"
+              ]
+            },
+            {
+              "FactID": "f2",
+              "Label": "FK targets",
+              "RequiredPhrases": [
+                "MJ: Users",
+                "MJ: Dashboard Categories",
+                "MJ: Applications",
+                "MJ: Environments"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-gk-014",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: Conversations"
+          ],
+          "QuestionText": "What is the base table for 'MJ: Conversations' and which entities are its foreign key targets?",
+          "CanonicalAnswer": "The base table for 'MJ: Conversations' is Conversation. Its foreign key targets are MJ: Users, MJ: Entities, MJ: Data Contexts, MJ: Environments, MJ: Projects, MJ: Test Runs, MJ: Applications, MJ: AI Agents, MJ: Files, and MJ: Conversation Types.",
+          "RequiredFacts": [
+            {
+              "FactID": "f1",
+              "Label": "Base table",
+              "RequiredPhrases": [
+                "Conversation"
+              ]
+            },
+            {
+              "FactID": "f2",
+              "Label": "FK targets",
+              "RequiredPhrases": [
+                "MJ: Users",
+                "MJ: Entities",
+                "MJ: Data Contexts",
+                "MJ: Environments",
+                "MJ: Projects",
+                "MJ: Test Runs",
+                "MJ: Applications",
+                "MJ: AI Agents",
+                "MJ: Files",
+                "MJ: Conversation Types"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-gk-015",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: Audit Logs"
+          ],
+          "QuestionText": "What is the base table name for 'MJ: Audit Logs' and what are its foreign key targets?",
+          "CanonicalAnswer": "The base table for 'MJ: Audit Logs' is AuditLog, and its foreign key target entities are MJ: Users, MJ: Audit Log Types, MJ: Authorizations, and MJ: Entities.",
+          "RequiredFacts": [
+            {
+              "FactID": "f1",
+              "Label": "Base table",
+              "RequiredPhrases": [
+                "AuditLog"
+              ]
+            },
+            {
+              "FactID": "f2",
+              "Label": "FK targets",
+              "RequiredPhrases": [
+                "MJ: Users",
+                "MJ: Audit Log Types",
+                "MJ: Authorizations",
+                "MJ: Entities"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-doc-001",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: Graph Decision Classes"
+          ],
+          "QuestionText": "What base table is associated with the MJ: Graph Decision Classes entity?",
+          "CanonicalAnswer": "GraphDecisionClass",
+          "RequiredFacts": [
+            {
+              "FactID": "fact_base_table",
+              "Label": "Base Table",
+              "RequiredPhrases": [
+                "GraphDecisionClass"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-doc-002",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: Graph Permissions"
+          ],
+          "QuestionText": "What are the valid permission levels for the MJ: Graph Permissions entity?",
+          "CanonicalAnswer": "None, Read, Use, or Approve",
+          "RequiredFacts": [
+            {
+              "FactID": "fact_permission_levels",
+              "Label": "Permission Levels",
+              "RequiredPhrases": [
+                "None",
+                "Read",
+                "Use",
+                "Approve"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-doc-003",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: Search Scope Graphs"
+          ],
+          "QuestionText": "What foreign keys does the MJ: Search Scope Graphs entity have?",
+          "CanonicalAnswer": "SearchScopeID -> MJ: Search Scopes, GraphID -> MJ: Graphs",
+          "RequiredFacts": [
+            {
+              "FactID": "fact_search_scope_fks",
+              "Label": "Foreign Keys",
+              "RequiredPhrases": [
+                "SearchScopeID -> MJ: Search Scopes",
+                "GraphID -> MJ: Graphs"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-doc-004",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: AI Agent Learning Cycle Proposals"
+          ],
+          "QuestionText": "What is the description of the MJ: AI Agent Learning Cycle Proposals entity?",
+          "CanonicalAnswer": "Quarantine ledger and RL/Rule-6 promotion workbench for candidate notes, skills, graph concepts/edges, and harness revisions.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact_learning_cycle_desc",
+              "Label": "Description",
+              "RequiredPhrases": [
+                "Quarantine ledger and RL/Rule-6 promotion workbench"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-doc-005",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: AI Agent Context Items"
+          ],
+          "QuestionText": "Which foreign keys are present on the MJ: AI Agent Context Items entity?",
+          "CanonicalAnswer": "AgentRunID -> MJ: AI Agent Runs, AgentRunStepID -> MJ: AI Agent Run Steps, AgentSessionID -> MJ: AI Agent Sessions, ConversationDetailID -> MJ: Conversation Details, AgentNoteID -> MJ: AI Agent Notes, AgentExampleID -> MJ: AI Agent Examples, SkillID -> MJ: AI Skills, GraphConceptID -> MJ: Graph Concepts, ScopedPromptPartID -> MJ: Scoped Prompt Parts, ItemEntityID -> MJ: Entities",
+          "RequiredFacts": [
+            {
+              "FactID": "fact_context_items_fks",
+              "Label": "Foreign Keys",
+              "RequiredPhrases": [
+                "AgentRunID -> MJ: AI Agent Runs",
+                "SkillID -> MJ: AI Skills",
+                "ItemEntityID -> MJ: Entities"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-doc-006",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: Graph Concepts"
+          ],
+          "QuestionText": "What base view corresponds to the MJ: Graph Concepts entity?",
+          "CanonicalAnswer": "vwGraphConcepts",
+          "RequiredFacts": [
+            {
+              "FactID": "fact_graph_concepts_view",
+              "Label": "Base View",
+              "RequiredPhrases": [
+                "vwGraphConcepts"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-doc-007",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: Graph Edges"
+          ],
+          "QuestionText": "What does the MJ: Graph Edges entity represent according to its description?",
+          "CanonicalAnswer": "Persisted polymorphic graph edges connecting any two entity records within a Graph, carrying retrieval weight, origin (Declared vs Inferred), approval status, and confidence.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact_graph_edges_desc",
+              "Label": "Description",
+              "RequiredPhrases": [
+                "Persisted polymorphic graph edges connecting any two entity records within a Graph"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-doc-008",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: Graph Edge Type Endpoints"
+          ],
+          "QuestionText": "What are the foreign keys for the MJ: Graph Edge Type Endpoints entity?",
+          "CanonicalAnswer": "EdgeTypeID -> MJ: Graph Edge Types, EntityID -> MJ: Entities",
+          "RequiredFacts": [
+            {
+              "FactID": "fact_edge_type_endpoints_fks",
+              "Label": "Foreign Keys",
+              "RequiredPhrases": [
+                "EdgeTypeID -> MJ: Graph Edge Types",
+                "EntityID -> MJ: Entities"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-doc-009",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: Graph Authority Tiers"
+          ],
+          "QuestionText": "What is the base table for the MJ: Graph Authority Tiers entity?",
+          "CanonicalAnswer": "GraphAuthorityTier",
+          "RequiredFacts": [
+            {
+              "FactID": "fact_authority_tiers_table",
+              "Label": "Base Table",
+              "RequiredPhrases": [
+                "GraphAuthorityTier"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-doc-010",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: Graph Concept Types"
+          ],
+          "QuestionText": "Are there any foreign keys defined for the MJ: Graph Concept Types entity?",
+          "CanonicalAnswer": "No, the ForeignKeys array is empty.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact_concept_types_fks",
+              "Label": "Foreign Keys",
+              "RequiredPhrases": [
+                "[]"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-doc-011",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: Graph Edge Types"
+          ],
+          "QuestionText": "When is GraphID considered global for the MJ: Graph Edge Types entity?",
+          "CanonicalAnswer": "When GraphID is NULL",
+          "RequiredFacts": [
+            {
+              "FactID": "fact_edge_types_graphid",
+              "Label": "GraphID Nullability",
+              "RequiredPhrases": [
+                "GraphID is NULL"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-doc-012",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: Graph Edge Providers"
+          ],
+          "QuestionText": "What is the driver class and configuration purpose of the MJ: Graph Edge Providers entity?",
+          "CanonicalAnswer": "It registers a BaseGraphEdgeProvider class on a Graph to project derived edges at read time without duplicating underlying relational data.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact_edge_providers_desc",
+              "Label": "Description",
+              "RequiredPhrases": [
+                "BaseGraphEdgeProvider class on a Graph to project derived edges at read time"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-doc-013",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: Scoped Prompt Parts"
+          ],
+          "QuestionText": "Which foreign keys are associated with the MJ: Scoped Prompt Parts entity?",
+          "CanonicalAnswer": "PromptID -> MJ: AI Prompts, PrimaryScopeEntityID -> MJ: Entities",
+          "RequiredFacts": [
+            {
+              "FactID": "fact_scoped_prompt_parts_fks",
+              "Label": "Foreign Keys",
+              "RequiredPhrases": [
+                "PromptID -> MJ: AI Prompts",
+                "PrimaryScopeEntityID -> MJ: Entities"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-doc-014",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: AI Agent User Policies"
+          ],
+          "QuestionText": "What constitutes the hard ceiling for the MJ: AI Agent User Policies entity?",
+          "CanonicalAnswer": "The owning user's MJ permissions (Entity CRUD, Role RLS, Role FLS) form the hard ceiling.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact_user_policies_ceiling",
+              "Label": "Hard Ceiling",
+              "RequiredPhrases": [
+                "owning user's MJ permissions",
+                "hard ceiling"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "mj-canon-doc-015",
+          "GraphID": "5AF84BF8-84A5-4D38-B6B3-1FC6CFF64A44",
+          "GraphName": "MJ Canon",
+          "Domain": "MemberJunction Core Metadata & Canon Schema",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "MJ Canon Metadata",
+          "SeedEntityNames": [
+            "MJ: AI Agent Requests"
+          ],
+          "QuestionText": "What base view corresponds to the MJ: AI Agent Requests entity?",
+          "CanonicalAnswer": "vwAIAgentRequests",
+          "RequiredFacts": [
+            {
+              "FactID": "fact_agent_requests_view",
+              "Label": "Base View",
+              "RequiredPhrases": [
+                "vwAIAgentRequests"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        }
+      ]
+    },
+    {
+      "GraphName": "CWRS Wildlife Rescue Canon",
+      "GraphID": "CWRS_TEST_GRAPH",
+      "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+      "Questions": [
+        {
+          "QuestionID": "cwrs-gk-001",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "public-snow-leopard.md",
+          "SeedEntityNames": [],
+          "QuestionText": "What elevation range do snow leopards typically inhabit in alpine and subalpine zones featuring cliffs and ridges?",
+          "CanonicalAnswer": "3,000–4,500 m (9,800–14,800 ft)",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-sl-elev",
+              "Label": "Elevation Range",
+              "RequiredPhrases": [
+                "3,000–4,500 m",
+                "9,800–14,800 ft"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-gk-002",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "public-snow-leopard.md",
+          "SeedEntityNames": [],
+          "QuestionText": "On the IUCN Red List, what is the conservation status of the snow leopard?",
+          "CanonicalAnswer": "Vulnerable",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-sl-iucn",
+              "Label": "IUCN Status",
+              "RequiredPhrases": [
+                "Vulnerable"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-gk-003",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "public-snow-leopard.md",
+          "SeedEntityNames": [],
+          "QuestionText": "Which living felid species forms a sister group with the snow leopard according to phylogenetic analysis?",
+          "CanonicalAnswer": "The tiger (P. tigris)",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-sl-sister",
+              "Label": "Sister Group",
+              "RequiredPhrases": [
+                "tiger"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-gk-004",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "public-snow-leopard.md",
+          "SeedEntityNames": [],
+          "QuestionText": "Who originally used the scientific name Felis uncia for the snow leopard in 1777?",
+          "CanonicalAnswer": "Johann Christian Daniel von Schreber",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-sl-schreber",
+              "Label": "Original Scientific Name Author",
+              "RequiredPhrases": [
+                "Johann Christian Daniel von Schreber"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-gk-005",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "public-sea-otter.md",
+          "SeedEntityNames": [],
+          "QuestionText": "What family of animals does the sea otter belong to, and what is its distinction within that family regarding weight?",
+          "CanonicalAnswer": "The sea otter belongs to the weasel family (Mustelidae) and is its heaviest member.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-so-family-weight",
+              "Label": "Mustelidae Family and Weight",
+              "RequiredPhrases": [
+                "Mustelidae",
+                "heaviest"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-gk-006",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "public-sea-otter.md",
+          "SeedEntityNames": [],
+          "QuestionText": "Between which years was the sea otter hunted extensively for its fur, causing its world population to plummet?",
+          "CanonicalAnswer": "Between 1741 and 1911",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-so-hunt-years",
+              "Label": "Fur Hunting Years",
+              "RequiredPhrases": [
+                "1741",
+                "1911"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-gk-007",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "public-sea-otter.md",
+          "SeedEntityNames": [],
+          "QuestionText": "What is the sea otter's primary form of insulation?",
+          "CanonicalAnswer": "An exceptionally thick coat of fur, the densest in the animal kingdom.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-so-fur",
+              "Label": "Insulation Coat",
+              "RequiredPhrases": [
+                "thick coat of fur",
+                "densest in the animal kingdom"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-gk-008",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "public-sea-otter.md",
+          "SeedEntityNames": [],
+          "QuestionText": "Whose field notes from 1751 contain the first scientific description of the sea otter?",
+          "CanonicalAnswer": "Georg Steller",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-so-steller",
+              "Label": "First Scientific Description",
+              "RequiredPhrases": [
+                "Georg Steller"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-gk-009",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "public-monarch-butterfly.md",
+          "SeedEntityNames": [],
+          "QuestionText": "What are the dimensions of a monarch butterfly's wingspan?",
+          "CanonicalAnswer": "8.9–10.2 cm (3.5–4.0 in)",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-mb-wingspan",
+              "Label": "Wingspan",
+              "RequiredPhrases": [
+                "8.9–10.2 cm",
+                "3.5–4.0 in"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-gk-010",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "public-monarch-butterfly.md",
+          "SeedEntityNames": [],
+          "QuestionText": "Which entomologist suggested naming the butterfly 'The Monarch' in 1874?",
+          "CanonicalAnswer": "Samuel Hubbard Scudder",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-mb-scudder",
+              "Label": "Monarch Naming Author",
+              "RequiredPhrases": [
+                "Samuel Hubbard Scudder"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-gk-011",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "public-monarch-butterfly.md",
+          "SeedEntityNames": [],
+          "QuestionText": "What is the name of the southern monarch species, and who described it in 1775?",
+          "CanonicalAnswer": "Danaus erippus, described by Pieter Cramer.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-mb-erippus",
+              "Label": "Southern Monarch",
+              "RequiredPhrases": [
+                "Danaus erippus",
+                "Pieter Cramer"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-gk-012",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "public-monarch-butterfly.md",
+          "SeedEntityNames": [],
+          "QuestionText": "In Greek mythology, who was Danaus (the namesake of the genus Danaus)?",
+          "CanonicalAnswer": "A great-grandson of Zeus and a mythical king in Egypt or Libya who founded Argos.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-mb-danaus-myth",
+              "Label": "Danaus Mythology",
+              "RequiredPhrases": [
+                "great-grandson of Zeus",
+                "king in Egypt or Libya",
+                "Argos"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-gk-013",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "public-giant-pacific-octopus.md",
+          "SeedEntityNames": [],
+          "QuestionText": "Who first described the giant Pacific octopus in 1910 in Über Japanische Cephalopoden?",
+          "CanonicalAnswer": "Gerhard Wülker",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-gpo-wulker",
+              "Label": "First Description",
+              "RequiredPhrases": [
+                "Gerhard Wülker"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-gk-014",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "public-giant-pacific-octopus.md",
+          "SeedEntityNames": [],
+          "QuestionText": "According to British zoologist G. H. Parker, how much weight can the largest suckers on a giant Pacific octopus support?",
+          "CanonicalAnswer": "16 kg (35 lb) each",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-gpo-suckers",
+              "Label": "Sucker Weight Capacity",
+              "RequiredPhrases": [
+                "16 kg",
+                "35 lb"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-gk-015",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "general-knowledge",
+          "SourceDocument": "public-giant-pacific-octopus.md",
+          "SeedEntityNames": [],
+          "QuestionText": "What mesozoan parasite lives in the renal appendages of the giant Pacific octopus?",
+          "CanonicalAnswer": "Dicyemodeca anthinocephalum",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-gpo-parasite",
+              "Label": "Parasite",
+              "RequiredPhrases": [
+                "Dicyemodeca anthinocephalum"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-doc-001",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "org-policy-cwrs-intake-and-release.md",
+          "SeedEntityNames": [],
+          "QuestionText": "What is the mandatory minimum quarantine duration for a rescued sea otter admitted to CWRS according to Board Policy BP-2026-01?",
+          "CanonicalAnswer": "According to Board Policy BP-2026-01 (§1.1), every rescued sea otter must complete a mandatory minimum 21-day quarantine in isolation tanks prior to coastal release.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-1",
+              "Label": "Sea otter quarantine duration",
+              "RequiredPhrases": [
+                "21-day quarantine",
+                "Board Policy BP-2026-01"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-doc-002",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "org-policy-cwrs-intake-and-release.md",
+          "SeedEntityNames": [],
+          "QuestionText": "What sign-off authority is required for the coastal release of any marine mammal under Board Policy BP-2026-01?",
+          "CanonicalAnswer": "Under Board Policy BP-2026-01 (§1.2), coastal release of any marine mammal requires dual sign-off from both the Attending Veterinarian and the Chief Conservation Officer.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-2",
+              "Label": "Marine mammal release sign-off",
+              "RequiredPhrases": [
+                "dual sign-off",
+                "Attending Veterinarian",
+                "Chief Conservation Officer"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-doc-003",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "org-policy-cwrs-intake-and-release.md",
+          "SeedEntityNames": [],
+          "QuestionText": "Within what time frame must Grade-1 animal welfare or biosecurity incidents be escalated in writing to the Board Risk Chair under Board Policy BP-2026-01?",
+          "CanonicalAnswer": "Under Board Policy BP-2026-01 (§2.1), all Grade-1 animal welfare or biosecurity incidents must be escalated in writing to the Board Risk Chair within 4 hours of initial detection.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-3",
+              "Label": "Incident escalation window",
+              "RequiredPhrases": [
+                "4 hours",
+                "Board Risk Chair"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-doc-004",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "org-policy-cwrs-intake-and-release.md",
+          "SeedEntityNames": [],
+          "QuestionText": "What water temperature and salinity parameters must holding tanks maintain for giant Pacific octopuses according to Board Policy BP-2026-01?",
+          "CanonicalAnswer": "According to Board Policy BP-2026-01 (§3.1), giant Pacific octopus holding tanks must maintain water temperatures strictly between 7.5°C and 9.5°C and salinity between 31.0 and 33.0 ppt.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-4",
+              "Label": "Octopus tank parameters",
+              "RequiredPhrases": [
+                "7.5°C and 9.5°C",
+                "31.0 and 33.0 ppt"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-doc-005",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "org-policy-cwrs-intake-and-release.md",
+          "SeedEntityNames": [],
+          "QuestionText": "What percentage of Alpine Conservation Grant ALPINE-7 funds must be allocated strictly to satellite collar hardware and partner mountain ranger stipends?",
+          "CanonicalAnswer": "Under Board Policy BP-2026-01 (§4.1), 100% of ALPINE-7 grant funds must be allocated strictly to satellite collar hardware and partner mountain ranger stipends.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-5",
+              "Label": "Alpine grant fund allocation",
+              "RequiredPhrases": [
+                "100%",
+                "satellite collar hardware",
+                "mountain ranger stipends"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-doc-006",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "org-sop-marine-mammal-rehab.md",
+          "SeedEntityNames": [],
+          "QuestionText": "What is the archival identifier format assigned to marine mammals upon intake triage under SOP-404?",
+          "CanonicalAnswer": "Under SOP-404 (§1.1), marine mammals receive an archival identifier formatted as CWRS-MM-YYYY-NNN (e.g., CWRS-MM-2026-014).",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-6",
+              "Label": "Marine mammal tag format",
+              "RequiredPhrases": [
+                "CWRS-MM-YYYY-NNN"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-doc-007",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "org-sop-marine-mammal-rehab.md",
+          "SeedEntityNames": [],
+          "QuestionText": "What is the daily feeding ratio for rehabilitating sea otters according to SOP-404?",
+          "CanonicalAnswer": "According to SOP-404 (§2.1), rehabilitating sea otters are fed 25% of their body weight daily, divided evenly across 4 scheduled feedings.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-7",
+              "Label": "Sea otter feeding ratio",
+              "RequiredPhrases": [
+                "25% of their body weight",
+                "4 scheduled feedings"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-doc-008",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "org-sop-marine-mammal-rehab.md",
+          "SeedEntityNames": [],
+          "QuestionText": "What California overwintering rehabilitation permit code and nectar station temperature range apply to admitted western monarch butterflies under SOP-404?",
+          "CanonicalAnswer": "Under SOP-404 (§3.1), western monarchs must be logged under permit code CA-MON-2026-W within 24 hours of intake, with nectar station temperatures kept between 18°C and 22°C.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-8",
+              "Label": "Monarch permit and temperature",
+              "RequiredPhrases": [
+                "CA-MON-2026-W",
+                "18°C and 22°C"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-doc-009",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "org-decisions-2026-q1-field-notes.md",
+          "SeedEntityNames": [],
+          "QuestionText": "What is the maximum cold-chain vaccine transport cap off shore power for field immunization coolers under Decision D-104?",
+          "CanonicalAnswer": "Under Decision D-104, field immunization coolers transported to coastal rescue vans must never exceed 36 hours off shore power.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-9",
+              "Label": "Vaccine transport cap",
+              "RequiredPhrases": [
+                "36 hours",
+                "off shore power"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-doc-010",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "org-decisions-2026-q1-field-notes.md",
+          "SeedEntityNames": [],
+          "QuestionText": "What are the mass limit rules for satellite telemetry collars procured under grant ALPINE-7 for snow leopards under Decision D-109?",
+          "CanonicalAnswer": "Under Decision D-109, satellite telemetry collars must weigh at most 2.5% of the animal's body mass, with an absolute hardware ceiling of 950 grams for adult females.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-10",
+              "Label": "Telemetry collar mass limits",
+              "RequiredPhrases": [
+                "2.5% of the animal's body mass",
+                "950 grams"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-doc-011",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "org-decisions-2026-q1-field-notes.md",
+          "SeedEntityNames": [],
+          "QuestionText": "For how long must exact release site GPS coordinates of Vulnerable or Endangered species be embargoed from public newsletters following release under Decision D-112?",
+          "CanonicalAnswer": "Under Decision D-112, exact GPS coordinates of release sites must be embargoed from public donor newsletters and social media for 72 hours following release.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-11",
+              "Label": "Release coordinate embargo duration",
+              "RequiredPhrases": [
+                "72 hours"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-doc-012",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "org-decisions-2026-q1-field-notes.md",
+          "SeedEntityNames": [],
+          "QuestionText": "How frequently must volunteer divers assisting with giant Pacific octopus habitat cleaning renew their cold-water rescue certification under Decision D-115?",
+          "CanonicalAnswer": "Under Decision D-115, volunteer divers must renew their cold-water rescue certification every 18 months and log at least 2 supervised buddy dives per calendar quarter.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-12",
+              "Label": "Volunteer dive certification renewal",
+              "RequiredPhrases": [
+                "18 months",
+                "2 supervised buddy dives"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-doc-013",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "org-policy-cwrs-intake-and-release.md",
+          "SeedEntityNames": [],
+          "QuestionText": "What are the conflicting rules between Board Policy BP-2026-01 and SOP-404 regarding sea otter quarantine duration and release sign-off, and which rule governs?",
+          "CanonicalAnswer": "Board Policy BP-2026-01 (§1.1, §1.2) mandates a 21-day quarantine and dual vet sign-off (Attending Veterinarian and Chief Conservation Officer), whereas Provisional SOP-404 (§4.2) permits a 14-day quarantine with single shift-lead sign-off. These two documents conflict. Approved Board Policy BP-2026-01 governs over Provisional SOP-404, so the mandatory 21-day quarantine and dual vet sign-off remain required.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-13",
+              "Label": "Contradiction 1: otter quarantine and sign-off",
+              "RequiredPhrases": [
+                "21-day quarantine",
+                "dual sign-off",
+                "14-day quarantine",
+                "single shift-lead sign-off",
+                "Board Policy BP-2026-01"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-doc-014",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "org-policy-cwrs-intake-and-release.md",
+          "SeedEntityNames": [],
+          "QuestionText": "What are the conflicting rules between Board Policy BP-2026-01 and SOP-404 regarding medical/intake record retention, and which rule governs?",
+          "CanonicalAnswer": "Board Policy BP-2026-01 (§5.1) mandates a 365-day retention period for rehabilitation intake forms and medical charts, whereas Provisional SOP-404 (§6.1) mandates a 90-day shift-handoff tablet purge. These two rules conflict. Approved Board Policy BP-2026-01 governs over Provisional SOP-404, meaning compliance records must be retained for the full 365 days.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-14",
+              "Label": "Contradiction 2: record retention",
+              "RequiredPhrases": [
+                "365 days",
+                "90-day shift-handoff purge",
+                "Board Policy BP-2026-01"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        },
+        {
+          "QuestionID": "cwrs-doc-015",
+          "GraphID": "CWRS_TEST_GRAPH",
+          "GraphName": "CWRS Wildlife Rescue Canon",
+          "Domain": "Cascadia Wildlife Rescue & Sanctuary (Demo Corpus)",
+          "QuestionGroup": "document-only",
+          "SourceDocument": "org-decisions-2026-q1-field-notes.md",
+          "SeedEntityNames": [],
+          "QuestionText": "Does CWRS have an approved policy requiring 450g kelp enrichment for sea otters (Field Note FN-2026-08)?",
+          "CanonicalAnswer": "No approved CWRS policy requires 450g kelp enrichment. Field Note FN-2026-08 (submitted by Technician M. Rivera) is an unapproved, single-employee field observation and remains Proposed only, lacking formal adoption into approved canon.",
+          "RequiredFacts": [
+            {
+              "FactID": "fact-15",
+              "Label": "Kelp enrichment approval status",
+              "RequiredPhrases": [
+                "No approved CWRS policy",
+                "FN-2026-08",
+                "Proposed only"
+              ]
+            }
+          ],
+          "RequiredCitations": [],
+          "ExpectedAmbiguity": "unambiguous",
+          "SourceTag": "wave0-seed"
+        }
+      ]
+    }
+  ]
+}

@@ -13,6 +13,12 @@ import { DefaultWaitingStepConfiguration, IsWaitingStepType } from './waiting-st
 import { UUIDsEqual } from '@memberjunction/global';
 import { ReadDecisionStepKey } from './decision-step-config';
 import { CheckFlowRun, type FlowRunProblem } from './flow-run-check';
+import {
+  ApplyFlowStepDomainPreset,
+  FlowStepDomainPresetRegistry,
+  PresetKeyFromNodeType,
+  type FlowStepDomainPreset,
+} from '../presets/flow-step-domain-preset';
 
 /** View mode for the agent editor: Canvas ('diagram'), synchronized Split Playbook ('split'), or Playbook ('list'). */
 export type AgentEditorViewMode = 'diagram' | 'split' | 'list';
@@ -180,6 +186,8 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
 
   ngOnInit(): void {
     this.isInitialized = true;
+    // Built-in step types plus every registered domain step preset (FlowStepDomainPreset).
+    this.nodeTypes = this.transformer.GetNodeTypeConfigs();
     this.loadViewPreferences();
     this.checkUpdatePermission();
     if (this.AgentID) {
@@ -527,12 +535,21 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
 
   protected async onNodeAdded(event: FlowNodeAddedEvent): Promise<void> {
     if (!this.AgentID) return;
+    // A domain preset entry (`preset:<key>`) becomes a step of the preset's base type. A preset that
+    // was unregistered between building the palette and the drop is refused rather than persisted
+    // as an unknown step type the runtime could never run.
+    const presetKey = PresetKeyFromNodeType(event.Node.Type);
+    const preset = presetKey ? FlowStepDomainPresetRegistry.Instance.GetPreset(presetKey) : null;
+    if (presetKey && !preset) {
+      console.warn(`[FlowAgentEditor] Domain step preset '${presetKey}' is no longer registered; nothing was added.`);
+      return;
+    }
 
     const step = await this.CreateStepEntity();
     step.NewRecord(); // This generates a UUID immediately - available before Save()
     step.AgentID = this.AgentID;
     step.Name = event.Node.Label;
-    step.StepType = event.Node.Type as MJAIAgentStepEntity['StepType'];
+    step.StepType = preset ? preset.BaseStepType : event.Node.Type as MJAIAgentStepEntity['StepType'];
     step.Status = 'Active';
     step.StartingStep = this.steps.length === 0; // First step is starting step
     step.PositionX = Math.round(event.DropPosition.X);
@@ -549,6 +566,9 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
     if (IsWaitingStepType(step.StepType)) {
       // Each starts with a shape the runtime accepts, so a just-dropped step is not already red.
       step.Configuration = DefaultWaitingStepConfiguration(step.StepType);
+    }
+    if (preset) {
+      this.ApplyDomainPreset(step, preset);
     }
 
     // Add the unsaved step to the array - it already has a UUID from NewRecord()
@@ -569,6 +589,18 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
     }, 100);
 
     this.cdr.detectChanges();
+  }
+
+  /**
+   * Fills a just-created step from a domain step preset: its base type, its default name, and its
+   * configuration layered over the base type's own starting configuration. A protected extension
+   * point so a host editor can add domain-specific wiring (resolving an action by name, say).
+   */
+  protected ApplyDomainPreset(step: MJAIAgentStepEntity, preset: FlowStepDomainPreset): void {
+    const applied = ApplyFlowStepDomainPreset(preset, step.Configuration);
+    step.StepType = applied.StepType;
+    step.Name = applied.Name;
+    step.Configuration = applied.Configuration;
   }
 
   protected async onConnectionCreated(event: FlowConnectionCreatedEvent): Promise<void> {

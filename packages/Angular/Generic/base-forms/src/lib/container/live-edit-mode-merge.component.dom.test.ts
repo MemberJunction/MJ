@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { Component, Input } from '@angular/core';
+import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { BaseEntity, EntityInfo, RunView } from '@memberjunction/core';
 import { renderComponentFixture, query } from '@memberjunction/ng-test-utils';
 import { MjRecordFormContainerComponent } from './record-form-container.component';
@@ -12,7 +12,8 @@ import {
 } from '../toolbar/base-form-toolbar-action';
 import { MjRecordLinksComponent } from '../links/record-links.component';
 import { FormRecordRefreshCoordinator, type FormRemoteUpdateEvent } from '../form-record-refresh.coordinator';
-import { type FormModeSwitch } from '../types/form-types';
+import { type FormContext, type FormModeSwitch } from '../types/form-types';
+import { type FormPanelSlot } from '../panel-slot/base-form-panel';
 import { MJConfirmDialogComponent } from '@memberjunction/ng-ui-components';
 
 @Component({ standalone: true, selector: 'mj-form-toolbar', template: '' })
@@ -47,6 +48,8 @@ class ToolbarStub {
     @Input() ShowEmptyFields = false;
     @Input() WidthMode = '';
     @Input() HasCustomSectionOrder = false;
+    @Input() HideEmptySections = true;
+    @Input() HideableEmptyCount = 0;
     @Input() Variants: unknown;
     @Input() CurrentVariantID: unknown;
     @Input() FormModeSwitch: FormModeSwitch | null = null;
@@ -54,6 +57,8 @@ class ToolbarStub {
     @Input() ItemOverrides: unknown;
     @Input() FormComponent: unknown;
     @Input() ChromeLayout = 'accordion';
+    @Output() HideEmptySectionsChange = new EventEmitter<boolean>();
+    @Output() ResetViewRequested = new EventEmitter<void>();
 }
 @Component({ standalone: true, selector: 'mj-section-manager', template: '' })
 class SectionManagerStub {
@@ -80,8 +85,10 @@ class PanelManagerStub {
 @Component({ standalone: true, selector: 'mj-form-panel-slot', template: '' })
 class PanelSlotStub {
     @Input() Entity: unknown;
+    @Input() Slot: FormPanelSlot = 'after-fields';
     @Input() Record: unknown;
     @Input() FormComponent: unknown;
+    @Input() FormContext: FormContext | null | undefined;
 }
 @Component({ standalone: true, selector: 'mj-empty-state', template: '' })
 class EmptyStateStub {

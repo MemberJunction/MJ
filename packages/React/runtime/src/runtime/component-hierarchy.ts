@@ -10,7 +10,7 @@ import {
   RuntimeContext,
   CompiledComponent
 } from '../types';
-import { ComponentCompiler } from '../compiler';
+import { ComponentCompiler, ResolveSpecCodeLanguage } from '../compiler';
 import { ComponentRegistry } from '../registry';
 
 import { ComponentSpec, ComponentStyles } from '@memberjunction/interactive-component-types';
@@ -170,6 +170,7 @@ export class ComponentHierarchyRegistrar {
         const compileOptions: CompileOptions = {
           componentName: spec.name,
           componentCode: spec.code,
+          codeLanguage: ResolveSpecCodeLanguage(spec),
           styles,
           libraries: validLibraries,
           dependencies: spec.dependencies,
@@ -269,9 +270,11 @@ export class ComponentHierarchyRegistrar {
       // Build components object from all registered components
       const components: Record<string, any> = {};
       for (const [depName, depCompiled] of compiledMap) {
-        // Call factory to get ComponentObject, then extract React component
+        // Call factory to get ComponentObject (or pure-TS utility exports verbatim)
         const depObject = depCompiled.factory(this.runtimeContext, styles);
-        components[depName] = depObject.component;
+        components[depName] = (depObject && typeof depObject === 'object' && 'component' in depObject)
+          ? depObject.component
+          : depObject;
       }
       
       // Now call factory with components available
@@ -365,6 +368,7 @@ export class ComponentHierarchyRegistrar {
       const compileOptions: CompileOptions = {
         componentName: spec.name,
         componentCode: spec.code,
+        codeLanguage: ResolveSpecCodeLanguage(spec),
         styles,
         libraries: validLibraries, // Pass along filtered library dependencies
         dependencies: spec.dependencies, // Pass along child component dependencies

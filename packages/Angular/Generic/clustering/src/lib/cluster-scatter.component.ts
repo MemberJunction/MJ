@@ -44,6 +44,10 @@ import {
     inject,
 } from '@angular/core';
 import {
+    ClusterGeometryUtil,
+    ClusterPoint2D,
+} from '@memberjunction/viewing-core';
+import {
     ClusterPoint,
     ClusterInfo,
     ClusterVisualizationResult,
@@ -53,6 +57,44 @@ import {
     ClusterSelectedEvent,
     CLUSTER_COLORS,
 } from './clustering.types';
+
+/** Outward visual padding (SVG units) applied to convex hull polygon vertices so dots stay comfortably inside. */
+const HULL_EXPANSION_SVG_UNITS = 14; // Visual clearance: prevents hull stroke from bisecting boundary dots
+/** Vertical clearance (SVG units) placing floating semantic label badges cleanly above the hull apex. */
+const SEMANTIC_BADGE_OFFSET_Y = 18; // Visual legibility: keeps floating badges from overlapping cluster points
+/** Minimum pill width (SVG units) for floating cluster semantic label badges. */
+const MIN_HULL_BADGE_WIDTH = 80; // Visual legibility: fits short labels like "Cluster 1 (5)"
+/** Maximum pill width (SVG units) for floating cluster semantic label badges before ellipsis truncation. */
+const MAX_HULL_BADGE_WIDTH = 260; // Visual density: prevents wide badges from overlapping adjacent clusters
+/** Conservative character advance width (SVG units) at 11px semi-bold font so text never overflows the pill rect. */
+const BADGE_CHAR_WIDTH_SVG = 6.6; // Typography metric: avoids SVG text overflow outside rounded pill rect
+/** Horizontal inner padding (SVG units) inside the floating cluster badge pill. */
+const BADGE_HORIZONTAL_PADDING_SVG = 22; // Visual clearance: keeps text comfortably inside rounded pill border
+/** Horizontal edge margin (SVG units) keeping floating badges from clipping at viewBox left/right edges. */
+const BADGE_EDGE_MARGIN_SVG = 8; // Visual clearance: prevents pill edges clipping at SVG viewBox boundaries
+
+interface ClusterHullRenderModel {
+    ClusterId: number;
+    PointsAttr: string;
+    CentroidX: number;
+    CentroidY: number;
+    BadgeX: number;
+    BadgeY: number;
+    BadgeWidth: number;
+    Color: string;
+    Label: string;
+    DisplayBadgeText: string;
+    FullBadgeText: string;
+    PointCount: number;
+}
+
+interface NeighborConnectorLine {
+    Key: string;
+    X1: number;
+    Y1: number;
+    X2: number;
+    Y2: number;
+}
 
 @Component({
     standalone: false,
@@ -234,6 +276,30 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
     @Input() SelectedPointIds: Set<string> = new Set<string>();
 
     /**
+     * Whether to render 2D convex hull polygons around each cluster.
+     * @default true
+     */
+    @Input() ShowConvexHulls = true;
+
+    /**
+     * Whether to render 2-sigma outlier callout rings around distant cluster points.
+     * @default true
+     */
+    @Input() ShowOutlierCallouts = true;
+
+    /**
+     * Whether to render floating semantic cluster name badges above each hull.
+     * @default true
+     */
+    @Input() ShowSemanticLabels = true;
+
+    /**
+     * Number of k-NN nearest neighbors highlighted on point hover.
+     * @default 5
+     */
+    @Input() NeighborHighlightCount = 5;
+
+    /**
      * Minimum zoom level (smallest allowed viewBox multiplier).
      *
      * A value of `0.5` means the user can zoom in until the viewBox is
@@ -359,19 +425,26 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
 
     /** Commit the edited label. */
     public CommitLabelEdit(cluster: ClusterInfo): void {
+        if (this.EditingClusterId !== cluster.Id) {
+            return;
+        }
         const oldLabel = cluster.Label;
         const newLabel = this.EditingLabelDraft.trim();
         if (newLabel.length > 0 && newLabel !== oldLabel) {
             cluster.Label = newLabel;
+            this.Clusters = this.Clusters.map((c) => (c.Id === cluster.Id ? { ...c, Label: newLabel } : c));
+            this.computeHullsAndOutliers();
             this.LabelEdited.emit({ ClusterId: cluster.Id, OldLabel: oldLabel, NewLabel: newLabel });
         }
         this.EditingClusterId = null;
+        this.EditingLabelDraft = '';
         this.cdr.detectChanges();
     }
 
     /** Cancel editing. */
     public CancelLabelEdit(): void {
         this.EditingClusterId = null;
+        this.EditingLabelDraft = '';
         this.cdr.detectChanges();
     }
 
@@ -436,6 +509,18 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
     /** Computed cluster centroids used for radial glow effects. */
     public ClusterCentroids: Array<{ ClusterId: number; Cx: number; Cy: number; R: number; Color: string }> = [];
 
+    /** Computed 2D convex hull polygons and non-overlapping floating semantic label coordinates. */
+    public ClusterHulls: ClusterHullRenderModel[] = [];
+
+    /** Point VectorKeys flagged as 2-sigma statistical outliers by ClusterGeometryUtil. */
+    public OutlierPointIds = new Set<string>();
+
+    /** Point VectorKeys currently highlighted as k-NN nearest neighbors of HoveredPoint. */
+    public HoveredNeighborIds = new Set<string>();
+
+    /** SVG connector lines linking HoveredPoint to its k nearest neighbors. */
+    public HoveredNeighborLines: NeighborConnectorLine[] = [];
+
     /** Filtered metadata entries for the tooltip (computed on hover). */
     public TooltipEntries: Array<{ Key: string; Value: unknown }> = [];
 
@@ -495,6 +580,19 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
     }
 
     ngOnChanges(changes: SimpleChanges): void {
+        if (changes['Points'] && this.Points.length === 0) {
+            this.SelectedPoint = null;
+            this.HoveredPoint = null;
+        }
+        if (
+            changes['Clusters'] &&
+            (this.Clusters.length === 0 ||
+                (this.EditingClusterId !== null && !this.Clusters.some((c) => c.Id === this.EditingClusterId)))
+        ) {
+            this.EditingClusterId = null;
+            this.EditingLabelDraft = '';
+        }
+
         this.computeCentroids();
 
         // Emit AfterClusteringComplete when new data arrives
@@ -601,6 +699,12 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
     public Yaw = 0.6;
     public Pitch = 0.45;
 
+    // The template passes the current dimension once per check. Keep unary callbacks
+    // working when Array.map supplies a numeric index as the second argument.
+    private in3D(dimension?: boolean): boolean {
+        return typeof dimension === 'boolean' ? dimension : this.Is3D;
+    }
+
     /** Rotate a centered (x,y,z) by the current yaw (around Y) then pitch (around X). */
     private rotate(point: ClusterPoint): { x: number; y: number; z: number } {
         const x0 = point.X - 500;
@@ -619,20 +723,24 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
     }
 
     /** Project a point's (X,Y,Z) to a screen X in the SVG coordinate space. */
-    public PX(point: ClusterPoint): number {
-        if (!this.Is3D || point.Z == null) return point.X;
+    public PX(point: ClusterPoint, is3D: boolean): number;
+    public PX(point: ClusterPoint): number;
+    public PX(point: ClusterPoint, is3D?: boolean): number {
+        if (point.Z == null || !this.in3D(is3D)) return point.X;
         return 500 + this.rotate(point).x;
     }
 
     /** Project a point's (X,Y,Z) to a screen Y in the SVG coordinate space. */
-    public PY(point: ClusterPoint): number {
-        if (!this.Is3D || point.Z == null) return point.Y;
+    public PY(point: ClusterPoint, is3D: boolean): number;
+    public PY(point: ClusterPoint): number;
+    public PY(point: ClusterPoint, is3D?: boolean): number {
+        if (point.Z == null || !this.in3D(is3D)) return point.Y;
         return 350 + this.rotate(point).y;
     }
 
     /** Normalized depth [0=far, 1=near] for a point, used for size/opacity cues. */
     private depthNorm(point: ClusterPoint): number {
-        if (!this.Is3D || point.Z == null) return 1;
+        if (point.Z == null) return 1;
         const depth = this.rotate(point).z;
         // centered coords span roughly ±440 per axis; combined depth ~[-760, 760]
         return Math.max(0, Math.min(1, (depth + 600) / 1200));
@@ -661,8 +769,8 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
         const palette = this.getActivePalette();
         const out: Array<{ X: number; Y: number; ClusterId: number; Color: string }> = [];
         for (const [cid, pts] of groups) {
-            const sx = pts.reduce((s, p) => s + this.PX(p), 0) / pts.length;
-            const sy = pts.reduce((s, p) => s + this.PY(p), 0) / pts.length;
+            const sx = pts.reduce((s, p) => s + this.PX(p, true), 0) / pts.length;
+            const sy = pts.reduce((s, p) => s + this.PY(p, true), 0) / pts.length;
             const cluster = this.Clusters.find(c => c.Id === cid);
             out.push({ X: sx, Y: sy, ClusterId: cid, Color: cluster?.Color ?? palette[cid % palette.length] });
         }
@@ -675,7 +783,11 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
      */
     public get RenderPoints(): ClusterPoint[] {
         if (!this.Is3D) return this.Points;
-        return [...this.Points].sort((a, b) => this.depthNorm(a) - this.depthNorm(b));
+        // Compute depth once per point. Keep the public point objects and stable tie order.
+        return this.Points
+            .map(point => ({ point, depth: this.depthNorm(point) }))
+            .sort((a, b) => a.depth - b.depth)
+            .map(item => item.point);
     }
 
     /**
@@ -686,11 +798,13 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
      * @param point  The point to size.
      * @returns Radius in SVG units.
      */
-    public GetPointRadius(point: ClusterPoint): number {
+    public GetPointRadius(point: ClusterPoint, is3D: boolean): number;
+    public GetPointRadius(point: ClusterPoint): number;
+    public GetPointRadius(point: ClusterPoint, is3D?: boolean): number {
         if (this.SelectedPointIds.has(point.VectorKey)) {
             return this.HighlightRadius;
         }
-        if (this.Is3D) {
+        if (this.in3D(is3D)) {
             // Nearer points (depth→1) render larger to convey depth.
             return this.DotRadius * (0.6 + 0.7 * this.depthNorm(point));
         }
@@ -705,15 +819,44 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
      * @param point  The point to evaluate.
      * @returns Opacity value between 0 and 1.
      */
-    public GetPointOpacity(point: ClusterPoint): number {
+    public GetPointOpacity(point: ClusterPoint, is3D: boolean): number;
+    public GetPointOpacity(point: ClusterPoint): number;
+    public GetPointOpacity(point: ClusterPoint, is3D?: boolean): number {
         if (this.HoveredPoint && this.HoveredPoint.VectorKey !== point.VectorKey) {
+            if (this.HoveredNeighborIds.has(point.VectorKey)) {
+                return Math.min(1, this.DotOpacity + 0.2);
+            }
             return this.DotOpacity * 0.5;
         }
-        if (this.Is3D) {
+        if (this.in3D(is3D)) {
             // Fade far points slightly for depth perception.
             return this.DotOpacity * (0.55 + 0.45 * this.depthNorm(point));
         }
         return this.DotOpacity;
+    }
+
+    public IsOutlier(point: ClusterPoint): boolean {
+        return this.OutlierPointIds.has(point.VectorKey);
+    }
+
+    public IsHoveredNeighbor(point: ClusterPoint): boolean {
+        return this.HoveredNeighborIds.has(point.VectorKey);
+    }
+
+    public OnHullClick(clusterId: number, event: MouseEvent): void {
+        event.stopPropagation();
+        const cluster = this.Clusters.find(c => c.Id === clusterId);
+        if (cluster) {
+            this.OnClusterLegendClick(cluster);
+        } else {
+            const members = this.Points.filter(p => p.ClusterId === clusterId);
+            this.ClusterSelected.emit({
+                ClusterId: clusterId,
+                Label: this.GetClusterLabelById(clusterId) || `Cluster ${clusterId + 1}`,
+                Color: this.GetClusterColor(clusterId),
+                MemberCount: members.length,
+            });
+        }
     }
 
     /**
@@ -731,6 +874,7 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
         this.TooltipX = event.clientX + 16;
         this.TooltipY = event.clientY - 10;
         this.computeTooltipEntries(point);
+        this.computeHoveredNeighbors(point);
         this.PointHovered.emit(point);
         this.cdr.detectChanges();
     }
@@ -741,6 +885,8 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
     public OnPointMouseLeave(): void {
         this.HoveredPoint = null;
         this.TooltipEntries = [];
+        this.HoveredNeighborIds = new Set<string>();
+        this.HoveredNeighborLines = [];
         this.PointHovered.emit(null);
         this.cdr.detectChanges();
     }
@@ -1207,6 +1353,8 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
     private computeCentroids(): void {
         if (!this.Points.length || !this.Clusters.length) {
             this.ClusterCentroids = [];
+            this.ClusterHulls = [];
+            this.OutlierPointIds = new Set<string>();
             return;
         }
 
@@ -1229,6 +1377,118 @@ export class ClusterScatterComponent implements AfterViewInit, OnDestroy, OnChan
                 Color: cluster.Color,
             };
         });
+
+        this.computeHullsAndOutliers();
+    }
+
+    private computeHullsAndOutliers(): void {
+        const points2D: ClusterPoint2D[] = this.Points.map(p => ({
+            Id: p.VectorKey,
+            X: p.X,
+            Y: p.Y,
+            ClusterId: p.ClusterId,
+        }));
+        const summaries = ClusterGeometryUtil.ComputeClusterHulls(points2D);
+        const outliers = new Set<string>();
+        const palette = this.getActivePalette();
+        const hulls: ClusterHullRenderModel[] = [];
+
+        for (const summary of summaries) {
+            for (const oid of summary.OutlierIds) {
+                outliers.add(oid);
+            }
+            const cluster = this.Clusters.find(c => c.Id === summary.ClusterId);
+            const color = cluster?.Color ?? palette[summary.ClusterId % palette.length];
+            const label = cluster?.Label ?? `Cluster ${summary.ClusterId + 1}`;
+
+            const expanded = summary.HullVertices.map(v => {
+                const dx = v.X - summary.Centroid.X;
+                const dy = v.Y - summary.Centroid.Y;
+                const dist = Math.hypot(dx, dy) || 1;
+                return {
+                    X: v.X + (dx / dist) * HULL_EXPANSION_SVG_UNITS,
+                    Y: v.Y + (dy / dist) * HULL_EXPANSION_SVG_UNITS,
+                };
+            });
+
+            const minY = expanded.length > 0
+                ? Math.min(...expanded.map(v => v.Y))
+                : summary.Centroid.Y - 24;
+            const fullBadgeText = `${label} (${summary.PointCount})`;
+            const maxChars = Math.floor((MAX_HULL_BADGE_WIDTH - BADGE_HORIZONTAL_PADDING_SVG) / BADGE_CHAR_WIDTH_SVG);
+            const countSuffix = ` (${summary.PointCount})`;
+            const maxLabelChars = Math.max(4, maxChars - countSuffix.length - 1);
+            const displayBadgeText = fullBadgeText.length <= maxChars
+                ? fullBadgeText
+                : `${label.slice(0, maxLabelChars).trimEnd()}…${countSuffix}`;
+            const badgeWidth = Math.max(
+                MIN_HULL_BADGE_WIDTH,
+                Math.min(MAX_HULL_BADGE_WIDTH, Math.ceil(displayBadgeText.length * BADGE_CHAR_WIDTH_SVG + BADGE_HORIZONTAL_PADDING_SVG))
+            );
+            const halfBadge = badgeWidth / 2 + BADGE_EDGE_MARGIN_SVG;
+            const badgeX = Math.max(halfBadge, Math.min(this.defaultWidth - halfBadge, summary.Centroid.X));
+
+            hulls.push({
+                ClusterId: summary.ClusterId,
+                PointsAttr: expanded.length >= 3
+                    ? expanded.map(v => `${v.X.toFixed(1)},${v.Y.toFixed(1)}`).join(' ')
+                    : '',
+                CentroidX: summary.Centroid.X,
+                CentroidY: summary.Centroid.Y,
+                BadgeX: badgeX,
+                BadgeY: Math.max(18, minY - SEMANTIC_BADGE_OFFSET_Y),
+                BadgeWidth: badgeWidth,
+                Color: color,
+                Label: label,
+                DisplayBadgeText: displayBadgeText,
+                FullBadgeText: fullBadgeText,
+                PointCount: summary.PointCount,
+            });
+        }
+
+        this.OutlierPointIds = outliers;
+        this.ClusterHulls = hulls;
+    }
+
+    private computeHoveredNeighbors(point: ClusterPoint): void {
+        if (this.Points.length < 2 || this.NeighborHighlightCount <= 0) {
+            this.HoveredNeighborIds = new Set<string>();
+            this.HoveredNeighborLines = [];
+            return;
+        }
+        const is3D = this.Is3D;
+        const points2D: ClusterPoint2D[] = this.Points.map(p => ({
+            Id: p.VectorKey,
+            X: this.PX(p, is3D),
+            Y: this.PY(p, is3D),
+            ClusterId: p.ClusterId,
+        }));
+        const neighbors = ClusterGeometryUtil.FindNearestNeighbors(
+            points2D,
+            point.VectorKey,
+            this.NeighborHighlightCount
+        );
+        const byKey = new Map<string, ClusterPoint>(this.Points.map(p => [p.VectorKey, p]));
+        const ids = new Set<string>();
+        const lines: NeighborConnectorLine[] = [];
+        const x1 = this.PX(point, is3D);
+        const y1 = this.PY(point, is3D);
+
+        for (const n of neighbors) {
+            ids.add(n.Id);
+            const target = byKey.get(n.Id);
+            if (target) {
+                lines.push({
+                    Key: `${point.VectorKey}_${n.Id}`,
+                    X1: x1,
+                    Y1: y1,
+                    X2: this.PX(target, is3D),
+                    Y2: this.PY(target, is3D),
+                });
+            }
+        }
+        this.HoveredNeighborIds = ids;
+        this.HoveredNeighborLines = lines;
     }
 
     /**

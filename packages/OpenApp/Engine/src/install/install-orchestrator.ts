@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import type { AppInstallCallbacks, InstallOptions, UpgradeOptions, RemoveOptions, AppOperationResult, ErrorPhase, PassthroughInstallOptions, AppHookPayload, AppStatus, InstallAction, DependenciesFromHead } from '../types/open-app-types.js';
 import type { MJAppManifest } from '../manifest/manifest-schema.js';
 import { ParseAndValidateManifest, ParseManifestDependencies } from '../manifest/manifest-loader.js';
-import { CheckMJVersionCompatibility, IsValidUpgrade } from '../dependency/version-checker.js';
+import { CheckDependencyVersionCompatibility, CheckMJVersionCompatibility, IsOnCompatibleMajorLine, IsValidUpgrade } from '../dependency/version-checker.js';
 import { ResolveDependencyGraph } from '../dependency/dependency-graph-builder.js';
 import type { ManifestFetcher, RootApp } from '../dependency/dependency-graph-builder.js';
 import type { InstalledAppMap, DependencyValue } from '../dependency/dependency-resolver.js';
@@ -22,16 +22,17 @@ import { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, SchemaExists,
 import { RunFkGraphTeardown, BuildRootDoomedPredicate } from './entity-teardown.js';
 import { OfferTemplateUser } from './template-user.js';
 import { ExtractApplicationIds } from './migration-application-ids.js';
+import { CleanupAppMetadataOverrides, HasAnyAppMetadataOverrides } from './metadata-override-cleanup.js';
 import { CreateAppTempDir } from './temp-dir.js';
 import { RunAppMigrations, type SkywayDatabaseConfig } from './migration-runner.js';
 import { AddAppPackages, RemoveAppPackages, RunPackageInstallAsync, BumpPrefixedDependencies, PreflightAppPackages, ListPackageStepFiles, type AppPackageGroups, type PackageManagerOptions, type PackageManagerType, type VersionStrategy, type WorkspaceTarget } from './package-manager.js';
 import { RestoreFileSnapshot, SnapshotFiles } from './file-snapshot.js';
-import { CheckWorkspacePackages } from './workspace-packages.js';
+import { CheckWorkspacePackages, DetectDevWorkspaceParent, DiscoverWorkspacePackages } from './workspace-packages.js';
 import { BuildHookResolutionBases, ResolveHookModule } from './hook-module-resolver.js';
 import { AddServerDynamicPackages, AddClientDynamicPackages, AddPublicPages, CheckPublicPageSlugConflicts, RemoveServerDynamicPackages, PruneDynamicPackagesNotInManifest, ToggleServerDynamicPackages, AddEntityPackageMapping, RemoveEntityPackageMapping, AddExcludeSchema, RemoveExcludeSchema } from './config-manager.js';
 import { AngularConfigManager } from './angular-config-manager.js';
-import { BaseEntity, DatabaseProviderBase, Metadata, RunView } from '@memberjunction/core';
-import type { UserInfo, IMetadataProvider, TransactionGroupBase } from '@memberjunction/core';
+import { BaseEntity, DatabaseProviderBase, Metadata, RunPostMigrationTasks, RunView } from '@memberjunction/core';
+import type { PostMigrationTrigger, UserInfo, IMetadataProvider, TransactionGroupBase } from '@memberjunction/core';
 import { NormalizeUUID, EscapeSQLString } from '@memberjunction/global';
 import type { MJEntityEntity, MJEntityFieldEntity, MJApplicationEntity } from '@memberjunction/core-entities';
 import {
@@ -142,13 +143,20 @@ class OpenAppPhaseError extends Error {
  * Runtime context provided by the CLI to the orchestrator.
  * Contains all the external dependencies needed for the install flow.
  */
-export interface OrchestratorContext {
+export interface OrchestratorContext extends PackageStepContext {
   /** MJ context user for entity operations (Metadata / RunView) */
   ContextUser: UserInfo;
   /** MJ database provider for schema DDL operations */
   DatabaseProvider: DatabaseProviderBase;
   /** Database config for Skyway */
   DatabaseConfig: SkywayDatabaseConfig;
+}
+
+/**
+ * The part of {@link OrchestratorContext} the package step needs. Has no database members, so
+ * {@link InstallAppPackages} can run where no database exists (for example a Docker build).
+ */
+export interface PackageStepContext {
   /** GitHub client options (auth token) */
   GitHubOptions: GitHubClientOptions;
   /** Absolute path to the monorepo root */
@@ -204,69 +212,44 @@ export interface OrchestratorContext {
  * 13. Update angular.json prebundle excludes (prevents Vite singleton duplication)
  * 14. Execute hooks (postInstall)
  * 15. Finalize status to 'Active'
+ *
+ * `PackagesOnly` runs steps 1-5 and 10-13 through {@link InstallAppPackages}, with no database.
+ * `DatabaseOnly` skips the package checks and steps 10-13. The two cannot be combined.
  */
 export async function InstallApp(options: InstallOptions, context: OrchestratorContext): Promise<AppOperationResult> {
   const startTime = Date.now();
+  const modeError = ValidateInstallModes(options);
+  if (modeError) {
+    return BuildFailureResult('Install', options.Source, '', 'Schema', startTime, modeError);
+  }
+  if (options.PackagesOnly) {
+    return InstallAppPackages(options, context);
+  }
+
   const { Callbacks } = context;
+  const installMutatedEntities = new Set<string>();
   let createdAppId: string | undefined;
   let manifest: MJAppManifest | undefined;
   // Downloaded before migrations run so a rollback needs no network (#3506); removed in `finally`.
   let teardownScripts: TeardownScripts | undefined;
 
-  // In-repo subpath for multi-app repos. Explicit option wins; otherwise derive it
-  // from the Source URL (e.g. `.../Integrations/CRM/HubSpot`). undefined = repo root.
-  const subpath = options.Subpath ?? SubpathFromLocator(options.Source);
-  const source = ResolveAppSource(options.Source, { GitHubOptions: context.GitHubOptions, Subpath: subpath, RepoRoot: context.RepoRoot });
-
   try {
-    // Step 1a: If an explicit version was requested, validate that the source publishes it
-    const explicitVersion = options.Version;
-    if (explicitVersion) {
-      Callbacks?.OnProgress?.('Fetch', `Validating version tag v${explicitVersion.replace(/^v/, '')} exists...`);
-      const tagResult = await source.ValidateVersion(explicitVersion);
-      if (!tagResult.Exists) {
-        return BuildFailureResult('Install', options.Source, '', 'Schema', startTime, tagResult.ErrorMessage ?? `Version ${explicitVersion} not found`);
+    // Steps 1-3: Fetch and validate the manifest, then check MJ compatibility
+    const prepared = await PrepareInstall(options, context, startTime);
+    if ('Failure' in prepared) {
+      return prepared.Failure;
+    }
+    manifest = prepared.Manifest;
+    const { AppSource: appSource, PackageVersion: effectivePackageVersion, VersionStrategy: effectiveVersionStrategy, ExplicitRef: explicitRef, ResolvedCommitSha: resolvedCommitSha } = prepared;
+
+    // The database step installs no packages, so it skips the package checks.
+    let workspacePackageNames: ReadonlySet<string> | undefined;
+    if (!options.DatabaseOnly) {
+      const packageCheck = await CheckInstallPackages(options, prepared, context, startTime);
+      if ('Failure' in packageCheck) {
+        return packageCheck.Failure;
       }
-    }
-
-    // Step 1b: Fetch manifest (from the app's subpath when this is a multi-app repo)
-    Callbacks?.OnProgress?.('Fetch', `Fetching manifest from ${options.Source}...`);
-    const fetchResult = await source.FetchManifest(explicitVersion);
-    if (!fetchResult.Success || !fetchResult.ManifestJSON) {
-      return BuildFailureResult('Install', options.Source, '', 'Schema', startTime, fetchResult.ErrorMessage ?? 'Failed to fetch manifest');
-    }
-
-    // Step 2: Validate manifest
-    Callbacks?.OnProgress?.('Validate', 'Validating manifest...');
-    const parseResult = ParseAndValidateManifest(fetchResult.ManifestJSON);
-    if (!parseResult.Success || !parseResult.Manifest) {
-      return BuildFailureResult('Install', options.Source, '', 'Schema', startTime, `Invalid manifest: ${parseResult.Errors?.join(', ')}`);
-    }
-    manifest = parseResult.Manifest;
-    const appSource = source.ForManifest(manifest);
-
-    // When an explicit version is requested, use that version for package pins
-    // (not the manifest's version field, which may be a base version like "1.0.0").
-    // Also switch to 'exact' version strategy so packages are pinned without ^ prefix.
-    // A source that requires a strategy (a local folder: 'workspace') overrides both.
-    const effectivePackageVersion = explicitVersion ? explicitVersion.replace(/^v/, '') : manifest.version;
-    const effectiveVersionStrategy: VersionStrategy | undefined = appSource.PackageVersionStrategy ?? (explicitVersion ? 'exact' : context.VersionStrategy);
-
-    // Step 3: Validate MJ compatibility
-    Callbacks?.OnProgress?.('Validate', 'Checking MJ version compatibility...');
-    const compatResult = CheckMJVersionCompatibility(context.MJVersion, manifest.mjVersionRange);
-    if (!compatResult.Compatible) {
-      return BuildFailureResult('Install', manifest.name, manifest.version, 'Schema', startTime, compatResult.Message ?? 'Incompatible MJ version');
-    }
-
-    // Before any database or file change: an npm auth failure or an unpublished package stops here (#3796).
-    const workspaceCheck = await CheckSourceWorkspacePackages(manifest, context, appSource);
-    if (!workspaceCheck.Success) {
-      return BuildFailureResult('Install', manifest.name, manifest.version, 'Packages', startTime, workspaceCheck.ErrorMessage ?? 'Workspace package check failed');
-    }
-    const preflight = await PreflightManifestPackages(manifest, context, effectivePackageVersion, effectiveVersionStrategy);
-    if (!preflight.Success) {
-      return BuildFailureResult('Install', manifest.name, manifest.version, 'Packages', startTime, preflight.ErrorMessage ?? 'Package preflight failed');
+      workspacePackageNames = packageCheck.WorkspacePackageNames;
     }
 
     // Before any database or file change: another installed app may own one of this app's public page slugs.
@@ -279,18 +262,14 @@ export async function InstallApp(options: InstallOptions, context: OrchestratorC
     // in leaf-first order. Skipped when this call is itself a pre-resolved member
     // of a parent's graph (the parent already resolved and installed our deps).
     if (!options._skipDependencyResolution) {
-      const depResult = await ResolveDependencyChain(manifest, context, appSource, options.DependenciesFromHead);
-      if (!depResult.Success) {
-        return BuildFailureResult('Install', manifest.name, manifest.version, 'Schema', startTime, depResult.ErrorMessage ?? 'Dependency resolution failed');
-      }
-      if (depResult.DepsToInstall && depResult.DepsToInstall.length > 0) {
-        const depsResult = await InstallDependencies(depResult.DepsToInstall, context, {
-          AllowDoubleUnderscoreSchema: options.AllowDoubleUnderscoreSchema,
-          Verbose: options.Verbose,
-        });
-        if (!depsResult.Success) {
-          return BuildFailureResult('Install', manifest.name, manifest.version, 'Schema', startTime, depsResult.ErrorMessage ?? 'Dependency installation failed');
-        }
+      const depsError = await ResolveAndInstallDependencies(manifest, context, appSource, options, {
+        DepRef: options.DepRef?.trim() || explicitRef,
+        WorkspacePackageNames: workspacePackageNames,
+        ListInstalledApps: () => ListInstalledApps(context.ContextUser),
+        Install: (depOptions) => InstallApp(depOptions, context),
+      });
+      if (depsError) {
+        return BuildFailureResult('Install', manifest.name, manifest.version, 'Schema', startTime, depsError);
       }
     }
 
@@ -398,6 +377,7 @@ export async function InstallApp(options: InstallOptions, context: OrchestratorC
           await CompensateSchemaOnFailure(manifest, context, schemaCreated, options.AllowDoubleUnderscoreSchema === true, Callbacks, appSource, teardownScripts);
           return BuildFailureResult('Install', manifest.name, manifest.version, 'Migration', startTime, migrationResult.ErrorMessage ?? 'Migration failed');
         }
+        await ExecutePostMigrationTasksSafe(context, 'open-app-install', manifest.name, manifest.schema.name, options.Verbose, installMutatedEntities);
       }
 
       // Step 9: Record installation with 'Installing' status
@@ -412,47 +392,51 @@ export async function InstallApp(options: InstallOptions, context: OrchestratorC
     }
 
     // ── PHASE 2: File operations (after all DB work succeeds) ────
-    Callbacks?.OnProgress?.('Config', 'Updating configuration files...');
-
-    // Steps 10-11: Packages
+    // The database step changes no files and writes none of their checkpoints, so a later
+    // resume or full install still runs them.
     let npmInstallWarning: string | undefined;
-    if (!IsStepDone(INSTALL_STEP_ORDER, resumeCheckpoint, 'PackagesInstalled')) {
-      const pkgResult = await HandlePackageInstallation(manifest, context, effectivePackageVersion, effectiveVersionStrategy, options.Verbose);
-      if (!pkgResult.Success) {
-        if (pkgResult.PackageJsonUpdated) {
-          // package.json was updated successfully but `npm install` failed (e.g., missing npm auth).
-          // Continue with the rest of the install — the user can run `npm install` manually once
-          // they fix their npm credentials. Deliberately NOT checkpointed: this is a soft-success
-          // for THIS attempt, but a resumed retry should re-attempt npm install (the user may have
-          // fixed their npm auth by then) rather than skip straight past it — skipping here was the
-          // bug that let a resume finalize 'Active' with dependencies never actually resolved.
-          npmInstallWarning = pkgResult.ErrorMessage;
-          Callbacks?.OnWarn?.('Packages', DescribeUnresolvedPackages(manifest.name, 'added', pkgResult.ErrorMessage));
+    if (!options.DatabaseOnly) {
+      Callbacks?.OnProgress?.('Config', 'Updating configuration files...');
+
+      // Steps 10-11: Packages
+      if (!IsStepDone(INSTALL_STEP_ORDER, resumeCheckpoint, 'PackagesInstalled')) {
+        const pkgResult = await HandlePackageInstallation(manifest, context, effectivePackageVersion, effectiveVersionStrategy, options.Verbose, undefined, workspacePackageNames);
+        if (!pkgResult.Success) {
+          if (pkgResult.PackageJsonUpdated) {
+            // package.json was updated successfully but `npm install` failed (e.g., missing npm auth).
+            // Continue with the rest of the install — the user can run `npm install` manually once
+            // they fix their npm credentials. Deliberately NOT checkpointed: this is a soft-success
+            // for THIS attempt, but a resumed retry should re-attempt npm install (the user may have
+            // fixed their npm auth by then) rather than skip straight past it — skipping here was the
+            // bug that let a resume finalize 'Active' with dependencies never actually resolved.
+            npmInstallWarning = pkgResult.ErrorMessage;
+            Callbacks?.OnWarn?.('Packages', DescribeUnresolvedPackages(manifest.name, 'added', pkgResult.ErrorMessage));
+          } else {
+            await SetAppStatus(context.ContextUser, createdAppId!, 'Error');
+            await RecordFailureHistory(context.ContextUser, createdAppId!, 'Install', manifest, 'Packages', pkgResult.ErrorMessage ?? 'Package installation failed', startTime);
+            return BuildFailureResult('Install', manifest.name, manifest.version, 'Packages', startTime, pkgResult.ErrorMessage ?? 'Package installation failed');
+          }
         } else {
-          await SetAppStatus(context.ContextUser, createdAppId!, 'Error');
-          await RecordFailureHistory(context.ContextUser, createdAppId!, 'Install', manifest, 'Packages', pkgResult.ErrorMessage ?? 'Package installation failed', startTime);
-          return BuildFailureResult('Install', manifest.name, manifest.version, 'Packages', startTime, pkgResult.ErrorMessage ?? 'Package installation failed');
+          await SetAppStep(context.ContextUser, createdAppId!, 'PackagesInstalled');
         }
-      } else {
-        await SetAppStep(context.ContextUser, createdAppId!, 'PackagesInstalled');
       }
-    }
 
-    // Step 12: Update server config
-    if (!IsStepDone(INSTALL_STEP_ORDER, resumeCheckpoint, 'ConfigUpdated')) {
-      const configResult = HandleServerConfig(manifest, context, { ExcludeSchema: true });
-      if (!configResult.Success) {
-        await SetAppStatus(context.ContextUser, createdAppId!, 'Error');
-        await RecordFailureHistory(context.ContextUser, createdAppId!, 'Install', manifest, 'Config', configResult.ErrorMessage ?? 'Config update failed', startTime);
-        return BuildFailureResult('Install', manifest.name, manifest.version, 'Config', startTime, configResult.ErrorMessage ?? 'Config update failed');
+      // Step 12: Update server config
+      if (!IsStepDone(INSTALL_STEP_ORDER, resumeCheckpoint, 'ConfigUpdated')) {
+        const configResult = HandleServerConfig(manifest, context, { ExcludeSchema: true });
+        if (!configResult.Success) {
+          await SetAppStatus(context.ContextUser, createdAppId!, 'Error');
+          await RecordFailureHistory(context.ContextUser, createdAppId!, 'Install', manifest, 'Config', configResult.ErrorMessage ?? 'Config update failed', startTime);
+          return BuildFailureResult('Install', manifest.name, manifest.version, 'Config', startTime, configResult.ErrorMessage ?? 'Config update failed');
+        }
+        await SetAppStep(context.ContextUser, createdAppId!, 'ConfigUpdated');
       }
-      await SetAppStep(context.ContextUser, createdAppId!, 'ConfigUpdated');
-    }
 
-    // Step 13: Update angular.json prebundle excludes
-    if (!IsStepDone(INSTALL_STEP_ORDER, resumeCheckpoint, 'AngularExcludesUpdated')) {
-      HandleAngularPrebundleExcludes(manifest, context);
-      await SetAppStep(context.ContextUser, createdAppId!, 'AngularExcludesUpdated');
+      // Step 13: Update angular.json prebundle excludes
+      if (!IsStepDone(INSTALL_STEP_ORDER, resumeCheckpoint, 'AngularExcludesUpdated')) {
+        HandleAngularPrebundleExcludes(manifest, context);
+        await SetAppStep(context.ContextUser, createdAppId!, 'AngularExcludesUpdated');
+      }
     }
 
     // Step 14: Finalize status. If `npm install` failed (deps unresolved), finalize as
@@ -502,6 +486,9 @@ export async function InstallApp(options: InstallOptions, context: OrchestratorC
         Callbacks?.OnProgress?.('Template User', `Setting up ${manifest.displayName}'s template user...`);
         await OfferTemplateUser(manifest, context);
       }
+      if (manifest.hooks?.postInstall || manifest.hooks?.postInstallModule) {
+        await ExecutePostMigrationTasksSafe(context, 'open-app-install', manifest.name, manifest.schema?.name, options.Verbose, installMutatedEntities);
+      }
       await SetAppStep(context.ContextUser, createdAppId!, 'HooksRun');
     }
 
@@ -511,13 +498,18 @@ export async function InstallApp(options: InstallOptions, context: OrchestratorC
     // into the outer catch and downgrade a fully-successful install to 'Error' (B31).
     // Best-effort only.
     await SetAppStep(context.ContextUser, createdAppId!, null);
+    const refNote = explicitRef
+      ? ` (from ref '${explicitRef}'${resolvedCommitSha ? ` @ ${resolvedCommitSha.slice(0, 7)}` : ''})`
+      : '';
     try {
       await RecordInstallHistoryEntry(context.ContextUser, createdAppId!, 'Install', manifest, {
         Success: true,
         DurationSeconds: GetDurationSeconds(startTime),
         StartedAt: new Date(startTime),
         EndedAt: new Date(),
-        Summary: isResume ? 'Initial installation (resumed after a prior interrupted attempt)' : 'Initial installation',
+        Summary: isResume
+          ? `Initial installation${refNote} (resumed after a prior interrupted attempt)`
+          : `Initial installation${refNote}`,
       });
     } catch (histErr: unknown) {
       Callbacks?.OnWarn?.('Record', `App installed, but the history audit entry could not be written: ${histErr instanceof Error ? histErr.message : String(histErr)}`);
@@ -526,9 +518,9 @@ export async function InstallApp(options: InstallOptions, context: OrchestratorC
     if (npmInstallWarning) {
       // The app is recorded but left Disabled — saying "Successfully installed" here hid the
       // one thing the user still has to do before the app works.
-      Callbacks?.OnWarn?.('Install', `Installed ${manifest.name} v${manifest.version}, but it is Disabled until its packages install — see the Packages warning above.`);
+      Callbacks?.OnWarn?.('Install', `Installed ${manifest.name} v${manifest.version}${refNote}, but it is Disabled until its packages install — see the Packages warning above.`);
     } else {
-      Callbacks?.OnSuccess?.('Install', `Successfully installed ${manifest.name} v${manifest.version}`);
+      Callbacks?.OnSuccess?.('Install', `Successfully installed ${manifest.name} v${manifest.version}${refNote}`);
     }
 
     // The summary must reflect what's actually left to do, or 'Active' overstates readiness.
@@ -551,6 +543,9 @@ export async function InstallApp(options: InstallOptions, context: OrchestratorC
       Version: manifest.version,
       DurationSeconds: GetDurationSeconds(startTime),
       Summary: summary,
+      MutatedEntityNames: Array.from(installMutatedEntities),
+      Status: finalStatus,
+      ...(npmInstallWarning ? { PackageInstallFailed: true } : {}),
     };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
@@ -568,6 +563,356 @@ export async function InstallApp(options: InstallOptions, context: OrchestratorC
   } finally {
     ReleaseTeardownScripts(teardownScripts, context);
   }
+}
+
+/**
+ * Runs only the package step of an install, for the app and every dependency app: add the npm
+ * packages to the workspaces, run the package install, write `mj.config.cjs` (dynamic packages,
+ * entity package mapping, excluded schema, public pages) and update `angular.json`.
+ *
+ * Opens no database connection: there is no "already installed" check, no schema, no migrations,
+ * no Open App records, no hooks and no template-user step. Every app is treated as a fresh install
+ * of its packages, and dependencies are read from their manifests only (no installed apps).
+ * Finish the install later with {@link InstallApp} and `DatabaseOnly`.
+ */
+export async function InstallAppPackages(options: InstallOptions, context: PackageStepContext): Promise<AppOperationResult> {
+  const startTime = Date.now();
+  if (options.DatabaseOnly) {
+    return BuildFailureResult('Install', options.Source, '', 'Packages', startTime, 'The package step cannot run with DatabaseOnly. Use InstallApp with DatabaseOnly for the database step.');
+  }
+  try {
+    const prepared = await PrepareInstall(options, context, startTime);
+    if ('Failure' in prepared) {
+      return prepared.Failure;
+    }
+    const manifest = prepared.Manifest;
+    const packageCheck = await CheckInstallPackages(options, prepared, context, startTime);
+    if ('Failure' in packageCheck) {
+      return packageCheck.Failure;
+    }
+    const slugCheck = CheckPublicPageSlugConflicts(context.RepoRoot, manifest, context.ServerPackagePath);
+    if (!slugCheck.Success) {
+      return BuildFailureResult('Install', manifest.name, manifest.version, 'Config', startTime, slugCheck.ErrorMessage ?? 'Public page slug conflict');
+    }
+    if (!options._skipDependencyResolution) {
+      const depsError = await ResolveAndInstallDependencies(manifest, context, prepared.AppSource, options, {
+        DepRef: options.DepRef?.trim() || prepared.ExplicitRef,
+        WorkspacePackageNames: packageCheck.WorkspacePackageNames,
+        ListInstalledApps: async () => [],
+        Install: (depOptions) => InstallAppPackages(depOptions, context),
+      });
+      if (depsError) {
+        return BuildFailureResult('Install', manifest.name, manifest.version, 'Packages', startTime, depsError);
+      }
+    }
+    return await RunPackageStepOnly(manifest, context, prepared, packageCheck.WorkspacePackageNames, options.Verbose, startTime);
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    context.Callbacks?.OnError?.('Install', message);
+    return BuildFailureResult('Install', options.Source, '', 'Packages', startTime, message);
+  }
+}
+
+/** Returns an error message when the install options ask for both the package and the database step only. */
+function ValidateInstallModes(options: InstallOptions): string | undefined {
+  if (options.PackagesOnly && options.DatabaseOnly) {
+    return 'PackagesOnly and DatabaseOnly cannot be used together. Omit both to run the full install.';
+  }
+  return undefined;
+}
+
+/** A failed install step, carrying the result to return. */
+interface InstallStepFailure {
+  Success: false;
+  Failure: AppOperationResult;
+}
+
+/** Wraps a failure result for the install step helpers. */
+function Fail(failure: AppOperationResult): InstallStepFailure {
+  return { Success: false, Failure: failure };
+}
+
+/** A manifest that passed install steps 1-3, with the source and the package version and strategy the install writes. */
+interface PreparedInstall {
+  Success: true;
+  Manifest: MJAppManifest;
+  AppSource: OpenAppSource;
+  PackageVersion: string;
+  VersionStrategy: VersionStrategy | undefined;
+  /** The trimmed `Ref` option, when set. */
+  ExplicitRef: string | undefined;
+  /** The commit the explicit ref points to, when the source reports it. */
+  ResolvedCommitSha: string | undefined;
+}
+
+/**
+ * Install steps 1-3: resolves the app's source, validates an explicit ref or version (or selects
+ * the latest compatible published version), fetches and validates the manifest, and checks MJ
+ * version compatibility.
+ */
+async function PrepareInstall(options: InstallOptions, context: PackageStepContext, startTime: number): Promise<PreparedInstall | InstallStepFailure> {
+  const { Callbacks } = context;
+  // In-repo subpath for multi-app repos. Explicit option wins; otherwise derive it
+  // from the Source URL (e.g. `.../Integrations/CRM/HubSpot`). undefined = repo root.
+  const subpath = options.Subpath ?? SubpathFromLocator(options.Source);
+  const explicitRef = options.Ref?.trim() || undefined;
+
+  const isLocalSource = IsLocalAppLocator(options.Source);
+  if (explicitRef && options.Version) {
+    return Fail(BuildFailureResult(
+      'Install',
+      options.Source,
+      '',
+      'Schema',
+      startTime,
+      '--ref and --version cannot be used together. Pass --ref <branch|tag|sha> to install from a git ref, or --version <semver> to install a published release.',
+    ));
+  }
+  if (explicitRef && isLocalSource) {
+    return Fail(BuildFailureResult(
+      'Install',
+      options.Source,
+      '',
+      'Schema',
+      startTime,
+      '--ref cannot be used with a local folder source. Local folders always install from the files on disk.',
+    ));
+  }
+
+  const source = ResolveAppSource(options.Source, {
+    GitHubOptions: context.GitHubOptions,
+    Subpath: subpath,
+    RepoRoot: context.RepoRoot,
+    ...(explicitRef ? { Ref: explicitRef } : {}),
+  });
+
+  const isExplicitHead = !isLocalSource && !explicitRef && options.Version?.toUpperCase() === 'HEAD';
+  const explicitVersion = isExplicitHead ? undefined : options.Version;
+  const manifestCache = new Map<string, ManifestFetchResult>();
+
+  let resolvedVersion: string | undefined;
+  let resolvedCommitSha: string | undefined;
+  let fetchResult: ManifestFetchResult;
+
+  if (explicitRef) {
+    // Step 1a: Validate that the requested git ref (branch, tag, or commit SHA) exists
+    Callbacks?.OnProgress?.('Fetch', `Validating git ref '${explicitRef}'...`);
+    if (source.ValidateRef) {
+      const refResult = await source.ValidateRef(explicitRef);
+      if (!refResult.Exists) {
+        return Fail(BuildFailureResult('Install', options.Source, '', 'Schema', startTime, refResult.ErrorMessage ?? `Git ref '${explicitRef}' not found`));
+      }
+      resolvedCommitSha = refResult.CommitSha;
+    }
+    // Step 1b: Fetch manifest directly from the requested git ref
+    Callbacks?.OnProgress?.('Fetch', `Fetching manifest from ${options.Source} at ref '${explicitRef}'...`);
+    fetchResult = await FetchManifestCached(source, undefined, manifestCache);
+  } else if (explicitVersion) {
+    // Step 1a: If an explicit version was requested, validate that the source publishes it
+    Callbacks?.OnProgress?.('Fetch', `Validating version tag v${explicitVersion.replace(/^v/, '')} exists...`);
+    const tagResult = await source.ValidateVersion(explicitVersion);
+    if (!tagResult.Exists) {
+      return Fail(BuildFailureResult('Install', options.Source, '', 'Schema', startTime, tagResult.ErrorMessage ?? `Version ${explicitVersion} not found`));
+    }
+    // Step 1b: Fetch manifest (from the app's subpath when this is a multi-app repo)
+    Callbacks?.OnProgress?.('Fetch', `Fetching manifest from ${options.Source}...`);
+    fetchResult = await FetchManifestCached(source, explicitVersion, manifestCache);
+  } else if (isLocalSource || isExplicitHead) {
+    // Local folder or explicit `--version HEAD`: read default branch / local folder directly
+    Callbacks?.OnProgress?.('Fetch', `Fetching manifest from ${options.Source}...`);
+    fetchResult = await source.FetchManifest(undefined);
+  } else {
+    // Step 1: Remote source with no `--version` — never default to HEAD; resolve the latest MJ-compatible published release/tag
+    Callbacks?.OnProgress?.('Fetch', `Resolving latest compatible version from ${options.Source}...`);
+    const selection = await SelectCompatiblePublishedVersion({
+      Source: source,
+      MJVersion: context.MJVersion,
+      ManifestCache: manifestCache,
+    });
+    if (!selection.Version || !selection.ManifestJSON) {
+      return Fail(BuildFailureResult('Install', options.Source, '', 'Schema', startTime, selection.ErrorMessage ?? 'Failed to resolve a compatible published version'));
+    }
+    resolvedVersion = selection.Version;
+    fetchResult = { Success: true, ManifestJSON: selection.ManifestJSON };
+  }
+
+  if (!fetchResult.Success || !fetchResult.ManifestJSON) {
+    return Fail(BuildFailureResult('Install', options.Source, '', 'Schema', startTime, fetchResult.ErrorMessage ?? 'Failed to fetch manifest'));
+  }
+
+  // Step 2: Validate manifest
+  Callbacks?.OnProgress?.('Validate', 'Validating manifest...');
+  const parseResult = ParseAndValidateManifest(fetchResult.ManifestJSON);
+  if (!parseResult.Success || !parseResult.Manifest) {
+    return Fail(BuildFailureResult('Install', options.Source, '', 'Schema', startTime, `Invalid manifest: ${parseResult.Errors?.join(', ')}`));
+  }
+  const manifest = parseResult.Manifest;
+  const rawAppSource = source.ForManifest(manifest);
+
+  // When a published version was requested or resolved, use that version for package pins
+  // (not the manifest's version field, which may be a base version like "1.0.0").
+  // Switch to 'exact' version strategy when an explicit version was requested so packages
+  // are pinned without ^ prefix. A source that requires a strategy (a local folder: 'workspace')
+  // overrides both.
+  const targetVersion = explicitVersion ?? resolvedVersion;
+  const effectivePackageVersion = targetVersion ? targetVersion.replace(/^v/, '') : manifest.version;
+  const effectiveSqlVersion = isExplicitHead || Boolean(explicitRef) ? undefined : effectivePackageVersion;
+  const appSource = PinSqlSourceVersion(rawAppSource, effectiveSqlVersion);
+  const effectiveVersionStrategy: VersionStrategy | undefined = appSource.PackageVersionStrategy ?? (explicitVersion ? 'exact' : context.VersionStrategy);
+
+  // Step 3: Validate MJ compatibility
+  Callbacks?.OnProgress?.('Validate', 'Checking MJ version compatibility...');
+  const compatResult = CheckMJVersionCompatibility(context.MJVersion, manifest.mjVersionRange);
+  if (!compatResult.Compatible) {
+    if (explicitRef && IsOnCompatibleMajorLine(context.MJVersion, manifest.mjVersionRange)) {
+      Callbacks?.OnWarn?.(
+        'Validate',
+        `App '${manifest.name}' at ref '${explicitRef}' (v${manifest.version}) declares mjVersionRange '${manifest.mjVersionRange}', ` +
+        `which does not strictly match MJ ${context.MJVersion} (${compatResult.Message ?? 'Incompatible MJ version'}), ` +
+        `but matches the major release line — continuing because --ref was specified.`,
+      );
+    } else {
+      return Fail(BuildFailureResult(
+        'Install',
+        manifest.name,
+        manifest.version,
+        'Schema',
+        startTime,
+        `App '${manifest.name}' (v${effectivePackageVersion}) is not compatible with MJ ${context.MJVersion}: ${compatResult.Message ?? 'Incompatible MJ version'}`,
+      ));
+    }
+  }
+
+  return {
+    Success: true,
+    Manifest: manifest,
+    AppSource: appSource,
+    PackageVersion: effectivePackageVersion,
+    VersionStrategy: effectiveVersionStrategy,
+    ExplicitRef: explicitRef,
+    ResolvedCommitSha: resolvedCommitSha,
+  };
+}
+
+/** The result of {@link CheckInstallPackages}: the local workspace package names to install as `workspace:*`. */
+interface CheckedInstallPackages {
+  Success: true;
+  WorkspacePackageNames: ReadonlySet<string> | undefined;
+}
+
+/**
+ * Package checks that run before any database or file change: local workspace package discovery,
+ * the workspace check for a local folder source, and the npm registry preflight.
+ */
+async function CheckInstallPackages(
+  options: InstallOptions,
+  prepared: PreparedInstall,
+  context: PackageStepContext,
+  startTime: number,
+): Promise<CheckedInstallPackages | InstallStepFailure> {
+  const { Manifest: manifest, AppSource: appSource, PackageVersion: effectivePackageVersion, VersionStrategy: effectiveVersionStrategy } = prepared;
+
+  // Discover locally-present workspace packages when `--local-workspace` is enabled or when
+  // running inside a joined `mj dev workspace`. Matching packages install as `workspace:*`
+  // and skip the npm registry preflight, while external packages still undergo preflight.
+  const localWorkspaceResult = await ResolveLocalWorkspacePackageSet(options, manifest, effectiveVersionStrategy, context);
+  if (!localWorkspaceResult.Success) {
+    return Fail(BuildFailureResult('Install', manifest.name, manifest.version, 'Packages', startTime, localWorkspaceResult.ErrorMessage ?? 'Workspace package discovery failed'));
+  }
+  const workspacePackageNames = localWorkspaceResult.Names;
+
+  // Before any database or file change: an npm auth failure or an unpublished package stops here (#3796).
+  const workspaceCheck = await CheckSourceWorkspacePackages(manifest, context, appSource);
+  if (!workspaceCheck.Success) {
+    return Fail(BuildFailureResult('Install', manifest.name, manifest.version, 'Packages', startTime, workspaceCheck.ErrorMessage ?? 'Workspace package check failed'));
+  }
+  const preflight = await PreflightManifestPackages(manifest, context, effectivePackageVersion, effectiveVersionStrategy, workspacePackageNames);
+  if (!preflight.Success) {
+    return Fail(BuildFailureResult('Install', manifest.name, manifest.version, 'Packages', startTime, preflight.ErrorMessage ?? 'Package preflight failed'));
+  }
+
+  return { Success: true, WorkspacePackageNames: workspacePackageNames };
+}
+
+/** Inputs to {@link ResolveAndInstallDependencies}. */
+interface DependencyInstallInput {
+  /** Git ref tried first for each dependency (`--dep-ref`, else `--ref`). */
+  DepRef: string | undefined;
+  /** Local workspace package names passed on to each dependency install. */
+  WorkspacePackageNames: ReadonlySet<string> | undefined;
+  /** Reads the installed apps that may satisfy a dependency. */
+  ListInstalledApps: () => Promise<InstalledAppInfo[]>;
+  /** Installs one dependency. */
+  Install: (options: InstallOptions) => Promise<AppOperationResult>;
+}
+
+/**
+ * Install steps 4-5: resolves the full transitive dependency graph and installs each missing
+ * dependency in leaf-first order. Returns an error message on failure, otherwise undefined.
+ */
+async function ResolveAndInstallDependencies(
+  manifest: MJAppManifest,
+  context: PackageStepContext,
+  appSource: OpenAppSource,
+  options: InstallOptions,
+  input: DependencyInstallInput,
+): Promise<string | undefined> {
+  const depResult = await ResolveDependencyChain(manifest, context, appSource, input.ListInstalledApps, options.DependenciesFromHead, input.DepRef);
+  if (!depResult.Success) {
+    return depResult.ErrorMessage ?? 'Dependency resolution failed';
+  }
+  if (!depResult.DepsToInstall || depResult.DepsToInstall.length === 0) {
+    return undefined;
+  }
+  const depsResult = await InstallDependencies(depResult.DepsToInstall, context, BuildPassthroughOptions(options, input.WorkspacePackageNames), input.Install);
+  return depsResult.Success ? undefined : depsResult.ErrorMessage ?? 'Dependency installation failed';
+}
+
+/** The options a top-level install forwards to its dependency installs. */
+function BuildPassthroughOptions(options: InstallOptions, workspacePackageNames: ReadonlySet<string> | undefined): PassthroughInstallOptions {
+  return {
+    AllowDoubleUnderscoreSchema: options.AllowDoubleUnderscoreSchema,
+    Verbose: options.Verbose,
+    LocalWorkspace: options.LocalWorkspace,
+    _workspacePackageNames: workspacePackageNames,
+    PackagesOnly: options.PackagesOnly,
+    DatabaseOnly: options.DatabaseOnly,
+  };
+}
+
+/**
+ * The package step with no database: packages, config and angular.json. Any failure fails the
+ * install, including a package install that fails after package.json was updated.
+ */
+async function RunPackageStepOnly(
+  manifest: MJAppManifest,
+  context: PackageStepContext,
+  prepared: PreparedInstall,
+  workspacePackageNames: ReadonlySet<string> | undefined,
+  verbose: boolean | undefined,
+  startTime: number,
+): Promise<AppOperationResult> {
+  const fail = (phase: ErrorPhase, message: string): AppOperationResult =>
+    BuildFailureResult('Install', manifest.name, manifest.version, phase, startTime, message);
+  context.Callbacks?.OnProgress?.('Config', 'Updating configuration files...');
+  const pkgResult = await HandlePackageInstallation(manifest, context, prepared.PackageVersion, prepared.VersionStrategy, verbose, undefined, workspacePackageNames);
+  if (!pkgResult.Success) {
+    return fail('Packages', pkgResult.ErrorMessage ?? 'Package installation failed');
+  }
+  const configResult = HandleServerConfig(manifest, context, { ExcludeSchema: true });
+  if (!configResult.Success) {
+    return fail('Config', configResult.ErrorMessage ?? 'Config update failed');
+  }
+  HandleAngularPrebundleExcludes(manifest, context);
+  context.Callbacks?.OnSuccess?.('Install', `Installed the packages of ${manifest.name} v${manifest.version}`);
+  return {
+    Success: true,
+    Action: 'Install',
+    AppName: manifest.name,
+    Version: manifest.version,
+    DurationSeconds: GetDurationSeconds(startTime),
+    Summary: `Packages installed. The database step has not run: run 'mj app install <source> --database-only' when the database is available to finish the install.`,
+  };
 }
 
 /**
@@ -802,6 +1147,7 @@ export async function DropSchemaAndReport(
 export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorContext): Promise<AppOperationResult> {
   const startTime = Date.now();
   const { Callbacks } = context;
+  const upgradeMutatedEntities = new Set<string>();
   let upgradeAppId: string | undefined;
   let manifest: MJAppManifest | undefined;
   let previousVersion = '';
@@ -930,7 +1276,7 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
     }
 
     // Step 3: Check dependency compatibility
-    const depResult = await ResolveDependencyChain(manifest, context, appSource, options.DependenciesFromHead);
+    const depResult = await ResolveDependencyChain(manifest, context, appSource, () => ListInstalledApps(context.ContextUser), options.DependenciesFromHead);
     if (!depResult.Success) {
       return BuildFailureResult(
         'Upgrade',
@@ -943,10 +1289,12 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
     }
     // Install any new dependencies required by the upgraded version
     if (depResult.DepsToInstall && depResult.DepsToInstall.length > 0) {
-      const installResult = await InstallDependencies(depResult.DepsToInstall, context, {
-        AllowDoubleUnderscoreSchema: options.AllowDoubleUnderscoreSchema,
-        Verbose: options.Verbose,
-      });
+      const installResult = await InstallDependencies(
+        depResult.DepsToInstall,
+        context,
+        { AllowDoubleUnderscoreSchema: options.AllowDoubleUnderscoreSchema, Verbose: options.Verbose },
+        (depOptions) => InstallApp(depOptions, context),
+      );
       if (!installResult.Success) {
         return BuildFailureResult(
           'Upgrade',
@@ -1024,6 +1372,7 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
       // this point (e.g. a resume that already skipped straight to PackagesInstalled), causing a
       // second crash to redo packages/config for no reason.
       await SetAppStep(context.ContextUser, existingApp.ID, 'MigrationsApplied', undefined, manifest.version);
+      await ExecutePostMigrationTasksSafe(context, 'open-app-upgrade', manifest.name, manifest.schema.name, options.Verbose, upgradeMutatedEntities);
     }
 
     // Steps 5-6: Update packages
@@ -1185,6 +1534,9 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
           Manifest: manifest,
         }, context, manifest);
       }
+      if (manifest.hooks?.postUpgrade || manifest.hooks?.postUpgradeModule) {
+        await ExecutePostMigrationTasksSafe(context, 'open-app-upgrade', manifest.name, manifest.schema?.name, options.Verbose, upgradeMutatedEntities);
+      }
       await SetAppStep(context.ContextUser, existingApp.ID, 'HooksRun', undefined, manifest.version);
     }
 
@@ -1234,6 +1586,9 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
       Version: manifest.version,
       DurationSeconds: GetDurationSeconds(startTime),
       Summary: summary,
+      MutatedEntityNames: Array.from(upgradeMutatedEntities),
+      Status: upgradeFinalStatus,
+      ...(npmInstallWarning ? { PackageInstallFailed: true } : {}),
     };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
@@ -1314,6 +1669,7 @@ function BuildSchemaDropRefusalMessage(check: SchemaNameValidation, appName: str
 export async function RemoveApp(options: RemoveOptions, context: OrchestratorContext): Promise<AppOperationResult> {
   const startTime = Date.now();
   const { Callbacks } = context;
+  const removeMutatedEntities = new Set<string>();
   let removeAppId: string | undefined;
   let removeManifest: MJAppManifest | undefined;
 
@@ -1435,7 +1791,7 @@ export async function RemoveApp(options: RemoveOptions, context: OrchestratorCon
         Callbacks?.OnWarn?.('Schema', `Schema '${existingApp.SchemaName}' is still used by another installed Open App — skipping metadata + schema removal to protect co-tenant data.`);
       }
 
-      let metadataResult: { Success: boolean; ErrorMessage?: string } = { Success: true };
+      let metadataResult: { Success: boolean; ErrorMessage?: string; MutatedEntityNames?: string[] } = { Success: true };
       if (existingApp.SchemaName && !schemaShared) {
         Callbacks?.OnProgress?.('Metadata', `Removing entity metadata for schema '${existingApp.SchemaName}'...`);
         // Applications the app's OWN migrations declare (fixed-GUID spCreateApplication). A nav
@@ -1450,13 +1806,32 @@ export async function RemoveApp(options: RemoveOptions, context: OrchestratorCon
           MJCoreSchema: context.MJCoreSchema,
           DeclaredApplicationIds: declaredApplicationIds,
         });
+        for (const name of metadataResult.MutatedEntityNames ?? []) {
+          removeMutatedEntities.add(name);
+        }
+      } else if (context.DatabaseProvider && (await HasAnyAppMetadataOverrides(context.DatabaseProvider, context.ContextUser))) {
+        // Schema-less or shared-schema apps may still own Application rows that shipped
+        // MetadataOverrides targeting core entities; extract their declared Application IDs
+        // only when app-scoped MetadataOverrides actually exist in the database.
+        const declaredApplicationIds = await ExtractDeclaredApplicationIds(manifest, context, appSource);
+        if (declaredApplicationIds.length > 0) {
+          const overrideCleanup = await CleanupAppMetadataOverrides(
+            context.DatabaseProvider,
+            declaredApplicationIds,
+            context.ContextUser,
+            Callbacks,
+          );
+          for (const name of overrideCleanup.MutatedEntityNames) {
+            removeMutatedEntities.add(name);
+          }
+        }
       }
 
       // Teardown — retire the rows this app's seed migrations wrote into the SHARED core schema
       // (Integration/IO/IOF/Action rows in __mj); dropping the app's own schema cannot reach them.
-      // Data removal, so gated on !KeepData. No-op unless the manifest declares migrations.teardownDirectory.
+      // Data removal, so gated on !KeepData and only run when metadata teardown succeeded.
       let teardownResult: InternalResult = { Success: true };
-      if (!options.KeepData) {
+      if (!options.KeepData && metadataResult.Success && !shareCheckError) {
         teardownResult = await HandleTeardown(manifest, context, appSource);
         if (!teardownResult.Success) {
           Callbacks?.OnError?.('Metadata', `Teardown failed: ${teardownResult.ErrorMessage}`);
@@ -1464,9 +1839,9 @@ export async function RemoveApp(options: RemoveOptions, context: OrchestratorCon
       }
 
       let schemaDropError: string | undefined;
-      if (!options.KeepData && existingApp.SchemaName && !schemaShared) {
-        // A refusal names the operator's way out (see `BuildSchemaDropRefusalMessage`) instead of
-        // being a wall — or, for the overridable case, is not a dead end at all.
+      if (!options.KeepData && existingApp.SchemaName && !schemaShared && metadataResult.Success && teardownResult.Success) {
+        // Only drop the schema after entity metadata and seed teardown succeed so a failure
+        // never leaves orphan Entity rows pointing at dropped tables.
         const dropResult = await DropSchemaAndReport(existingApp.SchemaName, existingApp.Name, 'Schema', {
           allowDoubleUnderscore: options.AllowDoubleUnderscoreSchema === true,
           CoreSchema: context.MJCoreSchema,
@@ -1495,6 +1870,7 @@ export async function RemoveApp(options: RemoveOptions, context: OrchestratorCon
         return BuildFailureResult('Remove', options.AppName, existingApp.Version, 'Schema', startTime, combined);
       }
       await DeleteAppDependencies(context.ContextUser, existingApp.ID);
+      await ExecutePostMigrationTasksSafe(context, 'open-app-remove', options.AppName, existingApp.SchemaName ?? undefined, options.Verbose, removeMutatedEntities);
       await SetAppStep(context.ContextUser, existingApp.ID, 'DbCleanupDone');
     }
 
@@ -1580,6 +1956,7 @@ export async function RemoveApp(options: RemoveOptions, context: OrchestratorCon
       Version: existingApp.Version,
       DurationSeconds: GetDurationSeconds(startTime),
       Summary: options.KeepData ? 'App removed (database schema preserved)' : 'App removed',
+      MutatedEntityNames: Array.from(removeMutatedEntities),
     };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
@@ -1701,7 +2078,7 @@ interface InternalResult {
   Success: boolean;
   ErrorMessage?: string;
   AppId?: string;
-  DepsToInstall?: Array<{ AppName: string; Repository: string; VersionRange: string; Subpath?: string; Version?: string }>;
+  DepsToInstall?: Array<{ AppName: string; Repository: string; VersionRange: string; Subpath?: string; Version?: string; Ref?: string }>;
   /** True when package.json was updated but npm install failed (e.g., auth issue) */
   PackageJsonUpdated?: boolean;
   /** True when a NEW schema was actually created (vs an existing one reused) — for rollback (B18). */
@@ -1715,13 +2092,21 @@ interface InternalResult {
  * Unlike a single-level resolve, this reads what every reachable dependency itself
  * depends on (an installed app's recorded manifest, otherwise the manifest in its
  * repository) so the complete graph is known up front — which is what makes genuine
- * cross-repo cycle detection (A -> B -> A) possible before any install work begins. A
+ * cross-repo cycle detection (A -> B -> A) possible before any install work begins. The installed
+ * apps come from `listInstalledApps` (none for the package step, which has no database). A
  * `file:` dependency is refused unless the app itself comes from a local folder. The
  * packages of every local dependency to install are checked against the workspace here,
  * before the first dependency installs. The installed apps in `fromHead` are read from their
  * default branches (a local app: its folder) first.
  */
-async function ResolveDependencyChain(manifest: MJAppManifest, context: OrchestratorContext, appSource: OpenAppSource, fromHead: DependenciesFromHead = []): Promise<InternalResult> {
+async function ResolveDependencyChain(
+  manifest: MJAppManifest,
+  context: PackageStepContext,
+  appSource: OpenAppSource,
+  listInstalledApps: () => Promise<InstalledAppInfo[]>,
+  fromHead: DependenciesFromHead = [],
+  depRef?: string,
+): Promise<InternalResult> {
   // The names in `fromHead` are checked below, also for an app that has no dependencies to resolve.
   const namesToCheck = fromHead === 'all' ? [] : fromHead;
   if (Object.keys(manifest.dependencies ?? {}).length === 0 && namesToCheck.length === 0) {
@@ -1734,7 +2119,7 @@ async function ResolveDependencyChain(manifest: MJAppManifest, context: Orchestr
 
   context.Callbacks?.OnProgress?.('Dependencies', 'Resolving dependency graph...');
 
-  const installedApps = await ListInstalledApps(context.ContextUser);
+  const installedApps = await listInstalledApps();
   const installedMap: InstalledAppMap = {};
   for (const app of installedApps) {
     // Only a genuinely completed install/upgrade satisfies a dependency. An app stuck at
@@ -1775,11 +2160,13 @@ async function ResolveDependencyChain(manifest: MJAppManifest, context: Orchestr
   };
 
   const localManifests = new Map<string, MJAppManifest>();
+  const manifestCache = new Map<string, ManifestFetchResult>();
   const result = await ResolveDependencyGraph(
     root,
     installedMap,
-    BuildManifestFetcher(context, localManifests),
-    (repoUrl, versionRange) => ResolveDependencyVersion(repoUrl, versionRange, context.GitHubOptions, context.RepoRoot),
+    BuildManifestFetcher(context, localManifests, manifestCache),
+    (repoUrl, versionRange, depSubpath, depAppName) =>
+      ResolveDependencyVersionForGraph(repoUrl, versionRange, context, manifestCache, depSubpath, depAppName, depRef),
   );
   for (const warning of result.Warnings ?? []) {
     context.Callbacks?.OnWarn?.('Dependencies', warning);
@@ -1790,7 +2177,14 @@ async function ResolveDependencyChain(manifest: MJAppManifest, context: Orchestr
 
   const depsToInstall = (result.InstallOrder ?? [])
     .filter((d) => !d.AlreadyInstalled)
-    .map((d) => ({ AppName: d.AppName, Repository: d.Repository, VersionRange: d.VersionRange, Subpath: d.Subpath, Version: d.ResolvedVersion }));
+    .map((d) => ({
+      AppName: d.AppName,
+      Repository: d.Repository,
+      VersionRange: d.VersionRange,
+      Subpath: d.Subpath,
+      Version: d.ResolvedVersion,
+      Ref: d.ResolvedRef,
+    }));
 
   const depManifests = depsToInstall.flatMap((dep) => localManifests.get(dep.Repository) ?? []);
   const workspaceCheck = await CheckWorkspacePackagesOf(depManifests, 'dependency packages', context);
@@ -1807,7 +2201,7 @@ async function ResolveDependencyChain(manifest: MJAppManifest, context: Orchestr
  * version or, with `fromHead`, on the default branch. A `file:` dependency the app may not declare
  * is left out, after a warning.
  */
-function ReadInstalledDependencies(app: InstalledAppInfo, context: OrchestratorContext, fromHead: boolean): Record<string, DependencyValue> | undefined {
+function ReadInstalledDependencies(app: InstalledAppInfo, context: PackageStepContext, fromHead: boolean): Record<string, DependencyValue> | undefined {
   const recorded = ParseManifestDependencies(app.ManifestJSON);
   if (!recorded.Success || !recorded.Dependencies) {
     context.Callbacks?.OnWarn?.(
@@ -1834,9 +2228,24 @@ function ReadInstalledDependencies(app: InstalledAppInfo, context: OrchestratorC
  * builder to walk transitive deps. Each manifest read from a local folder is kept in
  * `localManifests`, keyed by its locator.
  */
-function BuildManifestFetcher(context: OrchestratorContext, localManifests: Map<string, MJAppManifest>): ManifestFetcher {
-  return async (repoUrl: string, subpath?: string, version?: string, appName?: string) => {
-    const fetched = await FetchDependencyManifest(repoUrl, { GitHubOptions: context.GitHubOptions, Subpath: subpath, AppName: appName, RepoRoot: context.RepoRoot }, version);
+function BuildManifestFetcher(
+  context: PackageStepContext,
+  localManifests: Map<string, MJAppManifest>,
+  manifestCache?: Map<string, ManifestFetchResult>,
+): ManifestFetcher {
+  return async (repoUrl: string, subpath?: string, version?: string, appName?: string, ref?: string) => {
+    const fetched = await FetchDependencyManifest(
+      repoUrl,
+      {
+        GitHubOptions: context.GitHubOptions,
+        Subpath: subpath,
+        AppName: appName,
+        RepoRoot: context.RepoRoot,
+        ...(ref ? { Ref: ref } : {}),
+      },
+      ref ? undefined : version,
+      manifestCache,
+    );
     if (!fetched.Success || !fetched.ManifestJSON) {
       return { Success: false, ErrorMessage: fetched.ErrorMessage ?? 'Failed to fetch manifest' };
     }
@@ -1863,14 +2272,69 @@ function BuildManifestFetcher(context: OrchestratorContext, localManifests: Map<
   };
 }
 
+function PinSqlSourceVersion(inner: OpenAppSource, sqlVersion: string | undefined): OpenAppSource {
+  return {
+    get Locator() {
+      return inner.Locator;
+    },
+    get Subpath() {
+      return inner.Subpath;
+    },
+    get Ref() {
+      return inner.Ref;
+    },
+    get PackageVersionStrategy() {
+      return inner.PackageVersionStrategy;
+    },
+    FetchManifest: (v?: string) => inner.FetchManifest(v),
+    CopySqlDirectory: (directory: string, _version: string | undefined, targetDir: string) =>
+      inner.CopySqlDirectory(directory, sqlVersion, targetDir),
+    ValidateVersion: (v: string) => inner.ValidateVersion(v),
+    ...(inner.ValidateRef ? { ValidateRef: (r: string) => inner.ValidateRef!(r) } : {}),
+    GetLatestVersion: () => inner.GetLatestVersion(),
+    DescribeUnresolvedVersion: () => inner.DescribeUnresolvedVersion(),
+    ListVersions: () => inner.ListVersions(),
+    ForManifest: (m) => inner.ForManifest(m),
+  };
+}
+
+/**
+ * Fetches a manifest through `source`, memoizing the result in `cache` when provided
+ * so version selection and install/graph construction never fetch the same tag twice.
+ */
+async function FetchManifestCached(
+  source: OpenAppSource,
+  version: string | undefined,
+  cache?: Map<string, ManifestFetchResult>,
+): Promise<ManifestFetchResult> {
+  const key = `${source.Locator}\u0000${source.Subpath ?? ''}\u0000${version ?? source.Ref ?? ''}`;
+  if (cache) {
+    const hit = cache.get(key);
+    if (hit) {
+      return hit;
+    }
+  }
+  const result = await source.FetchManifest(version);
+  if (cache && result.Success) {
+    cache.set(key, result);
+  }
+  return result;
+}
+
 /**
  * Fetches a dependency's manifest. A source that throws (a rate limit while it looks for a version
  * tag) is a failed fetch: thrown out of {@link UpgradeApp} it would mark the app being upgraded as
  * `Error`, although nothing has changed yet.
  */
-async function FetchDependencyManifest(repoUrl: string, sourceContext: SourceContext, version?: string): Promise<ManifestFetchResult> {
+async function FetchDependencyManifest(
+  repoUrl: string,
+  sourceContext: SourceContext,
+  version?: string,
+  manifestCache?: Map<string, ManifestFetchResult>,
+): Promise<ManifestFetchResult> {
   try {
-    return await ResolveAppSource(repoUrl, sourceContext).FetchManifest(version);
+    const source = ResolveAppSource(repoUrl, sourceContext);
+    return await FetchManifestCached(source, version, manifestCache);
   } catch (error: unknown) {
     return { Success: false, ErrorMessage: error instanceof Error ? error.message : String(error) };
   }
@@ -1931,13 +2395,14 @@ async function DescribeLocalFolderMismatch(
 /**
  * Installs the resolved dependencies sequentially in the leaf-first order
  * produced by the graph resolution. Each dependency is installed via
- * {@link InstallApp} with `_skipDependencyResolution` set — its own transitive
+ * `install` ({@link InstallApp}, or {@link InstallAppPackages} for the package
+ * step) with `_skipDependencyResolution` set — its own transitive
  * dependencies appear earlier in the order and are therefore already installed,
  * so re-resolving here would be redundant (and, for any cycle that slipped the
  * up-front check, unbounded).
  *
  * Inherited options that affect install BEHAVIOR (verbosity, the schema-name
- * override) are forwarded from the parent so a flag set on the top-level call
+ * override, the package-only and database-only modes) are forwarded from the parent so a flag set on the top-level call
  * also governs the dependency installs. App-identity options (Source, Version)
  * are NOT forwarded — each dependency has its own source and installs at the
  * version the graph resolution chose for it, rather than inheriting the parent's
@@ -1945,9 +2410,10 @@ async function DescribeLocalFolderMismatch(
  * about whether they apply to dependencies.
  */
 async function InstallDependencies(
-  deps: Array<{ AppName: string; Repository: string; VersionRange: string; Subpath?: string; Version?: string }>,
-  context: OrchestratorContext,
+  deps: Array<{ AppName: string; Repository: string; VersionRange: string; Subpath?: string; Version?: string; Ref?: string }>,
+  context: PackageStepContext,
   inherited: PassthroughInstallOptions,
+  install: (options: InstallOptions) => Promise<AppOperationResult>,
 ): Promise<InternalResult> {
   for (const dep of deps) {
     if (!dep.Repository) {
@@ -1956,22 +2422,25 @@ async function InstallDependencies(
         ErrorMessage: `Dependency '${dep.AppName}' is not installed and no repository URL was provided in the manifest. Use the object form: { "version": "${dep.VersionRange}", "repository": "https://github.com/..." }`,
       };
     }
-    context.Callbacks?.OnProgress?.('Dependencies', `Installing dependency from ${dep.Repository}...`);
-    // The graph resolution already resolved the highest published version satisfying the
-    // declared range, fetched that version's manifest and checked it against every other
-    // parent's range — install exactly that version so the installed app matches the graph.
-    const result = await InstallApp(
-      {
-        Source: dep.Repository,
-        Subpath: dep.Subpath,
-        // Pinned to satisfy the declared range; undefined ⇒ no constraint ⇒ default-branch latest.
-        Version: dep.Version,
-        _skipDependencyResolution: true,
-        AllowDoubleUnderscoreSchema: inherited.AllowDoubleUnderscoreSchema,
-        Verbose: inherited.Verbose,
-      },
-      context,
-    );
+    const targetDesc = dep.Ref ? ` at ref '${dep.Ref}'` : dep.Version ? ` v${dep.Version}` : '';
+    context.Callbacks?.OnProgress?.('Dependencies', `Installing dependency from ${dep.Repository}${targetDesc}...`);
+    // The graph resolution already resolved either an explicit git ref (when --ref/--dep-ref was
+    // passed and exists on this repo) or the highest published version satisfying the declared
+    // range, fetched that manifest and checked it against every other parent's range.
+    const result = await install({
+      Source: dep.Repository,
+      Subpath: dep.Subpath,
+      // Mutually exclusive: install by explicit git ref when resolved, else by semver version.
+      Version: dep.Ref ? undefined : dep.Version,
+      ...(dep.Ref ? { Ref: dep.Ref } : {}),
+      _skipDependencyResolution: true,
+      AllowDoubleUnderscoreSchema: inherited.AllowDoubleUnderscoreSchema,
+      Verbose: inherited.Verbose,
+      ...(inherited.LocalWorkspace ? { LocalWorkspace: inherited.LocalWorkspace } : {}),
+      ...(inherited._workspacePackageNames !== undefined ? { _workspacePackageNames: inherited._workspacePackageNames } : {}),
+      ...(inherited.PackagesOnly ? { PackagesOnly: true } : {}),
+      ...(inherited.DatabaseOnly ? { DatabaseOnly: true } : {}),
+    });
     if (!result.Success) {
       return { Success: false, ErrorMessage: `Failed to install dependency: ${result.ErrorMessage}` };
     }
@@ -1980,11 +2449,251 @@ async function InstallDependencies(
 }
 
 /**
+ * Resolves a dependency for graph construction. When `depRef` is set (from `--dep-ref` or
+ * propagated from `--ref`) and the dependency is a GitHub repo, tries `depRef` first:
+ * - If the ref exists, validates the manifest and checks version/MJ compatibility (warning
+ *   rather than failing when an unreleased branch version matches the major release line).
+ * - If the repository is readable and simply does not have `depRef` (e.g. a third-party app
+ *   with no `next` branch), logs a clear warning and falls back to normal published version
+ *   resolution via {@link ResolveDependencyVersion}.
+ * - If the repository is unreadable or rate-limited, surfaces that error immediately rather
+ *   than masking it behind a fallback.
+ */
+async function ResolveDependencyVersionForGraph(
+  repoUrl: string,
+  versionRange: string,
+  context: PackageStepContext,
+  manifestCache: Map<string, ManifestFetchResult>,
+  subpath?: string,
+  appName?: string,
+  depRef?: string,
+): Promise<{ Version?: string; Ref?: string; ErrorMessage?: string }> {
+  if (!depRef || IsLocalAppLocator(repoUrl)) {
+    return ResolveDependencyVersion(
+      repoUrl,
+      versionRange,
+      context.GitHubOptions,
+      context.RepoRoot,
+      context.MJVersion,
+      manifestCache,
+      subpath,
+      appName,
+    );
+  }
+
+  const depSource = ResolveAppSource(repoUrl, {
+    GitHubOptions: context.GitHubOptions,
+    Subpath: subpath,
+    AppName: appName,
+    RepoRoot: context.RepoRoot,
+    Ref: depRef,
+  });
+
+  if (!depSource.ValidateRef) {
+    return ResolveDependencyVersion(
+      repoUrl,
+      versionRange,
+      context.GitHubOptions,
+      context.RepoRoot,
+      context.MJVersion,
+      manifestCache,
+      subpath,
+      appName,
+    );
+  }
+
+  const refCheck = await depSource.ValidateRef(depRef);
+  if (!refCheck.Exists) {
+    if (refCheck.RepoReadable === false) {
+      return { ErrorMessage: refCheck.ErrorMessage ?? `Cannot read dependency repository ${repoUrl}` };
+    }
+    context.Callbacks?.OnWarn?.(
+      'Dependencies',
+      `Git ref '${depRef}' not found in ${repoUrl} for dependency '${appName ?? repoUrl}'; falling back to published version resolution.`,
+    );
+    return ResolveDependencyVersion(
+      repoUrl,
+      versionRange,
+      context.GitHubOptions,
+      context.RepoRoot,
+      context.MJVersion,
+      manifestCache,
+      subpath,
+      appName,
+    );
+  }
+
+  const fetched = await FetchManifestCached(depSource, undefined, manifestCache);
+  if (!fetched.Success || !fetched.ManifestJSON) {
+    return { ErrorMessage: fetched.ErrorMessage ?? `Failed to fetch manifest from ${repoUrl} at ref '${depRef}'` };
+  }
+  const parsed = ParseAndValidateManifest(fetched.ManifestJSON);
+  if (!parsed.Success || !parsed.Manifest) {
+    return { ErrorMessage: `Invalid manifest at ref '${depRef}': ${parsed.Errors?.join(', ')}` };
+  }
+
+  const depManifest = parsed.Manifest;
+  const trimmedRange = (versionRange ?? '').trim();
+  const isConstrained = trimmedRange !== '' && trimmedRange !== '*' && trimmedRange.toLowerCase() !== 'latest';
+  if (isConstrained) {
+    const depCompat = CheckDependencyVersionCompatibility(depManifest.version, trimmedRange);
+    if (!depCompat.Compatible) {
+      if (IsOnCompatibleMajorLine(depManifest.version, trimmedRange)) {
+        context.Callbacks?.OnWarn?.(
+          'Dependencies',
+          `Dependency '${appName ?? depManifest.name}' at ref '${depRef}' has version ${depManifest.version}, ` +
+          `which does not strictly satisfy '${trimmedRange}', but matches the major release line — continuing.`,
+        );
+      } else {
+        return {
+          ErrorMessage: `Dependency '${appName ?? depManifest.name}' at ref '${depRef}' has version ${depManifest.version}, ` +
+            `which is incompatible with required range '${trimmedRange}': ${depCompat.Message ?? 'version mismatch'}`,
+        };
+      }
+    }
+  }
+
+  const mjCompat = CheckMJVersionCompatibility(context.MJVersion, depManifest.mjVersionRange);
+  if (!mjCompat.Compatible) {
+    if (IsOnCompatibleMajorLine(context.MJVersion, depManifest.mjVersionRange)) {
+      context.Callbacks?.OnWarn?.(
+        'Dependencies',
+        `Dependency '${appName ?? depManifest.name}' at ref '${depRef}' (v${depManifest.version}) declares ` +
+        `mjVersionRange '${depManifest.mjVersionRange}', which does not strictly match MJ ${context.MJVersion}, ` +
+        `but matches the major release line — continuing.`,
+      );
+    } else {
+      return {
+        ErrorMessage: `Dependency '${appName ?? depManifest.name}' at ref '${depRef}' (v${depManifest.version}) ` +
+          `is not compatible with MJ ${context.MJVersion} (requires '${depManifest.mjVersionRange}')`,
+      };
+    }
+  }
+
+  return { Ref: depRef };
+}
+
+/** Options for {@link SelectCompatiblePublishedVersion}. */
+export interface SelectCompatibleVersionOptions {
+  /** Source to list published versions and fetch candidate manifests from */
+  Source: OpenAppSource;
+  /** Current host MemberJunction version (e.g., '6.3.0-edge.3' or '6.2.0') */
+  MJVersion: string;
+  /** Optional dependency range constraint; omit or pass '*', '', 'latest' for unconstrained */
+  VersionRange?: string;
+  /** Optional manifest cache keyed by source+version to avoid duplicate GitHub fetches */
+  ManifestCache?: Map<string, ManifestFetchResult>;
+}
+
+/** Result of {@link SelectCompatiblePublishedVersion}. */
+export interface SelectCompatibleVersionResult {
+  /** Selected version string without leading 'v' */
+  Version?: string;
+  /** Manifest JSON fetched for the selected version */
+  ManifestJSON?: string;
+  /** Actionable failure message when no compatible published version could be selected */
+  ErrorMessage?: string;
+}
+
+/**
+ * Selects the highest published version from `Source` that satisfies `VersionRange`
+ * (when constrained, using prerelease-aware {@link CheckDependencyVersionCompatibility})
+ * AND whose `mj-app.json` `mjVersionRange` is compatible with `MJVersion`.
+ *
+ * When `MJVersion` is stable (`semver.prerelease(MJVersion) === null`), stable releases
+ * are tried highest-first before falling back to prereleases; when `MJVersion` is itself
+ * a prerelease (e.g. `6.3.0-edge.3`), all matching candidates are ordered highest-first
+ * by `semver.rcompare`.
+ */
+export async function SelectCompatiblePublishedVersion(
+  options: SelectCompatibleVersionOptions,
+): Promise<SelectCompatibleVersionResult> {
+  const rawRange = (options.VersionRange ?? '').trim();
+  const isConstrained = rawRange !== '' && rawRange !== '*' && rawRange.toLowerCase() !== 'latest';
+  if (isConstrained && !semver.valid(rawRange) && !semver.validRange(rawRange)) {
+    return { ErrorMessage: `version '${options.VersionRange}' is not a valid semver version or range` };
+  }
+
+  const rawVersions = await options.Source.ListVersions();
+  const candidates = [...new Set(
+    rawVersions
+      .map((v) => semver.valid(v) ?? semver.valid(v.replace(/^v/, '')))
+      .filter((v): v is string => v !== null),
+  )].sort(semver.rcompare);
+
+  if (candidates.length === 0) {
+    if (isConstrained) {
+      return { ErrorMessage: `no published versions found at ${options.Source.Locator} to satisfy '${options.VersionRange}'` };
+    }
+    const unresolvedReason = await options.Source.DescribeUnresolvedVersion();
+    // Only suggest `--version HEAD` when the repo is readable and simply has no tags/releases.
+    if (unresolvedReason.includes('no version tags or releases found') || unresolvedReason.includes('no versions in ')) {
+      return {
+        ErrorMessage: `${unresolvedReason}. No published versions were found — pass --version HEAD if you want to install from the default branch.`,
+      };
+    }
+    return { ErrorMessage: unresolvedReason };
+  }
+
+  const matching = isConstrained
+    ? candidates.filter((v) => CheckDependencyVersionCompatibility(v, rawRange).Compatible)
+    : candidates;
+  if (matching.length === 0) {
+    return {
+      ErrorMessage: `no published version at ${options.Source.Locator} satisfies '${options.VersionRange}' (latest available: ${candidates[0]})`,
+    };
+  }
+
+  const mjIsPrerelease = semver.valid(options.MJVersion) != null && semver.prerelease(options.MJVersion) !== null;
+  const ordered = mjIsPrerelease
+    ? matching
+    : [
+        ...matching.filter((v) => semver.prerelease(v) === null),
+        ...matching.filter((v) => semver.prerelease(v) !== null),
+      ];
+
+  let highestChecked: { Version: string; MJVersionRange: string } | undefined;
+  let lastFetchError: string | undefined;
+
+  for (const candidate of ordered) {
+    const fetchResult = await FetchManifestCached(options.Source, candidate, options.ManifestCache);
+    if (!fetchResult.Success || !fetchResult.ManifestJSON) {
+      lastFetchError = fetchResult.ErrorMessage ?? lastFetchError;
+      continue;
+    }
+    const parsed = ParseAndValidateManifest(fetchResult.ManifestJSON);
+    if (!parsed.Success || !parsed.Manifest) {
+      lastFetchError = `Invalid manifest at v${candidate}: ${parsed.Errors?.join(', ')}`;
+      continue;
+    }
+    const compat = CheckMJVersionCompatibility(options.MJVersion, parsed.Manifest.mjVersionRange);
+    if (compat.Compatible) {
+      return { Version: candidate, ManifestJSON: fetchResult.ManifestJSON };
+    }
+    if (!highestChecked) {
+      highestChecked = { Version: candidate, MJVersionRange: parsed.Manifest.mjVersionRange };
+    }
+  }
+
+  if (highestChecked) {
+    const scope = isConstrained ? ` satisfying '${options.VersionRange}'` : '';
+    return {
+      ErrorMessage:
+        `No published version of ${options.Source.Locator}${scope} is compatible with MJ version ${options.MJVersion} ` +
+        `(latest checked: v${highestChecked.Version}, requires '${highestChecked.MJVersionRange}')`,
+    };
+  }
+
+  return {
+    ErrorMessage: lastFetchError ?? `Could not fetch a valid manifest for any published version of ${options.Source.Locator}`,
+  };
+}
+
+/**
  * Resolves the version a dependency should install at, given the declared range. Returns the
- * highest published version (from the repo's releases + semver tags) that satisfies the range.
- * Returns `{ Version: undefined }` when there is no real constraint (so the caller installs the
- * default-branch latest), or `{ ErrorMessage }` when the range is invalid or unsatisfiable —
- * failing loudly rather than silently installing the wrong major version (B26).
+ * highest published version (from the repo's releases + semver tags) that satisfies the range
+ * and, when `mjVersion` is supplied, whose manifest `mjVersionRange` is compatible with the
+ * running MJ version.
  *
  * Exported for unit testing of the range-resolution logic.
  */
@@ -1993,27 +2702,53 @@ export async function ResolveDependencyVersion(
   versionRange: string,
   options: GitHubClientOptions,
   repoRoot?: string,
+  mjVersion?: string,
+  manifestCache?: Map<string, ManifestFetchResult>,
+  subpath?: string,
+  appName?: string,
 ): Promise<{ Version?: string; ErrorMessage?: string }> {
   const range = (versionRange ?? '').trim();
-  // No real constraint → let InstallApp resolve the default-branch latest (prior behavior).
-  if (range === '' || range === '*' || range.toLowerCase() === 'latest') {
+  const isUnconstrained = range === '' || range === '*' || range.toLowerCase() === 'latest';
+  // Legacy callers without mjVersion treat empty / '*' / 'latest' as unconstrained.
+  if (isUnconstrained && !mjVersion) {
     return { Version: undefined };
   }
   // An exact version is a 1-element "range" — pin it directly.
-  if (semver.valid(range)) {
+  if (!isUnconstrained && semver.valid(range)) {
     return { Version: range.replace(/^v/, '') };
   }
-  if (!semver.validRange(range)) {
+  if (!isUnconstrained && !semver.validRange(range)) {
     return { ErrorMessage: `version '${versionRange}' is not a valid semver version or range` };
   }
-  const candidates = await ResolveAppSource(repoUrl, { GitHubOptions: options, RepoRoot: repoRoot }).ListVersions();
+
+  const source = ResolveAppSource(repoUrl, {
+    GitHubOptions: options,
+    Subpath: subpath,
+    AppName: appName,
+    RepoRoot: repoRoot,
+  });
+
+  if (mjVersion) {
+    const selected = await SelectCompatiblePublishedVersion({
+      Source: source,
+      MJVersion: mjVersion,
+      VersionRange: isUnconstrained ? undefined : range,
+      ManifestCache: manifestCache,
+    });
+    return selected.Version ? { Version: selected.Version } : { ErrorMessage: selected.ErrorMessage };
+  }
+
+  const candidates = [...new Set(
+    (await source.ListVersions())
+      .map((v) => semver.valid(v) ?? semver.valid(v.replace(/^v/, '')))
+      .filter((v): v is string => v !== null),
+  )].sort(semver.rcompare);
   if (candidates.length === 0) {
     return { ErrorMessage: `no published versions found at ${repoUrl} to satisfy '${versionRange}'` };
   }
-  const best = semver.maxSatisfying(candidates, range);
+  const best = candidates.find((v) => CheckDependencyVersionCompatibility(v, range).Compatible);
   if (!best) {
-    const latest = candidates.sort(semver.rcompare)[0];
-    return { ErrorMessage: `no published version at ${repoUrl} satisfies '${versionRange}' (latest available: ${latest})` };
+    return { ErrorMessage: `no published version at ${repoUrl} satisfies '${versionRange}' (latest available: ${candidates[0]})` };
   }
   return { Version: best };
 }
@@ -2170,7 +2905,12 @@ async function PersistCanonicalSchemaName(manifest: MJAppManifest, context: Orch
       `UPDATE ${table} SET ${dialect.QuoteIdentifier('CanonicalSchemaName')} = ${canonicalLiteral} ` +
       `WHERE LOWER(${dialect.QuoteIdentifier('SchemaName')}) = LOWER(${physicalLiteral})`;
 
-    await context.DatabaseProvider.ExecuteSQL(sql);
+    await context.DatabaseProvider.ExecuteSQL(
+      sql,
+      undefined,
+      { isMutation: true, description: `OpenApp persist CanonicalSchemaName ${canonicalName}` },
+      context.ContextUser ?? context.DatabaseProvider.CurrentUser,
+    );
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     context.Callbacks?.OnWarn?.(
@@ -2325,7 +3065,7 @@ async function DownloadTeardownScripts(manifest: MJAppManifest, context: Orchest
  * package the manifest declares is a project in the consumer workspace. Runs before any change,
  * so a missing package stops the operation with nothing to undo. No-op for other sources.
  */
-async function CheckSourceWorkspacePackages(manifest: MJAppManifest, context: OrchestratorContext, appSource: OpenAppSource): Promise<InternalResult> {
+async function CheckSourceWorkspacePackages(manifest: MJAppManifest, context: PackageStepContext, appSource: OpenAppSource): Promise<InternalResult> {
   if (appSource.PackageVersionStrategy !== 'workspace') {
     return { Success: true };
   }
@@ -2333,7 +3073,7 @@ async function CheckSourceWorkspacePackages(manifest: MJAppManifest, context: Or
 }
 
 /** Checks with one package-manager listing that every package of the given apps is a workspace project. */
-async function CheckWorkspacePackagesOf(manifests: MJAppManifest[], label: string, context: OrchestratorContext): Promise<InternalResult> {
+async function CheckWorkspacePackagesOf(manifests: MJAppManifest[], label: string, context: PackageStepContext): Promise<InternalResult> {
   const names = [...new Set(manifests.flatMap((manifest) => {
     const { server = [], client = [], shared = [] } = manifest.packages ?? {};
     return [...server, ...client, ...shared].map((p) => p.name);
@@ -2394,7 +3134,12 @@ async function RunTeardownScripts(manifest: MJAppManifest, context: Orchestrator
     for (const file of files) {
       const sql = readFileSync(join(scripts.TempDir, file), 'utf-8').split('${mjSchema}').join(mjSchema);
       if (sql.trim()) {
-        await context.DatabaseProvider.ExecuteSQL(sql);
+        await context.DatabaseProvider.ExecuteSQL(
+          sql,
+          undefined,
+          { isMutation: true, description: `OpenApp teardown script ${file}` },
+          context.ContextUser ?? context.DatabaseProvider.CurrentUser,
+        );
       }
     }
     await context.DatabaseProvider.CommitTransaction();
@@ -2451,14 +3196,65 @@ async function DownloadAppMigrations(
 }
 
 /**
+ * Discovers workspace package names when `--local-workspace` is enabled or when running inside a
+ * joined `mj dev workspace`. Reuses `_workspacePackageNames` when already discovered by a parent
+ * `InstallApp` call so workspace listing runs at most once per install chain.
+ */
+async function ResolveLocalWorkspacePackageSet(
+  options: InstallOptions,
+  manifest: MJAppManifest,
+  effectiveVersionStrategy: VersionStrategy | undefined,
+  context: PackageStepContext,
+): Promise<{ Success: boolean; Names?: ReadonlySet<string>; ErrorMessage?: string }> {
+  // All packages already use workspace:* (e.g. a local `file:` app folder) — CheckSourceWorkspacePackages handles it.
+  if (effectiveVersionStrategy === 'workspace') {
+    return { Success: true };
+  }
+
+  let discoveredNames: ReadonlySet<string> | undefined = options._workspacePackageNames;
+  if (discoveredNames === undefined) {
+    const devWorkspaceParent = DetectDevWorkspaceParent(context.RepoRoot, context.PackageManager);
+    if (!options.LocalWorkspace && !devWorkspaceParent) {
+      return { Success: true };
+    }
+    context.Callbacks?.OnProgress?.('Packages', 'Discovering local workspace packages...');
+    const discovery = await DiscoverWorkspacePackages(context.RepoRoot, context.PackageManager);
+    if ('ErrorMessage' in discovery) {
+      if (options.LocalWorkspace) {
+        return { Success: false, ErrorMessage: discovery.ErrorMessage };
+      }
+      context.Callbacks?.OnWarn?.(
+        'Packages',
+        `Could not inspect workspace packages in ${devWorkspaceParent} (${discovery.ErrorMessage}); continuing with standard package resolution.`,
+      );
+      return { Success: true };
+    }
+    discoveredNames = discovery.Names;
+  }
+
+  const declaredNames = manifest.packages
+    ? [...new Set([...(manifest.packages.server ?? []), ...(manifest.packages.client ?? []), ...(manifest.packages.shared ?? [])].map((p) => p.name))]
+    : [];
+  const matchedLocal = declaredNames.filter((name) => discoveredNames!.has(name));
+  if (matchedLocal.length > 0) {
+    context.Callbacks?.OnProgress?.(
+      'Packages',
+      `Using workspace:* for ${matchedLocal.length} locally-present workspace package(s): ${matchedLocal.join(', ')}`,
+    );
+  }
+  return { Success: true, Names: discoveredNames };
+}
+
+/**
  * Checks every package the manifest declares against the registry before anything changes
  * (see {@link PreflightAppPackages}). Checks that could not complete are reported as warnings.
  */
 async function PreflightManifestPackages(
   manifest: MJAppManifest,
-  context: OrchestratorContext,
+  context: PackageStepContext,
   packageVersion: string,
   versionStrategy: VersionStrategy | undefined,
+  workspacePackageNames?: ReadonlySet<string>,
 ): Promise<InternalResult> {
   if (!manifest.packages) {
     return { Success: true };
@@ -2473,6 +3269,7 @@ async function PreflightManifestPackages(
     PackageManager: context.PackageManager,
     VersionStrategy: versionStrategy,
     RegistryUrl: manifest.packages.registry,
+    ...(workspacePackageNames !== undefined ? { WorkspacePackageNames: workspacePackageNames } : {}),
   });
   if (result.SkippedReason) {
     context.Callbacks?.OnProgress?.('Packages', `Skipped the registry check: ${result.SkippedReason}.`);
@@ -2559,11 +3356,12 @@ async function ResolveReplacedPackages(existingApp: InstalledAppInfo, context: O
  */
 async function HandlePackageInstallation(
   manifest: MJAppManifest,
-  context: OrchestratorContext,
+  context: PackageStepContext,
   packageVersion?: string,
   versionStrategy?: VersionStrategy,
   verbose?: boolean,
   replaced?: ReplacedPackages,
+  workspacePackageNames?: ReadonlySet<string>,
 ): Promise<InternalResult> {
   if (!manifest.packages && !replaced) {
     return { Success: true };
@@ -2584,6 +3382,7 @@ async function HandlePackageInstallation(
     AdditionalTargets: context.AdditionalTargets,
     PreviousPackages: replaced?.PreviousPackages,
     RetainPackages: replaced?.RetainPackages,
+    ...(workspacePackageNames !== undefined ? { WorkspacePackageNames: workspacePackageNames } : {}),
   });
 
   if (!addResult.Success) {
@@ -2709,7 +3508,7 @@ interface ServerConfigOptions {
 /**
  * Adds server dynamic package entries and entity package mapping to mj.config.cjs for the app.
  */
-function HandleServerConfig(manifest: MJAppManifest, context: OrchestratorContext, options: ServerConfigOptions): InternalResult {
+function HandleServerConfig(manifest: MJAppManifest, context: PackageStepContext, options: ServerConfigOptions): InternalResult {
   context.Callbacks?.OnProgress?.('Config', 'Updating server config...');
 
   // Each config write targets EVERY mj.config.cjs a consumer may load (the server workspace's
@@ -2776,7 +3575,7 @@ function HandleServerConfig(manifest: MJAppManifest, context: OrchestratorContex
  * emitted but the install/upgrade continues — the app will still work in
  * production builds, just the dev server may have the singleton bug.
  */
-function HandleAngularPrebundleExcludes(manifest: MJAppManifest, context: OrchestratorContext): void {
+function HandleAngularPrebundleExcludes(manifest: MJAppManifest, context: PackageStepContext): void {
   const manager = new AngularConfigManager(context.RepoRoot, context.ClientPackagePath);
   if (!manager.Load()) {
     return; // angular.json not found — not an error, skip silently
@@ -2917,7 +3716,7 @@ export async function RemoveAppEntityMetadata(
   callbacks?: AppInstallCallbacks,
   provider?: IMetadataProvider,
   options?: RemoveAppEntityMetadataOptions,
-): Promise<{ Success: boolean; ErrorMessage?: string }> {
+): Promise<{ Success: boolean; ErrorMessage?: string; MutatedEntityNames?: string[] }> {
   try {
     const rv = new RunView();
     const escaped = EscapeSQLString(schemaName);
@@ -2963,9 +3762,15 @@ export async function RemoveAppEntityMetadata(
       if (!(await tg.Submit())) {
         throw new Error('Transaction failed: schema-info cleanup could not be committed');
       }
+      const zeroEntityMutated: string[] = [];
+      const cleanupProvider = options?.DatabaseProvider ?? md;
+      if (declaredAppIds.length > 0) {
+        const overrideCleanup = await CleanupAppMetadataOverrides(cleanupProvider, declaredAppIds, contextUser, callbacks);
+        zeroEntityMutated.push(...overrideCleanup.MutatedEntityNames);
+      }
       await DeleteAppOwnedApplications(rv, declaredAppIds, contextUser, callbacks);
       callbacks?.OnSuccess?.('Metadata', `Entity metadata for schema '${schemaName}' removed`);
-      return { Success: true };
+      return { Success: true, MutatedEntityNames: zeroEntityMutated };
     }
 
     const entityIds = entityResult.Results.map((e) => e.ID);
@@ -3026,6 +3831,12 @@ export async function RemoveAppEntityMetadata(
       await queueDeleteByFilterOrThrow('MJ: Entity Settings', `EntityID IN (${idList})`);
       // Entity Relationships reference EntityID on both sides
       await queueDeleteByFilterOrThrow('MJ: Entity Relationships', `EntityID IN (${idList}) OR RelatedEntityID IN (${idList})`);
+      // Record-access policy metadata (Developer + System roles have Delete allowed).
+      // Internal substrate tables (RecordAccessGrant, RecordHierarchyClosure, PrincipalGroupMember)
+      // disable CRUD APIs and UI/Developer read access; they require RunFkGraphTeardown via
+      // DatabaseProvider above (just like RecordChange), so the legacy entity-layer fallback cannot
+      // read/delete/unlink them safely via BaseEntity.
+      await queueDeleteByFilterOrThrow('MJ: Entity Access Policies', `EntityID IN (${idList}) OR SourceEntityID IN (${idList})`);
       // Entity Fields (FK on EntityID)
       await queueDeleteByFilterOrThrow('MJ: Entity Fields', `EntityID IN (${idList})`);
 
@@ -3056,10 +3867,16 @@ export async function RemoveAppEntityMetadata(
         allAppIds.push(id);
       }
     }
+    const mutatedEntityNames: string[] = [];
+    const cleanupProvider = options?.DatabaseProvider ?? md;
+    if (allAppIds.length > 0) {
+      const overrideCleanup = await CleanupAppMetadataOverrides(cleanupProvider, allAppIds, contextUser, callbacks);
+      mutatedEntityNames.push(...overrideCleanup.MutatedEntityNames);
+    }
     await DeleteAppOwnedApplications(rv, allAppIds, contextUser, callbacks);
 
     callbacks?.OnSuccess?.('Metadata', `Entity metadata for schema '${schemaName}' removed`);
-    return { Success: true };
+    return { Success: true, MutatedEntityNames: mutatedEntityNames };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     callbacks?.OnError?.('Metadata', `Failed to remove entity metadata: ${message}`);
@@ -3079,7 +3896,7 @@ async function ExtractDeclaredApplicationIds(
   context: OrchestratorContext,
   source: OpenAppSource,
 ): Promise<string[]> {
-  if (!manifest.migrations || !manifest.schema) {
+  if (!manifest.migrations) {
     return [];
   }
   let tempDir: string | undefined;
@@ -3202,6 +4019,45 @@ async function QueueDeleteEntitiesByFilter(rv: RunView, contextUser: UserInfo, e
 /** Calculates elapsed seconds from a `Date.now()` start timestamp. */
 function GetDurationSeconds(startTime: number): number {
   return Math.round((Date.now() - startTime) / 1000);
+}
+
+/**
+ * Executes all registered {@link BasePostMigrationTask} plugins (e.g. core
+ * `MetadataOverridePostMigrationTask` at order 100 plus Open App tasks at order 200+)
+ * after an Open App install, upgrade, or remove migration/hook boundary, collecting
+ * any mutated entity names for downstream shared-cache peer fan-out.
+ */
+async function ExecutePostMigrationTasksSafe(
+  context: OrchestratorContext,
+  trigger: PostMigrationTrigger,
+  appName: string,
+  targetSchema: string | undefined,
+  verbose: boolean | undefined,
+  mutatedEntities: Set<string>,
+): Promise<void> {
+  if (!context.DatabaseProvider) {
+    return;
+  }
+  try {
+    const result = await RunPostMigrationTasks({
+      Provider: context.DatabaseProvider,
+      ContextUser: context.ContextUser,
+      Trigger: trigger,
+      TargetSchema: targetSchema,
+      AppName: appName,
+      Verbose: verbose,
+      Log: (msg) => context.Callbacks?.OnProgress?.('Post-Migration', msg),
+      Warn: (msg) => context.Callbacks?.OnWarn?.('Post-Migration', msg),
+    });
+    for (const entityName of result.MutatedEntityNames) {
+      mutatedEntities.add(entityName);
+    }
+  } catch (err: unknown) {
+    context.Callbacks?.OnWarn?.(
+      'Post-Migration',
+      `Post-migration tasks reported an error: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
 }
 
 /** Constructs a standardized failure {@link AppOperationResult}. */

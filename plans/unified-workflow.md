@@ -28,7 +28,7 @@ Everything else in the program is making these two axes meet cleanly for two per
 | `MJ: Tasks` + dispatcher | **durable** work items, incl. human tasks (PR #3456 D8/D14) | `plans/task-graph-primitive.md` |
 | User Routines | the **personal** front door that compiles onto the scheduler | `plans/user-routines/design-brief.md` |
 | Remote Operations | the typed **control plane** (run/pause/status over one call site) | `guides/REMOTE_OPERATIONS_GUIDE.md` |
-| Pipelines | single-turn **data** programs — NOT work orchestration (#3456 D15) | `plans/tool-pipelines.md` |
+| Pipelines | single-turn **data** programs — NOT work orchestration (#3456 D15) | `plans/complete/tool-pipelines.md` |
 
 No new workflow tables, no fifth orchestration model. The #3408 decision that killed the `WorkflowBinding`/`WorkflowRun` trio stands.
 

@@ -827,7 +827,7 @@
 
 .btn-icon.btn-danger:hover:not(:disabled) {
   background: var(--mj-status-error);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-error);
 }
 
 /* Add/Create Icon Button */

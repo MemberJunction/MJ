@@ -242,6 +242,13 @@ When a user is denied read access to some fields, a saved query is checked again
 - A denied field that reaches the output only through a plain `*` or `alias.*` does not refuse the query. The query runs, and that column is removed from this user's results, so the result columns can differ between users. The columns to remove come from `DescribeStatement`; if the statement cannot be described, the run is refused rather than risk returning a denied column. A query on an external data source that would need this filtering is refused.
 - A query authorized by its own `MJ: Query Permissions` rows runs with the rights its author granted, and field-level security does not change it.
 
+### Query Approval Gate (`RequireApproved`)
+
+When `RunQueryParams.RequireApproved` is `true`, `ValidateQueryApprovalAsync` checks that the query and every query it composes (`Dependencies` and `CTEs`) carry a current approval (`GetQueryApprovalStateAsync` returns `'Current'`):
+
+- `Status === 'Approved'` and the stored `ApprovedFingerprint` matches the fingerprint of the definition being executed.
+- **D55 seeded/pre-fingerprint approvals**: if an `Approved` query has no `ApprovedFingerprint` on record, the run gate triggers and awaits server-side fingerprint recording (`CanonFingerprintRecording.RecordMissingFingerprintAsync` via `CanonFingerprintRecorderServer`) and re-reads the stored approval before comparing. Unedited seeded approved queries execute cleanly, while any subsequent (or pre-evaluation server-saved) definition edit evaluates `'Stale'` and is refused. If no server recorder is available or recording fails, the gate fails closed.
+
 ### Deprecated in this package
 
 These still work and remain until 7.0. The last row is a legacy form rather than a marked deprecation:
@@ -352,6 +359,22 @@ When developing against both SQL Server and PostgreSQL on the same URL/port, **c
 ## Full-Text Search
 
 This package implements the `createViewUserSearchSQL()` method which generates platform-specific full-text search SQL. When `entity.FullTextSearchEnabled` is true, it calls the CodeGen-generated search function. Otherwise, it falls back to `LIKE` on fields with `IncludeInUserSearchAPI`. See the **[Full-Text Search Guide](../MJCore/docs/FULL_TEXT_SEARCH_GUIDE.md)** for the complete architecture.
+
+## Native Row-Level Security (RLS) Enforcement
+
+`GenericDatabaseProvider` owns the dialect-neutral native database RLS orchestration, rollout evaluation, filter classification, and session-stamping helpers shared by SQL Server and PostgreSQL providers:
+
+| Export | Kind | Description |
+|--------|------|-------------|
+| `SENSITIVE_RLS_ENTITY_NAMES` | `ReadonlySet<string>` | Canonical set of sensitive core entities enforced by default when `RLSEnforcementRolloutConfig.Mode === 'sensitive'` (including conversations, AI runs, transcripts/notetaker, connected accounts, notifications/routines, operational/auth logs, collections/artifacts/files, `MJ: Meetings`, `MJ: Meeting Participants`, and `MJ: Meeting Waiting Room Entries`) |
+| `AuditBaseEngineConfigsForSensitiveEntities()` | Function | Audits `BaseEngine` property configs to ensure process-global caches never load entities in `SENSITIVE_RLS_ENTITY_NAMES` |
+| `EvaluateRLSEntityRollout()` / `ValidateRLSRolloutAtStartup()` | Functions | Evaluates per-entity RLS enforcement rollout (`'off'`, `'sensitive'`, `'all'`, and `EntityOverrides`) and emits startup diagnostics |
+| `CompileRLSEntityEnforcementRules()` / `GenerateEntityRLSEnforcementPlan()` | Functions | Compiles `Allow`/`Deny` role permission rules into `Native` / `View` / `Application` enforcement plans via `IRowLevelSecurityEnforcementDriver` |
+| `RLS_HELPER_VIEW_SOURCE_ENTITIES` / `IsRLSHelperViewSourceEntity()` | Set / Function | Infrastructure entities unconditionally excluded from user-row DB RLS enforcement to prevent policy recursion |
+| `DEFAULT_RLS_BYPASS_ROLE` | Constant | Default database bypass role name (`mj_rls_bypass`) for migrations, CodeGen, and metadata sync |
+| `NodeAsyncRLSIdentityTracker` / `AssertRLSEnforcementStartupHealth()` | Class / Function | `AsyncLocalStorage`-backed request identity tracking and startup login/policy health verification |
+
+See the **[Native Database Row-Level Security (RLS) Guide](../../guides/NATIVE_RLS_GUIDE.md)** for full architecture, session stamping, and dual-database policy details.
 
 ## Dependencies
 

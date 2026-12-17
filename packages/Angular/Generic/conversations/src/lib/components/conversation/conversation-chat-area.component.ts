@@ -1,7 +1,8 @@
-import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, ChangeDetectorRef, ViewChild, ViewChildren, QueryList, ContentChildren, TemplateRef, ElementRef, AfterViewChecked, inject } from '@angular/core';
+import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, ChangeDetectorRef, ViewChild, ViewChildren, QueryList, ContentChildren, TemplateRef, ElementRef, AfterViewChecked, Optional, inject } from '@angular/core';
+import { CdkOverlayOrigin, type ConnectedPosition } from '@angular/cdk/overlay';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { BaseEntity, BaseEntityEvent, UserInfo, RunView, RunQuery, CompositeKey, LogStatusEx, TransformSimpleObjectToEntityObject, DataSnapshot } from '@memberjunction/core';
-import { MJConversationEntity, MJConversationDetailEntity, type MJUserEntity, MJAIAgentRunEntity, MJArtifactEntity, MJTaskEntity, ArtifactMetadataEngine, ConversationEngine, ShouldReplaceDetailAgentRun, CONVERSATIONS_FORK_AUTHORIZATION, CONVERSATIONS_FORKING_SETTING_KEY, UserInfoEngine, ConversationDetailComplete, RatingJSON, ArtifactJSON, ConversationBranchRow, WorkflowSaveOperation, type WorkflowSaveInput, type ConversationScope, type CreateForkInput, type MJConversationBranchEntity, type ForkPoint, type ForkKind, type ForkParticipant, type ForkSummary } from '@memberjunction/core-entities';
+import { MJConversationEntity, MJConversationDetailEntity, type MJUserEntity, type MJUserSettingEntity, MJAIAgentRunEntity, MJArtifactEntity, MJTaskEntity, type MJAIAgentConfigurationEntity, ArtifactMetadataEngine, ConversationEngine, ShouldReplaceDetailAgentRun, CONVERSATIONS_FORK_AUTHORIZATION, CONVERSATIONS_FORKING_SETTING_KEY, UserInfoEngine, ConversationDetailComplete, RatingJSON, ArtifactJSON, ConversationBranchRow, WorkflowSaveOperation, type WorkflowSaveInput, type ConversationScope, type CreateForkInput, type MJConversationBranchEntity, type ForkPoint, type ForkKind, type ForkParticipant, type ForkSummary } from '@memberjunction/core-entities';
 import { MJAIAgentEntityExtended, MJAIAgentRunEntityExtended, CaptureDataSnapshotCommand, AppContextSnapshot, ConversationUtility, OpenResourceCommand, type ExecuteAgentResult, type WorkflowSpec, type TaskGraphSpec } from "@memberjunction/ai-core-plus";
 import { ActionableCommandRequest, UICommandHandlerService } from '../../services/ui-command-handler.service';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
@@ -25,6 +26,7 @@ const CONVERSATIONS_RESOURCE_TYPE_ID = '81D4BC3D-9FEB-EF11-B01A-286B35C04427';
 import { STOP_RETRY_AFTER_MS, MessageAttachment } from '../message/message-item.component';
 import { LazyArtifactInfo } from '../../models/lazy-artifact-info';
 import { MessageInputComponent } from '../message/message-input.component';
+import { ExpectedAgentID, type ChatSendProgress } from '../message/send-progress';
 import { ArtifactViewerPanelComponent, NavigationRequest, AnalyzeArtifactService, InteractiveFormApplyService } from '@memberjunction/ng-artifacts';
 import type { ComponentSpec } from '@memberjunction/interactive-component-types';
 import type { FormAgentContext } from '@memberjunction/ng-base-forms';
@@ -38,6 +40,12 @@ import { Subject, firstValueFrom } from 'rxjs';
 import { debounceTime, filter, map, takeUntil } from 'rxjs/operators';
 import { ConversationStreamingService } from '../../services/conversation-streaming.service';
 import { ConversationBridgeService } from '../../services/conversation-bridge.service';
+import { HomeConversationService, type HomeConversationAgentInfo } from '../../services/home-conversation.service';
+import {
+  FilterMessagesBySourceMode,
+  HasMixedMessageSources,
+  type ThreadSourceFilterMode,
+} from '../../utils/home-thread-filters';
 import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { ConversationsRuntime, type MentionPerson } from '@memberjunction/conversations-runtime';
 import type { SessionEndReason } from '@memberjunction/realtime-runtime';
@@ -127,6 +135,7 @@ import type {
   IMJChatAgentPresenceComponent,
   MJChatAgentPresenceState,
   IMJChatEmptyStateComponent,
+  MJChatCitationTransform,
 } from '../slots/slot-interfaces';
 import {
   BeforeAgentTurnEventArgs,
@@ -210,6 +219,12 @@ function isInOpenMenuTrigger(target: EventTarget | null): boolean {
 const NO_DETAILS: MJConversationDetailEntity[] = [];
 /** No fork rows; one shared instance for the same reason. */
 const NO_BRANCHES: ConversationBranchRow[] = [];
+const NEW_CONVERSATION_TITLE = 'New Conversation';
+
+/** Local display time until the saved detail supplies its creation time. */
+interface DisplayedSend extends ChatSendProgress {
+  SubmittedAt: number;
+}
 
 /** What {@link ConversationChatAreaComponent.StoppableDetailIds} depends on; compared by reference. */
 interface StoppableDetailIdsKey {
@@ -228,7 +243,7 @@ interface StoppableDetailIdsKey {
   standalone: false,
   selector: 'mj-conversation-chat-area',
   templateUrl: `./conversation-chat-area.component.html`,
-  styleUrls: ['./conversation-chat-area.component.css']
+  styleUrls: ['../message/message-row.css', '../../styles/custom-agent-icons.css', './conversation-chat-area.component.css']
 })
 export class ConversationChatAreaComponent extends BaseAngularComponent implements OnInit, OnDestroy, AfterViewChecked  {
   @Input() EnvironmentId!: string;
@@ -260,7 +275,16 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       // Leaving a conversation is a save point for its in-progress draft.
       // (Optional-chained: harness-constructed instances may skip field initializers.)
       this.draftStore?.Flush();
+      // Switching between the welcome screen and a saved chat unmounts the
+      // entire composer list. Re-read drafts on the next mount, never while
+      // typing or switching between two still-mounted conversation inputs.
+      if (!value || !this._conversationId) {
+        this.initialDraftSnapshots?.clear();
+      }
       this._conversationId = value;
+      this.SourceFilterMode = 'all';
+      this.IsSourceFilterDrawerOpen = false;
+      this.ShowHeaderOverflowMenu = false;
       // SESSION-REVIEW lifecycle: changing the active conversation must NEVER leave a
       // stale review overlay hosted over the new conversation. A LIVE call is untouched
       // by this — the overlay's live mode renders off RealtimeSession.Active$, not
@@ -581,6 +605,15 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   }
   /** Show the per-message thumbs rating control on completed AI messages. */
   @Input() ShowMessageRating = true;
+
+  /** Show the Cited Sources footer bar beneath AI messages containing citations. */
+  @Input() ShowCitedSources = true;
+
+  /** Transform inline `[[Entity|ID|Label]]` and `@{type:"record",...}` citations into clickable chips. */
+  @Input() EnableInlineCitations = true;
+
+  /** Optional per-message callback to filter, reorder, relabel, or append custom citations. */
+  @Input() CitationTransform?: MJChatCitationTransform;
 
   /** @deprecated Use {@link ShowMessageRating}. */
   @Input() set showMessageRating(value: ConversationChatAreaComponent['ShowMessageRating']) {
@@ -928,16 +961,24 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     return this.ShowArtifactIndicator;
   }
 
+  private _appContext: Record<string, unknown> | null = null;
+
   /** Application context snapshot for AI agent awareness. Included in agent execution data. */
-  @Input() AppContext: Record<string, unknown> | null = null;
+  @Input()
+  set AppContext(value: AppContextSnapshot | Record<string, unknown> | null) {
+    this._appContext = value as Record<string, unknown> | null;
+  }
+  get AppContext(): Record<string, unknown> | null {
+    return this._appContext;
+  }
 
   /** @deprecated Use {@link AppContext}. */
-  @Input() set appContext(value: Record<string, unknown> | null) {
+  @Input() set appContext(value: AppContextSnapshot | Record<string, unknown> | null) {
     this.AppContext = value;
   }
   /** @deprecated Use {@link AppContext}. */
   get appContext(): Record<string, unknown> | null {
-    return this.AppContext;
+    return this._appContext;
   }
 
   /**
@@ -1149,25 +1190,16 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    */
   public ActiveAgentConfigurationPresetId: string | null = null;
 
-  /**
-   * Agent the mode picker should target. Mirrors the routing precedence
-   * minus message-history continuity (the picker is persistent UI; it
-   * shouldn't flip as the user scrolls history).
-   *
-   * Order: conversation-pinned default → embedder default → Sage.
-   */
-  /**
-   * True when the chat header should render even before a conversation
-   * row exists. Currently means: the embedder has enabled the mode
-   * picker AND we resolved a target agent for it (so there's actually
-   * something to put in the header). Lets surfaces like the Form
-   * Builder cockpit show the mode picker on top of the empty-state
-   * instead of waiting for the first message to create a conversation.
-   */
-  public get HasPreConversationHeader(): boolean {
-    return this.ShowAgentModePicker && !!this.ModePickerTargetAgentId;
+  /** An explicit new chat or its first send, never an idle or loading host. */
+  public get ShowNewConversationTitle(): boolean {
+    return this.IsNewConversation || !!this.FirstTurnFeedback;
   }
 
+  public get HasPreConversationHeader(): boolean {
+    return this.ShowNewConversationTitle || Boolean(this.ShowSidebarToggle || this.slotTemplate('headerActions'));
+  }
+
+  /** Target the conversation owner, pinned or host default, then Sage. */
   public get ModePickerTargetAgentId(): string | null {
     return this.CurrentOwnerAgent?.ID
         ?? this.Conversation?.DefaultAgentID
@@ -1262,7 +1294,12 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         IconClass: this.conversationManagerAgent.IconClass,
       };
     }
-    const agents = AIEngineBase.Instance?.Agents;
+    let agents: MJAIAgentEntityExtended[] | undefined;
+    try {
+      agents = AIEngineBase.Instance?.ReadableAgents;
+    } catch {
+      // Permission-constrained users may lack AI Agents read access; fall back to message metadata below.
+    }
     const found = agents?.find(a => UUIDsEqual(a.ID, agentId));
     if (found) {
       return {
@@ -1289,16 +1326,22 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     this.cdr.markForCheck();
   }
 
+  /** Refreshes derived header/composer bindings after the user pins a new default agent on the conversation. */
+  public OnConversationDefaultAgentChanged(_agentId: string | null): void {
+    this.cdr.markForCheck();
+  }
+
   private async handleAgentCatalogInvalidated(): Promise<void> {
     try {
       const user = this.CurrentUser ?? this.ProviderToUse.CurrentUser;
       // AIEngineBase auto-refreshes _agents/_agentPersonas/_agentPermissions in-memory on
       // BaseEntity events; only reload the active conversation's DefaultAgentID if needed.
-      if (this.Conversation?.ID && user) {
+      const current = this.Conversation;
+      if (current?.ID && user) {
         const refreshed = await this.ProviderToUse.GetEntityObject<MJConversationEntity>('MJ: Conversations', user);
-        const loaded = await refreshed.InnerLoad(CompositeKey.FromID(this.Conversation.ID));
-        if (loaded && refreshed.DefaultAgentID !== this.Conversation.DefaultAgentID) {
-          this.Conversation.DefaultAgentID = refreshed.DefaultAgentID;
+        const loaded = await refreshed.InnerLoad(CompositeKey.FromID(current.ID));
+        if (loaded && this.Conversation === current && refreshed.DefaultAgentID !== current.DefaultAgentID) {
+          current.DefaultAgentID = refreshed.DefaultAgentID;
         }
       }
       this.cdr.markForCheck();
@@ -1696,6 +1739,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    */
   @Output() sidebarToggleClicked = this.SidebarToggleClicked;
 
+  /** Hosts with a collapsed conversation list can opt in to a direct compose action. */
+  @Output() NewConversationRequested = new EventEmitter<void>();
+
   // STATE CHANGE OUTPUTS - notify parent of state changes
   // conversationCreated now includes pendingMessage and pendingAttachments to ensure atomic state update
   @Output() ConversationCreated = new EventEmitter<{
@@ -1774,7 +1820,12 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     if (!container || typeof ResizeObserver === 'undefined') {
       return;
     }
-    const observer = new ResizeObserver(() => this.CheckScroll());
+    const observer = new ResizeObserver(() => {
+      if (this.readerAtBottom && Date.now() >= (this.bottomFollowSuppressedUntil ?? 0)) {
+        container.scrollTop = container.scrollHeight;
+      }
+      this.CheckScroll();
+    });
     observer.observe(container);
     for (const child of Array.from(container.children)) {
       observer.observe(child);
@@ -1863,7 +1914,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    * the store updates on every keystroke (DraftStateChanged), and a live binding
    * would re-stage the serialized draft into the composer while the user types —
    * rewriting content and scrambling the caret. The first evaluation per key wins
-   * for the life of this chat area: a pending agent pre-address or host-supplied
+   * for the life of the mounted input: a pending agent pre-address or host-supplied
    * composerDraft outranks the persisted draft (fresher intent); afterwards the
    * binding returns the frozen snapshot so the initialDraft setter's dedupe holds.
    */
@@ -1948,6 +1999,173 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   }
   @ViewChild(ArtifactViewerPanelComponent) private artifactViewerComponent?: ArtifactViewerPanelComponent;
   @ViewChild(ConversationEmptyStateComponent) private emptyStateComponent?: ConversationEmptyStateComponent;
+  @ViewChild('emptyStateInput') private emptyStateInput?: MessageInputComponent;
+
+  // UI only. Neither optimistic text nor files are part of agent context or the
+  // window's paging cursors. Each attempt survives a tab switch independently.
+  private readonly outgoing = new Map<string, DisplayedSend>();
+  private firstTurn?: DisplayedSend;
+  /** One handoff only, from our own blank global chat to its first composer. */
+  private freshlyCreatedId?: string;
+  public EditingBlocked: string | null = null;
+  public RetryingHistory = false;
+
+  public get HistoryUnavailable(): boolean {
+    return !this.messages.length && this.windowStore.LoadFailed;
+  }
+
+  public async RetryHistory(): Promise<void> {
+    if (this.RetryingHistory || !this.HistoryUnavailable) return;
+    this.RetryingHistory = true;
+    try {
+      await this.ReloadMessages();
+    } finally {
+      this.RetryingHistory = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Keep the pending row through creation, the host round trip and initial load. */
+  public get FirstTurnFeedback(): DisplayedSend | undefined {
+    const turn = this.firstTurn;
+    if (!turn || !UUIDsEqual(turn.UserID, this.CurrentUser?.ID) || this.AccessDeniedMessage) return;
+    if (this.IsNewConversation || !this.ConversationId) return turn;
+    return UUIDsEqual(turn.ConversationID, this.ConversationId) && !this.OpenViewBranchId ? turn : undefined;
+  }
+
+  private belongsToView(turn: ChatSendProgress): boolean {
+    const branch = this.OpenViewBranchId;
+    return UUIDsEqual(turn.UserID, this.CurrentUser?.ID) && UUIDsEqual(turn.ConversationID, this.ConversationId)
+      && ((!turn.BranchID && !branch) || UUIDsEqual(turn.BranchID, branch));
+  }
+
+  public get SendFeedback(): DisplayedSend[] {
+    const first = this.FirstTurnFeedback;
+    if (first) return [first];
+    if (!this.outgoing.size || this.AccessDeniedMessage || this.IsNewConversation) return [];
+    return [...this.outgoing.values()].filter(turn => this.belongsToView(turn));
+  }
+
+  public FailedAgentImage?: string;
+
+  public get ReservePendingActions(): boolean {
+    // Embedded chats may project a row of reply actions only once a detail ID exists.
+    return !!this.slotTemplate('messageExtra') ||
+      (this.AllowMessageDelete && !this.EffectiveReadOnly && UUIDsEqual(this.Conversation?.UserID, this.CurrentUser.ID));
+  }
+
+  public get SendingAvatar() {
+    return this.knownUserAvatar(this.CurrentUser.ID);
+  }
+
+  /** A preview never creates a conversation detail or starts a run. Use only readable local metadata. */
+  public PreparingAgent(turn: ChatSendProgress) {
+    const id = turn.ExpectedAgentID;
+    if (!id || turn.Stage === 'failed' || turn.Stage === 'routing' || !this.isOwnerAgentAllowed(id)) return null;
+    const catalog = AIEngineBase.Instance;
+    const agent = catalog.ReadableAgents.find(a => UUIDsEqual(a.ID, id));
+    if (!agent) return null;
+    return {
+      Name: this.AssistantDisplayName?.trim() || agent.Name,
+      Icon: agent.IconClass || 'fa-robot',
+      Image: this.AssistantAvatarUrl?.trim() || agent.LogoURL?.trim() || catalog.ResolveAgentPersona?.(id)?.Persona?.PreviewImageURL?.trim()
+    };
+  }
+
+  public SendPreview(text: string): string {
+    return text.includes('@{') || text.includes('#{') ? ConversationsRuntime.Instance.Mentions.toPlainText(text) : text;
+  }
+
+  public ShowSendingText(turn: ChatSendProgress): boolean {
+    // A refresh can return the committed user row before attachment saving finishes.
+    return turn.Stage !== 'routing' && turn.Stage !== 'preparing' && (!turn.DetailID || !this.messages.some(m => UUIDsEqual(m.ID, turn.DetailID)));
+  }
+
+  // An Angular output disconnects when a loading pane replaces its composer.
+  // Keep the attempt with this chat area until confirmation, even across views.
+  public readonly TrackSend = (turn: ChatSendProgress, detachedDetail?: MJConversationDetailEntity): void => {
+    if (this.disposed || !UUIDsEqual(turn.UserID, this.CurrentUser?.ID)) return;
+    this.OnSendProgress(turn);
+    if (detachedDetail) void this.OnMessageSent(detachedDetail);
+  };
+
+  private disposed = false;
+  private initialAttempt?: string;
+
+  public OnSendProgress(turn: ChatSendProgress): void {
+    if (!UUIDsEqual(turn.UserID, this.CurrentUser?.ID)) return;
+    const previous = this.outgoing.get(turn.AttemptID);
+    if (turn.Stage === 'failed' && previous?.Stage === 'uploading' && previous.DetailID
+        && UUIDsEqual(turn.ConversationID, this.ConversationId)) {
+      // Upload failed and rollback succeeded. A refresh might have fetched
+      // the provisional detail between its insertion and removal.
+      this.windowStore.RemoveDetail(previous.DetailID);
+      this.messages = this.messages.filter(m => !UUIDsEqual(m.ID, previous.DetailID));
+      this.AttachmentsByDetailId.delete(previous.DetailID);
+    }
+    if (turn.Stage === 'sending' && this.belongsToView(turn)) {
+      this.pendingScrollAttempt = turn.AttemptID;
+    }
+    if (turn.Stage === 'sending' && !this.initialAttempt &&
+        UUIDsEqual(this._pendingMessageReservedTargetId, turn.ConversationID)) {
+      this.initialAttempt = turn.AttemptID;
+    }
+    let submittedAt = previous?.SubmittedAt;
+    if (turn.Stage === 'sending' && UUIDsEqual(this.firstTurn?.ConversationID, turn.ConversationID)) {
+      submittedAt = this.firstTurn?.SubmittedAt;
+      this.firstTurn = undefined;
+    }
+    if (turn.Stage === 'settled' || turn.Stage === 'cancelled') {
+      this.outgoing.delete(turn.AttemptID);
+    } else {
+      this.outgoing.set(turn.AttemptID, { ...turn, SubmittedAt: submittedAt ?? Date.now() });
+    }
+    if (this.initialAttempt === turn.AttemptID && ['failed', 'cancelled', 'saved'].includes(turn.Stage)) {
+      // A failed card (or cancelled draft) owns any retry. Reopening the
+      // conversation must never replay the host's original text or files.
+      this.initialAttempt = undefined;
+      if (UUIDsEqual(this._pendingMessageReservedTargetId, turn.ConversationID)) {
+        this.PendingMessage = null;
+        this.PendingAttachments = null;
+        this.PendingMessageConsumed.emit();
+      }
+    }
+    this.cdr.markForCheck();
+  }
+
+  private canRecover(turn: ChatSendProgress): boolean {
+    return turn.Stage === 'failed' && !this.EffectiveReadOnly && !this.IsProcessing
+      && this.SendFeedback.some(visible => visible === turn);
+  }
+
+  private removeFailure(turn: ChatSendProgress): void {
+    if (this.firstTurn === turn) this.firstTurn = undefined;
+    else this.outgoing.delete(turn.AttemptID);
+    this.EditingBlocked = null;
+  }
+
+  public RetrySend(turn: ChatSendProgress): void {
+    if (!this.canRecover(turn)) return;
+    if (!turn.ConversationID) {
+      this.removeFailure(turn);
+      void this.OnEmptyStateMessageSent({ text: turn.Text, attachments: turn.Attachments });
+      return;
+    }
+    const input = this.getActiveMessageInputComponent();
+    if (!input || input.IsSending || input.ReadOnly || input.Disabled) return;
+    this.removeFailure(turn);
+    void input.SendMessageWithText(turn.Text, turn.Attachments, { IsRetry: true, TargetBranchID: turn.BranchID });
+  }
+
+  public EditSend(turn: ChatSendProgress): void {
+    if (!this.canRecover(turn)) return;
+    const input = turn.ConversationID ? this.getActiveMessageInputComponent() : this.emptyStateComponent ?? this.emptyStateInput;
+    if (!input?.EditFailedSend(turn.Text, turn.Attachments)) {
+      this.EditingBlocked = turn.AttemptID;
+      return;
+    }
+    this.removeFailure(turn);
+  }
 
   /**
    * Slot-fill templates supplied by consumers via the `mjChatSlot` directive.
@@ -1982,6 +2200,11 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     this.ShowScrollToBottomIcon = value;
   }
   private scrollToBottom = false;
+  private scrollToBottomScheduled = false;
+  private scrollToBottomRafHandle: number | null = null;
+  private scrollToBottomSettleHandle: ReturnType<typeof setTimeout> | null = null;
+  private scrollToBottomRetryHandle: ReturnType<typeof setTimeout> | null = null;
+  private scrollToBottomInitialPassDone = false;
   /**
    * Whether the reader was at (within a few px of) the bottom at the last scroll event.
    * An in-place message update only follows the tail for a reader who is already there;
@@ -2054,7 +2277,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
 
   /** @deprecated Use {@link IsLoadingConversation}. */
   public get isLoadingConversation(): boolean {
-    return this.IsLoadingConversation;
+    // Hosts can provide a populated transcript before startup finishes.
+    // Only an uninitialized *empty* view needs the additional loading state.
+    return this.IsLoadingConversation || (!!this.ConversationId && !this.isInitialized && !this.messages.length);
   }
   /** @deprecated Use {@link IsLoadingConversation}. */
   public set isLoadingConversation(value: boolean) {
@@ -3137,6 +3362,10 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       await this.refreshAfterPaging(conversationId!);
     }
     this.cdr.detectChanges();
+    this.scrollToBottom = false;
+    this.readerAtBottom = false;
+    this.bottomFollowSuppressedUntil = Date.now() + 1500;
+    this.cancelScheduledScrollToBottom();
     const scrollOutcome = this.messageListComponent?.ScrollToDateTarget(period) ?? 'empty';
     const finalOutcome = CombineDateJumpOutcome(scrollOutcome, pagesLoaded >= DATE_JUMP_MAX_PAGES);
 
@@ -3372,11 +3601,29 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   } | null = null;
   /** Increments each time {@link UserAvatarMap} is filled, so the chip map is built again with the new avatars. */
   private userAvatarMapVersion = 0;
+  /** Active thread-source filter for primary threads (`'all' | 'chats' | 'proactive'`). */
+  public SourceFilterMode: ThreadSourceFilterMode = 'all';
+  /** Whether the inline thread-source filter strip is expanded below the header (collapsed by default). */
+  public IsSourceFilterDrawerOpen: boolean = false;
+  /** Whether the compact top-right `⋯` overflow menu popover is open. */
+  public ShowHeaderOverflowMenu: boolean = false;
+  /** Element ID for the header overflow menu popover (referenced by `aria-controls`). */
+  public readonly HeaderOverflowMenuId: string = 'chat-header-overflow-menu';
+  /** CDK overlay positions for the header overflow popover (anchored right-aligned below the trigger, flipping above if clipped). */
+  public readonly HeaderOverflowPositions: ConnectedPosition[] = [
+    { originX: 'end', originY: 'bottom', overlayX: 'end', overlayY: 'top', offsetY: 6 },
+    { originX: 'end', originY: 'top', overlayX: 'end', overlayY: 'bottom', offsetY: -6 },
+    { originX: 'start', originY: 'bottom', overlayX: 'start', overlayY: 'top', offsetY: 6 },
+  ];
+  @ViewChild('headerOverflowButton', { read: ElementRef }) private headerOverflowButton?: ElementRef<HTMLButtonElement>;
+  @ViewChild('headerOverflowOrigin') public HeaderOverflowOrigin?: CdkOverlayOrigin;
+
   /** The loaded rows split for the window view, and the rows shown from that split. */
   private displayCache: {
     Messages: MJConversationDetailEntity[];
     View: ConversationOpenView;
     CollapseThreads: boolean;
+    SourceFilter: ThreadSourceFilterMode;
     ThreadReplyRoots: UUIDMap<string>;
     MainFlow: MJConversationDetailEntity[];
     Split: ForkRows<MJConversationDetailEntity>;
@@ -3533,7 +3780,8 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     private analyzeArtifactService: AnalyzeArtifactService,
     private uiCommandHandler: UICommandHandlerService,
     private interactiveFormApplyService: InteractiveFormApplyService,
-    private agentClientService: AgentClientService
+    private agentClientService: AgentClientService,
+    @Optional() private homeConversationService?: HomeConversationService
   ) {
   super();}
 
@@ -3558,6 +3806,49 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     );
   }
 
+  /** Embedded chat has no workspace to warm these independent caches.
+   * A failed suggestion catalog must not prevent reading a conversation. */
+  private async prepareChat(): Promise<void> {
+    await Promise.all([this.configureConversationEngine(), this.prepareComposer()]);
+  }
+
+  private async prepareComposer(): Promise<void> {
+    if (!this.mentionAutocompleteService.IsInitialized) {
+      try {
+        await this.mentionAutocompleteService.initialize(this.CurrentUser);
+      } catch (error) {
+        console.warn('Chat suggestions unavailable', error);
+      }
+    }
+    if (!this.disposed) await this.initializeAttachmentSupport();
+  }
+
+  public ChatStartupFailed = false;
+
+  private async configureConversationEngine(): Promise<void> {
+    try {
+      await this.engine.Config(false, this.CurrentUser);
+      this.ChatStartupFailed = false;
+    } catch (error) {
+      this.ChatStartupFailed = true;
+      console.error('Could not initialize conversations', error);
+    }
+  }
+
+  public async RetryChatStartup(): Promise<void> {
+    if (this.RetryingHistory || !this.ChatStartupFailed) return;
+    this.RetryingHistory = true;
+    try {
+      await this.configureConversationEngine();
+      if (!this.disposed && !this.ChatStartupFailed && this.ConversationId) {
+        await this.onConversationChanged(this.ConversationId);
+      }
+    } finally {
+      this.RetryingHistory = false;
+      if (!this.disposed) this.cdr.markForCheck();
+    }
+  }
+
   async ngOnInit() {
     // Bind provider-aware services to this component's provider so multi-server
     // browser apps don't silently fall back to the global Metadata.Provider.
@@ -3568,6 +3859,17 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     this.artifactPermissionService.Provider = p;
     this.attachmentService.Provider = p;
     this.analyzeArtifactService.Provider = p;
+
+    if (this.homeConversationService) {
+      if (this.currentUser) {
+        void this.homeConversationService.LoadUserHomeConversations(this.currentUser);
+      }
+      this.homeConversationService.HomeByAgentId$.pipe(
+        takeUntil(this.destroy$)
+      ).subscribe(() => {
+        this.cdr.markForCheck();
+      });
+    }
 
     // Live-refresh AIEngineBase, @mention autocomplete, and active conversation's DefaultAgentID
     // when personal agent instances are created/updated (e.g., conversational onboarding morphing
@@ -3585,7 +3887,10 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
             norm === 'mj: ai agents' ||
             norm === 'mj: ai agent personas' ||
             norm === 'mj: ai agent permissions' ||
-            norm === 'mj: user settings'
+            // Saving or clearing a draft cannot change a conversation's default agent.
+            // A remote event lacks the setting key, so keep its full refresh.
+            (norm === 'mj: user settings' && (args.type === 'remote-invalidate' ||
+              (args.baseEntity as MJUserSettingEntity).Setting !== ComposerDraftStore.COMPOSER_DRAFTS_SETTING))
           );
         }),
         debounceTime(150),
@@ -3746,23 +4051,8 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         }
       });
 
-    // The workspace component initializes AI Engine and mention service before
-    // any child components render, so we can safely skip duplicate initialization.
-    // This prevents race conditions and ensures agents are fully loaded.
-
-    // Fallback: If workspace didn't initialize (shouldn't happen), initialize now
-    if (!this.mentionAutocompleteService.IsInitialized) {
-      console.warn('⚠️ Mention autocomplete not initialized by workspace, initializing now...');
-      await this.mentionAutocompleteService.initialize(this.CurrentUser);
-    }
-
-    // Ensure ConversationEngine and ArtifactMetadataEngine are loaded.
-    // Config(false) is a no-op if already loaded by another component.
-    // ConversationEngine.Config() also initializes ArtifactMetadataEngine internally.
-    await ConversationEngine.Instance.Config(false, this.CurrentUser);
-
-    // Initialize attachment support based on agent modalities
-    await this.initializeAttachmentSupport();
+    await this.prepareChat();
+    if (this.disposed) return;
 
     // Load saved artifact pane width
     this.loadArtifactPaneWidth();
@@ -3774,6 +4064,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     if (this.ConversationId) {
       await this.onConversationChanged(this.ConversationId);
     }
+
+    if (this.disposed) return;
+    this.cdr.markForCheck();
 
     // Setup resize listeners
     window.addEventListener('mousemove', this.boundOnResizeMove);
@@ -3807,32 +4100,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         if (message && conversationId) {
           await this.handleMessageCompletion(message, event.agentRunId, conversationId);
         } else if (conversationId) {
-          // A completion for an unloaded ConversationDetailID may be a server-created workflow
-          // continuation reply (from TaskGraphContinuationDeliverer) in the active conversation,
-          // or a scrolled-out message. Reload the active window first so new continuation messages
-          // and their artifacts appear immediately in real time without leaving the chat.
-          const artifactBaseline = this.snapshotArtifactPanelBaseline();
-          await this.reloadMessagesForActiveConversation();
-          const newlyLoaded = event.conversationDetailId
-            ? this.messages.find(m => UUIDsEqual(m.ID, event.conversationDetailId))
-            : undefined;
-          if (newlyLoaded) {
-            await this.reloadArtifactsForMessage(newlyLoaded.ID, conversationId);
-            // Also refresh artifacts on any preceding AI messages that may have received task-step artifacts
-            const aiMessages = this.messages.filter(m => m.Role === 'AI');
-            for (const aiMsg of aiMessages.slice(-3)) {
-              if (!UUIDsEqual(aiMsg.ID, newlyLoaded.ID)) {
-                await this.reloadArtifactsForMessage(aiMsg.ID, conversationId);
-              }
-            }
-            this.resetComponentState(conversationId);
-            await this.decideAndApplyArtifactPanel(artifactBaseline, conversationId);
-            this.messages = [...this.messages];
-            this.followTranscript('new', newlyLoaded);
-            this.cdr.detectChanges();
-          } else {
-            await this.ReconcileNow('completion-for-unloaded-message');
-          }
+          await this.refreshUnloadedCompletion(event.conversationDetailId, conversationId);
         }
       });
 
@@ -3897,6 +4165,42 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       });
   }
 
+  /** A continuation may have arrived before its row did. Discover the row first,
+   * then reload the window's artifacts once, including those of earlier task steps. */
+  private async refreshUnloadedCompletion(detailId: string, conversationId: string): Promise<void> {
+    const loadToken = this.conversationLoadToken;
+    const viewToken = this.viewReloadToken;
+    const isCurrent = () => viewToken === this.viewReloadToken && this.isCurrentConversationContext(conversationId, loadToken);
+    const artifactBaseline = this.snapshotArtifactPanelBaseline();
+    await this.reloadMessagesForActiveConversation();
+    if (!isCurrent()) return;
+    const newlyLoaded = detailId ? this.messages.find(m => UUIDsEqual(m.ID, detailId)) : undefined;
+    if (!newlyLoaded) {
+      await this.ReconcileNow('completion-for-unloaded-message');
+      return;
+    }
+
+    const refreshed = await this.reloadArtifactsForMessage(newlyLoaded.ID, conversationId, loadToken);
+    if (!isCurrent()) return;
+    if (!refreshed) {
+      // Preserve the previous recovery path when the detail has disappeared or
+      // the window failed. Each successful attempt processes every loaded detail.
+      const recent = this.messages.filter(m => m.Role === 'AI').slice(-3);
+      for (const message of recent) {
+        if (UUIDsEqual(message.ID, newlyLoaded.ID)) continue;
+        const recovered = await this.reloadArtifactsForMessage(message.ID, conversationId, loadToken);
+        if (!isCurrent()) return;
+        if (recovered) break;
+      }
+    }
+    this.resetComponentState(conversationId);
+    await this.decideAndApplyArtifactPanel(artifactBaseline, conversationId);
+    if (!isCurrent()) return;
+    this.messages = [...this.messages];
+    this.followTranscript('new', newlyLoaded);
+    this.cdr.detectChanges();
+  }
+
   /**
    * Initializes attachment support by checking if the conversation manager agent (Sage)
    * or any recent agent in the conversation supports non-text input modalities.
@@ -3948,36 +4252,51 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         );
 
       if (lastNonSageAgent?.AgentID) {
-        // Check if this agent supports attachments
-        if (AIEngineBase.Instance.AgentSupportsAttachments(lastNonSageAgent.AgentID)) {
-          agentIdForLimits = lastNonSageAgent.AgentID;
+        try {
+          // Check if this agent supports attachments
+          if (AIEngineBase.Instance?.AgentSupportsAttachments(lastNonSageAgent.AgentID)) {
+            agentIdForLimits = lastNonSageAgent.AgentID;
+          }
+        } catch {
+          // Permission-constrained users may lack AI Agents / AI Models read access; fall back below.
         }
       }
     }
 
     // Get limits from the determined agent
     if (agentIdForLimits) {
-      const limits = AIEngineBase.Instance.GetAgentAttachmentLimits(agentIdForLimits);
-      this.EnableAttachments = limits.enabled;
-      this.MaxAttachments = limits.maxAttachments;
-      this.MaxAttachmentSizeBytes = limits.maxAttachmentSizeBytes;
-      this.AcceptedFileTypes = limits.acceptedFileTypes;
+      try {
+        const limits = AIEngineBase.Instance?.GetAgentAttachmentLimits(agentIdForLimits);
+        if (limits) {
+          this.EnableAttachments = limits.enabled;
+          this.MaxAttachments = limits.maxAttachments;
+          this.MaxAttachmentSizeBytes = limits.maxAttachmentSizeBytes;
+          this.AcceptedFileTypes = limits.acceptedFileTypes;
+        } else {
+          this.EnableAttachments = false;
+        }
+      } catch {
+        // Permission-constrained users may lack AI Agents / AI Models read access (match initializeAttachmentSupport).
+        this.EnableAttachments = false;
+      }
     } else {
       this.EnableAttachments = false;
     }
   }
 
+  private pendingScrollAttempt?: string;
+
   ngAfterViewChecked() {
+    // Follow the sender's own new row in this render, before the first paint.
+    // Never follow a detached composer or a later status update while the user is reading history.
+    if (this.pendingScrollAttempt) {
+      const turn = this.outgoing.get(this.pendingScrollAttempt);
+      this.pendingScrollAttempt = undefined;
+      const viewport = this.scrollContainer?.nativeElement;
+      if (viewport && turn && this.belongsToView(turn)) viewport.scrollTop = viewport.scrollHeight;
+    }
     if (this.scrollToBottom) {
-      this.scrollToBottom = false;
-      setTimeout(() => {
-        if (Date.now() < this.bottomFollowSuppressedUntil) {
-          return;
-        }
-        this.ScrollToBottomNow();
-        // Check scroll state after scrolling to bottom
-        this.CheckScroll();
-      }, 100);
+      this.scheduleScrollToBottom(false);
     }
     if (this.pendingTurnStartMessageId) {
       const messageId = this.pendingTurnStartMessageId;
@@ -3995,8 +4314,12 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   }
 
   ngOnDestroy() {
+    this.disposed = true;
+    this.outgoing?.clear();
+    this.firstTurn = undefined;
     this.scrollResizeObserver?.disconnect();
     this.scrollResizeObserver = null;
+    this.cancelScheduledScrollToBottom();
     // Stop polling when component is destroyed
     this.agentStateService.stopPolling();
     if (this.forkSummaryRefreshTimer) {
@@ -4014,9 +4337,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       this.clearStopFallbackTimer(id);
     }
 
-    // Leaving the chat surface altogether ends any live voice call (including
-    // minimized calls or calls minted from the empty state).
-    if (this.RealtimeSession?.IsActive) {
+    // Collapsing the floating panel destroys this view while the session continues in the shell.
+    // A standalone chat host still owns teardown when it leaves the application.
+    if (!this.OverlayMode && this.RealtimeSession?.IsActive) {
       void this.RealtimeSession.EndRealtimeSession();
     }
 
@@ -4032,7 +4355,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   }
 
   private isActiveConversation(conversationId: string | null | undefined): boolean {
-    return !this.destroy$?.closed && UUIDsEqual(conversationId, this.ConversationId);
+    return !this.disposed && !this.destroy$?.closed && UUIDsEqual(conversationId, this.ConversationId);
   }
 
   private isActiveConversationLoad(conversationId: string | null | undefined, loadToken: number): boolean {
@@ -4123,6 +4446,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   }
 
   private async onConversationChanged(conversationId: string | null): Promise<void> {
+    if (this.ChatStartupFailed || this.disposed) return;
     // Prevent double-loading if we're already loading this same conversation
     // (ngDoCheck can fire multiple times during state changes)
     if (this.currentlyLoadingConversationId === conversationId && conversationId !== null) {
@@ -4131,6 +4455,10 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     const loadToken = ++this.conversationLoadToken;
     this.readyConversationId = null;
 
+    // Consume the handoff even when the host chose a different conversation.
+    // Reopening an older chat, including a previously created one, always reads history.
+    const freshId = this.freshlyCreatedId;
+    this.freshlyCreatedId = undefined;
     this.resetConversationScopedViewState();
 
     // Reset poll-based completion tracking whenever we switch conversations,
@@ -4148,18 +4476,29 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       // Only show loading spinner if the engine doesn't have cached data for this conversation.
       // This prevents the "no messages" flash when switching between conversations.
       const hasCachedMessages = this.engine.HasCachedDetails(conversationId);
-      if (!hasCachedMessages) {
+      const fresh = !hasCachedMessages && !!freshId && UUIDsEqual(freshId, conversationId)
+        && this.firstTurn?.Stage === 'sending' && this.belongsToView(this.firstTurn)
+        && this.OpenView.Kind === 'Main' && !this.AccessDeniedMessage;
+      if (!hasCachedMessages && !fresh) {
         this.IsLoadingConversation = true;
         this.messages = [];
         this.cdr.detectChanges();
       }
 
       try {
-        await this.loadMessages(conversationId, loadToken);
-        if (!this.isActiveConversationLoad(conversationId, loadToken)) {
-          return;
+        if (fresh) {
+          // The first detail has not been submitted yet. Bind a real empty window to
+          // the new ID so the saved row advances its cursor like a normal local send.
+          this.windowStore.Reset(conversationId);
+          this.setBranchRows(conversationId, []);
+          this.applyWindowSnapshot();
+        } else {
+          await this.loadMessages(conversationId, loadToken);
+          if (!this.isActiveConversationLoad(conversationId, loadToken)) {
+            return;
+          }
+          await this.restoreActiveTasks(conversationId);
         }
-        await this.restoreActiveTasks(conversationId);
         if (!this.isActiveConversationLoad(conversationId, loadToken)) {
           return;
         }
@@ -4169,8 +4508,8 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         if (!this.isActiveConversationLoad(conversationId, loadToken)) {
           return;
         }
+        // Task restoration and polling can fail after the transcript has loaded.
         console.error('Error loading conversation:', error);
-        this.messages = [];
       } finally {
         if (!this.isActiveConversationLoad(conversationId, loadToken)) {
           return;
@@ -4198,6 +4537,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       this.messages = [];
       this.ArtifactsByDetailId?.clear();
       this.SystemArtifactsByDetailId?.clear();
+      this.ArtifactCount = 0;
+      this.ArtifactCountDisplay = 0;
+      this.MemberCount = 1;
       this.IsLoadingConversation = false;
       this.currentlyLoadingConversationId = null;
       this.lastLoadedConversationId = null;
@@ -4417,6 +4759,12 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       this.setBranchRows(conversationId, branches);
       this.applyWindowSnapshot();
       const snapshot = this.windowStore.GetSnapshot();
+      // The text and scope are known. Attachments, task restoration and
+      // reconnection must not hold back the transcript or first composer.
+      if (this.IsLoadingConversation && !snapshot.LoadFailed) {
+        this.IsLoadingConversation = false;
+        this.cdr.detectChanges();
+      }
 
       // Check for missed completions (user navigated away, agent completed, user returned)
       for (const message of this.messages) {
@@ -4424,8 +4772,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
           const recentCompletion = this.streamingService.GetRecentCompletion(message.ID);
           if (recentCompletion) {
             LogStatusEx({message: `📥 Found missed completion for message ${message.ID}, handling...`, verboseOnly: true});
+            const viewToken = this.viewReloadToken;
             await this.handleMessageCompletion(message, recentCompletion.agentRunId, conversationId, loadToken);
-            if (!this.isActiveConversationLoad(conversationId, loadToken)) {
+            if (viewToken !== this.viewReloadToken || !this.isActiveConversationLoad(conversationId, loadToken)) {
               return;
             }
             this.streamingService.ClearRecentCompletion(message.ID);
@@ -4452,7 +4801,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         return;
       }
       console.error('Error loading messages:', error);
-      this.messages = [];
+      // Keep the current transcript and sends received during the read. A cached
+      // switch may still have the previous conversation's rows until first paint.
+      this.messages = this.messages.filter(row => UUIDsEqual(row.ConversationID, conversationId));
     }
   }
 
@@ -4517,7 +4868,12 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     }
     this.setBranchRows(conversationId, branches);
     void this.loadForkSummaries(conversationId, branches, loadToken);
-    await this.loadPinnedMessageCount(conversationId, loadToken);
+    try {
+      await this.loadPinnedMessageCount(conversationId, loadToken);
+    } catch (error) {
+      // A rejected pin count must not abort the parallel transcript read.
+      console.error('Failed to load pinned message count:', error);
+    }
     return branches;
   }
 
@@ -4720,8 +5076,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   private async loadPeripheralData(
     conversationId: string,
     snapshot: ConversationDetailWindowSnapshot,
-    loadToken?: number
+    loadToken = this.conversationLoadToken
   ): Promise<void> {
+    const viewToken = this.viewReloadToken;
     if (!this.isCurrentConversationContext(conversationId, loadToken)) {
       return;
     }
@@ -4759,32 +5116,30 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         this.RatingsByDetailId.set(detailId, ratings);
       }
 
-      // Load attachments (still separate — not part of GetConversationComplete query)
+      // Load attachments, realtime session meta, and handoff steps concurrently
       this.AttachmentsByDetailId.clear();
       const messageIds = cacheEntry.Details.map(d => d.ID).filter((id): id is string => !!id);
-      if (messageIds.length > 0) {
-        const attachmentsMap = await this.attachmentService.loadAttachmentsForMessages(messageIds, this.CurrentUser);
-        if (!this.isCurrentConversationContext(conversationId, loadToken)) {
-          return;
-        }
+      const runIds = Array.from(this.AgentRunsByDetailId.values())
+        .map(r => r?.ID)
+        .filter((id): id is string => !!id);
+
+      const [attachmentsMap, sessionMeta] = await Promise.all([
+        messageIds.length > 0
+          ? this.attachmentService.loadAttachmentsForMessages(messageIds, this.CurrentUser)
+          : Promise.resolve(null),
+        this.fetchRealtimeSessionMeta(cacheEntry.Details, conversationId, loadToken),
+        this.loadHandoffStepsForRunIds(runIds, conversationId, loadToken),
+      ]);
+      if (viewToken !== this.viewReloadToken || !this.isCurrentConversationContext(conversationId, loadToken)) {
+        return;
+      }
+      if (attachmentsMap) {
         for (const [detailId, attachments] of attachmentsMap) {
           this.AttachmentsByDetailId.set(detailId, attachments);
         }
       }
-
-      // Load session-row meta for any realtime SESSION BLOCKS in the timeline
-      // (agent name + status/close-reason chip on the collapsed session cards)
-      await this.loadRealtimeSessionMeta(cacheEntry.Details, conversationId, loadToken);
-      if (!this.isCurrentConversationContext(conversationId, loadToken)) {
-        return;
-      }
-
-      const runIds = Array.from(this.AgentRunsByDetailId.values())
-        .map(r => r?.ID)
-        .filter((id): id is string => !!id);
-      await this.loadHandoffStepsForRunIds(runIds, conversationId, loadToken);
-      if (!this.isCurrentConversationContext(conversationId, loadToken)) {
-        return;
+      if (sessionMeta !== null) {
+        this.RealtimeSessionMetaMap = sessionMeta;
       }
 
       // Create new Map references to trigger Angular change detection
@@ -4807,6 +5162,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       this.messages = [...this.messages];
       this.cdr.detectChanges();
     } catch (error) {
+      if (viewToken !== this.viewReloadToken || !this.isCurrentConversationContext(conversationId, loadToken)) return;
       console.error('Failed to process peripheral data:', error);
       this.lastLoadedConversationId = null;
       this.artifactMapConversationId = null;
@@ -4816,16 +5172,17 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   private async loadHandoffStepsForRunIds(
     runIds: readonly string[],
     conversationId?: string | null,
-    loadToken?: number,
+    loadToken = this.conversationLoadToken,
   ): Promise<void> {
     if (runIds.length > 0) {
+      const viewToken = this.viewReloadToken;
       const steps = await LoadHandoffStepsForRuns(
         this.ProviderToUse,
         runIds,
       );
       if (
-        conversationId != null &&
-        !this.isCurrentConversationContext(conversationId, loadToken)
+        viewToken !== this.viewReloadToken ||
+        (conversationId != null && !this.isCurrentConversationContext(conversationId, loadToken))
       ) {
         return;
       }
@@ -4846,18 +5203,24 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       }
       return;
     }
-    const engineAgents = AIEngineBase.Instance?.Agents ?? [];
+    const engineAgents = AIEngineBase.Instance?.ReadableAgents ?? [];
     const agents =
       this.conversationManagerAgent &&
       !engineAgents.some(a => UUIDsEqual(a.ID, this.conversationManagerAgent?.ID))
         ? [this.conversationManagerAgent, ...engineAgents]
         : engineAgents;
+    let presets: MJAIAgentConfigurationEntity[] = [];
+    try {
+      presets = AIEngineBase.Instance?.AgentConfigurations ?? [];
+    } catch {
+      // Permission-constrained users (e.g. Space Participant) may lack MJ: AI Agent Configurations read access.
+    }
     this.HandoffsByDetailId = BuildHandoffsByDetailId({
       Messages: this.messages ?? [],
       AgentRunsByDetailId: this.AgentRunsByDetailId,
       HandoffSteps: Array.from(stepsMap.values()),
       Agents: agents,
-      Presets: AIEngineBase.Instance?.AgentConfigurations ?? [],
+      Presets: presets,
     });
   }
 
@@ -4999,15 +5362,18 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     if (UUIDsEqual(message.ConversationID, this.ConversationId) && !this.acceptRowForOpenView(message)) {
       return;
     }
-    // The draft became a message — remove it from the persisted map + snapshot.
-    const sentKey = (message.ConversationID ?? this.ConversationId ?? '').trim().toLowerCase();
-    this.draftStore.ClearDraft(message.ConversationID ?? this.ConversationId);
-    if (sentKey) {
-      this.initialDraftSnapshots.delete(sentKey);
-    }
-    if (this.PendingMessage && this.isPendingMessageTarget(message.ConversationID)) {
-      this._pendingMessageReservedTargetId = null;
-      this.PendingMessageConsumed.emit();
+    // A saved local turn can be correlated by ID even when a subscription
+    // delivered the real row first. An agent update never owns the user's draft.
+    const sent = this.outgoing?.size ? [...this.outgoing.values()].find(turn =>
+      turn.Stage === 'saved' && UUIDsEqual(turn.DetailID, message.ID)
+      && UUIDsEqual(turn.ConversationID, message.ConversationID)) : undefined;
+    if (sent) {
+      this.outgoing.delete(sent.AttemptID);
+      const input = this.findMessageInputComponent(sent.ConversationID);
+      if (input && !input.GetSerializedDraft()) {
+        this.draftStore.ClearDraft(sent.ConversationID);
+        this.initialDraftSnapshots.delete(sent.ConversationID.trim().toLowerCase());
+      }
     }
 
     // Guard: ignore events from hidden message-input instances belonging to other conversations.
@@ -5020,6 +5386,17 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         this.resetComponentState(message.ConversationID);
       }
       return;
+    }
+
+    // Replace only the matching setup indicator. Unrelated live agent messages can
+    // arrive while a different send is awaiting its reply in the same conversation.
+    if (message.Role === 'AI' && message.ParentID && this.outgoing?.size) {
+      for (const turn of this.outgoing.values()) {
+        if (turn.Stage === 'preparing' && UUIDsEqual(turn.DetailID, message.ParentID)
+            && UUIDsEqual(turn.ConversationID, message.ConversationID)) {
+          this.outgoing.delete(turn.AttemptID);
+        }
+      }
     }
 
     // Mirror the row into the loaded window so its NewestSequence tracks live appends.
@@ -5043,13 +5420,12 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       if (this.ConversationId) {
         this.resetComponentState(this.ConversationId);
       }
+    }
 
-      // Load attachments for the new message (if any were saved with it)
-      // This ensures attachments are displayed immediately after sending
-      await this.loadAttachmentsForMessage(message.ID, message.ConversationID);
-      if (!this.isActiveConversation(message.ConversationID)) {
-        return;
-      }
+    // Read files even if a refresh saw the row mid-upload. Local text-only
+    // sends need no lookup. Other rows can have files, but need not wait.
+    if (sent ? sent.Attachments.length > 0 : !upsert.Existed) {
+      void this.loadAttachmentsForMessage(message.ID, message.ConversationID);
     }
 
     // A host turn can finish before this row is on screen. The completion is already in the
@@ -5071,10 +5447,11 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       }
       const recentCompletion = this.streamingService.GetRecentCompletion(message.ID);
       if (recentCompletion) {
-        await this.handleMessageCompletion(message, recentCompletion.agentRunId, message.ConversationID);
-        if (this.isActiveConversation(message.ConversationID)) {
-          this.streamingService.ClearRecentCompletion(message.ID);
-        }
+        const viewToken = this.viewReloadToken;
+        const loadToken = this.conversationLoadToken;
+        await this.handleMessageCompletion(message, recentCompletion.agentRunId, message.ConversationID, loadToken);
+        if (viewToken !== this.viewReloadToken || !this.isCurrentConversationContext(message.ConversationID, loadToken)) return;
+        this.streamingService.ClearRecentCompletion(message.ID);
       }
     } else if (this.isSettled(message)) {
       // The final frame of a reply can arrive as a plain send; it leaves the in-flight list here.
@@ -5100,7 +5477,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   }
 
   OnInitialMessageAutoSendStarted(event: {conversationId: string}): void {
-    if (this.PendingMessage && this.isPendingMessageTarget(event.conversationId)) {
+    if ((this.PendingMessage || this.PendingAttachments?.length) && this.isPendingMessageTarget(event.conversationId)) {
       this._pendingMessageReservedTargetId = event.conversationId;
     }
   }
@@ -5139,6 +5516,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         this.AttachmentsByDetailId.set(messageId, attachments);
         // Create new map reference to trigger Angular change detection
         this.AttachmentsByDetailId = new Map(this.AttachmentsByDetailId);
+        this.cdr.markForCheck();
         LogStatusEx({message: `Loaded ${attachments.length} attachment(s) for message ${messageId}`, verboseOnly: true});
       }
     } catch (error) {
@@ -5204,8 +5582,14 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       return;
     }
 
-    // Get existing agent run from map
     const existingAgentRun = this.AgentRunsByDetailId.get(event.conversationDetailId);
+    // finishWithoutAgentTurn also emits MessageComplete. A user-only turn
+    // has already handled its files and cannot have generated agent media.
+    if (!existingAgentRun?.ID && !event.agentId && this.messages.some(row =>
+        row.Role === 'User' && UUIDsEqual(row.ID, event.conversationDetailId))) {
+      this.cdr.markForCheck();
+      return;
+    }
 
     if (existingAgentRun?.ID) {
       // Refresh the SAME object by calling Load() - preserves all references
@@ -5324,7 +5708,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    * The engine cache is kept warm by entity event handlers that auto-sync on save/delete.
    * Called when agent completion is detected to discover newly delegated agent messages.
    */
-  private async reloadMessagesForActiveConversation(): Promise<void> {
+  private async reloadMessagesForActiveConversation(completion?: 'refreshed' | 'retry'): Promise<void> {
     const conversationId = this.ConversationId;
     if (!conversationId) {
       return;
@@ -5334,12 +5718,27 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       // Refresh the newest window page rather than reading the engine's full-history cache,
       // which the windowed path never populates — reading it here returned undefined and
       // silently skipped everything below, so delegated-agent messages never appeared.
-      await this.windowStore.RefreshLatest(this.CurrentUser);
-      if (!this.isActiveConversation(conversationId)) {
+      const loadToken = this.conversationLoadToken;
+      const viewToken = this.viewReloadToken;
+      if (completion !== 'refreshed') {
+        await this.windowStore.RefreshLatest(this.CurrentUser);
+      }
+      if (viewToken !== this.viewReloadToken || !this.isCurrentConversationContext(conversationId, loadToken)) {
         return;
       }
 
-      const engineDetails = this.windowStore.GetSnapshot().Details;
+      // Take the current snapshot even when the same completion just refreshed it.
+      // Local messages and handoffs can arrive while attachment reads are pending.
+      let snapshot = this.windowStore.GetSnapshot();
+      if (snapshot.LoadFailed || !UUIDsEqual(snapshot.ConversationID, conversationId)) return;
+      if (completion === 'retry') {
+        this.lastLoadedConversationId = null;
+        await this.loadPeripheralData(conversationId, snapshot, loadToken);
+        if (viewToken !== this.viewReloadToken || !this.isCurrentConversationContext(conversationId, loadToken)) return;
+        snapshot = this.windowStore.GetSnapshot();
+        if (snapshot.LoadFailed || !UUIDsEqual(snapshot.ConversationID, conversationId)) return;
+      }
+      const engineDetails = snapshot.Details;
       if (engineDetails.length === 0) {
         return;
       }
@@ -5491,7 +5890,15 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    * message editor, an open menu), in a text field, and in Main.
    */
   public OnViewEscape(event: Event): void {
-    if (this.OpenView.Kind === 'Main' || event.defaultPrevented || this.IsRenamingTitle || isTextEntryTarget(event.target)) {
+    if (event.defaultPrevented || this.IsRenamingTitle || isTextEntryTarget(event.target)) {
+      return;
+    }
+    if (this.ShowHeaderOverflowMenu) {
+      event.preventDefault();
+      this.CloseHeaderOverflowMenu(true);
+      return;
+    }
+    if (this.OpenView.Kind === 'Main') {
       return;
     }
     if (this.ShowForksPopover) {
@@ -5555,7 +5962,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
 
   /** The header title: the conversation name in Main, the open fork's display name in a fork or draft. */
   public get HeaderTitle(): string {
-    return this.OpenView.Kind === 'Main' ? (this.Conversation?.Name || '') : this.OpenViewTitle;
+    return this.OpenView.Kind === 'Main' ? (this.Conversation?.Name || NEW_CONVERSATION_TITLE) : this.OpenViewTitle;
   }
 
   /** The label of the title rename button and name field. */
@@ -6390,7 +6797,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       const label = participant.Name ?? 'Someone';
       return { Kind: 'User', ID: participant.ID, Label: label, Initials: ForkInitials(label), ImageURL: known?.imageUrl ?? null, IconClass: known?.iconClass ?? null };
     }
-    const agent = AIEngineBase.Instance?.Agents?.find(a => UUIDsEqual(a.ID, participant.ID));
+    const agent = AIEngineBase.Instance?.ReadableAgents?.find(a => UUIDsEqual(a.ID, participant.ID));
     const label = participant.Name ?? agent?.Name ?? 'Agent';
     return { Kind: 'Agent', ID: participant.ID, Label: label, Initials: ForkInitials(label), ImageURL: agent?.LogoURL ?? null, IconClass: agent?.IconClass ?? null };
   }
@@ -6422,6 +6829,157 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     return this.displayState().Rows;
   }
 
+  /** Returns the agent for which the active conversation is the user's primary thread, or null. */
+  public get HomeThreadAgent(): HomeConversationAgentInfo | null {
+    if (!this.conversation?.ID || !this.homeConversationService) {
+      return null;
+    }
+    return this.homeConversationService.GetHomeAgentForConversation(this.conversation.ID);
+  }
+
+  /**
+   * Returns the target agent if the user can promote the current conversation to be their
+   * primary conversation with that agent (owned, non-archived, editable, and not already primary).
+   */
+  public get CanMakeHomeConversationTarget(): HomeConversationAgentInfo | null {
+    if (
+      !this.conversation?.ID ||
+      !this.homeConversationService ||
+      !this.currentUser ||
+      this.EffectiveReadOnly ||
+      this.conversation.IsArchived
+    ) {
+      return null;
+    }
+    if (this.conversation.UserID && !UUIDsEqual(this.conversation.UserID, this.currentUser.ID)) {
+      return null;
+    }
+    const targetAgentId = this.conversation.DefaultAgentID ?? null;
+    if (!targetAgentId) {
+      return null;
+    }
+    if (this.homeConversationService.IsHomeConversationForAgent(this.conversation.ID, targetAgentId)) {
+      return null;
+    }
+    const agent = AIEngineBase.Instance?.ReadableAgents?.find((a) => UUIDsEqual(a.ID, targetAgentId));
+    return {
+      AgentID: agent?.ID ?? targetAgentId,
+      AgentName: agent?.Name?.trim() || 'Agent',
+    };
+  }
+
+  /** True when loaded conversation details contain BOTH direct interactive chat turns and proactive/routed turns. */
+  public get HasMixedMessageSources(): boolean {
+    return HasMixedMessageSources(this.messages ?? []);
+  }
+
+  /**
+   * True when the compact header `Filter` toggle button should appear:
+   * only when loaded details contain BOTH interactive chats and proactive turns,
+   * OR when a non-`'all'` filter is currently active so the user can always clear it.
+   */
+  public get ShowThreadSourceFilterButton(): boolean {
+    if (!this.conversation?.ID) {
+      return false;
+    }
+    return this.HasMixedMessageSources || this.SourceFilterMode !== 'all';
+  }
+
+  /**
+   * True when the inline thread source filter strip (`All` / `Only my chats` / `Only proactive items`)
+   * is expanded below the header. Collapsed by default so there is no permanent second header bar.
+   */
+  public get ShowThreadSourceFilterBar(): boolean {
+    return this.ShowThreadSourceFilterButton && this.IsSourceFilterDrawerOpen;
+  }
+
+  /** Expands or collapses the inline thread source filter strip. */
+  public ToggleSourceFilterDrawer(): void {
+    if (!this.ShowThreadSourceFilterButton) {
+      return;
+    }
+    this.IsSourceFilterDrawerOpen = !this.IsSourceFilterDrawerOpen;
+    this.cdr.markForCheck();
+  }
+
+  /** True when the top-right `⋯` overflow menu has at least one action to surface. */
+  public get HasHeaderOverflowActions(): boolean {
+    return Boolean(this.Conversation && (this.ShowExportButton || this.CanMakeHomeConversationTarget));
+  }
+
+  /** Toggles the top-right `⋯` overflow popover menu. */
+  public ToggleHeaderOverflowMenu(): void {
+    if (!this.HasHeaderOverflowActions) {
+      return;
+    }
+    this.ShowHeaderOverflowMenu = !this.ShowHeaderOverflowMenu;
+    this.cdr.markForCheck();
+  }
+
+  /** Closes the top-right `⋯` overflow popover menu, optionally restoring focus to its trigger. */
+  public CloseHeaderOverflowMenu(restoreFocus = false): void {
+    if (!this.ShowHeaderOverflowMenu) {
+      return;
+    }
+    this.ShowHeaderOverflowMenu = false;
+    this.cdr.markForCheck();
+    if (restoreFocus) {
+      this.headerOverflowButton?.nativeElement?.focus();
+    }
+  }
+
+  /** Handles Escape key inside the header overflow CDK overlay. */
+  public OnHeaderOverflowKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      this.CloseHeaderOverflowMenu(true);
+    }
+  }
+
+  /** Runs Export from the overflow menu and closes the popover. */
+  public OnExportFromOverflow(): void {
+    this.CloseHeaderOverflowMenu();
+    this.ExportConversation();
+  }
+
+  /** Runs Set as primary from the overflow menu and closes the popover. */
+  public OnMakeHomeConversationFromOverflow(): void {
+    this.CloseHeaderOverflowMenu();
+    void this.OnMakeHomeConversation();
+  }
+
+  /** Updates the active thread source filter (`'all' | 'chats' | 'proactive'`). */
+  public SetSourceFilterMode(mode: ThreadSourceFilterMode): void {
+    if (this.SourceFilterMode === mode) {
+      return;
+    }
+    this.SourceFilterMode = mode;
+    this.cdr.markForCheck();
+  }
+
+  /** Promotes the active conversation to be the user's primary thread for its pinned agent. */
+  public async OnMakeHomeConversation(): Promise<void> {
+    const target = this.CanMakeHomeConversationTarget;
+    if (!target || !this.conversation?.ID || !this.homeConversationService) {
+      return;
+    }
+    const res = await this.homeConversationService.SetHomeConversation(target.AgentID, this.conversation.ID);
+    if (res.Success) {
+      MJNotificationService.Instance?.CreateSimpleNotification(
+        `Updated your primary conversation with ${target.AgentName}. Future activity will appear here.`,
+        'success',
+        3500
+      );
+      this.cdr.markForCheck();
+    } else {
+      MJNotificationService.Instance?.CreateSimpleNotification(
+        res.Message || `Could not update your primary conversation with ${target.AgentName}.`,
+        'error',
+        4000
+      );
+    }
+  }
+
   /** The loaded rows split for the window view, and the rows shown; rebuilt only when one of their inputs changes. */
   private displayState(): {
     ThreadReplyRoots: UUIDMap<string>;
@@ -6432,18 +6990,27 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     const messages = this.messages ?? [];
     const view = this.WindowView;
     const collapseThreads = Boolean(this.CollapseThreadReplies);
+    const sourceFilter: ThreadSourceFilterMode = this.SourceFilterMode ?? 'all';
     const cache = this.displayCache;
-    if (cache && cache.Messages === messages && cache.View === view && cache.CollapseThreads === collapseThreads) {
+    if (
+      cache &&
+      cache.Messages === messages &&
+      cache.View === view &&
+      cache.CollapseThreads === collapseThreads &&
+      cache.SourceFilter === sourceFilter
+    ) {
       return cache;
     }
     const threadReplyRoots = collapseThreads ? GetThreadReplyRoots(messages) : EMPTY_THREAD_REPLY_ROOTS;
     const mainFlow = collapseThreads ? messages.filter((m) => !threadReplyRoots.Has(m.ID)) : messages;
     const split = SplitForkRows(mainFlow, view);
-    const rows = view.Kind === 'Main' ? mainFlow : [...split.Inherited, ...split.Own];
+    const baseRows = view.Kind === 'Main' ? mainFlow : [...split.Inherited, ...split.Own];
+    const rows = sourceFilter === 'all' ? baseRows : FilterMessagesBySourceMode(baseRows, sourceFilter);
     const next = {
       Messages: messages,
       View: view,
       CollapseThreads: collapseThreads,
+      SourceFilter: sourceFilter,
       ThreadReplyRoots: threadReplyRoots,
       MainFlow: mainFlow,
       Split: split,
@@ -6550,6 +7117,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       const stoppedAgent = this.stoppedLastReplyAgent();
       if (stoppedAgent !== undefined) {
         return `Continue, or tell ${stoppedAgent ?? 'the agent'} what to do differently`;
+      }
+      if (this.HomeThreadAgent) {
+        return MAIN_COMPOSER_PLACEHOLDER;
       }
       const owner = this.CurrentOwnerAgent;
       if (owner && !owner.IsConversationManager) {
@@ -6835,8 +7405,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     message: MJConversationDetailEntity,
     _agentRunId: string,
     expectedConversationId: string | null | undefined = message.ConversationID,
-    loadToken?: number
+    loadToken = this.conversationLoadToken
   ): Promise<void> {
+    const viewToken = this.viewReloadToken;
     const completionId = message.ID ? NormalizeUUID(message.ID) : '';
     const existingAgentRun = this.AgentRunsByDetailId.get(message.ID);
     const isNewContinuationRun = Boolean(
@@ -6853,7 +7424,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     }
     let finished = false;
     try {
-      const isCurrent = () => this.isCurrentConversationContext(expectedConversationId, loadToken);
+      const isCurrent = () => viewToken === this.viewReloadToken && this.isCurrentConversationContext(expectedConversationId, loadToken);
 
       LogStatusEx({message: `🎉 Handling completion for message ${message.ID}`, verboseOnly: true});
 
@@ -6861,8 +7432,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       // from a new VERSION of one already on screen (#529).
       const artifactBaseline = this.snapshotArtifactPanelBaseline();
 
-      // Reload message from database to get final content and status
-      await message.Load(message.ID);
+      // The freshly loaded row also proves conversation membership for the artifact pass.
+      const requestedId = message.ID;
+      const loaded = await message.Load(requestedId);
       if (!isCurrent()) {
         return;
       }
@@ -6901,14 +7473,14 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       }
 
       // Reload artifacts for this completed message
-      await this.reloadArtifactsForMessage(message.ID, expectedConversationId, loadToken);
+      const validated = loaded && UUIDsEqual(message.ID, requestedId) && UUIDsEqual(message.ConversationID, expectedConversationId);
+      const refreshed = await this.reloadArtifactsForMessage(validated ? message : requestedId, expectedConversationId, loadToken);
       if (!isCurrent()) {
         return;
       }
 
-      // Reload messages to pick up newly delegated agent messages
-      // When Sage delegates to Marketing Agent, a new message is created
-      await this.reloadMessagesForActiveConversation();
+      // Merge delegated messages from the same refresh. A failed read still gets a retry.
+      await this.reloadMessagesForActiveConversation(refreshed ? 'refreshed' : 'retry');
       if (!isCurrent()) {
         return;
       }
@@ -6932,6 +7504,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       // #529: a delegated build discovered here must surface even with the panel already open on
       // another artifact, so this is NOT gated on `!this.showArtifactPanel`.
       await this.decideAndApplyArtifactPanel(artifactBaseline, expectedConversationId);
+      if (!isCurrent()) return;
 
       // Remove task from ActiveTasksService (clears spinner in conversation list)
       const task = this.activeTasks.getByConversationDetailId(message.ID);
@@ -7102,36 +7675,41 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    * Called after an artifact is created to update the UI immediately.
    * Invalidates and refreshes the conversation cache.
    */
-  private async reloadArtifactsForMessage(conversationDetailId: string, expectedConversationId?: string | null, loadToken?: number): Promise<void> {
+  private async reloadArtifactsForMessage(source: string | MJConversationDetailEntity, expectedConversationId?: string | null, loadToken = this.conversationLoadToken): Promise<boolean> {
+    const viewToken = this.viewReloadToken;
+    const conversationDetailId = typeof source === 'string' ? source : source.ID;
     LogStatusEx({message: `🔄 Reloading artifacts for message ${conversationDetailId}`, verboseOnly: true});
     try {
-      const md = this.ProviderToUse;
-
-      // Get the ConversationID for this detail
-      const detail = await md.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', this.CurrentUser);
-      if (!(await detail.Load(conversationDetailId))) {
+      const detail = typeof source === 'string'
+        ? await this.ProviderToUse.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', this.CurrentUser)
+        : source;
+      if (typeof source === 'string' && !(await detail.Load(conversationDetailId))) {
         console.error('Failed to load conversation detail');
-        return;
+        return false;
       }
       const detailConversationId = detail.ConversationID;
       const targetConversationId = expectedConversationId ?? detailConversationId;
-      const isCurrent = () => this.isCurrentConversationContext(targetConversationId, loadToken);
+      const isCurrent = () => viewToken === this.viewReloadToken && this.isCurrentConversationContext(targetConversationId, loadToken);
       if (!UUIDsEqual(detailConversationId, targetConversationId) || !isCurrent()) {
-        return;
+        return false;
       }
 
       // Refresh the newest window page — picks up artifacts written by the just-finished run
       // without re-querying the whole conversation.
       await this.windowStore.RefreshLatest(this.CurrentUser);
       if (!isCurrent()) {
-        return;
+        return false;
       }
 
       // Reprocess peripheral data from the refreshed window
+      const snapshot = this.windowStore.GetSnapshot();
+      if (snapshot.LoadFailed || !UUIDsEqual(snapshot.ConversationID, detailConversationId)) return false;
       this.lastLoadedConversationId = null;
-      await this.loadPeripheralData(detailConversationId, this.windowStore.GetSnapshot(), loadToken);
+      await this.loadPeripheralData(detailConversationId, snapshot, loadToken);
+      return isCurrent() && UUIDsEqual(this.lastLoadedConversationId, detailConversationId);
     } catch (error) {
       console.error('Failed to reload artifacts for message:', error);
+      return false;
     }
   }
 
@@ -7799,6 +8377,11 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    * Called when the user clicks "Jump to message" in the pins panel.
    */
   async OnJumpToMessage(messageId: string): Promise<void> {
+    this.scrollToBottom = false;
+    this.readerAtBottom = false;
+    this.bottomFollowSuppressedUntil = Date.now() + 1500;
+    this.cancelScheduledScrollToBottom();
+
     // Delegated to the list rather than queried here. A `[data-message-id]` lookup only finds
     // MOUNTED messages, and a pin is by definition often far above the viewport — exactly the
     // region the list unmounts into spacers — so this button silently did nothing for any pin
@@ -7822,6 +8405,10 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     // The paging loop deliberately skipped the per-page peripheral rebuild — pay it once,
     // here, before asking the list for element positions.
     await this.refreshAfterPaging(this.ConversationId!);
+    this.scrollToBottom = false;
+    this.readerAtBottom = false;
+    this.bottomFollowSuppressedUntil = Date.now() + 1500;
+    this.cancelScheduledScrollToBottom();
     if (!this.scrollToMessageOrThreadRoot(messageId)) {
       MJNotificationService.Instance.CreateSimpleNotification('Could not find that message in this conversation', 'info', 3000);
     }
@@ -7868,7 +8455,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     if (row) {
       // The bottom-follow of the load that just ended must not scroll away from the row.
       this.scrollToBottom = false;
+      this.readerAtBottom = false;
       this.bottomFollowSuppressedUntil = Date.now() + 1500;
+      this.cancelScheduledScrollToBottom();
     }
     if (!row || !this.scrollToMessageOrThreadRoot(row.ID, 'search-hit-highlight', 2000)) {
       MJNotificationService.Instance.CreateSimpleNotification('Could not find that message in this conversation', 'info', 3000);
@@ -8849,6 +9438,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    * Creates a new conversation and emits to parent to update selection
    */
   async OnEmptyStateMessageSent(event: {text: string; attachments: PendingAttachment[]}): Promise<void> {
+    if (this.firstTurn?.Stage === 'sending' || this.EffectiveReadOnly) return;
     // The new-conversation draft became a message — remove the 'new' entry and
     // reset its restore snapshot so the NEXT new-conversation composer starts clean.
     this.draftStore.ClearDraft(null);
@@ -8858,7 +9448,16 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       return;
     }
 
-    LogStatusEx({message: '📨 Empty state message received', verboseOnly: true, additionalArgs: [text, `${attachments?.length || 0} attachments`]});
+    const turn: DisplayedSend = {
+      AttemptID: 'creating', UserID: this.CurrentUser.ID, ConversationID: '', SubmittedAt: Date.now(),
+      ExpectedAgentID: this.AgentTurnHandler ? undefined : ExpectedAgentID({
+        Text: text.trim(), ReplyMode: this.AgentReplyMode, AllowedAgentIDs: this.AllowedAgentIDs,
+        HostDefaultAgentId: this.DefaultAgentId, ConversationManagerAgentId: this.conversationManagerAgent?.ID ?? null
+      }),
+      Text: text.trim(), Attachments: [...(attachments ?? [])], Stage: 'sending'
+    };
+    this.firstTurn = turn;
+    this.cdr.markForCheck();
 
     try {
       this.IsProcessing = true;
@@ -8886,7 +9485,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       // skip the linkage rather than failing the save.
       const hasLink = !!this.LinkedEntityId && !!this.LinkedRecordId;
       const newConversation = await this.engine.CreateConversation(
-        'New Conversation', // Temporary name - will be auto-named after first message
+        NEW_CONVERSATION_TITLE, // Temporary name - will be auto-named after first message
         this.EnvironmentId,
         this.CurrentUser,
         undefined,
@@ -8901,9 +9500,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       );
 
       if (!newConversation) {
-        console.error('Failed to create new conversation');
-        this.IsProcessing = false;
-        return;
+        throw new Error('Failed to create new conversation');
       }
 
       LogStatusEx({message: '✅ Created new conversation', verboseOnly: true, additionalArgs: [newConversation.ID]});
@@ -8914,6 +9511,10 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       // whose conversationId matches this target. Without this, a fast swap during the async
       // auto-send window lets the swapped-to conversation's input grab the pending message and
       // send it there instead (the cross-conversation bleed).
+      turn.ConversationID = newConversation.ID;
+      if (effectiveScope === 'Global' && !hasLink && !this.AgentTurnHandler) {
+        this.freshlyCreatedId = newConversation.ID;
+      }
       this._pendingMessageTargetId = newConversation.ID;
 
       // Emit to parent with the new conversation AND the pending message/attachments in a single event
@@ -8929,8 +9530,10 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
 
     } catch (error) {
       console.error('Error creating conversation from empty state:', error);
+      turn.Stage = 'failed';
     } finally {
       this.IsProcessing = false;
+      this.cdr.markForCheck();
     }
   }
 
@@ -9972,19 +10575,37 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   }
 
   ScrollToBottomNow(retryCount: number = 0): void {
+    this.scrollToBottomInternal(retryCount, false);
+  }
+
+  private scrollToBottomInternal(retryCount: number, respectSuppression: boolean): void {
+    if (this.destroy$?.closed || (respectSuppression && Date.now() < (this.bottomFollowSuppressedUntil ?? 0))) {
+      return;
+    }
+    if (this.scrollToBottomRetryHandle != null) {
+      clearTimeout(this.scrollToBottomRetryHandle);
+      this.scrollToBottomRetryHandle = null;
+    }
     try {
       if (!this.scrollContainer) {
         if (retryCount < 10) {
-          setTimeout(() => this.ScrollToBottomNow(retryCount + 1), 50);
+          this.scrollToBottomRetryHandle = setTimeout(() => {
+            this.scrollToBottomRetryHandle = null;
+            this.scrollToBottomInternal(retryCount + 1, respectSuppression);
+          }, 50);
         }
         return;
       }
 
       const element = this.scrollContainer.nativeElement;
       if (element.scrollHeight === 0 && retryCount < 10) {
-        setTimeout(() => this.ScrollToBottomNow(retryCount + 1), 50);
+        this.scrollToBottomRetryHandle = setTimeout(() => {
+          this.scrollToBottomRetryHandle = null;
+          this.scrollToBottomInternal(retryCount + 1, respectSuppression);
+        }, 50);
       } else if (element.scrollHeight > 0) {
         element.scrollTop = element.scrollHeight;
+        this.readerAtBottom = true;
       }
     } catch (err) {
       console.error('Error scrolling to bottom:', err);
@@ -10031,12 +10652,75 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    * a conversation from the composer sends the first message while the initial load is still
    * in flight.
    */
+  /** Cancels any queued rAF / 100ms settle / retry handles for bottom scrolling. */
+  private cancelScheduledScrollToBottom(): void {
+    this.scrollToBottomScheduled = false;
+    this.scrollToBottomInitialPassDone = false;
+    if (this.scrollToBottomRafHandle != null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this.scrollToBottomRafHandle);
+      }
+      this.scrollToBottomRafHandle = null;
+    }
+    if (this.scrollToBottomSettleHandle != null) {
+      clearTimeout(this.scrollToBottomSettleHandle);
+      this.scrollToBottomSettleHandle = null;
+    }
+    if (this.scrollToBottomRetryHandle != null) {
+      clearTimeout(this.scrollToBottomRetryHandle);
+      this.scrollToBottomRetryHandle = null;
+    }
+  }
+
+  /**
+   * Schedules a next-frame + 100ms settle scroll to the bottom without waiting for an ancestor
+   * change-detection pass (`ngAfterViewChecked` does not fire on this component when an `OnPush`
+   * host is not dirty and `OnMessageSent` calls `this.cdr.detectChanges()`).
+   * When `reschedule` is true (e.g. a new message arrives during the 100ms window), cancels any
+   * pending passes and starts a fresh rAF + 100ms settle cycle.
+   */
+  private scheduleScrollToBottom(reschedule: boolean = false): void {
+    if (this.scrollToBottomScheduled && !reschedule) {
+      return;
+    }
+    this.cancelScheduledScrollToBottom();
+    this.scrollToBottomScheduled = true;
+    if (typeof requestAnimationFrame === 'function') {
+      this.scrollToBottomRafHandle = requestAnimationFrame(() => {
+        this.scrollToBottomRafHandle = null;
+        if (this.destroy$?.closed || Date.now() < (this.bottomFollowSuppressedUntil ?? 0)) {
+          return;
+        }
+        this.scrollToBottomInitialPassDone = true;
+        this.scrollToBottomInternal(0, true);
+        this.CheckScroll();
+      });
+    }
+    this.scrollToBottomSettleHandle = setTimeout(() => {
+      this.scrollToBottomSettleHandle = null;
+      this.scrollToBottomScheduled = false;
+      this.scrollToBottom = false;
+      const initialPassDone = this.scrollToBottomInitialPassDone;
+      this.scrollToBottomInitialPassDone = false;
+      if (this.destroy$?.closed || Date.now() < (this.bottomFollowSuppressedUntil ?? 0)) {
+        return;
+      }
+      // On the 100ms settle pass, only re-pin if the reader has not scrolled away since rAF.
+      if (initialPassDone && !this.readerAtBottom) {
+        return;
+      }
+      this.scrollToBottomInternal(0, true);
+      this.CheckScroll();
+    }, 100);
+  }
+
   private followTranscript(change: 'load' | 'new' | 'update' | 'stream', message?: MJConversationDetailEntity): void {
     if (message && this.collapsedThreadRootId(message) !== null) {
       return;
     }
     if (change === 'load') {
       this.scrollToBottom = true;
+      this.scheduleScrollToBottom(true);
       return;
     }
     if (change === 'stream') {
@@ -10072,6 +10756,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         this.bottomFollowSuppressedUntil = 0;
       }
       this.scrollToBottom = true;
+      this.scheduleScrollToBottom(true);
     }
   }
 
@@ -10112,7 +10797,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     const turnId = this.ReadReplyFromTop ? this.currentTurnStartMessageId : null;
     if (!turnId) {
       if (this.readerAtBottom) {
-        this.ScrollToBottomNow();
+        this.scrollToBottomInternal(0, true);
       }
       return;
     }

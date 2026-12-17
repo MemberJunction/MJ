@@ -37,12 +37,12 @@
         [title]="State.IsFilterPanelExpanded ? 'Hide filters' : 'Show filters'">
         <i class="fa-solid fa-sliders"></i>
         @if (State.GetActiveFilterCount() > 0) {
-          <span class="filter-count-badge">{{ State.GetActiveFilterCount() }}</span>
+          <mj-badge class="filter-count-badge" Tone="info" Variant="solid" Size="xs" Pill>{{ State.GetActiveFilterCount() }}</mj-badge>
         }
       </button>
-      <span class="component-count">
+      <mj-badge class="component-count" Tone="neutral" Variant="subtle" Size="xs" Pill>
         {{ State.FilteredComponents.length }} of {{ State.AllComponents.length }}
-      </span>
+      </mj-badge>
     </div>
   </div>
 
@@ -145,7 +145,11 @@
         [Message]="State.AllComponents.length === 0 ? 'Create a new component or import one to get started.' : 'Try adjusting your search or filters.'" />
     } @else {
       @for (component of State.FilteredComponents; track TrackByComponentId($index, component)) {
-        <div class="component-card"
+        <mj-card class="component-card"
+          Level="elevated"
+          Elevation="sm"
+          Padding="sm"
+          Gap="xs"
           [class.expanded]="IsExpanded(component)"
           [class.running]="IsComponentRunning(component)"
           [class.file-loaded]="State.IsFileLoadedComponent(component)">
@@ -162,17 +166,24 @@
               <div class="card-title-row">
                 <span class="card-name">{{ State.GetComponentName(component) }}</span>
                 @if (State.IsFileLoadedComponent(component)) {
-                  <span class="file-badge" [title]="GetFileBadgeTooltip(component)">
+                  <mj-badge class="file-badge" Tone="info" Variant="subtle" Size="xs" Pill [title]="GetFileBadgeTooltip(component)">
                     <i class="fa-solid" [ngClass]="GetFileBadgeIcon(component)"></i>
                     {{ GetFileBadgeLabel(component) }}
-                  </span>
+                  </mj-badge>
                 }
               </div>
               <div class="card-meta-row">
-                <span class="version-badge">v{{ State.GetComponentVersion(component) }}</span>
-                <span class="status-badge" [ngClass]="GetStatusBadgeClass(component)">
+                <mj-badge class="version-badge" Tone="neutral" Variant="outline" Size="xs" Pill>v{{ State.GetComponentVersion(component) }}</mj-badge>
+                <mj-badge
+                  class="status-badge"
+                  [class.status-published]="State.GetComponentStatus(component) === 'Published'"
+                  [class.status-deprecated]="State.GetComponentStatus(component) === 'Deprecated'"
+                  [Tone]="State.GetComponentStatus(component) === 'Published' ? 'success' : (State.GetComponentStatus(component) === 'Deprecated' ? 'warning' : 'neutral')"
+                  Variant="subtle"
+                  Size="xs"
+                  Pill>
                   {{ GetStatusLabel(component) }}
-                </span>
+                </mj-badge>
                 <span class="namespace-chip"
                   [style.background-color]="State.GetNamespaceColor(State.GetComponentNamespace(component))"
                   [title]="State.GetComponentNamespace(component) || 'Uncategorized'">
@@ -270,7 +281,7 @@
               </div>
             </div>
           }
-        </div>
+        </mj-card>
       }
     }
   </div>

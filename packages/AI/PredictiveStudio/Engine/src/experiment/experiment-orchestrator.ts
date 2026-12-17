@@ -38,9 +38,16 @@
  * is unit-testable with no live database, no live sidecar, and no real clock.
  */
 
-import { LogError } from '@memberjunction/core';
-import { IndexByUUID } from '@memberjunction/global';
-import { MetricDirections } from '@memberjunction/predictive-studio-core';
+import { LogError, RunView } from '@memberjunction/core';
+import { EscapeSQLString, IndexByUUID } from '@memberjunction/global';
+import {
+  MetricDirections,
+  SearchPolicy,
+  type EqualCostComparison,
+  type SearchComparisonColumns,
+  type SearchPolicyRefusal,
+  type SearchStrategy,
+} from '@memberjunction/predictive-studio-core';
 import type {
   ModelingPlanSpec,
   Budget,
@@ -66,9 +73,25 @@ import {
 } from './types';
 import { RankLeaderboard, BestEntry, SelectPrunedIterationIds } from './leaderboard';
 import { RunBounded } from './concurrency';
-import { PlanOrderWaveStrategist } from './wave-strategist';
+import { SeededRandomWaveStrategist } from './random-strategist';
 import { ExperimentBudget, TrainingAttemptFailedError } from './budget';
 import { ExperimentScores } from './scores';
+import { ExperimentTokenAccounting } from './token-accounting';
+
+/** Store seam used to load `MJ: ML Search Strategy Comparisons` rows for guided-search policy checks. */
+export interface ISearchComparisonStore {
+  /** Load the stored equal-cost comparison row by ID, or return null when absent. */
+  LoadComparison(comparisonId: string): Promise<EqualCostComparison | null>;
+}
+
+/** Thrown before any session or training run starts when {@link SearchPolicy.Decide} refuses the search strategy. */
+export class SearchPolicyRefusedError extends Error {
+  /** @param Refusal structured refusal returned by {@link SearchPolicy.Decide} */
+  public constructor(public readonly Refusal: SearchPolicyRefusal) {
+    super(SearchPolicy.DescribeRefusal(Refusal));
+    this.name = 'SearchPolicyRefusedError';
+  }
+}
 
 /**
  * A budget check result — whether the session may continue and, if not, why.
@@ -136,17 +159,27 @@ export class ExperimentOrchestrator {
   ): Promise<ExperimentSessionResult> {
     this.assertApproved(plan);
 
+    const strategy: SearchStrategy = options.searchStrategy ?? { kind: 'random', candidates: plan.ProposedExperiments.length };
+    const seed = this.resolveSearchSeed(plan, deps, options);
+    const strategist = deps.waveStrategist ?? new SeededRandomWaveStrategist(seed);
+    const strategistName = this.resolveStrategistName(strategist);
+    const comparison = await this.loadComparisonForStrategy(strategy, deps, options);
+    const policyRefusal = SearchPolicy.Decide(strategy, strategistName, comparison);
+    if (policyRefusal !== null) {
+      throw new SearchPolicyRefusedError(policyRefusal);
+    }
+
     const experiment = await this.resolveExperiment(plan, deps, options);
     const budget = this.resolveBudget(plan, options);
-    const session = await this.createSession(plan, experiment, budget, deps, options);
+    const session = await this.createSession(plan, experiment, budget, seed, deps, options);
 
     const concurrency = options.concurrency ?? DEFAULT_WAVE_CONCURRENCY;
-    const strategist = deps.waveStrategist ?? new PlanOrderWaveStrategist();
 
     const iterations: MJExperimentSessionIterationEntity[] = [];
     const leaderboard: ExperimentLeaderboardEntry[] = [];
     const modelsByIteration = new Map<string, MJMLModelEntity>();
     const remaining = [...plan.ProposedExperiments];
+    let remainingCandidatesBudget = strategy.kind === 'random' ? strategy.candidates : Number.POSITIVE_INFINITY;
     const budgetState: BudgetState = { runs: 0, computeCost: 0, computeSeconds: 0, reservedSeconds: 0, startedAtMs: deps.clock.now() };
 
     let stopReason: SessionStopReason = 'completed';
@@ -154,11 +187,16 @@ export class ExperimentOrchestrator {
     let waveIndex = 0;
 
     while (true) {
-      const wave = await this.nextWave(strategist, { plan, remaining, leaderboard, waveIndex, maxWaveSize: concurrency });
+      const waveCap = Math.min(concurrency, remainingCandidatesBudget);
+      if (waveCap <= 0) {
+        break;
+      }
+      const wave = await this.nextWave(strategist, { plan, remaining, leaderboard, waveIndex, maxWaveSize: waveCap });
       if (wave.length === 0) {
         break;
       }
       this.removeFromRemaining(remaining, wave);
+      remainingCandidatesBudget -= wave.length;
 
       const gate = this.gateBeforeWave(budget, budgetState, deps);
       if (gate.exceeded) {
@@ -169,6 +207,7 @@ export class ExperimentOrchestrator {
       const trimmedWave = this.trimWaveToBudget(wave, budget, budgetState);
       const waveResult = await this.runWave(
         trimmedWave,
+        ExperimentOrchestrator.proposingAgentRun(strategist),
         sequence,
         plan,
         session,
@@ -254,10 +293,58 @@ export class ExperimentOrchestrator {
    * and (optional) agent run. The session moves straight to `Running` (approval
    * already happened, §9.1).
    */
+  private resolveSearchSeed(plan: ModelingPlanSpec, deps: ExperimentDeps, options: ExperimentRunOptions): number {
+    if (options.searchSeed !== undefined) {
+      return SeededRandomWaveStrategist.NormalizeSeed(options.searchSeed);
+    }
+    if (deps.waveStrategist instanceof SeededRandomWaveStrategist) {
+      return deps.waveStrategist.Seed;
+    }
+    return SeededRandomWaveStrategist.DefaultSeed;
+  }
+
+  private resolveStrategistName(strategist: IWaveStrategist): string {
+    if (strategist instanceof SeededRandomWaveStrategist) {
+      return SearchPolicy.SeededRandomStrategistName;
+    }
+    const named = (strategist as { readonly Name?: string }).Name;
+    if (typeof named === 'string' && named.trim().length > 0) {
+      return named;
+    }
+    const ctorName = strategist.constructor?.name;
+    return ctorName && ctorName !== 'Object' ? ctorName : 'CustomWaveStrategist';
+  }
+
+  private async loadComparisonForStrategy(
+    strategy: SearchStrategy,
+    deps: ExperimentDeps,
+    options: ExperimentRunOptions,
+  ): Promise<EqualCostComparison | null> {
+    if (strategy.kind !== 'guided') return null;
+    if (options.searchComparisonStore) {
+      return options.searchComparisonStore.LoadComparison(strategy.equalCostComparisonId);
+    }
+    if (!deps.provider) return null;
+    const rv = RunView.FromMetadataProvider(deps.provider);
+    const result = await rv.RunView<SearchComparisonColumns>(
+      {
+        EntityName: 'MJ: ML Search Strategy Comparisons',
+        ExtraFilter: `ID='${EscapeSQLString(strategy.equalCostComparisonId)}'`,
+        ResultType: 'simple',
+        BypassCache: true,
+      },
+      deps.contextUser,
+    );
+    if (!result.Success || result.Results.length === 0) return null;
+    const parsed = SearchPolicy.ParseComparisonRow(result.Results[0]);
+    return parsed.Ok ? parsed.Value : null;
+  }
+
   private async createSession(
     plan: ModelingPlanSpec,
     experiment: MJExperimentEntity,
     budget: Budget,
+    searchSeed: number,
     deps: ExperimentDeps,
     options: ExperimentRunOptions,
   ): Promise<MJExperimentSessionEntity> {
@@ -266,7 +353,7 @@ export class ExperimentOrchestrator {
     session.Name = options.sessionName ?? this.deriveName(plan);
     session.Goal = plan.Goal;
     session.Budget = JSON.stringify(budget);
-    session.PlanSpec = JSON.stringify(plan);
+    session.PlanSpec = JSON.stringify({ ...plan, SearchSeed: searchSeed });
     if (options.agentRunID) {
       session.AgentRunID = options.agentRunID;
     }
@@ -294,6 +381,7 @@ export class ExperimentOrchestrator {
    */
   private async runWave(
     wave: ProposedExperiment[],
+    proposedUnder: string | null,
     sequenceBase: number,
     plan: ModelingPlanSpec,
     session: MJExperimentSessionEntity,
@@ -309,7 +397,7 @@ export class ExperimentOrchestrator {
     // and deterministic regardless of concurrent completion order.
     const created: Array<{ iteration: MJExperimentSessionIterationEntity; experiment: ProposedExperiment }> = [];
     for (let i = 0; i < wave.length; i++) {
-      const iteration = await this.createIteration(session, wave[i], sequenceBase + i, deps);
+      const iteration = await this.createIteration(session, wave[i], sequenceBase + i, deps, proposedUnder);
       iterations.push(iteration);
       created.push({ iteration, experiment: wave[i] });
     }
@@ -390,12 +478,24 @@ export class ExperimentOrchestrator {
     return { Started: true, TimeoutSeconds: seconds, Release: release };
   }
 
-  /** Create a `Pending` iteration row for an experiment, then mark it `Running`. */
+  /**
+   * The agent run the strategist's calls for the wave it just proposed ran under (its tokens are the wave's iterations',
+   * D5-A6-1), or null for a strategist that makes no LLM call.
+   */
+  private static proposingAgentRun(strategist: IWaveStrategist): string | null {
+    return ExperimentTokenAccounting.IsAttributed(strategist) ? strategist.CurrentAgentRunID : null;
+  }
+
+  /**
+   * Create a `Pending` iteration row for an experiment, naming the agent run that made calls for it (`proposedUnder`,
+   * null when none did).
+   */
   private async createIteration(
     session: MJExperimentSessionEntity,
     experiment: ProposedExperiment,
     sequence: number,
     deps: ExperimentDeps,
+    proposedUnder: string | null,
   ): Promise<MJExperimentSessionIterationEntity> {
     const iteration = await deps.entityFactory.getEntityObject<MJExperimentSessionIterationEntity>(
       'MJ: Experiment Session Iterations',
@@ -406,6 +506,7 @@ export class ExperimentOrchestrator {
     iteration.Label = experiment.Label;
     iteration.Rationale = experiment.Rationale;
     iteration.Status = 'Pending';
+    if (proposedUnder !== null) iteration.AIAgentRunID = proposedUnder;
     await this.saveOrThrow(iteration, 'create Experiment Session Iteration');
     return iteration;
   }
@@ -413,8 +514,8 @@ export class ExperimentOrchestrator {
   /**
    * Train one iteration: mark it `Running`, call the trainer with the compute seconds claimed for it as its timeout,
    * link the run to the iteration, set the normalized Score + costs, and mark it `Completed` (or `Failed`). Returns a
-   * small outcome record for leaderboard/budget folding; a failed attempt carries the seconds and USD its run recorded
-   * ({@link TrainingAttemptFailedError}), a failure before any run existed none.
+   * small outcome record for leaderboard/budget folding; a failed attempt carries the seconds, USD and tokens its run
+   * recorded ({@link TrainingAttemptFailedError}), a failure before any run existed none.
    */
   private async trainIteration(
     iteration: MJExperimentSessionIterationEntity,
@@ -443,13 +544,14 @@ export class ExperimentOrchestrator {
       iteration.Score = result.Score;
       iteration.Rationale = ExperimentOrchestrator.withScoreMetricNote(iteration.Rationale, scoreMetric, plan.TargetDefinition.SuccessMetric);
       iteration.ComputeCost = computeCost;
-      iteration.TokensUsed = result.TokensUsed ?? 0;
+      iteration.TokensUsed = result.TokensUsed || 0;
       iteration.Status = 'Completed';
       await this.saveOrThrow(iteration, 'finalize iteration');
       return { iterationId: iteration.ID, score: result.Score, scoreMetric, computeCost, computeSeconds: result.ComputeSeconds || 0, model: result.model };
     } catch (err) {
-      const spent = err instanceof TrainingAttemptFailedError ? { Seconds: err.ComputeSeconds, Cost: err.ComputeCost } : { Seconds: 0, Cost: 0 };
+      const spent = err instanceof TrainingAttemptFailedError ? { Seconds: err.ComputeSeconds, Cost: err.ComputeCost, Tokens: err.TokensUsed } : { Seconds: 0, Cost: 0, Tokens: 0 };
       iteration.ComputeCost = spent.Cost;
+      iteration.TokensUsed = spent.Tokens;
       await this.failIteration(iteration, err);
       return { iterationId: iteration.ID, score: null, scoreMetric: null, computeCost: spent.Cost, computeSeconds: spent.Seconds, model: null };
     }

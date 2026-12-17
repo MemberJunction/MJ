@@ -24,7 +24,7 @@ import { AgentRunner, type PayloadChangeResultSummary } from '@memberjunction/ai
 import { ResolveContextUserOrThrow, ResolvePromptRunIdsForAgentRuns, RequireRows } from './agent-live-shared';
 import type { MJAIAgentEntity } from '@memberjunction/core-entities';
 import { ApplyResolvedPayloadAtStart, ApplyResolvedPayloadAtEnd } from '@memberjunction/ai-core-plus';
-import type { ExecuteAgentParams, ExecuteAgentResult } from '@memberjunction/ai-core-plus';
+import type { AgentPayloadChangeRequest, ExecuteAgentParams, ExecuteAgentResult } from '@memberjunction/ai-core-plus';
 
 /** Shared fixture tag stamped on every row a bundle creates (safe-to-delete sweep anchor). */
 export const IT_FIXTURE_TAG = '(mj-integration-test — safe to delete)';
@@ -94,11 +94,12 @@ export function ResolveClient(provider: IMetadataProvider, user: UserInfo): Agen
         // returns a Promise, and a sync throw would escape a `.catch(...)`-style caller.
         RunAIAgent: async (params: ExecuteAgentParams) => {
             const contextUser = ResolveContextUserOrThrow(params.contextUser, user, 'resolveClient');
-            return new AgentRunner(provider).RunAgent({
-                ...params,
-                contextUser,
-                provider,
-            } as ExecuteAgentParams);
+            try {
+                return await new AgentRunner(provider).RunAgent({ ...params, contextUser, provider });
+            } catch {
+                // Provider exceptions may include request bodies or credentials.
+                throw new Error('agent-run-failed: AgentRunner threw before returning a result');
+            }
         },
     };
 }
@@ -166,10 +167,22 @@ export async function runAgentClient(
     return RunAgentClient(client, agent, userMessage, payload);
 }
 
+/** Check after registering the run for teardown. PG6/PG8 deliberately provoke a scope failure. */
+export async function AssertAgentExecution(
+    result: Pick<ExecuteAgentResult, 'success'> & { agentRun?: Pick<ExecuteAgentResult['agentRun'], 'ID' | 'Status'> },
+    label: string,
+    expectedFailure?: (runId: string) => Promise<boolean>
+): Promise<void> {
+    const run = result.agentRun;
+    if (!run?.ID) throw new Error(`agent-run-failed: ${label} returned no run ID`);
+    if (result.success && run.Status !== 'Failed' && run.Status !== 'Cancelled') return;
+    if (run.Status === 'Failed' && await expectedFailure?.(run.ID)) return;
+    throw new Error(`agent-run-failed: ${label} runId=${run.ID} status=${run.Status} success=${result.success}`);
+}
+
 /** Extract the persisted root run ID from a completed client result (undefined if none persisted). */
 export function RunIdOf(result: ExecuteAgentResult): string | undefined {
-    const run = (result as unknown as { agentRun?: { ID?: string } }).agentRun;
-    return run?.ID;
+    return result.agentRun?.ID;
 }
 
 /** @deprecated Use {@link RunIdOf}. */
@@ -353,6 +366,25 @@ export function parseStepPayloadChange(step: AgentStepRow): PayloadChangeResultS
     return ParseStepPayloadChange(step);
 }
 
+type ScriptPayload = Record<string, string | Record<string, string>>;
+
+/** Require every scripted write in ONE response. Neither input Messages nor model prose proves an attempt. */
+export function ProposedPayloadWrites(
+    runs: ReadonlyArray<Pick<PromptRunRow, 'Result'>>, expected: Record<string, string>
+): boolean {
+    return runs.some(({ Result }) => {
+        const request = ParseJsonObject(Result).payloadChangeRequest as AgentPayloadChangeRequest<ScriptPayload> | undefined;
+        if (!request || typeof request !== 'object') return false;
+        const writes = [request.newElements, request.updateElements, request.replaceElements];
+        return Object.entries(expected).every(([path, value]) => writes.some(bucket => {
+            // PayloadManager accepts dotted keys and nested objects for these one- or two-level paths.
+            const [root, leaf] = path.split('.');
+            const nested = bucket?.[root];
+            return bucket?.[path] === value || (leaf && typeof nested === 'object' && nested?.[leaf] === value);
+        }));
+    });
+}
+
 /** Safe JSON.parse to a record; returns {} on failure. */
 export function ParseJsonObject(raw: string | null | undefined): Record<string, unknown> {
     if (!raw) return {};
@@ -498,8 +530,8 @@ export async function RunWithCompliance(
     if (diagnose && lastRunId) {
         try {
             evidence = `\n  last attempt (runId=${lastRunId}):\n${await diagnose(lastRunId)}`;
-        } catch (e) {
-            evidence = `\n  (diagnostic for runId=${lastRunId} failed: ${e instanceof Error ? e.message : String(e)})`;
+        } catch {
+            evidence = `\n  (diagnostic for runId=${lastRunId} failed)`;
         }
     }
     throw new Error(

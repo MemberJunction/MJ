@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="pipelineProvenance"
         SectionName="Pipeline Provenance"
-        Icon="fa fa-project-diagram"
+        Icon="fa-solid fa-project-diagram"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -135,7 +135,7 @@
     <mj-collapsible-panel
         SectionKey="recordContext"
         SectionName="Record Context"
-        Icon="fa fa-database"
+        Icon="fa-solid fa-database"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -195,6 +195,23 @@
             [EditMode]="EditMode"
             [FormContext]="formContext"
         ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="EffectiveTo"
+            Type="datepicker"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="SourceUserID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
 
     </mj-collapsible-panel>
 
@@ -202,7 +219,7 @@
     <mj-collapsible-panel
         SectionKey="featureDetails"
         SectionName="Feature Details"
-        Icon="fa fa-tag"
+        Icon="fa-solid fa-tag"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -220,7 +237,7 @@
     <mj-collapsible-panel
         SectionKey="featureValues"
         SectionName="Feature Values"
-        Icon="fa fa-calculator"
+        Icon="fa-solid fa-calculator"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -270,7 +287,7 @@
     <mj-collapsible-panel
         SectionKey="aIInsights"
         SectionName="AI Insights"
-        Icon="fa fa-robot"
+        Icon="fa-solid fa-robot"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -330,7 +347,7 @@
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   MonitoringResultSchemas,
+  ProfileContract,
   TrainerContract,
   type JsonValue,
   type MonitorCalibrateRequest,
@@ -13,6 +14,8 @@ import {
   type MonitorDriftResponse,
   type PredictRequest,
   type PredictResponse,
+  type ProfileRequest,
+  type ProfileResponse,
   type TrainerRequest,
   type TrainerResult,
 } from '@memberjunction/predictive-studio-core';
@@ -31,6 +34,11 @@ export interface SidecarHealthResponse {
   /** Warm model-cache depth (present in the managed Python service). */
   cached_models?: number;
 }
+
+/** Result of {@link MLSidecar.Readiness} — never starts the sidecar. */
+export type SidecarReadiness =
+  | { readonly Ready: true }
+  | { readonly Ready: false; readonly Detail: string };
 
 /**
  * Constructor options for {@link MLSidecar}.
@@ -90,6 +98,18 @@ export class TrainerResultMalformedError extends Error {
   constructor(problems: readonly string[]) {
     super(`The sidecar's /trainer answer is not a TrainerResult: ${problems.join('; ')}`);
     this.name = 'TrainerResultMalformedError';
+    this.Problems = problems;
+  }
+}
+
+/** The sidecar's `/profile` answered 2xx with a body that is not a {@link ProfileResponse} (PR 5, A4). */
+export class ProfileResponseMalformedError extends Error {
+  /** One problem per mismatch with the contract. */
+  public readonly Problems: readonly string[];
+
+  constructor(problems: readonly string[]) {
+    super(`The sidecar's /profile answer is not a ProfileResponse: ${problems.join('; ')}`);
+    this.name = 'ProfileResponseMalformedError';
     this.Problems = problems;
   }
 }
@@ -171,14 +191,24 @@ const DEFAULT_SERVER_PATH = resolveServerPath();
  * ```
  */
 export class MLSidecar {
-  /** Default per-request timeout (ms) — training can be slow. */
+  /**
+   * Default per-request timeout (ms) — training can be slow. It is the declared timeout of a sidecar call whose protocol
+   * declares none (G4.8): a stopped sidecar fails the call within it.
+   */
   public static readonly DefaultRequestTimeoutMs = 300_000;
+  /** How long a health probe ({@link Reachable}) waits: a live sidecar answers `/health` in milliseconds. */
+  public static readonly HealthProbeTimeoutMs = 5_000;
   /** Default startup timeout (ms) for the managed Python process. */
   public static readonly DefaultStartupTimeoutMs = 30_000;
   /** Seconds the trainer transport waits beyond a run's own `timeoutSeconds` before giving up on the sidecar. */
   public static readonly TrainerTimeoutMarginSeconds = 60;
   /** Env var naming an explicit interpreter for the managed sidecar (and its test runners). */
   public static readonly PythonEnvVar = 'PREDICTIVE_STUDIO_PYTHON';
+
+  /** Whether `python` names a file (it has a directory part) rather than a bare command resolved on PATH at spawn. */
+  public static IsInterpreterPath(python: string): boolean {
+    return python.includes('/') || python.includes('\\');
+  }
 
   /**
    * Pick the managed sidecar's interpreter: the explicit `pythonPath` option, then `PREDICTIVE_STUDIO_PYTHON`,
@@ -192,6 +222,7 @@ export class MLSidecar {
   private host = '127.0.0.1';
   private port: number | null = null;
   private readonly remoteUrl: string | null;
+  private readonly explicitPythonPath?: string;
   private readonly pythonPath: string;
   private readonly serverPath: string;
   private readonly startupTimeoutMs: number;
@@ -199,6 +230,8 @@ export class MLSidecar {
   /** The port passed to the managed service (`0`: ephemeral). */
   private readonly requestedPort: number;
   private stopping = false;
+  /** Set once this client's managed process first came up; a sidecar never started has not "stopped" (F-031). */
+  private hasStarted = false;
   private cleanupRegistered = false;
   /**
    * In-flight `spawnManaged()` promise, so concurrent `Start()` callers await the
@@ -214,6 +247,7 @@ export class MLSidecar {
     // Only the URL's protocol, host and port are read (requestTarget), so trailing slashes need no trimming.
     this.remoteUrl = url && url.length > 0 ? url : null;
 
+    this.explicitPythonPath = options?.pythonPath;
     this.pythonPath = MLSidecar.ResolvePython(options?.pythonPath, process.env, resolveBundledPython());
     this.serverPath = DEFAULT_SERVER_PATH;
     this.startupTimeoutMs = options?.startupTimeoutMs ?? MLSidecar.DefaultStartupTimeoutMs;
@@ -244,6 +278,66 @@ export class MLSidecar {
       return true;
     }
     return this.process !== null && this.port !== null && !this.stopping;
+  }
+
+  /** Whether this client's managed process ever came up (it may have exited since); false for a remote sidecar. */
+  get HasStarted(): boolean {
+    return this.hasStarted;
+  }
+
+  /** The managed Python process's pid, or null (remote / not started / exited). */
+  get Pid(): number | null {
+    return this.process?.pid ?? null; // `??`: a pid is never 0, but `process.pid` is `undefined` until the spawn succeeds
+  }
+
+  /**
+   * Whether the sidecar answers `/health` within `timeoutMs`: false for a managed sidecar that is not running, and for a
+   * remote or managed one that refuses, resets or does not answer in time. Never throws.
+   */
+  async Reachable(timeoutMs: number = MLSidecar.HealthProbeTimeoutMs): Promise<boolean> {
+    if (!this.IsRunning) return false;
+    try {
+      await this.httpGet<SidecarHealthResponse>('/health', timeoutMs);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Checks whether the sidecar is ready without ever starting it:
+   * - Remote mode (`IsRemote`): probes `/health` via {@link Reachable}.
+   * - Managed mode already running (`IsRunning`): probes `/health` via {@link Reachable}.
+   * - Managed mode before `Start()`: checks via {@link ResolvePython} whether `pythonPath`,
+   *   `PREDICTIVE_STUDIO_PYTHON`, or the bundled `.venv` is present; an interpreter given as a path must exist.
+   */
+  public async Readiness(): Promise<SidecarReadiness> {
+    if (this.IsRemote) {
+      return (await this.Reachable())
+        ? { Ready: true }
+        : { Ready: false, Detail: `Remote ML sidecar at ${this.remoteUrl} is not reachable (check PREDICTIVE_STUDIO_SIDECAR_URL or start the sidecar service).` };
+    }
+    if (this.IsRunning) {
+      return (await this.Reachable())
+        ? { Ready: true }
+        : { Ready: false, Detail: 'Managed ML sidecar is running but not responding on /health; restart it or check PREDICTIVE_STUDIO_PYTHON / npm run setup:python.' };
+    }
+    const bundled = resolveBundledPython();
+    const hasExplicitOrEnv = Boolean(this.explicitPythonPath?.trim() || process.env[MLSidecar.PythonEnvVar]?.trim());
+    const python = MLSidecar.ResolvePython(this.explicitPythonPath, process.env, bundled);
+    if (python === 'python3' && !hasExplicitOrEnv) {
+      return {
+        Ready: false,
+        Detail: 'Python ML sidecar is not set up: run `npm run setup:python` in @memberjunction/predictive-studio-sidecar, set PREDICTIVE_STUDIO_PYTHON, or set PREDICTIVE_STUDIO_SIDECAR_URL.',
+      };
+    }
+    if (MLSidecar.IsInterpreterPath(python) && !existsSync(python)) {
+      return {
+        Ready: false,
+        Detail: `The Python interpreter ${python} does not exist: fix PREDICTIVE_STUDIO_PYTHON (or the sidecar's pythonPath), run \`npm run setup:python\`, or set PREDICTIVE_STUDIO_SIDECAR_URL.`,
+      };
+    }
+    return { Ready: true };
   }
 
   /** The port the managed Python service is listening on, or null (remote / not started). */
@@ -306,6 +400,7 @@ export class MLSidecar {
           clearTimeout(timeout);
           this.port = parseInt(match[1], 10);
           this.process = proc;
+          this.hasStarted = true;
           this.registerCleanup();
           this.waitForReady()
             .then(() => resolve())
@@ -443,6 +538,22 @@ export class MLSidecar {
   }
 
   /**
+   * Profile a draft unit's development rows by POSTing a {@link ProfileRequest} to `/profile` (PR 5, A4; D5-32): per
+   * field the single-feature inner-CV log-loss improvement over the dummy with its interval and a near-unique flag,
+   * and the all-features GLM against the dummy on the same folds. The route reads only the body and writes nothing.
+   * The answer is checked against the contract before it is returned, never cast.
+   * @throws {SidecarError} when the sidecar refuses the request (422: outside the contract) or fails (5xx)
+   * @throws {ProfileResponseMalformedError} when a 2xx answer is not a {@link ProfileResponse}
+   */
+  async Profile(req: ProfileRequest): Promise<ProfileResponse> {
+    this.assertRunning();
+    const answer = await this.httpPost<ProfileRequest, JsonValue>('/profile', req);
+    const parsed = ProfileContract.ParseProfileResponse(answer);
+    if (parsed.Ok === false) throw new ProfileResponseMalformedError(parsed.Errors);
+    return parsed.Value;
+  }
+
+  /**
    * Check sidecar liveness via `GET /health`.
    * @throws {SidecarError} when the sidecar responds with a non-2xx status
    */
@@ -458,7 +569,8 @@ export class MLSidecar {
   }
 
   /**
-   * Poll `/health` until the server accepts requests, bounded by startupTimeoutMs.
+   * Poll `/health` until the server accepts requests, bounded by startupTimeoutMs: each probe waits at most the time
+   * left, so a sidecar that accepts connections but never answers (a stopped process) fails the start on time.
    */
   private async waitForReady(): Promise<void> {
     const deadline = Date.now() + this.startupTimeoutMs;
@@ -466,7 +578,7 @@ export class MLSidecar {
     let lastError = '';
     while (Date.now() < deadline) {
       try {
-        await this.httpGet<SidecarHealthResponse>('/health');
+        await this.httpGet<SidecarHealthResponse>('/health', Math.max(1, deadline - Date.now()));
         return;
       } catch (err) {
         lastError = err instanceof Error ? err.message : String(err);
@@ -539,7 +651,7 @@ export class MLSidecar {
     });
   }
 
-  private httpGet<T>(reqPath: string): Promise<T> {
+  private httpGet<T>(reqPath: string, timeoutMs: number = this.requestTimeoutMs): Promise<T> {
     const target = this.requestTarget();
     return new Promise<T>((resolve, reject) => {
       const req = http.request(
@@ -549,11 +661,11 @@ export class MLSidecar {
           port: target.port,
           path: reqPath,
           method: 'GET',
-          timeout: this.requestTimeoutMs,
+          timeout: timeoutMs,
         },
         (res) => this.collectResponse<T>(res, reqPath, resolve, reject)
       );
-      this.attachRequestHandlers(req, reqPath, reject);
+      this.attachRequestHandlers(req, reqPath, reject, timeoutMs);
       req.end();
     });
   }

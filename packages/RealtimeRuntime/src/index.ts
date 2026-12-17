@@ -84,6 +84,21 @@ export {
     type RealtimeCaptureState,
     type RealtimeCaptureStates,
 } from './session/realtime-captures';
+export {
+    IsVideoTransmitting, type CaptureDelivery, type CaptureCapability, type CaptureCapabilities, type SessionVideoSource,
+} from './session/capture-capabilities';
+export {
+    type SharedSurfaceCommand, type SharedSurfaceAudit, type SharedSurfaceElement,
+} from './session/shared-surface-command';
+export { BoundSurfaceHost, type BoundSurfaceBridge } from './session/bound-surface-host';
+export {
+    RealtimeSharedSurfaceControl,
+    type SharedSurfaceControlHost,
+    type SharedSurfaceController,
+    type SharedSurfaceControlState,
+    type SharedSurfaceResult,
+    type SharedSurfaceTarget,
+} from './session/shared-surface-control';
 // The call's microphone and the ones it can move to (`RealtimeSessionRuntime.Microphone$`, `SwitchMicrophone`).
 export { REALTIME_MICROPHONE_NONE, type RealtimeMicrophoneState } from './session/realtime-microphone';
 
@@ -161,6 +176,7 @@ export {
     type ChannelPerceptionHost,
     type ChannelPerceptionOptions,
 } from './channels/channel-perception';
+export { CardsChannelStateEngine } from './channels/cards-state-engine';
 
 // Delegation result parsing + narration instruction assembly.
 export {
@@ -205,3 +221,29 @@ export {
     type RecordingShardDrainPass,
     type RecordingShardRelease,
 } from './session/RecordingShardDrain';
+export {
+    BROWSER_FORBIDDEN_NOTETAKER_CLIENT_FIELDS,
+    NotetakerBrowserCaptureSession,
+    type BrowserNotetakerCaptureState,
+    type BrowserNotetakerDisclosureMethod,
+    type IBrowserNotetakerMediaHost,
+    type IBrowserNotetakerTransport,
+} from './session/NotetakerBrowserCaptureSession';
+
+// Listen-only turn coordinator and external notetaker audio tap seam.
+export {
+    DEFAULT_LISTEN_ONLY_DEBOUNCE_QUIET_MS,
+    DEFAULT_LISTEN_ONLY_MIN_TRANSCRIPT_CHARS,
+    DEFAULT_LISTEN_ONLY_TRIGGER_INTERVAL_MS,
+    ListenOnlyTurnCoordinator,
+    type ListenOnlyTurnCoordinatorOptions,
+    type ListenOnlyTurnTriggerReason,
+} from './session/listen-only-turn-coordinator';
+export {
+    CreateSilentFallbackMediaStream,
+    type INotetakerAudioTap,
+    type NotetakerActiveSpeaker,
+    type NotetakerAudioFrameEvent,
+    type NotetakerSpeakerActivityEvent,
+    type NotetakerSpeakerRole,
+} from './session/notetaker-audio-tap';

@@ -40,6 +40,39 @@ describe('ExtendedPropertyRule', () => {
     });
   });
 
+  describe('sp_updateextendedproperty', () => {
+    it('converts named params to the same COMMENT ON as an add', () => {
+      const sql = `EXEC sp_updateextendedproperty @name=N'MS_Description', @value=N'Updated text',
+        @level0type=N'SCHEMA', @level0name=N'__mj',
+        @level1type=N'TABLE', @level1name=N'Users',
+        @level2type=N'COLUMN', @level2name=N'ID'`;
+      expect(convert(sql)).toContain("COMMENT ON COLUMN __mj.\"Users\".\"ID\" IS 'Updated text';");
+    });
+
+    it('converts positional params', () => {
+      const sql = `EXEC sp_updateextendedproperty N'MS_Description', N'Updated name', 'SCHEMA', N'__mj', 'TABLE', N'Users', 'COLUMN', N'DisplayName'`;
+      expect(convert(sql)).toContain("COMMENT ON COLUMN __mj.\"Users\".\"DisplayName\" IS 'Updated name';");
+    });
+
+    it('extracts the call from a BEGIN TRY wrapper', () => {
+      const sql = `BEGIN TRY
+EXEC sp_updateextendedproperty N'MS_Description', N'Wrapped; with a semicolon', 'SCHEMA', N'__mj', 'TABLE', N'Users'
+END TRY
+BEGIN CATCH
+END CATCH`;
+      expect(convert(sql)).toContain("COMMENT ON TABLE __mj.\"Users\" IS 'Wrapped; with a semicolon';");
+    });
+  });
+
+  describe('escaped quotes', () => {
+    it('handles a long run of escaped quotes in a BEGIN TRY call without catastrophic backtracking', () => {
+      const sql = `BEGIN TRY\nEXEC sp_updateextendedproperty N'MS_Description', N'${"''".repeat(30)}x\nEND TRY`;
+      const started = Date.now();
+      convert(sql);
+      expect(Date.now() - started).toBeLessThan(1000);
+    });
+  });
+
   describe('view-level property', () => {
     it('should convert to COMMENT ON VIEW', () => {
       const sql = `EXEC sp_addextendedproperty @name=N'MS_Description', @value=N'Active users view',

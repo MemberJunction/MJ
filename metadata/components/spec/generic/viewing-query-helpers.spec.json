@@ -1,0 +1,21 @@
+{
+  "name": "ViewingQueryHelpers",
+  "title": "Viewing Query Helpers",
+  "description": "@file:../../descriptions/generic/viewing-query-helpers.md",
+  "type": "utility",
+  "language": "ts",
+  "erasableSyntaxOnly": true,
+  "location": "embedded",
+  "functionalRequirements": "@file:../../functional-requirements/generic/viewing-query-helpers.md",
+  "technicalDesign": "@file:../../technical-design/generic/viewing-query-helpers.md",
+  "dataRequirements": {
+    "mode": "views",
+    "entities": [],
+    "queries": []
+  },
+  "properties": [],
+  "events": [],
+  "dependencies": [],
+  "code": "@file:../../code/generic/viewing-query-helpers.ts",
+  "exampleUsage": "const window = ViewingQueryHelpers.computePaginationWindow(1, 20, 140, 20);\nconst mode = ViewingQueryHelpers.normalizeViewingMode('kanban');"
+}

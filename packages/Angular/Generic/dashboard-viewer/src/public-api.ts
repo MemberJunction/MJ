@@ -54,6 +54,8 @@ export * from './lib/parts/component-part.component';
 
 // Types and Models
 export * from './lib/models/dashboard-types';
+export * from './lib/models/card-grid-layout';
+export * from './lib/models/widget-discovery';
 export * from './lib/models/dashboard-layout-editor';
 export * from './lib/models/remove-part-confirm';
 export * from './lib/models/dashboard-properties';
@@ -63,3 +65,4 @@ export * from './lib/models/part-inputs-editor';
 
 // Services
 export * from './lib/services/golden-layout-wrapper.service';
+export * from './lib/services/component-spec-cache.service';

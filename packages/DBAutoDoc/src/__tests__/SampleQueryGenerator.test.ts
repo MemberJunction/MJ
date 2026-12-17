@@ -93,7 +93,7 @@ function createGeneratorHarness(driver: BaseAutoDocDriver) {
               complexity: 'simple',
               primaryEntities: [{ schema: 'public', table: 'users' }],
               relatedEntities: [],
-              RelatedQueryIds: [],
+              relatedQueryIds: [],
               confidence: 0.9,
             },
           ],

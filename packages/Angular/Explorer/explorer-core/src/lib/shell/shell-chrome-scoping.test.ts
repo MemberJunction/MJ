@@ -84,6 +84,7 @@ describe('ShellComponent — Restricted Participant Chrome Policy Integration', 
 
         expect(shell.ShowSearchBar).toBe(true);
         expect(shell.ShowAppSwitcher).toBe(true);
+        expect(shell.ShowNavBarApps).toBe(true);
         expect(shell.ShowNotifications).toBe(true);
         expect(shell.ShowAdminMenuItems).toBe(true);
         expect(shell.ShowCommandPalette).toBe(true);
@@ -115,6 +116,7 @@ describe('ShellComponent — Restricted Participant Chrome Policy Integration', 
 
         expect(shell.ShowSearchBar).toBe(false);
         expect(shell.ShowAppSwitcher).toBe(false);
+        expect(shell.ShowNavBarApps).toBe(false);
         expect(shell.ShowNotifications).toBe(false);
         expect(shell.ShowAdminMenuItems).toBe(false);
         expect(shell.ShowCommandPalette).toBe(false);
@@ -122,6 +124,7 @@ describe('ShellComponent — Restricted Participant Chrome Policy Integration', 
         expect(shell.ChromeFlags.chatOverlay).toBe(false);
         expect(shell.ChromeFlags.searchBar).toBe(false);
         expect(shell.ChromeFlags.appSwitcher).toBe(false);
+        expect(shell.ChromeFlags.navBarApps).toBe(false);
         expect(shell.ChromeFlags.notifications).toBe(false);
 
         const slashEvent = makeKeyboardEvent('/');
@@ -233,6 +236,67 @@ describe('ShellComponent — Restricted Participant Chrome Policy Integration', 
     });
 });
 
+describe('ShellComponent — header app buttons are gated separately from the app switcher', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+    });
+
+    function stubInstanceConfig(appSwitcherEnabled = true): void {
+        vi.spyOn(InstanceConfigEngine.Instance, 'Get').mockReturnValue(undefined);
+        vi.spyOn(InstanceConfigEngine.Instance, 'GetBoolean').mockImplementation((key, def) =>
+            key === 'Shell.AppSwitcher.Enabled' ? appSwitcherEnabled : def ?? true);
+        vi.stubGlobal('window', { matchMedia: () => ({ matches: false }) });
+    }
+
+    it('keeps the header app buttons when a host policy hides the switcher', () => {
+        stubInstanceConfig();
+        const { shell } = createShellHarness(UNRESTRICTED_SHELL_CHROME_VISIBILITY, false);
+        Reflect.set(shell, 'chromePolicy', {
+            Resolve: (flags: ShellChromeFlags): ShellChromeFlags => ({ ...flags, appSwitcher: false }),
+        });
+
+        expect(shell.ShowAppSwitcher).toBe(false);
+        expect(shell.ShowNavBarApps).toBe(true);
+    });
+
+    it('keeps the header app buttons when Instance Config turns the switcher off', () => {
+        stubInstanceConfig(false);
+        const { shell } = createShellHarness(UNRESTRICTED_SHELL_CHROME_VISIBILITY, false);
+
+        expect(shell.ShowAppSwitcher).toBe(false);
+        expect(shell.ShowNavBarApps).toBe(true);
+    });
+
+    it('keeps the header app buttons when a role rule or preference hides only the switcher', () => {
+        stubInstanceConfig();
+        const { shell } = createShellHarness({ ...UNRESTRICTED_SHELL_CHROME_VISIBILITY, showAppSwitcher: false }, false);
+
+        expect(shell.IsRestrictedParticipant).toBe(false);
+        expect(shell.ShowAppSwitcher).toBe(false);
+        expect(shell.ShowNavBarApps).toBe(true);
+    });
+
+    it('hides only the header app buttons when a role rule or preference says so', () => {
+        stubInstanceConfig();
+        const { shell } = createShellHarness({ ...UNRESTRICTED_SHELL_CHROME_VISIBILITY, showNavBarApps: false }, false);
+
+        expect(shell.ShowAppSwitcher).toBe(true);
+        expect(shell.ShowNavBarApps).toBe(false);
+    });
+
+    it('a host policy cannot give the header app buttons back to a restricted participant', () => {
+        stubInstanceConfig();
+        const { shell } = createShellHarness(RESTRICTED_SHELL_CHROME_VISIBILITY, false);
+        Reflect.set(shell, 'chromePolicy', {
+            Resolve: (flags: ShellChromeFlags): ShellChromeFlags => ({ ...flags, navBarApps: true, appSwitcher: true }),
+        });
+
+        expect(shell.ShowAppSwitcher).toBe(false);
+        expect(shell.ShowNavBarApps).toBe(false);
+    });
+});
+
 describe('BaseUserMenu — Admin Menu Item Scoping', () => {
     it('hides administrative and workspace-management items while keeping My Profile and Sign Out when showAdminMenuItems is false', async () => {
         const menu = new BaseUserMenu();
@@ -293,9 +357,12 @@ describe('ShellComponent Template — Angular 21 @if/@for Scoping Hygiene', () =
         const html = readFileSync(join(__dirname, 'shell.component.html'), 'utf8');
         expect(html).not.toContain('*ngIf');
         expect(html).not.toContain('*ngFor');
-        expect(html).toContain('@if (leftOfSwitcherApps.length > 0 && !appSwitchingLocked && ShowAppSwitcher)');
+        // Header app buttons have their own gate, so a host can hide the switcher and keep them.
+        expect(html).toContain('@if (leftOfSwitcherApps.length > 0 && !appSwitchingLocked && ShowNavBarApps)');
         expect(html).toContain('@if (!appSwitchingLocked && ShowAppSwitcher)');
-        expect(html).toContain('@if (leftOfUserMenuApps.length > 0 && !appSwitchingLocked && ShowAppSwitcher)');
+        expect(html).toContain('@if (leftOfUserMenuApps.length > 0 && !appSwitchingLocked && ShowNavBarApps)');
+        expect(html).not.toContain('leftOfSwitcherApps.length > 0 && !appSwitchingLocked && ShowAppSwitcher');
+        expect(html).not.toContain('leftOfUserMenuApps.length > 0 && !appSwitchingLocked && ShowAppSwitcher');
         expect(html).toContain('@if (ShowSearchBar)');
         expect(html).toContain('@if (ShowNotifications)');
         expect(html).toContain('@if (ShowCommandPalette)');

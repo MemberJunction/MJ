@@ -41,6 +41,7 @@
 export { InitializeConfig, initializeConfig } from './Config/config'
 export * from './Config/config'
 export * from './Config/db-connection'
+export * from './Config/pg-connection'
 
 // Database exports
 export * from './Database/codeGenDatabaseProvider'
@@ -55,6 +56,9 @@ export * from './Database/sqlPassFailures'
 export * from './Database/sql'
 export * from './Database/schema-scope'
 export * from './Database/exclude-tables'
+export * from './Database/reconcileRLSEnforcement'
+export * from './Database/recordAccessTemplateCompiler'
+export * from './Database/recordAccessTriggerCompiler'
 export * from './Config/schema-output'
 export * from './Misc/file-write'
 export * from './Misc/emit-stats'

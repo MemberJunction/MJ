@@ -14,7 +14,7 @@
     <mj-collapsible-panel
         SectionKey="administrativeMetadata"
         SectionName="Administrative Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -32,7 +32,7 @@
     <mj-collapsible-panel
         SectionKey="assignmentTargets"
         SectionName="Assignment Targets"
-        Icon="fa fa-users"
+        Icon="fa-solid fa-users"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -69,7 +69,7 @@
     <mj-collapsible-panel
         SectionKey="permissionLevels"
         SectionName="Permission Levels"
-        Icon="fa fa-shield-alt"
+        Icon="fa-solid fa-shield-alt"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 
@@ -107,11 +107,29 @@
 
     </mj-collapsible-panel>
 
+    <!-- Details Section -->
+    <mj-collapsible-panel
+        SectionKey="details"
+        SectionName="Details"
+        Icon="fa-solid fa-align-left"
+        [Form]="this"
+        [FormContext]="formContext">
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="false"
+            FieldName="CanInstantiate"
+            Type="checkbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+        ></mj-form-field>
+
+    </mj-collapsible-panel>
+
     <!-- System Metadata Section -->
     <mj-collapsible-panel
         SectionKey="systemMetadata"
         SectionName="System Metadata"
-        Icon="fa fa-cog"
+        Icon="fa-solid fa-gear"
         [Form]="this"
         [FormContext]="formContext">
         <mj-form-field 

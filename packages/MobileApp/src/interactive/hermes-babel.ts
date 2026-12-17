@@ -5,6 +5,32 @@
  * and therefore React Native — into a unit test.
  */
 
+import {
+    DEFAULT_PRESETS,
+    ResolveBabelPresetsForLanguage,
+    type BabelPresetConfig,
+    type CompilerConfig,
+} from '@memberjunction/react-runtime';
+import type { ComponentLanguage } from '@memberjunction/interactive-component-types';
+
+/**
+ * Builds Hermes-compatible Babel compiler settings from `basePresets`, resolving
+ * language-specific presets when an explicit `language` is supplied and otherwise
+ * keeping `DEFAULT_PRESETS` (`['react']`) so `ComponentCompiler` resolves `'tsx'`
+ * vs `'jsx'` presets per-call without baking `'typescript'` into legacy JSX compiles.
+ */
+export function CreateHermesCompilerConfig(
+    basePresets: readonly BabelPresetConfig[] = DEFAULT_PRESETS,
+    language?: ComponentLanguage,
+): Pick<CompilerConfig, 'babel'> {
+    return {
+        babel: {
+            presets: ResolveBabelPresetsForLanguage(language, basePresets),
+            plugins: ['transform-async-to-generator'],
+        },
+    };
+}
+
 /**
  * Babel settings this host needs on top of the runtime's defaults.
  *
@@ -17,17 +43,8 @@
  * — which is how essentially every data-backed component loads — therefore failed to compile with
  * an error that named neither the cause nor a remedy.
  *
- * The browser has no such limit, so this is not a change to the runtime's defaults; it is one host
- * declaring what its JavaScript engine can accept. The two plugins run in order: async becomes a
- * generator, then the generator becomes a plain state machine, leaving output with neither `async`
- * nor `function*` in it. Babel inlines the regenerator helper into each compiled component, so
- * nothing has to be present globally at runtime.
- *
- * `react` is restated because this replaces the default preset list rather than extending it.
+ * The base preset list keeps `DEFAULT_PRESETS` (`['react']`) — matching `ComponentCompiler`'s
+ * web defaults — so legacy JSX components run through `['react']` alone while `ComponentCompiler`
+ * resolves `TSX_BABEL_PRESET` per-call when `codeLanguage === 'tsx'`.
  */
-export const HERMES_COMPILER_CONFIG = {
-    babel: {
-        presets: ['react'],
-        plugins: ['transform-async-to-generator'],
-    },
-};
+export const HERMES_COMPILER_CONFIG: Pick<CompilerConfig, 'babel'> = CreateHermesCompilerConfig();

@@ -16,6 +16,17 @@ import {
   MJEmptyStateComponent,
   MJAlertComponent
 } from '@memberjunction/ng-ui-components';
+import {
+  MJBadgeComponent,
+  MJCardComponent,
+  MJIconComponent,
+  MJRowComponent,
+  MJRowContentDirective,
+  MJRowLeadingDirective,
+  MJRowTrailingDirective,
+  MJStatTileComponent,
+  MJSurfaceComponent
+} from '@memberjunction/ui-primitives-core/angular';
 import { ContainerDirectivesModule } from '@memberjunction/ng-container-directives';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
@@ -29,6 +40,10 @@ import { SchedulingActivityComponent } from './Scheduling/components/scheduling-
 import { SchedulingOverviewResourceComponent } from './Scheduling/components/scheduling-overview-resource.component';
 import { SchedulingJobsResourceComponent } from './Scheduling/components/scheduling-jobs-resource.component';
 import { SchedulingActivityResourceComponent } from './Scheduling/components/scheduling-activity-resource.component';
+import {
+  SchedulingHealthWidgetComponent,
+  LoadSchedulingHealthWidget
+} from './Scheduling/components/scheduling-health-widget.component';
 import { SchedulingInstrumentationService } from './Scheduling/services/scheduling-instrumentation.service';
 
 /**
@@ -62,10 +77,20 @@ import { SchedulingInstrumentationService } from './Scheduling/services/scheduli
     MJRefreshButtonComponent,
     MJEmptyStateComponent,
     MJAlertComponent,
+    MJSurfaceComponent,
+    MJCardComponent,
+    MJStatTileComponent,
+    MJBadgeComponent,
+    MJRowComponent,
+    MJRowLeadingDirective,
+    MJRowContentDirective,
+    MJRowTrailingDirective,
+    MJIconComponent,
     ContainerDirectivesModule,
     SharedGenericModule,
     CodeEditorModule,
-    SchedulingModule
+    SchedulingModule,
+    SchedulingHealthWidgetComponent
   ],
   providers: [
     SchedulingInstrumentationService
@@ -74,7 +99,20 @@ import { SchedulingInstrumentationService } from './Scheduling/services/scheduli
     SchedulingDashboardComponent,
     SchedulingOverviewResourceComponent,
     SchedulingJobsResourceComponent,
-    SchedulingActivityResourceComponent
+    SchedulingActivityResourceComponent,
+    SchedulingHealthWidgetComponent
   ]
 })
 export class SchedulingDashboardsModule { }
+
+export {
+  SchedulingHealthWidgetComponent,
+  SCHEDULING_HEALTH_WIDGET_CLASS,
+  LoadSchedulingHealthWidget,
+  type SchedulingHealthRunItem
+} from './Scheduling/components/scheduling-health-widget.component';
+
+/** Retains compiled Scheduling widgets from tree-shaking. */
+export function LoadSchedulingDashboardsWidgets(): void {
+  LoadSchedulingHealthWidget();
+}

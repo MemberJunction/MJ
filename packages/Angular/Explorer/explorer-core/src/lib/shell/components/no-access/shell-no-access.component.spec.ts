@@ -301,6 +301,7 @@ describe('ShellComponent — Zero-Grant No-Access Integration', () => {
     expect(harness.shell.IsRestrictedParticipant).toBe(true);
     expect(harness.shell.ShowSearchBar).toBe(false);
     expect(harness.shell.ShowAppSwitcher).toBe(false);
+    expect(harness.shell.ShowNavBarApps).toBe(false);
     expect(harness.shell.ShowNotifications).toBe(false);
     expect(harness.policyRefresh).toHaveBeenCalledTimes(1);
 

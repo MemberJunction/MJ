@@ -126,10 +126,51 @@ export interface ServerExtensionCreateMagicLinkParams {
      */
     RedirectUrl?: string;
     /**
+     * Optional relative redirect path template applied after redemption (e.g. `/embed/{resourceType}/{resourceId}`).
+     */
+    RedirectPathTemplate?: string;
+    /**
+     * Optional external framing origins allowed when `Kind` is `'anonymous-embed'`.
+     */
+    AllowedDomains?: string[];
+    /**
+     * Invite kind (`'app-session'` or `'resource-share'`).
+     */
+    Kind?: 'app-session' | 'resource-share';
+    /**
+     * Identity mode (`'email'`). For anonymous resource/embed invites, use {@link IServerExtensionMagicLinkService.MintAnonymousResourceInvite}.
+     */
+    IdentityMode?: 'email';
+    /** Resource type ID for `'resource-share'` or `'anonymous-embed'` invites. */
+    ResourceTypeID?: string;
+    /** Resource record ID for `'resource-share'` or `'anonymous-embed'` invites. */
+    ResourceID?: string;
+    /**
      * When `false`, skips MJServer's default invite email delivery and returns `rawToken` + `redemptionUrl`
      * so the extension can send its own branded message. Defaults to `true` when a communication provider is configured.
      */
     SendEmail?: boolean;
+}
+
+/** Parameters for minting an anonymous resource-share or anonymous-embed invite from a Server Extension. */
+export interface ServerExtensionMintAnonymousResourceInviteParams {
+    ApplicationId: string;
+    ResourceTypeID: string;
+    ResourceID: string;
+    /** Defaults to `'anonymous-embed'` when `AllowedDomains` is provided, otherwise `'resource-share'`. */
+    Kind?: 'resource-share' | 'anonymous-embed';
+    /** Allowed external framing origins persisted to `MJ: Magic Link Invite Allowed Domains` (required for `'anonymous-embed'`). */
+    AllowedDomains?: string[];
+    /** Optional relative redirect path template (e.g. `/embed/{resourceType}/{resourceId}`). */
+    RedirectPathTemplate?: string;
+    /** Optional explicit post-redemption redirect URL validated against allowed frontend origins. */
+    RedirectUrl?: string;
+    RoleId?: string;
+    ExpiresInHours?: number;
+    MaxUses?: number;
+    SendEmail?: boolean;
+    /** Optional delivery address only (never binds identity). */
+    email?: string; // case-violation-ok-legacy-back-compat: matches MJServer CreateMagicLinkInviteParams wire/API shape
 }
 
 /** Result returned when a Server Extension creates a magic-link invite. */
@@ -141,7 +182,12 @@ export interface ServerExtensionCreateMagicLinkResult {
     emailSent?: boolean; // case-violation-ok-legacy-back-compat: matches MJServer CreateMagicLinkInviteResult shape
     expiresAt?: string; // case-violation-ok-legacy-back-compat: matches MJServer CreateMagicLinkInviteResult shape
     error?: string; // case-violation-ok-legacy-back-compat: matches MJServer CreateMagicLinkInviteResult shape
-    errorCode?: 'forbidden' | 'invalid_role' | 'invalid_redirect_url'; // case-violation-ok-legacy-back-compat: matches MJServer CreateMagicLinkInviteResult shape
+    errorCode?:
+        | 'forbidden'
+        | 'invalid_role'
+        | 'invalid_redirect_url'
+        | 'invalid_allowed_domain'
+        | 'invalid_redirect_path_template'; // case-violation-ok-legacy-back-compat: matches MJServer CreateMagicLinkInviteResult shape
 }
 
 /** Result returned when a Server Extension revokes or updates expiry on a magic-link invite. */
@@ -191,8 +237,28 @@ export interface IServerExtensionMagicLinkService {
         provider?: IMetadataProvider,
     ): Promise<ServerExtensionCreateMagicLinkResult>;
 
+    /**
+     * Mints an anonymous resource-scoped (`'resource-share'` or `'anonymous-embed'`) invite
+     * enforcing `AllowedDomains` (for embeds), `RedirectPathTemplate`, and role allowlists.
+     */
+    MintAnonymousResourceInvite(
+        params: ServerExtensionMintAnonymousResourceInviteParams,
+        actingUser: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<ServerExtensionCreateMagicLinkResult>;
+
     RevokeInvite(
         inviteId: string,
+        actingUser: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<ServerExtensionManageMagicLinkResult>;
+
+    /**
+     * Updates the expiration timestamp on an active or expired (non-revoked, non-consumed) invite.
+     */
+    SetInviteExpiry(
+        inviteId: string,
+        expiresAt: Date,
         actingUser: UserInfo,
         provider?: IMetadataProvider,
     ): Promise<ServerExtensionManageMagicLinkResult>;

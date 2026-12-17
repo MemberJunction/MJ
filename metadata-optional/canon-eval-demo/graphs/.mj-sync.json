@@ -1,0 +1,5 @@
+{
+  "entity": "MJ: Graphs",
+  "filePattern": "**/.*.json",
+  "defaults": {}
+}

@@ -129,14 +129,13 @@ export class MjCommentCardDriverHostComponent extends BaseAngularComponent imple
 
     private pushInputs(): void {
         if (!this.mountedRef) return;
-        const inst = this.mountedRef.instance;
-        inst.Provider = this.Provider;
-        inst.Record = this.CommentRecord;
-        inst.ChildRecord = this.ChildRecord;
-        inst.TargetRecord = this.TargetRecord;
-        inst.EditMode = this.EditMode;
-        inst.Surface = 'comment-card';
-        inst.DriverContext = this.DriverContext;
+        this.mountedRef.setInput('Provider', this.Provider);
+        this.mountedRef.setInput('Record', this.CommentRecord);
+        this.mountedRef.setInput('ChildRecord', this.ChildRecord);
+        this.mountedRef.setInput('TargetRecord', this.TargetRecord);
+        this.mountedRef.setInput('EditMode', this.EditMode);
+        this.mountedRef.setInput('Surface', 'comment-card');
+        this.mountedRef.setInput('DriverContext', this.DriverContext);
         this.mountedRef.changeDetectorRef.markForCheck();
     }
 

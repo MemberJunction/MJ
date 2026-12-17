@@ -336,3 +336,18 @@
   [SourceCard]="DryRunSourceCard"
   (Closed)="CloseDryRunPreview()">
 </classify-dry-run-preview>
+
+<!-- ══════ D43 INTERACTIVE PRE-DELETE SOLE-SOURCE WARNING (Findings 599, 984, 1012, 1017) ══════ -->
+<app-kh-canon-delete-warning
+  [Provider]="Provider"
+  Mode="dialog"
+  ResourceTypeLabel="Content Source"
+  [Visible]="ShowCanonDeleteWarning"
+  [DocumentDisplayName]="PendingDeleteSourceCard?.Name || ''"
+  [PreloadedAffectedConcepts]="PendingDeleteAffectedConcepts"
+  [UnreadableAffectedConceptCount]="PendingDeleteUnreadableCount"
+  [PreloadedCheckError]="PendingDeleteCheckError"
+  (ProceedWithDelete)="ConfirmCanonWarningDelete()"
+  (CancelDelete)="CancelCanonWarningDelete()"
+  (OpenConceptRequested)="OnOpenCanonConcept($event)">
+</app-kh-canon-delete-warning>

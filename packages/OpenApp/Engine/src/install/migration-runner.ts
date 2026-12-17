@@ -30,6 +30,8 @@ interface SkywayConfig {
         Database: string;
         User: string;
         Password: string;
+        /** Skyway calls this for each new connection; `Password` is then not used. */
+        PasswordProvider?: () => Promise<string>;
         Options?: { Encrypt?: boolean; TrustServerCertificate?: boolean; RequestTimeout?: number };
     };
     Migrations: {
@@ -122,7 +124,7 @@ export interface SkywayDatabaseConfig {
     Encrypt?: boolean;
     /** Whether to trust the server certificate (default: true for local, false for Azure SQL) */
     TrustServerCertificate?: boolean;
-    /** Request timeout in milliseconds */
+    /** Request timeout in milliseconds. Defaults to {@link DEFAULT_APP_MIGRATION_REQUEST_TIMEOUT_MS}. */
     RequestTimeout?: number;
     /**
      * PostgreSQL only: the TLS options for every connection the install opens (the migration run
@@ -132,12 +134,20 @@ export interface SkywayDatabaseConfig {
      */
     SSL?: Record<string, unknown>;
     /**
-     * PostgreSQL token logins only: gives the password for a new connection. When set, each
-     * migration run and each metadata refresh takes its password from here and `Password` is not
-     * used. Build it with `BuildPgPasswordSource` from `@memberjunction/postgresql-dataprovider`.
+     * PostgreSQL token logins only: gives the password for a new connection. When set, every
+     * connection the migration run and the metadata refresh open asks it for a password, and
+     * `Password` is not used. Build it with `BuildPgPasswordSource` from `@memberjunction/postgresql-dataprovider`.
      */
     PasswordSource?: () => Promise<string>;
 }
+
+/**
+ * Per-request timeout for an app's migrations when `SkywayDatabaseConfig.RequestTimeout` is not set
+ * (30 minutes, the same default as `mj migrate`). Skyway's own default is 5 minutes, which a large
+ * data migration can exceed. Override with `MJ_MIGRATION_REQUEST_TIMEOUT` (milliseconds) or
+ * `dbRequestTimeout` in mj.config.cjs.
+ */
+export const DEFAULT_APP_MIGRATION_REQUEST_TIMEOUT_MS = 1_800_000;
 
 /**
  * @deprecated Use SkywayDatabaseConfig instead
@@ -196,11 +206,7 @@ export async function RunAppMigrations(options: MigrationRunOptions): Promise<Mi
         // optionalDependencies guidance instead of a raw resolver error.
         const Skyway = await ImportSkywayClass('@memberjunction/skyway-core', 'Skyway', 'the Skyway migration engine');
         AssertPasswordSourceTransport(DatabaseConfig);
-        // Skyway takes the password as a string, so a token login fetches one for this run.
-        const runDatabaseConfig = DatabaseConfig.PasswordSource
-            ? { ...DatabaseConfig, Password: await DatabaseConfig.PasswordSource() }
-            : DatabaseConfig;
-        const config = BuildSkywayConfig(MigrationsDir, SchemaName, runDatabaseConfig, MJCoreSchema, ExtraPlaceholders, platform, TransactionMode);
+        const config = BuildSkywayConfig(MigrationsDir, SchemaName, DatabaseConfig, MJCoreSchema, ExtraPlaceholders, platform, TransactionMode);
         // Skyway 0.6.x requires an explicit provider, selected by platform.
         config.Provider = await CreateSkywayProvider(platform, config.Database);
 
@@ -394,10 +400,13 @@ export function BuildSkywayConfig(
             Database: dbConfig.Database,
             User: dbConfig.User,
             Password: dbConfig.Password,
+            // A token login: Skyway asks the source for each new connection, so a long run never
+            // presents a token that expired after the first connection opened.
+            ...(dbConfig.PasswordSource ? { PasswordProvider: dbConfig.PasswordSource } : {}),
             Options: {
                 Encrypt: encrypt,
                 TrustServerCertificate: trustCert,
-                ...(dbConfig.RequestTimeout ? { RequestTimeout: dbConfig.RequestTimeout } : {}),
+                RequestTimeout: dbConfig.RequestTimeout || DEFAULT_APP_MIGRATION_REQUEST_TIMEOUT_MS,
                 ...(platform === 'postgresql' && dbConfig.SSL ? { SSL: dbConfig.SSL } : {}),
             },
         },

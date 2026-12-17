@@ -484,6 +484,7 @@ export class AgentConfigurationComponent extends BaseResourceComponent implement
     if (this.Data?.Configuration) {
       this.applyInitialState(this.Data.Configuration);
     }
+    this.applyQueryParams(this.GetQueryParams());
 
     // Load agents and categories in parallel
     await Promise.all([
@@ -573,8 +574,40 @@ export class AgentConfigurationComponent extends BaseResourceComponent implement
   /**
    * Persist user preferences to storage (debounced)
    */
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params);
+    this.applyFilters();
+    this.cdr.detectChanges();
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    if (typeof params['q'] === 'string') {
+      this.CurrentFilters = { ...this.CurrentFilters, searchTerm: params['q'] };
+    }
+    if (typeof params['status'] === 'string' && params['status']) {
+      this.CurrentFilters = { ...this.CurrentFilters, status: params['status'] };
+    }
+    if (typeof params['category'] === 'string' && params['category']) {
+      this.CurrentFilters = { ...this.CurrentFilters, categoryId: params['category'] };
+    }
+    const mode = params['view'];
+    if (mode === 'grid' || mode === 'list' || mode === 'tree') {
+      this.ViewMode = mode;
+    }
+  }
+
+  private syncQueryParams(): void {
+    this.UpdateQueryParams({
+      q: this.CurrentFilters.searchTerm.trim() ? this.CurrentFilters.searchTerm : null,
+      status: this.CurrentFilters.status !== 'all' ? this.CurrentFilters.status : null,
+      category: this.CurrentFilters.categoryId !== 'all' ? this.CurrentFilters.categoryId : null,
+      view: this.ViewMode !== 'grid' ? this.ViewMode : null,
+    });
+  }
+
   private saveUserPreferencesDebounced(): void {
     if (!this.settingsLoaded) return; // Don't save during initial load
+    this.syncQueryParams();
     this.settingsPersistSubject.next();
   }
 

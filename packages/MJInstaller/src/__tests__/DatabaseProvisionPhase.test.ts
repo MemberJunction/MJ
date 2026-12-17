@@ -197,11 +197,17 @@ describe('DatabaseProvisionPhase', () => {
       expect(setupScript).not.toMatch(realDdlCreateUserSa);
       expect(setupScript).not.toMatch(realDdlAlterRoleSa);
 
-      // API user side: unchanged — real DDL still emitted
+      // API user side: unchanged — real DDL still emitted + RLS-safe VIEW DEFINITION & explicit UEP/system grants
       expect(setupScript).toContain('CREATE LOGIN [API_User]');
       expect(setupScript).toContain('CREATE USER [API_User] FOR LOGIN [API_User]');
+      expect(setupScript).toContain('ALTER ROLE cdp_UI ADD MEMBER [API_User]');
       expect(setupScript).toContain('ALTER ROLE db_datareader ADD MEMBER [API_User]');
       expect(setupScript).toContain('GRANT EXECUTE TO [API_User]');
+      expect(setupScript).toContain('GRANT VIEW DEFINITION ON SCHEMA::[__mj] TO [API_User]');
+      expect(setupScript).toContain('GRANT SELECT ON [__mj].[UserEffectivePrincipal] TO [API_User]');
+      expect(setupScript).toContain('GRANT EXECUTE ON [__mj].[spRefreshUserEffectivePrincipals] TO [API_User]');
+      expect(setupScript).not.toMatch(/^(?!\s*--).*ALTER ROLE db_owner ADD MEMBER \[API_User\]/m);
+      expect(setupScript).not.toMatch(/^(?!\s*--).*ALTER ROLE mj_rls_bypass ADD MEMBER \[API_User\]/m);
     });
 
     it('skips role grants and GRANT EXECUTE when APIUser is sa', async () => {
@@ -214,16 +220,19 @@ describe('DatabaseProvisionPhase', () => {
 
       const setupScript = mockFs.WriteText.mock.calls[0][1] as string;
 
-      // API side: skip-comments for db_datareader, db_datawriter, and GRANT EXECUTE
+      // API side: skip-comments for cdp_UI, db_datareader, db_datawriter, GRANT EXECUTE, VIEW DEFINITION
+      expect(setupScript).toContain('-- Skipping ALTER ROLE cdp_UI ADD MEMBER [sa]');
       expect(setupScript).toContain('-- Skipping ALTER ROLE db_datareader ADD MEMBER [sa]');
       expect(setupScript).toContain('-- Skipping ALTER ROLE db_datawriter ADD MEMBER [sa]');
       expect(setupScript).toContain('-- Skipping GRANT EXECUTE TO [sa]');
+      expect(setupScript).toContain('-- Skipping GRANT VIEW DEFINITION ON SCHEMA::[__mj] TO [sa]');
       expect(setupScript).not.toMatch(realDdlAlterRoleSa);
       expect(setupScript).not.toMatch(realDdlGrantExecuteSa);
 
-      // CodeGen side: unchanged
+      // CodeGen side: db_owner + mj_rls_bypass
       expect(setupScript).toContain('CREATE LOGIN [CG_User]');
       expect(setupScript).toContain('ALTER ROLE db_owner ADD MEMBER [CG_User]');
+      expect(setupScript).toContain('ALTER ROLE mj_rls_bypass ADD MEMBER [CG_User]');
     });
 
     it('handles both CodeGen and API as sa (single-user dev / Docker scenario)', async () => {
@@ -991,13 +1000,20 @@ describe('DatabaseProvisionPhase', () => {
       }
     });
 
-    it('creates the login roles with LOGIN only — no CREATEDB, CREATEROLE, or SUPERUSER', () => {
+    it('creates the login roles cleanly: CodeGen gets mj_rls_bypass while API stays NOSUPERUSER NOBYPASSRLS', () => {
       const steps = BuildPostgresSetupSteps(config);
       const all = steps.map((s) => s.Sql).join('\n');
 
-      expect(all).not.toMatch(/CREATEDB|CREATEROLE|SUPERUSER|BYPASSRLS/);
+      expect(all).not.toMatch(/CREATEDB|CREATEROLE|SUPERUSER(?! )/);
+      expect(all).not.toContain('BYPASSRLS TO');
+      expect(steps.find((s) => s.SkipIf?.Param === 'mj_rls_bypass')?.Sql).toBe('CREATE ROLE "mj_rls_bypass" NOLOGIN');
       expect(steps.find((s) => s.SkipIf?.Param === 'mj_codegen')?.Sql).toBe(`CREATE ROLE "mj_codegen" LOGIN PASSWORD 'cg-pw'`);
-      expect(steps.find((s) => s.SkipIf?.Param === 'mj_api')?.Sql).toBe(`CREATE ROLE "mj_api" LOGIN PASSWORD 'api-pw'`);
+      expect(steps.find((s) => s.SkipIf?.Param === 'mj_api')?.Sql).toBe(
+        `CREATE ROLE "mj_api" LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD 'api-pw'`
+      );
+      expect(steps.some((s) => s.Sql === 'GRANT "mj_rls_bypass" TO "mj_codegen"')).toBe(true);
+      expect(steps.some((s) => s.Sql === 'GRANT "cdp_UI" TO "mj_api"')).toBe(true);
+      expect(steps.some((s) => s.Sql.includes('GRANT "mj_rls_bypass" TO "mj_api"'))).toBe(false);
     });
 
     it('creates the MJ group roles as NOLOGIN roles, skipping any that exist', () => {
@@ -1055,7 +1071,9 @@ describe('DatabaseProvisionPhase', () => {
 
       expect(sql).toContain('CREATE DATABASE "my""db"');
       expect(sql).toContain(`CREATE ROLE "cg""; DROP ROLE x; --" LOGIN PASSWORD 'it''s\\a$$b$mj$'`);
-      expect(sql).toContain(`CREATE ROLE "Api User" LOGIN PASSWORD '''; DROP DATABASE postgres; --'`);
+      expect(sql).toContain(`CREATE ROLE "Api User" LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '''; DROP DATABASE postgres; --'`);
+      expect(sql).toContain('GRANT "mj_rls_bypass" TO "cg""; DROP ROLE x; --"');
+      expect(sql).toContain('GRANT "cdp_UI" TO "Api User"');
       expect(steps.find((s) => s.Sql.startsWith('CREATE DATABASE'))?.SkipIf?.Param).toBe('my"db');
       expect(steps.every((s) => s.Database === 'postgres' || s.Database === 'my"db')).toBe(true);
     });

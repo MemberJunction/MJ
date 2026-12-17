@@ -238,7 +238,7 @@
 
 .btn-success {
   background-color: var(--mj-status-success);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-success);
 }
 
 .btn-success:hover:not(:disabled) {
@@ -247,7 +247,7 @@
 
 .btn-danger {
   background-color: var(--mj-status-error);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-error);
 }
 
 .btn-danger:hover:not(:disabled) {

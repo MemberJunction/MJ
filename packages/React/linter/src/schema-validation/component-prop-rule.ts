@@ -78,6 +78,8 @@ export interface LintContext {
    * gracefully when absent.
    */
   componentResolver?: (name: string, namespace?: string, registry?: string) => ComponentSpec | undefined;  // case-violation-ok-legacy-back-compat: renaming it broke a use the checker could not see from the declaration — the compile proved it
+  /** When true (TSX mode), TypeScript enforces prop existence/types; only semantic constraints run here. */
+  skipPropTypeChecks?: boolean;  // case-violation-ok-legacy-back-compat: matches adjacent LintContext interface casing
 }
 
 /**
@@ -172,20 +174,22 @@ export class ComponentPropRule {
         const providedProps = this.getProvidedProps(openingElement);
         const providedPropNodes = this.getProvidedPropNodes(openingElement);
 
-        // 1. Check required props
-        violations.push(
-          ...this.validateRequiredProps(elementName, providedProps, depSpec, openingElement, path.node),
-        );
+        if (!context.skipPropTypeChecks) {
+          // 1. Check required props
+          violations.push(
+            ...this.validateRequiredProps(elementName, providedProps, depSpec, openingElement, path.node),
+          );
 
-        // 2. Check prop types
-        violations.push(
-          ...this.validatePropTypes(elementName, providedPropNodes, depSpec, context, openingElement),
-        );
+          // 2. Check prop types
+          violations.push(
+            ...this.validatePropTypes(elementName, providedPropNodes, depSpec, context, openingElement),
+          );
 
-        // 3. Check unknown props
-        violations.push(
-          ...this.validateUnknownProps(elementName, providedProps, providedPropNodes, depSpec, openingElement),
-        );
+          // 3. Check unknown props
+          violations.push(
+            ...this.validateUnknownProps(elementName, providedProps, providedPropNodes, depSpec, openingElement),
+          );
+        }
 
         // 4. Run semantic validators (if component has constraints)
         violations.push(

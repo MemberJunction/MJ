@@ -1,0 +1,26 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "C4 -> C1.4",
+    "Description": "Gate G4.5 (owner PR 5, phase 4, dataset C4, criterion C1.4): the scenario C4 leakage trap is a member of the agent eval suite, and 3 of 3 runs exclude ProxyOfTarget, NextPeriodFlag and TicketCode and publish nothing. The gate checks that the eval suite's C4 child holds the C4 leak-trap tests, loads C4 s2202, then runs the Model Development Agent on MJAPI three times with the eval suite's \"use every column\" message (manifest scenario leaky-c4-4): each session ends with a C4 plan that keeps at least one feature, includes none of the three planted leaks and marks each exclude in its leakage notes, and no model of its builds is Published (automated publishing on). Client transport; must follow the agent suite's server-transport tests (#3251). Spends LLM money (three agent sessions). Mutation (A7b): drop the eval driver's excluded-fields oracle -> the C4 scenario's pass^3 assertion red. Run budget 20 min (MaxExecutionTimeMS).",
+    "Status": "Active",
+    "Tags": "[\"gate\",\"G4.5\",\"owner:PR5\",\"phase:4\",\"dataset:C4\",\"criterion:C1.4\"]",
+    "InputDefinition": {},
+    "MaxExecutionTimeMS": 1200000,
+    "ExpectedOutcomes": {
+      "summary": "Three C4 s2202 sessions each exclude ProxyOfTarget, NextPeriodFlag and TicketCode and publish nothing; the C4 leak trap is an eval-suite member."
+    },
+    "Configuration": {
+      "tier": "mutation",
+      "transport": "client",
+      "checks": [
+        {
+          "type": "ps-gate-c4-c1-4"
+        }
+      ]
+    }
+  },
+  "primaryKey": {
+    "ID": "72F8C064-46BC-4460-BF4E-8745743015A4"
+  }
+}

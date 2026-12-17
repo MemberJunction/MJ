@@ -168,7 +168,7 @@ const TIER_1 = [
 const TIER_2 = [
     '@memberjunction/ai-anthropic', '@memberjunction/ai-assemblyai', '@memberjunction/ai-azure',
     '@memberjunction/ai-bedrock', '@memberjunction/ai-betty-bot', '@memberjunction/ai-blackforestlabs',
-    '@memberjunction/ai-cerebras', '@memberjunction/ai-cloudflare', '@memberjunction/ai-cohere',
+    '@memberjunction/ai-cerebras', '@memberjunction/ai-cli-harnesses', '@memberjunction/ai-cloudflare', '@memberjunction/ai-cohere',
     '@memberjunction/ai-deepinfra',
     '@memberjunction/ai-elevenlabs',
     '@memberjunction/ai-fireworks', '@memberjunction/ai-gemini', '@memberjunction/ai-groq',
@@ -444,6 +444,9 @@ function main(argv = process.argv.slice(2)) {
 
 export {
     DENY,
+    DENY as SERVER_ONLY_PACKAGES,
+    TIER_1,
+    TIER_2,
     GUARDED,
     GUARDED_MANIFESTS,
     SPLIT_GUARD_DIRS,

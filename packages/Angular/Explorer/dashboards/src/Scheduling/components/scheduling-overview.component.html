@@ -36,7 +36,7 @@
   @if (!IsLoading && Kpis) {
     <div class="overview-content">
       <!-- Health Banner -->
-      <div class="health-banner" [style.border-color]="GetHealthColor()">
+      <mj-surface class="health-banner" Level="base" Padding="md" Radius="surface" [style.border-color]="GetHealthColor()">
         <div class="health-ring">
           <svg viewBox="0 0 80 80" class="health-svg">
             <circle cx="40" cy="40" r="36" fill="none" class="health-ring-track" stroke-width="6"/>
@@ -52,99 +52,105 @@
         <div class="health-details">
           <div class="health-title">System Health</div>
           <div class="health-stats">
-            <span><i class="fa-solid fa-check-circle status-success"></i> {{Kpis.totalActiveJobs}} active</span>
-            <span><i class="fa-solid fa-lock status-warning"></i> {{Kpis.lockedJobs}} locked</span>
-            <span><i class="fa-solid fa-xmark-circle status-error"></i> {{Kpis.totalFailures7d}} failures (7d)</span>
+            <mj-badge Tone="success" Variant="subtle" Size="sm" Pill>{{Kpis.totalActiveJobs}} active</mj-badge>
+            <mj-badge [Tone]="Kpis.lockedJobs > 0 ? 'warning' : 'neutral'" Variant="subtle" Size="sm" Pill>{{Kpis.lockedJobs}} locked</mj-badge>
+            <mj-badge [Tone]="Kpis.totalFailures7d > 0 ? 'error' : 'neutral'" Variant="subtle" Size="sm" Pill>{{Kpis.totalFailures7d}} failures (7d)</mj-badge>
           </div>
         </div>
-      </div>
+      </mj-surface>
       <!-- KPI Cards -->
       <div class="kpi-grid">
-        <div class="kpi-card">
-          <div class="kpi-icon blue">
-            <i class="fa-solid fa-calendar-check"></i>
-          </div>
-          <div class="kpi-content">
-            <div class="kpi-value">{{Kpis.totalActiveJobs}}</div>
-            <div class="kpi-label">Active Jobs</div>
-          </div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-icon amber">
-            <i class="fa-solid fa-clock"></i>
-          </div>
-          <div class="kpi-content">
-            <div class="kpi-value">{{Kpis.jobsDueInNextHour}}</div>
-            <div class="kpi-label">Due Next Hour</div>
-          </div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-icon purple">
-            <i class="fa-solid fa-chart-bar"></i>
-          </div>
-          <div class="kpi-content">
-            <div class="kpi-value">{{Kpis.recentExecutions24h}}</div>
-            <div class="kpi-label">Runs (24h)</div>
-            <div class="kpi-sub" [style.color]="GetSuccessRateColor(Kpis.successRate24h)">
-              {{FormatPercentage(Kpis.successRate24h)}} success
-            </div>
-          </div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-icon green">
-            <i class="fa-solid fa-play"></i>
-          </div>
-          <div class="kpi-content">
-            <div class="kpi-value">{{Kpis.currentlyRunning}}</div>
-            <div class="kpi-label">Running Now</div>
-          </div>
-        </div>
+        <mj-stat-tile
+          class="kpi-card"
+          Label="Active Jobs"
+          [Value]="Kpis.totalActiveJobs"
+          IconName="check"
+          IconTone="info"
+          Size="sm"
+          Level="elevated"
+          Elevation="sm" />
+        <mj-stat-tile
+          class="kpi-card"
+          Label="Due Next Hour"
+          [Value]="Kpis.jobsDueInNextHour"
+          IconName="activity"
+          IconTone="warning"
+          Size="sm"
+          Level="elevated"
+          Elevation="sm" />
+        <mj-stat-tile
+          class="kpi-card"
+          Label="Runs (24h)"
+          [Value]="Kpis.recentExecutions24h"
+          IconName="chart-line"
+          IconTone="info"
+          Size="sm"
+          Level="elevated"
+          Elevation="sm"
+          [BadgeText]="FormatPercentage(Kpis.successRate24h) + ' success'"
+          [BadgeTone]="Kpis.successRate24h >= 0.9 ? 'success' : Kpis.successRate24h >= 0.7 ? 'warning' : 'error'"
+          BadgeVariant="subtle" />
+        <mj-stat-tile
+          class="kpi-card"
+          Label="Running Now"
+          [Value]="Kpis.currentlyRunning"
+          IconName="activity"
+          IconTone="success"
+          Size="sm"
+          Level="elevated"
+          Elevation="sm" />
       </div>
       <!-- Two-Column Layout: Live Executions + Alerts/Upcoming -->
       <div class="panels-grid">
         <!-- Live Executions -->
-        <div class="panel">
+        <mj-card class="panel" Level="elevated" Elevation="sm" Padding="none" Gap="none">
           <div class="panel-header">
             <div class="panel-title">
               <i class="fa-solid fa-bolt"></i> Live Executions
             </div>
-            <span class="panel-badge">{{LiveExecutions.length}}</span>
+            <mj-badge class="panel-badge" Tone="info" Variant="subtle" Size="xs" Pill>{{LiveExecutions.length}}</mj-badge>
           </div>
           <div class="panel-body">
             @if (LiveExecutions.length === 0) {
               <mj-empty-state Size="compact" Icon="fa-solid fa-inbox"
                 Title="No recent executions" />
             }
-            @for (exec of LiveExecutions; track exec) {
-              <div class="execution-item">
-                <div class="exec-status">
+            @for (exec of LiveExecutions; track exec.id) {
+              <mj-row class="execution-item" Density="sm">
+                <span mjRowLeading class="exec-status">
                   <i [class]="GetStatusIcon(exec.status)" [ngClass]="GetStatusClass(exec.status)"></i>
-                </div>
-                <div class="exec-details">
+                </span>
+                <span mjRowContent class="exec-details">
                   <div class="exec-name">{{exec.jobName}}</div>
                   <div class="exec-meta">{{FormatTimeAgo(exec.startedAt)}} &middot; {{FormatDuration(exec.duration)}}</div>
-                </div>
-                <div class="exec-status-badge" [ngClass]="GetStatusClass(exec.status)">
-                  {{exec.status}}
-                </div>
-              </div>
+                </span>
+                <span mjRowTrailing>
+                  <mj-badge
+                    class="exec-status-badge"
+                    [ngClass]="GetStatusClass(exec.status)"
+                    [Tone]="exec.status === 'Completed' ? 'success' : exec.status === 'Failed' ? 'error' : exec.status === 'Running' ? 'info' : 'warning'"
+                    Variant="subtle"
+                    Size="xs"
+                    Pill>{{exec.status}}</mj-badge>
+                </span>
+              </mj-row>
             }
           </div>
-        </div>
+        </mj-card>
         <!-- Right Column: Alerts + Upcoming -->
         <div class="right-column">
           <!-- Alerts -->
-          <div class="panel">
+          <mj-card class="panel" Level="elevated" Elevation="sm" Padding="none" Gap="none">
             <div class="panel-header" [ngClass]="Alerts.length > 0 ? 'alert-header' : 'clear-header'">
               <div class="panel-title">
                 <i [class]="Alerts.length > 0 ? 'fa-solid fa-triangle-exclamation' : 'fa-solid fa-shield-check'"></i>
                 {{Alerts.length > 0 ? 'Alerts' : 'All Clear'}}
               </div>
               @if (Alerts.length > 0) {
-                <span class="panel-badge error">{{Alerts.length}}</span>
+                <mj-badge class="panel-badge error" Tone="error" Variant="subtle" Size="xs" Pill>{{Alerts.length}}</mj-badge>
               }
               @if (Alerts.length === 0) {
-                <span class="panel-badge clear">0</span>
+                <mj-badge class="panel-badge clear" Tone="success" Variant="subtle" Size="xs" Pill>0</mj-badge>
               }
             </div>
             <div class="panel-body">
@@ -152,7 +158,7 @@
                 <mj-empty-state Variant="success" Size="compact"
                   Title="No active alerts" />
               }
-              @for (alert of Alerts; track alert) {
+              @for (alert of Alerts; track GetAlertTrackKey(alert)) {
                 <mj-alert Size="sm" [Title]="alert.title"
                   [Variant]="alert.severity === 'error' ? 'error' : 'warning'">
                   {{alert.message}}
@@ -164,46 +170,46 @@
                 </mj-alert>
               }
             </div>
-          </div>
+          </mj-card>
           <!-- Upcoming -->
-          <div class="panel">
+          <mj-card class="panel" Level="elevated" Elevation="sm" Padding="none" Gap="none">
             <div class="panel-header">
               <div class="panel-title">
                 <i class="fa-solid fa-calendar-day"></i> Upcoming (24h)
               </div>
-              <span class="panel-badge">{{UpcomingExecutions.length}}</span>
+              <mj-badge class="panel-badge" Tone="info" Variant="subtle" Size="xs" Pill>{{UpcomingExecutions.length}}</mj-badge>
             </div>
             <div class="panel-body">
               @if (UpcomingExecutions.length === 0) {
                 <mj-empty-state Size="compact" Icon="fa-solid fa-calendar-xmark"
                   Title="No upcoming executions" />
               }
-              @for (upcoming of UpcomingExecutions; track upcoming) {
-                <div class="upcoming-item">
-                  <div class="upcoming-info">
+              @for (upcoming of UpcomingExecutions; track upcoming.jobId) {
+                <mj-row class="upcoming-item" Density="sm">
+                  <span mjRowContent class="upcoming-info">
                     <div class="upcoming-name">{{upcoming.jobName}}</div>
                     <div class="upcoming-meta">
                       {{FormatDateTime(upcoming.nextRunAt)}}
-                      <span class="upcoming-type">{{upcoming.jobType}}</span>
+                      <mj-badge class="upcoming-type" Tone="neutral" Variant="outline" Size="xs">{{upcoming.jobType}}</mj-badge>
                     </div>
-                  </div>
-                  <div class="upcoming-countdown" [class.soon]="FormatTimeUntil(upcoming.nextRunAt).includes('m') && !FormatTimeUntil(upcoming.nextRunAt).includes('h')">
+                  </span>
+                  <span mjRowTrailing class="upcoming-countdown" [class.soon]="FormatTimeUntil(upcoming.nextRunAt).includes('m') && !FormatTimeUntil(upcoming.nextRunAt).includes('h')">
                     {{FormatTimeUntil(upcoming.nextRunAt)}}
-                  </div>
-                </div>
+                  </span>
+                </mj-row>
               }
             </div>
-          </div>
+          </mj-card>
         </div>
       </div>
       <!-- Locks Section -->
       @if (Locks.length > 0) {
-        <div class="panel" style="margin-top: 20px;">
+        <mj-card class="panel" Level="elevated" Elevation="sm" Padding="none" Gap="none" style="margin-top: 20px;">
           <div class="panel-header">
             <div class="panel-title">
               <i class="fa-solid fa-lock"></i> Active Locks
             </div>
-            <span class="panel-badge">{{Locks.length}}</span>
+            <mj-badge class="panel-badge" Tone="warning" Variant="subtle" Size="xs" Pill>{{Locks.length}}</mj-badge>
           </div>
           <div class="panel-body">
             <table class="data-table">
@@ -218,16 +224,16 @@
                 </tr>
               </thead>
               <tbody>
-                @for (lock of Locks; track lock) {
+                @for (lock of Locks; track lock.jobId) {
                   <tr [class.stale-row]="lock.isStale">
                     <td class="cell-name">{{lock.jobName}}</td>
                     <td class="cell-meta">{{lock.lockedBy}}</td>
                     <td class="cell-meta">{{FormatTimeAgo(lock.lockedAt)}}</td>
                     <td class="cell-meta">{{FormatDateTime(lock.expectedCompletion)}}</td>
                     <td>
-                      <span class="lock-status-badge" [class.stale]="lock.isStale">
+                      <mj-badge class="lock-status-badge" [class.stale]="lock.isStale" [Tone]="lock.isStale ? 'error' : 'success'" Variant="subtle" Size="xs" Pill>
                         {{lock.isStale ? 'Stale' : 'Active'}}
-                      </span>
+                      </mj-badge>
                     </td>
                     <td>
                       @if (lock.isStale) {
@@ -241,7 +247,7 @@
               </tbody>
             </table>
           </div>
-        </div>
+        </mj-card>
       }
     </div>
   }

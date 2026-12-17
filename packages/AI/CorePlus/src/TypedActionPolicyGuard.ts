@@ -96,6 +96,15 @@ export class TypedActionPolicyGuard {
         input: TypedActionEntityGuardInput
     ): Promise<TypedActionEntityGuardOutcome> {
         const engine = AgentUserPolicyEngine.Instance;
+        if (engine.IsActiveExecutingAgentReadOnly() && input.operation !== 'Read') {
+            return {
+                Allowed: false,
+                Active: true,
+                DeniedFieldPatterns: [],
+                ResultCode: 'POLICY_DENIED',
+                Message: `Active session ToolPolicy is 'read-only'; entity '${input.operation}' operation on "${input.entityName}" is denied.`,
+            };
+        }
         const explicitAgentId = extractCallingAgentID(input.actionContext);
         const agentChain = engine.GetEffectivePolicyAgentChain(explicitAgentId);
 

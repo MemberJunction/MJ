@@ -1,0 +1,1 @@
+Responsive TSX card grid displaying MemberJunction entity records using metadata-driven card templates (`utilities.views.GenerateCardTemplate`) and formatted values (`utilities.views.FormatFieldValue`), with keyboard accessibility and automatic `OpenEntityRecord` navigation.

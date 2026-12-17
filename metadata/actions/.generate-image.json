@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Generate Image",
-      "Description": "Generates or edits images using AI image generation models (OpenAI GPT-4o Image, Google Nano Banana Pro, Black Forest Labs FLUX). Supports text-to-image generation and image-to-image editing/transformation when SourceImage is provided. Configurable size, quality, style, and output format. Returns images as base64 or URLs.",
+      "Description": "Generates or edits images using AI image generation models (Google Nano Banana, OpenAI GPT Image, Black Forest Labs FLUX). Supports text-to-image generation and image-to-image editing/transformation when SourceImage is provided. Configurable size, quality, style, and output format. Returns images as base64 or URLs.",
       "DriverClass": "Generate Image",
       "Type": "Custom",
       "Status": "Active",
@@ -36,15 +36,15 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Optional model name to use, which pins that model. Options: 'GPT Image 2', 'GPT 4.o Image 1.5', 'GPT-4o Image 1.0', 'FLUX.2 Pro', 'FLUX 1.1 Pro'. If not specified, the Default Image Generation prompt's models are tried in order (GPT Image 2 first), failing over to the next when one is unavailable.",
+            "Description": "Optional model name to use, which pins that model. Options include: 'Nano Banana 3', 'Nano Banana 2.1', 'Nano Banana Pro', 'GPT Image 2.6 Sunburst', 'GPT Image 2.6 Flare', 'FLUX 3 Image'. If not specified, the Default Image Generation prompt's models are tried in order (Nano Banana 3 first), failing over to the next when one is unavailable.",
             "IsRequired": false
           },
           "primaryKey": {
             "ID": "F14C3292-103A-4B49-ABFD-60D9D8B87C0F"
           },
           "sync": {
-            "lastModified": "2026-10-02T21:42:07.255Z",
-            "checksum": "379682b12024a6ea84a91074406c818d4ead7aeb52f8cb93e57efcbd9fcc246b"
+            "lastModified": "2026-12-10T03:03:49.289Z",
+            "checksum": "c164ec6f298a3ac268961543f35fd72ed4db50ae55190fcc4cef253127e643b4"
           }
         },
         {
@@ -74,15 +74,15 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Image dimensions. Common sizes: '1024x1024', '1536x1024', '1024x1536', '2048x2048'. Supported sizes vary by model.",
+            "Description": "Image dimensions. Common sizes: '1024x1024', '1536x1024', '1024x1536', '2048x2048', '3840x2160', '7680x4320' (or resolution tiers '1K', '2K', '4K', '8K'). Supported sizes vary by model.",
             "IsRequired": false
           },
           "primaryKey": {
             "ID": "CF712AB2-A152-435A-8DDE-425BFA883CF6"
           },
           "sync": {
-            "lastModified": "2026-01-13T19:01:10.808Z",
-            "checksum": "10ac4c7d22459b248afcd8c4965db8a8d70ce263e3ecdaf041d5077c42943829"
+            "lastModified": "2026-12-10T03:03:49.299Z",
+            "checksum": "83314a5e963bac086a0fe7787ecd2990d76b62532d5614a385e83a0f6706151e"
           }
         },
         {
@@ -347,8 +347,8 @@
       "ID": "048FF309-C2CD-44D8-8A8E-8C771ADA8284"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:09:10.623Z",
-      "checksum": "6ff71b8f764d374486f67b0b6bf39b31ea4a7c63a1723c64b9273c75b235e7f5"
+      "lastModified": "2026-12-10T03:03:49.279Z",
+      "checksum": "b7a179dc67a9268fd6f7cd4040158d7fcccbb4613c4432029e71c94c082f953a"
     }
   }
 ]

@@ -25,6 +25,7 @@ import {
     PreflightAppPackages,
     ClassifyNpmViewFailure,
     AddAppPackages,
+    BumpPrefixedDependencies,
     type PackagePreflightOptions,
     type PackageManagerOptions,
 } from '../install/package-manager.js';
@@ -193,6 +194,29 @@ describe('PreflightAppPackages', () => {
         expect(result.SkippedReason).toContain('/ws');
         expect(mockSpawn).not.toHaveBeenCalled();
     });
+
+    it('skips all registry checks when every app package is present in WorkspacePackageNames', async () => {
+        const result = await PreflightAppPackages(options({
+            WorkspacePackageNames: new Set(['@acme/server', '@acme/ng', '@acme/core']),
+        }));
+
+        expect(result.Success).toBe(true);
+        expect(result.SkippedReason).toContain('local workspace');
+        expect(mockSpawn).not.toHaveBeenCalled();
+    });
+
+    it('skips locally-present packages in WorkspacePackageNames while still preflighting external packages', async () => {
+        answerNpmView({ '@acme/ng@^2.0.0': E404 });
+
+        const result = await PreflightAppPackages(options({
+            WorkspacePackageNames: new Set(['@acme/server', '@acme/core']),
+        }));
+
+        expect(result.Success).toBe(false);
+        expect(result.Checks.map((c) => c.Spec)).toEqual(['@acme/ng@^2.0.0']);
+        expect(result.ErrorMessage).toContain('@acme/ng@^2.0.0');
+        expect(mockSpawn).toHaveBeenCalledTimes(1);
+    });
 });
 
 describe('ClassifyNpmViewFailure', () => {
@@ -259,5 +283,50 @@ describe('AddAppPackages — restores written package.json files when a later ta
         expect(result.Success).toBe(true);
         expect(result.Added).toEqual(['@acme/server', '@acme/ng']);
         expect(vi.mocked(writeFileSync)).toHaveBeenCalledTimes(2);
+    });
+
+    it('writes workspace:* for packages in WorkspacePackageNames and semver for external packages', () => {
+        vi.mocked(writeFileSync).mockImplementation(() => undefined);
+        vi.mocked(readFileSync).mockReturnValue(serverOriginal);
+
+        const result = AddAppPackages({
+            ...addOptions(),
+            SharedPackages: [{ name: '@acme/shared-local', role: 'library' }],
+            WorkspacePackageNames: new Set(['@acme/server', '@acme/shared-local']),
+        });
+
+        expect(result.Success).toBe(true);
+        const serverWritten = JSON.parse(String(vi.mocked(writeFileSync).mock.calls[0][1])) as { dependencies: Record<string, string> };
+        const clientWritten = JSON.parse(String(vi.mocked(writeFileSync).mock.calls[1][1])) as { dependencies: Record<string, string> };
+        expect(serverWritten.dependencies).toEqual({
+            '@acme/server': 'workspace:*',
+            '@acme/shared-local': 'workspace:*',
+        });
+        expect(clientWritten.dependencies).toEqual({
+            '@acme/ng': '^2.0.0',
+            '@acme/shared-local': 'workspace:*',
+        });
+    });
+
+    it('BumpPrefixedDependencies leaves workspace:* and catalog: specs untouched', () => {
+        vi.mocked(existsSync).mockImplementation((p) => String(p) === '/repo/package.json');
+        vi.mocked(readFileSync).mockReturnValue(JSON.stringify({
+            dependencies: {
+                '@acme/local-pkg': 'workspace:*',
+                '@acme/catalog-pkg': 'catalog:',
+                '@acme/published-pkg': '^1.0.0',
+            },
+        }));
+        vi.mocked(writeFileSync).mockImplementation(() => undefined);
+
+        const updated = BumpPrefixedDependencies('/repo', '@acme/', '1.2.0');
+
+        expect(updated).toBe(1);
+        const written = JSON.parse(String(vi.mocked(writeFileSync).mock.calls[0][1])) as { dependencies: Record<string, string> };
+        expect(written.dependencies).toEqual({
+            '@acme/local-pkg': 'workspace:*',
+            '@acme/catalog-pkg': 'catalog:',
+            '@acme/published-pkg': '^1.2.0',
+        });
     });
 });

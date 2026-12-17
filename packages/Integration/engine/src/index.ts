@@ -48,10 +48,9 @@ export type {
 } from './types.js';
 
 // Error classification helpers
-export { IsRetryableError, ClassifyError } from './types.js';
-// Standard Retry-After extraction — exported so a connector overriding ExtractRetryAfterMs for a
-// non-standard vendor signal can still fall back to the header when the vendor sends one.
-export { ExtractRetryAfterFromError, ParseRetryAfterValue, MAX_HONORED_RETRY_AFTER_MS } from './RetryAfter.js';
+export { IsRetryableError, ClassifyError, RecordWriteError } from './types.js';
+// Standard Retry-After extraction (ExtractRetryAfterFromError, ParseRetryAfterValue), WithRetry and RateLimiter
+// live in @memberjunction/network-utils (shared with the website crawl); a connector imports them from there.
 
 // Transforms
 export type {
@@ -99,10 +98,6 @@ export { SerializeKeyValue, serializeKeyValue } from './KeySerialization.js';
 // Services
 export { WatermarkService } from './WatermarkService.js';
 
-// Retry
-export { WithRetry, DEFAULT_RETRY_CONFIG } from './RetryRunner.js';
-export type { RetryConfig } from './RetryRunner.js';
-
 // Action Metadata Generator
 export { ActionMetadataGenerator } from './ActionMetadataGenerator.js';
 export type { IntegrationObjectInfo, IntegrationFieldInfo, ActionGeneratorConfig, GeneratedActionMetadata } from './ActionMetadataGenerator.js';
@@ -126,7 +121,7 @@ export { IntegrationSchemaSync } from './IntegrationSchemaSync.js';
 export type { PersistSchemaOptions, PersistSchemaResult } from './IntegrationSchemaSync.js';
 
 // ── Restored module exports dropped by the origin/next index.ts merge (union) ──
-export { ComputeContentHash, computeContentHash, CONTENT_HASH_COLUMN } from './ContentHash.js';
+export { ComputeContentHash, computeContentHash, CONTENT_HASH_COLUMN, INSTANCE_CODE_COLUMN } from './ContentHash.js';
 export { CollapseDuplicateIdentities } from './BatchIdentity.js';
 export { CUSTOM_OVERFLOW_COLUMN, ComputeUnmappedFields, computeUnmappedFields, HasUnmappedFields, hasUnmappedFields, FoldCustomKeyStats, foldCustomKeyStats, CUSTOM_KEY_SAMPLE_CAP } from './CustomOverflow.js';
 export { SYNC_DIRECTIVE_CONFIG_KEY, ReadFieldSyncDirective, WriteFieldSyncDirective, ComputeExcludedSourceNames, StripExcludedFields } from './SyncDirectives.js';
@@ -151,8 +146,6 @@ export { MostRecentWinner, mostRecentWinner, ParseTimestamp, parseTimestamp } fr
 export type { RecencyWinner } from './ConflictRecency.js';
 export { EnrichSchemaConstraints } from './EnrichSchemaConstraints.js';
 export type { EnrichOptions, EnrichResult, DescribeFn } from './EnrichSchemaConstraints.js';
-export { RateLimiter } from './RateLimiter.js';
-export type { RateLimiterOptions, RateLimiterKeyState, NowFn, SleepFn } from './RateLimiter.js';
 export { IntegrationConnectorCreationPipeline } from './IntegrationConnectorCreationPipeline.js';
 export type { ConnectorCreationPipelineOptions, ConnectorCreationPipelineResult } from './IntegrationConnectorCreationPipeline.js';
 export { DiscoveryWatchdog, ResolveWatchdogIntervalMs } from './DiscoveryWatchdog.js';
@@ -196,6 +189,9 @@ export type { CatalogSource } from './CatalogSource.js';
 export { SharedCatalogWriter, PerConnectionCatalogWriter } from './CatalogWriter.js';
 export type { CatalogWriter } from './CatalogWriter.js';
 export * from './ResourcePressure.js';
+export * from './ConnectorRunRecorder.js';
+export * from './telemetry/ConnectorRunShareRows.js';
+export * from './telemetry/ConnectorRunsTelemetryProvider.js';
 
 // ── Three-Way Field Merge & Match Strategy (spec §10 / §11 / §19) ──
 export { ComputeThreeWayFieldMerge, ValuesEqual } from './ThreeWayMerge.js';

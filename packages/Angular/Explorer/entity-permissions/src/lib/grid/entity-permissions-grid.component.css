@@ -55,3 +55,67 @@ table tr.dirty-row {
     background-color: var(--mj-status-error-subtle);
 }
 
+.rls-grid-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    margin-left: 6px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1.4;
+    vertical-align: middle;
+    cursor: help;
+}
+
+.rls-grid-badge--native {
+    background-color: var(--mj-status-success-bg);
+    color: var(--mj-status-success-text);
+    border: 1px solid var(--mj-status-success-border);
+}
+
+.rls-grid-badge--view {
+    background-color: var(--mj-status-info-bg);
+    color: var(--mj-status-info-text);
+    border: 1px solid var(--mj-status-info-border);
+}
+
+.rls-grid-badge--application {
+    background-color: var(--mj-status-warning-bg);
+    color: var(--mj-status-warning-text);
+    border: 1px solid var(--mj-status-warning-border);
+}
+
+.rls-grid-badge--unknown {
+    background-color: var(--mj-bg-surface-sunken);
+    color: var(--mj-text-secondary);
+    border: 1px solid var(--mj-border-default);
+}
+
+
+/* Outcome of the last save; pre-line keeps one refused row per line. */
+.save-status {
+  display: block;
+  margin-top: var(--mj-space-2);
+  white-space: pre-line;
+}
+
+/* Deny rows: a checked box here refuses the operation, so the row reads differently from grants. */
+.deny-row td {
+    background: var(--mj-status-error-bg);
+}
+
+.deny-pill {
+    display: inline-block;
+    margin-left: 8px;
+    padding: 1px 8px;
+    border: 1px solid var(--mj-status-error-border);
+    border-radius: var(--mj-radius-full, 9999px);
+    background: var(--mj-status-error-bg);
+    color: var(--mj-status-error-text);
+    font-size: var(--mj-text-xs, 0.75rem);
+    font-weight: var(--mj-font-semibold, 600);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import type { ResolvedLayoutConfig } from 'golden-layout';
+import type { LayoutConfig, ResolvedLayoutConfig } from 'golden-layout';
 import {
   GoldenLayoutWrapperService,
   DASHBOARD_STACK_HEADER_HEIGHT,
@@ -128,5 +128,72 @@ describe('GoldenLayoutWrapperService with Golden Layout: part buttons', () => {
     render(true);
 
     expect(service.GetLayoutConfig()?.settings.tabControlOffset).toBe(DASHBOARD_TAB_CONTROL_OFFSET);
+  });
+
+  it('loads an unresolved LayoutConfig with string sizes (e.g. 52% / 48%) through real Golden Layout without crashing in formatSize', () => {
+    const unresolved: LayoutConfig = {
+      root: {
+        type: 'column',
+        content: [
+          {
+            type: 'row',
+            size: '52%',
+            content: [
+              {
+                type: 'stack',
+                content: [
+                  {
+                    type: 'component',
+                    componentType: 'dashboard-panel',
+                    title: 'Part Top',
+                    componentState: viewPanel('TOP') as unknown as Record<string, unknown>,
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            type: 'row',
+            size: '48%',
+            content: [
+              {
+                type: 'stack',
+                content: [
+                  {
+                    type: 'component',
+                    componentType: 'dashboard-panel',
+                    title: 'Part Bottom',
+                    componentState: viewPanel('BOTTOM') as unknown as Record<string, unknown>,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      service = new GoldenLayoutWrapperService();
+      service.Initialize(container, unresolved, () => undefined, false);
+
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(service.GetPanelIds()).toEqual(['TOP', 'BOTTOM']);
+      const tabs = Array.from(container.querySelectorAll<HTMLElement>('.lm_tab')).map(t => t.getAttribute('title'));
+      expect(tabs).toEqual(['Part TOP', 'Part BOTTOM']);
+      const saved = service.GetLayoutConfig();
+      expect(saved?.resolved).toBe(true);
+      expect(saved?.dimensions.headerHeight).toBe(DASHBOARD_STACK_HEADER_HEIGHT);
+      expect(saved?.settings.tabControlOffset).toBe(DASHBOARD_TAB_CONTROL_OFFSET);
+      expect(saved?.root?.content.map(c => ({ size: c.size, sizeUnit: c.sizeUnit }))).toEqual([
+        { size: 52, sizeUnit: '%' },
+        { size: 48, sizeUnit: '%' },
+      ]);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

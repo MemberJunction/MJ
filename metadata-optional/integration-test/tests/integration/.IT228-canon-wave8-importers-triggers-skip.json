@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT228 - Canon Wave 8: Importers, Metric Threshold Triggers, and Skip Bridge (Slices 8.1-8.4)",
+    "Description": "Real-database deterministic verification for Canon Factory Run Wave 8 Slices 8.1, 8.2, 8.3, and 8.4 (W8_1-W8_3) across SQL Server and PostgreSQL: W3C SKOS importer, Portable Canon Bundles (MJ#6811), and Apache Ossie 0.1.1 importer (D48, dry-run default, Proposed-only ledger, MJ: Graph Edge Type Endpoints validation, invalid schema refusal) (W8_1); Canon Metric Threshold Triggers (A55 system-only events, A60 Acknowledge Remote Operation, A61 server GraphID derivation, #7191 ADV-4 PG case-insensitive uniqueness, cooldown suppression, S13/S19 Resolved on Recovered, A55 per-graph Read isolation) (W8_2); and Skip Canon Context Resolver Bridge (D40 status-labelled concepts, NO_MATCH, ACCESS_DENIED) (W8_3).",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "W8_1, W8_2, and W8_3 pass against SQL Server and PostgreSQL with zero visibility leaks and clean idempotent teardown."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "canon-wave8-importers-triggers-skip"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "F8228000-8C28-4F28-9D28-000000000228"
+  }
+}

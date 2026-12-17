@@ -1,8 +1,10 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Input, OnInit, Output, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { RunView, Metadata, type IMetadataProvider } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { RunView, Metadata, LogError, type IMetadataProvider } from '@memberjunction/core';
+import { EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import { MJComboboxComponent } from '@memberjunction/ng-ui-components';
 import type { MeetingParticipantInput } from '@memberjunction/graphql-dataprovider';
 
 interface SelectableOption {
@@ -11,11 +13,20 @@ interface SelectableOption {
   Secondary?: string;
 }
 
+/**
+ * A `LIKE '%text%'` pattern that matches `text` literally, for a clause written with `ESCAPE '\'`. `%`, `_` and `[`
+ * are wildcards (`[` on SQL Server), so a search for `%` would otherwise match every user. Valid on SQL Server and
+ * PostgreSQL alike, then quoted with `EscapeSQLString`.
+ */
+export function BuildMeetLikeContainsPattern(text: string): string {
+  return `%${EscapeSQLString(text.replace(/[\\%_[]/g, (c) => `\\${c}`))}%`;
+}
+
 @Component({
   selector: 'mj-meeting-participant-picker',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, MJComboboxComponent],
   template: `
     <div class="mj-mtg-picker">
       <div class="mj-mtg-picker__tabs">
@@ -90,12 +101,19 @@ interface SelectableOption {
           @case ('agent') {
             <div class="mj-mtg-picker__field">
               <label class="mj-mtg-picker__label">Select AI Agent</label>
-              <select class="mj-input mj-mtg-picker__select" [(ngModel)]="SelectedAgentID">
-                <option value="">-- Choose Agent --</option>
-                @for (a of AgentOptions; track a.ID) {
-                  <option [value]="a.ID">{{ a.Name }}</option>
-                }
-              </select>
+              <mj-combobox
+                AriaLabel="AI agent"
+                [Data]="AgentOptions"
+                TextField="Name"
+                ValueField="ID"
+                [ValuePrimitive]="true"
+                [Filterable]="true"
+                Placeholder="Type to search agents..."
+                [(ngModel)]="SelectedAgentID">
+              </mj-combobox>
+              @if (AgentLoadError) {
+                <div class="mj-mtg-picker__selected-note">{{ AgentLoadError }}</div>
+              }
             </div>
             <div class="mj-mtg-picker__row">
               <button
@@ -369,6 +387,8 @@ interface SelectableOption {
 })
 export class MJMeetingParticipantPickerComponent implements OnInit {
   private readonly cdr = inject(ChangeDetectorRef, { optional: true });
+  /** Display names of users known to this picker (seeded by the host, learned on selection), keyed by user ID. */
+  private readonly userNames = new UUIDMap<string>();
 
   @Input() Provider?: IMetadataProvider;
   public get ProviderToUse(): IMetadataProvider {
@@ -382,7 +402,19 @@ export class MJMeetingParticipantPickerComponent implements OnInit {
     }
   }
 
+  /** Display names for users already on the roster (e.g. an edited meeting's participants), so rows read as names, not IDs. */
+  @Input() set KnownUserNames(val: ReadonlyArray<{ UserID: string; Name: string }> | null | undefined) {
+    for (const entry of val ?? []) {
+      if (entry.UserID && entry.Name) {
+        this.userNames.Set(entry.UserID, entry.Name);
+      }
+    }
+    this.cdr?.markForCheck();
+  }
+
   @Output() ParticipantsChange = new EventEmitter<MeetingParticipantInput[]>();
+  /** Emits a user's ID and display name when they are added, so hosts can label the roster by name. */
+  @Output() UserAdded = new EventEmitter<{ UserID: string; Name: string }>();
 
   public ActiveTab: 'user' | 'agent' | 'guest' = 'user';
   public Participants: MeetingParticipantInput[] = [];
@@ -395,7 +427,9 @@ export class MJMeetingParticipantPickerComponent implements OnInit {
 
   // Agent tab
   public AgentOptions: SelectableOption[] = [];
-  public SelectedAgentID: string = '';
+  public SelectedAgentID: string | null = null;
+  /** Why the agent list could not be loaded, shown under the picker. */
+  public AgentLoadError: string | null = null;
 
   // Guest tab
   public GuestName: string = '';
@@ -422,10 +456,10 @@ export class MJMeetingParticipantPickerComponent implements OnInit {
 
     try {
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-      const escaped = q.replace(/'/g, "''");
+      const pattern = BuildMeetLikeContainsPattern(q);
       const res = await rv.RunView<{ ID: string; Name: string; Email: string }>({
         EntityName: 'MJ: Users',
-        ExtraFilter: `Name LIKE '%${escaped}%' OR Email LIKE '%${escaped}%'`,
+        ExtraFilter: `Name LIKE '${pattern}' ESCAPE '\\' OR Email LIKE '${pattern}' ESCAPE '\\'`,
         MaxRows: 10,
         ResultType: 'simple',
       });
@@ -435,8 +469,12 @@ export class MJMeetingParticipantPickerComponent implements OnInit {
           Name: u.Name,
           Secondary: u.Email,
         }));
+      } else {
+        LogError(`MJMeetingParticipantPickerComponent: user search for '${q}' failed: ${res.ErrorMessage ?? 'unknown error'}`);
+        this.UserOptions = [];
       }
-    } catch {
+    } catch (error) {
+      LogError(`MJMeetingParticipantPickerComponent: user search for '${q}' failed: ${error instanceof Error ? error.message : String(error)}`);
       this.UserOptions = [];
     }
     this.cdr?.markForCheck();
@@ -451,6 +489,8 @@ export class MJMeetingParticipantPickerComponent implements OnInit {
 
   public AddUserParticipant(): void {
     if (!this.SelectedUser) return;
+    this.userNames.Set(this.SelectedUser.ID, this.SelectedUser.Name);
+    this.UserAdded.emit({ UserID: this.SelectedUser.ID, Name: this.SelectedUser.Name });
     this.Participants.push({
       UserID: this.SelectedUser.ID,
       Role: this.SelectedRole,
@@ -460,34 +500,38 @@ export class MJMeetingParticipantPickerComponent implements OnInit {
     this.emitChange();
   }
 
+  /**
+   * Loads every active agent the user can invite, sorted by name, from the provider's AI engine cache (already loaded in
+   * most sessions, so usually no query). The combobox filters the list as the user types.
+   */
   public async LoadAgents(): Promise<void> {
+    this.AgentLoadError = null;
     try {
-      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-      const res = await rv.RunView<{ ID: string; Name: string }>({
-        EntityName: 'MJ: AI Agents',
-        MaxRows: 50,
-        OrderBy: 'Name ASC',
-        ResultType: 'simple',
-      });
-      if (res.Success && res.Results) {
-        this.AgentOptions = res.Results.map((a) => ({
-          ID: a.ID,
-          Name: a.Name,
-        }));
-        this.cdr?.markForCheck();
-      }
-    } catch {
+      const engine = AIEngineBase.GetProviderInstance(this.ProviderToUse, AIEngineBase) as AIEngineBase;
+      await engine.EnsureLoaded(undefined, this.ProviderToUse);
+      this.AgentOptions = engine.Agents.filter((a) => a.Status === 'Active')
+        .map((a) => ({ ID: a.ID, Name: a.Name ?? a.ID }))
+        .sort((a, b) => a.Name.localeCompare(b.Name));
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      LogError(`MJMeetingParticipantPickerComponent: could not load agents: ${reason}`);
       this.AgentOptions = [];
+      this.AgentLoadError = `Could not load agents: ${reason}`;
     }
+    this.cdr?.markForCheck();
   }
 
+  /**
+   * Adds the selected agent to the roster (once: an agent already seated is not added twice). Every other participant,
+   * including agents already on the roster, is kept exactly as is.
+   */
   public AddAgentParticipant(): void {
-    if (!this.SelectedAgentID) return;
-    this.Participants.push({
-      AgentID: this.SelectedAgentID,
-      Role: 'Agent',
-    });
-    this.SelectedAgentID = '';
+    const agentId = this.SelectedAgentID;
+    if (!agentId) return;
+    if (!this.Participants.some((p) => p.AgentID && UUIDsEqual(p.AgentID, agentId))) {
+      this.Participants = [...this.Participants, { AgentID: agentId, Role: 'Agent' }];
+    }
+    this.SelectedAgentID = null;
     this.emitChange();
   }
 
@@ -506,7 +550,7 @@ export class MJMeetingParticipantPickerComponent implements OnInit {
   }
 
   public RemoveParticipant(index: number): void {
-    this.Participants.splice(index, 1);
+    this.Participants = this.Participants.filter((_, i) => i !== index);
     this.emitChange();
   }
 
@@ -516,7 +560,7 @@ export class MJMeetingParticipantPickerComponent implements OnInit {
       return matched ? `Agent: ${matched.Name}` : `Agent (${p.AgentID})`;
     }
     if (p.UserID) {
-      return `User (${p.UserID})`;
+      return this.userNames.Get(p.UserID) ?? `User (${p.UserID})`;
     }
     return p.ExternalName || p.ExternalEmail || p.ExternalPhone || 'External Guest';
   }

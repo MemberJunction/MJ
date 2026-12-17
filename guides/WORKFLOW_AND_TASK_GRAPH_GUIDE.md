@@ -1060,18 +1060,18 @@ Workflows (`AIAgent.Isolation`) and submitted graphs (`TaskGraphSpec.isolation`)
 
 | Mode | Substrate | Default Scope | Fault-Boundary Guarantee & Limitations |
 |---|---|---|---|
-| `'InProcess'` | Host Node.js event loop (`InProcessIsolationRunner`) | Upgraded existing workflows (`AIAgent.Isolation` backfill) & `DefaultIsolation` | Zero IPC serialization overhead; shares V8 heap, native memory, and crash domain with host MJAPI. |
-| `'Worker'` | Node `worker_threads.Worker` (`WorkerIsolationRunner`) | Newly drafted workflows (`Workflow.Draft` → `DraftDefaultIsolation`) | Bounded by V8 `resourceLimits` (`WorkerMaxOldGenerationSizeMb`, `WorkerMaxYoungGenerationSizeMb`). Guarantees clean worker termination (`ERR_WORKER_OUT_OF_MEMORY`) without crashing host MJAPI for unbounded V8 JavaScript heap allocations (objects, arrays, strings, closures), plus wall-clock `WorkerTimeoutMs` termination. **Important limitation**: V8 heap `resourceLimits` do NOT constrain native C++ addon allocations or off-heap `Buffer` / `ArrayBuffer` / `SharedArrayBuffer` / WASM linear memory — workloads that allocate untrusted or unbounded native/`Buffer` memory MUST use `'Process'` or `'Container'` isolation for OS-level containment. |
+| `'InProcess'` | Host Node.js event loop (`InProcessIsolationRunner`) | Upgraded pre-isolation Flow agents (`AIAgent.Isolation = 'InProcess'`) & explicit opt-in (`isolation: 'InProcess'` / `Limits.Isolation.DefaultIsolation`) | Zero IPC serialization overhead; shares V8 heap, native memory, and crash domain with host MJAPI. |
+| `'Worker'` | Node `worker_threads.Worker` (`WorkerIsolationRunner`) | Default for submitted / model-written task graphs (`Limits.Isolation.DefaultIsolation`) & newly drafted workflows (`Workflow.Draft` → `DraftDefaultIsolation`) | Bounded by V8 `resourceLimits` (`WorkerMaxOldGenerationSizeMb`, `WorkerMaxYoungGenerationSizeMb`). Guarantees clean worker termination (`ERR_WORKER_OUT_OF_MEMORY`) without crashing host MJAPI for unbounded V8 JavaScript heap allocations (objects, arrays, strings, closures), plus wall-clock `WorkerTimeoutMs` termination and post-completion worker teardown. **Important limitation**: V8 heap `resourceLimits` do NOT constrain native C++ addon allocations or off-heap `Buffer` / `ArrayBuffer` / `SharedArrayBuffer` / WASM linear memory — workloads that allocate untrusted or unbounded native/`Buffer` memory MUST use `'Process'` or `'Container'` isolation for OS-level containment. |
 | `'Process'` | Isolated OS `child_process` (`ProcessIsolationRunner`) | Explicit workflow/graph override | Separate OS process crash domain with `--max-old-space-size`, active RSS monitoring (`ProcessMaxMemoryMb`), hard `SIGTERM`→`SIGKILL` timeout (`ProcessTimeoutMs`), and exit-code / signal propagation across both V8 heap and native/`Buffer` allocations. |
 | `'Container'` | Hardened OCI container (`ContainerIsolationRunner`) | Explicit workflow/graph override | Full kernel namespace (PID/mount/network/IPC) and cgroup v2 containment (`--rm`, `--network=none`, `--read-only`, `--security-opt=no-new-privileges`, `--memory`, `--memory-swap`, `--cpus`). Detects cgroup OOM kills (`exit 137`), timeouts, startup errors, and non-zero exits cleanly. |
 
 ### Precedence (`ResolveTaskGraphIsolation`)
 
 Effective isolation resolves in order:
-1. Explicit submit/runtime override (`TaskGraphSubmitContext.Isolation`)
+1. Explicit submit/runtime override (`TaskGraphSubmitContext.Isolation`) — also enforced monotonically when a submitting agent itself runs under a stricter `AIAgent.Isolation` (e.g., `'Process'` or `'Container'`)
 2. Graph / workflow spec setting (`TaskGraphSpec.isolation` / `WorkflowSpec.isolation`)
 3. Owning Flow agent entity property (`MJAIAgentEntity.Isolation`)
-4. `LimitsConfigResolver` fallback (`Limits.Isolation.DefaultIsolation`, default `'InProcess'`; `Workflow.Draft` uses `Limits.Isolation.DraftDefaultIsolation`, default `'Worker'`)
+4. `LimitsConfigResolver` fallback (`Limits.Isolation.DefaultIsolation`, default `'Worker'`; `Workflow.Draft` uses `Limits.Isolation.DraftDefaultIsolation`, default `'Worker'`; hosts can still opt back into `'InProcess'` via `mj.config.cjs` `limits.isolation.defaultIsolation = 'InProcess'` or per-graph `isolation: 'InProcess'`)
 
 ### Container Runtime Prerequisites
 
@@ -1098,6 +1098,482 @@ When `Dispatch === 'Queue'`:
 
 - **Single `Enqueue` steps** (`TaskNode.Enqueue`) durably register waiting state (`StepType = 'External'`, deterministic `BuildEnqueueCorrelationKey(graphRunId, stepInvocationId, correlationKey)`) **before** publishing onto the WorkQueue topic, reconcile early completions without stranding, and deduplicate repeated `CompleteWaitingStep` calls.
 - **`ForEach` + `Enqueue` fan-out** (`ForEachOperation.enqueue`) uses `ForEachEnqueueCoordinator` with bounded concurrent publish batches (`Limits.TaskGraphQueue.MaxEnqueuePublishConcurrency`, `EnqueuePublishBatchSize`), a compact hex completion bitmap (`~2.5 KB` per 10,000 items), host-wide active isolated runner bounding (`Limits.TaskGraphQueue.MaxConcurrentIsolatedRunners` via `BoundedRunnerSemaphore`), idempotent per-item completion deduplication, and terminal failure propagation after retry exhaustion (`Limits.TaskGraphQueue.MaxEnqueueRedeliveryAttempts`).
+
+---
+
+## Audience Enrollment, List Deltas, Goal Exits & Flow Editor Domain Presets
+
+A **workflow enrollment** puts one subject record — a contact, member or account — through one Flow agent as
+exactly one durable root graph. It is how a Flow agent becomes a journey: enroll an audience, watch each person
+move from step to step, stop early when they reach the goal, and count how many sit on each step. Everything
+here is exported from `@memberjunction/task-graph` (`packages/TaskGraph/`) unless noted; MJAPI wiring lives in
+`@memberjunction/server`, and the palette presets in `@memberjunction/ng-flow-editor`.
+
+> [!NOTE]
+> Live visitor telemetry (`MJ: Visitors` and `MJ: Engagement Events`) is surfaced in MJ Explorer's **Web Studio → Visitors** tab ([Visitors and Engagement Events Guide](VISITORS_AND_ENGAGEMENT_EVENTS_GUIDE.md)); enrollment funnels, step counts (`GetStepFunnelCounts`), and list-delta watchers (`ListDeltaEnrollmentWatcher`) belong to the dedicated **Workflows** application and `@memberjunction/task-graph` APIs below.
+
+```mermaid
+flowchart TD
+    A["EnrollAudience(request)"] --> B["Chunk subjects by count and payload bytes"]
+    L["ListDeltaEnrollmentWatcher.RunOnce"] --> A
+    B --> Q[("WorkQueue topic workflow.enroll")]
+    Q --> H["WorkflowEnrollmentWorkHandler"]
+    H --> P["ProcessEnrollmentChunk: per-subject lock and re-enrollment policy"]
+    P --> R["Insert MJ: Workflow Enrollments row"]
+    R --> S["FlowAgentEnrollmentGraphStarter: compile and submit root graph"]
+    S --> K["Link RootTaskID"]
+    K --> D["TaskGraphDispatcher runs the graph"]
+    D --> O["WorkflowEnrollmentTaskGraphObserver: frames to Status and CurrentStep"]
+    O --> F["GetStepFunnelCounts"]
+    E["New MJ: Engagement Events row"] --> G["WorkflowEnrollmentGoalExitListener"]
+    G --> X["HandleEngagementEvent: Exited Goal and cancel graph"]
+    X --> D
+    T["WorkflowEnrollmentReconciler every 5 minutes"] --> O
+```
+
+### The `MJ: Workflow Enrollments` entity
+
+| Field | Meaning |
+|---|---|
+| `AgentID` | The Flow agent the subject runs through |
+| `SubjectEntityID`, `SubjectRecordID` | The enrolled record |
+| `EnrollmentSource` | `Manual` (the column and form default), `API`, `List`, `View` or `Event`. `EnrollAudience` stamps `API` when the request names no source. |
+| `SourceListID` | The `MJ: Lists` row, for `List` enrollments |
+| `Status` | `Active`, `Waiting`, `Completed`, `Failed`, `Cancelled`, `Exited Goal`, `Exited Suppressed` |
+| `RootTaskID` | The root `Task` of the enrollment's graph, once linked |
+| `CurrentTaskID`, `CurrentStepID`, `CurrentStepName` | Where the subject is now (`CurrentStepID` is an `MJ: AI Agent Steps` ID) |
+| `ReenrollmentKey` | The stored de-duplication key (unique per agent and subject) |
+| `Configuration` | `ContextInputs`, `ReenrollmentPolicy` (`Once`, `Cooldown`, `Multiple`), `CooldownHours`, `GoalExitRules[]` (`EventType`, `SourceEntityID`, `SourceRecordID`, `ExitReason`), `CorrelationData`, `Custom` |
+| `EnrolledAt`, `CompletedAt`, `ExitReason` | Timing and why it ended |
+
+`WorkflowEnrollmentService.Instance` owns every write to these rows. `Active` and `Waiting` are the live
+statuses (`LIVE_ENROLLMENT_STATUSES`). `Exited Suppressed` is counted by the funnel but no built-in path sets
+it; a host that removes subjects for suppression reasons sets it itself.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Active: graph started and linked
+    Active --> Waiting: TaskWaiting or TaskAwaitingHuman
+    Waiting --> Active: TaskStarted or GraphResumed
+    Active --> Completed: GraphSettled
+    Waiting --> Completed: GraphSettled
+    Active --> Failed: GraphSettled with failure
+    Active --> Cancelled: GraphSettled cancelled
+    Active --> ExitedGoal: goal-exit rule matched
+    Waiting --> ExitedGoal: goal-exit rule matched
+    Completed --> [*]
+    Failed --> [*]
+    Cancelled --> [*]
+    ExitedGoal --> [*]
+```
+
+### Enrolling an audience: chunked `workflow.enroll` dispatch
+
+`EnrollAudience(request)` never creates rows itself. It validates the request, collapses duplicate subjects,
+splits them into chunks bounded by **count** (`ChunkSize`, default `DEFAULT_ENROLLMENT_CHUNK_SIZE` = 500) and by
+**serialized size** (`MaxChunkPayloadBytes`, default `DEFAULT_ENROLLMENT_MAX_PAYLOAD_BYTES` 262,144 minus
+`ENROLLMENT_ENVELOPE_RESERVE_BYTES` 8,192), and publishes one message per chunk on the `workflow.enroll` topic
+(`WORKFLOW_ENROLL_TOPIC`) through `TaskGraphQueueRegistry`, with a real queue `DeduplicationKey` so a re-publish
+of the same chunk inside the topic's TTL is reported as `Duplicate`, not enqueued twice.
+
+| `EnrollAudienceResult` field | Meaning |
+|---|---|
+| `Success` | `true` only when every chunk was `Accepted` (or `Duplicate`) |
+| `BatchID` | Correlates every chunk and the worker logs. A caller-supplied `BatchID` is used only when it is a valid UUID; anything else is silently replaced by a new random UUID, which forfeits idempotent re-publish |
+| `QueuedCount` | Distinct subjects in chunks the queue `Accepted` **or** answered `Duplicate` (an identical chunk already queued). It counts subjects handed to the queue, not enrollments created — re-enrollment de-duplication happens later, in the worker |
+| `ChunkCount` | Every chunk the request was split into, **including** rejected ones |
+| `WorkItemIDs` | Queue item IDs of the accepted and duplicate chunks only |
+| `DuplicateInRequestCount` | Subjects repeated inside the request |
+| `RejectedCount` | **Subjects** in chunks the queue still refused after retryable rejections were re-published |
+| `RejectedChunks` | One entry per refused **chunk**: `ChunkIndex`, `SubjectCount`, `ErrorCode`, `ErrorMessage`, `Retryable` |
+
+The queue de-duplicates a chunk by `workflow.enroll:<BatchID>:<ChunkIndex>`, so a retry is idempotent only when
+it re-sends the **same** valid-UUID `BatchID` with the same subjects in the same order and the same `ChunkSize`
+and `MaxChunkPayloadBytes` — identical chunk boundaries. Generate the `BatchID` once, persist it with the job
+that owns the send, and reuse it on every retry; never let a retry mint a fresh one.
+
+Two identities take part, and each does a specific job:
+
+| Identity | What runs under it |
+|---|---|
+| **Requester** — `RequestedByUserID`, re-stamped in the worker with the request's API-key restrictions (`RequesterScope`) | The `CanCreate` permission check on `MJ: Workflow Enrollments`, and the graph start: the Flow agent is read, compiled and submitted as the requester, so the journey runs with the requester's permissions |
+| **Service user** — resolved by the worker from its own context user | Enrollment persistence: loading prior rows, the per-subject lock, inserting or resuming the row, linking `RootTaskID`, and compensation or cancellation when a start or link fails |
+
+Requests carrying magic-link, support, impersonation, widget-guest or tenant scopes that cannot be
+reproduced are refused up front. A host where no task-graph dispatcher can run (the dispatcher supports SQL
+Server only) or where graph submission is suppressed calls `SetEnrollmentUnavailable(reason)` (read back through
+`EnrollmentUnavailableReason`), and `EnrollAudience` returns `Success: false` there instead of queuing journeys
+that would never advance.
+
+### The worker: `WorkflowEnrollmentWorkHandler`
+
+MJServer registers `@RegisterClass(BaseWorkHandler, WORKFLOW_ENROLL_TOPIC)`. Each delivery is validated strictly
+(`ParseWorkflowEnrollChunkPayload`: `BatchID`, `AgentID`, `SubjectEntityID` and `RequestedByUserID` are UUIDs, as
+is `SourceListID` when present; `PublishedAt` is a timestamp; `Subjects` is a non-empty array) and handed to
+`ProcessEnrollmentChunk(payload, provider, user)`, which is idempotent under redelivery. Subject record IDs are
+**not** required to be UUIDs — any non-empty record key up to 450 characters is accepted (UUID-shaped keys are
+lower-cased, other keys only trimmed); only a subject's optional `EnrollmentEventID` and `DeliveryID` must be
+UUIDs.
+
+1. Resolve the requester and check it may create enrollments. A failed lookup is retryable; "not found",
+   "inactive" or "denied" is permanent.
+2. Per subject, take a per-subject lock (`sp_getapplock` on SQL Server, `pg_advisory_xact_lock` on PostgreSQL,
+   an in-process mutex elsewhere) and re-evaluate the re-enrollment policy against existing rows.
+3. Insert the row, start the graph and link `RootTaskID`. On a SQL provider these commit or roll back together.
+   A row an earlier delivery inserted but never linked is **resumed** (`RecoveredIDs`), not duplicated.
+
+`EnrollmentChunkOutcome` turns the per-subject result into a queue outcome: no failures → `Complete`; transient
+failures with attempts left → `Retry` (already-enrolled subjects are skipped on redelivery); only permanent
+failures, or attempts exhausted → `DeadLetter`. A chunk with failures is never acknowledged as complete.
+
+### Re-enrollment de-duplication
+
+`Configuration.ReenrollmentPolicy` decides what happens when a subject already has rows for the same agent and
+campaign key (`ReenrollmentKey`, default `'default'`):
+
+| Policy | Stored key | Blocks |
+|---|---|---|
+| `Once` (default) | `<key>` | Any earlier **started** run of the same key (`DuplicateKey`) |
+| `Cooldown` | `<key>:cd:<window>` | An identical stored key on a started row (`DuplicateKey`), the same delivery on a started row (`DuplicateDelivery`), a live run (`AlreadyActive`), or a run that completed or enrolled inside `CooldownHours` (`CooldownActive`) |
+| `Multiple` | `<key>:run:<EnrollmentEventID or BatchID>` | An identical stored key on a started row — the same event or batch replayed (`DuplicateKey`) — the same delivery on a started row (`DuplicateDelivery`), or a live run (`AlreadyActive`) |
+
+"Started" excludes a **never-started** row: one with no `RootTaskID` whose `Status` is `Active` (the worker died
+between insert and link) or `Failed` (the graph start failed). An identical key or delivery that matches such a
+row does **not** report `DuplicateKey` or `DuplicateDelivery`; the row is resumed instead (see the order below),
+so one transient start failure never consumes the key. A graph that ran and failed always has a `RootTaskID`, so
+it still blocks as a duplicate.
+
+Two different clocks are involved under `Cooldown`. The **key window** (`<window>`) is always computed from the
+chunk's `PublishedAt`, which `EnrollAudience` stamps once per request, so a late redelivery of the same chunk
+derives the same key. The **cooldown eligibility** check uses the subject's `EventAt` when supplied (a list
+watcher passes the membership's `__mj_UpdatedAt`), else the same `PublishedAt`.
+
+The checks run in a fixed order, and the first match wins: an identical stored key on a started row →
+`DuplicateKey`; then the same delivery identity on a started row → `DuplicateDelivery`; then a never-started row
+matching the key or the delivery is resumed — unless another started run is live (`AlreadyActive`) or, under
+`Cooldown`, inside the window (`CooldownActive`); then, for `Once`, the subject is enrolled; otherwise a live run →
+`AlreadyActive`, and under `Cooldown` a run inside the window → `CooldownActive`. So an identical key on a
+started row reports `DuplicateKey` before any delivery, liveness or cooldown matching is considered, while an
+identical key on a never-started `Active` or `Failed` row is resumed rather than skipped.
+
+A unique constraint backs identical keys and the subject lock enforces the cross-key rules. Each row records its
+delivery identity in `Configuration.Custom.WorkflowEnrollmentDeliveryID` (the subject's `DeliveryID`, else the
+chunk's `BatchID`), so the same delivery replayed after the queue's de-duplication ledger expired is skipped as
+`DuplicateDelivery`. Only the exact suffix shapes above relate a stored key to its base, so a campaign key that
+itself contains a colon (`spring:vip`) is a separate campaign from `spring`. `ConcurrentInsert` reports a
+subject another delivery enrolled at the same moment.
+
+### Starting the graph
+
+The default `FlowAgentEnrollmentGraphStarter` reads the agent as the requester, requires an `Active` agent of
+type `Flow` (`ENROLLMENT_AGENT_TYPE`) that the requester may run, compiles it with `CompileFlowToTaskGraph`, and
+submits a durable graph owned by the requester. Root nodes receive the context inputs (the subject's own
+`ContextInputs` overlaid on `Configuration.ContextInputs`) plus `WorkflowEnrollment` (`EnrollmentID`, `AgentID`,
+`SubjectEntityID`, `SubjectRecordID`, `EnrollmentSource`, `SourceListID`) in their input payload. A failed agent read aborts the
+start rather than compiling a truncated flow. Replace it with `RegisterGraphStarter(starter)` when a host needs a
+different graph source.
+
+### Live step synchronization
+
+The dispatcher's frames drive enrollment status. MJServer always attaches a `WorkflowEnrollmentTaskGraphObserver`
+(combined with the PubSub broadcaster through `CombineTaskGraphObservers`); it serializes frames per graph and
+calls `ApplyGraphFrame`.
+
+| Frame | Enrollment change |
+|---|---|
+| `TaskStarted` | `Active`, current step = that task |
+| `TaskWaiting` (a `Wait`, `External`, `Enqueue` or provider-owned `Human` step parked) | `Waiting` |
+| `TaskAwaitingHuman` | `Waiting` |
+| `GraphResumed` | Re-derived from the graph's task rows |
+| `GraphSettled` | `Completed`, `Failed` or `Cancelled`; final step from the last active task |
+
+Every write re-reads the enrollment under its lock and only changes a live row. A step frame is applied only
+while its task is still the graph's current work; an out-of-order frame re-derives from the rows instead.
+Parallel parked branches resolve through `SelectCurrentTask` (latest `StartedAt`, then task ID), so the reported
+step never depends on frame arrival or row order. `ReconcileLiveEnrollments` is the durable backstop for dropped
+frames and failed saves, and also retries outstanding goal-exit cancellations; `WorkflowEnrollmentReconciler`
+runs it every `WORKFLOW_ENROLLMENT_RECONCILE_INTERVAL_MS` (5 minutes) on background-worker nodes.
+
+### List deltas: `ListDeltaEnrollmentWatcher`
+
+`new ListDeltaEnrollmentWatcher().RunOnce(request)` enrolls the members of an `MJ: Lists` list that changed since
+the last pass. The caller owns scheduling and persists the returned `Watermark`; nothing in the framework runs
+the watcher on a timer.
+
+| `ListDeltaWatchRequest` | Default | Meaning |
+|---|---|---|
+| `ListID`, `AgentID` | - | The list and the Flow agent |
+| `Watermark` | `null` | Where the previous pass stopped; `null` scans from the beginning |
+| `Configuration`, `ReenrollmentKey` | - | Copied onto each enrollment; the key is the campaign |
+| `PageSize` | `DEFAULT_LIST_DELTA_PAGE_SIZE` = 500 | Keyset page size (a positive integer) |
+| `SettleLagMs` | `DEFAULT_LIST_DELTA_SETTLE_LAG_MS` = 5,000 | Never read rows newer than now minus this |
+| `LateCommitLookbackMs` | `DEFAULT_LIST_DELTA_LATE_COMMIT_LOOKBACK_MS` = 60,000 | Re-sweep window below the cursor for late commits (`0` disables) |
+| `Provider`, `ContextUser` | - | Required |
+
+How it avoids duplicates, and how far its late-commit guarantee reaches:
+
+- It follows `MJ: List Details.__mj_UpdatedAt`, so a `Pending → Active` approval is a fresh delta. Only `Active`
+  members are enqueued.
+- The watermark is a bounded keyset: `Phase: 'Forward'` reads `__mj_UpdatedAt >= SliceEnd`; after a full page,
+  `Phase: 'Slice'` drains the ±1 ms slice around the newest row by `ID > AfterID`, so any number of rows sharing a
+  timestamp enroll exactly once.
+- Each member carries its `MJ: List Details` ID as `EnrollmentEventID` and a per-membership-version `DeliveryID`
+  (campaign + row ID + `__mj_UpdatedAt`). A replayed page, the late-commit sweep or a full rescan from
+  `Watermark: null` is absorbed as duplicates under every policy; a re-updated membership is a new delivery.
+- Each page's `BatchID` is derived from list, agent, campaign key and page content, and the watermark never
+  advances past a page that was not fully enqueued (`Success: false`).
+- **Late commits are covered only within a bound.** A row's `__mj_UpdatedAt` is stamped when its statement runs
+  but becomes visible only when its transaction commits. Every read stops at `now − SettleLagMs`, and every pass
+  that resumes from a watermark first re-sweeps `[cursor − LateCommitLookbackMs, cursor)`. With passes every
+  `I` ms, a membership whose transaction commits no later than `SettleLagMs + LateCommitLookbackMs − I` after its
+  row was stamped is always enrolled. Size `LateCommitLookbackMs` above your longest membership-write
+  transaction plus the pass interval and clock skew.
+- **A commit later than that bound is missed by the delta passes.** Schedule a periodic full rescan — a pass
+  with `Watermark: null`, for example nightly — as the backstop. It is idempotent: every member it re-reads is
+  absorbed as `DuplicateKey` or `DuplicateDelivery`, except a member whose earlier enrollment never started
+  (no `RootTaskID`, `Status` `Active` or `Failed`), which is resumed rather than skipped.
+
+`ListDeltaWatchResult` reports `DeltaCount`, `QueuedCount`, `LateCommitRescanCount`, `LateCommitQueuedCount`,
+`Batches` and the `Watermark` to persist.
+
+### Goal exits
+
+A goal-exit rule ends a journey early when the subject does the thing the journey was for — registering for
+Summit 2027, for example. `HandleEngagementEvent(event, provider, user)` evaluates a new `MJ: Engagement Events`
+row against the live enrollments of the event's principal (`PrincipalEntityID` / `PrincipalRecordID` must
+equal the enrollment's subject):
+
+- A rule matches when every field it sets matches: `EventType` exactly, `SourceEntityID` with `UUIDsEqual`,
+  `SourceRecordID` by key. A rule with none of the three set never matches.
+- The enrollment becomes `Exited Goal` with `ExitReason` (the rule's, or `Goal reached: <EventType> ...`) and
+  its graph's pending and waiting tasks are cancelled. The cancellation intent is written with the exit
+  (`GOAL_EXIT_CANCEL_PENDING_MARKER` on `ExitReason`) and retried on the next event for the subject, on link, on
+  progress and by the reconcile sweep until confirmed.
+- Consent fails closed. Events with no principal (`NoPrincipal`), machine events (`MachineEvent`), erased or
+  denied visitors, `Sec-GPC`, `analytics: false` (`TrackingDenied`), and visitors whose consent cannot be
+  verified (`ConsentUnverified`) never trigger an exit. Only `Granted` or `Unknown` visitors, or events with no
+  visitor at all, pass.
+
+MJServer's `WorkflowEnrollmentGoalExitListener` runs on every node and evaluates each `MJ: Engagement Events`
+row created through `BaseEntity.Save()` in that process, off the save's critical path. Events persisted without
+a `Save()` — for example by the engagement ingest worker's direct parameterized insert, used when the entity's
+`AllowCreateAPI` is off — raise no save event; code that writes events that way and needs goal exits calls
+`WorkflowEnrollmentService.Instance.HandleEngagementEvent` itself. Anonymous visitor events carry no principal
+until the visitor is identified; see the
+[Visitors and Engagement Events Guide](./VISITORS_AND_ENGAGEMENT_EVENTS_GUIDE.md).
+
+### Funnel counts in one aggregate
+
+`GetStepFunnelCounts(agentID, provider, user)` answers "how many subjects are on each step, in each status"
+with a single `GROUP BY` over the enrollment base view on SQL providers (`Strategy: 'GroupBy'`) — one
+round trip whatever the enrollment count, with no stored counters to drift. It is governed like a `RunView`:
+entity read permission, the effective row filter (role RLS plus API-key filters) and field-level read
+permission apply. `AgentID` and `Status` must be readable or the call throws.
+
+`Strategy: 'ViewFallback'` means the counts were grouped in memory from a narrow `RunView` projection instead.
+That happens on providers that cannot run SQL, **and** on a SQL provider whose `GROUP BY` statement fails — the
+failure is logged and the fallback answers with the same result shape, so check `Strategy` when you need to
+know which path ran.
+
+When the caller cannot read `CurrentStepID`, it is not grouped on: every bucket's `CurrentStepID` is `null` and
+buckets are keyed by `CurrentStepName` instead (with the name hidden too, only `Status` is grouped). A lookup by
+step ID then finds nothing even when subjects are on that step, so distinguish "the step ID is not available to
+this user" from a real zero — `ResolveFunnelFieldAccess(entity, user).StepID` tells you which applies.
+
+Each `WorkflowStepFunnelBucket` has `CurrentStepID`, `CurrentStepName`, `ActiveCount`, `WaitingCount`,
+`CompletedCount`, `ExitedGoalCount`, `ExitedSuppressedCount`, `FailedCount`, `CancelledCount` and `TotalCount`;
+`Totals` sums them.
+
+### Flow editor domain presets (`FlowStepDomainPreset`)
+
+`@memberjunction/ng-flow-editor` lets any package add ready-made steps to the Flow agent editor's palette without
+the editor knowing that package exists. A preset is a named, pre-configured instance of an existing runtime step
+type, so the compiler and dispatcher can always run it.
+
+| `FlowStepDomainPreset` field | Meaning |
+|---|---|
+| `Key` | Unique key; palette node type is `preset:<Key>` (`FLOW_STEP_PRESET_TYPE_PREFIX`) |
+| `Domain` | Palette group |
+| `Label`, `Description`, `Icon`, `Color` | Display; use a semantic token such as `var(--mj-brand-primary)` for `Color` |
+| `BaseStepType` | One of `FLOW_STEP_PRESET_BASE_TYPES`: `Action`, `Sub-Agent`, `Prompt`, `Human`, `External`, `Wait`, `ForEach`, `While` (never `Decision` or `Custom`) |
+| `DefaultStepName` | Step name; defaults to `Label` |
+| `DefaultConfiguration` | Overlaid on the base type's defaults; the step also records `domainPreset: <Key>` |
+| `Sequence` | Order within the domain |
+
+A `Wait` preset sets exactly one of `durationSeconds` (a finite number greater than zero) or `until` (a real
+ISO-8601 moment or `'payload.<path>'`); `duration` is refused because the compiler ignores it.
+`ValidateFlowStepDomainPreset` enforces this. `FlowStepDomainPresetRegistry.Instance` merges ClassFactory
+providers (`@RegisterClass(FlowStepDomainPresetProvider, '<key>')`) with imperative `Register(preset)` calls —
+an imperative registration overrides a provider preset with the same key — and re-validates on every read.
+A step whose preset is later unregistered renders as its base type and keeps working.
+`FlowAgentEditorComponent.ApplyDomainPreset(step, preset)` is a protected hook for host-specific wiring.
+
+### Code examples
+
+Enroll subjects into the `Northstar Onboarding` Flow agent. The caller generates `batchID` once (for example
+with `randomUUID()`), stores it with the job that owns this send, and passes the **same** value — with the same
+`contactIDs` in the same order — on every retry, so a re-published chunk is answered `Duplicate` instead of
+being queued twice. The result is returned rather than thrown, so the batch identity is never lost after a
+partial publication:
+
+```typescript
+import { type IMetadataProvider, RunView, type UserInfo } from '@memberjunction/core';
+import type { MJAIAgentEntity } from '@memberjunction/core-entities';
+import { IsValidUUID } from '@memberjunction/global';
+import { WorkflowEnrollmentService, type EnrollAudienceResult } from '@memberjunction/task-graph';
+
+/** Keep the chunking stable across retries so every chunk keeps its de-duplication key. */
+const SUMMIT_ENROLL_CHUNK_SIZE = 500;
+
+export async function EnrollSummitAttendees(
+  batchID: string,
+  contactEntityID: string,
+  contactIDs: readonly string[],
+  registrationEntityID: string,
+  provider: IMetadataProvider,
+  contextUser: UserInfo,
+): Promise<EnrollAudienceResult> {
+  if (!IsValidUUID(batchID)) {
+    throw new Error(`batchID '${batchID}' must be a UUID; a non-UUID BatchID is replaced and loses idempotency`);
+  }
+  const agents = await RunView.FromMetadataProvider(provider).RunView<MJAIAgentEntity>(
+    { EntityName: 'MJ: AI Agents', ExtraFilter: `Name='Northstar Onboarding'`, ResultType: 'entity_object' },
+    contextUser,
+  );
+  if (!agents.Success || agents.Results.length === 0) {
+    throw new Error(agents.ErrorMessage ?? 'Flow agent "Northstar Onboarding" not found');
+  }
+
+  // On Success: false, persist result.BatchID (equal to batchID) and call again later with identical inputs.
+  // RejectedCount counts subjects; RejectedChunks lists the refused chunks.
+  return WorkflowEnrollmentService.Instance.EnrollAudience({
+    BatchID: batchID,
+    AgentID: agents.Results[0].ID,
+    SubjectEntityID: contactEntityID,
+    Subjects: contactIDs.map((id) => ({ RecordID: id })),
+    EnrollmentSource: 'API',
+    ReenrollmentKey: 'summit-2027',
+    ChunkSize: SUMMIT_ENROLL_CHUNK_SIZE,
+    Configuration: {
+      ReenrollmentPolicy: 'Cooldown',
+      CooldownHours: 24 * 30,
+      ContextInputs: { Event: 'Summit 2027' },
+      GoalExitRules: [
+        { EventType: 'Form Submit', SourceEntityID: registrationEntityID, ExitReason: 'Registered for Summit 2027' },
+      ],
+    },
+    Provider: provider,
+    ContextUser: contextUser,
+  });
+}
+```
+
+Run one list-delta pass and return the watermark to persist:
+
+```typescript
+import { type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { ListDeltaEnrollmentWatcher, type ListDeltaWatermark } from '@memberjunction/task-graph';
+
+export async function RunOnboardingListPass(
+  listID: string,
+  agentID: string,
+  previous: ListDeltaWatermark | null,
+  provider: IMetadataProvider,
+  contextUser: UserInfo,
+): Promise<ListDeltaWatermark | null> {
+  const result = await new ListDeltaEnrollmentWatcher().RunOnce({
+    ListID: listID,
+    AgentID: agentID,
+    Watermark: previous,
+    ReenrollmentKey: 'northstar-onboarding',
+    Configuration: { ReenrollmentPolicy: 'Once' },
+    Provider: provider,
+    ContextUser: contextUser,
+  });
+  if (!result.Success) {
+    // The watermark stops before the failed page, so persisting it and retrying later loses nothing.
+    console.warn(`List delta pass incomplete: ${result.ErrorMessage ?? 'unknown error'}`);
+  }
+  return result.Watermark;
+}
+```
+
+Read the funnel for one step. `null` means the caller cannot read `CurrentStepID`, so buckets are keyed by step
+name and a count by step ID cannot be given — it is not the same answer as `0`:
+
+```typescript
+import { type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
+import {
+  ResolveFunnelFieldAccess,
+  WorkflowEnrollmentService,
+  type WorkflowStepFunnelBucket,
+} from '@memberjunction/task-graph';
+
+export async function WaitingOnStep(
+  agentID: string,
+  stepID: string,
+  provider: IMetadataProvider,
+  contextUser: UserInfo,
+): Promise<number | null> {
+  const entity = provider.EntityByName('MJ: Workflow Enrollments');
+  if (!entity) {
+    throw new Error("Entity 'MJ: Workflow Enrollments' is not in metadata");
+  }
+  if (!ResolveFunnelFieldAccess(entity, contextUser).StepID) {
+    return null; // CurrentStepID is hidden from this user; buckets are keyed by step name instead
+  }
+  const funnel = await WorkflowEnrollmentService.Instance.GetStepFunnelCounts(agentID, provider, contextUser);
+  const bucket: WorkflowStepFunnelBucket | undefined = funnel.Steps.find(
+    (s) => s.CurrentStepID !== null && UUIDsEqual(s.CurrentStepID, stepID),
+  );
+  return bucket?.WaitingCount ?? 0; // no bucket: nobody is on that step
+}
+```
+
+Contribute marketing presets to the Flow editor palette:
+
+```typescript
+import { RegisterClass } from '@memberjunction/global';
+import { FlowStepDomainPresetProvider, type FlowStepDomainPreset } from '@memberjunction/ng-flow-editor';
+
+@RegisterClass(FlowStepDomainPresetProvider, 'Northstar Marketing')
+export class NorthstarMarketingPresets extends FlowStepDomainPresetProvider {
+  public GetPresets(): FlowStepDomainPreset[] {
+    return [
+      {
+        Key: 'northstar.wait-three-days',
+        Domain: 'Marketing',
+        Label: 'Wait 3 Days',
+        Icon: 'fa-hourglass-half',
+        Color: 'var(--mj-brand-primary)',
+        BaseStepType: 'Wait',
+        DefaultConfiguration: { durationSeconds: 3 * 24 * 60 * 60 },
+        Sequence: 10,
+      },
+      {
+        Key: 'northstar.wait-for-reply',
+        Domain: 'Marketing',
+        Label: 'Wait for Reply',
+        Icon: 'fa-reply',
+        Color: 'var(--mj-brand-primary)',
+        BaseStepType: 'External',
+        DefaultConfiguration: { domain: 'email-reply' },
+        Sequence: 20,
+      },
+    ];
+  }
+}
+```
+
+### Host wiring
+
+MJAPI calls `StartWorkflowEnrollmentLifecycle(providerFactory, user, { RunReconciler, DispatcherSupported })` on
+**every** node, including API-only replicas and PostgreSQL hosts: it registers the WorkQueue publisher bridge (so
+`EnrollAudience` can publish), the `workflow.enroll` handler and the goal-exit listener; background-worker nodes
+also run the reconciler. Everything registers with `ShutdownRegistry`. `StopWorkflowEnrollmentLifecycle()` stops
+and drains it. The `workflow.enroll` topic and its `workflow.enroll-worker` subscription ship as WorkQueue
+metadata; the WorkQueue must be enabled on nodes that process enrollments.
 
 ---
 

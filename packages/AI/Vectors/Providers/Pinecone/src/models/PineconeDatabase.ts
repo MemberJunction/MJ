@@ -306,7 +306,22 @@ export class PineconeDatabase extends VectorDBBase {
     public async GetRecords(params: BaseRequestParams): Promise<BaseResponse> {
         try{
             const index: Index = this.GetIndex(params).data;
-            const fetchResult: FetchResponse = await index.fetch(params.data);
+            const dataObj = !Array.isArray(params.data) && params.data && typeof params.data === 'object'
+                ? (params.data as Record<string, unknown>)
+                : undefined;
+            const dataProviderConfig = dataObj?.['providerConfig'] as Record<string, unknown> | undefined;
+            const rawNamespace =
+                params.providerConfig?.['namespace'] ??
+                dataProviderConfig?.['namespace'] ??
+                dataObj?.['namespace'];
+            const namespace = typeof rawNamespace === 'string' && rawNamespace.length > 0
+                ? rawNamespace
+                : undefined;
+            const target = namespace ? this.inNamespace(index, namespace) : index;
+            const fetchInput = dataObj && Array.isArray(dataObj['ids'])
+                ? (dataObj['ids'] as string[])
+                : params.data;
+            const fetchResult: FetchResponse = await target.fetch(fetchInput);
             return this.wrapSuccessResponse(fetchResult);
         }
         catch(ex){

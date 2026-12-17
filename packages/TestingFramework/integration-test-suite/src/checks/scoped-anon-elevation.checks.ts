@@ -550,16 +550,23 @@ export const ScopedAnonElevationChecks: NamedCheck[] = [
             const sys = systemUser();
             const anonymousUser = findMagicLinkAnonymousUser();
             const claimedRole = findRoleByName(VISITOR_CLAIMED_ROLE);
+            const widgetGuestRole = findRoleByName('Widget Guest');
             if (!sys || !anonymousUser || !claimedRole) {
                 SkipCheck('needs a system user, the magic-link Anonymous user '
                     + `(${MAGIC_LINK_ANONYMOUS_EMAIL}) and the '${VISITOR_CLAIMED_ROLE}' role.`);
             }
-            const owner = makeScopedAnonPrincipal(anonymousUser, [claimedRole]);
+            // UI: Accessible Conversations deliberately excludes anonymous@magic-link.local from
+            // UserID-based reads so anonymous sessions cannot read each other's conversations; a
+            // scoped anonymous visitor accesses its own session conversation via Widget Guest's
+            // ExternalID = '{{ScopeResourceID}}' predicate.
+            const ownerRoles = widgetGuestRole ? [claimedRole, widgetGuestRole] : [claimedRole];
+            const owner = makeScopedAnonPrincipal(anonymousUser, ownerRoles);
             const md = new Metadata(); // global-provider-ok: integration test script — single-provider process by design
             const conversation = await md.GetEntityObject<MJConversationEntity>('MJ: Conversations', owner);
             conversation.NewRecord();
             conversation.Name = 'scoped-anon-elevation.SA6 fixture';
             conversation.UserID = owner.ID;
+            conversation.ExternalID = SCOPE_RESOURCE_ID;
             let conversationID: string | undefined;
             const detailIDs: string[] = [];
             try {

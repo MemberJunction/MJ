@@ -7,9 +7,18 @@
   }
 
   @if (!IsLoading) {
-    <div class="config-layout">
+    <mj-split-pane
+      class="config-layout"
+      Direction="horizontal"
+      PrimaryPane="first"
+      [PrimarySize]="ListPanelWidth"
+      [DefaultSize]="360"
+      [MinSize]="260"
+      [MaxSize]="560"
+      AriaLabel="Resize archive configurations list panel"
+      (ResizeEnd)="OnListPanelResizeEnd($event)">
       <!-- Left panel: Config list -->
-      <div class="config-list-panel">
+      <div paneFirst class="config-list-panel">
         <div class="config-list-header">
           <h2>Archive Configurations</h2>
           <button class="btn btn-primary btn-sm" (click)="AddConfiguration()">
@@ -59,7 +68,7 @@
       </div>
 
       <!-- Right panel: Detail -->
-      <div class="config-detail-panel">
+      <div paneSecond class="config-detail-panel">
         @if (!SelectedConfig) {
           <mj-empty-state class="config-detail-placeholder"
             Icon="fa-solid fa-hand-pointer"
@@ -332,6 +341,6 @@
           }
         }
       </div>
-    </div>
+    </mj-split-pane>
   }
 </div>

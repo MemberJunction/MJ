@@ -64,6 +64,7 @@ const SIZE_MAP: Record<MjDialogSize, string> = {
           tabindex="-1"
           [attr.aria-labelledby]="Title ? 'mj-dialog-title-' + dialogId : null"
           [attr.aria-label]="Title ? null : (AriaLabel || null)"
+          [attr.aria-describedby]="AriaDescribedBy || null"
           [style.width]="resolvedWidth"
           [style.height]="resolvedHeight"
           [style.max-width]="'90vw'"
@@ -191,6 +192,13 @@ export class MJDialogComponent implements OnDestroy {
    * A set Title keeps `aria-labelledby` and does not also set `aria-label`.
    */
   @Input() AriaLabel: string | null = null;
+
+  /**
+   * Space-separated element ID(s) referenced by `aria-describedby` on the dialog container.
+   * Especially useful for `alertdialog` modals so screen readers announce the alert message
+   * even when initial focus lands on an input or checkbox inside the body.
+   */
+  @Input() AriaDescribedBy: string | null = null;
 
   @Output() Close = new EventEmitter<void>();
 

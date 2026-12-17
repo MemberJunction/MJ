@@ -1,7 +1,7 @@
-import { Component, OnInit, OnDestroy, ChangeDetectionStrategy, inject } from '@angular/core';
+import { Component, OnInit, OnDestroy, ChangeDetectionStrategy, inject, ViewChild } from '@angular/core';
 import { Subject, debounceTime, takeUntil } from 'rxjs';
-import { IndexByUUID, RegisterClass, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
-import { BaseFormComponent } from '@memberjunction/ng-base-forms';
+import { IndexByUUID, RegisterClass, RegisterClassEx, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
+import { BaseFormComponent, BaseFormPolicy, FormChromeContext, FormChromeSpec, MjRecordFormContainerComponent } from '@memberjunction/ng-base-forms';
 import { SharedService } from '@memberjunction/ng-shared';
 import { MJListFormComponent } from '../../generated/Entities/MJList/mjlist.form.component';
 import { MJListEntity, MJListDetailEntity, MJListCategoryEntity, MJUserViewEntityExtended } from '@memberjunction/core-entities';
@@ -61,6 +61,8 @@ export interface AddableRecord {
 export class MJListFormComponentExtended extends MJListFormComponent implements OnInit, OnDestroy {
     private sharedService = inject(SharedService);
     private confirmService = inject(MJConfirmService);
+
+    @ViewChild('formContainer') private formContainer?: MjRecordFormContainerComponent;
 
     public override record!: MJListEntity;
 
@@ -737,11 +739,20 @@ export class MJListFormComponentExtended extends MJListFormComponent implements 
         if (item) this.SetActiveSection(item.id);
     }
 
+    /** Keeps `ActiveSection` synchronized when the container left-nav rail activates a section. */
+    public OnContainerSectionActivated(key: string): void {
+        const navItem = this.NavItems.find(n => n.id === key);
+        if (!navItem || navItem.disabled || this.ActiveSection === navItem.id) return;
+        this.ActiveSection = navItem.id;
+        this.cdr.markForCheck();
+    }
+
     public SetActiveSection(section: ListSection): void {
         const navItem = this.NavItems.find(n => n.id === section);
         if (navItem?.disabled) return;
 
         this.ActiveSection = section;
+        this.formContainer?.OnChromeGroupActivate(section);
         this.cdr.detectChanges();
     }
 
@@ -1531,4 +1542,31 @@ export class MJListFormComponentExtended extends MJListFormComponent implements 
     public closeAuditLogDialog(): void {
       return this.CloseAuditLogDialog();
     }
+}
+
+const LIST_SECTION_ORDER: ReadonlyArray<ListSection> = ['overview', 'items', 'refresh', 'sharing', 'activity', 'settings'];
+
+/**
+ * Form chrome policy for `MJ: Lists` enforcing the standard left-nav layout
+ * with the six list exploration sections ordered first.
+ */
+@RegisterClassEx(BaseFormPolicy, { key: 'MJ: Lists', metadata: { entity: 'MJ: Lists' } })
+export class MJListFormPolicy extends BaseFormPolicy {
+    public override DecorateChrome(spec: FormChromeSpec, _ctx: FormChromeContext): FormChromeSpec {
+        const rank = new Map<string, number>(LIST_SECTION_ORDER.map((k, idx) => [k, idx]));
+        const ordered = [...spec.Groups]
+            .sort((a, b) => (rank.get(a.Key) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.Key) ?? Number.MAX_SAFE_INTEGER))
+            .map(group => (group.Key === 'overview' ? { ...group, IsLead: true } : group));
+        return {
+            ...spec,
+            Layout: 'left-nav',
+            Groups: ordered,
+        };
+    }
+}
+
+/** Tree-shaking guard so `MJListFormComponentExtended` and `MJListFormPolicy` register with the ClassFactory. */
+export function LoadMJListFormComponentExtended(): void {
+    void MJListFormComponentExtended;
+    void MJListFormPolicy;
 }

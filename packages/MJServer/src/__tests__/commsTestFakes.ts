@@ -1,5 +1,5 @@
 /**
- * Shared test doubles for the Communications V2 unit tests (`Comms*.test.ts`).
+ * Shared test doubles for the Communications unit tests (`Comms*.test.ts`).
  *
  * Every double here has a failure mode that matches how the real system fails:
  *   - `RunView` never throws: it returns `{ Success: false, ErrorMessage }`.

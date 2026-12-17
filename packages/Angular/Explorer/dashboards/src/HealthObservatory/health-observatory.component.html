@@ -6,21 +6,29 @@
     >
         <div meta class="observatory-header-meta">
             @if (HealthReport) {
-                <div class="status-hero-pill" [class]="'status-' + HealthReport.overallStatus.toLowerCase()">
-                    <span class="status-pulse-dot"></span>
-                    <span class="status-label">{{ HealthReport.overallStatus }}</span>
-                </div>
+                <mj-badge
+                    class="status-hero-pill"
+                    [class.status-green]="HealthReport.overallStatus === 'GREEN'"
+                    [class.status-yellow]="HealthReport.overallStatus === 'YELLOW'"
+                    [class.status-red]="HealthReport.overallStatus === 'RED'"
+                    [Tone]="HealthReport.overallStatus === 'GREEN' ? 'success' : (HealthReport.overallStatus === 'RED' ? 'error' : 'warning')"
+                    Variant="subtle"
+                    Size="sm"
+                    Pill
+                    Dot>
+                    {{ HealthReport.overallStatus }}
+                </mj-badge>
                 <mj-stat-badge
                     [Count]="HealthReport.summaryCounts.green"
                     [Total]="HealthReport.signals.length"
                     Label="probes passed"
                 />
-                <span class="duration-badge">
+                <mj-badge class="duration-badge" Tone="neutral" Variant="outline" Size="sm" Pill>
                     <i class="fa-solid fa-stopwatch"></i>
                     {{ HealthReport.totalDurationMs.toFixed(1) }}ms
-                </span>
+                </mj-badge>
             } @else {
-                <span class="status-loading-pill">Evaluating health...</span>
+                <mj-badge class="status-loading-pill" Tone="info" Variant="subtle" Size="sm" Pill>Evaluating health...</mj-badge>
             }
         </div>
 
@@ -188,9 +196,9 @@
         <!-- TAB 1: HEALTH PROBES & LIVE ROLLBACK CRUD VERIFIER -->
         <!-- ================================================================= -->
         @if (ActiveTab === 'probes') {
-            <section class="observatory-section">
+            <mj-surface class="observatory-section" Level="base" Padding="md" Radius="surface">
                 <!-- Live CRUD Rollback Verifier Panel -->
-                <div class="crud-verifier-card">
+                <mj-card class="crud-verifier-card" Level="elevated" Elevation="sm" Padding="md" Gap="sm">
                     <div class="card-header-row">
                         <div class="card-title">
                             <i class="fa-solid fa-vial-circle-check"></i>
@@ -198,15 +206,15 @@
                         </div>
                         <div class="card-badges">
                             @if (LiveCrudExecutionSuccess === true) {
-                                <span class="badge badge-success">
+                                <mj-badge class="badge badge-success" Tone="success" Variant="subtle" Size="sm" Pill>
                                     <i class="fa-solid fa-check"></i>
                                     Zero-Residue Rollback Verified ({{ LiveCrudDurationMs }}ms)
-                                </span>
+                                </mj-badge>
                             } @else if (LiveCrudExecutionSuccess === false) {
-                                <span class="badge badge-error">
+                                <mj-badge class="badge badge-error" Tone="error" Variant="subtle" Size="sm" Pill>
                                     <i class="fa-solid fa-xmark"></i>
                                     Verification Failed
-                                </span>
+                                </mj-badge>
                             }
                         </div>
                     </div>
@@ -242,20 +250,27 @@
                             <span>{{ LiveTestError }}</span>
                         </div>
                     }
-                </div>
+                </mj-card>
 
                 <!-- 7-Probe Live Signal Matrix -->
                 <div class="section-title-row">
                     <h3>Registered Live Probes Matrix</h3>
-                    <span class="count-tag">{{ HealthReport?.signals?.length ?? 0 }} Registered</span>
+                    <mj-badge class="count-tag" Tone="neutral" Variant="outline" Size="xs" Pill>{{ HealthReport?.signals?.length ?? 0 }} Registered</mj-badge>
                 </div>
 
                 <div class="probes-grid">
                     @for (signal of HealthReport?.signals ?? []; track signal.code) {
-                        <div
+                        <mj-card
                             class="probe-card"
-                            [class]="'probe-' + signal.status.toLowerCase()"
-                            [class.selected]="SelectedProbeCode === signal.code"
+                            Level="elevated"
+                            Elevation="sm"
+                            Padding="md"
+                            Gap="sm"
+                            [Tone]="signal.status === 'GREEN' ? 'success' : (signal.status === 'RED' ? 'error' : 'warning')"
+                            [class.probe-green]="signal.status === 'GREEN'"
+                            [class.probe-yellow]="signal.status === 'YELLOW'"
+                            [class.probe-red]="signal.status === 'RED'"
+                            [Selected]="SelectedProbeCode === signal.code"
                         >
                             <div class="probe-header" (click)="SelectProbe(signal.code)">
                                 <div class="probe-status-indicator">
@@ -263,8 +278,8 @@
                                     <span class="probe-title">{{ signal.title }}</span>
                                 </div>
                                 <div class="probe-meta-badges">
-                                    <span class="tag-badge layer-tag">{{ signal.layer }}</span>
-                                    <span class="tag-badge duration-tag">{{ signal.durationMs.toFixed(1) }}ms</span>
+                                    <mj-badge class="tag-badge layer-tag" Tone="info" Variant="subtle" Size="xs" Pill>{{ signal.layer }}</mj-badge>
+                                    <mj-badge class="tag-badge duration-tag" Tone="neutral" Variant="outline" Size="xs" Pill>{{ signal.durationMs.toFixed(1) }}ms</mj-badge>
                                 </div>
                             </div>
 
@@ -332,24 +347,24 @@
                                     }
                                 </div>
                             }
-                        </div>
+                        </mj-card>
                     }
                 </div>
-            </section>
+            </mj-surface>
         }
 
         <!-- ================================================================= -->
         <!-- TAB 2: INSTANCE TELEMETRY & AI TOKEN VELOCITY -->
         <!-- ================================================================= -->
         @if (ActiveTab === 'telemetry') {
-            <section class="observatory-section">
+            <mj-surface class="observatory-section" Level="base" Padding="md" Radius="surface">
                 <!-- KPI Grid -->
                 <div class="telemetry-kpi-grid">
                     @for (agg of CategoryAggregates; track agg.category) {
-                        <div class="kpi-card">
+                        <mj-card class="kpi-card" Level="elevated" Elevation="sm" Padding="md" Gap="sm">
                             <div class="kpi-header">
                                 <span class="kpi-category">{{ agg.category }}</span>
-                                <span class="kpi-count">{{ agg.eventCount }} events</span>
+                                <mj-badge class="kpi-count" Tone="neutral" Variant="subtle" Size="xs" Pill>{{ agg.eventCount }} events</mj-badge>
                             </div>
                             <div class="kpi-metrics-row">
                                 <div class="metric-item">
@@ -376,7 +391,7 @@
                                     <span>Tokens: {{ agg.totalInputTokens.toLocaleString() }} in / {{ agg.totalOutputTokens.toLocaleString() }} out</span>
                                 </div>
                             }
-                        </div>
+                        </mj-card>
                     }
                 </div>
 
@@ -507,15 +522,15 @@
                         </table>
                     </div>
                 </div>
-            </section>
+            </mj-surface>
         }
 
         <!-- ================================================================= -->
         <!-- TAB 3: OPENTELEMETRY SPINE STATUS -->
         <!-- ================================================================= -->
         @if (ActiveTab === 'otel') {
-            <section class="observatory-section">
-                <div class="otel-panel-card">
+            <mj-surface class="observatory-section" Level="base" Padding="md" Radius="surface">
+                <mj-card class="otel-panel-card" Level="elevated" Elevation="sm" Padding="md" Gap="sm">
                     <div class="card-header-row">
                         <div class="card-title">
                             <i class="fa-solid fa-satellite-dish"></i>
@@ -523,15 +538,13 @@
                         </div>
                         <div class="card-badges">
                             @if (OtelStatus?.enabled) {
-                                <span class="badge badge-success">
-                                    <i class="fa-solid fa-circle-dot"></i>
+                                <mj-badge class="badge badge-success" Tone="success" Variant="subtle" Size="sm" Pill Dot>
                                     Spine Active
-                                </span>
+                                </mj-badge>
                             } @else {
-                                <span class="badge badge-warning">
-                                    <i class="fa-solid fa-circle-pause"></i>
+                                <mj-badge class="badge badge-warning" Tone="warning" Variant="subtle" Size="sm" Pill Dot>
                                     Spine Disabled (Local Ring Buffer Active)
-                                </span>
+                                </mj-badge>
                             }
                         </div>
                     </div>
@@ -569,16 +582,16 @@
                             <code>{{ OtelStatus?.otlpEndpoint || 'Not configured (using in-process memory ring-buffer)' }}</code>
                         </div>
                     </div>
-                </div>
-            </section>
+                </mj-card>
+            </mj-surface>
         }
 
         <!-- ================================================================= -->
         <!-- TAB 4: ZERO-TRUST SHARE LAYER PREVIEW -->
         <!-- ================================================================= -->
         @if (ActiveTab === 'share-layer') {
-            <section class="observatory-section">
-                <div class="share-layer-card">
+            <mj-surface class="observatory-section" Level="base" Padding="md" Radius="surface">
+                <mj-card class="share-layer-card" Level="elevated" Elevation="sm" Padding="md" Gap="sm">
                     <div class="card-header-row">
                         <div class="card-title">
                             <i class="fa-solid fa-shield-cat"></i>
@@ -586,10 +599,9 @@
                         </div>
                         <div class="card-badges">
                             @if (SharePreview?.allowlistCompliant) {
-                                <span class="badge badge-success">
-                                    <i class="fa-solid fa-circle-check"></i>
+                                <mj-badge class="badge badge-success" Tone="success" Variant="subtle" Size="sm" Pill Dot>
                                     TelemetrySchemaDsl 100% Compliant
-                                </span>
+                                </mj-badge>
                             }
                         </div>
                     </div>
@@ -644,8 +656,8 @@
                         }
                         <pre class="payload-code-block">{{ SharePreview?.payloadJson }}</pre>
                     </div>
-                </div>
-            </section>
+                </mj-card>
+            </mj-surface>
         }
     </mj-page-body>
 </mj-page-layout>

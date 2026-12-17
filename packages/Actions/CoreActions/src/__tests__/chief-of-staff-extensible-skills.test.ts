@@ -31,6 +31,7 @@ import {
     ListAvailableRhythmsAction,
     ManageAgentSuggestionsAction,
 } from '../custom/ai/chief-of-staff-rhythms-suggestions.action';
+import { ManageMyEmailInboxAction } from '../custom/ai/user-scoped-communication.action';
 import {
     GetAgentChannelAction,
     OpenAgentChannelAction,
@@ -1315,5 +1316,187 @@ describe('Chief of Staff Extensible Skills — Typed Core Actions, Rhythms, Sugg
         expect(icBriefingRes.Success).toBe(true);
         const icPayload = JSON.parse(icBriefingRes.Message!) as { Team?: { DirectReportCount: number } };
         expect('Team' in icPayload).toBe(false);
+    });
+
+    it('ScheduleNextAgentWakeAction and EnableAgentRhythmAction resolve derived user-instance Pepper when AgentName="Chief of Staff" and verify instance-scoped approval without allowing sibling bypass', async () => {
+        await AIEngine.Instance.Config(false, alice);
+        const pepperAgent = {
+            ID: 'pepper-instance-id',
+            Name: 'Pepper',
+            BaseAgentID: cosAgent.ID,
+            OwnerUserID: alice.ID,
+        };
+        const catoAgent = {
+            ID: 'cato-instance-id',
+            Name: 'Cato',
+            BaseAgentID: cosAgent.ID,
+            OwnerUserID: alice.ID,
+        };
+        AIEngine.Instance.Agents.push(
+            pepperAgent as unknown as MJAIAgentEntityExtended,
+            catoAgent as unknown as MJAIAgentEntityExtended
+        );
+
+        const template = {
+            ID: 'tpl-pepper-1',
+            AgentID: cosAgent.ID,
+            WorkstreamKey: 'pepper-morning-brief',
+            Name: 'Pepper Morning Brief',
+            Description: 'Daily morning check-in',
+            Status: 'Active',
+            ScheduleMode: 'Recurring',
+            DefaultCronExpression: '0 8 * * 1-5',
+            InitialMessage: 'Morning summary',
+        } as MJAIAgentRhythmTemplateEntity;
+
+        const pepperApprovedReq = {
+            ID: 'req-pepper-approved',
+            AgentID: pepperAgent.ID,
+            RequestForUserID: alice.ID,
+            Status: 'Approved',
+        };
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async (p: { EntityName: string; ExtraFilter?: string }) => {
+                if (p.EntityName === 'MJ: AI Agent Rhythm Templates') {
+                    return { Success: true, Results: [template] };
+                }
+                if (p.EntityName === 'MJ: AI Agent Requests') {
+                    // Simulate DB SQL filtering strictly honoring AgentID IN (...)
+                    const filter = p.ExtraFilter ?? '';
+                    const matchesId = filter.includes(pepperApprovedReq.ID);
+                    const matchesUser = filter.includes(alice.ID);
+                    const matchesAgent = filter.includes(pepperAgent.ID);
+                    return {
+                        Success: true,
+                        Results: matchesId && matchesUser && matchesAgent ? [pepperApprovedReq] : [],
+                    };
+                }
+                if (p.EntityName === 'MJ: AI Agent User Policies') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'pol-alice-pepper',
+                                AgentID: pepperAgent.ID,
+                                UserID: alice.ID,
+                                Status: 'Active',
+                                AllowInterAgentCoordination: true,
+                                EmailChannelMode: 'DraftOnly',
+                                Agent: 'Pepper',
+                            },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as Partial<RunView> as RunView);
+
+        const routineStub = {
+            ID: 'routine-pepper-1',
+            NewRecord: vi.fn(),
+            Save: vi.fn().mockResolvedValue(true),
+            WakeConfigurationObject: null,
+        } as Partial<MJUserRoutineEntity> as MJUserRoutineEntity;
+        const md = {
+            GetEntityObject: vi.fn().mockResolvedValue(routineStub),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        // 1. Pepper passes AgentName="Chief of Staff" (its prototype) + approval created against Pepper.ID -> SUCCEEDS and sets TargetID = Pepper.ID
+        const wakeRes = await callAction(new ScheduleNextAgentWakeAction() as never, {
+            Action: {} as RunActionParams['Action'],
+            ContextUser: alice,
+            Context: { AgentID: pepperAgent.ID },
+            Provider: md,
+            Filters: [],
+            Params: [
+                { Name: 'AgentName', Type: 'Input', Value: 'Chief of Staff' },
+                { Name: 'WorkstreamKey', Type: 'Input', Value: 'pepper-morning-brief' },
+                { Name: 'ScheduleMode', Type: 'Input', Value: 'Recurring' },
+                { Name: 'CronExpression', Type: 'Input', Value: '0 8 * * 1-5' },
+                { Name: 'WakeReason', Type: 'Input', Value: 'Morning briefing' },
+                { Name: 'ConfirmedApprovalRequestID', Type: 'Input', Value: pepperApprovedReq.ID },
+            ],
+        });
+        expect(wakeRes.Success).toBe(true);
+        expect(routineStub.TargetID).toBe(pepperAgent.ID);
+
+        // 2. Sibling Cato trying to consume Pepper's approval MUST still be denied!
+        const siblingRes = await callAction(new EnableAgentRhythmAction() as never, {
+            Action: {} as RunActionParams['Action'],
+            ContextUser: alice,
+            Context: { AgentID: catoAgent.ID },
+            Provider: md,
+            Filters: [],
+            Params: [
+                { Name: 'WorkstreamKey', Type: 'Input', Value: 'pepper-morning-brief' },
+                { Name: 'ConfirmedApprovalRequestID', Type: 'Input', Value: pepperApprovedReq.ID },
+            ],
+        });
+        expect(siblingRes.Success).toBe(false);
+        expect(siblingRes.ResultCode).toBe('APPROVAL_REQUIRED');
+
+        // 3. Unrelated executing agent passing AgentName="Chief of Staff" or AgentID=cosAgent.ID is REFUSED with PERMISSION_DENIED (no cross-agent fallback/spoofing)
+        const unrelatedAgent = {
+            ID: 'unrelated-agent-x',
+            Name: 'Marketing Helper',
+            BaseAgentID: null,
+            OwnerUserID: alice.ID,
+        };
+        vi.spyOn(AIEngine.Instance, 'Agents', 'get').mockReturnValue([
+            cosAgent,
+            pepperAgent,
+            catoAgent,
+            unrelatedAgent,
+        ] as unknown as MJAIAgentEntityExtended[]);
+
+        const spoofWakeRes = await callAction(new ScheduleNextAgentWakeAction() as never, {
+            Action: {} as RunActionParams['Action'],
+            ContextUser: alice,
+            Context: { AgentID: unrelatedAgent.ID },
+            Provider: md,
+            Filters: [],
+            Params: [
+                { Name: 'AgentName', Type: 'Input', Value: 'Chief of Staff' },
+                { Name: 'WorkstreamKey', Type: 'Input', Value: 'pepper-morning-brief' },
+                { Name: 'ScheduleMode', Type: 'Input', Value: 'Recurring' },
+                { Name: 'CronExpression', Type: 'Input', Value: '0 8 * * 1-5' },
+                { Name: 'ConfirmedApprovalRequestID', Type: 'Input', Value: pepperApprovedReq.ID },
+            ],
+        });
+        expect(spoofWakeRes.Success).toBe(false);
+        expect(spoofWakeRes.ResultCode).toBe('PERMISSION_DENIED');
+
+        const spoofRhythmRes = await callAction(new EnableAgentRhythmAction() as never, {
+            Action: {} as RunActionParams['Action'],
+            ContextUser: alice,
+            Context: { AgentID: unrelatedAgent.ID },
+            Provider: md,
+            Filters: [],
+            Params: [
+                { Name: 'AgentID', Type: 'Input', Value: cosAgent.ID },
+                { Name: 'WorkstreamKey', Type: 'Input', Value: 'pepper-morning-brief' },
+                { Name: 'ConfirmedApprovalRequestID', Type: 'Input', Value: pepperApprovedReq.ID },
+            ],
+        });
+        expect(spoofRhythmRes.Success).toBe(false);
+        expect(spoofRhythmRes.ResultCode).toBe('PERMISSION_DENIED');
+
+        const spoofEmailRes = await callAction(new ManageMyEmailInboxAction() as never, {
+            Action: {} as RunActionParams['Action'],
+            ContextUser: alice,
+            Context: { AgentID: unrelatedAgent.ID },
+            Provider: md,
+            Filters: [],
+            Params: [
+                { Name: 'AgentName', Type: 'Input', Value: 'Chief of Staff' },
+                { Name: 'Operation', Type: 'Input', Value: 'Send' },
+                { Name: 'To', Type: 'Input', Value: 'exec@example.com' },
+                { Name: 'Subject', Type: 'Input', Value: 'Spoof attempt' },
+                { Name: 'Body', Type: 'Input', Value: 'Blocked' },
+            ],
+        });
+        expect(spoofEmailRes.Success).toBe(false);
+        expect(spoofEmailRes.ResultCode).toBe('PERMISSION_DENIED');
     });
 });
