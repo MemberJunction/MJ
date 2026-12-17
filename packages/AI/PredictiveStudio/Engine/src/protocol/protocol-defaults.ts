@@ -11,6 +11,7 @@ import {
   PredictionUnit,
   type HoldoutSplit,
   type PredictionUnitSpec,
+  type UnitResolutionCounts,
 } from '@memberjunction/predictive-studio-core';
 import { PredictionUnitRowReader, type UnitReadDeps } from '../prediction-unit/unit-row-reader';
 
@@ -65,7 +66,48 @@ export class ProtocolDefaults {
     const read = await new PredictionUnitRowReader().Read(unit, { ...deps, Read: { mode: 'complete' } });
     if (read.Status !== 'read') throw new Error(`Prediction Unit "${unit.name}" rows could not be read to choose the holdout cutoff: ${JSON.stringify(read.Refusal)}`);
     // An empty read would reach the cutoff as "YearCutoff needs at least one date" (A7b W3, D6-T14b-13), which names nothing to repair.
-    if (read.Rows.length === 0) throw new Error(`Prediction Unit "${unit.name}" has no resolved row on ${PredictionUnit.UnitRowEntityName(unit.rows)}: that entity holds no row whose outcome is known. Target the entity that holds the rows the request is about.`);
-    return ProtocolDefaults.DateCarvedHoldout(read.Rows.map((r) => r.DecisionDate.toISOString().slice(0, 10)));
+    if (read.Rows.length === 0) throw new Error(ProtocolDefaults.NoResolvedRowProblem(unit, read.Counts));
+    const days = read.Rows.map((r) => r.DecisionDate.toISOString().slice(0, 10));
+    try {
+      return ProtocolDefaults.DateCarvedHoldout(days);
+    } catch (e) {
+      if (!(e instanceof RangeError)) throw e;
+      throw new Error(ProtocolDefaults.OneYearProblem(unit, days));
+    }
+  }
+
+  /**
+   * Why a unit resolved no row, worded as the fix. Rows were read but every one was excluded: the exclusions are named
+   * with their counts, since retargeting the entity does not repair a window that has not closed by the cutoff (the
+   * MoreCheese M1 rebuild switched entity on the old wording). No row was read: the entity holds none to predict.
+   */
+  public static NoResolvedRowProblem(unit: PredictionUnitSpec, counts: UnitResolutionCounts): string {
+    const entity = PredictionUnit.UnitRowEntityName(unit.rows);
+    const head = `Prediction Unit "${unit.name}" has no resolved row on ${entity}`;
+    if (counts.rowsRead === 0) return `${head}: that entity holds no row whose outcome is known. Target the entity that holds the rows the request is about.`;
+    const excluded = [
+      counts.censoredRowsExcluded > 0 ? `${counts.censoredRowsExcluded} censored (the outcome window had not closed by the cutoff ${counts.dataCutoff})` : null,
+      counts.labelKnownRowsExcluded > 0 ? `${counts.labelKnownRowsExcluded} with the outcome already known at the decision date` : null,
+      (counts.gapOutcomeRowsExcluded || 0) > 0 ? `${counts.gapOutcomeRowsExcluded} with the outcome inside the label gap` : null,
+      counts.emptyLabelRowsExcluded > 0 ? `${counts.emptyLabelRowsExcluded} with an empty label` : null,
+    ].filter((x): x is string => x !== null);
+    if (excluded.length === 0) return `${head}: none of the ${counts.rowsRead} rows read matches the unit's row filter. Widen or remove TargetDefinition.Unit.Filter.`;
+    return `${head}: all ${counts.rowsRead} rows read were excluded — ${excluded.join(', ')}. ` +
+      'Keep the entity; move the decision date earlier, shorten the label window or move the censoring cutoff later so outcomes close before it, ' +
+      'or omit DecisionDateColumn, LabelWindowDays and Censoring to predict the stored outcome column as it stands.';
+  }
+
+  /**
+   * Why a date-carved holdout cannot be cut on the unit's decision dates, worded as the fix: the year cutoff needs
+   * resolved rows dated before the 1 January it cuts at, and these all fall in the last year (one day, at the extreme).
+   */
+  public static OneYearProblem(unit: PredictionUnitSpec, days: readonly string[]): string {
+    const sorted = [...days].sort();
+    const first = sorted[0] || '';
+    const last = sorted[sorted.length - 1] || '';
+    const span = first === last ? `on ${first}` : `between ${first} and ${last}`;
+    return `Prediction Unit "${unit.name}" cannot carve an out-of-time holdout: all ${days.length} resolved rows are decided ${span}, ` +
+      'and the holdout cuts at 1 January, so no row would be left to train on. Name a decision-date column whose dates span more than one year, ' +
+      'or omit DecisionDateColumn, LabelWindowDays and Censoring to predict the stored outcome column as it stands.';
   }
 }

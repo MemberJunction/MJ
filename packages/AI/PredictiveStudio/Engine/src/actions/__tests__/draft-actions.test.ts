@@ -177,6 +177,38 @@ describe('Task 14c: a decision-date column empty on every row dates nothing: a w
   });
 });
 
+describe('M1 rebuild: a decision-date column holding one day on every row dates nothing', () => {
+  // MoreCheese M1 fix verification (conversation 198E09FF): ReferenceDate is 2026-06-20 on all 2,392 Member Renewal
+  // Signals rows; a windowed draft dated on it refused "The cutoff would leave no training rows", which names no repair.
+  const SNAPSHOT_WITH_DATE = { TaskType: VALID_PROPOSAL.TaskType, DecisionDateColumn: 'StartDate', Censoring: { rule: 'exclude-unresolved' as const, cutoff: { kind: 'now' as const } } };
+  const oneDay = vi.fn(async () => ({ Earliest: '2026-06-20', Latest: '2026-06-20' }));
+
+  it('windowless: drafted as a snapshot of the stored outcome', async () => {
+    const out = await DraftPredictionUnitAction.Draft(target(SNAPSHOT_WITH_DATE), { ...unitDeps(), Today: NOW, CountDatedRows: async () => 40, ReadDateRange: oneDay });
+    expect(oneDay).toHaveBeenCalledWith('Years', 'StartDate');
+    expect(out.Kind === 'refused' ? out.Refusal : out.Kind).toBe('draft');
+    expect(out.Kind === 'draft' ? out.Draft.UnitRows : null).toMatchObject({ decisionDate: { kind: 'fixed', date: '2026-11-27' } });
+  });
+
+  it('windowed: refused naming the one day and the snapshot repair', async () => {
+    const out = await DraftPredictionUnitAction.Draft(target(VALID_PROPOSAL), { ...unitDeps(), Today: NOW, ReadDateRange: oneDay });
+    expect(out.Kind).toBe('refused');
+    const refusal = out.Kind === 'refused' ? out.Refusal : null;
+    expect(refusal?.kind).toBe('draft-invalid');
+    const problems = refusal?.kind === 'draft-invalid' ? refusal.problems : [];
+    expect(problems[0]).toContain('StartDate holds the same date (2026-06-20) on every row of Years');
+    expect(problems[0]).toContain('Omit DecisionDateColumn, LabelWindowDays and Censoring');
+  });
+
+  it('dates that vary keep the decision date, windowed or not', async () => {
+    const varied = async () => ({ Earliest: '2024-01-01', Latest: '2026-01-01' });
+    const windowed = await DraftPredictionUnitAction.Draft(target(VALID_PROPOSAL), { ...unitDeps(), Today: NOW, ReadDateRange: varied });
+    expect(windowed.Kind === 'refused' ? windowed.Refusal : windowed.Kind).toBe('draft');
+    const snapshot = await DraftPredictionUnitAction.Draft(target({ ...SNAPSHOT_WITH_DATE, Censoring: VALID_PROPOSAL.Censoring }), { ...unitDeps(), Today: NOW, CountDatedRows: async () => 40, ReadDateRange: varied });
+    expect(snapshot.Kind === 'draft' ? snapshot.Draft.UnitRows : null).toMatchObject({ decisionDate: { kind: 'column', column: 'StartDate' } });
+  });
+});
+
 describe('A3 attack 6 (Action half): a valid draft previews development rows only', () => {
   it('returns the validated UnitDraft carrying the named censoring rule, with HoldoutRowsRead = 0', async () => {
     const out = await DraftPredictionUnitAction.Draft(target(VALID_PROPOSAL), unitDeps());
