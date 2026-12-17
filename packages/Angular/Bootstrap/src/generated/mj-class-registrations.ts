@@ -11,12 +11,13 @@
 
 /* eslint-disable @typescript-eslint/no-unused-vars */
 
-// @memberjunction/ai-realtime-client (10 classes)
+// @memberjunction/ai-realtime-client (11 classes)
 import {
     AssemblyAIRealtimeClient,
     AssemblyAIVoiceRealtimeClient,
     ElevenLabsRealtimeClient,
     ElevenRealtimeClient,
+    GeminiDuplexClient,
     GeminiEnterpriseRealtimeClient,
     GeminiRealtimeClient,
     HuggingFaceRealtimeClient,
@@ -1209,6 +1210,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     AssemblyAIVoiceRealtimeClient,
     ElevenLabsRealtimeClient,
     ElevenRealtimeClient,
+    GeminiDuplexClient,
     GeminiEnterpriseRealtimeClient,
     GeminiRealtimeClient,
     HuggingFaceRealtimeClient,
@@ -1404,11 +1406,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAPIKeyScopeEntity,
     MJAPIKeyUsageLogEntity,
     MJAPIScopeEntity,
-    MJAccessControlRuleEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAccessControlRuleEntity,
     MJAccessControlRuleEntityExtended,
     MJActionAuthorizationEntity,
     MJActionCategoryEntity,
@@ -1608,11 +1610,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJExplorerNavigationItemEntity,
     MJExternalDataSourceEntity,
     MJExternalDataSourceTypeEntity,
-    MJFeaturePipelineRederivationLeaseEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJFeaturePipelineRederivationLeaseEntity,
     MJFeaturePipelineTypeEntity,
     MJFeaturePipelineVersionEntity,
     MJFeatureValueCacheEntity,
@@ -1812,11 +1814,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJSearchScopeStorageAccountEntity,
     MJSearchScopeTestQueryEntity,
     MJSignatureAccountEntity,
-    MJSignatureProviderEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJSignatureProviderEntity,
     MJSignatureRequestDocumentEntity,
     MJSignatureRequestEntity,
     MJSignatureRequestLogEntity,
@@ -2016,11 +2018,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AgentGovernancePanel,
     AgentGuardrailsPayloadPanel,
     AgentKnowledgeMemoryPanel,
-    AgentOverviewPanel,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    AgentOverviewPanel,
     AgentPromptsPanel,
     AgentRealtimePanel,
     AgentRunsSessionsPanel,
@@ -2220,11 +2222,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MCPDashboardComponent,
     MCPResourceComponent,
     MappingWorkspaceComponent,
-    ModelManagementComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    ModelManagementComponent,
     NotetakerStudioResourceComponent,
     OverviewComponent,
     PSAgentDecisionLogPanel,
@@ -2318,7 +2320,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1077;
+export const CLASS_REGISTRATIONS_COUNT = 1078;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

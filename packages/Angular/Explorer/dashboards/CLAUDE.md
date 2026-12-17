@@ -144,7 +144,7 @@ These four AI surfaces (each a separate `BaseResourceComponent`, naturally mode-
 **Data Explorer** (entity grid + record detail + home)
 | Surface | Context Fields | Tools |
 |---------|---------------|-------|
-| Data Explorer | SelectedEntityName, ViewMode, ActiveViewId, FilterText, Total/FilteredRecordCount, SelectedRecordName, DetailPanelOpen, Home: HomeViewMode/EntitySearchText/VisibleEntityCount | OpenEntityData, FilterRecords, ClearRecordFilter, SetViewMode, SelectView, OpenRecord, CreateNewRecord, NavigateToRelated, SetSort, **CreateLiveSheetFromView** |
+| Data Explorer | SelectedEntityName, ViewMode, ActiveViewId, FilterText, Total/FilteredRecordCount, SelectedRecordName, DetailPanelOpen, VisibleSavedViews, PinnedViews, Home: HomeViewMode/EntitySearchText/VisibleEntityCount/SavedViewScope/SavedViewSearch | ListSavedViews, OpenSavedViewInExplorer, OpenEntityData, FilterRecords, ClearRecordFilter, SetViewMode, SelectView, OpenRecord, CreateNewRecord, NavigateToRelated, SetSort, **CreateLiveSheetFromView** |
 
 **Admin** (🔒 **read-only / navigational tools only — no mutations exposed to the agent**)
 | Surface | Context Fields | Tools (all read-only) |

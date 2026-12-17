@@ -1,4 +1,12 @@
 @if (ConnectionState$ | async; as state) {
+  @let sharePip = ScreenSharePip;
+  @let minimizedShare = sharePip?.Model?.PreviewMinimized ? sharePip : null;
+  @let control = TabControl.State$ | async;
+  @if ((Hidden || Ui.surfaceOnly) && !IsReviewing && control?.Enabled) {
+    <div class="tab-control-floating" data-mj-tab-control-exclude>
+      <button type="button" mjButton Variant="danger" (click)="TabControl.Revoke()">Stop control</button>
+    </div>
+  }
   <div class="call-overlay"
        [class.call-overlay--hidden]="Hidden"
        [class.call-overlay--review]="IsReviewing"
@@ -210,6 +218,49 @@
       }
       <div class="call-controls" #callControls>
         @if (!Ui.surfaceOnly && !IsReviewing) {
+          @if (minimizedShare) {
+            <div class="share-preview-bar" role="group" aria-label="Screen sharing">
+              <i class="fa-solid fa-display" aria-hidden="true"></i>
+              <span class="share-preview-label" role="status">
+                @if (CaptureStates.Screen.PanelLabel) {
+                  Sharing a panel
+                } @else {
+                  @switch (CaptureStates.Screen.Surface) {
+                    @case ('window') { Sharing a window }
+                    @case ('tab') { Sharing a tab }
+                    @case ('screen') { Sharing entire screen }
+                    @default { Screen sharing }
+                  }
+                }
+              </span>
+              <button type="button" mjButton Size="sm" Variant="icon" class="share-preview-restore"
+                      AriaLabel="Restore screen share preview" title="Restore screen share preview"
+                      (click)="SetSharePreviewMinimized(false)">
+                <i class="fa-solid fa-window-restore" aria-hidden="true"></i>
+              </button>
+              <button type="button" mjButton Size="sm" Variant="danger" AriaLabel="Stop sharing" title="Stop sharing"
+                      (click)="OnStopShareRequested()">Stop sharing</button>
+            </div>
+          }
+          @if (CaptureStates.Screen.Status === 'on' && !CaptureStates.Screen.PanelLabel && control
+               && (control.Enabled || control.Available || control.Message)) {
+            @let controlLabel = 'Allow control of ' + (control.Label || 'this MJ tab');
+            <div class="tab-control" data-mj-tab-control-exclude>
+              <label>
+                <input #allowControl type="checkbox" [checked]="control.Enabled"
+                       [attr.aria-label]="controlLabel" [attr.aria-description]="control.Message"
+                       [disabled]="!control.Available && !control.Enabled"
+                       (click)="TabControl.SetEnabled(allowControl.checked, $event)" />
+                <span>
+                  {{ controlLabel }}
+                  <span class="tab-control-message" role="status">{{ control.Message }}</span>
+                </span>
+              </label>
+              @if (control.Enabled) {
+                <button type="button" mjButton Size="sm" Variant="danger" (click)="TabControl.Revoke()">Stop control</button>
+              }
+            </div>
+          }
           <!-- "Agent can see": what the agent is looking at, with a switch per source. Shown while the user
                captures camera/screen (or when [ShowPerceptionChip]="true"). -->
           <mj-realtime-perception-chip [Sources]="VisibleVideoSources"
@@ -309,7 +360,7 @@
          offers under "This panel" while it is on screen. A picture-in-picture box the user has not moved starts
          clear of the call's controls. -->
     <mj-media-stage class="call-stage"
-                    [Surfaces]="SurfaceStage.Surfaces"
+                    [Surfaces]="SurfaceStage.WithMinimizedPip(minimizedShare?.ChannelName ?? null)"
                     [TabSlot]="StageSlot?.Element ?? null"
                     [StageSlot]="StageSurfaceSlot"
                     [ActiveTabKey]="StageSlot?.Key ?? null"
@@ -339,6 +390,13 @@
       <!-- A picture-in-picture box's bar carries the same "Move to…" menu. -->
       <ng-template mjMediaStagePipActions let-key>
         @if (SurfaceStage.PluginFor(key); as plugin) {
+          @if (sharePip && sharePip === plugin) {
+            <button type="button" mjButton Size="sm" Variant="icon" class="share-preview-minimize"
+                    AriaLabel="Minimize screen share preview" title="Minimize screen share preview"
+                    (click)="SetSharePreviewMinimized(true)">
+              <i class="fa-solid fa-minus" aria-hidden="true"></i>
+            </button>
+          }
           <mj-media-move-menu
             [Key]="key"
             [Title]="plugin.TabTitle"

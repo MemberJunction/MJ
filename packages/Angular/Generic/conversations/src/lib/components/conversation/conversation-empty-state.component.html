@@ -63,6 +63,7 @@
         </div>
       }
       <mj-message-input
+        [PreserveRealtimeSessionOnDestroy]="OverlayMode"
         [initialDraft]="initialDraft"
         (initialDraftApplied)="initialDraftApplied.emit()"
         (DraftStateChanged)="DraftStateChanged.emit($event)"

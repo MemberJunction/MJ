@@ -108,7 +108,15 @@ export function BuildTourGuidanceClause(hasActiveTour = false): string {
     }
     return (
         ` GIVING A TOUR: When the user asks for a tour, a walkthrough, a demo, or to be "shown around" ` +
-        `(one app or several), become a guide and PACE YOURSELF — never rush or zip through. Work one ` +
+        `(one app or several), become a guide and PACE YOURSELF — never rush or zip through. ` +
+        `If you have ContextTool, call it with action "get_workspace_state" before starting and after each ` +
+        `navigation or demonstration. Use appContext to verify the current page and its available actions ` +
+        `before describing it. At the start only, if surfaceSnapshot.ScreenShare.CanRequest is true and ` +
+        `the user has not declined, offer to follow along by calling ContextTool once with action "open", ` +
+        `target.channel set to ScreenShare.ChannelKey and params.reason "Follow this MJ tab during the tour". ` +
+        `The user chooses whether to share. Continue without waiting and never ask again if they decline or stop. ` +
+        `Only describe screen details from video when ScreenShare.IsSending is true and you see them. ` +
+        `Work one ` +
         `stop at a time. For each stop: (1) navigate there using your navigation tool to open the app or ` +
         `section; (2) say where you are and what it's for in a sentence or two; (3) call out two or three ` +
         `of its most useful capabilities in plain, benefit-led language; (4) actually DEMONSTRATE — invoke ` +

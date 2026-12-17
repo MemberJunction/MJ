@@ -1,4 +1,4 @@
-import { Component, ElementRef, EventEmitter, HostListener, Input, Output, OnDestroy, AfterViewInit, AfterViewChecked, ChangeDetectorRef, NgZone, TemplateRef, ViewChild, inject } from '@angular/core';
+import { afterNextRender, Injector, Component, ElementRef, EventEmitter, HostListener, Input, Output, OnDestroy, AfterViewInit, AfterViewChecked, ChangeDetectorRef, NgZone, TemplateRef, ViewChild, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { Subscription } from 'rxjs';
 import type { RealtimeOutputMode } from '@memberjunction/ai';
@@ -32,6 +32,7 @@ import {
 } from '@memberjunction/realtime-runtime';
 import { MJAlertComponent, MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { RealtimeSessionService } from '../../services/realtime-session.service';
+import { RealtimeTabControlService } from '../../services/realtime-tab-control.service';
 import { ParsedDelegationArtifact } from '@memberjunction/realtime-runtime';
 import { BuildReviewThreadItems, RealtimeSessionReview, RealtimeSessionReviewTurn } from '../../services/realtime-session-review.service';
 import { RealtimeSessionState } from './realtime-session-state';
@@ -43,7 +44,7 @@ import { RealtimeComposerComponent } from './realtime-composer.component';
 import { RealtimeSurfaceTabsComponent, RealtimeChannelSlot } from './realtime-surface-tabs.component';
 import { RealtimeSurfaceStageModel } from './realtime-surface-stage.model';
 import { AgentOrbStateFor, RealtimeAgentOrbComponent, type RealtimeAgentOrbState } from './realtime-agent-orb.component';
-import { IsNarrowRealtimeViewport } from './capture/realtime-capture-channel';
+import { IsNarrowRealtimeViewport, REALTIME_SCREEN_SHARE_CHANNEL_NAME, RealtimeScreenShareChannel } from './capture/realtime-capture-channel';
 import { RealtimeCameraCheckCardComponent } from './capture/realtime-camera-check-card.component';
 import { SURFACE_PIP_PREF_KEY, SURFACE_PLACEMENT_PREF_KEY } from './realtime-surface-placement-prefs';
 import { RealtimeChannelPaneComponent } from './channels/realtime-channel-pane.component';
@@ -568,6 +569,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
   @Output() ControlInvoked = new EventEmitter<RealtimeControlId>();
 
   private realtime = inject(RealtimeSessionService);
+  public readonly TabControl = inject(RealtimeTabControlService);
   private cdr = inject(ChangeDetectorRef);
 
   /**
@@ -1188,6 +1190,27 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
       this.startPanelShare(request.PanelKey);
     }
     this.ControlInvoked.emit('share');
+  }
+
+  /** Only an active share in PiP has a compact alternative. A permission request must always remain visible. */
+  public get ScreenSharePip(): RealtimeScreenShareChannel | null {
+    if (this.IsReviewing || this.Ui.surfaceOnly || this.ChannelFocusMode || this.CaptureStates.Screen.Status !== 'on'
+        || this.SurfaceStage.Placements.get(REALTIME_SCREEN_SHARE_CHANNEL_NAME) !== 'pip') return null;
+    const channel = this.SurfaceStage.PluginFor(REALTIME_SCREEN_SHARE_CHANNEL_NAME);
+    return channel instanceof RealtimeScreenShareChannel ? channel : null;
+  }
+
+  private readonly injector = inject(Injector);
+
+  /** Both actions replace their button. Move focus to its counterpart after the stage has rendered. */
+  public SetSharePreviewMinimized(minimized: boolean): void {
+    const share = this.ScreenSharePip;
+    if (!share) return;
+    share.Model.PreviewMinimized = minimized;
+    afterNextRender(() => {
+      const host: HTMLElement = this.hostRef.nativeElement;
+      host.querySelector<HTMLButtonElement>(minimized ? '.share-preview-restore' : '.share-preview-minimize')?.focus({ preventScroll: true });
+    }, { injector: this.injector });
   }
 
   /** The composer's Stop sharing. */

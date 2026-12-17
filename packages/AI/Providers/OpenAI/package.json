@@ -23,6 +23,7 @@
   },
   "dependencies": {
     "@memberjunction/ai": "6.3.0-edge.5",
+    "@memberjunction/ai-openai-live-protocol": "6.3.0-edge.5",
     "@memberjunction/global": "6.3.0-edge.5",
     "openai": "6.18.0"
   },

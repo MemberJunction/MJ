@@ -57,7 +57,9 @@ const CONTEXT_TOOL_DEFINITION: RealtimeToolDefinition = {
     "channels listed in your channel notes, OR peek read-only at what surface/tab the user is looking at " +
     "right now. To inspect the active tab (Workspace, Whiteboard, Remote Browser, Media, Activity) and " +
     "each open channel's state without mutating anything, pass action \"get_workspace_state\" (or " +
-    "\"get_active_surface\" / \"peek_workspace\") with empty params {}. Otherwise, pass an action from your " +
+    "\"get_active_surface\" / \"peek_workspace\") with empty params {}. For a request to click, type or scroll, " +
+    "prefer the app's own actions. Check surfaceSnapshot.SessionActions for ControlSharedSurface and follow its " +
+    "instructions only while available. Sharing video alone gives no control. Otherwise, pass an action from your " +
     "context catalog; to act on an interactive channel instead of the app, pass `target` naming the channel " +
     "(and instance if multi-instance); to open an available channel, use action \"open\" with that target.",
   ParametersSchema: {
@@ -174,7 +176,9 @@ export class ClientContextChannel extends BaseRealtimeChannelClient<object> {
           success: true,
           output: {
             surfaceSnapshot: this.Context?.GetSurfaceSnapshot?.() ?? null,
-            appContext: this.baselineSnapshot ?? null,
+            // A tour may inspect the destination before the coalesced navigation note
+            // goes out. Reading the fresh snapshot must not consume that pending note.
+            appContext: this.pendingSnapshot ?? this.baselineSnapshot,
           },
         });
       }

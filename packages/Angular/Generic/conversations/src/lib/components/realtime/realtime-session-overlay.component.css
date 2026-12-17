@@ -40,6 +40,72 @@
   flex: none;
 }
 
+/* Separate from the preview so permission stays visible even when the PiP is hidden. */
+.tab-control,
+.tab-control label {
+  display: flex;
+  align-items: center;
+  gap: var(--mj-space-2);
+}
+.tab-control {
+  margin: var(--mj-space-1) 22px;
+  padding: var(--mj-space-2) var(--mj-space-3);
+  width: fit-content;
+  border-radius: var(--mj-radius-md);
+  background: var(--mj-bg-surface-elevated);
+  border: 1px solid var(--mj-border-default);
+  font-size: var(--mj-text-sm);
+  font-weight: var(--mj-font-semibold);
+  color: var(--mj-text-primary);
+}
+.tab-control input {
+  margin: 0;
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+  accent-color: var(--mj-brand-primary);
+}
+.tab-control-message {
+  display: block;
+  font-size: var(--mj-text-xs);
+  font-weight: normal;
+  color: var(--mj-text-secondary);
+}
+/* While the call itself is hidden, sit above the chat area's return-to-call pill. */
+.tab-control-floating {
+  position: absolute;
+  z-index: 51;
+  bottom: 5.5rem;
+  right: 18px;
+}
+
+/* In the control stack so the orb and other default PiPs leave the sharing controls clear. */
+.share-preview-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--mj-space-2);
+  width: fit-content;
+  max-width: calc(100% - 44px);
+  box-sizing: border-box;
+  margin: 0 22px;
+  padding: var(--mj-space-1) var(--mj-space-2) var(--mj-space-1) var(--mj-space-3);
+  border: 1px solid var(--mj-border-default);
+  border-radius: var(--mj-radius-md);
+  background: var(--mj-bg-surface-elevated);
+  color: var(--mj-text-primary);
+  font-size: var(--mj-text-sm);
+  font-weight: var(--mj-font-semibold);
+}
+.share-preview-bar > i {
+  color: var(--mj-brand-primary);
+}
+.share-preview-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .call-body {
   flex: 1;
   overflow-y: auto;
