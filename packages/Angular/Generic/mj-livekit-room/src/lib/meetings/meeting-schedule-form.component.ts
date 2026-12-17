@@ -292,7 +292,7 @@ export function ResolveScheduleInvitees(participants: readonly MeetingParticipan
                 <label class="mj-mtg-form__label" for="mtg-tz">Time zone</label>
                 <select id="mtg-tz" class="mj-mtg-form__input" data-testid="schedule-timezone-select" [ngModel]="TimeZone" (ngModelChange)="OnTimeZoneChanged($event)" name="TimeZone">
                   @for (tz of EffectiveTimeZones; track tz) {
-                    <option [value]="tz">{{ tz === LocalTimeZone ? tz + ' (your zone)' : tz }}</option>
+                    <option [value]="tz">{{ TimeZoneOptionLabel(tz) }}</option>
                   }
                 </select>
               </div>
@@ -452,7 +452,7 @@ export function ResolveScheduleInvitees(participants: readonly MeetingParticipan
       :host {
         display: block;
         width: 100%;
-        max-width: 640px;
+        max-width: 680px;
         margin: 0 auto;
       }
       .mj-mtg-form {
@@ -528,8 +528,21 @@ export function ResolveScheduleInvitees(participants: readonly MeetingParticipan
         outline: 2px solid var(--mj-border-focus);
         outline-offset: 1px;
       }
+      /* Inputs, selects and the Agenda textarea use the UI's sans-serif font, never the browser's monospace default. */
+      .mj-mtg-form__input {
+        font-family: inherit;
+      }
+      /* Selects keep room for their native arrow and ellipsize a long option instead of clipping it mid-word. */
+      select.mj-mtg-form__input {
+        padding-right: var(--mj-space-8, 32px);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
       .mj-mtg-form__textarea {
         resize: vertical;
+        font-family: inherit;
+        line-height: 1.45;
       }
       .mj-mtg-form__section {
         display: flex;
@@ -553,8 +566,9 @@ export function ResolveScheduleInvitees(participants: readonly MeetingParticipan
         grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: var(--mj-space-3);
       }
+      /* Give Duration enough room for "90 min" / "2 hours" and Time zone enough for "America/Los_Angeles (local)". */
       .mj-mtg-form__grid--when {
-        grid-template-columns: minmax(0, 1.4fr) minmax(0, 0.8fr) minmax(0, 1.2fr);
+        grid-template-columns: minmax(0, 1.35fr) minmax(116px, 0.85fr) minmax(0, 1.55fr);
       }
       @media (max-width: 560px) {
         .mj-mtg-form__grid,
@@ -838,6 +852,11 @@ export class MJMeetingScheduleFormComponent extends BaseAngularComponent impleme
   }
 
   /** Zones offered: the configured list plus the viewer's zone and the current choice. */
+  /** A time zone's option label: the viewer's own zone carries a short "(local)" suffix so it never clips. */
+  public TimeZoneOptionLabel(timeZone: string): string {
+    return timeZone === this.LocalTimeZone ? `${timeZone} (local)` : timeZone;
+  }
+
   public get EffectiveTimeZones(): readonly string[] {
     const zones = [...this.TimeZones];
     for (const extra of [this.TimeZone, this.LocalTimeZone]) {

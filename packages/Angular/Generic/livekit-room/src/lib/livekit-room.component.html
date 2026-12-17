@@ -83,18 +83,22 @@
         </div>
 
         <div class="lk-room__top-right lk-room__header-right">
-          @if (ShowAgentState && AgentParticipant) {
-            <mj-agent-state [State]="AgentState" [AgentName]="AgentParticipant.DisplayName"></mj-agent-state>
-          }
+          <!-- ONE AI presence indicator: the pill carries the agent's name and live status. With ShowAgentState its
+               leading dot also animates the agent's visual state, so no second agent-state orb sits beside it. -->
           @if (ShowAgentPresencePill) {
             <button
               type="button"
               class="lk-room__pill lk-room__pill--ai"
               data-testid="lk-ai-presence-pill"
               title="Open Meeting Memory"
+              [attr.data-agent-state]="ShowAgentState ? AgentState : null"
               (click)="OnAgentPresencePillClicked()"
             >
-              <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> {{ AgentPresencePillText }}
+              @if (ShowAgentState) {
+                <span class="lk-room__pill-state lk-room__pill-state--{{ AgentState }}" data-testid="lk-ai-presence-state" aria-hidden="true"></span>
+              }
+              <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+              <span class="lk-room__pill-label">{{ AgentPresencePillText }}</span>
             </button>
           }
           @if (ShowDiagnostics && IsConnected) {
@@ -175,12 +179,6 @@
       </div>
     }
 
-    @if (PushToTalkActive) {
-      <div class="lk-room__ptt-badge" role="status" data-testid="ptt-active-badge">
-        <i class="fa-solid fa-microphone" aria-hidden="true"></i> Push-to-talk active
-      </div>
-    }
-
     @if (State.AudioPlaybackBlocked) {
       <button type="button" class="lk-room__sound-banner" (click)="onEnableSound()"><i class="fa-solid fa-volume-high"></i> Click to enable sound</button>
     }
@@ -193,229 +191,240 @@
     }
 
     <div class="lk-room__body">
-      <section class="lk-room__stage">
-        @if (ShowWhiteboard && WhiteboardActive) {
-          <!-- Studio mode: a compact participant filmstrip above the board, which takes the rest of the stage. -->
-          <div class="lk-room__studio" data-testid="lk-studio">
-            <div class="lk-room__studio-strip" data-testid="lk-studio-filmstrip" aria-label="People in the room">
-              @for (p of AllParticipants; track p.Identity) {
-                <div
-                  class="lk-room__strip-tile"
-                  data-testid="lk-studio-strip-tile"
-                  [class.lk-room__strip-tile--agent]="IsAgentTile(p)"
-                  [class.lk-room__strip-tile--speaking]="p.IsSpeaking"
-                >
-                  <span class="lk-room__strip-avatar" aria-hidden="true">
-                    @if (IsAgentTile(p)) {
-                      <i class="fa-solid fa-wand-magic-sparkles"></i>
-                    } @else {
-                      {{ InitialsFor(p) }}
-                    }
-                  </span>
-                  <span class="lk-room__strip-text">
-                    <strong class="lk-room__strip-name">{{ p.DisplayName }}{{ p.IsLocal ? ' (You)' : '' }}</strong>
-                    <small class="lk-room__strip-status">{{ StudioStatusFor(p) }}</small>
-                  </span>
+      <!-- The stage column: the stage on top (it alone holds the tiles, the whiteboard and the picture-in-picture boxes),
+           then the captions and the dock in their own bands below it, so nothing — however the dock wraps — ever
+           covers a tile, an AI tile action, the whiteboard status bar or a PiP box. -->
+      <div class="lk-room__stage-col">
+        <section class="lk-room__stage">
+          @if (ShowWhiteboard && WhiteboardActive) {
+            <!-- Studio mode: a compact participant filmstrip above the board, which takes the rest of the stage. -->
+            <div class="lk-room__studio" data-testid="lk-studio">
+              <div class="lk-room__studio-strip" data-testid="lk-studio-filmstrip" aria-label="People in the room">
+                @for (p of AllParticipants; track p.Identity) {
+                  <div
+                    class="lk-room__strip-tile"
+                    data-testid="lk-studio-strip-tile"
+                    [class.lk-room__strip-tile--agent]="IsAgentTile(p)"
+                    [class.lk-room__strip-tile--speaking]="p.IsSpeaking"
+                  >
+                    <span class="lk-room__strip-avatar" aria-hidden="true">
+                      @if (IsAgentTile(p)) {
+                        <i class="fa-solid fa-wand-magic-sparkles"></i>
+                      } @else {
+                        {{ InitialsFor(p) }}
+                      }
+                    </span>
+                    <span class="lk-room__strip-text">
+                      <strong class="lk-room__strip-name">{{ p.DisplayName }}{{ p.IsLocal ? ' (You)' : '' }}</strong>
+                      <small class="lk-room__strip-status">{{ StudioStatusFor(p) }}</small>
+                    </span>
+                  </div>
+                }
+              </div>
+              <!-- The whiteboard is a panel the Share menu offers under "This panel" while it shows. -->
+              <mj-livekit-whiteboard-surface
+                class="lk-room__board"
+                mjSharePanel="Whiteboard"
+                mjSharePanelIcon="fa-solid fa-chalkboard"
+                [State]="WhiteboardState"
+                [AgentName]="AgentParticipant?.DisplayName || 'Agent'"
+                [AgentActive]="AgentCount > 0"
+                [AutoSaveLabel]="WhiteboardAutoSaveLabel"
+                [SavingArtifact]="SavingWhiteboardArtifact"
+                (BoardChanged)="onWhiteboardChanged($event)"
+                (SaveArtifact)="SaveWhiteboardArtifact.emit($event)"
+              ></mj-livekit-whiteboard-surface>
+            </div>
+          } @else {
+            @if (Layout === "split") {
+              <div
+                class="lk-room__split"
+                #splitContainer
+                (pointermove)="onSplitDragMove($event, splitContainer)"
+                (pointerup)="onSplitDragEnd()"
+                (pointerleave)="onSplitDragEnd()"
+              >
+                <div class="lk-room__split-pane" [style.flexBasis.%]="SplitRatio * 100">
+                  @if (ScreenShareParticipant) {
+                    <ng-container [ngTemplateOutlet]="participantTile" [ngTemplateOutletContext]="{ $implicit: ScreenShareParticipant, Place: 'split-share' }"></ng-container>
+                  } @else {
+                    <mj-empty-state class="lk-room__empty" Size="compact"
+                      Icon="fa-solid fa-display"
+                      Title="No screen is being shared" />
+                  }
+                </div>
+                <div class="lk-room__splitter" (pointerdown)="onSplitDragStart($event)" title="Drag to resize"><span></span></div>
+                <div class="lk-room__split-pane">
+                  @if (SplitSpeakerParticipant) {
+                    <ng-container [ngTemplateOutlet]="participantTile" [ngTemplateOutletContext]="{ $implicit: SplitSpeakerParticipant, Place: 'split-speaker' }"></ng-container>
+                  }
+                </div>
+              </div>
+            } @else if (Layout === "spotlight") {
+              @if (SpotlightParticipant) {
+                <div class="lk-room__spotlight">
+                  <ng-container [ngTemplateOutlet]="participantTile" [ngTemplateOutletContext]="{ $implicit: SpotlightParticipant, Place: 'spotlight' }"></ng-container>
                 </div>
               }
-            </div>
-            <!-- The whiteboard is a panel the Share menu offers under "This panel" while it shows. -->
-            <mj-livekit-whiteboard-surface
-              class="lk-room__board"
-              mjSharePanel="Whiteboard"
-              mjSharePanelIcon="fa-solid fa-chalkboard"
-              [State]="WhiteboardState"
-              [AgentName]="AgentParticipant?.DisplayName || 'Agent'"
-              [AgentActive]="AgentCount > 0"
-              [AutoSaveLabel]="WhiteboardAutoSaveLabel"
-              [SavingArtifact]="SavingWhiteboardArtifact"
-              (BoardChanged)="onWhiteboardChanged($event)"
-              (SaveArtifact)="SaveWhiteboardArtifact.emit($event)"
-            ></mj-livekit-whiteboard-surface>
-          </div>
-        } @else {
-          @if (Layout === "split") {
-            <div
-              class="lk-room__split"
-              #splitContainer
-              (pointermove)="onSplitDragMove($event, splitContainer)"
-              (pointerup)="onSplitDragEnd()"
-              (pointerleave)="onSplitDragEnd()"
-            >
-              <div class="lk-room__split-pane" [style.flexBasis.%]="SplitRatio * 100">
-                @if (ScreenShareParticipant) {
-                  <ng-container [ngTemplateOutlet]="participantTile" [ngTemplateOutletContext]="{ $implicit: ScreenShareParticipant, Place: 'split-share' }"></ng-container>
-                } @else {
+              @if (FilmstripParticipants.length > 0) {
+                <div class="lk-room__filmstrip">
+                  @for (p of FilmstripParticipants; track p.Identity) {
+                    <div class="lk-room__filmstrip-tile">
+                      <ng-container [ngTemplateOutlet]="participantTile" [ngTemplateOutletContext]="{ $implicit: p, Place: 'filmstrip' }"></ng-container>
+                    </div>
+                  }
+                </div>
+              }
+            } @else {
+              <!-- Larger rooms (or a multi-page gallery) keep the gallery toolbar; small rooms find the same options in
+                   the dock's layout popover so the stage keeps the height. -->
+              @if (ShowGalleryToolbar) {
+                <div class="lk-room__gallery-bar" data-testid="lk-gallery-toolbar">
+                  <div class="lk-room__gallery-controls">
+                    <label class="lk-room__gallery-size">
+                      <span>Tiles</span>
+                      <select
+                        class="lk-room__gallery-select"
+                        data-testid="lk-gallery-page-size"
+                        [ngModel]="GalleryPageSize"
+                        (ngModelChange)="OnGalleryPageSizeChange($event)"
+                      >
+                        @for (size of GalleryPageSizeOptions; track size) {
+                          <option [ngValue]="size">{{ size }}</option>
+                        }
+                      </select>
+                    </label>
+                    @if (ShowSelfView) {
+                      <button
+                        type="button"
+                        mjButton
+                        [Variant]="SelfViewHidden ? 'primary' : 'outline'"
+                        Size="sm"
+                        data-testid="lk-filter-hide-self"
+                        (click)="SelfViewHidden ? OnShowSelfView() : OnHideSelfView()"
+                      >
+                        {{ SelfViewHidden ? 'Show self' : 'Hide self' }}
+                      </button>
+                    }
+                    <button
+                      type="button"
+                      mjButton
+                      [Variant]="HideNonVideo ? 'primary' : 'outline'"
+                      Size="sm"
+                      data-testid="lk-filter-hide-non-video"
+                      (click)="OnToggleHideNonVideo()"
+                    >
+                      {{ HideNonVideo ? 'Show non-video' : 'Hide non-video' }}
+                    </button>
+                    @if (GalleryResult.SpotlightIdentity; as spotlightId) {
+                      <span class="lk-room__spotlight-badge" data-testid="lk-host-spotlight-badge">
+                        <i class="fa-solid fa-star" aria-hidden="true"></i>
+                        <span>Spotlight: {{ spotlightId }}</span>
+                        @if (IsHost && State.HostSpotlightIdentity) {
+                          <button type="button" mjButton Variant="flat" Size="sm" (click)="OnSetHostSpotlight(null)">Clear</button>
+                        }
+                      </span>
+                    }
+                  </div>
+                  @if (GalleryResult.TotalPages > 1) {
+                    <div class="lk-room__gallery-pager" data-testid="lk-gallery-pagination">
+                      <button
+                        type="button"
+                        mjButton
+                        Variant="outline"
+                        Size="sm"
+                        data-testid="lk-gallery-prev"
+                        [disabled]="!GalleryResult.HasPrev"
+                        (click)="OnGalleryPrevPage()"
+                      >
+                        Prev
+                      </button>
+                      <span class="lk-room__gallery-page" data-testid="lk-gallery-page-indicator">
+                        {{ GalleryResult.PageIndex + 1 }} / {{ GalleryResult.TotalPages }}
+                      </span>
+                      <button
+                        type="button"
+                        mjButton
+                        Variant="outline"
+                        Size="sm"
+                        data-testid="lk-gallery-next"
+                        [disabled]="!GalleryResult.HasNext"
+                        (click)="OnGalleryNextPage()"
+                      >
+                        Next
+                      </button>
+                    </div>
+                  }
+                </div>
+              }
+              <div class="lk-room__grid" [attr.data-count]="PaginatedGridParticipants.length" [attr.data-page-size]="GalleryResult.PageSize">
+                @for (p of PaginatedGridParticipants; track p.Identity) {
+                  <div class="lk-room__grid-tile" [class.lk-room__grid-tile--spotlight]="GalleryResult.SpotlightIdentity === p.Identity">
+                    <ng-container [ngTemplateOutlet]="participantTile" [ngTemplateOutletContext]="{ $implicit: p, Place: 'grid' }"></ng-container>
+                  </div>
+                } @empty {
                   <mj-empty-state class="lk-room__empty" Size="compact"
-                    Icon="fa-solid fa-display"
-                    Title="No screen is being shared" />
+                    Icon="fa-solid fa-user-group"
+                    Title="Waiting for participants…" />
                 }
               </div>
-              <div class="lk-room__splitter" (pointerdown)="onSplitDragStart($event)" title="Drag to resize"><span></span></div>
-              <div class="lk-room__split-pane">
-                @if (SplitSpeakerParticipant) {
-                  <ng-container [ngTemplateOutlet]="participantTile" [ngTemplateOutletContext]="{ $implicit: SplitSpeakerParticipant, Place: 'split-speaker' }"></ng-container>
-                }
+            }
+          }
+
+          <!-- Participants moved into picture-in-picture boxes float over the stage, the whiteboard included, keyed by
+               identity. Each box's bar carries the participant's "Move to…" menu. -->
+          <mj-media-stage class="lk-room__pips" [Surfaces]="PipSurfaces" [PipRects]="PipRects" (PipRectChange)="OnPipRectChange($event)">
+            <ng-template mjMediaStageSurface let-key>
+              <div class="lk-room__pip-tile">
+                <ng-container [ngTemplateOutlet]="participantTile" [ngTemplateOutletContext]="{ $implicit: PipParticipant(key), Place: 'pip' }"></ng-container>
               </div>
+            </ng-template>
+            <ng-template mjMediaStagePipActions let-key>
+              <mj-media-move-menu
+                [Key]="key"
+                [Title]="PipParticipant(key).DisplayName"
+                Placement="pip"
+                [Allowed]="PipMoves"
+                [Labels]="TileMoveLabels"
+                (MoveRequested)="MoveTile($event.Key, $event.Placement)"
+                (ResetLayoutRequested)="OnResetLayout()"
+              ></mj-media-move-menu>
+            </ng-template>
+          </mj-media-stage>
+
+          @if (ShowSelfViewChip) {
+            <div class="lk-room__self-hidden">
+              <span>Self-view hidden</span>
+              <button type="button" mjButton Variant="flat" Size="sm" (click)="OnShowSelfView()">Show</button>
             </div>
-          } @else if (Layout === "spotlight") {
-            @if (SpotlightParticipant) {
-              <div class="lk-room__spotlight">
-                <ng-container [ngTemplateOutlet]="participantTile" [ngTemplateOutletContext]="{ $implicit: SpotlightParticipant, Place: 'spotlight' }"></ng-container>
-              </div>
-            }
-            @if (FilmstripParticipants.length > 0) {
-              <div class="lk-room__filmstrip">
-                @for (p of FilmstripParticipants; track p.Identity) {
-                  <div class="lk-room__filmstrip-tile">
-                    <ng-container [ngTemplateOutlet]="participantTile" [ngTemplateOutletContext]="{ $implicit: p, Place: 'filmstrip' }"></ng-container>
-                  </div>
-                }
-              </div>
-            }
-          } @else {
-            <!-- Larger rooms (or a multi-page gallery) keep the gallery toolbar; small rooms find the same options in
-                 the dock's layout popover so the stage keeps the height. -->
-            @if (ShowGalleryToolbar) {
-              <div class="lk-room__gallery-bar" data-testid="lk-gallery-toolbar">
-                <div class="lk-room__gallery-controls">
-                  <label class="lk-room__gallery-size">
-                    <span>Tiles</span>
-                    <select
-                      class="lk-room__gallery-select"
-                      data-testid="lk-gallery-page-size"
-                      [ngModel]="GalleryPageSize"
-                      (ngModelChange)="OnGalleryPageSizeChange($event)"
-                    >
-                      @for (size of GalleryPageSizeOptions; track size) {
-                        <option [ngValue]="size">{{ size }}</option>
-                      }
-                    </select>
-                  </label>
-                  @if (ShowSelfView) {
-                    <button
-                      type="button"
-                      mjButton
-                      [Variant]="SelfViewHidden ? 'primary' : 'outline'"
-                      Size="sm"
-                      data-testid="lk-filter-hide-self"
-                      (click)="SelfViewHidden ? OnShowSelfView() : OnHideSelfView()"
-                    >
-                      {{ SelfViewHidden ? 'Show self' : 'Hide self' }}
-                    </button>
-                  }
-                  <button
-                    type="button"
-                    mjButton
-                    [Variant]="HideNonVideo ? 'primary' : 'outline'"
-                    Size="sm"
-                    data-testid="lk-filter-hide-non-video"
-                    (click)="OnToggleHideNonVideo()"
-                  >
-                    {{ HideNonVideo ? 'Show non-video' : 'Hide non-video' }}
-                  </button>
-                  @if (GalleryResult.SpotlightIdentity; as spotlightId) {
-                    <span class="lk-room__spotlight-badge" data-testid="lk-host-spotlight-badge">
-                      <i class="fa-solid fa-star" aria-hidden="true"></i>
-                      <span>Spotlight: {{ spotlightId }}</span>
-                      @if (IsHost && State.HostSpotlightIdentity) {
-                        <button type="button" mjButton Variant="flat" Size="sm" (click)="OnSetHostSpotlight(null)">Clear</button>
-                      }
-                    </span>
-                  }
+          }
+
+          @if (ShowOverlay) {
+            <mj-connection-overlay
+              [Status]="State.Status"
+              [DisconnectReason]="State.DisconnectReason ?? null"
+              [ErrorMessage]="LastErrorMessage"
+              (Retry)="Connect()"
+            ></mj-connection-overlay>
+          }
+
+          @if (FloatingReactions.length > 0) {
+            <div class="lk-room__reactions-overlay" aria-live="polite" aria-label="Live reactions" data-testid="floating-reactions">
+              @for (rx of FloatingReactions; track rx.EventId) {
+                <div class="lk-room__reaction-burst" role="status">
+                  <span class="lk-room__reaction-emoji" aria-hidden="true">{{ rx.Emoji }}</span>
+                  <span class="lk-room__reaction-sender">{{ rx.SenderDisplayName ?? rx.SenderIdentity }}</span>
                 </div>
-                @if (GalleryResult.TotalPages > 1) {
-                  <div class="lk-room__gallery-pager" data-testid="lk-gallery-pagination">
-                    <button
-                      type="button"
-                      mjButton
-                      Variant="outline"
-                      Size="sm"
-                      data-testid="lk-gallery-prev"
-                      [disabled]="!GalleryResult.HasPrev"
-                      (click)="OnGalleryPrevPage()"
-                    >
-                      Prev
-                    </button>
-                    <span class="lk-room__gallery-page" data-testid="lk-gallery-page-indicator">
-                      {{ GalleryResult.PageIndex + 1 }} / {{ GalleryResult.TotalPages }}
-                    </span>
-                    <button
-                      type="button"
-                      mjButton
-                      Variant="outline"
-                      Size="sm"
-                      data-testid="lk-gallery-next"
-                      [disabled]="!GalleryResult.HasNext"
-                      (click)="OnGalleryNextPage()"
-                    >
-                      Next
-                    </button>
-                  </div>
-                }
-              </div>
-            }
-            <div class="lk-room__grid" [attr.data-count]="PaginatedGridParticipants.length" [attr.data-page-size]="GalleryResult.PageSize">
-              @for (p of PaginatedGridParticipants; track p.Identity) {
-                <div class="lk-room__grid-tile" [class.lk-room__grid-tile--spotlight]="GalleryResult.SpotlightIdentity === p.Identity">
-                  <ng-container [ngTemplateOutlet]="participantTile" [ngTemplateOutletContext]="{ $implicit: p, Place: 'grid' }"></ng-container>
-                </div>
-              } @empty {
-                <mj-empty-state class="lk-room__empty" Size="compact"
-                  Icon="fa-solid fa-user-group"
-                  Title="Waiting for participants…" />
               }
             </div>
           }
-        }
-
-        <!-- Participants moved into picture-in-picture boxes float over the stage, the whiteboard included, keyed by
-             identity. Each box's bar carries the participant's "Move to…" menu. -->
-        <mj-media-stage class="lk-room__pips" [Surfaces]="PipSurfaces" [PipRects]="PipRects" (PipRectChange)="OnPipRectChange($event)">
-          <ng-template mjMediaStageSurface let-key>
-            <div class="lk-room__pip-tile">
-              <ng-container [ngTemplateOutlet]="participantTile" [ngTemplateOutletContext]="{ $implicit: PipParticipant(key), Place: 'pip' }"></ng-container>
+          <!-- Inside the stage, so it sits just above the dock band however tall the dock grows. -->
+          @if (PushToTalkActive) {
+            <div class="lk-room__ptt-badge" role="status" data-testid="ptt-active-badge">
+              <i class="fa-solid fa-microphone" aria-hidden="true"></i> Push-to-talk active
             </div>
-          </ng-template>
-          <ng-template mjMediaStagePipActions let-key>
-            <mj-media-move-menu
-              [Key]="key"
-              [Title]="PipParticipant(key).DisplayName"
-              Placement="pip"
-              [Allowed]="PipMoves"
-              [Labels]="TileMoveLabels"
-              (MoveRequested)="MoveTile($event.Key, $event.Placement)"
-              (ResetLayoutRequested)="OnResetLayout()"
-            ></mj-media-move-menu>
-          </ng-template>
-        </mj-media-stage>
-
-        @if (ShowSelfViewChip) {
-          <div class="lk-room__self-hidden">
-            <span>Self-view hidden</span>
-            <button type="button" mjButton Variant="flat" Size="sm" (click)="OnShowSelfView()">Show</button>
-          </div>
-        }
-
-        @if (ShowOverlay) {
-          <mj-connection-overlay
-            [Status]="State.Status"
-            [DisconnectReason]="State.DisconnectReason ?? null"
-            [ErrorMessage]="LastErrorMessage"
-            (Retry)="Connect()"
-          ></mj-connection-overlay>
-        }
-
-        @if (FloatingReactions.length > 0) {
-          <div class="lk-room__reactions-overlay" aria-live="polite" aria-label="Live reactions" data-testid="floating-reactions">
-            @for (rx of FloatingReactions; track rx.EventId) {
-              <div class="lk-room__reaction-burst" role="status">
-                <span class="lk-room__reaction-emoji" aria-hidden="true">{{ rx.Emoji }}</span>
-                <span class="lk-room__reaction-sender">{{ rx.SenderDisplayName ?? rx.SenderIdentity }}</span>
-              </div>
-            }
-          </div>
-        }
+          }
+        </section>
 
         @if (ShowCaptions && (CaptionsOpen || CaptionsEnabled)) {
           <div class="lk-room__captions-dock">
@@ -430,7 +439,180 @@
             ></mj-livekit-captions-panel>
           </div>
         }
-      </section>
+
+        @if (ShowControlBar) {
+          <footer class="lk-room__footer">
+            <!-- The single floating dock: every in-call control, with ONE Share button. Secondary and host-projected
+                 controls live in its More popover, never in a second toolbar row. -->
+            <div class="lk-room__dock" data-testid="lk-dock">
+              <mj-livekit-control-bar
+                [Docked]="true"
+                [LocalMedia]="State.LocalMedia"
+                [ChatOpen]="ActiveDrawer === 'chat'"
+                [ParticipantsOpen]="ActiveDrawer === 'people'"
+                [MemoryOpen]="ActiveDrawer === 'memory'"
+                [UnreadChatCount]="UnreadChatCount"
+                [ParticipantCount]="AllParticipants.length"
+                [MemoryProposalCount]="MemoryProposalCount"
+                [EnableMicrophoneControl]="EnableMicrophoneControl"
+                [EnableCameraControl]="EnableCameraControl"
+                [EnableScreenShareControl]="EnableScreenShareControl"
+                [EnableShareMenu]="true"
+                [SharePanels]="SharePanels"
+                [EnableDeviceSettings]="EnableDeviceSettings"
+                [DeviceMenuOpen]="DeviceMenuOpen"
+                [EnableChatToggle]="ShowChat"
+                [EnableParticipantsToggle]="ShowParticipantsPanel"
+                [EnableMemoryToggle]="ShowMemoryDrawerTab"
+                [EnableMoreMenu]="ShowMoreMenu"
+                [MoreOpen]="MoreMenuOpen"
+                [EnableLeaveControl]="EnableLeaveControl"
+                [CanEndForAll]="CanEndForAll"
+                [EnableRecordingControl]="ShowRecordingControl"
+                [IsRecording]="IsRecording"
+                [EnableLayoutSwitcher]="ShowLayoutButton"
+                [LayoutMenuOpen]="LayoutMenuOpen"
+                [EnableHandRaiseControl]="ShowHandRaiseControl"
+                [HandRaised]="LocalHandRaised"
+                [RaisedHandCount]="RaisedHandsQueue.length"
+                [EnableReactionsControl]="ShowReactions"
+                [EnableCaptionsToggle]="ShowCaptions"
+                [CaptionsOpen]="CaptionsOpen"
+                [EnableWhiteboard]="ShowWhiteboard"
+                [WhiteboardActive]="WhiteboardActive"
+                [ShowAgentVision]="ShowAgentVisionControl"
+                [AgentVisionOn]="State.LocalMedia.AgentVisionOn ?? false"
+                [AgentCount]="AgentCount"
+                (ToggleMicrophone)="onToggleMicrophone()"
+                (ToggleCamera)="onToggleCamera()"
+                (ToggleScreenShare)="onToggleScreenShare()"
+                (ShareMenuOpened)="OnShareMenuOpened()"
+                (ShareMenuClosed)="OnShareMenuClosed()"
+                (ScreenShareRequested)="OnScreenShareRequested($event)"
+                (PanelShareRequested)="OnPanelShareRequested($event)"
+                (OpenDeviceSettings)="onOpenDeviceSettings()"
+                (ToggleChat)="onToggleChat()"
+                (ToggleParticipants)="onToggleParticipants()"
+                (ToggleMemory)="OnToggleMemory()"
+                (ToggleMoreMenu)="OnToggleMoreMenu()"
+                (ToggleLayoutMenu)="onToggleLayoutMenu()"
+                (ToggleRecording)="onToggleRecording()"
+                (ToggleHandRaise)="OnToggleHandRaise()"
+                (SendReaction)="OnSendReaction($event)"
+                (ToggleCaptions)="CaptionsOpen = !CaptionsOpen"
+                (ToggleWhiteboard)="onToggleWhiteboard()"
+                (ToggleAgentVision)="AgentVisionChange.emit($event)"
+                (Leave)="Leave()"
+                (EndForAll)="EndForAll.emit()"
+              ></mj-livekit-control-bar>
+            </div>
+
+            <!-- The More popover stays in the DOM (hidden while closed) so host-projected controls keep their state.
+                 The legacy [mjLiveKitRoomActionStrip] slot renders here, inside the dock's chrome, never as a second row. -->
+            <div
+              class="lk-room__more-popover"
+              role="menu"
+              aria-label="More options"
+              data-testid="lk-more-popover"
+              [hidden]="!MoreMenuOpen"
+            >
+              <ng-content select="[lkMoreMenu]"></ng-content>
+              <ng-content select="[mjLiveKitRoomActionStrip]"></ng-content>
+              @if (EnableShortcuts) {
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="lk-room__menu-item"
+                  data-testid="shortcuts-help-btn"
+                  title="Keyboard shortcuts (?)"
+                  (click)="OnClosePopover(); OnToggleShortcutsHelp()"
+                >
+                  <i class="fa-solid fa-keyboard" aria-hidden="true"></i> Keyboard shortcuts
+                </button>
+              }
+            </div>
+
+            @if (LayoutMenuOpen && ShowLayoutButton) {
+              <div class="lk-room__layout-popover" role="menu" data-testid="lk-layout-popover">
+                @if (EnableLayoutSwitcher) {
+                  <div class="lk-room__popover-label">Layout</div>
+                  @for (opt of LayoutOptions; track opt.Layout) {
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      class="lk-room__layout-option"
+                      [class.lk-room__layout-option--active]="Layout === opt.Layout"
+                      [attr.aria-checked]="Layout === opt.Layout"
+                      (click)="onSelectLayout(opt.Layout)"
+                    >
+                      <i class="fa-solid {{ opt.Icon }}" aria-hidden="true"></i> {{ opt.Label }}
+                    </button>
+                  }
+                }
+                @if (ShowGalleryOptionsInPopover) {
+                  <div class="lk-room__popover-label">View</div>
+                  <label class="lk-room__popover-row">
+                    <span>Tiles per page</span>
+                    <select
+                      class="lk-room__gallery-select"
+                      data-testid="lk-layout-page-size"
+                      [ngModel]="GalleryPageSize"
+                      (ngModelChange)="OnGalleryPageSizeChange($event)"
+                    >
+                      @for (size of GalleryPageSizeOptions; track size) {
+                        <option [ngValue]="size">{{ size }}</option>
+                      }
+                    </select>
+                  </label>
+                  @if (ShowSelfView) {
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      class="lk-room__layout-option"
+                      data-testid="lk-layout-hide-self"
+                      [attr.aria-checked]="SelfViewHidden"
+                      (click)="SelfViewHidden ? OnShowSelfView() : OnHideSelfView()"
+                    >
+                      <i class="fa-solid" [class.fa-eye-slash]="!SelfViewHidden" [class.fa-eye]="SelfViewHidden" aria-hidden="true"></i>
+                      {{ SelfViewHidden ? 'Show self-view' : 'Hide self-view' }}
+                    </button>
+                  }
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    class="lk-room__layout-option"
+                    data-testid="lk-layout-hide-non-video"
+                    [attr.aria-checked]="HideNonVideo"
+                    (click)="OnToggleHideNonVideo()"
+                  >
+                    <i class="fa-solid fa-video-slash" aria-hidden="true"></i>
+                    {{ HideNonVideo ? 'Show non-video participants' : 'Hide non-video participants' }}
+                  </button>
+                }
+              </div>
+            }
+
+            @if (DeviceMenuOpen) {
+              <div class="lk-room__device-popover">
+                <mj-media-device-menu
+                  [Devices]="MediaDevices"
+                  [SelectedMicrophoneID]="SelectedMicrophoneId"
+                  [SelectedCameraID]="SelectedCameraId"
+                  [SelectedSpeakerID]="SelectedSpeakerId"
+                  [ShowNoiseFilter]="EnableNoiseFilter"
+                  [NoiseFilterEnabled]="State.NoiseFilterEnabled"
+                  [ShowBackgroundBlur]="EnableBackgroundEffects"
+                  [BackgroundBlurEnabled]="State.BackgroundEffect.Kind !== 'none'"
+                  (DeviceSelected)="OnMediaDeviceSelected($event)"
+                  (NoiseFilterToggled)="onNoiseFilterToggled($event)"
+                  (BackgroundBlurToggled)="onBackgroundBlurToggled($event)"
+                  (Close)="onCloseDeviceMenu()"
+                ></mj-media-device-menu>
+              </div>
+            }
+          </footer>
+        }
+      </div>
 
       @if (DrawerOpen) {
         <!-- The one coordinated right drawer: AI Memory | People & AI | Chat. Switching tabs swaps its content; it never
@@ -571,179 +753,6 @@
         </aside>
       }
     </div>
-
-    @if (ShowControlBar) {
-      <footer class="lk-room__footer">
-        <!-- The single floating dock: every in-call control, with ONE Share button. Secondary and host-projected
-             controls live in its More popover, never in a second toolbar row. -->
-        <div class="lk-room__dock" data-testid="lk-dock">
-          <mj-livekit-control-bar
-            [Docked]="true"
-            [LocalMedia]="State.LocalMedia"
-            [ChatOpen]="ActiveDrawer === 'chat'"
-            [ParticipantsOpen]="ActiveDrawer === 'people'"
-            [MemoryOpen]="ActiveDrawer === 'memory'"
-            [UnreadChatCount]="UnreadChatCount"
-            [ParticipantCount]="AllParticipants.length"
-            [MemoryProposalCount]="MemoryProposalCount"
-            [EnableMicrophoneControl]="EnableMicrophoneControl"
-            [EnableCameraControl]="EnableCameraControl"
-            [EnableScreenShareControl]="EnableScreenShareControl"
-            [EnableShareMenu]="true"
-            [SharePanels]="SharePanels"
-            [EnableDeviceSettings]="EnableDeviceSettings"
-            [DeviceMenuOpen]="DeviceMenuOpen"
-            [EnableChatToggle]="ShowChat"
-            [EnableParticipantsToggle]="ShowParticipantsPanel"
-            [EnableMemoryToggle]="ShowMemoryDrawerTab"
-            [EnableMoreMenu]="ShowMoreMenu"
-            [MoreOpen]="MoreMenuOpen"
-            [EnableLeaveControl]="EnableLeaveControl"
-            [CanEndForAll]="CanEndForAll"
-            [EnableRecordingControl]="ShowRecordingControl"
-            [IsRecording]="IsRecording"
-            [EnableLayoutSwitcher]="ShowLayoutButton"
-            [LayoutMenuOpen]="LayoutMenuOpen"
-            [EnableHandRaiseControl]="ShowHandRaiseControl"
-            [HandRaised]="LocalHandRaised"
-            [RaisedHandCount]="RaisedHandsQueue.length"
-            [EnableReactionsControl]="ShowReactions"
-            [EnableCaptionsToggle]="ShowCaptions"
-            [CaptionsOpen]="CaptionsOpen"
-            [EnableWhiteboard]="ShowWhiteboard"
-            [WhiteboardActive]="WhiteboardActive"
-            [ShowAgentVision]="ShowAgentVisionControl"
-            [AgentVisionOn]="State.LocalMedia.AgentVisionOn ?? false"
-            [AgentCount]="AgentCount"
-            (ToggleMicrophone)="onToggleMicrophone()"
-            (ToggleCamera)="onToggleCamera()"
-            (ToggleScreenShare)="onToggleScreenShare()"
-            (ShareMenuOpened)="OnShareMenuOpened()"
-            (ShareMenuClosed)="OnShareMenuClosed()"
-            (ScreenShareRequested)="OnScreenShareRequested($event)"
-            (PanelShareRequested)="OnPanelShareRequested($event)"
-            (OpenDeviceSettings)="onOpenDeviceSettings()"
-            (ToggleChat)="onToggleChat()"
-            (ToggleParticipants)="onToggleParticipants()"
-            (ToggleMemory)="OnToggleMemory()"
-            (ToggleMoreMenu)="OnToggleMoreMenu()"
-            (ToggleLayoutMenu)="onToggleLayoutMenu()"
-            (ToggleRecording)="onToggleRecording()"
-            (ToggleHandRaise)="OnToggleHandRaise()"
-            (SendReaction)="OnSendReaction($event)"
-            (ToggleCaptions)="CaptionsOpen = !CaptionsOpen"
-            (ToggleWhiteboard)="onToggleWhiteboard()"
-            (ToggleAgentVision)="AgentVisionChange.emit($event)"
-            (Leave)="Leave()"
-            (EndForAll)="EndForAll.emit()"
-          ></mj-livekit-control-bar>
-        </div>
-
-        <!-- The More popover stays in the DOM (hidden while closed) so host-projected controls keep their state.
-             The legacy [mjLiveKitRoomActionStrip] slot renders here, inside the dock's chrome, never as a second row. -->
-        <div
-          class="lk-room__more-popover"
-          role="menu"
-          aria-label="More options"
-          data-testid="lk-more-popover"
-          [hidden]="!MoreMenuOpen"
-        >
-          <ng-content select="[lkMoreMenu]"></ng-content>
-          <ng-content select="[mjLiveKitRoomActionStrip]"></ng-content>
-          @if (EnableShortcuts) {
-            <button
-              type="button"
-              role="menuitem"
-              class="lk-room__menu-item"
-              data-testid="shortcuts-help-btn"
-              title="Keyboard shortcuts (?)"
-              (click)="OnClosePopover(); OnToggleShortcutsHelp()"
-            >
-              <i class="fa-solid fa-keyboard" aria-hidden="true"></i> Keyboard shortcuts
-            </button>
-          }
-        </div>
-
-        @if (LayoutMenuOpen && ShowLayoutButton) {
-          <div class="lk-room__layout-popover" role="menu" data-testid="lk-layout-popover">
-            @if (EnableLayoutSwitcher) {
-              <div class="lk-room__popover-label">Layout</div>
-              @for (opt of LayoutOptions; track opt.Layout) {
-                <button
-                  type="button"
-                  role="menuitemradio"
-                  class="lk-room__layout-option"
-                  [class.lk-room__layout-option--active]="Layout === opt.Layout"
-                  [attr.aria-checked]="Layout === opt.Layout"
-                  (click)="onSelectLayout(opt.Layout)"
-                >
-                  <i class="fa-solid {{ opt.Icon }}" aria-hidden="true"></i> {{ opt.Label }}
-                </button>
-              }
-            }
-            @if (ShowGalleryOptionsInPopover) {
-              <div class="lk-room__popover-label">View</div>
-              <label class="lk-room__popover-row">
-                <span>Tiles per page</span>
-                <select
-                  class="lk-room__gallery-select"
-                  data-testid="lk-layout-page-size"
-                  [ngModel]="GalleryPageSize"
-                  (ngModelChange)="OnGalleryPageSizeChange($event)"
-                >
-                  @for (size of GalleryPageSizeOptions; track size) {
-                    <option [ngValue]="size">{{ size }}</option>
-                  }
-                </select>
-              </label>
-              @if (ShowSelfView) {
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  class="lk-room__layout-option"
-                  data-testid="lk-layout-hide-self"
-                  [attr.aria-checked]="SelfViewHidden"
-                  (click)="SelfViewHidden ? OnShowSelfView() : OnHideSelfView()"
-                >
-                  <i class="fa-solid" [class.fa-eye-slash]="!SelfViewHidden" [class.fa-eye]="SelfViewHidden" aria-hidden="true"></i>
-                  {{ SelfViewHidden ? 'Show self-view' : 'Hide self-view' }}
-                </button>
-              }
-              <button
-                type="button"
-                role="menuitemcheckbox"
-                class="lk-room__layout-option"
-                data-testid="lk-layout-hide-non-video"
-                [attr.aria-checked]="HideNonVideo"
-                (click)="OnToggleHideNonVideo()"
-              >
-                <i class="fa-solid fa-video-slash" aria-hidden="true"></i>
-                {{ HideNonVideo ? 'Show non-video participants' : 'Hide non-video participants' }}
-              </button>
-            }
-          </div>
-        }
-
-        @if (DeviceMenuOpen) {
-          <div class="lk-room__device-popover">
-            <mj-media-device-menu
-              [Devices]="MediaDevices"
-              [SelectedMicrophoneID]="SelectedMicrophoneId"
-              [SelectedCameraID]="SelectedCameraId"
-              [SelectedSpeakerID]="SelectedSpeakerId"
-              [ShowNoiseFilter]="EnableNoiseFilter"
-              [NoiseFilterEnabled]="State.NoiseFilterEnabled"
-              [ShowBackgroundBlur]="EnableBackgroundEffects"
-              [BackgroundBlurEnabled]="State.BackgroundEffect.Kind !== 'none'"
-              (DeviceSelected)="OnMediaDeviceSelected($event)"
-              (NoiseFilterToggled)="onNoiseFilterToggled($event)"
-              (BackgroundBlurToggled)="onBackgroundBlurToggled($event)"
-              (Close)="onCloseDeviceMenu()"
-            ></mj-media-device-menu>
-          </div>
-        }
-      </footer>
-    }
 
     <mj-livekit-shortcuts-overlay [Open]="ShortcutHelpOpen" (Close)="ShortcutHelpOpen = false"></mj-livekit-shortcuts-overlay>
   </div>
