@@ -3960,16 +3960,22 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     }
 
     private _datasetColumnsUnsupportedUntil = 0;
+    /** Until when this endpoint is known to reject `BypassCache` on dataset reads (an older server). */
+    private _datasetBypassUnsupportedUntil = 0;
 
     /** Only request the new argument for the system catalog. Old workers reject
      * the query before execution. Follow the schema retry interval used by view checks. */
     private async readDataset(
         operation: 'GetDatasetByName' | 'GetDatasetItemsByCode',
         query: (format: string) => string,
-        variables: { DatasetName: string; ItemFilters?: DatasetItemFilterType[]; ItemCodes?: string[] }
+        variables: { DatasetName: string; ItemFilters?: DatasetItemFilterType[]; ItemCodes?: string[] },
+        bypassCache: boolean = false
     ): Promise<DatasetResultType> {
         const scope = variables.DatasetName === ProviderBase._mjMetadataDatasetName ? this.datasetReadScope() : undefined;
         let compact = scope != null && Date.now() >= this._datasetColumnsUnsupportedUntil;
+        // Only the system catalog's retry asks the server to skip its memoized copy and caches.
+        let bypass = bypassCache && scope != null && Date.now() >= this._datasetBypassUnsupportedUntil;
+        const extraArgs = (): string => (compact ? ', WireFormat: "columnar"' : '') + (bypass ? ', BypassCache: true' : '');
         // A schema rejection can arrive after a caller edits its filters.
         if (scope) this.checkDatasetStatusScope(scope);
         const request = scope ? {
@@ -3980,17 +3986,26 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         const options: ExecuteGQLOptions = scope ? { CheckRetryScope: () => this.checkDatasetStatusScope(scope) } : undefined;
         const fetch = async (format: string): Promise<Omit<DatasetResultType, 'Results' | 'LatestUpdateDate'> &
             { Results: string; LatestUpdateDate: string }> => (await this.ExecuteGQL(query(format), request, true, options))?.[operation];
-        const result = await fetch(compact ? ', WireFormat: "columnar"' : '').catch(error => {
+        const result = await fetch(extraArgs()).catch(error => {
             if (scope) this.checkDatasetStatusScope(scope);
-            if (!compact || !GraphQLDataProvider.isSchemaRejection(error, [{
-                    Code: 'GRAPHQL_VALIDATION_FAILED',
-                    Message: 'Unknown argument "WireFormat" on field "Query.' + operation + '"',
-                }])) throw error;
-            compact = false;
-            this._datasetColumnsUnsupportedUntil = Date.now() + GraphQLDataProvider.DEFINITION_HASH_RETRY_MS;
+            const rejects = (argument: string): boolean => GraphQLDataProvider.isSchemaRejection(error, [{
+                Code: 'GRAPHQL_VALIDATION_FAILED',
+                Message: 'Unknown argument "' + argument + '" on field "Query.' + operation + '"',
+            }]);
+            const formatRejected = compact && rejects('WireFormat');
+            const bypassRejected = bypass && rejects('BypassCache');
+            if (!formatRejected && !bypassRejected) throw error;
+            if (formatRejected) {
+                compact = false;
+                this._datasetColumnsUnsupportedUntil = Date.now() + GraphQLDataProvider.DEFINITION_HASH_RETRY_MS;
+            }
+            if (bypassRejected) {
+                bypass = false;
+                this._datasetBypassUnsupportedUntil = Date.now() + GraphQLDataProvider.DEFINITION_HASH_RETRY_MS;
+            }
             // Turn a failure during a tenant switch into cancellation as well.
             // Otherwise the cache wrapper can start a full read in the new context.
-            return fetch('').catch(retryError => {
+            return fetch(extraArgs()).catch(retryError => {
                 if (scope) this.checkDatasetStatusScope(scope);
                 throw retryError;
             });
@@ -4029,7 +4044,18 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         });
     }
 
-    public async GetDatasetByName(datasetName: string, itemFilters?: DatasetItemFilterType[]): Promise<DatasetResultType> {
+    /**
+     * @param forceRefresh - for `MJ_Metadata`, asks the server to skip its memoized copy and caches
+     *        (`BypassCache`): `ProviderBase` sets it when it retries after receiving rows older than a
+     *        live status, which another server behind the same endpoint may have answered.
+     */
+    public async GetDatasetByName(
+        datasetName: string,
+        itemFilters?: DatasetItemFilterType[],
+        _contextUser?: UserInfo,
+        _providerToUse?: IMetadataProvider,
+        forceRefresh?: boolean,
+    ): Promise<DatasetResultType> {
         const query = (format: string) => gql`query GetDatasetByName($DatasetName: String!, $ItemFilters: [DatasetItemFilterTypeGQL!]) {
             GetDatasetByName(DatasetName: $DatasetName, ItemFilters: $ItemFilters${format}) {
                 DatasetID
@@ -4040,7 +4066,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 Results
             }
         }`
-        return this.readDataset('GetDatasetByName', query, { DatasetName: datasetName, ItemFilters: itemFilters });
+        return this.readDataset('GetDatasetByName', query, { DatasetName: datasetName, ItemFilters: itemFilters }, forceRefresh === true);
     }
 
     // ── Dataset Status Coalescing ──────────────────────────────────────

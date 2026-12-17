@@ -1,5 +1,6 @@
 import { ComponentFixture } from '@angular/core/testing';
-import { EMPTY } from 'rxjs';
+import { By } from '@angular/platform-browser';
+import { EMPTY, Observable, of } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RunView, RunViewParams } from '@memberjunction/core';
 import {
@@ -12,13 +13,15 @@ import {
     MJSplitTestEntity,
     PublishBrandKitVersionResult,
     ResourceData,
+    UserInfoEngine,
 } from '@memberjunction/core-entities';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { NavigationService } from '@memberjunction/ng-shared';
+import { CancelPendingUserJsonSetting, FlushPendingUserJsonSetting, NavigationService } from '@memberjunction/ng-shared';
 import { CreateFakeProvider, Query, QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
 import { WebStudioDashboardsModule } from '../web-studio-dashboards.module';
 import { BrandKitsResourceComponent } from './brand-kits-resource.component';
+import { BRAND_KITS_PREFS_KEY } from './web-studio-prefs';
 
 /**
  * DOM coverage for Web Studio → Brand Kits: chrome trio + NotifyLoadComplete, the batched load,
@@ -91,7 +94,7 @@ function createProvider() {
 function createNavigationStub() {
     return {
         QueryParamChanged$: EMPTY,
-        ObserveTabQueryParams: vi.fn(() => EMPTY),
+        ObserveTabQueryParams: vi.fn((): Observable<Record<string, string>> => EMPTY),
         IsTabShowingResource: vi.fn(() => true),
         UpdateTabQueryParams: vi.fn(),
         SetAgentContext: vi.fn(),
@@ -108,8 +111,7 @@ async function settle(fixture: ComponentFixture<BrandKitsResourceComponent>): Pr
     fixture.detectChanges();
 }
 
-async function render(queryParams: Record<string, string> = {}) {
-    const nav = createNavigationStub();
+async function render(queryParams: Record<string, string> = {}, nav = createNavigationStub()) {
     const notifySpy = vi.spyOn(BrandKitsResourceComponent.prototype as object as { NotifyLoadComplete: () => void }, 'NotifyLoadComplete');
     const fixture = RenderComponentFixture(BrandKitsResourceComponent, {
         imports: [WebStudioDashboardsModule],
@@ -276,5 +278,109 @@ describe('BrandKitsResourceComponent (DOM)', () => {
         await component.Publish();
         expect(publish).toHaveBeenCalledTimes(1);
         expect(publish.mock.calls[0][0].sourceDraftVersionId).toBeNull();
+    });
+});
+
+/** In-memory `MJ: User Settings` behind `UserInfoEngine.Instance` (what the ng-shared pref helpers call). */
+function installUserSettings(saved: Record<string, string> = {}) {
+    const settings = new Map<string, string>(Object.entries(saved));
+    const stub = {
+        GetSetting: vi.fn((key: string) => settings.get(key)),
+        SetSetting: vi.fn(async (key: string, value: string) => {
+            settings.set(key, value);
+            return true;
+        }),
+    };
+    vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue(stub as object as UserInfoEngine);
+    return stub;
+}
+
+function savedPrefs(stub: ReturnType<typeof installUserSettings>): Record<string, unknown> | null {
+    const call = stub.SetSetting.mock.calls.filter((c) => c[0] === BRAND_KITS_PREFS_KEY).at(-1);
+    return call ? (JSON.parse(call[1]) as Record<string, unknown>) : null;
+}
+
+describe('BrandKitsResourceComponent — persisted prefs (DOM)', () => {
+    beforeEach(() => {
+        vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({ CreateSimpleNotification: vi.fn() } as Partial<MJNotificationService> as MJNotificationService);
+    });
+
+    afterEach(() => {
+        CancelPendingUserJsonSetting();
+        vi.restoreAllMocks();
+    });
+
+    it('restores the last viewed kit and collapsed sections (unknown sections dropped)', async () => {
+        installUserSettings({ [BRAND_KITS_PREFS_KEY]: JSON.stringify({ LastKitID: OTHER_KIT_ID, CollapsedSections: ['assets', 'bogus', 'palette'] }) });
+        const { component } = await render();
+        expect(component.SelectedKit?.Name).toBe('Harbor Kit');
+        expect(component.CollapsedSections).toEqual(['assets', 'palette']);
+    });
+
+    it('lets a ?kit= deep link beat the saved kit', async () => {
+        installUserSettings({ [BRAND_KITS_PREFS_KEY]: JSON.stringify({ LastKitID: OTHER_KIT_ID, CollapsedSections: [] }) });
+        const { component } = await render({ kit: KIT_ID });
+        expect(component.SelectedKit?.Name).toBe('Northstar Labs Brand Kit');
+    });
+
+    it('ignores a saved kit that no longer exists and falls back to the default kit', async () => {
+        installUserSettings({ [BRAND_KITS_PREFS_KEY]: JSON.stringify({ LastKitID: 'BK000000-0000-4000-8000-0000000000FF' }) });
+        const { component } = await render();
+        expect(component.SelectedKit?.ID).toBe(KIT_ID);
+    });
+
+    it('survives corrupt saved JSON', async () => {
+        installUserSettings({ [BRAND_KITS_PREFS_KEY]: '{not json' });
+        const { component } = await render();
+        expect(component.SelectedKit?.ID).toBe(KIT_ID);
+        expect(component.CollapsedSections).toEqual([]);
+    });
+
+    it('persists kit changes and section toggles through the debounced user-setting write', async () => {
+        const stub = installUserSettings();
+        const { component } = await render();
+        component.OnKitSelected(OTHER_KIT_ID);
+        component.OnCollapsedSectionsChange(['guardrails', 'nope']);
+        expect(stub.SetSetting).not.toHaveBeenCalled(); // debounced
+        await FlushPendingUserJsonSetting(BRAND_KITS_PREFS_KEY);
+        expect(savedPrefs(stub)).toEqual({ LastKitID: OTHER_KIT_ID, CollapsedSections: ['guardrails'] });
+        expect(component.CollapsedSections).toEqual(['guardrails']);
+    });
+
+    it('flushes the pending write on destroy and never touches localStorage', async () => {
+        const local = vi.spyOn(window.localStorage, 'setItem');
+        const stub = installUserSettings();
+        const { fixture, component } = await render();
+        component.OnCollapsedSectionsChange(['typography']);
+        fixture.destroy();
+        await Promise.resolve();
+        expect(savedPrefs(stub)).toEqual({ LastKitID: KIT_ID, CollapsedSections: ['typography'] });
+        expect(local).not.toHaveBeenCalled();
+    });
+
+    // Needs the rebuilt @memberjunction/ng-pages dist (CollapsedSections / CollapsedSectionsChange on the widget).
+    it('binds CollapsedSections into <mj-brand-kit-overview> and persists its CollapsedSectionsChange', async () => {
+        const stub = installUserSettings({ [BRAND_KITS_PREFS_KEY]: JSON.stringify({ CollapsedSections: ['assets'] }) });
+        const { fixture } = await render();
+        const overview = fixture.debugElement.query(By.css('mj-brand-kit-overview')).componentInstance as {
+            CollapsedSections: ReadonlyArray<string>;
+            CollapsedSectionsChange: { emit(v: string[]): void };
+        };
+        expect([...overview.CollapsedSections]).toEqual(['assets']);
+        overview.CollapsedSectionsChange.emit(['palette']);
+        await FlushPendingUserJsonSetting(BRAND_KITS_PREFS_KEY);
+        expect(savedPrefs(stub)).toMatchObject({ CollapsedSections: ['palette'] });
+    });
+
+    it('keeps saved prefs when the tab synchronously replays a ?kit= deep link before they are restored (H1)', async () => {
+        const stub = installUserSettings({ [BRAND_KITS_PREFS_KEY]: JSON.stringify({ LastKitID: KIT_ID, CollapsedSections: ['assets', 'palette'] }) });
+        const params = { kit: OTHER_KIT_ID };
+        const nav = { ...createNavigationStub(), ObserveTabQueryParams: vi.fn(() => of(params)) };
+        const { fixture, component } = await render(params, nav);
+        expect(component.SelectedKit?.ID).toBe(OTHER_KIT_ID);
+        expect(component.CollapsedSections).toEqual(['assets', 'palette']);
+        fixture.destroy();
+        await FlushPendingUserJsonSetting(BRAND_KITS_PREFS_KEY);
+        expect(JSON.parse(stub.GetSetting(BRAND_KITS_PREFS_KEY) ?? '{}')).toEqual({ LastKitID: KIT_ID, CollapsedSections: ['assets', 'palette'] });
     });
 });

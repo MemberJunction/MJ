@@ -1,5 +1,5 @@
 import type { MJSplitTestGoalEntity } from '@memberjunction/core-entities';
-import { UUIDsEqual } from '@memberjunction/global';
+import { UUIDMap, UUIDsEqual } from '@memberjunction/global';
 
 import type { GuardrailBreachInfo } from './types';
 
@@ -25,6 +25,8 @@ export interface VariantGoalMetricInput {
   AlphaPrior?: number | null;
   /** Optional Beta distribution beta prior (defaults to 1). */
   BetaPrior?: number | null;
+  /** True when the arm was eliminated/dropped; it is then excluded from posterior competition (default false). */
+  IsEliminated?: boolean;
 }
 
 /** Computed Bayesian & frequentist statistics for a single variant under a single goal. */
@@ -50,8 +52,10 @@ export interface VariantGoalStatisticsOutput {
   PosteriorAlpha: number;
   /** Beta posterior beta parameter. */
   PosteriorBeta: number;
-  /** Bayesian posterior probability of beating all competing active arms (null for holdout). */
+  /** Bayesian posterior probability of beating all competing active arms (null for holdout/eliminated). */
   BayesianProbBeatBest: number | null;
+  /** Bayesian expected loss of choosing this arm (null for holdout/eliminated; 0 when it is the only active arm). */
+  ExpectedLoss: number | null;
   /** Frequentist two-proportion z-test two-tailed p-value against control (null for control/holdout/zero-exposure). */
   FrequentistPValue: number | null;
   /** Lower bound of Bayesian credible interval for conversion rate. */
@@ -70,6 +74,8 @@ export interface ComputeGoalStatisticsOptions {
   Seed?: number;
   /** Number of Monte Carlo draws for Bayesian probability-to-beat-best. */
   MonteCarloSamples?: number;
+  /** Optional ROPE half-width (> 0) on the conversion-rate scale for `ProbInROPE` decision metrics. */
+  RopeHalfWidth?: number | null;
 }
 
 /** Guardrail goal evaluation input for kill-switch detection. */
@@ -267,22 +273,54 @@ function computeCredibleIntervalFromSamples(
   };
 }
 
-/**
- * Computes deterministic Bayesian probability-to-beat-best, 95% credible intervals,
- * and frequentist two-proportion z-test p-values across all variants for one goal.
- */
-export function ComputeGoalStatistics(
-  variants: readonly VariantGoalMetricInput[],
-  options: ComputeGoalStatisticsOptions,
-): VariantGoalStatisticsOutput[] {
-  const credibleLevel = options.CredibleLevel ?? DEFAULT_CREDIBLE_LEVEL;
-  const sampleCount = Math.max(100, Math.floor(options.MonteCarloSamples ?? DEFAULT_MONTE_CARLO_SAMPLES));
-  const rand = CreateSeededRandom(options.Seed ?? DEFAULT_SEED);
+/** Bayesian decision metrics for one goal, derived from the same Monte Carlo draws as `P(best)`. */
+export interface GoalDecisionMetrics {
+  /** 95th percentile of relative value remaining over the leading active arm; null when fewer than 2 active arms have exposures. */
+  ValueRemaining: number | null;
+  /** Fraction of draws where |θ_best - θ_runner_up| <= RopeHalfWidth; null when RopeHalfWidth is unset or fewer than 2 active arms. */
+  ProbInROPE: number | null;
+  /** Fraction of draws where |θ_best - θ_control| <= RopeHalfWidth; null when RopeHalfWidth is unset or no distinct active control exists. */
+  ProbInROPEVsControl: number | null;
+  /** Active arm with highest P(best) (null when no active arms). */
+  BestVariantID: string | null;
+  /** Active arm with second-highest P(best) (null when fewer than 2 active arms). */
+  RunnerUpVariantID: string | null;
+}
 
-  const activeVariants = variants.filter((v) => !v.IsHoldout);
-  const controlVariant = activeVariants.find((v) => v.IsControl) ?? activeVariants[0] ?? null;
+/** Output of {@link ComputeGoalStatisticsDetailed}. */
+export interface GoalStatisticsDetailedOutput {
+  /** Per-variant statistics in input order. */
+  Variants: VariantGoalStatisticsOutput[];
+  /** Goal-level Bayesian decision metrics. */
+  Decision: GoalDecisionMetrics;
+  /**
+   * Full-precision (unrounded) expected loss per active arm, keyed by VariantID. Stopping and
+   * recommendation rules compare THIS against `ExpectedLossThreshold`; the per-variant
+   * `ExpectedLoss` field is rounded to 6 decimals for presentation/persistence only.
+   */
+  RawExpectedLossByVariant: UUIDMap<number>;
+}
 
-  const posteriors = variants.map((v) => {
+interface VariantPosterior {
+  Input: VariantGoalMetricInput;
+  SafeExposed: number;
+  Denominator: number;
+  SafeConversions: number;
+  Alpha: number;
+  Beta: number;
+  Samples: number[];
+}
+
+const VALUE_REMAINING_PERCENTILE = 0.95; // Standard 95th-percentile "potential value remaining" stopping statistic
+const RELATIVE_DENOMINATOR_FLOOR = 1e-9; // Guards relative value remaining against division by a ~0 conversion rate
+
+/** Holdout and eliminated arms are excluded from posterior competition. */
+function isActiveArm(input: VariantGoalMetricInput): boolean {
+  return !input.IsHoldout && input.IsEliminated !== true;
+}
+
+function buildPosteriors(variants: readonly VariantGoalMetricInput[], sampleCount: number): VariantPosterior[] {
+  return variants.map((v) => {
     const safeAssigned = Math.max(0, v.AssignedCount);
     const safeExposed = Math.max(0, v.ExposedCount);
     const denominator = v.IsHoldout ? safeAssigned : safeExposed;
@@ -299,81 +337,270 @@ export function ComputeGoalStatistics(
       Samples: new Array<number>(sampleCount),
     };
   });
+}
 
-  // Draw Monte Carlo samples once per variant so credible intervals and P(beat best) share one consistent posterior.
+/**
+ * Draws Monte Carlo samples once per variant (every variant, in input order — including holdout and
+ * eliminated arms) so the PRNG stream, credible intervals, and P(beat best) stay byte-identical to
+ * prior releases regardless of which arms are active.
+ */
+function drawPosteriorSamples(posteriors: VariantPosterior[], sampleCount: number, rand: () => number): void {
   for (let i = 0; i < posteriors.length; i++) {
     const p = posteriors[i];
     for (let s = 0; s < sampleCount; s++) {
       p.Samples[s] = SampleBetaDistribution(p.Alpha, p.Beta, rand);
     }
   }
+}
 
-  // Compute Bayesian probability-to-beat-best across competing active (non-holdout) arms.
-  const activeIndices = posteriors
-    .map((p, idx) => ({ p, idx }))
-    .filter(({ p }) => !p.Input.IsHoldout)
-    .map(({ idx }) => idx);
+/** Index (into `posteriors`) of the best active arm for draw `s`. */
+function bestIndexForDraw(
+  posteriors: readonly VariantPosterior[],
+  activeIndices: readonly number[],
+  s: number,
+  minimize: boolean,
+): number {
+  let bestIdx = activeIndices[0];
+  let bestVal = posteriors[bestIdx].Samples[s];
+  for (let a = 1; a < activeIndices.length; a++) {
+    const candidateIdx = activeIndices[a];
+    const candidateVal = posteriors[candidateIdx].Samples[s];
+    if (minimize ? candidateVal < bestVal : candidateVal > bestVal) {
+      bestVal = candidateVal;
+      bestIdx = candidateIdx;
+    }
+  }
+  return bestIdx;
+}
 
+function computeWinCounts(
+  posteriors: readonly VariantPosterior[],
+  activeIndices: readonly number[],
+  sampleCount: number,
+  minimize: boolean,
+): Map<number, number> {
   const winCounts = new Map<number, number>();
   for (const idx of activeIndices) {
     winCounts.set(idx, 0);
   }
-
   if (activeIndices.length === 1) {
     winCounts.set(activeIndices[0], sampleCount);
   } else if (activeIndices.length > 1) {
-    const minimize = options.Direction === 'Minimize';
     for (let s = 0; s < sampleCount; s++) {
-      let bestIdx = activeIndices[0];
-      let bestVal = posteriors[bestIdx].Samples[s];
-      for (let a = 1; a < activeIndices.length; a++) {
-        const candidateIdx = activeIndices[a];
-        const candidateVal = posteriors[candidateIdx].Samples[s];
-        const isBetter = minimize ? candidateVal < bestVal : candidateVal > bestVal;
-        if (isBetter) {
-          bestVal = candidateVal;
-          bestIdx = candidateIdx;
-        }
-      }
+      const bestIdx = bestIndexForDraw(posteriors, activeIndices, s, minimize);
       winCounts.set(bestIdx, (winCounts.get(bestIdx) ?? 0) + 1);
     }
   }
+  return winCounts;
+}
 
-  return posteriors.map((p, idx) => {
-    const sorted = [...p.Samples].sort((a, b) => a - b);
-    const ci = computeCredibleIntervalFromSamples(sorted, credibleLevel);
-    const conversionRate = p.Denominator > 0 ? RoundToSixDecimals(p.SafeConversions / p.Denominator) : 0;
-
-    const probBeatBest = p.Input.IsHoldout
-      ? null
-      : RoundToSixDecimals((winCounts.get(idx) ?? 0) / sampleCount);
-
-    let pValue: number | null = null;
-    if (!p.Input.IsHoldout && controlVariant && !UUIDsEqual(p.Input.VariantID, controlVariant.VariantID)) {
-      pValue = ComputeTwoProportionZTestPValue(
-        p.SafeConversions,
-        p.SafeExposed,
-        Math.max(0, Math.min(controlVariant.ExposedCount, controlVariant.ConversionsCount)),
-        Math.max(0, controlVariant.ExposedCount),
-      );
+/**
+ * Full-precision expected loss per active arm: `E[max(0, max_j θ_j − θ_i)]` (Maximize) or
+ * `E[max(0, θ_i − min_j θ_j)]` (Minimize), from the shared posterior draws.
+ */
+function computeExpectedLosses(
+  posteriors: readonly VariantPosterior[],
+  activeIndices: readonly number[],
+  sampleCount: number,
+  minimize: boolean,
+): Map<number, number> {
+  const losses = new Map<number, number>();
+  for (const idx of activeIndices) {
+    losses.set(idx, 0);
+  }
+  if (activeIndices.length < 2) {
+    return losses;
+  }
+  const sums = new Array<number>(posteriors.length).fill(0);
+  for (let s = 0; s < sampleCount; s++) {
+    const extreme = posteriors[bestIndexForDraw(posteriors, activeIndices, s, minimize)].Samples[s];
+    for (const idx of activeIndices) {
+      const theta = posteriors[idx].Samples[s];
+      sums[idx] += Math.max(0, minimize ? theta - extreme : extreme - theta);
     }
+  }
+  for (const idx of activeIndices) {
+    losses.set(idx, sums[idx] / sampleCount);
+  }
+  return losses;
+}
 
-    return {
-      VariantID: p.Input.VariantID,
-      VariantKey: p.Input.VariantKey,
-      AssignedCount: p.Input.AssignedCount,
-      ExposedCount: p.SafeExposed,
-      ConversionsCount: p.SafeConversions,
-      ValueSum: p.Input.ValueSum,
-      ConversionRate: conversionRate,
-      PosteriorAlpha: p.Alpha,
-      PosteriorBeta: p.Beta,
-      BayesianProbBeatBest: probBeatBest,
-      FrequentistPValue: pValue,
-      CredibleIntervalLow: ci.Low,
-      CredibleIntervalHigh: ci.High,
-    };
-  });
+/** Active indices ranked by win count descending (stable: ties keep input order). */
+function rankActiveByWins(activeIndices: readonly number[], winCounts: Map<number, number>): number[] {
+  return [...activeIndices].sort((a, b) => (winCounts.get(b) ?? 0) - (winCounts.get(a) ?? 0) || a - b);
+}
+
+function computeValueRemaining(
+  posteriors: readonly VariantPosterior[],
+  activeIndices: readonly number[],
+  bestIdx: number,
+  sampleCount: number,
+  minimize: boolean,
+): number | null {
+  const exposedActive = activeIndices.filter((i) => posteriors[i].SafeExposed > 0).length;
+  if (exposedActive < 2) {
+    return null;
+  }
+  const relative = new Array<number>(sampleCount);
+  for (let s = 0; s < sampleCount; s++) {
+    const extreme = posteriors[bestIndexForDraw(posteriors, activeIndices, s, minimize)].Samples[s];
+    const bestTheta = posteriors[bestIdx].Samples[s];
+    const gap = minimize ? bestTheta - extreme : extreme - bestTheta;
+    relative[s] = Math.max(0, gap / Math.max(bestTheta, RELATIVE_DENOMINATOR_FLOOR));
+  }
+  relative.sort((a, b) => a - b);
+  return RoundToSixDecimals(relative[Math.ceil(VALUE_REMAINING_PERCENTILE * (sampleCount - 1))]);
+}
+
+function computeProbInRope(
+  posteriors: readonly VariantPosterior[],
+  aIdx: number,
+  bIdx: number,
+  ropeHalfWidth: number,
+  sampleCount: number,
+): number {
+  let inside = 0;
+  for (let s = 0; s < sampleCount; s++) {
+    if (Math.abs(posteriors[aIdx].Samples[s] - posteriors[bIdx].Samples[s]) <= ropeHalfWidth) {
+      inside += 1;
+    }
+  }
+  return RoundToSixDecimals(inside / sampleCount);
+}
+
+function resolveRopeHalfWidth(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function computeDecisionMetrics(
+  posteriors: readonly VariantPosterior[],
+  activeIndices: readonly number[],
+  winCounts: Map<number, number>,
+  options: ComputeGoalStatisticsOptions,
+  sampleCount: number,
+): GoalDecisionMetrics {
+  const ranked = rankActiveByWins(activeIndices, winCounts);
+  const bestIdx = ranked.length > 0 ? ranked[0] : null;
+  const runnerUpIdx = ranked.length > 1 ? ranked[1] : null;
+  const minimize = options.Direction === 'Minimize';
+  const rope = resolveRopeHalfWidth(options.RopeHalfWidth);
+  const controlIdx = activeIndices.find((i) => posteriors[i].Input.IsControl) ?? null;
+
+  return {
+    ValueRemaining:
+      bestIdx === null ? null : computeValueRemaining(posteriors, activeIndices, bestIdx, sampleCount, minimize),
+    ProbInROPE:
+      rope !== null && bestIdx !== null && runnerUpIdx !== null
+        ? computeProbInRope(posteriors, bestIdx, runnerUpIdx, rope, sampleCount)
+        : null,
+    ProbInROPEVsControl:
+      rope !== null && bestIdx !== null && controlIdx !== null &&
+      !UUIDsEqual(posteriors[controlIdx].Input.VariantID, posteriors[bestIdx].Input.VariantID)
+        ? computeProbInRope(posteriors, bestIdx, controlIdx, rope, sampleCount)
+        : null,
+    BestVariantID: bestIdx === null ? null : posteriors[bestIdx].Input.VariantID,
+    RunnerUpVariantID: runnerUpIdx === null ? null : posteriors[runnerUpIdx].Input.VariantID,
+  };
+}
+
+function computeControlPValue(
+  p: VariantPosterior,
+  controlVariant: VariantGoalMetricInput | null,
+): number | null {
+  if (p.Input.IsHoldout || !controlVariant || UUIDsEqual(p.Input.VariantID, controlVariant.VariantID)) {
+    return null;
+  }
+  return ComputeTwoProportionZTestPValue(
+    p.SafeConversions,
+    p.SafeExposed,
+    Math.max(0, Math.min(controlVariant.ExposedCount, controlVariant.ConversionsCount)),
+    Math.max(0, controlVariant.ExposedCount),
+  );
+}
+
+function buildVariantOutput(
+  p: VariantPosterior,
+  idx: number,
+  ctx: {
+    CredibleLevel: number;
+    SampleCount: number;
+    WinCounts: Map<number, number>;
+    ExpectedLosses: Map<number, number>;
+    ControlVariant: VariantGoalMetricInput | null;
+  },
+): VariantGoalStatisticsOutput {
+  const sorted = [...p.Samples].sort((a, b) => a - b);
+  const ci = computeCredibleIntervalFromSamples(sorted, ctx.CredibleLevel);
+  const active = isActiveArm(p.Input);
+  return {
+    VariantID: p.Input.VariantID,
+    VariantKey: p.Input.VariantKey,
+    AssignedCount: p.Input.AssignedCount,
+    ExposedCount: p.SafeExposed,
+    ConversionsCount: p.SafeConversions,
+    ValueSum: p.Input.ValueSum,
+    ConversionRate: p.Denominator > 0 ? RoundToSixDecimals(p.SafeConversions / p.Denominator) : 0,
+    PosteriorAlpha: p.Alpha,
+    PosteriorBeta: p.Beta,
+    BayesianProbBeatBest: active ? RoundToSixDecimals((ctx.WinCounts.get(idx) ?? 0) / ctx.SampleCount) : null,
+    ExpectedLoss: active ? RoundToSixDecimals(ctx.ExpectedLosses.get(idx) ?? 0) : null,
+    FrequentistPValue: computeControlPValue(p, ctx.ControlVariant),
+    CredibleIntervalLow: ci.Low,
+    CredibleIntervalHigh: ci.High,
+  };
+}
+
+/**
+ * Computes deterministic Bayesian probability-to-beat-best, expected loss, 95% credible intervals,
+ * frequentist two-proportion z-test p-values, and goal-level decision metrics (value remaining,
+ * ROPE) across all variants for one goal. Holdout and eliminated (`IsEliminated`) arms are excluded
+ * from posterior competition.
+ */
+export function ComputeGoalStatisticsDetailed(
+  variants: readonly VariantGoalMetricInput[],
+  options: ComputeGoalStatisticsOptions,
+): GoalStatisticsDetailedOutput {
+  const credibleLevel = options.CredibleLevel ?? DEFAULT_CREDIBLE_LEVEL;
+  const sampleCount = Math.max(100, Math.floor(options.MonteCarloSamples ?? DEFAULT_MONTE_CARLO_SAMPLES));
+  const rand = CreateSeededRandom(options.Seed ?? DEFAULT_SEED);
+  const minimize = options.Direction === 'Minimize';
+
+  // p-values keep their historical control resolution (the real control, even when eliminated, so its
+  // historical counts stay the comparison baseline; first non-holdout only when no arm is flagged
+  // control) for backwards compatibility. Decision metrics that need an ACTIVE control
+  // (`ProbInROPEVsControl`) resolve it separately and return null when the control is eliminated.
+  const nonHoldout = variants.filter((v) => !v.IsHoldout);
+  const controlVariant = nonHoldout.find((v) => v.IsControl) ?? nonHoldout[0] ?? null;
+
+  const posteriors = buildPosteriors(variants, sampleCount);
+  drawPosteriorSamples(posteriors, sampleCount, rand);
+
+  const activeIndices = posteriors.map((p, idx) => ({ p, idx })).filter(({ p }) => isActiveArm(p.Input)).map(({ idx }) => idx);
+  const winCounts = computeWinCounts(posteriors, activeIndices, sampleCount, minimize);
+  const expectedLosses = computeExpectedLosses(posteriors, activeIndices, sampleCount, minimize);
+
+  const ctx = { CredibleLevel: credibleLevel, SampleCount: sampleCount, WinCounts: winCounts, ExpectedLosses: expectedLosses, ControlVariant: controlVariant };
+  const rawExpectedLossByVariant = new UUIDMap<number>();
+  for (const idx of activeIndices) {
+    rawExpectedLossByVariant.Set(posteriors[idx].Input.VariantID, expectedLosses.get(idx) ?? 0);
+  }
+  return {
+    Variants: posteriors.map((p, idx) => buildVariantOutput(p, idx, ctx)),
+    Decision: computeDecisionMetrics(posteriors, activeIndices, winCounts, options, sampleCount),
+    RawExpectedLossByVariant: rawExpectedLossByVariant,
+  };
+}
+
+/**
+ * Computes deterministic Bayesian probability-to-beat-best, credible intervals, expected loss,
+ * and frequentist two-proportion z-test p-values across all variants for one goal.
+ * See {@link ComputeGoalStatisticsDetailed} for goal-level decision metrics.
+ */
+export function ComputeGoalStatistics(
+  variants: readonly VariantGoalMetricInput[],
+  options: ComputeGoalStatisticsOptions,
+): VariantGoalStatisticsOutput[] {
+  return ComputeGoalStatisticsDetailed(variants, options).Variants;
 }
 
 /**

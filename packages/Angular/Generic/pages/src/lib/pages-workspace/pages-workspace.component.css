@@ -7,16 +7,85 @@
 
 .pw-root {
   display: grid;
-  grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
-  gap: var(--mj-space-4);
+  /* rail | splitter | main — the rail width is bound from the persisted layout (--pw-rail-width). */
+  grid-template-columns: var(--pw-rail-width, 260px) var(--mj-space-3) minmax(0, 1fr);
+  gap: var(--mj-space-1);
   height: 100%;
   min-height: 0;
+}
+
+.pw-root--rail-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* While dragging: no text selection, and the preview iframe must not swallow pointer events. */
+.pw-root--resizing {
+  user-select: none;
+  cursor: col-resize;
+}
+
+.pw-root--resizing .pw-preview-frame {
+  pointer-events: none;
 }
 
 @media (max-width: 900px) {
   .pw-root {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .pw-splitter--rail {
+    display: none;
+  }
+}
+
+/* Vertical splitter handle (role="separator"): a thin rule that thickens on hover / focus / drag. */
+.pw-splitter {
+  position: relative;
+  align-self: stretch;
+  min-height: var(--mj-space-8);
+  cursor: col-resize;
+  touch-action: none;
+  border-radius: var(--mj-radius-sm);
+}
+
+.pw-splitter::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: var(--mj-border-subtle);
+  transition: background-color var(--mj-transition-fast), width var(--mj-transition-fast);
+}
+
+.pw-splitter:hover::after {
+  width: 3px;
+  background: var(--mj-border-strong);
+}
+
+.pw-splitter:focus-visible {
+  outline: none;
+  box-shadow: var(--mj-focus-ring);
+}
+
+.pw-splitter:focus-visible::after,
+.pw-root--resizing .pw-splitter::after {
+  width: 3px;
+  background: var(--mj-brand-primary);
+}
+
+.pw-main-header {
+  display: flex;
+  align-items: center;
+  gap: var(--mj-space-2);
+  min-width: 0;
+}
+
+.pw-tab-nav {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .pw-rail {
@@ -123,14 +192,29 @@
 
 .pw-compose {
   display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(320px, 1fr);
-  gap: var(--mj-space-4);
+  /* composer | splitter | preview — the fr shares are bound from the persisted ComposerSplitRatio. */
+  grid-template-columns: minmax(0, var(--pw-composer-col, 0.52fr)) var(--mj-space-3) minmax(0, var(--pw-preview-col, 0.48fr));
+  gap: var(--mj-space-1);
   align-items: start;
+}
+
+.pw-compose--preview-collapsed {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 @media (max-width: 1200px) {
   .pw-compose {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pw-splitter--composer {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pw-splitter::after {
+    transition: none;
   }
 }
 
