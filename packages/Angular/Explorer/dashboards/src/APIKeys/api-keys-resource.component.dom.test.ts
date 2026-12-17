@@ -3,6 +3,7 @@ import { CommonModule } from '@angular/common';
 import { ComponentFixture } from '@angular/core/testing';
 import { EMPTY } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ResourceData } from '@memberjunction/core-entities';
 import { NavigationService } from '@memberjunction/ng-shared';
 import {
     MJAlertComponent,
@@ -128,11 +129,17 @@ describe('APIKeysResourceComponent health banner (DOM)', () => {
         active = fixture;
         const navigateToSection = vi.fn();
         fixture.componentInstance.IsEmbeddedInAdmin = true;
-        fixture.componentInstance.Data = {
+        fixture.componentInstance.Data = new ResourceData({
             Configuration: { embeddedInAdmin: true, initialTab: 'keys', navigateToSection },
-        } as never;
+        });
 
-        fixture.componentInstance.OnScopeClick({ category: 'Entities', count: 6, color: 'var(--mj-brand-primary)' } as never);
+        fixture.componentInstance.OnScopeClick({
+            category: 'Entities',
+            count: 6,
+            percentage: 100,
+            color: 'var(--mj-brand-primary)',
+            iconClass: 'fa-solid fa-table',
+        });
         expect(navigateToSection).toHaveBeenCalledWith('api-keys-scopes');
         expect(fixture.componentInstance.MainTab).toBe('keys');
     });
