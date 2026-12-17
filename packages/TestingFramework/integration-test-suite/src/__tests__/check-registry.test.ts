@@ -422,7 +422,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['user-views-platform', UserViewsPlatformChecks, 6], // UVP1-UVP6 PR #7533 ViewTypes & ViewTypeRegistryCore, consolidated apps & UserInfoEngine prefs, FLS pill suppression & SQL gate, Create/List/Update User View CoreActions, ViewerQueryPlanner + GridEditSessionCore, and viewing ComponentSpecs (IT237)
         ['lists-and-views-graphql', ListsAndViewsGraphQLChecks, 6], // LVG1-LVG6 Full-stack GraphQL Lists & User Views: multi-entity view CRUD + RunView + UserViewEngine, Lists/Categories CRUD, List Details management, ComposeLists set ops, MaterializeFromView/ApproveSource rehydration, and cross-user sharing + RLS (IT238)
         ['ai-config-vendor-ranking', AIConfigVendorRankingChecks, 5], // VRF1-VRF5 AI Configuration VendorPreferenceOrder ranking, ParentID inheritance, OverridePinnedVendors, CLI not_installed + 429 quota failover to Cloud API, and effort-agnostic Priority-0 shipped CLI link audit (IT239)
-        ['document-structure', DocumentStructureChecks, 8], // DS1-DS8 PDF + Word (.docx) extraction ON/OFF, Get Document Outline, Read Document Section, SearchAction Q3 hints + Audience suppression, per-source Document Structure graph, Section Summary, CWRS world questions/benchmark, and live-model smoke check (IT240)
+        ['document-structure', DocumentStructureChecks, 10], // DS1-DS10 PDF + Word (.docx) extraction ON/OFF, Get Document Outline, Read Document Section, SearchAction + ScopedSearchAction Q3 hints + Audience suppression, per-source & multi-tenant Document Structure graphs, Section Summary coalescing/custom driver/TransientStageError, PDF prefix & MIME gating, CWRS world questions/benchmark, and live-model smoke check (IT240)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -533,7 +533,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'canon-wave1-push': 4,
         'canon-wave1-lookups': 3,
         'canon-wave1-memory': 3,
-        'canon-wave1b-extraction': 25,
+        'canon-wave1b-extraction': 26,
         'canon-wave1b-extraction-live': 3,
         'canon-wave1b-extraction-replay': 6,
         'canon-wave1b-multimodal': 5,
@@ -620,7 +620,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'materialized-entity-read': 2,
         'materialized-read': 3,
         'messaging-adapters': 6,
-        'document-structure': 8,
+        'document-structure': 10,
         'metadata-consistency': 8,
         'metadata-payload-client': 3,
         'metadata-sync': 9,
@@ -1007,6 +1007,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'docs-slides-sheets-library.DSL3',
         'docs-slides-sheets-library.DSL8',
         'document-structure.DS1',
+        'document-structure.DS10',
         'document-structure.DS2',
         'document-structure.DS3',
         'document-structure.DS4',
@@ -1014,6 +1015,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'document-structure.DS6',
         'document-structure.DS7',
         'document-structure.DS8',
+        'document-structure.DS9',
         'encrypted-read-client.ER1',
         'encrypted-read-client.ER2',
         'encrypted-read-client.ER3',

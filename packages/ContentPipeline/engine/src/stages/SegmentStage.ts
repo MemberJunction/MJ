@@ -140,10 +140,11 @@ export class SegmentStage extends BasePipelineStage {
 
         const configured = await this.resolveSegmentation(record, context);
         const mimeType = this.resolveMimeType(record, media);
+        const fileHint = this.resolveFileHint(record);
         const extractorKey = record.GetExtension<string>('Pipeline', 'extractorKey');
         const isHtmlExtractor = extractorKey === HTML_EXTRACTOR_KEY;
         const structure = storedText ? DetectTextStructure(storedText) : NO_TEXT_STRUCTURE;
-        const resolved = this.applyStructure(configured, structure, storedText, mimeType, extractorKey, hasCues);
+        const resolved = this.applyStructure(configured, structure, storedText, mimeType, extractorKey, fileHint, hasCues);
         const cleaned = storedText ? this.clean(record, storedText, resolved, context, mimeType, isHtmlExtractor) : null;
         const text = cleaned ? (cleaned.Content.trim().length > 0 ? cleaned.Content : undefined) : undefined;
         if (cleaned && !text && !hasCues && !hasPages) {
@@ -492,6 +493,7 @@ export class SegmentStage extends BasePipelineStage {
         storedText: string | undefined,
         mimeType: string | undefined,
         extractorKey: string | undefined,
+        fileHint: string | undefined,
         hasCues: boolean,
     ): ResolvedSegmentation {
         const isHtmlExtractor = extractorKey === HTML_EXTRACTOR_KEY;
@@ -500,7 +502,7 @@ export class SegmentStage extends BasePipelineStage {
             && (mimeType === 'text/vtt' || mimeType === 'application/x-subrip' || (storedText !== undefined && LooksLikeCaptionText(storedText)));
         let segmenterKey = configured.SegmenterKey;
         if (!segmenterKey && !hasCues && !isCaption) {
-            const allowMarkdownHeadings = allowsMarkdownHeadingAutoDetection(mimeType, extractorKey);
+            const allowMarkdownHeadings = allowsMarkdownHeadingAutoDetection(mimeType, extractorKey, fileHint);
             const hasHeadings = (allowMarkdownHeadings && structure.HasMarkdownHeadings) || (isHtml && structure.HasHtmlHeadings);
             segmenterKey = hasHeadings ? STRUCTURAL_TEXT_SEGMENTER_KEY : structure.HasPageBreaks ? PAGED_CONTENT_SEGMENTER_KEY : null;
         }
@@ -662,6 +664,19 @@ export class SegmentStage extends BasePipelineStage {
         }
         if (fileType === 'html' || fileType === 'htm' || fileType === 'xhtml') {
             return 'text/html';
+        }
+        return undefined;
+    }
+
+    /** Extract a normalized file extension from the item's URL or `FileType` field for heading auto-detection gating. */
+    private resolveFileHint(record: WorkingRecord): string | undefined {
+        const urlExt = extractUrlExtension(record.Identity.EphemeralID);
+        if (urlExt) {
+            return urlExt;
+        }
+        const rawFileType = record.Get('FileType');
+        if (typeof rawFileType === 'string' && rawFileType.trim().length > 0) {
+            return normalizeFileType(rawFileType);
         }
         return undefined;
     }
@@ -904,19 +919,57 @@ const MARKDOWN_HEADING_MIME_TYPES = new Set([
 /** Extractors that emit synthetic Markdown headings from document bookmarks or heading styles. */
 const STRUCTURED_MARKDOWN_EXTRACTOR_KEYS = new Set(['pdf', 'word', 'docx', 'markdown']);
 
+/** File extensions/types whose `# Heading` lines represent real document structure. */
+const MARKDOWN_HEADING_FILE_EXTENSIONS = new Set(['md', 'markdown', 'mdx', 'pdf', 'docx', 'doc']);
+
+/** File extensions/types where `#` lines are code/config comments or plain text, not Markdown headings. */
+const NON_MARKDOWN_HEADING_EXTENSIONS = new Set([
+    'py', 'sh', 'bash', 'zsh', 'fish', 'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'env',
+    'txt', 'text', 'log', 'csv', 'tsv', 'json', 'jsonc', 'xml', 'sql', 'rb', 'pl', 'r',
+    'ps1', 'tf', 'hcl', 'properties', 'makefile', 'dockerfile', 'js', 'mjs', 'cjs', 'ts',
+    'mts', 'cts', 'jsx', 'tsx', 'java', 'c', 'cc', 'cpp', 'h', 'hpp', 'cs', 'go', 'rs', 'php',
+    'plain text', 'text/plain', 'python', 'shell',
+]);
+
+/** Extract the lowercased file extension from the path component of a URL or file path, if any. */
+function extractUrlExtension(url: string | undefined): string | undefined {
+    if (!url) return undefined;
+    const withoutQuery = url.split(/[?#]/, 1)[0];
+    const lastSlash = withoutQuery.lastIndexOf('/');
+    const filename = lastSlash >= 0 ? withoutQuery.slice(lastSlash + 1) : withoutQuery;
+    const dot = filename.lastIndexOf('.');
+    if (dot <= 0 || dot === filename.length - 1) {
+        return undefined;
+    }
+    return filename.slice(dot + 1).trim().toLowerCase();
+}
+
 /**
  * Only trust `# Heading` auto-detection for Markdown documents, structured PDF/Word extractions,
- * or untyped text without a more specific MIME type — never for `.py`, `.sh`, `.yaml`, `.txt`, or
- * other explicit non-Markdown MIME types where `#` lines are comments.
+ * or untyped text without a more specific MIME type or code/config/plain-text extension — never
+ * for `.py`, `.sh`, `.yaml`, `.txt`, or other explicit non-Markdown files where `#` lines are comments.
  */
-function allowsMarkdownHeadingAutoDetection(mimeType: string | undefined, extractorKey: string | undefined): boolean {
+function allowsMarkdownHeadingAutoDetection(
+    mimeType: string | undefined,
+    extractorKey: string | undefined,
+    fileHint?: string,
+): boolean {
     const normalizedExtractor = extractorKey?.trim().toLowerCase() ?? '';
     if (normalizedExtractor && STRUCTURED_MARKDOWN_EXTRACTOR_KEYS.has(normalizedExtractor)) {
         return true;
     }
     const normalizedMime = mimeType?.split(';')[0]?.trim().toLowerCase() ?? '';
-    if (!normalizedMime) {
-        return true;
+    if (normalizedMime) {
+        return MARKDOWN_HEADING_MIME_TYPES.has(normalizedMime);
     }
-    return MARKDOWN_HEADING_MIME_TYPES.has(normalizedMime);
+    const normalizedHint = fileHint?.trim().toLowerCase() ?? '';
+    if (normalizedHint) {
+        if (MARKDOWN_HEADING_FILE_EXTENSIONS.has(normalizedHint)) {
+            return true;
+        }
+        if (NON_MARKDOWN_HEADING_EXTENSIONS.has(normalizedHint)) {
+            return false;
+        }
+    }
+    return true;
 }

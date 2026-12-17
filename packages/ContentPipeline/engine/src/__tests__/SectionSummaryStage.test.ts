@@ -311,6 +311,18 @@ describe('SegmentStage opt-in handoff to SectionSummary', () => {
             expect(item.Children.every((c) => !c.GetExtension<string>('Pipeline', 'segmentTitle'))).toBe(true);
             expect(item.Children.every((c) => c.GetExtension('Pipeline', 'summaryStatus') === undefined)).toBe(true);
         }
+        // Also holds when hydrated from MJ: Content Items with no Pipeline.mimeType extension (URL extension alone).
+        for (const ext of ['py', 'yaml', 'txt']) {
+            const item = new WorkingRecord(new WorkingRecordIdentity('Content Item', `https://x.test/file.${ext}`, ITEM));
+            item.Propose('Text', pythonScript, 8, 'Extract');
+            const outcome = await new SegmentStage().Run(
+                item,
+                context({ Configuration: { SectionSummaries: { Enabled: true } } }),
+            );
+            expect(outcome.Status).toBe('Complete');
+            expect(item.Children.every((c) => !c.GetExtension<string>('Pipeline', 'segmentTitle'))).toBe(true);
+            expect(item.Children.every((c) => c.GetExtension('Pipeline', 'summaryStatus') === undefined)).toBe(true);
+        }
     });
 });
 

@@ -85,6 +85,12 @@ import {
     RunLiveDocumentStructureChecks,
     VerifySearchActionOutlineHintsWithAudience,
 } from './document-structure-extended.helpers';
+import {
+    BuildPrefixBookmarkPdf,
+    PREFIX_PDF_URL,
+    RunDS10CoverageCheck,
+    RunDS9CoverageCheck,
+} from './document-structure-coverage.helpers';
 
 const BUNDLE = 'document-structure';
 const MARKER = '(mj-integration-test — safe to delete)';
@@ -94,11 +100,12 @@ const DOCX_URL = 'it-docstruct://cwrs/clinic-policies.docx';
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const SECTION_SUMMARY_PROCESS = 'Content Pipeline — Section Summary';
 
-/** The handbook and Word document bytes the source serves; set in Setup. */
+/** The handbook, Word, and prefix-bookmark PDF bytes the source serves; set in Setup. */
 let HandbookBytes: Uint8Array = new Uint8Array();
 let DocxBytes: Uint8Array = new Uint8Array();
+let PrefixPdfBytes: Uint8Array = new Uint8Array();
 
-/** A test source driver: Discover lists the handbook; Fetch serves both the handbook PDF and DS7's Word fixture. */
+/** A test source driver: Discover lists the handbook; Fetch serves the handbook PDF, DS7's Word fixture, and DS9's prefix-bookmark PDF. */
 @RegisterClass(AutotagBase, DRIVER_KEY)
 export class DocumentStructureSourceDriver extends AutotagBase {
     public async *Discover(request: DiscoverRequest): AsyncGenerator<DiscoveredItem, DiscoverWalkEnd | void, undefined> {
@@ -114,6 +121,9 @@ export class DocumentStructureSourceDriver extends AutotagBase {
         }
         if (request.URL === DOCX_URL) {
             return { Content: DocxBytes, ContentType: DOCX_MIME, ResolvedURL: request.URL };
+        }
+        if (request.URL === PREFIX_PDF_URL) {
+            return { Content: PrefixPdfBytes, ResolvedURL: request.URL };
         }
         throw new Error(`'${request.URL}' not found`);
     }
@@ -789,6 +799,46 @@ export const DocumentStructureChecks: NamedCheck[] = [
             });
         },
     },
+    {
+        Id: `${BUNDLE}.DS9`,
+        Name: 'DS9: PDF prefix-match preservation, Markdown vs code/plain-text heading gating, oversized first-chunk MaxCharacters cap, and ScopedSearchAction Q3 hints + Audience suppression',
+        RequiresMutation: true,
+        Fn: async (ctx): Promise<void> => {
+            guardSkip();
+            await RunDS9CoverageCheck(ctx, {
+                Prefix: S.Prefix,
+                ContentTypeID: S.ContentTypeID,
+                SourceTypeID: S.SourceTypeID,
+                FileTypeID: S.FileTypeID,
+                SourceID: S.SourceID,
+                HandbookItemID: S.ItemID,
+                OptOutItemID: S.OptOutItemID,
+                RunStages: run,
+                RunAction: runAction,
+                LoadLiveChunks: liveChunks,
+            });
+        },
+    },
+    {
+        Id: `${BUNDLE}.DS10`,
+        Name: 'DS10: SectionSummary multi-chunk coalescing, continuation/short Skipped settlement, custom BaseSectionSummarizer driver, config-error TransientStageError, and identical-name multi-tenant Document Structure graphs',
+        RequiresMutation: true,
+        Fn: async (ctx): Promise<void> => {
+            guardSkip();
+            await RunDS10CoverageCheck(ctx, {
+                Prefix: S.Prefix,
+                ContentTypeID: S.ContentTypeID,
+                SourceTypeID: S.SourceTypeID,
+                FileTypeID: S.FileTypeID,
+                SourceID: S.SourceID,
+                HandbookItemID: S.ItemID,
+                OptOutItemID: S.OptOutItemID,
+                RunStages: run,
+                RunAction: runAction,
+                LoadLiveChunks: liveChunks,
+            });
+        },
+    },
 ];
 
 for (const check of DocumentStructureChecks) {
@@ -802,6 +852,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
         LoadContentPipelineExtractors();
         LoadDocumentOutlineActions();
         HandbookBytes = BuildCwrsHandbookPdf(LoadCwrsHandbookSpec());
+        PrefixPdfBytes = BuildPrefixBookmarkPdf();
         DocxBytes = BuildMinimalDocxBuffer([
             { Style: 'Heading1', Text: 'Clinic Policies' },
             { Style: 'Normal', Text: 'All clinic doors stay locked after 19:00 and require badge tap entry.' },

@@ -78,6 +78,7 @@ import {
     type OfferedGroundingTarget,
     RunCleanups,
 } from './canon-wave1b-extraction.fixtures';
+import { RunW1B26EvidencePermissionCheck } from './canon-wave1b-evidence.helpers';
 
 const BUNDLE = CANON_WAVE1B_BUNDLE;
 
@@ -838,6 +839,14 @@ export const CanonWave1bExtractionChecks: NamedCheck[] = [
             } finally {
                 await RunCleanups(cleanups, failed);
             }
+        },
+    },
+    // W1B_26: Evidence permission boundary, Normalized/Fuzzy alignment, asterisk escaping & maxExcerptChars, and HeadingPath hierarchy
+    {
+        Id: `${BUNDLE}.W1B_26`,
+        Name: 'W1B_26: Hierarchical HeadingPath propagation, Normalized/Fuzzy offset-only storage on MJ: Graph Edges, asterisk escaping + maxExcerptChars in review brief, and chunk-permission boundary for restricted graph viewers',
+        Fn: async (ctx: IntegrationCheckContext) => {
+            await RunW1B26EvidencePermissionCheck(ctx);
         },
     },
 ];
