@@ -335,6 +335,16 @@ describe('OrderMoreRailItems & OrganizeMoreRailItems', () => {
         expect(byDomain.VisibleCount).toBe(2);
         expect(byDomain.Groups.flatMap((g) => g.Items.map((i) => i.Key))).toEqual(['cc1', 'cc2']);
 
+        // Smart search-through-empty: non-empty filter surfaces matching 0-count items even when HideEmpty is true
+        const searchThroughEmpty = OrganizeMoreRailItems({
+            Items: items,
+            HasCustomOrder: false,
+            InlineFilter: 'listing watchers',
+            HideEmpty: true,
+        });
+        expect(searchThroughEmpty.VisibleCount).toBe(1);
+        expect(searchThroughEmpty.Groups.flatMap((g) => g.Items.map((i) => i.Key))).toEqual(['mp2']);
+
         // Inline filter with no matches
         const noMatch = OrganizeMoreRailItems({
             Items: items,
@@ -343,6 +353,15 @@ describe('OrderMoreRailItems & OrganizeMoreRailItems', () => {
         });
         expect(noMatch.VisibleCount).toBe(0);
         expect(noMatch.HasNoFilterMatches).toBe(true);
+    });
+
+    it('never marks Variant === default field panels as IsKnownEmpty even when RowCount is 0', () => {
+        const fieldPanel = ResolveMoreRailItem({
+            SectionKey: 'notes',
+            DomPanel: { SectionKey: 'notes', SectionName: 'Notes', Variant: 'default' },
+            RowCount: 0,
+        });
+        expect(fieldPanel.IsKnownEmpty).toBe(false);
     });
 
     it('MatchesMoreRailFilter checks Title, Domain, Key, and RelatedEntityName', () => {

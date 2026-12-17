@@ -136,6 +136,13 @@ mj-tab-container ::ng-deep :is(.gl-container, .records-gl-container) .lm_stack:n
   transition: all 0.2s ease-in-out;
 }
 
+/* MJ Meet immersive mode: a live call on screen takes the full viewport height. The header (or an app's top region)
+   collapses; the tab strip hides through .hide-tab-bar. Minimizing to the PiP restores both. */
+.shell-container--meet-immersive > .shell-header,
+.shell-container--meet-immersive > .shell-region-top {
+  display: none;
+}
+
 .shell-header {
   height: 60px;
   background: var(--mj-bg-surface);

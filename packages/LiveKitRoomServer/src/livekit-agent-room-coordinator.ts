@@ -47,6 +47,7 @@ import {
   type BridgeTranscriptSink,
   type BridgeTurnTakingToolHandler,
   type RoomTurnSnapshot,
+  type StartBridgeSessionParams,
 } from '@memberjunction/ai-bridge-server';
 import { LiveKitTokenService, type MintedToken } from './livekit-token-service';
 import {
@@ -192,6 +193,11 @@ export interface AgentRoomHostOptions {
    * is treated like `'web'`.
    */
   Channel?: 'phone' | 'web';
+  /**
+   * Domain-neutral inbound audio suppression policy while the agent delivers an initial greeting
+   * (forwarded to {@link StartBridgeSessionParams.SuppressInboundAudioDuringGreeting}).
+   */
+  SuppressInboundAudioDuringGreeting?: StartBridgeSessionParams['SuppressInboundAudioDuringGreeting'];
 }
 
 /**
@@ -266,6 +272,26 @@ export interface StartAgentRoomSessionParams {
    * end-of-session hook, to close the agent session it created.
    */
   Host?: AgentRoomHostOptions;
+  /**
+   * Domain-neutral inbound audio suppression policy while the agent delivers an initial greeting
+   * (propagated to {@link AIBridgeEngine.StartBridgeSession}; overrides {@link AgentRoomHostOptions.SuppressInboundAudioDuringGreeting} when both are set).
+   */
+  SuppressInboundAudioDuringGreeting?: StartBridgeSessionParams['SuppressInboundAudioDuringGreeting'];
+}
+
+/** Coordinator-held metadata for a live bridge handle so room-close teardown can stop it cleanly. */
+interface TrackedRoomSession {
+  RoomKey: string;
+  RoomName: string;
+  SessionBridgeID: string;
+  ContextUser?: UserInfo;
+  MetadataProvider?: IMetadataProvider;
+}
+
+/** Tracks an in-flight `StartAgentRoomSession` call so an intervening room close aborts cleanly. */
+interface InFlightRoomStart {
+  Cancelled: boolean;
+  DisconnectReason?: BridgeDisconnectReason;
 }
 
 /** One agent's membership in a room's roster (for multi-agent meeting detection). */
@@ -313,6 +339,9 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
    * `plans/realtime/multi-agent-meeting-turn-taking.md`.
    */
   private roomRosters = new Map<string, RoomAgentEntry[]>();
+  private trackedSessions = new Map<string, TrackedRoomSession>();
+  private inFlightStarts = new Map<string, Set<InFlightRoomStart>>();
+  private stoppingBridges = new Map<string, Promise<boolean>>();
   private bridgeOps: BridgeOps = AIBridgeEngine.Instance;
   /** Sets a bot's attributes on the server's authority; created on first use (see {@link SetParticipantService}). */
   private participantService?: LiveKitParticipantService;
@@ -499,6 +528,21 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
    *   the bot token can't be minted, or the bridge doesn't start.
    */
   public async StartAgentRoomSession(params: StartAgentRoomSessionParams): Promise<AgentRoomSession> {
+    const roomKey = params.RoomName.trim().toLowerCase();
+    const startToken = this.registerInFlightStart(roomKey);
+    try {
+      return await this.startAgentRoomSessionInternal(params, roomKey, startToken);
+    } finally {
+      this.unregisterInFlightStart(roomKey, startToken);
+    }
+  }
+
+  /** Internal implementation of {@link StartAgentRoomSession} guarded by {@link InFlightRoomStart}. */
+  private async startAgentRoomSessionInternal(
+    params: StartAgentRoomSessionParams,
+    roomKey: string,
+    startToken: InFlightRoomStart,
+  ): Promise<AgentRoomSession> {
     await this.bridgeOps.Config(false, params.ContextUser, params.MetadataProvider);
     const provider = this.bridgeOps.ProviderByDriverClass(LIVEKIT_BRIDGE_DRIVER_CLASS);
     if (!provider) {
@@ -523,7 +567,6 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
     // participant — auto-response OFF, speaks only when addressed by name. When a room becomes multi-agent
     // the agents ALREADY in it are retroactively re-gated too (capability-permitting — see below). The names
     // the agent answers to drive both its addressing matcher (the GATE) and the meeting prompt phrasing.
-    const roomKey = params.RoomName.trim().toLowerCase();
     const selfNames = [botName, ...(params.AgentAliases ?? [])].map(n => n.trim()).filter(n => n.length > 0);
     const existingAgents = this.roomRosters.get(roomKey) ?? [];
     // MODERATOR MODE is OPT-IN (off by default). When OFF (the default / "free-for-all" mode), a multi-agent
@@ -552,6 +595,8 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
     // model-native mode otherwise, and never for a full-duplex model.
     const wantsTurnTools = (isFd: boolean): boolean =>
       !isFd && addressing !== 'Regex' && (moderatorMode || params.TurnAddressing === 'ModelSide');
+    const suppressInboundAudioDuringGreeting =
+      params.SuppressInboundAudioDuringGreeting ?? host?.SuppressInboundAudioDuringGreeting;
     const buildToolsForFullDuplex = (isFd: boolean): RealtimeToolDefinition[] | undefined => {
       const turnTakingTools = wantsTurnTools(isFd) ? [...TURN_TAKING_TOOL_DEFINITIONS] : [];
       return (host?.HostTools?.length ?? 0) > 0 || turnTakingTools.length > 0
@@ -653,7 +698,7 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
 
     // The bridge id is known only after the engine starts the session, but the end-of-session hook is registered at start,
     // so it reaches the id through this holder.
-    const started: { SessionBridgeID?: string } = {};
+    const started: { SessionBridgeID?: string; EndedDuringStart: boolean } = { EndedDuringStart: false };
     // Until the bridge engine holds the model session (StartBridgeSession resolves), the session is this start's to close:
     // when the bot's token can't be minted or the bridge doesn't start, it is closed before the error propagates, so a
     // failed start leaves no model connection open (#5308), and its co-agent run reads as failed, with the start's error.
@@ -661,10 +706,16 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
     let botToken: MintedToken;
     let active: ActiveBridgeSession;
     try {
+      if (startToken.Cancelled) {
+        throw new Error(`LiveKit room '${params.RoomName}' closed before agent session could start.`);
+      }
       const watches = this.agentWatches(session);
       const avatar = this.avatarStatusFor(session, avatarVideo, botName);
       const botAttributes = { ...(watches ? AgentWatchesAttributes(true) : {}), ...AgentAvatarAttributes(avatar) };
       botToken = await this.mintBotToken(params.RoomName, botIdentity, botName, botAttributes);
+      if (startToken.Cancelled) {
+        throw new Error(`LiveKit room '${params.RoomName}' closed before bridge session could start.`);
+      }
 
       active = await this.bridgeOps.StartBridgeSession({
         AgentSessionID: params.AgentSessionID,
@@ -707,6 +758,9 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
         },
         ContextUser: params.ContextUser,
         MetadataProvider: params.MetadataProvider,
+        ...(suppressInboundAudioDuringGreeting !== undefined
+          ? { SuppressInboundAudioDuringGreeting: suppressInboundAudioDuringGreeting }
+          : {}),
         // Host-owned call: its own transcript, barge-in policy, model recovery and end-of-session bookkeeping.
         TranscriptSink: host?.TranscriptSink,
         OnBargeIn: host?.OnBargeIn,
@@ -723,24 +777,43 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
         // avatar taken down (and again after its room client rejoins with the original token).
         OnAvatarUnavailable: (reason) => this.markBotAudioOnly(params.RoomName, botIdentity, botName, reason),
         OnSessionEnded: async (reason) => {
-          // An agent that leaves on its own (every human gone, the model lost, a handoff) must drop off the room's roster too.
+          started.EndedDuringStart = true;
+          // An agent that leaves on its own (every human gone, room closed, the model lost, a handoff) must drop off the room's roster too.
           if (started.SessionBridgeID) {
-            this.removeFromRoster(started.SessionBridgeID);
+            this.cleanupSessionHandle(started.SessionBridgeID);
             void this.syncRegistrySessionDelta(params.RoomName, -1, params.ContextUser?.ID ?? null, botIdentity, params.ContextUser, params.MetadataProvider);
           }
           await host?.OnSessionEnded?.(reason);
         },
       });
     } catch (err) {
-      const normalizedError: string | object | Error =
-        err instanceof Error || typeof err === 'string' || (typeof err === 'object' && err !== null)
-          ? err
-          : String(err);
-      await this.closeModelSessionOfFailedStart(session, normalizedError);
+      const startErrorMessage = err instanceof Error ? err.message : String(err);
+      await this.closeModelSessionOfFailedStart(session, startErrorMessage);
       throw err;
     }
     started.SessionBridgeID = active.SessionBridgeID;
 
+    if (startToken.Cancelled) {
+      await this.StopAgentRoomSession(
+        active.SessionBridgeID,
+        startToken.DisconnectReason ?? 'HostEnded',
+        params.ContextUser,
+        params.MetadataProvider,
+      );
+      throw new Error(`LiveKit room '${params.RoomName}' closed while agent session was starting.`);
+    }
+    if (started.EndedDuringStart) {
+      this.cleanupSessionHandle(active.SessionBridgeID);
+      return { SessionBridgeID: active.SessionBridgeID, RoomName: params.RoomName, ServerUrl: botToken.ServerUrl };
+    }
+
+    this.trackedSessions.set(active.SessionBridgeID, {
+      RoomKey: roomKey,
+      RoomName: params.RoomName,
+      SessionBridgeID: active.SessionBridgeID,
+      ContextUser: params.ContextUser,
+      MetadataProvider: params.MetadataProvider,
+    });
     this.addToRoster(roomKey, {
       AgentSessionID: params.AgentSessionID,
       SessionBridgeID: active.SessionBridgeID,
@@ -863,9 +936,9 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
    * session's co-agent run first ({@link FailedStartRecorder}), since the close alone would finalize that run as completed.
    * Neither step throws: a failure is logged, so the caller sees why the start failed and the session is still closed.
    */
-  private async closeModelSessionOfFailedStart(session: IRealtimeSession, startError: Error | string | object): Promise<void> {
+  private async closeModelSessionOfFailedStart(session: IRealtimeSession, startErrorMessage: string): Promise<void> {
     try {
-      await this.failedStartRecorder?.(session, startError instanceof Error ? startError.message : String(startError));
+      await this.failedStartRecorder?.(session, startErrorMessage);
     } catch (err) {
       LogError(`[LiveKitAgentRoomCoordinator] recording a failed start on the agent's run failed: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -997,13 +1070,56 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
   /** Test/deployment override for the native module specifier (see {@link resolveNativeModuleSpecifier}). */
   private nativeModuleSpecifierOverride?: string;
 
+  /** Registers an in-flight start token so a concurrent room close cancels it cleanly. */
+  private registerInFlightStart(roomKey: string): InFlightRoomStart {
+    const token: InFlightRoomStart = { Cancelled: false };
+    let set = this.inFlightStarts.get(roomKey);
+    if (!set) {
+      set = new Set<InFlightRoomStart>();
+      this.inFlightStarts.set(roomKey, set);
+    }
+    set.add(token);
+    return token;
+  }
+
+  /** Deregisters an in-flight start token once the start completes or fails. */
+  private unregisterInFlightStart(roomKey: string, token: InFlightRoomStart): void {
+    const set = this.inFlightStarts.get(roomKey);
+    if (!set) {
+      return;
+    }
+    set.delete(token);
+    if (set.size === 0) {
+      this.inFlightStarts.delete(roomKey);
+    }
+  }
+
+  /** Marks all currently starting agent sessions for a room as cancelled when the room closes. */
+  private cancelInFlightStarts(roomKey: string, reason: BridgeDisconnectReason): void {
+    const set = this.inFlightStarts.get(roomKey);
+    if (!set) {
+      return;
+    }
+    for (const token of set) {
+      token.Cancelled = true;
+      token.DisconnectReason = reason;
+    }
+  }
+
+  /** Removes all coordinator-tracked handles for a bridge session idempotently. */
+  private cleanupSessionHandle(sessionBridgeID: string): void {
+    this.trackedSessions.delete(sessionBridgeID);
+    this.removeFromRoster(sessionBridgeID);
+  }
+
   /**
-   * Stops an agent room session (the bot leaves the room).
+   * Stops an agent room session (the bot leaves the room). Deduplicates concurrent stop calls for the
+   * same `sessionBridgeID` and guarantees roster + handle cleanup even when `StopBridgeSession` fails.
    *
    * @param sessionBridgeID The bridge row id returned from {@link StartAgentRoomSession}.
    * @param reason Why the session is stopping. Default: `'Explicit'`.
-   * @param contextUser The acting user.
-   * @param provider The metadata provider.
+   * @param contextUser The acting user (falls back to the session's stored `ContextUser` when omitted).
+   * @param provider The metadata provider (falls back to the session's stored `MetadataProvider` when omitted).
    */
   public async StopAgentRoomSession(
     sessionBridgeID: string,
@@ -1011,19 +1127,56 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
     contextUser?: UserInfo,
     provider?: IMetadataProvider,
   ): Promise<boolean> {
+    const existing = this.stoppingBridges.get(sessionBridgeID);
+    if (existing) {
+      return existing;
+    }
     const matchedRoom = this.findEntryForBridge(sessionBridgeID);
-    try {
-      return await this.bridgeOps.StopBridgeSession(sessionBridgeID, reason, contextUser, provider);
-    } catch (err) {
-      LogError(`[LiveKitAgentRoomCoordinator] StopAgentRoomSession failed: ${err instanceof Error ? err.message : String(err)}`);
-      return false;
-    } finally {
-      // Drop this agent from its room roster so the count reflects who's actually present (the NEXT agent's
-      // meeting-vs-solo decision reads it). Done in finally — even a failed stop means we asked it to leave.
-      this.removeFromRoster(sessionBridgeID);
-      if (matchedRoom) {
-        void this.syncRegistrySessionDelta(matchedRoom.RoomName, -1, contextUser?.ID ?? null, undefined, contextUser, provider);
+    const tracked = this.trackedSessions.get(sessionBridgeID);
+    const effectiveUser = contextUser ?? tracked?.ContextUser;
+    const effectiveProvider = provider ?? tracked?.MetadataProvider;
+    const stopPromise = (async (): Promise<boolean> => {
+      try {
+        return await this.bridgeOps.StopBridgeSession(sessionBridgeID, reason, effectiveUser, effectiveProvider);
+      } catch (err) {
+        LogError(`[LiveKitAgentRoomCoordinator] StopAgentRoomSession failed: ${err instanceof Error ? err.message : String(err)}`);
+        return false;
+      } finally {
+        // Drop this agent from its room roster and tracked handle map so no dead handles linger.
+        this.cleanupSessionHandle(sessionBridgeID);
+        this.stoppingBridges.delete(sessionBridgeID);
+        if (matchedRoom) {
+          void this.syncRegistrySessionDelta(matchedRoom.RoomName, -1, effectiveUser?.ID ?? null, undefined, effectiveUser, effectiveProvider);
+        }
       }
+    })();
+    this.stoppingBridges.set(sessionBridgeID, stopPromise);
+    return stopPromise;
+  }
+
+  /**
+   * Self-terminates every active (and in-flight) agent session in a LiveKit room when the room closes
+   * (for example, on a LiveKit `room_finished` webhook or host room-close notification). Routes through
+   * {@link StopAllAgentsInRoom} using existing {@link BridgeDisconnectReason} paths (`'HostEnded'` by default)
+   * without leaking active timers or bridge handles. Never throws.
+   *
+   * @param roomName The LiveKit room that closed.
+   * @param reason Disconnect reason stamped on each bridge session. Default: `'HostEnded'`.
+   * @param contextUser Optional acting user (falls back to each session's stored `ContextUser`).
+   * @param provider Optional metadata provider (falls back to each session's stored `MetadataProvider`).
+   * @returns The number of active agent sessions terminated.
+   */
+  public async HandleRoomClosed(
+    roomName: string,
+    reason: BridgeDisconnectReason = 'HostEnded',
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider,
+  ): Promise<number> {
+    try {
+      return await this.StopAllAgentsInRoom(roomName, reason, contextUser, provider);
+    } catch (err) {
+      LogError(`[LiveKitAgentRoomCoordinator] HandleRoomClosed failed for ${roomName}: ${err instanceof Error ? err.message : String(err)}`);
+      return 0;
     }
   }
 
@@ -1083,6 +1236,7 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
     provider?: IMetadataProvider,
   ): Promise<number> {
     const roomKey = roomName.trim().toLowerCase();
+    this.cancelInFlightStarts(roomKey, reason);
     // Snapshot the bridge ids first — StopAgentRoomSession mutates the roster (removeFromRoster) as it runs.
     const bridgeIDs = (this.roomRosters.get(roomKey) ?? []).map((e) => e.SessionBridgeID);
     await Promise.all(bridgeIDs.map((id) => this.StopAgentRoomSession(id, reason, contextUser, provider)));

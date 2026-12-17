@@ -7,6 +7,8 @@ import { LimitsConfigResolver, LogError, LogStatus, LogStatusEx } from '@memberj
 import { mergeConfigs, parseBooleanEnv } from '@memberjunction/config';
 import { TelemetryEnabledDefault } from './telemetryConfigUnits.js';
 import { RealtimeEnabledDefault } from './realtimeConfigUnits.js';
+import { EngagementBeaconSchema } from './engagementBeaconConfigUnits.js';
+import { ZodBooleanWithTransforms as zodBooleanWithTransforms } from './zodConfigBoolean.js';
 import { ArtifactGuestSharingEnabledDefault } from './magicLinkConfigUnits.js';
 import { ResolveServerRole, type ServerRole } from './serverRoleConfigUnits.js';
 import { NormalizeInviteOnlyUserHandling } from './auth/inviteOnlyPolicy.js';
@@ -171,32 +173,6 @@ const restApiOptionsSchema = z.object({
   includeSchemas: z.array(z.string()).optional(),
   excludeSchemas: z.array(z.string()).optional(),
 });
-
-/**
- * Returns a new Zod object that accepts boolean, string, or number values and transforms them to boolean.
- * @returns 
- */
-const zodBooleanWithTransforms = () => {
-  return z
-      .union([z.boolean(), z.string(), z.number()])
-          .optional()
-          .default(false)
-          .transform((v) => {
-            if (typeof v === 'string') {
-              return v === '1' || v.toLowerCase() === 'true';
-            }
-            else if (typeof v === 'number') {
-              return v === 1;
-            }
-            else if (typeof v === 'boolean') {
-              return v;
-            }
-            else {
-              return false;
-            }
-          })
-}
-
 
 const sqlLoggingOptionsSchema = z.object({
   formatAsMigration: z.boolean().optional().default(false),
@@ -1398,6 +1374,7 @@ const configInfoSchema = z.object({
   widget: widgetSchema.optional().default({}),
   telephony: telephonySchema.optional().default({}),
   realtime: realtimeSchema.optional().default({}),
+  engagementBeacon: EngagementBeaconSchema.optional().default({}),
   databaseSettings: databaseSettingsInfoSchema,
   viewingSystem: viewingSystemInfoSchema.optional(),
   restApiOptions: restApiOptionsSchema.optional().default({}),
@@ -1506,6 +1483,7 @@ export type MagicLinkConfig = z.infer<typeof magicLinkSchema>;
 export type WidgetConfig = z.infer<typeof widgetSchema>;
 export type TelephonyConfig = z.infer<typeof telephonySchema>;
 export type RealtimeConfig = z.infer<typeof realtimeSchema>;
+export type EngagementBeaconConfig = z.infer<typeof EngagementBeaconSchema>;
 export type ConversationBrowserConfig = z.infer<typeof conversationBrowserSchema>;
 export type IdentityVerificationConfig = z.infer<typeof identityVerificationSchema>;
 export type TwilioTelephonyConfig = z.infer<typeof twilioTelephonySchema>;

@@ -1,0 +1,80 @@
+<mj-page-layout>
+  <mj-page-header Title="Brand Kits" Icon="fa-solid fa-palette"
+    Subtitle="Govern palettes, typography, logos and AI guardrails — every color audited for WCAG 2.1 AA">
+    <div meta>
+      @if (SelectedKit) {
+        <mj-stat-badge data-testid="bk-version-badge" Icon="fa-solid fa-code-branch" [Label]="Badge.Label" [Variant]="Badge.Variant" />
+        @if (SelectedBrand) {
+          <mj-stat-badge data-testid="bk-brand-badge" Icon="fa-solid fa-building" [Label]="SelectedBrand.Name" />
+        }
+        <mj-stat-badge data-testid="bk-pins-badge" Icon="fa-solid fa-thumbtack" Variant="info"
+          [Label]="'Pinned by ' + Pins.PinnedPageCount + ' page' + (Pins.PinnedPageCount === 1 ? '' : 's') + ' · ' + Pins.SplitTestCount + ' test' + (Pins.SplitTestCount === 1 ? '' : 's')" />
+      }
+    </div>
+    <div actions>
+      @if (Kits.length > 1) {
+        <mj-dropdown class="bk-kit-picker" data-testid="bk-kit-picker" AriaLabel="Brand kit" [Data]="KitOptions" TextField="Name" ValueField="ID"
+          [ValuePrimitive]="true" [ngModel]="SelectedKitID" (ValueChange)="OnKitSelected($event)" />
+      }
+      <button mjButton Variant="secondary" Size="sm" data-testid="bk-versions" [disabled]="!SelectedKit" (click)="ToggleVersionsDialog(true)">
+        <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i> Versions
+      </button>
+      <button mjButton Variant="secondary" Size="sm" data-testid="bk-export" [disabled]="!SelectedKit" (click)="ToggleExportTokensDialog(true)">
+        <i class="fa-solid fa-file-code" aria-hidden="true"></i> Export tokens
+      </button>
+      <mj-refresh-button [Loading]="IsLoading" (Clicked)="LoadData()"></mj-refresh-button>
+      <button mjButton Variant="primary" Size="sm" data-testid="bk-publish" [disabled]="!SelectedKit || IsPublishing" (click)="Publish()">
+        <i class="fa-solid fa-cloud-arrow-up" aria-hidden="true"></i> {{ IsPublishing ? 'Publishing…' : 'Publish' }}
+      </button>
+    </div>
+  </mj-page-header>
+
+  <mj-page-body>
+    @if (IsLoading && !SelectedKit) {
+      <mj-loading text="Loading brand kits..."></mj-loading>
+    } @else if (ErrorMessage) {
+      <mj-empty-state Variant="error" Icon="fa-solid fa-triangle-exclamation" Title="Brand kits could not be loaded" [Message]="ErrorMessage"
+        ActionText="Retry" ActionIcon="fa-solid fa-rotate" (Action)="LoadData()" />
+    } @else if (!SelectedKit) {
+      <mj-empty-state Icon="fa-solid fa-palette" Title="No brand kits yet"
+        Message="Create a brand kit to govern palettes, typography, logos and AI generation guardrails for your public pages." />
+    } @else {
+      <mj-brand-kit-overview [BrandKit]="SelectedKit" [Assets]="SelectedKitAssets" [Provider]="ProviderToUse"
+        [ShowOpenKitButton]="true" (OpenKitRequested)="OpenKitRecord()" />
+    }
+  </mj-page-body>
+</mj-page-layout>
+
+<mj-dialog [Visible]="VersionsDialogOpen" [Title]="(SelectedKit?.Name ?? 'Brand kit') + ' · Versions'" Size="md" (Close)="ToggleVersionsDialog(false)">
+  @if (KitVersions.length > 0) {
+    <ol class="bk-versions" data-testid="bk-versions-list">
+      @for (v of KitVersions; track v.ID) {
+        <li class="bk-version">
+          <div class="bk-version-head">
+            <span class="bk-version-number">v{{ v.VersionNumber }}</span>
+            <span class="bk-tag" [class.bk-tag--success]="v.Status === 'Published'" [class.bk-tag--warning]="v.Status === 'Draft'">{{ v.Status }}</span>
+            <span class="bk-version-date">{{ v.PublishedAt ? (v.PublishedAt | date: 'medium') : 'Not published' }}</span>
+          </div>
+          <p class="bk-version-summary">{{ v.ChangeSummary || 'No change summary' }}</p>
+          @if (v.PublishedByUser) { <span class="bk-version-by">by {{ v.PublishedByUser }}</span> }
+        </li>
+      }
+    </ol>
+  } @else {
+    <mj-empty-state Size="compact" Icon="fa-solid fa-code-branch" Title="No versions yet" Message="Publish this kit to create its first immutable version." />
+  }
+  <mj-dialog-actions>
+    <button mjButton Variant="secondary" Size="sm" (click)="ToggleVersionsDialog(false)">Close</button>
+  </mj-dialog-actions>
+</mj-dialog>
+
+<mj-dialog [Visible]="ExportTokensDialogOpen" Title="Export design tokens" Size="lg" (Close)="ToggleExportTokensDialog(false)">
+  <p class="bk-muted">CSS custom properties compiled from this kit exactly as public pages render them (accessible on-colors applied).</p>
+  <pre class="bk-tokens" data-testid="bk-tokens">{{ CssTokens }}</pre>
+  <mj-dialog-actions>
+    <button mjButton Variant="primary" Size="sm" data-testid="bk-copy-tokens" (click)="CopyTokens()">
+      <i class="fa-solid" [class.fa-check]="TokensCopied" [class.fa-copy]="!TokensCopied" aria-hidden="true"></i> {{ TokensCopied ? 'Copied' : 'Copy' }}
+    </button>
+    <button mjButton Variant="secondary" Size="sm" (click)="ToggleExportTokensDialog(false)">Close</button>
+  </mj-dialog-actions>
+</mj-dialog>

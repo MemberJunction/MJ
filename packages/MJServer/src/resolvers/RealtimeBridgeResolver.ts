@@ -278,6 +278,13 @@ export class LiveKitAgentRoomSessionResult {
 
   @Field(() => String)
   Identity: string;
+
+  /**
+   * The started agent bot's LiveKit participant identity (`agent-<session id>`), so the client can apply per-agent
+   * settings (e.g. a Silent Scribe's local voice mute) the moment the agent joins, before any roster refresh.
+   */
+  @Field(() => String, { nullable: true })
+  AgentIdentity?: string;
 }
 
 @InputType()
@@ -601,6 +608,7 @@ export class RealtimeBridgeResolver extends ResolverBase {
         ServerUrl: session.ServerUrl,
         ClientToken: clientToken.Token,
         Identity: clientToken.Identity,
+        AgentIdentity: AgentParticipantIdentity(agentSessionID),
       };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);

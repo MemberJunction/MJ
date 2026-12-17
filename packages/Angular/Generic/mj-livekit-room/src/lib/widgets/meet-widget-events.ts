@@ -1,8 +1,19 @@
 import type { MeetingInfo } from '@memberjunction/graphql-dataprovider';
 import type {
+  MeetAgentBehaviorMode,
   MeetingScheduleDraft,
   MeetingScheduleInvitee,
 } from '@memberjunction/livekit-room-core';
+
+/**
+ * The AI co-host chosen while scheduling. The agent is persisted as an `Agent` participant on the meeting; the
+ * behavior preset has no column on `MJ: Meetings`, so hosts that want it to survive until the call starts persist it
+ * themselves (e.g. as a per-meeting user setting) and seed the Green Room's `BehaviorMode` input from it.
+ */
+export interface MeetScheduleCoHostChoice {
+  AgentID: string;
+  BehaviorMode: MeetAgentBehaviorMode;
+}
 
 /**
  * Base class for cancelable L2 MJ Meet widget events.
@@ -25,7 +36,10 @@ export class BeforeMeetSchedulePersistEventArgs extends CancellableMeetWidgetEve
   }
 }
 
-/** Fired AFTER `<mj-meet-schedule-panel>` persists a Core `MJ: Meetings` record and generates its `.ics` invite. */
+/**
+ * Fired AFTER `<mj-meet-schedule-panel>` / `<mj-meeting-schedule-form>` persists a Core `MJ: Meetings` record (create
+ * or edit), generates its `.ics` invite and attempts invite delivery.
+ */
 export class AfterMeetSchedulePersistEventArgs {
   constructor(
     public readonly Meeting: MeetingInfo,
@@ -33,6 +47,8 @@ export class AfterMeetSchedulePersistEventArgs {
     public readonly InviteSent: boolean,
     public readonly SourceEntityID: string | null,
     public readonly SourceRecordID: string | null,
+    /** The AI co-host chosen in the form, or `null` when none. */
+    public readonly CoHost: MeetScheduleCoHostChoice | null = null,
   ) {}
 }
 

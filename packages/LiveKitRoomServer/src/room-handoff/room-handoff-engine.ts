@@ -26,21 +26,23 @@
  */
 
 import { IMetadataProvider, LogError, LogStatus, UserInfo } from '@memberjunction/core';
-import { BaseSingleton } from '@memberjunction/global';
+import { BaseSingleton, UUIDsEqual } from '@memberjunction/global';
 import { LiveKitUserIdentity } from '../livekit-token-service';
 import { HandoffOfferRegistry, ToOfferView, type HandoffOfferRecord, type ResolveOfferResult } from './handoff-offer-registry';
-import type {
-    HandoffOfferView,
-    HandoffRequest,
-    HandoffStartResult,
-    IHandoffNotifier,
-    IHandoffPublisher,
-    IRoomDialer,
-    IRoomHandoffObserver,
-    IRoomPresence,
-    RoomAgentStarter,
-    RoomHandoffAgentContext,
-    RoomHandoffEvent,
+import {
+    ValidateHandoffContext,
+    type HandoffContext,
+    type HandoffOfferView,
+    type HandoffRequest,
+    type HandoffStartResult,
+    type IHandoffNotifier,
+    type IHandoffPublisher,
+    type IRoomDialer,
+    type IRoomHandoffObserver,
+    type IRoomPresence,
+    type RoomAgentStarter,
+    type RoomHandoffAgentContext,
+    type RoomHandoffEvent,
 } from './handoff-types';
 
 /** The tool the AI calls after briefing the new party, to say it is done and can leave. */
@@ -275,8 +277,27 @@ export class RoomHandoffEngine extends BaseSingleton<RoomHandoffEngine> {
      * Handles an offer update forwarded from another cluster instance via cross-instance pub/sub.
      */
     public OnRemoteOfferChange(payload: { UserID: string; Kind: string; Offer: HandoffOfferView }): void {
+        let validatedContext: HandoffContext | undefined;
+        if (payload.Offer.Context !== undefined) {
+            try {
+                validatedContext = ValidateHandoffContext(payload.Offer.Context);
+            } catch (err) {
+                LogError(`[RoomHandoff] ignoring remote offer change with invalid HandoffContext: ${err instanceof Error ? err.message : String(err)}`);
+                return;
+            }
+        }
+        const isTerminal = payload.Offer.Status !== 'Pending';
+        if (validatedContext !== undefined) {
+            const expiresAtMs = Date.parse(payload.Offer.ExpiresAt);
+            HandoffOfferRegistry.Instance.RememberContext(payload.Offer.OfferID, validatedContext, {
+                ...(Number.isFinite(expiresAtMs) ? { ExpiresAtMs: expiresAtMs } : {}),
+                ...(isTerminal ? { MarkResolved: true } : {}),
+            });
+        } else if (isTerminal) {
+            HandoffOfferRegistry.Instance.MarkContextResolved(payload.Offer.OfferID);
+        }
         const flow = this.flows.get(roomKey(payload.Offer.RoomName));
-        if (!flow || flow.OfferID !== payload.Offer.OfferID) {
+        if (!flow || !flow.OfferID || !UUIDsEqual(flow.OfferID, payload.Offer.OfferID)) {
             return;
         }
         if (payload.Offer.Status === 'Accepted') {
@@ -315,6 +336,14 @@ export class RoomHandoffEngine extends BaseSingleton<RoomHandoffEngine> {
         if (!summary) {
             return { Ok: false, Error: 'A short summary of the conversation is required.' };
         }
+        let validatedContext: HandoffContext | undefined;
+        if (request.Context !== undefined) {
+            try {
+                validatedContext = ValidateHandoffContext(request.Context);
+            } catch (err) {
+                return { Ok: false, Error: err instanceof Error ? err.message : String(err) };
+            }
+        }
         const destination = request.Destination;
         if (destination.Kind === 'agent' && !this.deps.AgentStarter) {
             return { Ok: false, Error: 'Handing over to another agent is not available on this server.' };
@@ -325,7 +354,12 @@ export class RoomHandoffEngine extends BaseSingleton<RoomHandoffEngine> {
         if (destination.Kind === 'user' && !this.deps.Presence) {
             return { Ok: false, Error: 'Bringing a person into the call is not available on this server.' };
         }
-        return { Ok: true, Request: { ...request, Summary: summary } };
+        return {
+            Ok: true,
+            Request: validatedContext !== undefined
+                ? { ...request, Summary: summary, Context: validatedContext }
+                : { ...request, Summary: summary },
+        };
     }
 
     private async begin(flow: HandoffFlow): Promise<HandoffStartResult> {
@@ -358,6 +392,7 @@ export class RoomHandoffEngine extends BaseSingleton<RoomHandoffEngine> {
             AgentName: flow.Agent.AgentName,
             InteractionID: (flow.Agent as { InteractionID?: string }).InteractionID,
             OfferedByAgentID: (flow.Agent as { AgentID?: string }).AgentID,
+            ...(flow.Request.Context !== undefined ? { Context: flow.Request.Context } : {}),
             ContextUser: flow.Agent.ContextUser,
             Provider: flow.Agent.Provider,
         });
@@ -371,7 +406,12 @@ export class RoomHandoffEngine extends BaseSingleton<RoomHandoffEngine> {
             RoomName: flow.Agent.RoomName,
             EventType: 'Offered',
             ActorUserID: destination.UserID,
-            Details: { OfferID: offer.OfferID, Summary: flow.Request.Summary, Mode: flow.Request.Mode },
+            Details: {
+                OfferID: offer.OfferID,
+                Summary: flow.Request.Summary,
+                Mode: flow.Request.Mode,
+                ...(flow.Request.Context !== undefined ? { Context: flow.Request.Context } : {}),
+            },
             ContextUser: flow.Agent.ContextUser,
             Provider: flow.Agent.Provider,
         });
@@ -379,7 +419,11 @@ export class RoomHandoffEngine extends BaseSingleton<RoomHandoffEngine> {
             RoomName: flow.Agent.RoomName,
             EventType: 'Escalated',
             ActorUserID: destination.UserID,
-            Details: { OfferID: offer.OfferID, Summary: flow.Request.Summary },
+            Details: {
+                OfferID: offer.OfferID,
+                Summary: flow.Request.Summary,
+                ...(flow.Request.Context !== undefined ? { Context: flow.Request.Context } : {}),
+            },
             ContextUser: flow.Agent.ContextUser,
             Provider: flow.Agent.Provider,
         });
@@ -461,6 +505,7 @@ export class RoomHandoffEngine extends BaseSingleton<RoomHandoffEngine> {
                 CallerLabel: flow.Agent.CallerLabel,
                 ContextUser: flow.Agent.ContextUser,
                 Provider: flow.Agent.Provider,
+                ...(flow.Request.Context !== undefined ? { Context: flow.Request.Context } : {}),
             });
         } catch (e) {
             LogError(`[RoomHandoff] starting agent ${destination.AgentName} in room ${flow.Agent.RoomName} failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -513,6 +558,7 @@ export class RoomHandoffEngine extends BaseSingleton<RoomHandoffEngine> {
                 Target: name,
                 Kind: flow.Request.Destination.Kind,
                 Mode: flow.Request.Mode,
+                ...(flow.Request.Context !== undefined ? { Context: flow.Request.Context } : {}),
             },
             ContextUser: flow.Agent.ContextUser,
             Provider: flow.Agent.Provider,
@@ -592,7 +638,7 @@ export class RoomHandoffEngine extends BaseSingleton<RoomHandoffEngine> {
 
     private flowForOffer(offer: HandoffOfferRecord): HandoffFlow | undefined {
         const flow = this.flows.get(roomKey(offer.RoomName));
-        return flow && flow.OfferID === offer.OfferID ? flow : undefined;
+        return flow && flow.OfferID && UUIDsEqual(flow.OfferID, offer.OfferID) ? flow : undefined;
     }
 
     private removeFlow(flow: HandoffFlow): void {
