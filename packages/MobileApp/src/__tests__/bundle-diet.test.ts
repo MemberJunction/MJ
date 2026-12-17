@@ -19,6 +19,7 @@ const bundleDiet = require('../config/metro-bundle-diet.cjs') as {
     LIMITS_DIAGNOSTICS_STUB: string;
     RUNAWAY_GOVERNANCE_STUB: string;
     ACORN_STUB: string;
+    REALTIME_DRIVERS_NOOP_STUB: string;
     ResolveMobileBundleDietStub: (moduleName: string, resolvedFilePath: string | null) => string | null;
 };
 const lodashShim = require('../config/metro-stubs/lodash-shim.cjs') as {
@@ -183,6 +184,12 @@ describe('ADR-3 Hermes Bundle Diet', () => {
                 '/repo/packages/AI/RealtimeClient/dist/drivers/openAILiveClient.js',
             ),
         ).toBeNull();
+
+        // L0 convergence packages (Slice 2B) MUST NOT be stubbed.
+        expect(bundleDiet.ResolveMobileBundleDietStub('@memberjunction/theme-engine', null)).toBeNull();
+        expect(bundleDiet.ResolveMobileBundleDietStub('@memberjunction/viewing-core', null)).toBeNull();
+        expect(bundleDiet.ResolveMobileBundleDietStub('@memberjunction/dashboards-core', null)).toBeNull();
+        expect(entityTransformer.KEPT_MOBILE_ENTITY_CLASSES.has('MJUserPushDeviceEntity')).toBe(true);
     });
 
     it('lodash-shim implements every utility @memberjunction/global relies on', () => {
@@ -370,6 +377,27 @@ describe('ADR-3 Hermes Bundle Diet', () => {
 
         const acornStub = require(bundleDiet.ACORN_STUB) as { parse: () => never };
         expect(() => acornStub.parse()).toThrow(/acorn\.parse is not available/i);
+
+        const realtimeStub = require(bundleDiet.REALTIME_DRIVERS_NOOP_STUB) as Record<string, () => void>;
+        for (const loaderName of [
+            'LoadGeminiRealtimeClient',
+            'LoadGeminiEnterpriseRealtimeClient',
+            'LoadElevenLabsRealtimeClient',
+            'LoadAssemblyAIRealtimeClient',
+            'LoadAssemblyAIVoiceRealtimeClient',
+            'LoadxAIRealtimeClient',
+            'LoadElevenRealtimeClient',
+            'LoadHuggingFaceRealtimeClient',
+        ]) {
+            expect(typeof realtimeStub[loaderName], loaderName).toBe('function');
+            expect(() => realtimeStub[loaderName]()).not.toThrow();
+        }
+        expect(
+            bundleDiet.ResolveMobileBundleDietStub(
+                './drivers/geminiRealtimeClient.js',
+                '/repo/packages/AI/RealtimeClient/dist/drivers/geminiRealtimeClient.js',
+            ),
+        ).toBe(bundleDiet.REALTIME_DRIVERS_NOOP_STUB);
 
         // Verify newly stubbed desktop/server-only modules resolve to stubs
         expect(

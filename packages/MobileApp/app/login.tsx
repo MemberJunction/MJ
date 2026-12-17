@@ -17,7 +17,8 @@ import { useAuth0Auth } from '@/auth/useAuth0Auth';
 import { useMsalAuth } from '@/auth/useMsalAuth';
 import { Icons } from '@/components/Icon';
 import { useMJ } from '@/providers/mj-provider';
-import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * Sign-in screen — boot destination when no token is stored.
@@ -38,6 +39,8 @@ import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
  * Mockup: `plans/mobile-app-react-native/html/login.html`.
  */
 export default function LoginScreen() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const { status, error, bootWithAuth0Tokens, bootWithMsalTokens } = useMJ();
     const { signIn: signInAuth0, ready: auth0Ready, configured: auth0Configured } = useAuth0Auth();
     const { signIn: signInMsal, ready: msalReady, configured: msalConfigured } = useMsalAuth();
@@ -170,6 +173,8 @@ export default function LoginScreen() {
  *   a successful token submit).
  */
 function DevTokenSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const { setDevToken, status } = useMJ();
     const [token, setToken] = useState('');
     const [submitting, setSubmitting] = useState(false);
@@ -232,7 +237,7 @@ function DevTokenSheet({ open, onClose }: { open: boolean; onClose: () => void }
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     safe: { flex: 1, backgroundColor: Colors.bg },
 
     hero: { paddingHorizontal: 36, paddingTop: 60, alignItems: 'center' },

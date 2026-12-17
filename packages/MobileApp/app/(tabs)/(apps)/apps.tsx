@@ -3,7 +3,8 @@ import { View, Text, StyleSheet, ScrollView, Pressable, RefreshControl } from 'r
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Icons } from '@/components/Icon';
-import { Colors, Radius, Spacing, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 import { LoadUserApplications, type MobileApplication } from '@/host/applications';
 import { useMJ } from '@/providers/mj-provider';
 
@@ -20,6 +21,8 @@ import { useMJ } from '@/providers/mj-provider';
  * exist on this device.
  */
 export default function AppsScreen() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const router = useRouter();
     const { status } = useMJ();
     const [apps, setApps] = useState<MobileApplication[]>([]);
@@ -63,6 +66,7 @@ export default function AppsScreen() {
                 refreshControl={
                     <RefreshControl
                         refreshing={refreshing}
+                        tintColor={Colors.brand}
                         onRefresh={() => {
                             setRefreshing(true);
                             void load();
@@ -122,6 +126,7 @@ export default function AppsScreen() {
  * gets *a* glyph, and one that is at least in the right family when we know it.
  */
 function AppGlyph({ icon }: { icon: string | null }) {
+    const { Colors } = UseTheme();
     const name = (icon ?? '').toLowerCase();
     const color = Colors.inverse;
     if (name.includes('comment') || name.includes('message') || name.includes('chat')) return <Icons.Send size={18} color={color} />;
@@ -133,7 +138,7 @@ function AppGlyph({ icon }: { icon: string | null }) {
     return <Icons.Database size={18} color={color} />;
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     screen: { flex: 1, backgroundColor: Colors.bg },
     header: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 8 },
     title: { fontSize: 30, fontWeight: Type.bold, color: Colors.ink },

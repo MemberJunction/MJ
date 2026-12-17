@@ -20,7 +20,8 @@ import {
     type WidgetSurface,
 } from '@memberjunction/interactive-component-types';
 import { router } from 'expo-router';
-import { Colors, Radius, Spacing, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 import { BuildHostPage } from './host-page';
 import { CapturedData } from '../captured-data';
 import { CapturedDataFallback } from '../CapturedDataFallback';
@@ -255,6 +256,8 @@ export function DomComponentHost({
     ComponentProps,
     AssetBaseUrl,
 }: DomComponentHostProps): React.ReactElement {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const webRef = useRef<WebView>(null);
     const [height, setHeight] = useState(INITIAL_HEIGHT);
     const [ready, setReady] = useState(false);
@@ -505,7 +508,7 @@ function handleBridgeCallback(
     }
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     wrap: { position: 'relative' },
     web: { backgroundColor: 'transparent', width: '100%' },
     overlay: {

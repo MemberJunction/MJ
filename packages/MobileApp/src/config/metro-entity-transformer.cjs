@@ -178,6 +178,7 @@ const KEPT_MOBILE_ENTITY_CLASSES = new Set([
   'MJUserNotificationEntity',
   'MJUserNotificationPreferenceEntity',
   'MJUserNotificationTypeEntity',
+  'MJUserPushDeviceEntity',
   'MJUserRecordLogEntity',
   'MJUserRoleEntity',
   'MJUserSettingEntity',

@@ -10,7 +10,8 @@ import { useAgents } from '@/hooks/useAgents';
 import { useMJ } from '@/providers/mj-provider';
 import { LoadUserApplications, type MobileApplication } from '@/host/applications';
 import { Greeting } from '@/navigation/greeting';
-import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * @fileoverview Home — where the app opens.
@@ -35,6 +36,8 @@ import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
  */
 
 export default function HomeScreen() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const { status } = useMJ();
     // Same read the profile screen does — the provider exposes connection state, not identity.
     const user = useMemo(
@@ -67,8 +70,8 @@ export default function HomeScreen() {
                 // dozens of those — they belong in the full list, not at the top of Home.
                 .filter((c) => c.messageCount > 0)
                 .slice(0, 3)
-                .map(AdaptConversationToSummary),
-        [conversations],
+                .map((item) => AdaptConversationToSummary(item, Colors)),
+        [conversations, Colors],
     );
     const topAgents = useMemo(() => (agents ?? []).slice(0, 6), [agents]);
 
@@ -200,6 +203,7 @@ function Section({
     OnAction?: () => void;
     children: React.ReactNode;
 }) {
+    const styles = UseThemedStyles(createStyles);
     return (
         <View style={styles.section}>
             <View style={styles.sectionHead}>
@@ -229,6 +233,8 @@ function Tile({
     Body: string;
     OnPress: () => void;
 }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const Glyph = Icons[Icon];
     return (
         <Pressable style={styles.row} accessibilityRole="button" accessibilityLabel={Title} onPress={OnPress}>
@@ -244,7 +250,7 @@ function Tile({
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     safe: { flex: 1, backgroundColor: Colors.bg },
     scroll: { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 28 },
 

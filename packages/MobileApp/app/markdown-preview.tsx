@@ -3,7 +3,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { Chart } from '@/components/charts/Chart';
 import { HtmlRenderer } from '@/components/artifacts/html-renderer';
-import { Colors, Spacing, Type } from '@/theme/tokens';
+import { UseThemedStyles } from '@/theme/ThemeContext';
+import { Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /** Code-focused markdown so prismjs syntax highlighting is visible up top. */
 const CODE_SAMPLE = `\`\`\`typescript
@@ -123,6 +124,7 @@ End of preview.
  * Mockup: none (dev harness).
  */
 export default function MarkdownPreviewScreen() {
+    const styles = UseThemedStyles(createStyles);
     const { width } = useWindowDimensions();
     const chartWidth = width - Spacing.lg * 2;
     return (
@@ -208,7 +210,7 @@ export default function MarkdownPreviewScreen() {
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     safe: { flex: 1, backgroundColor: Colors.bg },
     banner: { paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm, backgroundColor: Colors.surface2 },
     bannerText: { fontSize: Type.caption, fontWeight: Type.bold, color: Colors.ink3, letterSpacing: 1.2 },

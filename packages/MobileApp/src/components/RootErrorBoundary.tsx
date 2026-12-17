@@ -9,7 +9,8 @@
 import * as React from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { CrashTelemetry } from '@/telemetry/crash-telemetry';
-import { Colors, Radius, Shadow, Spacing, Type } from '@/theme/tokens';
+import { GetActiveMobileTheme } from '@/theme/ThemeContext';
+import { Radius, Shadow, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /** Optional reload handler signature (defaults to `expo-updates` `reloadAsync` when available). */
 export type ReloadAppFn = () => Promise<void> | void;
@@ -109,6 +110,7 @@ export class RootErrorBoundary extends React.Component<RootErrorBoundaryProps, R
 
         const errorMessage = this.state.Error?.message || 'An unexpected error interrupted this screen.';
         const isDev = typeof __DEV__ !== 'undefined' && __DEV__;
+        const styles = createStyles(GetActiveMobileTheme().Colors);
 
         return (
             <View style={styles.root} accessibilityRole="alert">
@@ -156,7 +158,7 @@ export class RootErrorBoundary extends React.Component<RootErrorBoundaryProps, R
     }
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     root: {
         flex: 1,
         backgroundColor: Colors.bg,

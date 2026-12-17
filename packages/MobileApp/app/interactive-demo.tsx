@@ -2,7 +2,8 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ComponentRenderer } from '@/interactive/ComponentRenderer';
 import { ParseInteractiveSpec } from '@/data/services/interactive-components';
-import { Colors, Spacing, Type } from '@/theme/tokens';
+import { UseThemedStyles } from '@/theme/ThemeContext';
+import { Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * DEV HARNESS — verifies on-device interactive-component rendering.
@@ -48,6 +49,7 @@ const DEMO_SPEC = ParseInteractiveSpec(
 );
 
 export default function InteractiveDemoScreen() {
+    const styles = UseThemedStyles(createStyles);
     return (
         <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
             <View style={styles.banner}>
@@ -64,7 +66,7 @@ export default function InteractiveDemoScreen() {
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     safe: { flex: 1, backgroundColor: Colors.bg },
     banner: { paddingHorizontal: Spacing.lg, paddingVertical: Spacing.sm, backgroundColor: Colors.surface2 },
     bannerText: { fontSize: Type.caption, fontWeight: Type.bold, color: Colors.ink3, letterSpacing: 1.2 },
