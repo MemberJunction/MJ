@@ -9,9 +9,9 @@ import * as data from '../lib/components/library/library-workspace-data';
 const environment = 'aaaaaaaa-1111-4111-8111-111111111111';
 const pageSize = data.DEFAULT_LIBRARY_PAGE_SIZE;
 const page: data.InitialScopedWorkspaceLoadResult = {
-  scoped: { artifacts: [], versions: [], collections: [], collectionLinks: [], artifactPerms: [], collectionPerms: [] },
-  ownedArtifactOffset: 0, directSharedArtifactOffset: 0, allDirectSharedArtIds: [], totalArtifactCount: 0,
-  ownedTotal: 0, ownedArtNormIds: new Set(), checkedDirectSharedNormIds: new Set(), remainingPermOffsets: [],
+  Scoped: { Artifacts: [], Versions: [], Collections: [], CollectionLinks: [], ArtifactPerms: [], CollectionPerms: [] },
+  OwnedArtifactOffset: 0, DirectSharedArtifactOffset: 0, AllDirectSharedArtIds: [], TotalArtifactCount: 0,
+  OwnedTotal: 0, OwnedArtNormIds: new Set(), CheckedDirectSharedNormIds: new Set(), RemainingPermOffsets: [],
 };
 
 function viewer(id = 'user-1', roles = ['role-1', 'role-2']): UserInfo {

@@ -58,24 +58,24 @@ export interface EnvironmentScopedArtifactIdRow {
 }
 
 export interface ScopedWorkspaceRecords {
-  artifacts: MJArtifactEntity[];
-  versions: VersionSummaryRow[];
-  collections: MJCollectionEntity[];
-  collectionLinks: CollectionArtifactLinkRow[];
-  artifactPerms: ArtifactPermissionSummaryRow[];
-  collectionPerms: MJCollectionPermissionEntity[];
+  Artifacts: MJArtifactEntity[];
+  Versions: VersionSummaryRow[];
+  Collections: MJCollectionEntity[];
+  CollectionLinks: CollectionArtifactLinkRow[];
+  ArtifactPerms: ArtifactPermissionSummaryRow[];
+  CollectionPerms: MJCollectionPermissionEntity[];
 }
 
 export interface InitialScopedWorkspaceLoadResult {
-  ownedArtifactOffset: number;
-  directSharedArtifactOffset: number;
-  allDirectSharedArtIds: string[];
-  totalArtifactCount: number;
-  scoped: ScopedWorkspaceRecords;
-  ownedTotal: number;
-  ownedArtNormIds: Set<string>;
-  checkedDirectSharedNormIds: Set<string>;
-  remainingPermOffsets: number[];
+  OwnedArtifactOffset: number;
+  DirectSharedArtifactOffset: number;
+  AllDirectSharedArtIds: string[];
+  TotalArtifactCount: number;
+  Scoped: ScopedWorkspaceRecords;
+  OwnedTotal: number;
+  OwnedArtNormIds: Set<string>;
+  CheckedDirectSharedNormIds: Set<string>;
+  RemainingPermOffsets: number[];
 }
 
 export const VERSION_SUMMARY_FIELDS: string[] = [
@@ -456,22 +456,22 @@ export async function LoadLibraryFirstPage(
   const loadedSharedDelta = Math.max(0, allArtifacts.length - ownedArtifacts.length);
   const unpagedDirectSharedCount = unpagedEnvDirectSharedIds.length;
   return {
-    ownedArtifactOffset: ownedArtifacts.length,
-    directSharedArtifactOffset: loadedDirectSharedIds.length,
-    allDirectSharedArtIds: [...loadedDirectSharedIds, ...unpagedEnvDirectSharedIds],
-    totalArtifactCount: Math.max(allArtifacts.length, ownedTotal + loadedSharedDelta + unpagedDirectSharedCount),
-    scoped: {
-      artifacts: allArtifacts,
-      versions: allVersions,
-      collections: allCollections,
-      collectionLinks,
-      artifactPerms,
-      collectionPerms,
+    OwnedArtifactOffset: ownedArtifacts.length,
+    DirectSharedArtifactOffset: loadedDirectSharedIds.length,
+    AllDirectSharedArtIds: [...loadedDirectSharedIds, ...unpagedEnvDirectSharedIds],
+    TotalArtifactCount: Math.max(allArtifacts.length, ownedTotal + loadedSharedDelta + unpagedDirectSharedCount),
+    Scoped: {
+      Artifacts: allArtifacts,
+      Versions: allVersions,
+      Collections: allCollections,
+      CollectionLinks: collectionLinks,
+      ArtifactPerms: artifactPerms,
+      CollectionPerms: collectionPerms,
     },
-    ownedTotal,
-    ownedArtNormIds,
-    checkedDirectSharedNormIds,
-    remainingPermOffsets,
+    OwnedTotal: ownedTotal,
+    OwnedArtNormIds: ownedArtNormIds,
+    CheckedDirectSharedNormIds: checkedDirectSharedNormIds,
+    RemainingPermOffsets: remainingPermOffsets,
   };
 }
 

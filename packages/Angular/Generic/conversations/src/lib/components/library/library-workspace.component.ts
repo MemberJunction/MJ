@@ -1640,20 +1640,20 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       const [initial, drives] = await Promise.all([firstPage(), this.loadConnectedDrives(user)]);
       if (!initial || !stillCurrent()) return;
 
-      const grants = this.collectionGrants(initial.scoped, user);
-      const readableIds = await this.resolveAdditionalReadAccess(initial.scoped, user, grants);
+      const grants = this.collectionGrants(initial.Scoped, user);
+      const readableIds = await this.resolveAdditionalReadAccess(initial.Scoped, user, grants);
       if (!stillCurrent()) return;
 
       // Publish one generation together, including the cursors that the next Load More will use.
       this.ConnectedDrives = drives;
       this.engineReadableArtifactIds = readableIds;
-      this.cachedWorkspaceRecords = initial.scoped;
-      this.ownedArtifactOffset = initial.ownedArtifactOffset;
-      this.directSharedArtifactOffset = initial.directSharedArtifactOffset;
-      this.allDirectSharedArtIds = initial.allDirectSharedArtIds;
-      this.LoadedArtifactCount = initial.scoped.artifacts.length;
-      this.TotalArtifactCount = initial.totalArtifactCount;
-      this.hydrateWorkspaceViewModels({ user, artifactTypes, ...initial.scoped }, grants);
+      this.cachedWorkspaceRecords = initial.Scoped;
+      this.ownedArtifactOffset = initial.OwnedArtifactOffset;
+      this.directSharedArtifactOffset = initial.DirectSharedArtifactOffset;
+      this.allDirectSharedArtIds = initial.AllDirectSharedArtIds;
+      this.LoadedArtifactCount = initial.Scoped.Artifacts.length;
+      this.TotalArtifactCount = initial.TotalArtifactCount;
+      this.hydrateWorkspaceViewModels({ user, artifactTypes, ...initial.Scoped }, grants);
 
       if (this.pendingExternalParams) {
         const pending = this.pendingExternalParams;
@@ -1667,7 +1667,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         this.offPageActiveItem = null;
       }
 
-      const hasRemainingPermissionPages = initial.remainingPermOffsets.length > 0;
+      const hasRemainingPermissionPages = initial.RemainingPermOffsets.length > 0;
 
       // Unblock first render as soon as Page 0 owned + shared items are hydrated
       this.IsLoading = false;
@@ -1683,10 +1683,10 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
           user,
           artifactTypes,
           generation,
-          remainingPermOffsets: initial.remainingPermOffsets,
-          ownedTotal: initial.ownedTotal,
-          ownedArtNormIds: initial.ownedArtNormIds,
-          checkedDirectSharedNormIds: initial.checkedDirectSharedNormIds,
+          remainingPermOffsets: initial.RemainingPermOffsets,
+          ownedTotal: initial.OwnedTotal,
+          ownedArtNormIds: initial.OwnedArtNormIds,
+          checkedDirectSharedNormIds: initial.CheckedDirectSharedNormIds,
         });
       }
 
@@ -1821,25 +1821,25 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       }
 
       const prev = this.cachedWorkspaceRecords ?? {
-        artifacts: [],
-        versions: [],
-        collections: [],
-        collectionLinks: [],
-        artifactPerms: [],
-        collectionPerms: [],
+        Artifacts: [],
+        Versions: [],
+        Collections: [],
+        CollectionLinks: [],
+        ArtifactPerms: [],
+        CollectionPerms: [],
       };
-      const mergedArtifacts = DedupeEntitiesById([...prev.artifacts, ...nextArtifacts]);
+      const mergedArtifacts = DedupeEntitiesById([...prev.Artifacts, ...nextArtifacts]);
       mergedArtifacts.sort((a, b) => {
         const aTime = a.__mj_UpdatedAt ? new Date(a.__mj_UpdatedAt).getTime() : 0;
         const bTime = b.__mj_UpdatedAt ? new Date(b.__mj_UpdatedAt).getTime() : 0;
         return bTime - aTime;
       });
-      const mergedVersions = DedupeEntitiesById([...prev.versions, ...nextVersions]);
+      const mergedVersions = DedupeEntitiesById([...prev.Versions, ...nextVersions]);
 
       this.cachedWorkspaceRecords = {
         ...prev,
-        artifacts: mergedArtifacts,
-        versions: mergedVersions,
+        Artifacts: mergedArtifacts,
+        Versions: mergedVersions,
       };
       this.LoadedArtifactCount = mergedArtifacts.length;
       const unpagedDirectCount = Array.isArray(this.allDirectSharedArtIds)
@@ -1858,12 +1858,12 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
       this.hydrateWorkspaceViewModels({
         user,
         artifactTypes: ArtifactMetadataEngine.Instance.ArtifactTypes,
-        artifacts: mergedArtifacts,
-        versions: mergedVersions,
-        collections: prev.collections,
-        collectionLinks: prev.collectionLinks,
-        artifactPerms: prev.artifactPerms,
-        collectionPerms: prev.collectionPerms,
+        Artifacts: mergedArtifacts,
+        Versions: mergedVersions,
+        Collections: prev.Collections,
+        CollectionLinks: prev.CollectionLinks,
+        ArtifactPerms: prev.ArtifactPerms,
+        CollectionPerms: prev.CollectionPerms,
       });
     } catch (err) {
       if (!this.isReloadStale(generation)) {
@@ -2335,7 +2335,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
           return;
         }
 
-        const loadedArtNormSet = new Set(cached.artifacts.map((a) => NormalizeUUID(a.ID)));
+        const loadedArtNormSet = new Set(cached.Artifacts.map((a) => NormalizeUUID(a.ID)));
         const existingDirectNormSet = new Set(
           this.allDirectSharedArtIds.map((id) => NormalizeUUID(id)),
         );
@@ -2401,7 +2401,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
           // If Page 0 yielded zero visible items (e.g., all Page 0 shares belonged to another environment),
           // hydrate up to one page immediately so the workspace is not left empty.
-          if ((this.cachedWorkspaceRecords?.artifacts.length ?? 0) === 0 && dedupedValidIds.length > 0) {
+          if ((this.cachedWorkspaceRecords?.Artifacts.length ?? 0) === 0 && dedupedValidIds.length > 0) {
             const hydrateSlice = dedupedValidIds.slice(0, pageSize);
             const unpagedRemainder = dedupedValidIds.slice(pageSize);
 
@@ -2476,11 +2476,11 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         }
 
         const latestMergedPerms = DedupeEntitiesById([
-          ...latestCached.artifactPerms,
+          ...latestCached.ArtifactPerms,
           ...batchPerms,
         ]);
         const latestLoadedArtNormSet = new Set(
-          latestCached.artifacts.map((a) => NormalizeUUID(a.ID)),
+          latestCached.Artifacts.map((a) => NormalizeUUID(a.ID)),
         );
         const latestTouchesLoadedArtifact =
           touchesLoadedArtifact ||
@@ -2488,8 +2488,8 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
         const updatedArtifacts =
           hydratedNewArtifacts.length > 0
-            ? DedupeEntitiesById([...latestCached.artifacts, ...hydratedNewArtifacts])
-            : latestCached.artifacts;
+            ? DedupeEntitiesById([...latestCached.Artifacts, ...hydratedNewArtifacts])
+            : latestCached.Artifacts;
         if (hydratedNewArtifacts.length > 0) {
           updatedArtifacts.sort((a, b) => {
             const aTime = a.__mj_UpdatedAt ? new Date(a.__mj_UpdatedAt).getTime() : 0;
@@ -2499,14 +2499,14 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
         }
         const updatedVersions =
           hydratedNewVersions.length > 0
-            ? DedupeEntitiesById([...latestCached.versions, ...hydratedNewVersions])
-            : latestCached.versions;
+            ? DedupeEntitiesById([...latestCached.Versions, ...hydratedNewVersions])
+            : latestCached.Versions;
 
         this.cachedWorkspaceRecords = {
           ...latestCached,
-          artifacts: updatedArtifacts,
-          versions: updatedVersions,
-          artifactPerms: latestMergedPerms,
+          Artifacts: updatedArtifacts,
+          Versions: updatedVersions,
+          ArtifactPerms: latestMergedPerms,
         };
 
         this.LoadedArtifactCount = updatedArtifacts.length;
@@ -2524,12 +2524,12 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
           this.hydrateWorkspaceViewModels({
             user,
             artifactTypes,
-            artifacts: updatedArtifacts,
-            versions: updatedVersions,
-            collections: latestCached.collections,
-            collectionLinks: latestCached.collectionLinks,
-            artifactPerms: latestMergedPerms,
-            collectionPerms: latestCached.collectionPerms,
+            Artifacts: updatedArtifacts,
+            Versions: updatedVersions,
+            Collections: latestCached.Collections,
+            CollectionLinks: latestCached.CollectionLinks,
+            ArtifactPerms: latestMergedPerms,
+            CollectionPerms: latestCached.CollectionPerms,
           });
         }
 
@@ -2583,14 +2583,14 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
   }
 
   private collectionGrants(data: ScopedWorkspaceRecords, user: UserInfo): Map<string, CollectionGrants> {
-    const rawColPermById = new Map(data.collectionPerms.map(cp => [NormalizeUUID(cp.CollectionID), cp]));
+    const rawColPermById = new Map(data.CollectionPerms.map(cp => [NormalizeUUID(cp.CollectionID), cp]));
     const colEntityByNormId = new Map<string, MJCollectionEntity>();
-    for (const col of data.collections) {
+    for (const col of data.Collections) {
       colEntityByNormId.set(NormalizeUUID(col.ID), col);
     }
 
     const effectiveColGrants = new Map<string, CollectionGrants>();
-    for (const col of data.collections) {
+    for (const col of data.Collections) {
       const grants = { CanRead: false, CanEdit: false, CanShare: false, CanDelete: false };
       let cursor: MJCollectionEntity | undefined = col;
       const visited = new Set<string>();
@@ -2632,7 +2632,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     // Index direct collection permissions & propagate ParentID ancestry inheritance
     this.collectionPermByColId.clear();
     const rawColPermById = new Map<string, MJCollectionPermissionEntity>();
-    for (const cp of data.collectionPerms) {
+    for (const cp of data.CollectionPerms) {
       const normCol = NormalizeUUID(cp.CollectionID);
       rawColPermById.set(normCol, cp);
       this.collectionPermByColId.set(normCol, {
@@ -2651,7 +2651,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
 
     // Filter readable collections (direct OR inherited via ParentID ancestry)
-    const readableCollections = data.collections.filter((col) => {
+    const readableCollections = data.Collections.filter((col) => {
       return effectiveColGrants.get(NormalizeUUID(col.ID))?.CanRead === true;
     });
 
@@ -2663,7 +2663,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     // Map versions by ArtifactID & VersionID -> ArtifactID
     const versionsByArtifact = new Map<string, VersionSummaryRow[]>();
     const artifactIdByVersionId = new Map<string, string>();
-    for (const v of data.versions) {
+    for (const v of data.Versions) {
       const normArt = NormalizeUUID(v.ArtifactID);
       artifactIdByVersionId.set(NormalizeUUID(v.ID), normArt);
       const arr = versionsByArtifact.get(normArt) ?? [];
@@ -2680,7 +2680,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     const collectionsForArtifact = new Map<string, Set<string>>();
     const directArtifactsPerCollection = new Map<string, Set<string>>();
 
-    for (const link of data.collectionLinks) {
+    for (const link of data.CollectionLinks) {
       const normCol = NormalizeUUID(link.CollectionID);
       const normVer = NormalizeUUID(link.ArtifactVersionID);
       this.collectionLinksByCollectionAndVersion.set(`${normCol}:${normVer}`, link.ID);
@@ -2707,13 +2707,13 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
 
     // Direct artifact permissions
     const artPermByArtId = new Map<string, ArtifactPermissionSummaryRow>();
-    for (const ap of data.artifactPerms) {
+    for (const ap of data.ArtifactPerms) {
       artPermByArtId.set(NormalizeUUID(ap.ArtifactID), ap);
     }
 
     // Build LibraryItemSummary list
     const items: LibraryItemSummary[] = [];
-    for (const art of data.artifacts) {
+    for (const art of data.Artifacts) {
       const normArt = NormalizeUUID(art.ID);
       const isOwner = UUIDsEqual(art.UserID, data.user.ID);
       const directPerm = artPermByArtId.get(normArt);
@@ -2798,7 +2798,7 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     }
 
       this.AllItems = items;
-    this.syncArtifactSharedWithMeEntries(data.artifactPerms);
+    this.syncArtifactSharedWithMeEntries(data.ArtifactPerms);
 
     // Build Collection tree
     const nodesByNormId = new Map<string, LibraryCollectionNode>();
@@ -3070,14 +3070,14 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     grants: ReadonlyMap<string, CollectionGrants>,
   ): Promise<Set<string>> {
     const readable = new Set<string>();
-    const direct = new UUIDSet(records.artifactPerms.filter(p => p.CanRead).map(p => p.ArtifactID));
-    const candidates = records.artifacts.filter(a => !UUIDsEqual(a.UserID, user.ID) && !direct.Has(a.ID));
+    const direct = new UUIDSet(records.ArtifactPerms.filter(p => p.CanRead).map(p => p.ArtifactID));
+    const candidates = records.Artifacts.filter(a => !UUIDsEqual(a.UserID, user.ID) && !direct.Has(a.ID));
     if (!candidates.length) return readable;
 
-    const linkedVersions = new UUIDSet(records.collectionLinks
+    const linkedVersions = new UUIDSet(records.CollectionLinks
       .filter(link => grants.get(NormalizeUUID(link.CollectionID))?.CanRead)
       .map(link => link.ArtifactVersionID));
-    const inherited = new UUIDSet(records.versions.filter(v => linkedVersions.Has(v.ID)).map(v => v.ArtifactID));
+    const inherited = new UUIDSet(records.Versions.filter(v => linkedVersions.Has(v.ID)).map(v => v.ArtifactID));
     const unresolved = candidates.filter(a => !inherited.Has(a.ID)).map(a => a.ID);
     if (!unresolved.length) return readable;
 
