@@ -1,6 +1,6 @@
 import {
     assertInInjectionContext, DestroyRef, ElementRef, inject, Injectable, InjectionToken, NgZone,
-} from '@angular/core';
+} from '@angular/core'; // mj-ui-layers-allow: Angular injection and lifecycle belong only to the optional ./angular binding. The registry in ./core is pure TypeScript.
 import { AgentComponentRegistry } from '../core/agent-component-registry.js';
 import type {
     AgentComponentDefinition, AgentComponentHandle, AgentComponentPolicy, AgentComponentRequest,
