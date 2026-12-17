@@ -2,9 +2,14 @@ import { AsyncPipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, inject } from '@angular/core';
 import { Subscription } from 'rxjs';
 import type { PublicAuthProviderInfo } from '@memberjunction/core';
+import type { SupportPermissionLevel } from '@memberjunction/ai-control-security-core';
 import { DashboardViewerModule } from '@memberjunction/ng-dashboard-viewer';
 import { DesktopCompanionBridgeService } from './desktop-companion-bridge.service';
 import { DesktopConnectScreenComponent } from './desktop-connect-screen.component';
+import { DesktopControlBorderOverlayComponent } from './desktop-control-border-overlay.component';
+import { DesktopControlBridgeService } from './desktop-control-bridge.service';
+import { DesktopControlConsentModalComponent } from './desktop-control-consent-modal.component';
+import { DesktopControlHudComponent } from './desktop-control-hud.component';
 import { DesktopPinnedWidgetComponent } from './desktop-pinned-widget.component';
 import { DesktopQuickSummonComponent } from './desktop-quick-summon.component';
 import { DesktopRealtimeMiniBarComponent } from './desktop-realtime-minibar.component';
@@ -19,7 +24,14 @@ import { DesktopTrayPopoverComponent } from './desktop-tray-popover.component';
 import { DesktopWorkspaceComponent } from './desktop-workspace.component';
 
 /** Surface mode mounted by the bundled `app://mj-shell` Angular application. */
-export type DesktopWindowSurfaceMode = 'main' | 'quick-summon' | 'tray' | 'mini-bar' | 'widget';
+export type DesktopWindowSurfaceMode =
+  | 'main'
+  | 'quick-summon'
+  | 'tray'
+  | 'mini-bar'
+  | 'widget'
+  | 'control-border'
+  | 'control-hud';
 
 /**
  * Root Angular 21 component for MemberJunction Native Desktop (`app://mj-shell/index.html`).
@@ -44,6 +56,9 @@ export type DesktopWindowSurfaceMode = 'main' | 'quick-summon' | 'tray' | 'mini-
     DesktopRealtimeMiniBarComponent,
     DesktopPinnedWidgetComponent,
     DesktopScreenPickerModalComponent,
+    DesktopControlConsentModalComponent,
+    DesktopControlBorderOverlayComponent,
+    DesktopControlHudComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -59,6 +74,12 @@ export type DesktopWindowSurfaceMode = 'main' | 'quick-summon' | 'tray' | 'mini-
       }
       @case ('widget') {
         <mj-desktop-pinned-widget [PlacementId]="WidgetPlacementId"></mj-desktop-pinned-widget>
+      }
+      @case ('control-border') {
+        <mj-desktop-control-border-overlay></mj-desktop-control-border-overlay>
+      }
+      @case ('control-hud') {
+        <mj-desktop-control-hud></mj-desktop-control-hud>
       }
       @default {
         @if (State$ | async; as state) {
@@ -145,6 +166,16 @@ export type DesktopWindowSurfaceMode = 'main' | 'quick-summon' | 'tray' | 'mini-
                   (Cancelled)="OnScreenPickerCancelled($event)"
                 ></mj-desktop-screen-picker-modal>
               }
+              @if (PendingControlConsent$ | async; as consentLease) {
+                <mj-desktop-control-consent-modal
+                  [Lease]="consentLease"
+                  [MdmPermissionCeiling]="ControlBridge.CurrentState.MdmPermissionCeiling"
+                  [MdmMaxLeaseDurationMs]="ControlBridge.CurrentState.MdmMaxLeaseDurationMs"
+                  [Platform]="state.Platform"
+                  (Approved)="OnControlConsentApproved($event)"
+                  (Denied)="OnControlConsentDenied($event)"
+                ></mj-desktop-control-consent-modal>
+              }
             }
           </div>
         }
@@ -204,12 +235,16 @@ export type DesktopWindowSurfaceMode = 'main' | 'quick-summon' | 'tray' | 'mini-
 export class DesktopShellAppComponent implements OnInit, OnDestroy {
   public readonly StateService = inject(DesktopShellStateService);
   public readonly CompanionBridge = inject(DesktopCompanionBridgeService);
+  public readonly ControlBridge = inject(DesktopControlBridgeService);
   public readonly State$ = this.StateService.State$;
   public readonly DisplayPickerRequest$ = this.CompanionBridge.DisplayPickerRequest$;
+  public readonly PendingControlConsent$ = this.ControlBridge.PendingConsent$;
   public readonly SurfaceMode: DesktopWindowSurfaceMode = detectDesktopWindowSurfaceMode();
   public readonly WidgetPlacementId: string | null = parseWidgetPlacementIdFromLocation();
 
   private readonly subscriptions = new Subscription();
+  private lastConnectionStatus: DesktopShellViewState['ConnectionStatus'] | null = null;
+  public LastControlAuditId: string | null = null;
 
   public ngOnInit(): void {
     applySurfaceAttribute(this.SurfaceMode);
@@ -218,6 +253,18 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
       this.subscriptions.add(
         this.State$.subscribe((state) => {
           this.syncCompanionSummary(state);
+          if (state.ConnectionStatus === 'connected' && this.lastConnectionStatus !== 'connected') {
+            void this.ControlBridge.FlushAuditBuffer();
+          }
+          this.lastConnectionStatus = state.ConnectionStatus;
+        })
+      );
+      this.subscriptions.add(
+        this.ControlBridge.AuditEntry$.subscribe((entry) => {
+          this.LastControlAuditId = entry.AuditId;
+          if (this.StateService.Snapshot.ConnectionStatus === 'connected' && this.ControlBridge.CurrentState.PendingAuditCount > 0) {
+            void this.ControlBridge.FlushAuditBuffer();
+          }
         })
       );
     } else {
@@ -276,6 +323,29 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
 
   public OnScreenPickerCancelled(requestId: string): void {
     void this.CompanionBridge.CancelDisplaySelection(requestId);
+  }
+
+  public OnControlConsentApproved(event: {
+    readonly RequestId: string;
+    readonly LeaseId: string;
+    readonly ApprovedLevel: SupportPermissionLevel;
+    readonly DurationMs: number;
+  }): void {
+    void this.ControlBridge.RespondConsent({
+      RequestId: event.RequestId,
+      LeaseId: event.LeaseId,
+      Approved: true,
+      ApprovedLevel: event.ApprovedLevel,
+      DurationMs: event.DurationMs,
+    });
+  }
+
+  public OnControlConsentDenied(event: { readonly RequestId: string; readonly LeaseId: string }): void {
+    void this.ControlBridge.RespondConsent({
+      RequestId: event.RequestId,
+      LeaseId: event.LeaseId,
+      Approved: false,
+    });
   }
 
   public OnMinimize(): void {
@@ -383,7 +453,14 @@ function detectDesktopWindowSurfaceMode(): DesktopWindowSurfaceMode {
   if (typeof document !== 'undefined') {
     const meta = document.querySelector('meta[name="mj-desktop-surface"]');
     const content = meta?.getAttribute('content')?.trim().toLowerCase();
-    if (content === 'quick-summon' || content === 'tray' || content === 'mini-bar' || content === 'widget') {
+    if (
+      content === 'quick-summon' ||
+      content === 'tray' ||
+      content === 'mini-bar' ||
+      content === 'widget' ||
+      content === 'control-border' ||
+      content === 'control-hud'
+    ) {
       return content;
     }
   }
@@ -401,6 +478,12 @@ function detectDesktopWindowSurfaceMode(): DesktopWindowSurfaceMode {
     if (path.endsWith('/widget.html')) {
       return 'widget';
     }
+    if (path.endsWith('/control-border.html')) {
+      return 'control-border';
+    }
+    if (path.endsWith('/control-hud.html')) {
+      return 'control-hud';
+    }
     const hash = (window.location.hash || '').replace(/^#\/?/, '').toLowerCase();
     if (hash.startsWith('quick-summon')) {
       return 'quick-summon';
@@ -413,6 +496,12 @@ function detectDesktopWindowSurfaceMode(): DesktopWindowSurfaceMode {
     }
     if (hash.startsWith('widget')) {
       return 'widget';
+    }
+    if (hash.startsWith('control-border')) {
+      return 'control-border';
+    }
+    if (hash.startsWith('control-hud')) {
+      return 'control-hud';
     }
   }
   return 'main';

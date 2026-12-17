@@ -150,6 +150,8 @@ export class FakeBrowserWindow implements ElectronBrowserWindow {
     public FullScreen = false;
     public AlwaysOnTop: boolean;
     public AlwaysOnTopLevel?: ElectronAlwaysOnTopLevel;
+    public IgnoreMouseEvents = false;
+    public ForwardMouseEvents = false;
     private bounds: DisplayBounds;
     private readonly listeners = new Map<ElectronWindowEventName, Set<() => void>>();
 
@@ -219,6 +221,11 @@ export class FakeBrowserWindow implements ElectronBrowserWindow {
         this.AlwaysOnTopLevel = level;
     }
 
+    public SetIgnoreMouseEvents(ignore: boolean, options?: { Forward?: boolean }): void {
+        this.IgnoreMouseEvents = ignore;
+        this.ForwardMouseEvents = options?.Forward ?? false;
+    }
+
     public Minimize(): void {
         this.Minimized = true;
     }
@@ -270,6 +277,7 @@ export class FakeBrowserWindowFactory implements ElectronBrowserWindowFactory {
 
 export class FakeScreenHost implements ElectronScreenHost {
     public Displays: ElectronDisplay[];
+    public CursorPoint: { X: number; Y: number } = { X: 0, Y: 0 };
 
     constructor(displays?: ElectronDisplay[]) {
         this.Displays = displays ?? [
@@ -305,6 +313,10 @@ export class FakeScreenHost implements ElectronScreenHost {
                 bounds.Y < d.Bounds.Y + d.Bounds.Height
         );
         return match ?? this.GetPrimaryDisplay();
+    }
+
+    public GetCursorScreenPoint(): { readonly X: number; readonly Y: number } {
+        return { X: this.CursorPoint.X, Y: this.CursorPoint.Y };
     }
 }
 
@@ -690,6 +702,8 @@ export class FakeSystemPreferencesHost implements ElectronSystemPreferencesHost 
         camera: true,
     };
     public AskCalls: Array<'microphone' | 'camera'> = [];
+    public AccessibilityTrusted = false;
+    public AccessibilityPromptCalls: boolean[] = [];
 
     public GetMediaAccessStatus(kind: DesktopMediaPermissionKind): DesktopMediaAccessStatus {
         return this.StatusByKind[kind];
@@ -700,6 +714,11 @@ export class FakeSystemPreferencesHost implements ElectronSystemPreferencesHost 
         const granted = this.AskResultByKind[kind];
         this.StatusByKind[kind] = granted ? 'granted' : 'denied';
         return granted;
+    }
+
+    public IsTrustedAccessibilityClient(prompt: boolean): boolean {
+        this.AccessibilityPromptCalls.push(prompt);
+        return this.AccessibilityTrusted;
     }
 }
 

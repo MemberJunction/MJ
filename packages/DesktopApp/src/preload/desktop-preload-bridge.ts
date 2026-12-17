@@ -111,6 +111,21 @@ export const DESKTOP_IPC_CHANNELS = Object.freeze({
     CompanionQuickSummonEvent: 'mj:companion:quick-summon-event',
     CompanionStateChanged: 'mj:companion:state-changed',
     CompanionQuitApp: 'mj:companion:quit-app',
+    ControlGetState: 'mj:control:get-state',
+    ControlRequestLease: 'mj:control:request-lease',
+    ControlRespondConsent: 'mj:control:respond-consent',
+    ControlPause: 'mj:control:pause',
+    ControlResume: 'mj:control:resume',
+    ControlStop: 'mj:control:stop',
+    ControlCheckAccessibility: 'mj:control:check-accessibility',
+    ControlRequestAccessibility: 'mj:control:request-accessibility',
+    ControlGetAuditLog: 'mj:control:get-audit-log',
+    ControlFlushAuditBuffer: 'mj:control:flush-audit-buffer',
+    ControlExecuteAction: 'mj:control:execute-action',
+    ControlSetScreenShareState: 'mj:control:set-screen-share-state',
+    ControlStateChanged: 'mj:control:state-changed',
+    ControlConsentRequested: 'mj:control:consent-requested',
+    ControlAuditEntryEmitted: 'mj:control:audit-entry-emitted',
 } as const);
 
 /** Union of all valid desktop IPC channel identifiers. */
@@ -220,6 +235,25 @@ export interface DesktopPreloadCompanionBridge {
     OnCompanionStateChanged(listener: (payload: JsonObject) => void): () => void;
 }
 
+/** Opt-in OS desktop control bridge exposed on `window.mjDesktopBridge.Control` (ADR-6). */
+export interface DesktopPreloadControlBridge {
+    GetState(): Promise<JsonObject>;
+    RequestLease(payload: JsonObject): Promise<JsonObject>;
+    RespondConsent(payload: JsonObject): Promise<JsonObject | null>;
+    Pause(reason?: string): Promise<JsonObject>;
+    Resume(): Promise<JsonObject>;
+    Stop(reason?: string): Promise<JsonObject>;
+    CheckAccessibility(): Promise<boolean>;
+    RequestAccessibility(): Promise<boolean>;
+    GetAuditLog(): Promise<readonly JsonObject[]>;
+    FlushAuditBuffer(): Promise<number>;
+    ExecuteAction(payload: JsonObject): Promise<JsonObject>;
+    SetScreenShareState(active: boolean): Promise<JsonObject>;
+    OnStateChanged(listener: (payload: JsonObject) => void): () => void;
+    OnConsentRequested(listener: (payload: JsonObject) => void): () => void;
+    OnAuditEntryEmitted(listener: (payload: JsonObject) => void): () => void;
+}
+
 /** Frozen, context-isolated bridge API exposed to trusted desktop shell renderers. */
 export interface DesktopPreloadBridgeApi {
     readonly Platform: DesktopPlatform;
@@ -232,6 +266,7 @@ export interface DesktopPreloadBridgeApi {
     readonly Shell: Readonly<DesktopPreloadShellBridge>;
     readonly Media: Readonly<DesktopPreloadMediaBridge>;
     readonly Companion: Readonly<DesktopPreloadCompanionBridge>;
+    readonly Control: Readonly<DesktopPreloadControlBridge>;
 }
 
 /** Options configuring a `#5257` opaque-origin ComponentSpec sandbox iframe in DesktopApp. */
@@ -599,6 +634,7 @@ export function CreateFrozenDesktopPreloadBridge(
 
     const mediaBridge = createFrozenMediaBridge(ipcRenderer, platform);
     const companionBridge = createFrozenCompanionBridge(ipcRenderer);
+    const controlBridge = createFrozenControlBridge(ipcRenderer);
 
     return Object.freeze<DesktopPreloadBridgeApi>({
         Platform: platform,
@@ -611,6 +647,7 @@ export function CreateFrozenDesktopPreloadBridge(
         Shell: shellBridge,
         Media: mediaBridge,
         Companion: companionBridge,
+        Control: controlBridge,
     });
 }
 
@@ -733,6 +770,92 @@ function createFrozenCompanionBridge(
             }),
         OnCompanionStateChanged: (listener: (payload: JsonObject) => void) =>
             subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionStateChanged, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
+    });
+}
+
+function createFrozenControlBridge(
+    ipcRenderer: ElectronIpcRendererHost
+): Readonly<DesktopPreloadControlBridge> {
+    return Object.freeze<DesktopPreloadControlBridge>({
+        GetState: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlGetState);
+            return isPlainJsonObject(res) ? res : {};
+        },
+        RequestLease: async (payload: JsonObject) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlRequestLease, payload);
+            return isPlainJsonObject(res) ? res : {};
+        },
+        RespondConsent: async (payload: JsonObject) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlRespondConsent, payload);
+            return isPlainJsonObject(res) ? res : null;
+        },
+        Pause: async (reason?: string) => {
+            const res = await invokeAllowed(
+                ipcRenderer,
+                DESKTOP_IPC_CHANNELS.ControlPause,
+                reason ? { Reason: reason } : {}
+            );
+            return isPlainJsonObject(res) ? res : {};
+        },
+        Resume: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlResume);
+            return isPlainJsonObject(res) ? res : {};
+        },
+        Stop: async (reason?: string) => {
+            const res = await invokeAllowed(
+                ipcRenderer,
+                DESKTOP_IPC_CHANNELS.ControlStop,
+                reason ? { Reason: reason } : {}
+            );
+            return isPlainJsonObject(res) ? res : {};
+        },
+        CheckAccessibility: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlCheckAccessibility);
+            return res === true;
+        },
+        RequestAccessibility: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlRequestAccessibility);
+            return res === true;
+        },
+        GetAuditLog: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlGetAuditLog);
+            if (!Array.isArray(res)) {
+                return [];
+            }
+            return res.filter((item): item is JsonObject => isPlainJsonObject(item));
+        },
+        FlushAuditBuffer: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlFlushAuditBuffer);
+            return typeof res === 'number' && Number.isFinite(res) ? res : 0;
+        },
+        ExecuteAction: async (payload: JsonObject) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlExecuteAction, payload);
+            return isPlainJsonObject(res) ? res : {};
+        },
+        SetScreenShareState: async (active: boolean) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlSetScreenShareState, {
+                Active: Boolean(active),
+            });
+            return isPlainJsonObject(res) ? res : {};
+        },
+        OnStateChanged: (listener: (payload: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlStateChanged, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
+        OnConsentRequested: (listener: (payload: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlConsentRequested, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
+        OnAuditEntryEmitted: (listener: (payload: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlAuditEntryEmitted, (payload) => {
                 if (isPlainJsonObject(payload)) {
                     listener(payload);
                 }

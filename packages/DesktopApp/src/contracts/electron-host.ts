@@ -62,6 +62,7 @@ export interface ElectronScreenHost {
     GetAllDisplays(): readonly ElectronDisplay[];
     GetPrimaryDisplay(): ElectronDisplay;
     GetDisplayMatching(bounds: DisplayBounds): ElectronDisplay;
+    GetCursorScreenPoint?(): { readonly X: number; readonly Y: number } | undefined;
 }
 
 /** Electron `app.getPath(name)` path categories used by the desktop shell. */
@@ -141,6 +142,8 @@ export interface ElectronBrowserWindowOptions {
     AlwaysOnTopLevel?: ElectronAlwaysOnTopLevel;
     SkipTaskbar?: boolean;
     Resizable?: boolean;
+    Focusable?: boolean;
+    HasShadow?: boolean;
     Show?: boolean;
     WebPreferences: ElectronWebPreferences;
 }
@@ -162,6 +165,7 @@ export interface ElectronBrowserWindow {
     GetBounds(): DisplayBounds;
     SetBounds(bounds: DisplayBounds): void;
     SetAlwaysOnTop(flag: boolean, level?: ElectronAlwaysOnTopLevel): void;
+    SetIgnoreMouseEvents?(ignore: boolean, options?: { Forward?: boolean }): void;
     Send(channel: string, payload: JsonValue): void;
     On(event: ElectronWindowEventName, listener: () => void): () => void;
     Minimize?(): void;
@@ -406,6 +410,7 @@ export interface ElectronDesktopCapturerHost {
 export interface ElectronSystemPreferencesHost {
     GetMediaAccessStatus(kind: DesktopMediaPermissionKind): DesktopMediaAccessStatus;
     AskForMediaAccess(kind: 'microphone' | 'camera'): Promise<boolean>;
+    IsTrustedAccessibilityClient?(prompt: boolean): boolean;
 }
 
 /** Incoming web permission request details forwarded from `session.setPermissionRequestHandler`. */
