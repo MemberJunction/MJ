@@ -464,11 +464,12 @@ describe('MJUserViewEntityServer SmartFilter IS-A related view traversal', () =>
         const templateData = serverView.BuildTemplateDataForTest(fx.meetings);
         const lines = templateData.relatedViewsDescription.split('\n');
 
-        // Parent (Products) tagged as IS-A parent, omits inherited parent columns via Meetings.ParentEntityFieldNames, keeps ID
+        // Parent (Products) tagged as IS-A parent: omits ProductName/SKU already on Meetings, keeps ID and stale-metadata CategoryID (absent from Meetings.Fields)
         const productsLine = lines.find(l => l.startsWith('* catalog.vwProducts'));
         expect(productsLine).toBeDefined();
         expect(productsLine).toContain('[IS-A parent of vwMeetings; shares the same ID]');
         expect(productsLine).toContain('ID (uniqueidentifier)');
+        expect(productsLine).toContain('CategoryID (uniqueidentifier)');
         expect(productsLine).not.toContain('ProductName');
         expect(productsLine).not.toContain('SKU');
 
@@ -737,11 +738,15 @@ describe('MJUserViewEntityServer SmartFilter IS-A related view traversal', () =>
         serverView.ContextCurrentUser = limitedUser;
 
         const desc = serverView.BuildRelatedViewsDescriptionForTest(meetingsWithDeniedCat, fx.provider, ['vwMeetings']);
+        const limitedLines = desc.split('\n');
+        const limitedProductsLine = limitedLines.find(l => l.startsWith('* catalog.vwProducts'));
+        expect(limitedProductsLine).toBeDefined();
         // Pass 1 omits vwCategories because CategoryID is FLS-denied on Meetings; Step 3 MUST NOT re-emit vwCategories OR resurface CategoryID on vwProducts!
         expect(desc).not.toContain('vwCategories');
+        expect(limitedProductsLine).not.toContain('CategoryID');
         expect(desc).not.toContain('CategoryID');
-        // Positive control on the ancestor FK branch (T2): ancestor's own readable stale-metadata FK (TaxClassID -> vwTaxClasses) IS emitted via Pass 3
-        expect(desc).toContain('catalog.vwProducts');
+        // Stale-metadata column absent from Meetings.Fields (TaxClassID) remains visible on vwProducts AND reaches vwTaxClasses via Pass 3
+        expect(limitedProductsLine).toContain('TaxClassID (uniqueidentifier)');
         expect(desc).toContain('catalog.vwTaxClasses');
 
         // Pass-1 control: same fixture with FULL_ROLE (where Meetings.CategoryID IS readable) emits vwCategories once via Pass 1
@@ -749,6 +754,106 @@ describe('MJUserViewEntityServer SmartFilter IS-A related view traversal', () =>
         const fullDesc = serverView.BuildRelatedViewsDescriptionForTest(meetingsWithDeniedCat, fx.provider, ['vwMeetings']);
         const categoryMatches = fullDesc.split('\n').filter(l => l.startsWith('* catalog.vwCategories:'));
         expect(categoryMatches).toHaveLength(1);
+    });
+
+    it('omits unreadable incoming RelatedEntities of readable IS-A descendants (guards emitIsAEntityView CanRead)', () => {
+        const fx = createHierarchyFixture();
+        const secretAuditId = 'E9000001-0000-4000-8000-000000000001';
+        const secretAudit = new EntityInfo({
+            ID: secretAuditId,
+            Name: 'Secret Audit Logs',
+            SchemaName: 'events',
+            BaseView: 'vwSecretAuditLogs',
+            Permissions: [
+                { EntityID: secretAuditId, RoleID: FULL_ROLE, CanRead: true },
+                { EntityID: secretAuditId, RoleID: LIMITED_ROLE, CanRead: false },
+            ],
+            Fields: [
+                { ID: 'sal-1', EntityID: secretAuditId, Sequence: 1, Name: 'ID', Entity: 'Secret Audit Logs', Type: 'uniqueidentifier', IsPrimaryKey: true },
+                { ID: 'sal-2', EntityID: secretAuditId, Sequence: 2, Name: 'WebinarID', Entity: 'Secret Audit Logs', Type: 'uniqueidentifier', RelatedEntityID: WEBINARS_ID, RelatedEntity: 'Webinars', RelatedEntityBaseView: 'vwWebinars' },
+            ],
+        }, fx.provider);
+        fx.provider.Entities.push(secretAudit);
+        const webinarsWithSecret = new EntityInfo({
+            ID: WEBINARS_ID,
+            ParentID: MEETINGS_ID,
+            Name: 'Webinars',
+            SchemaName: 'events',
+            BaseView: 'vwWebinars',
+            Permissions: ALL_ROLES.map(r => ({ EntityID: WEBINARS_ID, RoleID: r, CanRead: true })),
+            Fields: [
+                { ID: 'w-id-s', EntityID: WEBINARS_ID, Sequence: 1, Name: 'ID', Entity: 'Webinars', Type: 'uniqueidentifier', IsPrimaryKey: true },
+                { ID: 'w-url-s', EntityID: WEBINARS_ID, Sequence: 2, Name: 'StreamUrl', Entity: 'Webinars', Type: 'nvarchar' },
+            ],
+            RelatedEntities: [
+                { EntityID: WEBINARS_ID, RelatedEntityID: ATTENDANCE_ID, RelatedEntity: 'Attendance Records', RelatedEntityJoinField: 'WebinarID' },
+                { EntityID: WEBINARS_ID, RelatedEntityID: secretAuditId, RelatedEntity: 'Secret Audit Logs', RelatedEntityJoinField: 'WebinarID' },
+            ],
+        }, fx.provider);
+        fx.provider.Entities[fx.provider.Entities.findIndex(e => e.ID === WEBINARS_ID)] = webinarsWithSecret;
+
+        const serverView = new TestableUserViewServer(fx.userViews, fx.provider as never);
+        serverView.ContextCurrentUser = makeUser(LIMITED_ROLE, 'limited@example.com');
+        const limitedDesc = serverView.BuildRelatedViewsDescriptionForTest(fx.products, fx.provider, ['vwProducts']);
+        expect(limitedDesc).toContain('events.vwWebinars');
+        expect(limitedDesc).toContain('events.vwAttendanceRecords');
+        expect(limitedDesc).not.toContain('vwSecretAuditLogs');
+
+        // Positive control: FULL_ROLE can read Secret Audit Logs
+        serverView.ContextCurrentUser = makeUser(FULL_ROLE, 'full@example.com');
+        const fullDesc = serverView.BuildRelatedViewsDescriptionForTest(fx.products, fx.provider, ['vwProducts']);
+        expect(fullDesc).toContain('events.vwSecretAuditLogs');
+    });
+
+    it('omits ancestor stale-metadata outgoing FK target when the FK field itself is FLS-denied on the ancestor (guards collectAncestorForeignKeyViews getReadableFields)', () => {
+        const fx = createHierarchyFixture();
+        const suppliersId = 'E9000001-0000-4000-8000-000000000002';
+        const suppliers = new EntityInfo({
+            ID: suppliersId,
+            Name: 'Suppliers',
+            SchemaName: 'catalog',
+            BaseView: 'vwSuppliers',
+            Permissions: [
+                { EntityID: suppliersId, RoleID: FULL_ROLE, CanRead: true },
+                { EntityID: suppliersId, RoleID: LIMITED_ROLE, CanRead: true },
+            ],
+            Fields: [
+                { ID: 'sup-1', EntityID: suppliersId, Sequence: 1, Name: 'ID', Entity: 'Suppliers', Type: 'uniqueidentifier', IsPrimaryKey: true },
+                { ID: 'sup-2', EntityID: suppliersId, Sequence: 2, Name: 'SupplierName', Entity: 'Suppliers', Type: 'nvarchar' },
+            ],
+        }, fx.provider);
+        fx.provider.Entities.push(suppliers);
+        const productsWithDeniedFk = new EntityInfo({
+            ID: PRODUCTS_ID,
+            Name: 'Products',
+            SchemaName: 'catalog',
+            BaseView: 'vwProducts',
+            EnableFieldLevelSecurity: true,
+            Permissions: [
+                { EntityID: PRODUCTS_ID, RoleID: FULL_ROLE, CanRead: true },
+                { EntityID: PRODUCTS_ID, RoleID: LIMITED_ROLE, CanRead: true },
+            ],
+            Fields: [
+                { ID: 'p-id-dfk', EntityID: PRODUCTS_ID, Sequence: 1, Name: 'ID', Entity: 'Products', Type: 'uniqueidentifier', IsPrimaryKey: true, EntityFieldPermissions: allowRoles('p-id-dfk') },
+                { ID: 'p-name-dfk', EntityID: PRODUCTS_ID, Sequence: 2, Name: 'ProductName', Entity: 'Products', Type: 'nvarchar', EntityFieldPermissions: allowRoles('p-name-dfk') },
+                // Stale-metadata FK absent from Meetings.Fields, readable to FULL_ROLE only
+                { ID: 'p-sup-dfk', EntityID: PRODUCTS_ID, Sequence: 3, Name: 'PrimarySupplierID', Entity: 'Products', Type: 'uniqueidentifier', RelatedEntityID: suppliersId, RelatedEntity: 'Suppliers', RelatedEntityBaseView: 'vwSuppliers', EntityFieldPermissions: allowRoles('p-sup-dfk', [FULL_ROLE]) },
+            ],
+        }, fx.provider);
+        fx.provider.Entities[fx.provider.Entities.findIndex(e => e.ID === PRODUCTS_ID)] = productsWithDeniedFk;
+
+        const serverView = new TestableUserViewServer(fx.userViews, fx.provider as never);
+        serverView.ContextCurrentUser = makeUser(LIMITED_ROLE, 'limited@example.com');
+        const limitedDesc = serverView.BuildRelatedViewsDescriptionForTest(fx.meetings, fx.provider, ['vwMeetings']);
+        expect(limitedDesc).toContain('catalog.vwProducts');
+        expect(limitedDesc).not.toContain('vwSuppliers');
+        expect(limitedDesc).not.toContain('PrimarySupplierID');
+
+        // Positive control: FULL_ROLE can read Products.PrimarySupplierID so vwSuppliers IS emitted via Pass 3
+        serverView.ContextCurrentUser = makeUser(FULL_ROLE, 'full@example.com');
+        const fullDesc = serverView.BuildRelatedViewsDescriptionForTest(fx.meetings, fx.provider, ['vwMeetings']);
+        expect(fullDesc).toContain('catalog.vwSuppliers');
+        expect(fullDesc).toContain('PrimarySupplierID (uniqueidentifier)');
     });
 
     it('S1/S2: emits target once from Pass 1 when subtype carries inherited FK (common case), and allows ancestor FK when a different root column to the same target is FLS-denied', () => {

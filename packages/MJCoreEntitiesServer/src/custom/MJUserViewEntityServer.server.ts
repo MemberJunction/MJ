@@ -1201,10 +1201,12 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
 
     /**
      * For an IS-A relative's own view, omits columns inherited across the IS-A link via
-     * `ParentEntityFieldNames` (`entity.ParentEntityFieldNames` for subtypes; `rootEntity.ParentEntityFieldNames`
-     * for ancestors), preserving each table's own `__mj_*` timestamps, virtual fields, and primary keys.
-     * Because `ParentEntityFieldNames` is derived from unfiltered `AllParentFields`, any inherited column
-     * that is FLS-denied on the root is also omitted from the ancestor's line.
+     * `ParentEntityFieldNames` (`entity.ParentEntityFieldNames` for subtypes; the intersection of
+     * `rootEntity.ParentEntityFieldNames` with `rootEntity.FieldByName` for ancestors so stale-metadata
+     * subtypes that lack a parent column still see it on the ancestor's line), preserving each table's
+     * own `__mj_*` timestamps, virtual fields, and primary keys. Because `FieldByName` searches all
+     * `rootEntity.Fields` (unfiltered by FLS), root-denied inherited columns stay omitted from the
+     * ancestor's line.
      */
     private filterRelativeOwnFields(
         entity: EntityInfo,
@@ -1217,7 +1219,7 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
         }
         const sourceFieldNames = isaEntry.Relationship === 'subtype'
             ? entity.ParentEntityFieldNames
-            : rootEntity.ParentEntityFieldNames;
+            : Array.from(rootEntity.ParentEntityFieldNames).filter(n => rootEntity.FieldByName(n));
         const inheritedLower = new Set<string>(
             Array.from(sourceFieldNames, name => name.trim().toLowerCase())
         );
