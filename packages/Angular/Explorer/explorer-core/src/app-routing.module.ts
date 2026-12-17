@@ -530,6 +530,7 @@ export class ResourceResolver implements Resolve<void> {
       if (directMatch) {
         if (!UserHasNavItemAuthorization(directMatch.AuthorizationName, md)) {
           LogError(`User is not authorized to open nav item ${navItemName} in app ${appName}`);
+          this.sharedService?.CreateSimpleNotification("You don't have access to this area.", 'warning', 4000);
           return;
         }
       } else {
@@ -555,6 +556,7 @@ export class ResourceResolver implements Resolve<void> {
             if (movedCandidate) {
               if (!UserHasNavItemAuthorization(movedCandidate.AuthorizationName, md)) {
                 LogError(`User is not authorized to open moved nav item ${moved.ToNavItem} in app ${movedApp.Name}`);
+                this.sharedService?.CreateSimpleNotification("You don't have access to this area.", 'warning', 4000);
                 return;
               }
               targetApp = movedApp;

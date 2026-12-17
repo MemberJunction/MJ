@@ -59,13 +59,21 @@ function buildAuthProvider(grantDevRole: boolean): IMetadataProvider {
   return provider;
 }
 
-function createResolver(grantDevRole: boolean): { resolver: ResourceResolver; openTab: ReturnType<typeof vi.fn> } {
+function createResolver(grantDevRole: boolean): {
+  resolver: ResourceResolver;
+  openTab: ReturnType<typeof vi.fn>;
+  notify: ReturnType<typeof vi.fn>;
+} {
   const resolver = Object.create(ResourceResolver.prototype) as ResourceResolver;
   const openTab = vi.fn();
+  const notify = vi.fn();
   const internals = resolver as unknown as Record<string, unknown>;
   internals['processedUrls'] = new Map<string, number>();
   internals['URL_DEBOUNCE_MS'] = 100;
   internals['loggedInPromise'] = Promise.resolve();
+  internals['sharedService'] = {
+    CreateSimpleNotification: notify,
+  };
   internals['appManager'] = {
     CheckAppAccess: vi.fn(() => ({ status: 'accessible' })),
     WhenReady: vi.fn(async () => undefined),
@@ -78,7 +86,7 @@ function createResolver(grantDevRole: boolean): { resolver: ResourceResolver; op
 
   resolver.Provider = buildAuthProvider(grantDevRole);
 
-  return { resolver, openTab };
+  return { resolver, openTab, notify };
 }
 
 function routeFor(appName: string, navItemName: string, queryParams: Record<string, string> = {}): {
@@ -105,16 +113,17 @@ describe('ResourceResolver nav item authorization (DOM)', () => {
     ['admin', 'Monitoring'],
     ['data-explorer', 'ERD'],
   ])('does not open a tab for /app/%s/%s when the user lacks the nav item authorization', async (appSlug, navLabel) => {
-    const { resolver, openTab } = createResolver(false);
+    const { resolver, openTab, notify } = createResolver(false);
     const { route, state } = routeFor(appSlug, navLabel);
 
     await resolver.Resolve(route, state);
 
     expect(openTab).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith("You don't have access to this area.", 'warning', 4000);
   });
 
   it('opens both direct and moved nav items when the user holds the required authorization', async () => {
-    const { resolver, openTab } = createResolver(true);
+    const { resolver, openTab, notify } = createResolver(true);
 
     const overview = routeFor('admin', 'Overview');
     await resolver.Resolve(overview.route, overview.state);
@@ -123,6 +132,7 @@ describe('ResourceResolver nav item authorization (DOM)', () => {
       Title: 'Overview',
       Configuration: expect.objectContaining({ driverClass: 'AdminOverviewResource' }),
     }));
+    expect(notify).not.toHaveBeenCalled();
 
     openTab.mockClear();
     const monitoring = routeFor('admin', 'Monitoring');

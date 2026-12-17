@@ -215,6 +215,69 @@ describe('AdminUsageAnalyticsService.AggregateSnapshot', () => {
         expect(lastLoginQuery?.ExtraFilter).toContain("Status = 'Success'");
         expect(lastLoginQuery?.ExtraFilter).not.toContain("Status = 'Complete'");
     });
+
+    it('backfills per-user latest login rows when the bulk 2000-row last-login query is truncated', async () => {
+        const svc = new AdminUsageAnalyticsService();
+        const runViewsCalls: RunViewParams[][] = [];
+        const recentIso = new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString();
+        const olderIso = new Date(Date.now() - 12 * 24 * 3600 * 1000).toISOString();
+        const bulkLoginRows = Array.from({ length: 2000 }, (_, idx) => ({
+            ID: `ll-${idx}`,
+            UserID: 'u-busy',
+            AuditLogType: 'Session Established',
+            Status: 'Success',
+            __mj_CreatedAt: recentIso,
+        }));
+
+        function makeResult<T>(results: T[]): RunViewResult<T> {
+            return {
+                Success: true,
+                Results: results,
+                TotalRowCount: results.length,
+                RowCount: results.length,
+                ExecutionTime: 0,
+                UserViewRunID: '',
+                ErrorMessage: '',
+            };
+        }
+
+        const provider: Pick<IRunViewProvider, 'RunView' | 'RunViews'> = {
+            async RunView<T>(_params: RunViewParams): Promise<RunViewResult<T>> {
+                return makeResult<T>([]);
+            },
+            async RunViews<T>(params: RunViewParams[]): Promise<RunViewResult<T>[]> {
+                runViewsCalls.push(params);
+                return params.map((p) => {
+                    if (p.EntityName === 'MJ: Users') {
+                        return makeResult([
+                            { ID: 'u-busy', Name: 'Busy User', Email: 'busy@example.com', IsActive: true },
+                            { ID: 'u-quiet', Name: 'Quiet User', Email: 'quiet@example.com', IsActive: true },
+                        ] as unknown as T[]);
+                    }
+                    if (p.EntityName === 'MJ: Audit Logs' && p.MaxRows === 2000) {
+                        return makeResult(bulkLoginRows as unknown as T[]);
+                    }
+                    if (p.EntityName === 'MJ: Audit Logs' && p.MaxRows === 1 && typeof p.ExtraFilter === 'string' && p.ExtraFilter.includes('u-quiet')) {
+                        return makeResult([
+                            { ID: 'll-quiet', UserID: 'u-quiet', AuditLogType: 'Session Established', Status: 'Success', __mj_CreatedAt: olderIso },
+                        ] as unknown as T[]);
+                    }
+                    return makeResult<T>([]);
+                });
+            },
+        };
+
+        const snap = await svc.LoadSnapshot(7, provider as unknown as IMetadataProvider);
+
+        expect(runViewsCalls).toHaveLength(2);
+        expect(runViewsCalls[1]).toHaveLength(1);
+        expect(runViewsCalls[1][0].MaxRows).toBe(1);
+        expect(runViewsCalls[1][0].ExtraFilter).toContain("UserID = 'u-quiet'");
+        expect(snap.Sources.LastLogins.Truncated).toBe(false);
+        const quiet = snap.Members.find((m) => m.UserID === 'u-quiet');
+        expect(quiet?.LastLoginAt).not.toBeNull();
+        expect(quiet?.DaysSinceLogin).toBe(12);
+    });
 });
 
 describe('InspectViewerReadScope', () => {
@@ -350,6 +413,11 @@ describe('Admin redesign metadata & zero-loss structural guards', () => {
         expect(readFileSync(resolve(ADMIN_DIR, 'admin-monitoring.component.ts'), 'utf8')).toContain("RequiredAuthorizationName = 'Admin: System & Dev'");
         expect(readFileSync(resolve(ADMIN_DIR, 'admin-dev-tools-resource.component.ts'), 'utf8')).toContain("RequiredAuthorizationName = 'Admin: System & Dev'");
         expect(readFileSync(resolve(ADMIN_DIR, 'admin-data-schema.component.ts'), 'utf8')).toContain("RequiredAuthorizationName = 'Admin: System & Dev'");
+
+        // Authorizations editor Deny text does not claim Deny overrides inherited Allow for server checks.
+        const authzHtml = readFileSync(resolve(ADMIN_DIR, 'admin-authorizations-resource.component.html'), 'utf8');
+        expect(authzHtml).not.toContain('overrides inherited Allow');
+        expect(authzHtml).toContain('inherited parent Allow may still apply for server checks');
     });
 
     it('uses Users terminology (never Members), fluid wide viewports, and UserInfoEngine persistence', () => {

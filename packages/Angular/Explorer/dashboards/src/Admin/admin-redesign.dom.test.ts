@@ -1,7 +1,11 @@
+import { ChangeDetectorRef } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
 import { EMPTY, Subject } from 'rxjs';
 import { describe, expect, it, vi } from 'vitest';
 import { AuthorizationInfo, AuthorizationRoleInfo, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { NavigationService } from '@memberjunction/ng-shared';
 import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
+import { HealthObservatoryService } from '../HealthObservatory/services/health-observatory.service';
 import { AdminAnalyticsAuditComponent } from './admin-analytics-audit.component';
 import { AdminAuthorizationsResourceComponent } from './admin-authorizations-resource.component';
 import { AdminDataSchemaComponent } from './admin-data-schema.component';
@@ -10,6 +14,7 @@ import { AdminIdentityAccessComponent } from './admin-identity-access.component'
 import { AdminMonitoringComponent } from './admin-monitoring.component';
 import { AdminOverviewResourceComponent } from './admin-overview-resource.component';
 import { AdminSystemDevComponent } from './admin-system-dev.component';
+import { BaseAdminContainerComponent } from './base-admin-container.component';
 import { AdminUsageAnalyticsService } from './services/admin-usage-analytics.service';
 import { BuildWatchlistSignals } from './widgets/admin-security-watchlist-widget.component';
 
@@ -115,30 +120,48 @@ describe('Admin container authorization guards (DOM)', () => {
             new AuthorizationInfo({ ID: AUTH_ROOT_ID, Name: 'Admin: Access', ParentID: null, IsActive: true }, provider),
             new AuthorizationInfo({ ID: 'AD97DAE0-C606-46B6-9CB1-9C6F1BFBCF29', Name: 'Admin: Overview', ParentID: AUTH_ROOT_ID, IsActive: true }, provider),
             new AuthorizationInfo({ ID: '9AC6FEE0-D204-495C-AD8E-8A17235B7C2A', Name: 'Admin: Analytics', ParentID: AUTH_ROOT_ID, IsActive: true }, provider),
+            new AuthorizationInfo({ ID: '17A92163-B57D-4D30-AAD0-7AB019E14826', Name: 'Admin: Analytics: Usage', ParentID: '9AC6FEE0-D204-495C-AD8E-8A17235B7C2A', IsActive: true }, provider),
+            new AuthorizationInfo({ ID: 'BC639E71-18B9-4F75-BE88-D0A505CFF2C3', Name: 'Admin: Analytics: Audit Log', ParentID: '9AC6FEE0-D204-495C-AD8E-8A17235B7C2A', IsActive: true }, provider),
             new AuthorizationInfo({ ID: '6A3326AB-9083-4C2B-9152-7F76F4820AE5', Name: 'Admin: Identity & Access', ParentID: AUTH_ROOT_ID, IsActive: true }, provider),
             new AuthorizationInfo({ ID: 'AA4186BF-B55D-4B53-8780-7AA0478DAA48', Name: 'Admin: System & Dev', ParentID: AUTH_ROOT_ID, IsActive: true }, provider),
         );
         return provider;
     }
 
-    function attachBaseResourceStubs(internals: Record<string, unknown>): void {
-        internals['destroy$'] = new Subject<void>();
-        internals['navigationService'] = {
-            QueryParamChanged$: EMPTY,
-            ObserveTabQueryParams: () => EMPTY,
-            IsTabShowingResource: () => true,
-        };
-        internals['cdr'] = { markForCheck: vi.fn(), detectChanges: vi.fn() };
-        internals['NotifyLoadComplete'] = vi.fn();
+    function constructInInjectionContext<T>(factory: () => T): T {
+        TestBed.resetTestingModule();
+        TestBed.configureTestingModule({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn(), detectChanges: vi.fn() } },
+                {
+                    provide: NavigationService,
+                    useValue: {
+                        QueryParamChanged$: EMPTY,
+                        ObserveTabQueryParams: () => EMPTY,
+                        IsTabShowingResource: () => true,
+                        UpdateTabQueryParams: vi.fn(),
+                    },
+                },
+                { provide: AdminUsageAnalyticsService, useValue: new AdminUsageAnalyticsService() },
+                {
+                    provide: HealthObservatoryService,
+                    useValue: {
+                        LatestHealthReport$: EMPTY,
+                        RunHealthCheck: vi.fn(async () => null),
+                    },
+                },
+            ],
+        });
+        return TestBed.runInInjectionContext(factory);
     }
 
     it('blocks AdminOverviewResourceComponent before loading metrics or dashboard when unauthorized', () => {
-        const comp = Object.create(AdminOverviewResourceComponent.prototype) as AdminOverviewResourceComponent;
+        const comp = constructInInjectionContext(() => new AdminOverviewResourceComponent());
         const internals = comp as unknown as Record<string, unknown>;
-        internals['RequiredAuthorizationName'] = 'Admin: Overview';
-        attachBaseResourceStubs(internals);
+        internals['NotifyLoadComplete'] = vi.fn();
         comp.Provider = makeAuthProvider({ isOwner: false, grantRoot: false });
 
+        expect(comp.RequiredAuthorizationName).toBe('Admin: Overview');
         expect(comp.IsAuthorized).toBe(false);
         comp.ngOnInit();
         expect(comp.DashboardId).toBeNull();
@@ -149,30 +172,86 @@ describe('Admin container authorization guards (DOM)', () => {
         expect(comp.IsAuthorized).toBe(true);
     });
 
-    it.each([
-        ['AdminAnalyticsAuditComponent', AdminAnalyticsAuditComponent, 'Admin: Analytics'],
-        ['AdminIdentityAccessComponent', AdminIdentityAccessComponent, 'Admin: Identity & Access'],
-        ['AdminSystemDevComponent', AdminSystemDevComponent, 'Admin: System & Dev'],
-        ['AdminMonitoringComponent', AdminMonitoringComponent, 'Admin: System & Dev'],
-        ['AdminDevToolsResourceComponent', AdminDevToolsResourceComponent, 'Admin: System & Dev'],
-        ['AdminDataSchemaComponent', AdminDataSchemaComponent, 'Admin: System & Dev'],
-    ] as const)('blocks %s from exposing sections or rendering when missing %s', async (_name, Ctor, expectedAuth) => {
-        const comp = Object.create(Ctor.prototype) as InstanceType<typeof Ctor>;
+    const adminContainerCases: Array<[string, () => BaseAdminContainerComponent, string]> = [
+        ['AdminAnalyticsAuditComponent', () => new AdminAnalyticsAuditComponent(), 'Admin: Analytics'],
+        ['AdminIdentityAccessComponent', () => new AdminIdentityAccessComponent(), 'Admin: Identity & Access'],
+        ['AdminSystemDevComponent', () => new AdminSystemDevComponent(), 'Admin: System & Dev'],
+        ['AdminMonitoringComponent', () => new AdminMonitoringComponent(), 'Admin: System & Dev'],
+        ['AdminDevToolsResourceComponent', () => new AdminDevToolsResourceComponent(), 'Admin: System & Dev'],
+        ['AdminDataSchemaComponent', () => new AdminDataSchemaComponent(), 'Admin: System & Dev'],
+    ];
+
+    it.each(adminContainerCases)('enforces real RequiredAuthorizationName on %s and blocks render, deep links, and section switches when missing %s', async (_name, createInstance, expectedAuth) => {
+        const comp = constructInInjectionContext(createInstance);
         const internals = comp as unknown as Record<string, unknown>;
-        internals['RequiredAuthorizationName'] = expectedAuth;
-        internals['Sections'] = [{ id: 's1', label: 'S1', icon: '', description: '' }];
-        attachBaseResourceStubs(internals);
+        internals['NotifyLoadComplete'] = vi.fn();
         comp.Provider = makeAuthProvider({ isOwner: false, grantRoot: false });
 
+        expect(comp.RequiredAuthorizationName).toBe(expectedAuth);
         expect(comp.IsAuthorized).toBe(false);
         expect(comp.VisibleSections).toEqual([]);
 
         await comp.ngOnInit();
         expect(comp.LoadError).toContain('permission');
-        expect(comp.ActiveSection).toBeFalsy();
+        expect(comp.ActiveSection).toBe('');
+
+        // Deep-link and section-switch attempts must be ignored while unauthorized.
+        const firstSection = comp.Sections[0];
+        (comp as unknown as { OnQueryParamsChanged(p: Record<string, string>, s: 'deeplink'): void }).OnQueryParamsChanged(
+            { section: firstSection.id },
+            'deeplink',
+        );
+        await comp.OnSectionClick(firstSection);
+        await comp.NavigateToSection(firstSection.id);
+        expect(comp.ActiveSection).toBe('');
 
         comp.Provider = makeAuthProvider({ isOwner: false, grantRoot: true });
         expect(comp.IsAuthorized).toBe(true);
-        expect(comp.VisibleSections).toHaveLength(1);
+        expect(comp.VisibleSections.length).toBeGreaterThan(0);
+    });
+
+    it('blocks OnSectionClick and OnQueryParamsChanged for a child section whose authorization is missing', async () => {
+        const comp = constructInInjectionContext(() => new AdminAnalyticsAuditComponent());
+        const internals = comp as unknown as Record<string, unknown>;
+        internals['NotifyLoadComplete'] = vi.fn();
+
+        // Grant only Admin: Analytics: Usage (not Admin: Analytics: Audit Log) plus parent Admin: Analytics.
+        const usageRoleId = 'R0000000-0000-4000-8000-000000000099';
+        const analyticsAuthId = '9AC6FEE0-D204-495C-AD8E-8A17235B7C2A';
+        const usageAuthId = '17A92163-B57D-4D30-AAD0-7AB019E14826';
+        const auditAuthId = 'BC639E71-18B9-4F75-BE88-D0A505CFF2C3';
+        const currentUser = {
+            ID: 'u-usage-only',
+            Name: 'Usage Viewer',
+            Type: 'User',
+            IsOwner: false,
+            UserRoles: [{ RoleID: usageRoleId, Role: 'Analyst' }],
+        } as unknown as UserInfo;
+        const provider = {
+            CurrentUser: currentUser,
+            Authorizations: [] as AuthorizationInfo[],
+            AuthorizationRoles: [
+                new AuthorizationRoleInfo({ ID: 'ar-an', AuthorizationID: analyticsAuthId, RoleID: usageRoleId, Type: 'Allow' }),
+                new AuthorizationRoleInfo({ ID: 'ar-us', AuthorizationID: usageAuthId, RoleID: usageRoleId, Type: 'Allow' }),
+                new AuthorizationRoleInfo({ ID: 'ar-au', AuthorizationID: auditAuthId, RoleID: usageRoleId, Type: 'Deny' }),
+            ],
+        } as unknown as IMetadataProvider;
+        provider.Authorizations.push(
+            new AuthorizationInfo({ ID: analyticsAuthId, Name: 'Admin: Analytics', ParentID: null, IsActive: true }, provider),
+            new AuthorizationInfo({ ID: usageAuthId, Name: 'Admin: Analytics: Usage', ParentID: analyticsAuthId, IsActive: true }, provider),
+            new AuthorizationInfo({ ID: auditAuthId, Name: 'Admin: Analytics: Audit Log', ParentID: analyticsAuthId, IsActive: true }, provider),
+        );
+        comp.Provider = provider;
+
+        expect(comp.IsAuthorized).toBe(true);
+        expect(comp.VisibleSections.map((s) => s.id)).not.toContain('audit');
+
+        const auditSection = comp.Sections.find((s) => s.id === 'audit')!;
+        (comp as unknown as { OnQueryParamsChanged(p: Record<string, string>, s: 'deeplink'): void }).OnQueryParamsChanged(
+            { section: 'audit' },
+            'deeplink',
+        );
+        await comp.OnSectionClick(auditSection);
+        expect(comp.ActiveSection).not.toBe('audit');
     });
 });

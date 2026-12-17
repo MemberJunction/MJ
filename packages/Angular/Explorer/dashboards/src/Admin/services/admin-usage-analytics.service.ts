@@ -1,6 +1,14 @@
 import { Injectable } from '@angular/core';
 import { BehaviorSubject, Subject } from 'rxjs';
 import { EntityPermissionType, IMetadataProvider, IRunViewProvider, Metadata, RunView } from '@memberjunction/core';
+import { UUIDSet } from '@memberjunction/global';
+
+/** Row cap for the initial bulk last-login query before per-user backfill runs. */
+const LAST_LOGIN_BULK_MAX_ROWS = 2000;
+/** Maximum missing users backfilled individually when the bulk login query hits its cap. */
+const LAST_LOGIN_BACKFILL_USER_CAP = 200;
+/** Batch size for follow-up per-user last-login RunViews calls. */
+const LAST_LOGIN_BACKFILL_CHUNK_SIZE = 50;
 
 export type UsageWindowDays = 7 | 30 | 90;
 
@@ -310,7 +318,7 @@ export class AdminUsageAnalyticsService {
                 Fields: ['ID', 'UserID', 'AuditLogType', 'Status', '__mj_CreatedAt'],
                 ExtraFilter: `AuditLogType IN ('Session Established', 'User Login', 'Login') AND Status = 'Success'`,
                 OrderBy: '__mj_CreatedAt DESC',
-                MaxRows: 2000,
+                MaxRows: LAST_LOGIN_BULK_MAX_ROWS,
                 ResultType: 'simple',
             },
             {
@@ -387,7 +395,17 @@ export class AdminUsageAnalyticsService {
 
         const users = (usersRes.Success ? usersRes.Results : []) as RawUserRow[];
         const audits = (auditRes.Success ? auditRes.Results : []) as RawAuditRow[];
-        const lastLoginAudits = (lastLoginRes.Success ? lastLoginRes.Results : []) as RawAuditRow[];
+        const lastLoginAudits = [...((lastLoginRes.Success ? lastLoginRes.Results : []) as RawAuditRow[])];
+        const lastLoginsSource = buildSource(lastLoginRes, LAST_LOGIN_BULK_MAX_ROWS);
+
+        if (lastLoginsSource.Truncated && users.length > 0) {
+            const backfilledAll = await this.backfillMissingUserLastLogins(rv, users, lastLoginAudits);
+            lastLoginsSource.RowCount = lastLoginAudits.length;
+            if (backfilledAll) {
+                lastLoginsSource.Truncated = false;
+            }
+        }
+
         const recLogs = (recLogRes.Success ? recLogRes.Results : []) as RawRecordLogRow[];
         const convs = (convScope.canRead && convRes.Success ? convRes.Results : []) as RawConversationRow[];
         const aiRuns = (promptRunScope.canRead && aiRes.Success ? aiRes.Results : []) as RawPromptRunRow[];
@@ -410,7 +428,7 @@ export class AdminUsageAnalyticsService {
             sources: {
                 Users: buildSource(usersRes, 1000),
                 AuditLogs: buildSource(auditRes, 1000),
-                LastLogins: buildSource(lastLoginRes, 2000),
+                LastLogins: lastLoginsSource,
                 RecordLogs: buildSource(recLogRes, 2000),
                 Conversations: buildSource(convRes, 2000, convScope),
                 PromptRuns: buildSource(aiRes, 2000, promptRunScope),
@@ -419,6 +437,49 @@ export class AdminUsageAnalyticsService {
         });
         this.LatestSnapshot$.next(snap);
         return snap;
+    }
+
+    /**
+     * When the bulk last-login query hits its row cap on a busy environment, fetches the single
+     * latest login row per missing non-system user so less-frequent users are not misclassified.
+     */
+    private async backfillMissingUserLastLogins(
+        rv: RunView,
+        users: RawUserRow[],
+        lastLoginAudits: RawAuditRow[],
+    ): Promise<boolean> {
+        const seenUserIds = new UUIDSet(
+            lastLoginAudits.map((row) => row.UserID).filter((id): id is string => Boolean(id)),
+        );
+        const missingUsers = users.filter(
+            (u) => !isBuiltInSystemAccount(u.Name, u.Email) && !seenUserIds.Has(u.ID),
+        );
+        if (missingUsers.length === 0) {
+            return true;
+        }
+        const toQuery = missingUsers.slice(0, LAST_LOGIN_BACKFILL_USER_CAP);
+        let allSucceeded = missingUsers.length <= LAST_LOGIN_BACKFILL_USER_CAP;
+        for (let i = 0; i < toQuery.length; i += LAST_LOGIN_BACKFILL_CHUNK_SIZE) {
+            const chunk = toQuery.slice(i, i + LAST_LOGIN_BACKFILL_CHUNK_SIZE);
+            const batch = await rv.RunViews<RawAuditRow>(
+                chunk.map((u) => ({
+                    EntityName: 'MJ: Audit Logs',
+                    Fields: ['ID', 'UserID', 'AuditLogType', 'Status', '__mj_CreatedAt'],
+                    ExtraFilter: `UserID = '${u.ID.replace(/'/g, "''")}' AND AuditLogType IN ('Session Established', 'User Login', 'Login') AND Status = 'Success'`,
+                    OrderBy: '__mj_CreatedAt DESC',
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                })),
+            );
+            for (const res of batch) {
+                if (!res.Success) {
+                    allSucceeded = false;
+                } else if (Array.isArray(res.Results) && res.Results.length > 0) {
+                    lastLoginAudits.push(res.Results[0]);
+                }
+            }
+        }
+        return allSucceeded;
     }
 
     /** Pure deterministic aggregator exposed for unit testing. */
