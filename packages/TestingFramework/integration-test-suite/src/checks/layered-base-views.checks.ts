@@ -390,7 +390,7 @@ export const LayeredBaseViewChecks: NamedCheck[] = [
                         RETURN QUERY SELECT * FROM ${qSchema}."vwLbvDepth2" WHERE "ID" = p_id;
                     END;
                     $fn_lbv$;
-                    REVOKE ALL ON FUNCTION ${qSchema}."fnLbvDepth2"(uuid) FROM PUBLIC;
+                    REVOKE ALL ON FUNCTION ${qSchema}."fnLbvDepth2"(uuid) FROM public;
                     GRANT EXECUTE ON FUNCTION ${qSchema}."fnLbvDepth2"(uuid) TO ${qRole};
                 `);
 
