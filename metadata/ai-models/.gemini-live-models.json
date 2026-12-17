@@ -6,7 +6,7 @@
     ],
     "fields": {
       "Name": "Gemini Live 1",
-      "PowerRank": 18,
+      "PowerRank": 20,
       "Description": "Google’s turn-based voice model for multilingual conversations and multi-step tool calls over the Gemini Live API. It accepts text, audio, inline images and JPEG video at up to 1 frame per second, and returns speech and transcripts.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
       "IsActive": true,

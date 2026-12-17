@@ -254,7 +254,7 @@ The provider maps MJ effort levels to Gemini's thinking system:
 
 ### Choosing a model in Explorer
 
-In Conversations, open **Voice call options** beside the phone button, select an agent, choose **Voice model**, and start the call. The model picker requires the **Realtime: Advanced Session Controls** permission. Both models use the existing `AI_VENDOR_API_KEY__GeminiRealtime` credential and the Google inference vendor. Neither changes the default model.
+In Conversations, open **Voice call options** beside the phone button, select an agent, choose **Voice model**, and start the call. The model picker requires the **Realtime: Advanced Session Controls** permission. Both models use the existing `AI_VENDOR_API_KEY__GeminiRealtime` credential and the Google inference vendor. With a usable Google credential, **Auto** prefers Gemini Live 1 for ordinary voice calls. Explicit model choices, agent preferences and avatar routing retain precedence. Choose Gemini Live Duplex 1 explicitly to try full-duplex speech.
 
 - [Gemini Live 1](https://aistudio.google.com/docs/models/gemini-live-1) uses the existing Bidi WebSocket driver. It supports spoken and typed turns. When a connection has to be rebuilt from history, MJ sends one context note with speaker labels because this model rejects model-role history on Bidi.
 - [Gemini Live Duplex 1](https://aistudio.google.com/docs/live-api/duplex) uses [Live Interactions](https://aistudio.google.com/docs/live-api/live-interactions). Try speaking while the agent is still talking. The model handles overlapping speech, and tools can run while it speaks. Use voice for questions. The API permits initial context at creation and rejects typed turns, context notes and manual turn controls during a call.
