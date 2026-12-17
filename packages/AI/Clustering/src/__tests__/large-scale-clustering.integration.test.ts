@@ -31,6 +31,7 @@ import {
   VectorChunk,
   VectorClusterResult,
 } from '../index';
+import { HeapSampledVectorSource } from './helpers/LiveHeap';
 
 interface TopicCohortSpec {
   readonly CohortIndex: number;
@@ -963,7 +964,8 @@ describe('Large-Scale Clustering: Sampled UMAP, Centroid-Nearest Naming & 100K+ 
 
       const engine = new ClusteringEngine();
       const provider = new InMemoryPersistenceStore();
-      const source100K = new LazyMultiDomainVectorSource(100_000, 16, 2026, MULTI_DOMAIN_COHORTS);
+      const corpus100K = new LazyMultiDomainVectorSource(100_000, 16, 2026, MULTI_DOMAIN_COHORTS);
+      const source100K = new HeapSampledVectorSource(corpus100K);
 
       // Mock ClusterNamer prompt execution to verify representative domain labels across >=3 entities
       let receivedRepresentativeBatches: Array<{ clusterIndex: number; memberCount: number; sampleLabels: string[] }> = [];
@@ -987,7 +989,6 @@ describe('Large-Scale Clustering: Sampled UMAP, Centroid-Nearest Naming & 100K+ 
       });
 
       // 1. 100K streaming run with Auto-K (K omitted!), default UmapSampleSize=5000, NameClusters=true
-      const heapBefore = process.memoryUsage().heapUsed;
       const autoK100KConfig: ClusterConfig = {
         ...DefaultClusterConfig(),
         Algorithm: 'kmeans',
@@ -1005,9 +1006,9 @@ describe('Large-Scale Clustering: Sampled UMAP, Centroid-Nearest Naming & 100K+ 
         DriverOptions: { BatchSize: 2_500 },
       };
 
+      source100K.Reset();
       const run1 = await engine.RunPipeline(autoK100KConfig, source100K, mockUser);
-      const heapAfter = process.memoryUsage().heapUsed;
-      const heapDeltaMb = (heapAfter - heapBefore) / (1024 * 1024);
+      const run1PeakMB = source100K.PeakMB;
 
       expect(run1.Metrics.DriverKey).toBe('RemoteEMeans');
       expect(run1.Metrics.RecordCount).toBe(100_000);
@@ -1038,9 +1039,9 @@ describe('Large-Scale Clustering: Sampled UMAP, Centroid-Nearest Naming & 100K+ 
         expect(batch.sampleLabels.length).toBe(DEFAULT_REPRESENTATIVE_SAMPLE_SIZE);
       }
 
-      // Bounded Node heap growth across 100K vectors + 5K UMAP + in-process mock HTTP server (no OOM;
-      // umap-js allocates ~225 MB of transient GC-eligible k-NN scratch during a 5,000-point fit).
-      expect(heapDeltaMb).toBeLessThan(400);
+      // Live heap while streaming: about 14 MB here, against about 48 MB when the pipeline keeps all 100K vectors.
+      expect(run1PeakMB).toBeGreaterThan(0);
+      expect(run1PeakMB).toBeLessThan(30);
 
       // Persist compactly (ProjectedPoints holds 5K sampled points, not 100K)
       const savedId = await engine.SaveAnalysis(
@@ -1052,17 +1053,18 @@ describe('Large-Scale Clustering: Sampled UMAP, Centroid-Nearest Naming & 100K+ 
       );
       expect(savedId).toBeTruthy();
 
-      // 2. Deterministic Seed replay on 100K corpus (using fast UmapSampleSize=300 to also verify tight streaming heap delta)
+      // 2. Deterministic Seed replay on 100K corpus (using fast UmapSampleSize=300 to also verify a tighter live heap bound)
       const replayConfig: ClusterConfig = {
         ...autoK100KConfig,
         UmapSampleSize: 300,
         NameClusters: false,
       };
-      const replayHeapBefore = process.memoryUsage().heapUsed;
+      source100K.Reset();
       const replayA = await engine.RunPipeline(replayConfig, source100K, mockUser);
-      const replayHeapDeltaMb = (process.memoryUsage().heapUsed - replayHeapBefore) / (1024 * 1024);
-      expect(replayHeapDeltaMb).toBeLessThan(120);
-      const replayB = await engine.RunPipeline(replayConfig, source100K, mockUser);
+      // About 6 MB with the smaller UMAP sample, against about 40 MB when all vectors are kept.
+      expect(source100K.PeakMB).toBeGreaterThan(0);
+      expect(source100K.PeakMB).toBeLessThan(20);
+      const replayB = await engine.RunPipeline(replayConfig, corpus100K, mockUser);
       expect(replayA.Metrics.ClusterCount).toBe(5);
       expect(replayA.Clusters).toEqual(replayB.Clusters);
       expect(replayA.Points).toEqual(replayB.Points);
