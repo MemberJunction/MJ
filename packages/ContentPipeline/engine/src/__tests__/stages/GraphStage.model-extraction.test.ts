@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { UserInfo, type IMetadataProvider, type IRunViewProvider, type RunViewResult } from '@memberjunction/core';
+import { KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
 import { UUIDSet } from '@memberjunction/global';
 import {
     BasePipelineStage,
@@ -201,6 +202,10 @@ describe('GraphStage Wave 1b model extraction invariants', () => {
 
     beforeEach(() => {
         store = new TestGraphOverlayStore();
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
     });
 
     it('AC-1B1-1: writes zero unreturned concepts/edges on all 10 gold documents and keeps tags out of Synonyms', async () => {
@@ -1322,5 +1327,94 @@ describe('GraphStage Wave 1b model extraction invariants', () => {
         for (const entry of offeredPerSection) {
             expect(entry.CandidateNames).toEqual(['Existing Seed']);
         }
+    });
+
+    it('honors GraphExtractionPasses and GraphRejectUngroundedEvidence configured on ContentSource.Configuration', async () => {
+        const sourceId = '11111111-1111-4111-8111-111111111199';
+        const graphId = '22222222-2222-4222-8222-222222222299';
+        const sourceConfigJson = JSON.stringify({
+            GraphOverlay: {
+                Enabled: true,
+                GraphID: graphId,
+                ConceptTaxonomyMode: 'auto-grow',
+                GroundingMode: 'none',
+                GraphExtractionPasses: 2,
+                GraphRejectUngroundedEvidence: true,
+            },
+        });
+        vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'Config').mockResolvedValue(undefined as never);
+        vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'ContentSources', 'get').mockReturnValue([
+            {
+                ID: sourceId,
+                GraphID: graphId,
+                ContentSourceTypeID: null,
+                Configuration: sourceConfigJson,
+            } as never,
+        ]);
+        vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'GetContentSourceTypeByID').mockReturnValue(undefined);
+
+        const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://test.mj/source-opts', 'item-source-opts'));
+        rec.SetExtension('Pipeline', 'contentSourceID', sourceId);
+        rec.Propose('Title', 'Source Options Test');
+        const chunk = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', 'so-1', 'so-1'));
+        chunk.Propose('Text', 'Grace Period lasts 60 days after renewal notice.');
+        rec.AddChild(chunk);
+
+        let calls = 0;
+        const extractor: IGraphModelExtractor = {
+            CanResolveModel: async () => ({ Resolved: true }),
+            ExtractSection: async (req) => {
+                calls++;
+                if (calls === 1) {
+                    expect(req.PriorPass).toBeUndefined();
+                    return {
+                        Concepts: [
+                            {
+                                Name: 'Grounded Concept',
+                                ConceptType: 'Term',
+                                Description: 'Grace period duration',
+                                Specification: '60 days',
+                                Synonyms: [],
+                                AuthorityTier: 'Executive SOP',
+                                Confidence: 0.9,
+                                EvidenceQuote: 'Grace Period lasts 60 days',
+                                Citations: [{ ContentItemID: req.Section.ContentItemID, ChunkID: req.Section.SectionID, Excerpt: '' }],
+                            },
+                        ],
+                        Edges: [],
+                        ModelResolved: true,
+                        CostUSD: 0.001,
+                    };
+                }
+                expect(req.PriorPass?.PassNumber).toBe(2);
+                return {
+                    Concepts: [
+                        {
+                            Name: 'Fabricated Concept',
+                            ConceptType: 'Term',
+                            Description: 'Invented claim',
+                            Specification: 'Invented claim',
+                            Synonyms: [],
+                            AuthorityTier: 'Executive SOP',
+                            Confidence: 0.9,
+                            EvidenceQuote: 'Ninety days mandatory escrow',
+                            Citations: [{ ContentItemID: req.Section.ContentItemID, ChunkID: req.Section.SectionID, Excerpt: '' }],
+                        },
+                    ],
+                    Edges: [],
+                    ModelResolved: true,
+                    CostUSD: 0.001,
+                };
+            },
+        };
+
+        const ctx = makeStageContext(store, { ModelExtractor: extractor });
+        // Strip run-level GraphOverlay so sourceConfig alone controls GraphExtractionPasses & GraphRejectUngroundedEvidence.
+        delete ctx.Configuration['GraphOverlay'];
+        const outcome = await new GraphStage().Run(rec, ctx);
+
+        expect(outcome.Status).toBe('Complete');
+        expect(calls).toBe(2);
+        expect(store.SavedConcepts.map((c) => c.Concept.Name)).toEqual(['Grounded Concept']);
     });
 });

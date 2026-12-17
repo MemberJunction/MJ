@@ -122,6 +122,39 @@ alone give full semantic search at zero multimodal embedding spend.
 See the [Content Segmentation Guide](../../../guides/CONTENT_SEGMENTATION_GUIDE.md) for the full
 rationale and the cross-package picture.
 
+## Pages
+
+Extractors that know where pages end write a form feed (`\f`, `PAGE_BREAK_CHAR`) between pages; the
+PDF extractor does this through `@memberjunction/document-parsing`. That one character survives
+storage and cleaning, so page numbers need no side channel.
+
+**Every segmenter is page-aware.** When `Text` contains a form feed, `BaseSegmenter` splits each raw
+segment at the page breaks inside it *before* the token ceiling and merging run, and gives each piece
+its `PageNumber`. So no segment crosses a page, a structure-aware split keeps exact page numbers, and
+merging never joins two pages. A piece split off a section keeps the section's title and parent, like
+a piece split for the token ceiling; a `ParentIndex` that pointed at a split segment points at its
+first piece. Blank pages produce no segment but still count.
+
+`SegmentationParams.FirstPageNumber` (default 1) is the page the text starts on. Cleaning trims text,
+so a document whose first pages are blank loses those breaks: count them with
+`CountLeadingPageBreaks(text)` before cleaning and pass `1 + count`.
+
+The helpers are exported for callers that need them directly:
+
+| Function | Purpose |
+|---|---|
+| `DetectTextStructure(text)` | `HasMarkdownHeadings`, `HasHtmlHeadings`, `HasPageBreaks`: three regex tests, used to choose a segmenter |
+| `CountLeadingPageBreaks(text)` | Page breaks in the text's leading whitespace |
+| `SplitTextIntoPages(text, firstPageNumber)` | The text as `ContentPage`s; blank pages dropped, the rest keep their true number (what `PagedContent` takes) |
+| `SplitSegmentAtPageBreaks` / `SplitSegmentsAtPageBreaks` | The split `BaseSegmenter` applies |
+
+### Headings in HTML
+
+`HtmlContentCleaner` drops markup, which would drop the headings a structure-aware segmenter needs.
+Set `HeadingsAsMarkdown: true` in its options and each `<h1>`–`<h6>` is rewritten as a Markdown
+heading line first, so `StructuralText` (with `HeadingSyntax: 'markdown'`) can still find the sections.
+The content pipeline does this whenever it segments HTML by structure.
+
 ## Adding a new strategy
 
 Implement one method and register the class:
