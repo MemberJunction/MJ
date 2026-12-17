@@ -1,8 +1,8 @@
 import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, inject } from '@angular/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { BaseEntity, RunView, TransactionGroupBase } from '@memberjunction/core';
-import { MJApplicationRoleEntity, ResourceData } from '@memberjunction/core-entities';
+import { MJApplicationRoleEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
 import { MJConfirmOptions, MJConfirmService } from '@memberjunction/ng-ui-components';
 import { AgentToolResult, ValidateStringParam } from '../shared/agent-tool-validation';
 import {
@@ -85,6 +85,61 @@ export class ApplicationRolesResourceComponent extends BaseResourceComponent imp
   // For the "Add Role" dropdown per application
   SelectedRoleIdToAdd: Map<string, string> = new Map();
 
+  // Compact toolbar search & access-policy filter
+  SearchQuery = '';
+  AccessFilter: 'all' | 'restricted' | 'open' = 'all';
+
+  get FilteredApplicationGroups(): ApplicationGroup[] {
+    const q = this.SearchQuery.trim().toLowerCase();
+    const pendingDeleteAppIds = this._pendingDeletes.length > 0
+      ? new UUIDSet(this._pendingDeletes.map(d => d.ApplicationID))
+      : null;
+    return this.ApplicationGroups.filter(g => {
+      // Keep an application with unsaved role edits visible while the user is modifying it
+      // so adding/removing the last role under a policy filter does not vanish mid-edit.
+      const hasUnsavedEdits =
+        g.Roles.some(r => r.IsDirty || r.IsNew) ||
+        (pendingDeleteAppIds?.Has(g.ApplicationID) ?? false);
+      if (!hasUnsavedEdits) {
+        if (this.AccessFilter === 'restricted' && g.Roles.length === 0) return false;
+        if (this.AccessFilter === 'open' && g.Roles.length > 0) return false;
+      }
+      if (q && !g.ApplicationName.toLowerCase().includes(q) && !g.Roles.some(r => r.RoleName.toLowerCase().includes(q))) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  get RestrictedAppCount(): number {
+    return this.ApplicationGroups.filter(g => g.Roles.length > 0).length;
+  }
+
+  get OpenAppCount(): number {
+    return this.ApplicationGroups.filter(g => g.Roles.length === 0).length;
+  }
+
+  OnSearchInput(value: string): void {
+    this.SearchQuery = value;
+    this.cdr.detectChanges();
+  }
+
+  private static readonly APP_ROLES_PREFS_KEY = 'mj.admin.appRoles.prefs.v1';
+
+  SetAccessFilter(filter: 'all' | 'restricted' | 'open'): void {
+    this.AccessFilter = filter;
+    this.persistPreferences();
+    this.UpdateQueryParams({ filter: filter === 'all' ? null : filter });
+    this.cdr.detectChanges();
+  }
+
+  OpenAddRoleEditor(group: ApplicationGroup, event: Event): void {
+    event.stopPropagation();
+    if (!group.Expanded) {
+      this.OnGroupExpandedChange(group, true);
+    }
+  }
+
   private readonly confirmService = inject(MJConfirmService);
 
   constructor(private cdr: ChangeDetectorRef) {
@@ -101,8 +156,62 @@ export class ApplicationRolesResourceComponent extends BaseResourceComponent imp
 
   override async ngOnInit(): Promise<void> {
     super.ngOnInit();
+    this.loadPreferences();
+    this.applyQueryParams(this.GetQueryParams());
     await this.loadData();
+    this.applyPendingAppExpansion();
     this.NotifyLoadComplete();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params);
+    this.applyPendingAppExpansion();
+    this.cdr.detectChanges();
+  }
+
+  private pendingExpandedAppId: string | null = null;
+
+  private applyQueryParams(params: Record<string, string>): void {
+    const f = params['filter'];
+    if (f === 'all' || f === 'restricted' || f === 'open') {
+      this.AccessFilter = f;
+    }
+    if (params['appId']) {
+      this.pendingExpandedAppId = params['appId'];
+    }
+  }
+
+  private applyPendingAppExpansion(): void {
+    if (!this.pendingExpandedAppId) return;
+    const target = this.ApplicationGroups.find(g => UUIDsEqual(g.ApplicationID, this.pendingExpandedAppId!));
+    if (target) {
+      target.Expanded = true;
+      this.pendingExpandedAppId = null;
+    }
+  }
+
+  private loadPreferences(): void {
+    try {
+      const raw = UserInfoEngine?.Instance?.GetSetting(ApplicationRolesResourceComponent.APP_ROLES_PREFS_KEY);
+      if (!raw) return;
+      const p = JSON.parse(raw) as { accessFilter?: 'all' | 'restricted' | 'open' } | null;
+      if (p?.accessFilter === 'all' || p?.accessFilter === 'restricted' || p?.accessFilter === 'open') {
+        this.AccessFilter = p.accessFilter;
+      }
+    } catch {
+      // Fall back cleanly to defaults
+    }
+  }
+
+  private persistPreferences(): void {
+    try {
+      UserInfoEngine?.Instance?.SetSettingDebounced(
+        ApplicationRolesResourceComponent.APP_ROLES_PREFS_KEY,
+        JSON.stringify({ accessFilter: this.AccessFilter })
+      );
+    } catch {
+      // Graceful no-op in isolated tests
+    }
   }
 
   /**
@@ -214,6 +323,7 @@ export class ApplicationRolesResourceComponent extends BaseResourceComponent imp
    */
   OnGroupExpandedChange(group: ApplicationGroup, expanded: boolean): void {
     group.Expanded = expanded;
+    this.UpdateQueryParams({ appId: expanded ? group.ApplicationID : null });
     this.cdr.detectChanges();
     this.publishAgentContext();
   }

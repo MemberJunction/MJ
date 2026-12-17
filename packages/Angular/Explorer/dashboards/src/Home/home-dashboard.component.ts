@@ -35,6 +35,9 @@ import type {
 import { UserAppConfigComponent } from '@memberjunction/ng-explorer-settings/user-settings.module';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
+import { CanEditDashboardSections, IsDashboardSectionVisible } from '../DashboardEditor/dashboard-section-access';
+import { BuildDashboardSectionTools } from '../DashboardEditor/dashboard-section-tools';
+import type { DashboardSectionHost, DashboardSectionTool } from '../DashboardEditor/dashboard-section-tools';
 import type { DashboardEditorComponent } from '../DashboardEditor/dashboard-editor.component';
 import type { ConfirmResetOverridesEvent, DashboardLayerBarComponent } from '../DashboardEditor/dashboard-layer-bar.component';
 import {
@@ -842,25 +845,88 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     // can invoke against the Home surface. Ongoing re-emits happen in the subscriptions
     // above (apps, notifications, recents, pins).
     this.publishAgentContext();
-    this.registerAgentClientTools();
+    this.toolsReady = true;
+    this.refreshSectionTools(true);
+    this.navigationService.ResourceReattached$?.pipe(takeUntil(this.destroy$)).subscribe(resource => {
+      if (resource === this) this.OnHomeDashboardLayoutReady();
+    });
   }
 
   // ========================================
   // AI AGENT CONTEXT & CLIENT TOOLS
   // ========================================
   //
-  // 🚨 SAFETY BOUNDARY: the Home dashboard exposes ONLY navigation / discovery /
-  // panel-toggle operations to the agent. No pin create, no pin delete, no pin
-  // rename, no group mutation, no reordering, and no dashboard create, rename,
-  // edit, save or delete — those are user-confirm-driven or destructive and stay
-  // in the UI. Home registers no dashboard edit tools for the dashboard it shows
-  // (those are on the dashboard tab). Every tool below maps to the exact same
-  // component method a user click would call (OpenApp→OnAppClick, OpenPin→openPin,
-  // which a pin click calls, SwitchHomeDashboard→OpenDashboardInHome / GoHome,
-  // which a switcher pick calls, search→AddPanel search field, panel/sidebar/
-  // edit-mode toggles). Leaving a dashboard with unsaved changes asks the user
-  // first, as it does for a click. Handlers are tolerant: they never throw,
-  // returning { Success, Data?, ErrorMessage? }.
+  // Only visible metadata dashboards can opt into draft section edits. The synthetic Home
+  // layout, pin changes, saving and deletion remain under the user's control.
+  private toolsReady = false;
+  private registeredSections?: readonly DashboardSectionTool[];
+  private homeSectionHost?: DashboardSectionHost;
+  private homeSectionTools?: readonly DashboardSectionTool[];
+
+  /** Bind after the viewer has loaded the selected dashboard, never to the outgoing layout. */
+  public OnHomeDashboardLayoutReady(): void {
+    queueMicrotask(() => {
+      if (!this.toolsReady) return;
+      this.refreshSectionTools();
+    });
+  }
+
+  private refreshSectionTools(initial = false): void {
+    if (!this.toolsReady) return;
+    const sections = this.ShowDashboardView ? this.dashboardEditor?.SectionTools : this.inPlaceSectionTools();
+    if (!initial && this.registeredSections === sections) return;
+    this.registeredSections = sections;
+    this.registerAgentClientTools();
+  }
+
+  private inPlaceSectionTools(): readonly DashboardSectionTool[] | undefined {
+    const dashboard = this.CurrentDashboard;
+    const viewer = this.homeCardGridViewer;
+    if (!dashboard || !viewer || viewer.Dashboard !== dashboard || !this.IsSelectedHomeDashboardCardGrid) return;
+    const host = this.homeSectionHost ??= this.createSectionHost(dashboard, viewer);
+    if (!host.Read()) return;
+    return this.homeSectionTools ??= BuildDashboardSectionTools(host);
+  }
+
+  /** Home edits Org Default only. Bind to this viewer, dashboard, provider and signed-in user. */
+  private createSectionHost(dashboard: MJDashboardEntity, viewer: DashboardViewerComponent): DashboardSectionHost {
+    const provider = this.ProviderToUse;
+    const userID = provider.CurrentUser?.ID;
+    const host: DashboardSectionHost = {
+      Read: () => {
+        if (!this.toolsReady || this.homeSectionHost !== host || this.navigationService.IsResourceDetached?.(this) ||
+            !this.ShowCardGridView || !this.IsSelectedHomeDashboardCardGrid || this.CurrentDashboard !== dashboard ||
+            this.homeCardGridViewer !== viewer || viewer.Dashboard !== dashboard || viewer.isLoading || viewer.AutoSave ||
+            this.IsSavingSelectedHomeDashboard || dashboard.IsLoading || dashboard.IsSaving || !this.CanEditCurrentHomeDashboard ||
+            this.ProviderToUse !== provider || !userID || !UUIDsEqual(provider.CurrentUser?.ID, userID) ||
+            !CanEditDashboardSections(provider, dashboard) || !IsDashboardSectionVisible(this.hostElement.nativeElement)) return null;
+
+        const saved = FindDashboard(DashboardEngine.Instance.Dashboards, dashboard.ID);
+        if (!saved || saved.Type !== 'Config' || viewer.HasNewerSavedLayout(saved) || !viewer.getConfig()?.cardGrid) return null;
+        const grid = this.activeSelectedDashboardCardGridConfig();
+        return grid ? {
+          DashboardID: dashboard.ID, Name: dashboard.Name, Target: 'global', RoleID: null,
+          CardGrid: grid, Editing: this.IsEditingSelectedHomeDashboard,
+        } : null;
+      },
+      BeginEdit: () => {
+        if (!host.Read()) return false;
+        this.StartEditingSelectedHomeDashboard();
+        return !!host.Read()?.Editing;
+      },
+      Catalog: async () => {
+        const draft = this.selectedDashboardDraftCardGrid;
+        if (!host.Read()) return [];
+        const widgets = await DiscoverPluggableWidgets(provider, 'dashboard');
+        return draft === this.selectedDashboardDraftCardGrid && host.Read() ? widgets : [];
+      },
+      Commit: grid => {
+        if (!host.Read()?.Editing) throw new Error('Dashboard draft unavailable.');
+        this.commitSelectedDashboardCardGridDraft(grid);
+      },
+    };
+    return host;
+  }
 
   /**
    * Publish the current Home dashboard state to the AI agent via NavigationService.
@@ -890,6 +956,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
       PinnedDashboardNames: this.PinnedDashboards.map(d => d.Name),
     });
     this.navigationService.SetAgentContext(this, context);
+    this.refreshSectionTools();
   }
 
   /** Structured recent-item summaries (display name + resource type) for the agent context. */
@@ -902,9 +969,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
 
   /**
    * Register the client tools the AI agent can invoke against the Home dashboard.
-   * All are navigation / discovery / panel-toggle operations (see SAFETY BOUNDARY
-   * above). Each handler delegates to the same component method a user interaction
-   * would call and returns a tolerant result.
+   * Keep the navigation tools when the selected dashboard contributes section tools.
    *
    * Tools:
    * - OpenApp: switch to an application by name (exact or partial match).
@@ -989,6 +1054,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
         ParameterSchema: { type: 'object', properties: { dashboard: { type: 'string' } }, required: ['dashboard'] },
         Handler: async (params: Record<string, unknown>) => this.toolSwitchHomeDashboard(params),
       },
+      ...(this.registeredSections ?? []),
     ]);
   }
 
@@ -1164,6 +1230,8 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
   }
 
   ngOnDestroy(): void {
+    this.toolsReady = false;
+    this.homeSectionHost = undefined;
     super.ngOnDestroy();
     this.destroy$.next();
     this.destroy$.complete();
@@ -1645,6 +1713,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
     } finally {
       this.IsSavingSelectedHomeDashboard = false;
       SafeDetectChanges(this.cdr);
+      this.refreshSectionTools();
     }
   }
 
@@ -2865,6 +2934,7 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
 
   /** The editor has shown a dashboard. Its title gets focus when Home asked for that (see focusTitleOnLoad). */
   public OnDashboardViewLoaded(dashboard: MJDashboardEntity): void {
+    this.OnHomeDashboardLayoutReady();
     if (this.focusTitleOnLoad && UUIDsEqual(dashboard.ID, this.focusTitleOnLoad)) {
       this.focusTitleOnLoad = null;
       this.focusInHome(DASHBOARD_TITLE_SELECTOR);
@@ -2997,6 +3067,8 @@ export class HomeDashboardComponent extends BaseResourceComponent implements Aft
    */
   private setCurrentDashboard(dashboard: MJDashboardEntity | null, startInEditMode: boolean): void {
     if (UUIDsEqual(dashboard?.ID, this.CurrentDashboardId)) return;
+    this.homeSectionHost = undefined;
+    this.homeSectionTools = undefined;
     this.CurrentDashboard = dashboard;
     this.CurrentDashboardId = dashboard?.ID ?? null;
     this.DashboardStartsInEditMode = dashboard !== null && startInEditMode;

@@ -22,6 +22,7 @@ import { MJEventType, MJGlobal, uuidv4 , UUIDsEqual } from '@memberjunction/glob
 import { EventCodes, NavigationService, SharedService, SYSTEM_APP_ID, TitleService, DeveloperModeService, ThemeService, HomeAppPinService, ActivityService, ActivityItem, SetRecordOpenStyle, RecordOpenStyle, IsRecordsRegionTab, IsRecordsTabConfiguration, NormalizeRecordIdForMatch, FormatEntityRecordDisplayTitle, ResolveRecordTabDisplayTitle, FORM_MODE_QUERY_PARAM, ReadStandardFormQuery, FindMovedNavItem, FindMovedNavItemApp, ResolveMovedNavItem, ResolveRetiredApplication } from '@memberjunction/ng-shared';
 import { StartupValidationService } from '../services/startup-validation.service';
 import { LazyModuleRegistry } from '../services/lazy-module-registry';
+import { ScheduleChatWarmup } from './chat-warmup';
 import { CONVERSATIONS_LAZY_CHUNK_ID } from '../resource-wrappers/conversations-lazy-config';
 import { LogoGradient } from '@memberjunction/ng-shared-generic';
 import { NavItemClickEvent } from './components/header/app-nav.component';
@@ -79,6 +80,7 @@ import { FindRegionLandmarkProblems, IsFocusInSwappableChrome } from './app-shel
 })
 export class ShellComponent extends BaseAngularComponent implements OnInit, OnDestroy, AfterViewInit {
   private subscriptions: Subscription[] = [];
+  private chatWarmup?: Subscription;
   private urlBasedNavigation = false; // Track if we're loading from a URL
   /** Newest workspace configuration emission — see the staleness guard in the Configuration subscription */
   private latestSyncedConfig: WorkspaceConfiguration | null = null;
@@ -1356,6 +1358,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
     // Use combineLatest to wait for loading to complete before deciding there are no apps
     this.subscriptions.push(
       combineLatest([this.appManager.Applications, this.appManager.Loading]).subscribe(async ([apps, isLoading]) => {
+        this.chatWarmup?.unsubscribe();
         // Don't make decisions while still loading - wait for load to complete
         if (isLoading) {
           return;
@@ -1390,6 +1393,11 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           this._chromeFlags = null;
           this.cdr.detectChanges();
         }
+
+        // Replacing the app list cancels pending work, including asynchronous menu resolution.
+        this.chatWarmup = ScheduleChatWarmup(apps, md, () =>
+          this.ProviderToUse === md && !this.authBase.GetSessionScope()?.restrictedToApplicationId
+        );
 
         // App-locked session (e.g. magic-link): ignore whatever app the URL names
         // (including a pasted /app/home) and keep the user on their scoped app.
@@ -3282,6 +3290,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   }
 
   ngOnDestroy(): void {
+    this.chatWarmup?.unsubscribe();
     this.stopLoadingAnimation();
     this.subscriptions.forEach(sub => sub.unsubscribe());
     this.layoutManager.Destroy();

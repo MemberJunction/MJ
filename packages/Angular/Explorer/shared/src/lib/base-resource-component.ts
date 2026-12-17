@@ -213,8 +213,15 @@ export abstract class BaseResourceComponent extends BaseNavigationComponent impl
      * The write is ALWAYS scoped to this component's own tab. A component that cannot
      * identify its tab does not write at all — see the guard below.
      */
+    /**
+     * When hosted inside a keep-alive container (such as Admin left-nav sections),
+     * the host sets this to `false` while this section's view is detached so it
+     * ignores URL query parameter updates belonging to other sibling sections.
+     */
+    public EmbeddedSectionActive = true;
+
     protected UpdateQueryParams(params: Record<string, string | null>): void {
-        if (this._suppressQueryParamSync) return;
+        if (this._suppressQueryParamSync || this.EmbeddedSectionActive === false) return;
         const tabId = this.getTabId();
         if (!tabId) {
             // Deliberately NO fallback to "the active tab". The active tab is whatever the user is
@@ -304,6 +311,9 @@ export abstract class BaseResourceComponent extends BaseNavigationComponent impl
      * meaningful delivery as a 'deeplink', subsequent ones as 'popstate'.
      */
     private deliverQueryParams(params: Record<string, string>, force = false): void {
+        if (this.EmbeddedSectionActive === false) {
+            return;
+        }
         const key = this.queryParamsKey(params);
         // The duplicate guard assumes delivered params == applied state, but a
         // component's state can DRIFT after a delivery (internal navigation

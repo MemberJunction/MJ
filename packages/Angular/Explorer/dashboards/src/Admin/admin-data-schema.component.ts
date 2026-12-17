@@ -19,6 +19,7 @@ export class AdminDataSchemaComponent extends BaseAdminContainerComponent {
     public readonly ContainerTitle = 'Data & Schema';
     public readonly ContainerIcon = 'fa-solid fa-database';
     public readonly ContainerSubtitle = 'Schema visualization, queries, and database design';
+    public override readonly RequiredAuthorizationName = 'Admin: System & Dev';
 
     public readonly Sections: AdminSection[] = [
         {

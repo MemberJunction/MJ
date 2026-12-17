@@ -1436,9 +1436,10 @@ import {
     LLMReranker,
 } from '@memberjunction/ai-reranker';
 
-// @memberjunction/ai-segmentation (8 classes)
+// @memberjunction/ai-segmentation (9 classes)
 import {
     AdaptiveBoundarySegmenter,
+    AutoHtmlContentCleaner,
     FixedWindowSegmenter,
     HtmlContentCleaner,
     PagedContentSegmenter,
@@ -3425,6 +3426,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     DecisionReranker,
     LLMReranker,
     AdaptiveBoundarySegmenter,
+    AutoHtmlContentCleaner,
     FixedWindowSegmenter,
     HtmlContentCleaner,
     PagedContentSegmenter,
@@ -3614,11 +3616,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     ManagedPromptClassifier,
     ManagedPromptConceptSynthesizer,
     ManagedPromptSectionSummarizer,
-    ManifestExtractor,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    ManifestExtractor,
     NoOpStage,
     PdfExtractor,
     PlainTextExtractor,
@@ -3818,11 +3820,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJRoleEntityServer,
     MJRowLevelSecurityFilterEntityServer,
     MJRubricBandEntityServer,
-    MJRubricCriterionEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJRubricCriterionEntityServer,
     MJRubricCriterionLevelEntityServer,
     MJRubricEvaluationEntityServer,
     MJRubricEvaluationScoreEntityServer,
@@ -4022,11 +4024,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetEntityListAction,
     GetEntitySchemaForFormAction,
     GetFileContentAction,
-    GetFormCompositionForEntityAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GetFormCompositionForEntityAction,
     GetFormContributionsForEntityAction,
     GetGraphContextAction,
     GetListRecordsAction,
@@ -4226,11 +4228,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     TaskGraphEnqueueItemWorkHandler,
     TaskGraphRunWorkHandler,
     WorkflowEnrollmentWorkHandler,
-    DiagnosticRetentionScheduledJobDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    DiagnosticRetentionScheduledJobDriver,
     DiagnosticsBuildBundleServerOperation,
     DiagnosticsEnrolSenderServerOperation,
     DiagnosticsGetBundlePreviewServerOperation,
@@ -4266,7 +4268,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1815;
+export const CLASS_REGISTRATIONS_COUNT = 1816;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

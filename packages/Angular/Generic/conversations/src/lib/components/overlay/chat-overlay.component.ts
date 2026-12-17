@@ -22,6 +22,7 @@ import {
     OnInit,
     Output,
     ChangeDetectorRef,
+    forwardRef,
     inject
 } from '@angular/core';
 import { interval, Subject } from 'rxjs';
@@ -41,6 +42,7 @@ import type { ExecuteAgentResult } from '@memberjunction/ai-core-plus';
 import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { ClientToolResultEvent } from '@memberjunction/ai-agent-client';
 import type { AppContextSnapshot } from '@memberjunction/ai-core-plus';
+import { FLOATING_CALL_HOST, type FloatingCallHost } from './floating-call-host';
 import { RealtimeSessionService } from '../../services/realtime-session.service';
 import { RealtimeTabControlService } from '../../services/realtime-tab-control.service';
 import { ConversationBridgeService, ConversationSwitchEvent } from '../../services/conversation-bridge.service';
@@ -151,15 +153,16 @@ interface OverlayPrefs {
 @Component({
     standalone: false,
     selector: 'mj-chat-agents-overlay',
+    providers: [{ provide: FLOATING_CALL_HOST, useExisting: forwardRef(() => ChatAgentsOverlayComponent) }],
     templateUrl: './chat-overlay.component.html',
     styleUrls: ['./chat-overlay.component.css']
 })
-export class ChatAgentsOverlayComponent extends BaseAngularComponent implements OnInit, OnDestroy  {
+export class ChatAgentsOverlayComponent extends BaseAngularComponent implements OnInit, OnDestroy, FloatingCallHost {
     private cdr = inject(ChangeDetectorRef);
     private bridge = inject(ConversationBridgeService);
     public readonly RealtimeSession = inject(RealtimeSessionService);
     public readonly TabControl = inject(RealtimeTabControlService);
-    /** The async pipe subscribes only while the pill is visible. Read the call clock on each
+    /** The pill and the floating header use the same session clock. Read it on each
      * tick so route changes and background-tab throttling cannot reset or skew the timer. */
     public readonly CallElapsed$ = interval(1000).pipe(
         startWith(0),
@@ -176,6 +179,8 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
     private static readonly SIZE_SETTING_KEY = 'ChatOverlay.Size';
     private static readonly DEFAULT_WIDTH = 420;
     private static readonly DEFAULT_HEIGHT = 600;
+    /** A call needs one header, the orb, a sharing panel and the dock. Leave more room for the app behind it. */
+    private static readonly CALL_HEIGHT = 500;
     private static readonly MIN_WIDTH = 320;
     private static readonly MIN_HEIGHT = 350;
     private static readonly MAX_WIDTH = 900;
@@ -277,6 +282,30 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
     public PanelWidth = ChatAgentsOverlayComponent.DEFAULT_WIDTH;
     public PanelHeight = ChatAgentsOverlayComponent.DEFAULT_HEIGHT;
 
+    /** Resizing a live call should not change the user's saved chat layout. */
+    private callSize: { Width: number; Height: number } | null = null;
+
+    public get Maximized(): boolean {
+        return this.State === 'maximized';
+    }
+
+    public get ShowingCall(): boolean {
+        return this.RealtimeSession.IsActive && !this.RealtimeSession.IsMinimized;
+    }
+
+    public get VisibleWidth(): number {
+        return this.ShowingCall ? this.callSize?.Width ?? ChatAgentsOverlayComponent.DEFAULT_WIDTH : this.PanelWidth;
+    }
+
+    /** Apply the user's vertical drag to the compact layout as well as the full orb. */
+    public get CallHeightDelta(): number {
+        return this.VisibleHeight - ChatAgentsOverlayComponent.CALL_HEIGHT;
+    }
+
+    public get VisibleHeight(): number {
+        return this.ShowingCall ? this.callSize?.Height ?? ChatAgentsOverlayComponent.CALL_HEIGHT : this.PanelHeight;
+    }
+
     /**
      * Pixels the floating bubble has been dragged up from its default
      * bottom-right corner position. Always >= 0; clamping at render time
@@ -351,6 +380,7 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
     private resizeEdge: 'left' | 'top' | 'top-left' | null = null;
     private resizeStartX = 0;
     private resizeStartY = 0;
+    private resizingCall = false;
     private resizeStartWidth = 0;
     private resizeStartHeight = 0;
 
@@ -377,6 +407,7 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
         this.RealtimeSession.Active$.pipe(takeUntil(this.destroy$)).subscribe(active => {
             if (!active) {
                 this.CallPosition = null;
+                this.callSize = null;
                 this.callDrag = null;
             }
         });
@@ -691,24 +722,32 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
         this.resizeEdge = edge;
         this.resizeStartX = event.clientX;
         this.resizeStartY = event.clientY;
-        this.resizeStartWidth = this.PanelWidth;
-        this.resizeStartHeight = this.PanelHeight;
+        this.resizingCall = this.ShowingCall;
+        this.resizeStartWidth = this.VisibleWidth;
+        this.resizeStartHeight = this.VisibleHeight;
+        if (this.resizingCall) {
+            this.callSize = { Width: this.resizeStartWidth, Height: this.resizeStartHeight };
+        }
 
         document.addEventListener('mousemove', this.onResizeMove);
         document.addEventListener('mouseup', this.onResizeEnd);
     }
 
     private onResizeMove = (event: MouseEvent): void => {
-        if (!this.isResizing || !this.resizeEdge) return;
+        if (!this.isResizing || !this.resizeEdge || this.resizingCall !== this.ShowingCall) return;
 
         const deltaX = this.resizeStartX - event.clientX; // Inverted: dragging left increases width
         const deltaY = this.resizeStartY - event.clientY; // Inverted: dragging up increases height
 
         if (this.resizeEdge === 'left' || this.resizeEdge === 'top-left') {
-            this.PanelWidth = this.clampWidth(this.resizeStartWidth + deltaX);
+            const width = this.clampWidth(this.resizeStartWidth + deltaX);
+            if (this.ShowingCall && this.callSize) this.callSize.Width = width;
+            else this.PanelWidth = width;
         }
         if (this.resizeEdge === 'top' || this.resizeEdge === 'top-left') {
-            this.PanelHeight = this.clampHeight(this.resizeStartHeight + deltaY);
+            const height = this.clampHeight(this.resizeStartHeight + deltaY);
+            if (this.ShowingCall && this.callSize) this.callSize.Height = height;
+            else this.PanelHeight = height;
         }
         this.cdr.detectChanges();
     };
@@ -718,7 +757,7 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
         this.isResizing = false;
         this.resizeEdge = null;
         this.removeResizeListeners();
-        this.savePreferences();
+        if (!this.resizingCall) this.savePreferences();
     };
 
     private removeResizeListeners(): void {
@@ -899,7 +938,7 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
     public get PanelBottomPx(): number {
         const ideal = ChatAgentsOverlayComponent.BASE_BOTTOM_PX + this.BubbleOffsetY;
         const maxBottomForVisibility = window.innerHeight
-            - this.PanelHeight
+            - this.VisibleHeight
             - this.topReservedPx;
         return Math.max(
             ChatAgentsOverlayComponent.BASE_BOTTOM_PX,

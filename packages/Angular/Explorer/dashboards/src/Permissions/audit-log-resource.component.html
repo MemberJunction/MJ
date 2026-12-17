@@ -1,136 +1,148 @@
-<mj-page-layout>
-  <mj-page-header
-    Title="Audit Log"
-    Icon="fa-solid fa-clock-rotate-left"
-    Subtitle="Chronological log of Create / Update / Delete events across every permission domain">
-  </mj-page-header>
+<div class="perm-page">
+  <mj-page-header-interior Title="Permission Audit" AriaLabel="Permission audit filters">
+    <div toolbar class="perm-toolbar__left perm-toolbar__left--grow">
+      <span class="perm-select-wrap">
+        <select
+          id="audit-domain-select"
+          class="perm-select"
+          aria-label="Domain filter"
+          [(ngModel)]="DomainFilter"
+          [disabled]="IsLoading">
+          <option [ngValue]="''">Domain: All</option>
+          @for (d of Domains; track d.ID) {
+            <option [ngValue]="d.Name">{{ d.Name }}</option>
+          }
+        </select>
+        <i class="fa-solid fa-chevron-down perm-select-caret" aria-hidden="true"></i>
+      </span>
 
-  <mj-page-body>
+      <span class="perm-select-wrap">
+        <select
+          id="audit-user-select"
+          class="perm-select"
+          aria-label="Changed by filter"
+          [(ngModel)]="UserFilter"
+          [disabled]="IsLoading">
+          <option [ngValue]="''">Changed by: Any user</option>
+          @for (user of Users; track user.ID) {
+            <option [ngValue]="user.ID">{{ user.Name }}</option>
+          }
+        </select>
+        <i class="fa-solid fa-chevron-down perm-select-caret" aria-hidden="true"></i>
+      </span>
+
+      <label class="perm-inline-field" for="audit-start-date">
+        <span class="perm-inline-label">From</span>
+        <input
+          id="audit-start-date"
+          type="date"
+          class="perm-date"
+          [(ngModel)]="StartDate"
+          [disabled]="IsLoading" />
+      </label>
+
+      <label class="perm-inline-field" for="audit-end-date">
+        <span class="perm-inline-label">To</span>
+        <input
+          id="audit-end-date"
+          type="date"
+          class="perm-date"
+          [(ngModel)]="EndDate"
+          [disabled]="IsLoading" />
+      </label>
+    </div>
+
+    <div actions>
+      <button type="button" mjButton variant="primary" size="sm" (click)="OnRunQuery()" [disabled]="IsLoading">
+        @if (IsLoading) {
+          <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> Querying...
+        } @else {
+          <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Query
+        }
+      </button>
+
+      <button type="button" mjButton variant="secondary" size="sm" (click)="OnResetFilters()" [disabled]="IsLoading">
+        <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Reset
+      </button>
+    </div>
+  </mj-page-header-interior>
 
   @if (ErrorMessage) {
     <mj-alert Variant="error">{{ ErrorMessage }}</mj-alert>
   }
 
-  <div class="selector-row wrap">
-    <label class="selector-label" for="audit-domain-select">Domain:</label>
-    <select
-      id="audit-domain-select"
-      class="mj-input"
-      [(ngModel)]="DomainFilter"
-      [disabled]="IsLoading"
-    >
-      <option [ngValue]="''">All domains</option>
-      @for (d of Domains; track d.ID) {
-        <option [ngValue]="d.Name">{{ d.Name }}</option>
-      }
-    </select>
-
-    <label class="selector-label" for="audit-user-select">Changed by:</label>
-    <select
-      id="audit-user-select"
-      class="mj-input"
-      [(ngModel)]="UserFilter"
-      [disabled]="IsLoading"
-    >
-      <option [ngValue]="''">Any user</option>
-      @for (user of Users; track user.ID) {
-        <option [ngValue]="user.ID">{{ user.Name }}</option>
-      }
-    </select>
-
-    <label class="selector-label" for="audit-start-date">From:</label>
-    <input
-      id="audit-start-date"
-      type="date"
-      class="mj-input"
-      [(ngModel)]="StartDate"
-      [disabled]="IsLoading"
-    />
-
-    <label class="selector-label" for="audit-end-date">To:</label>
-    <input
-      id="audit-end-date"
-      type="date"
-      class="mj-input"
-      [(ngModel)]="EndDate"
-      [disabled]="IsLoading"
-    />
-
-    <button mjButton variant="primary" (click)="OnRunQuery()" [disabled]="IsLoading">
-      @if (IsLoading) {
-        <i class="fa-solid fa-spinner fa-spin"></i> Querying...
-      } @else {
-        <i class="fa-solid fa-magnifying-glass"></i> Query
-      }
-    </button>
-
-    <button mjButton variant="secondary" (click)="OnResetFilters()" [disabled]="IsLoading">
-      <i class="fa-solid fa-rotate-left"></i> Reset
-    </button>
-  </div>
-
   @if (IsLoading) {
     <mj-loading text="Loading audit entries..." size="medium"></mj-loading>
   } @else if (!HasRunQuery) {
-    <mj-empty-state Icon="fa-solid fa-clock-rotate-left"
-      Title="No query yet"
-      Message="Set your filters and press Query to see audit entries." />
+    <section class="perm-panel perm-panel--empty">
+      <mj-empty-state Icon="fa-solid fa-clock-rotate-left"
+        Title="No query yet"
+        Message="Set your filters and press Query to see audit entries." />
+    </section>
   } @else if (Entries.length === 0) {
-    <mj-empty-state Variant="no-results" Icon="fa-solid fa-folder-open"
-      Title="No audit entries found"
-      Message="No audit entries match your filters."
-      ActionText="Reset filters"
-      ActionIcon="fa-solid fa-rotate-left"
-      (Action)="OnResetFilters()" />
+    <section class="perm-panel perm-panel--empty">
+      <mj-empty-state Variant="no-results" Icon="fa-solid fa-folder-open"
+        Title="No audit entries found"
+        Message="No audit entries match your filters."
+        ActionText="Reset filters"
+        ActionIcon="fa-solid fa-rotate-left"
+        (Action)="OnResetFilters()" />
+    </section>
   } @else {
-    <div class="total-summary">
-      <strong>{{ Entries.length }}</strong> entr{{ Entries.length === 1 ? 'y' : 'ies' }}
-      @if (Entries.length === 500) {
-        <span class="muted">(capped at 500 — narrow the filters to see more)</span>
-      }
-    </div>
-
-    <div class="domain-body">
-      <table class="perms-table">
-        <thead>
-          <tr>
-            <th>When</th>
-            <th>Who</th>
-            <th>Change</th>
-            <th>Domain</th>
-            <th>Entity</th>
-            <th>Record</th>
-            <th>Summary</th>
-          </tr>
-        </thead>
-        <tbody>
-          @for (entry of Entries; track TrackByAuditEntry($index, entry)) {
-            <tr>
-              <td>{{ entry.ChangedAt | date:'medium' }}</td>
-              <td>{{ entry.ChangedByUserName || entry.ChangedByUserID || 'System' }}</td>
-              <td>
-                <span class="action-chip">
-                  <i [class]="ChangeIcon(entry.ChangeType)"></i>
-                  {{ entry.ChangeType }}
-                </span>
-              </td>
-              <td>{{ entry.DomainName }}</td>
-              <td><span class="muted">{{ entry.EntityName }}</span></td>
-              <td class="resource-cell">
-                <span class="resource-id">{{ entry.RecordID }}</span>
-              </td>
-              <td>
-                @if (entry.Summary) {
-                  <span>{{ entry.Summary }}</span>
-                } @else {
-                  <span class="muted">—</span>
-                }
-              </td>
-            </tr>
+    <section class="perm-panel">
+      <div class="perm-panel__header">
+        <div>
+          <h3 class="perm-panel__title">
+            <i class="fa-solid fa-clock-rotate-left"></i>
+            Permission Change Trail ({{ Entries.length }})
+          </h3>
+          @if (Entries.length === 500) {
+            <p class="perm-panel__sub">Capped at 500 entries — narrow the filters to see more</p>
           }
-        </tbody>
-      </table>
-    </div>
+        </div>
+      </div>
+
+      <div class="domain-body">
+        <table class="perms-table">
+          <thead>
+            <tr>
+              <th>When</th>
+              <th>Who</th>
+              <th>Change</th>
+              <th>Domain</th>
+              <th>Entity</th>
+              <th>Record</th>
+              <th>Summary</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (entry of Entries; track TrackByAuditEntry($index, entry)) {
+              <tr>
+                <td class="perm-mono-cell">{{ entry.ChangedAt | date:'medium' }}</td>
+                <td>{{ entry.ChangedByUserName || entry.ChangedByUserID || 'System' }}</td>
+                <td>
+                  <span class="action-chip" [class.action-chip--danger]="entry.ChangeType === 'Delete'">
+                    <i [class]="ChangeIcon(entry.ChangeType)"></i>
+                    {{ entry.ChangeType }}
+                  </span>
+                </td>
+                <td><span class="perm-pill-neutral">{{ entry.DomainName }}</span></td>
+                <td><span class="muted">{{ entry.EntityName }}</span></td>
+                <td class="resource-cell">
+                  <span class="resource-id">{{ entry.RecordID }}</span>
+                </td>
+                <td>
+                  @if (entry.Summary) {
+                    <span>{{ entry.Summary }}</span>
+                  } @else {
+                    <span class="muted">—</span>
+                  }
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    </section>
   }
-  </mj-page-body>
-</mj-page-layout>
+</div>

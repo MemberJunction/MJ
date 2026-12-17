@@ -3414,6 +3414,12 @@ importers:
       cheerio:
         specifier: ^1.2.0
         version: 1.2.0
+      defuddle:
+        specifier: ^0.19.13
+        version: 0.19.13
+      linkedom:
+        specifier: ^0.18.15
+        version: 0.18.15
     devDependencies:
       '@types/node':
         specifier: 24.10.11
@@ -4484,6 +4490,9 @@ importers:
       decimal.js:
         specifier: ^10.6.0
         version: 10.6.0
+      defuddle:
+        specifier: ^0.19.13
+        version: 0.19.13
       docx:
         specifier: ^9.5.1
         version: 9.6.1
@@ -4517,6 +4526,9 @@ importers:
       jsonpath-plus:
         specifier: ^10.3.0
         version: 10.3.0
+      linkedom:
+        specifier: ^0.18.15
+        version: 0.18.15
       marked:
         specifier: ^17.0.1
         version: 17.0.1
@@ -19443,9 +19455,6 @@ packages:
       '@75lb/nature':
         optional: true
 
-  '@acemir/cssom@0.9.32':
-    resolution: {integrity: sha512-OijrAUu7rrJhSIoHNg6LMPS5e344nwUHA+1EFYYjrh64D+GmytUsfBQjci45TjT+rd5Spsp8B5xsZDT+TgyXXQ==}
-
   '@algolia/abtesting@1.14.1':
     resolution: {integrity: sha512-Dkj0BgPiLAaim9sbQ97UKDFHJE/880wgStAM18U++NaJ/2Cws34J5731ovJifr6E3Pv4T2CqvMXf8qLCC417Ew==}
     engines: {node: '>= 14.0.0'}
@@ -28182,6 +28191,10 @@ packages:
     engines: {node: '>=4'}
     hasBin: true
 
+  cssomnom@0.1.12:
+    resolution: {integrity: sha512-nlsLjRxRN2RPomw3r+e+oD3KQBbEbKK0+oBUATbodf5N38FlOMg/5nqV0CdClNvpVsjFLikD63H6dgKTgeuuUg==}
+    engines: {node: '>=20.0.0'}
+
   cssstyle@4.6.0:
     resolution: {integrity: sha512-2z+rWdzbbSZv6/rhtvzvqeZQHrBaqgogqt85sqFNbabZOuFbCVFb8kPeEtZjiKkbrm395irpNKiYeFeLiQnFPg==}
     engines: {node: '>=18'}
@@ -28505,6 +28518,10 @@ packages:
   define-properties@1.2.1:
     resolution: {integrity: sha512-8QmQKqEASLd5nx0U1B1okLElbUuuttJ/AnYmRXbbbGDWh6uS208EjD4Xqq/I9wK7u0v6O08XhTWnt5XtEbR6Dg==}
     engines: {node: '>= 0.4'}
+
+  defuddle@0.19.13:
+    resolution: {integrity: sha512-BMrCxWUmHge6o8ZBKRDTFxXNSfGDiWiV2rzJLh9vVMJnDExzCvLzaSrSH1mwa/sZZtCBa3Z+jccCXNblj3qnCg==}
+    hasBin: true
 
   degenerator@5.0.1:
     resolution: {integrity: sha512-TllpMR/t0M5sqCXfj85i4XaAzxmS5tVA16dqvdkMwGmzI+dXLXnw3J+3Vdv7VKw+ThlTMboK6i9rnZ6Nntj5CQ==}
@@ -31152,8 +31169,8 @@ packages:
   lines-and-columns@1.2.4:
     resolution: {integrity: sha512-7ylylesZQ/PV29jhEDl3Ufjo6ZX7gCqJr5F7PKrqc93v7fzSymt1BpwEU8nAUXs8qzzvqhbjhK5QZg6Mt/HkBg==}
 
-  linkedom@0.18.14:
-    resolution: {integrity: sha512-BRUnkOm4YR5vo+qI3j0EbungB0vZPSCue5AdnTQRaxAGSbsOZiBFRO0rh4zlo8qXUhli8pxvnpEXDklMnlq2Rg==}
+  linkedom@0.18.15:
+    resolution: {integrity: sha512-o0w7eD/SvoCao+pUi6dzocCLuMR11g4Tv/et0W2OUzwWmUcewntSzyl+Ua/K+0yKym0Y/Mav3nFAaI5Av5jvZg==}
     engines: {node: '>=16'}
     peerDependencies:
       canvas: '>= 2'
@@ -31490,6 +31507,9 @@ packages:
     resolution: {integrity: sha512-UAQzSVob9rNLdGpqcFMYmSu9dkuLYy7Lr2hBEQS5SHQdknA9VppJz3cy2KkpMzTODunad6V6cNv+5kOLsePLow==}
     engines: {node: '>= 18'}
     hasBin: true
+
+  mathml-to-latex@1.8.0:
+    resolution: {integrity: sha512-gQ0uK3zqB8HwlfaXJkEL5rgaZNbKUiBMmBP/B/W+b+t6KcseLSuYb1b0BjLgS9ZiQa24ePkqTX8/6FaQuDL7wQ==}
 
   mdn-data@2.0.14:
     resolution: {integrity: sha512-dn6wd0uw5GsdswPFfsgMp5NSB0/aDe6fK94YJV/AJDYXL6HVLWBsxeq7js7Ad+mU2K9LAlwpk6kN2D5mwCPVow==}
@@ -34309,6 +34329,10 @@ packages:
     resolution: {integrity: sha512-resvxdc6Mgb7YEThw6G6bExlXKkv6+YbuzGg9xuXxSgxJF7Ozs+o8Y9+2R3sArdWdW8nOokoQb1yrpFB0pQK2g==}
     engines: {node: '>=14'}
 
+  temml@0.13.5:
+    resolution: {integrity: sha512-aPkDDgunanpLNL0ql32HbolqLep+w8DRcVXRql7rWrMt/PhczdLgL4UBYYVU3BYjCNjkGq4EqwIicu/zWr1iOg==}
+    engines: {node: '>=18.13.0'}
+
   temp-file@3.4.0:
     resolution: {integrity: sha512-C5tjlC/HCtVUOi3KWVokd4vHVViOmGjtLwIh4MuzPo/nMYTV/p1urt3RnMz2IWXDdKEGJH3k5+KPxtqRsUYGtg==}
 
@@ -35731,8 +35755,6 @@ snapshots:
     dependencies:
       lodash: 4.18.1
       typical: 7.3.0
-
-  '@acemir/cssom@0.9.32': {}
 
   '@algolia/abtesting@1.14.1':
     dependencies:
@@ -41147,7 +41169,7 @@ snapshots:
       '@hyperframes/parsers': 0.8.134
       '@hyperframes/studio-server': 0.8.134(@types/node@24.10.11)
       bpm-detective: 2.0.5
-      linkedom: 0.18.14
+      linkedom: 0.18.15
       postcss: 8.5.25
       wawoff2: 2.0.1
     optionalDependencies:
@@ -41162,7 +41184,7 @@ snapshots:
       '@hyperframes/core': 0.8.134(@types/node@24.10.11)
       '@hyperframes/parsers': 0.8.134
       hono: 4.11.7
-      linkedom: 0.18.14
+      linkedom: 0.18.15
       puppeteer: 25.16.0(yauzl@2.10.0)
       puppeteer-core: 25.16.0(yauzl@2.10.0)
     transitivePeerDependencies:
@@ -41178,7 +41200,7 @@ snapshots:
       acorn: 8.19.0
       acorn-walk: 8.3.5
       htmlparser2: 10.1.0
-      linkedom: 0.18.14
+      linkedom: 0.18.15
       postcss: 8.5.25
       postcss-selector-parser: 7.1.7
     transitivePeerDependencies:
@@ -41189,7 +41211,7 @@ snapshots:
       '@babel/parser': 7.29.7
       acorn: 8.19.0
       acorn-walk: 8.3.5
-      linkedom: 0.18.14
+      linkedom: 0.18.15
       magic-string: 0.30.21
       recast: 0.23.11
     transitivePeerDependencies:
@@ -41204,7 +41226,7 @@ snapshots:
       '@hyperframes/parsers': 0.8.134
       '@hyperframes/studio-server': 0.8.134(@types/node@24.10.11)
       hono: 4.11.7
-      linkedom: 0.18.14
+      linkedom: 0.18.15
       postcss: 8.5.25
       puppeteer: 25.16.0(yauzl@2.10.0)
       puppeteer-core: 25.16.0(yauzl@2.10.0)
@@ -41221,7 +41243,7 @@ snapshots:
       '@hyperframes/core': 0.8.134(@types/node@24.10.11)
       '@hyperframes/parsers': 0.8.134
       hono: 4.11.7
-      linkedom: 0.18.14
+      linkedom: 0.18.15
       postcss: 8.5.25
       postcss-selector-parser: 7.1.7
       sharp: 0.35.5(@types/node@24.10.11)
@@ -47367,6 +47389,8 @@ snapshots:
 
   cssesc@3.0.0: {}
 
+  cssomnom@0.1.12: {}
+
   cssstyle@4.6.0:
     dependencies:
       '@asamuzakjp/css-color': 3.2.0
@@ -47703,6 +47727,17 @@ snapshots:
       define-data-property: 1.1.4
       has-property-descriptors: 1.0.2
       object-keys: 1.1.1
+
+  defuddle@0.19.13:
+    dependencies:
+      commander: 12.1.0
+      mathml-to-latex: 1.8.0
+    optionalDependencies:
+      linkedom: 0.18.15
+      temml: 0.13.5
+      turndown: 7.2.2
+    transitivePeerDependencies:
+      - canvas
 
   degenerator@5.0.1:
     dependencies:
@@ -50989,10 +51024,10 @@ snapshots:
 
   lines-and-columns@1.2.4: {}
 
-  linkedom@0.18.14:
+  linkedom@0.18.15:
     dependencies:
-      '@acemir/cssom': 0.9.32
       css-select: 7.0.0
+      cssomnom: 0.1.12
       html-escaper: 3.0.3
       htmlparser2: 10.1.0
       uhyphen: 0.2.0
@@ -51356,6 +51391,10 @@ snapshots:
       seedrandom: 3.0.5
       tiny-emitter: 2.1.0
       typed-function: 4.2.2
+
+  mathml-to-latex@1.8.0:
+    dependencies:
+      '@xmldom/xmldom': 0.9.10
 
   mdn-data@2.0.14: {}
 
@@ -54813,6 +54852,9 @@ snapshots:
     transitivePeerDependencies:
       - encoding
       - supports-color
+
+  temml@0.13.5:
+    optional: true
 
   temp-file@3.4.0:
     dependencies:
