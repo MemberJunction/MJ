@@ -394,6 +394,26 @@ export class CredentialsListResourceComponent extends BaseResourceComponent impl
 
     // === Navigation Handling ===
 
+    /** Applies one-shot navigation instructions (such as opening the create panel) when re-entered from a sibling Admin section. */
+    public ApplyNavigationConfig(config: Record<string, unknown>): void {
+        if (config['typeId']) {
+            this.SelectedTypeFilter = config['typeId'] as string;
+            this.applyFilters();
+        }
+        if (config['openCreatePanel']) {
+            setTimeout(() => {
+                if (config['categoryId']) {
+                    this.CreateNewCredentialWithType(config['typeId'] as string, config['categoryId'] as string);
+                } else if (config['typeId']) {
+                    this.CreateNewCredentialWithType(config['typeId'] as string);
+                } else {
+                    this.CreateNewCredential();
+                }
+            }, 100);
+        }
+        this.cdr.detectChanges();
+    }
+
     private handleNavigationConfig(): void {
         const config = this.Data?.Configuration;
         if (!config) {

@@ -27,6 +27,7 @@ import type { DashboardPanelSummary, DashboardTabAgentHost, DashboardTabAgentToo
 import { BuildDashboardStudioTools } from './dashboard-studio-tools';
 import type { DashboardStudioHost } from './dashboard-studio-tools';
 import { BuildDashboardClassNotRegisteredMessage } from './dashboard-class-resolution';
+import { IsDashboardAuthorized } from '../guards/dashboard-authorization';
 import { SearchDashboardSources, SOURCE_KINDS } from './dashboard-source-search';
 import type { SourceKind, SourceSearchDeps, SourceSearchResult } from './dashboard-source-search';
 import {
@@ -1615,6 +1616,13 @@ export class DashboardResource extends BaseResourceComponent {
                     config['appName'] as string | undefined,
                     config['appIcon'] as string | undefined
                 );
+                return;
+            }
+
+            if (!IsDashboardAuthorized(data.ResourceRecordID, this.ProviderToUse)) {
+                this.setError('You do not have permission to view this dashboard.');
+                this.NotifyLoadComplete();
+                SafeDetectChanges(this.cdr);
                 return;
             }
 

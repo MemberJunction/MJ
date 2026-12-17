@@ -210,4 +210,42 @@ describe('UserDialogComponent (DOM) — edit mode shows existing roles', () => {
     expect(input(fixture, 'email').disabled).toBe(true);
     expect((query(fixture, '#type') as HTMLSelectElement).disabled).toBe(true);
   });
+
+  it('gives the slide-in drawer an accessible name, supports keyboard resize, and ignores backdrop click after resize drag', async () => {
+    const { provider, release } = deferredProvider();
+    const owner: UserAdminActor = { ID: 'owner-1', IsOwner: true, RoleIDs: ['r1', 'r2'] };
+    const fixture = renderEdit(provider, user('u1'), owner);
+    release('u1', ['r1']);
+    await flush();
+
+    const dialog = query(fixture, '[role="dialog"]') as HTMLElement;
+    const title = query(fixture, '#user-dialog-title') as HTMLElement;
+    expect(dialog.getAttribute('aria-labelledby')).toBe('user-dialog-title');
+    expect(title.textContent).toContain('Edit User');
+
+    const handle = query(fixture, '.slide-drawer__resize-handle') as HTMLElement;
+    expect(handle.getAttribute('tabindex')).toBe('0');
+
+    const startWidth = fixture.componentInstance.DrawerWidthPx;
+    handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    expect(fixture.componentInstance.DrawerWidthPx).toBeGreaterThan(startWidth);
+    handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    expect(fixture.componentInstance.DrawerWidthPx).toBe(startWidth);
+
+    const cancelSpy = vi.fn();
+    fixture.componentInstance.Result.subscribe(cancelSpy);
+
+    // Dragging past the drawer's max width releases the mouse over the backdrop and fires a synthetic click there.
+    handle.dispatchEvent(new MouseEvent('mousedown', { clientX: 600, bubbles: true }));
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 50 }));
+    document.dispatchEvent(new MouseEvent('mouseup', { clientX: 50 }));
+    const backdrop = query(fixture, '.slide-drawer-backdrop') as HTMLElement;
+    backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(cancelSpy).not.toHaveBeenCalled();
+
+    // A subsequent genuine click on the backdrop still cancels the drawer.
+    await new Promise(resolve => setTimeout(resolve, 10));
+    backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(cancelSpy).toHaveBeenCalledWith({ action: 'cancel' });
+  });
 });
