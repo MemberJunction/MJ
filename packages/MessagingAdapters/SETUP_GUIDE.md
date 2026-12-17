@@ -130,7 +130,7 @@ The Slack extension serves these routes:
 | `POST {RootPath}/apps/:path`, `POST {RootPath}/apps/:path/interact` | The agent app with this path |
 | `GET {RootPath}/agent-icons/:agentID.png` | Agent icons |
 
-- Each request must pass the Slack signature check with the signing secret of its app. Else the route returns 401, and the app's state is Failed: "Slack requests fail the signature check. Check the signing secret."
+- Each request must pass the Slack signature check with the signing secret of its app. Otherwise the route returns 401 and logs the rejected request.
 - A `url_verification` request for a path with no running app gets its challenge back. This lets Slack check the request URL while you make the app, before you save it in MJ. Other requests to such a path get 404.
 - A Socket Mode app uses no route.
 

@@ -98,11 +98,13 @@ describe('CheckMessagingAppInput', () => {
         const existingSlackApp = {
             ID: 'A1',
             CommunicationProviderID: SLACK_ID,
+            CommunicationProvider: SLACK_PROVIDER_NAME,
             Name: 'MJ Slack',
             ExternalAppID: 'A0123XYZ',
             WebhookPath: null,
             RoutingMode: 'All Agents' as const,
             IsDefault: true,
+            Status: 'Active' as const,
         };
         const socketUpgradeErrors = CheckMessagingAppInput(
             {

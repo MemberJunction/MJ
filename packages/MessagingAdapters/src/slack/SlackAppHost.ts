@@ -16,9 +16,6 @@ import { SlackAdapter } from './SlackAdapter.js';
 import { IsWellFormedSlackRequest, VerifySlackSignature } from './slack-routes.js';
 import { HandleSlackInteraction } from './slack-interactivity.js';
 
-/** The Failed reason of an app whose requests fail the signature check. */
-export const SLACK_SIGNATURE_FAILURE = 'Slack requests fail the signature check. Check the signing secret.';
-
 /** The login of one Slack app, from its `Slack App` credential. */
 export interface SlackLogin {
     BotToken: string;
@@ -227,13 +224,6 @@ export class SlackAppHost extends MessagingAppHost<SlackAppEntry> {
 
     public get Status(): MessagingAppStatus[] {
         return this.AppStatuses();
-    }
-
-    public ReportSignatureFailure(path: string | null): void {
-        const entry = this.Find(path);
-        if (entry) {
-            this.MarkFailed(entry.Record.ID, SLACK_SIGNATURE_FAILURE);
-        }
     }
 
     public async Shutdown(): Promise<void> {

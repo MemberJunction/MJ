@@ -19,7 +19,7 @@ vi.mock('@slack/web-api', () => ({
 }));
 
 import { SlackAdapter } from '../slack/SlackAdapter.js';
-import { SlackAppHost, SLACK_SIGNATURE_FAILURE, type SlackSlashReply } from '../slack/SlackAppHost.js';
+import { SlackAppHost, type SlackSlashReply } from '../slack/SlackAppHost.js';
 import type { MessagingAdapterSettings, IncomingMessage } from '../base/types.js';
 import { FakeMessagingAppSource, FakeSocketClient, SLACK_MAIN_ID, SLACK_SAGE_ID, SlackMainRecord, SlackSageRecord } from './fakes/slack-app-fakes.js';
 
@@ -105,7 +105,6 @@ describe('SlackAppHost', () => {
         const good = await post('/apps/sage', EVENT_BODY, sign('sage-secret', EVENT_BODY));
         expect(good.status).toBe(200);
         expect(host.Status.find((app) => app.Name === 'Sage')).toMatchObject({ State: 'Running' });
-        expect(SLACK_SIGNATURE_FAILURE).toBe('Slack requests fail the signature check. Check the signing secret.');
     });
 
     it('a request without well-formed Slack headers gets 401 and does not mark the app Failed', async () => {
