@@ -91,6 +91,11 @@ describe('DesktopNotificationManager & mj:// Deep-Link Router', () => {
             RawUrl: 'mj://approval/APPR-99',
             ApprovalId: 'APPR-99',
         });
+        expect(ParseMjDeepLink('mj://app/acme-member-hub')).toEqual({
+            Kind: 'app',
+            RawUrl: 'mj://app/acme-member-hub',
+            AppSlug: 'acme-member-hub',
+        });
 
         // Reject invalid routes, foreign schemes, and traversal attempts
         expect(ParseMjDeepLink('https://evil.com/chat/1')).toBeNull();

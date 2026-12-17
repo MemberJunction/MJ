@@ -11,6 +11,8 @@ import type {
     ElectronAppEventName,
     ElectronAppEventPayload,
     ElectronAppHost,
+    ElectronApplicationMenuHost,
+    ElectronApplicationMenuItem,
     ElectronAppPathName,
     ElectronAutoUpdaterCheckResult,
     ElectronAutoUpdaterEventName,
@@ -132,6 +134,9 @@ export class FakeBrowserWindow implements ElectronBrowserWindow {
     public Visible: boolean;
     public Focused = false;
     public Destroyed = false;
+    public Minimized = false;
+    public Maximized = false;
+    public FullScreen = false;
     public AlwaysOnTop: boolean;
     public AlwaysOnTopLevel?: ElectronAlwaysOnTopLevel;
     private bounds: DisplayBounds;
@@ -201,6 +206,26 @@ export class FakeBrowserWindow implements ElectronBrowserWindow {
     public SetAlwaysOnTop(flag: boolean, level?: ElectronAlwaysOnTopLevel): void {
         this.AlwaysOnTop = flag;
         this.AlwaysOnTopLevel = level;
+    }
+
+    public Minimize(): void {
+        this.Minimized = true;
+    }
+
+    public Maximize(): void {
+        this.Maximized = true;
+    }
+
+    public Unmaximize(): void {
+        this.Maximized = false;
+    }
+
+    public IsMaximized(): boolean {
+        return this.Maximized;
+    }
+
+    public IsFullScreen(): boolean {
+        return this.FullScreen;
     }
 
     public Send(channel: string, payload: JsonValue): void {
@@ -550,6 +575,20 @@ export class FakeShellExternalHost implements ElectronShellExternalHost {
     public async OpenExternal(url: string): Promise<boolean> {
         this.OpenedUrls.push(url);
         return true;
+    }
+}
+
+export class FakeApplicationMenuHost implements ElectronApplicationMenuHost {
+    public InstalledTemplate: readonly ElectronApplicationMenuItem[] = [];
+
+    public SetApplicationMenu(template: readonly ElectronApplicationMenuItem[]): void {
+        this.InstalledTemplate = template;
+    }
+
+    public GetApplicationMenuLabels(): readonly string[] {
+        return this.InstalledTemplate
+            .map((item) => item.Label)
+            .filter((label): label is string => typeof label === 'string' && label.length > 0);
     }
 }
 

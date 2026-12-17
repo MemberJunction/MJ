@@ -7,7 +7,7 @@
  * strict path-traversal rejection, and cryptographic Subresource Integrity verification.
  */
 
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path, { dirname, extname, join, resolve, type PlatformPath } from 'node:path';
 import {
@@ -50,9 +50,11 @@ export const DEFAULT_SHELL_CONTENT_SECURITY_POLICY = [
     "default-src 'self' app://mj-shell app://mj-libs",
     "script-src 'self' app://mj-shell app://mj-libs",
     "style-src 'self' 'unsafe-inline' app://mj-shell app://mj-libs",
-    "img-src 'self' app://mj-shell app://mj-libs data:",
+    "img-src 'self' app://mj-shell app://mj-libs data: blob: https: http://localhost:* http://127.0.0.1:*",
     "font-src 'self' app://mj-shell app://mj-libs data:",
-    "connect-src 'self' app://mj-shell app://mj-libs",
+    "media-src 'self' app://mj-shell app://mj-libs blob: https:",
+    "connect-src 'self' app://mj-shell app://mj-libs https: wss: http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*",
+    "worker-src 'self' blob: app://mj-shell app://mj-libs",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
@@ -72,7 +74,14 @@ const MIME_TYPES_BY_EXTENSION: Readonly<Record<string, string>> = {
     '.html': 'text/html; charset=utf-8',
     '.svg': 'image/svg+xml',
     '.png': 'image/png',
+    '.ico': 'image/x-icon',
+    '.webp': 'image/webp',
+    '.woff': 'font/woff',
     '.woff2': 'font/woff2',
+    '.ttf': 'font/ttf',
+    '.eot': 'application/vnd.ms-fontobject',
+    '.wasm': 'application/wasm',
+    '.txt': 'text/plain; charset=utf-8',
 };
 
 /** Registered local asset entry served over `app://`. */
@@ -272,6 +281,41 @@ export class LocalAssetProtocolHandler {
         return entry;
     }
 
+    /**
+     * Recursively registers every compiled file under `rootDir` (for example the bundled Angular
+     * renderer in `dist/renderer/`) with computed SHA-384 SRI digests so Electron serves the full
+     * desktop shell offline over `app://mj-shell`.
+     */
+    public async RegisterDirectoryAssets(
+        rootDir: string,
+        options: {
+            readonly Prefix?: string;
+            readonly Algorithm?: SriAlgorithm;
+        } = {}
+    ): Promise<number> {
+        const resolvedRoot = resolve(rootDir);
+        const prefix = (options.Prefix ?? '').replace(/^\/+|\/+$/g, '');
+        const algorithm = options.Algorithm ?? 'sha384';
+        const files = await collectDirectoryFilesRecursive(resolvedRoot);
+        let registeredCount = 0;
+
+        for (const relativeFile of files) {
+            const fullPath = join(resolvedRoot, relativeFile);
+            const normalizedRel = relativeFile.split(path.sep).join('/');
+            const assetPath = prefix ? `${prefix}/${normalizedRel}` : normalizedRel;
+            const bytes = new Uint8Array(await readFile(fullPath));
+            const integrity = await ComputeSriDigest(bytes, algorithm);
+            this.RegisterAsset({
+                RelativePath: assetPath,
+                ContentType: inferContentType(assetPath),
+                Integrity: integrity,
+                Bytes: bytes,
+            });
+            registeredCount += 1;
+        }
+        return registeredCount;
+    }
+
     /** Registers this handler for the `app` scheme on the provided {@link ElectronProtocolHost}. */
     public AttachToProtocol(protocolHost: ElectronProtocolHost): void {
         protocolHost.Handle(APP_PROTOCOL_SCHEME, (request) => this.HandleRequest(request));
@@ -380,7 +424,8 @@ export class LocalAssetProtocolHandler {
                 DEFAULT_HTTP_STATUS_FORBIDDEN
             );
         }
-        if (parsed.search || parsed.hash || parsed.username || parsed.password) {
+        const disallowHash = host !== APP_SHELL_HOST;
+        if (parsed.search || (disallowHash && parsed.hash) || parsed.username || parsed.password) {
             throw new LocalAssetSecurityError(
                 `Protocol URL "${trimmed}" must not include query, fragment, or credential segments.`,
                 DEFAULT_HTTP_STATUS_BAD_REQUEST
@@ -429,6 +474,21 @@ export class LocalAssetProtocolHandler {
 function inferContentType(relativePath: string): string {
     const ext = extname(relativePath).toLowerCase();
     return MIME_TYPES_BY_EXTENSION[ext] ?? 'application/octet-stream';
+}
+
+async function collectDirectoryFilesRecursive(rootDir: string, currentRelDir = ''): Promise<string[]> {
+    const targetDir = currentRelDir ? join(rootDir, currentRelDir) : rootDir;
+    const entries = await readdir(targetDir, { withFileTypes: true });
+    const collected: string[] = [];
+    for (const entry of entries) {
+        const relPath = currentRelDir ? join(currentRelDir, entry.name) : entry.name;
+        if (entry.isDirectory()) {
+            collected.push(...(await collectDirectoryFilesRecursive(rootDir, relPath)));
+        } else if (entry.isFile()) {
+            collected.push(relPath);
+        }
+    }
+    return collected;
 }
 
 function buildErrorResponse(statusCode: number, message: string, contentSecurityPolicy?: string): ElectronProtocolResponse {

@@ -15,7 +15,7 @@ import type {
 export const MJ_DEEP_LINK_SCHEME = 'mj' as const;
 
 /** Supported `mj://` deep-link route targets. */
-export type MjDeepLinkKind = 'chat' | 'dashboard' | 'record' | 'approval' | 'notetaker';
+export type MjDeepLinkKind = 'chat' | 'dashboard' | 'record' | 'app' | 'approval' | 'notetaker';
 
 /** Parsed `mj://chat/:id` route. */
 export interface MjChatDeepLink {
@@ -40,6 +40,13 @@ export interface MjRecordDeepLink {
     readonly RecordId: string;
 }
 
+/** Parsed `mj://app/:slug` route. */
+export interface MjAppDeepLink {
+    readonly Kind: 'app';
+    readonly RawUrl: string;
+    readonly AppSlug: string;
+}
+
 /** Parsed `mj://approval/:id` route. */
 export interface MjApprovalDeepLink {
     readonly Kind: 'approval';
@@ -59,6 +66,7 @@ export type ParsedMjDeepLink =
     | MjChatDeepLink
     | MjDashboardDeepLink
     | MjRecordDeepLink
+    | MjAppDeepLink
     | MjApprovalDeepLink
     | MjNotetakerDeepLink;
 
@@ -269,6 +277,15 @@ export function ParseMjDeepLink(rawUrl: string): ParsedMjDeepLink | null {
                 RawUrl: trimmed,
                 EntityName: rawSegments[0],
                 RecordId: rawSegments[1],
+            };
+        case 'app':
+            if (rawSegments.length !== 1) {
+                return null;
+            }
+            return {
+                Kind: 'app',
+                RawUrl: trimmed,
+                AppSlug: rawSegments[0],
             };
         case 'approval':
             if (rawSegments.length !== 1) {

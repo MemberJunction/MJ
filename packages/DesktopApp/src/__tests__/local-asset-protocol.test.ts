@@ -83,6 +83,14 @@ describe('LocalAssetProtocolHandler (app:// offline + P7 + Gate G10 SRI)', () =>
             Method: 'GET',
         });
         expect(customRes.Headers['Content-Security-Policy']).toBe(customCsp);
+
+        // Hash-routed SPA routes on app://mj-shell (e.g. dashboard tear-offs) serve index.html with strict CSP
+        const hashRouteRes = await customHandler.HandleRequest({
+            Url: 'app://mj-shell/index.html#/tearoff/dashboard/ops-overview',
+            Method: 'GET',
+        });
+        expect(hashRouteRes.StatusCode).toBe(200);
+        expect(hashRouteRes.Headers['Content-Security-Policy']).toBe(customCsp);
     });
 
     it('resolves React 19 P7 core runtime libraries against app://mj-libs with zero CDN URLs', () => {

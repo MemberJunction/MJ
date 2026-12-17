@@ -9,7 +9,7 @@
  * and supports `--url`, `--preview`, and `--capture-screenshot`.
  */
 
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +26,8 @@ import {
     type ElectronAppEventName,
     type ElectronAppEventPayload,
     type ElectronAppHost,
+    type ElectronApplicationMenuHost,
+    type ElectronApplicationMenuItem,
     type ElectronAppPathName,
     type ElectronAutoUpdaterCheckResult,
     type ElectronAutoUpdaterEventName,
@@ -73,7 +75,13 @@ import { DesktopTrayController, PinnedDesktopWidgetsManager } from './tray-and-p
 const ELECTRON_MODULE_SPECIFIER = 'electron';
 const ELECTRON_UPDATER_SPECIFIER = 'electron-updater';
 
-/** Default `app://` URL loaded when `--preview` or no `--url` argument is passed. */
+/** Default `app://` URL loading the bundled native Angular desktop renderer. */
+export const DEFAULT_DESKTOP_SHELL_URL = 'app://mj-shell/index.html';
+
+/** Offline fallback `app://` URL loaded when the configured MJAPI server is unreachable. */
+export const DEFAULT_OFFLINE_SHELL_URL = 'app://mj-shell/offline.html';
+
+/** Legacy preview `app://` URL loaded only when `--preview` is explicitly passed. */
 export const DEFAULT_PREVIEW_SHELL_URL = 'app://mj-shell/desktop-preview.html';
 
 /** Parsed CLI launch options controlling Electron shell startup and smoke capture. */
@@ -83,10 +91,14 @@ export interface DesktopLaunchOptions {
     readonly CaptureScreenshotPath?: string;
 }
 
-/** Minimal raw Electron `nativeImage` result returned by `webContents.capturePage()`. */
+/** Minimal raw Electron `nativeImage` result returned by `webContents.capturePage()` or `createFromPath()`. */
 export interface RawElectronNativeImage {
     // case-violation-ok-legacy-back-compat: mirrors Electron NativeImage API
     toPNG(): Uint8Array;
+    // case-violation-ok-legacy-back-compat: mirrors Electron NativeImage API
+    setTemplateImage?(option: boolean): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron NativeImage API
+    isEmpty?(): boolean;
 }
 
 /** Minimal raw Electron `webContents` surface used for IPC sends and screenshots. */
@@ -98,9 +110,13 @@ export interface RawElectronWebContents {
     // case-violation-ok-legacy-back-compat: mirrors Electron WebContents API
     getURL?(): string;
     // case-violation-ok-legacy-back-compat: mirrors Electron WebContents API
+    reload?(): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron WebContents API
+    toggleDevTools?(): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron WebContents API
     setWindowOpenHandler?(handler: (details: { url: string }) => { action: 'deny' | 'allow' }): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron WebContents API
-    on?(event: string, listener: (event: { preventDefault(): void }, url: string) => void): void;
+    on?(event: string, listener: (...args: RuntimeValue[]) => void): void;
 }
 
 /** Minimal raw Electron `BrowserWindow` instance surface. */
@@ -131,6 +147,16 @@ export interface RawElectronBrowserWindow {
     setBounds(bounds: { x: number; y: number; width: number; height: number }): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
     setAlwaysOnTop(flag: boolean, level?: string): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    minimize?(): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    maximize?(): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    unmaximize?(): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    isMaximized?(): boolean;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    isFullScreen?(): boolean;
     // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
     on(event: string, listener: () => void): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
@@ -246,12 +272,18 @@ export interface RawElectronTray {
 export interface RawElectronMenu {
     // case-violation-ok-legacy-back-compat: mirrors Electron Menu API
     buildFromTemplate(template: readonly object[]): object;
+    // case-violation-ok-legacy-back-compat: mirrors Electron Menu API
+    setApplicationMenu?(menu: object | null): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron Menu API
+    getApplicationMenu?(): object | null;
 }
 
 /** Minimal raw Electron `nativeImage` static surface. */
 export interface RawElectronNativeImageStatic {
     // case-violation-ok-legacy-back-compat: mirrors Electron nativeImage API
-    createEmpty(): object;
+    createEmpty(): RawElectronNativeImage | object;
+    // case-violation-ok-legacy-back-compat: mirrors Electron nativeImage API
+    createFromPath?(filePath: string): RawElectronNativeImage;
 }
 
 /** Minimal raw Electron `Notification` instance surface. */
@@ -341,6 +373,7 @@ export interface ElectronHostAdapterBundle {
     readonly SafeStorageHost: ElectronSafeStorageHost;
     readonly GlobalShortcutHost: ElectronGlobalShortcutHost;
     readonly TrayHost: ElectronTrayHost;
+    readonly MenuHost: ElectronApplicationMenuHost;
     readonly NotificationFactory: ElectronNotificationFactory;
     readonly IpcMainHost: ElectronIpcMainHost;
     readonly ShellExternalHost: ElectronShellExternalHost;
@@ -354,8 +387,11 @@ export interface DesktopElectronBootstrapOptions {
     readonly ElectronModule?: RawElectronMainModule;
     readonly AutoUpdaterModule?: RawElectronAutoUpdater;
     readonly PreloadScriptPath?: string;
+    readonly RendererDistDir?: string;
     readonly PreviewHtmlPath?: string;
     readonly PreviewScriptPath?: string;
+    readonly OfflineHtmlPath?: string;
+    readonly OfflineScriptPath?: string;
     readonly UiPrimitivesStylesDir?: string;
     readonly UserDataDir?: string;
 }
@@ -395,10 +431,15 @@ export function ParseDesktopLaunchArgs(argv: readonly string[]): DesktopLaunchOp
         }
     }
 
-    const previewMode = previewFlag || !rawUrl || rawUrl.trim().length === 0;
-    const targetUrl = previewMode
-        ? DEFAULT_PREVIEW_SHELL_URL
-        : validateAllowedShellTargetUrl(rawUrl as string);
+    const previewMode = previewFlag;
+    let targetUrl: string;
+    if (previewMode) {
+        targetUrl = DEFAULT_PREVIEW_SHELL_URL;
+    } else if (rawUrl && rawUrl.trim().length > 0) {
+        targetUrl = validateAllowedShellTargetUrl(rawUrl);
+    } else {
+        targetUrl = DEFAULT_DESKTOP_SHELL_URL;
+    }
 
     const normalizedScreenshot = screenshotPath?.trim();
     if (screenshotPath !== undefined && (!normalizedScreenshot || normalizedScreenshot.length === 0)) {
@@ -431,6 +472,7 @@ export function BuildElectronHostAdapters(
         SafeStorageHost: CreateElectronSafeStorageHost(electronMod.SafeStorage),
         GlobalShortcutHost: CreateElectronGlobalShortcutHost(electronMod.GlobalShortcut),
         TrayHost: CreateElectronTrayHost(electronMod.Tray, electronMod.Menu, electronMod.NativeImage),
+        MenuHost: CreateElectronApplicationMenuHost(electronMod.Menu),
         NotificationFactory: CreateElectronNotificationFactory(electronMod.Notification),
         IpcMainHost: CreateElectronIpcMainHost(electronMod.IpcMain, allowedOrigins),
         ShellExternalHost: CreateElectronShellExternalHost(electronMod.Shell),
@@ -483,7 +525,7 @@ export function CreateElectronBrowserWindowFactory(
     return {
         CreateWindow: (options: ElectronBrowserWindowOptions): ElectronBrowserWindow => {
             const rawWin = new BrowserWindowCtor(mapBrowserWindowOptions(options, allowedOrigins));
-            hardenWebContentsNavigation(rawWin.webContents, allowedOrigins);
+            hardenWebContentsNavigation(rawWin, allowedOrigins);
             const wrapped = wrapRawBrowserWindow(rawWin);
             windowMap.set(wrapped, rawWin);
             return wrapped;
@@ -556,11 +598,18 @@ export function CreateElectronGlobalShortcutHost(
     };
 }
 
-/** Wraps Electron's `Tray` and `Menu` behind {@link ElectronTrayHost}. */
+/** Resolves the platform-appropriate tray PNG asset path (`trayTemplate.png` on macOS, `tray-icon.png` on Windows/Linux). */
+export function ResolveDefaultTrayIconPath(platform: DesktopPlatform = resolveNodePlatform()): string {
+    const fileName = platform === 'darwin' ? 'trayTemplate.png' : 'tray-icon.png';
+    return resolve(dirname(fileURLToPath(import.meta.url)), '../../assets/tray', fileName);
+}
+
+/** Wraps Electron's `Tray` and `Menu` behind {@link ElectronTrayHost} using real generated PNG tray icons. */
 export function CreateElectronTrayHost(
     TrayCtor?: new (icon: string | object) => RawElectronTray,
     MenuStatic?: RawElectronMenu,
-    NativeImageStatic?: RawElectronNativeImageStatic
+    NativeImageStatic?: RawElectronNativeImageStatic,
+    trayIconPath?: string
 ): ElectronTrayHost {
     let rawTray: RawElectronTray | null = null;
     const ensureTray = (): RawElectronTray | null => {
@@ -568,7 +617,7 @@ export function CreateElectronTrayHost(
             return rawTray;
         }
         try {
-            const icon = NativeImageStatic ? NativeImageStatic.createEmpty() : '';
+            const icon = createPlatformTrayIcon(NativeImageStatic, trayIconPath);
             rawTray = new TrayCtor(icon);
         } catch {
             rawTray = null;
@@ -615,6 +664,58 @@ export function CreateElectronTrayHost(
             rawTray?.destroy();
             rawTray = null;
         },
+    };
+}
+
+/** Wraps Electron's `Menu.setApplicationMenu` behind {@link ElectronApplicationMenuHost}. */
+export function CreateElectronApplicationMenuHost(
+    MenuStatic?: RawElectronMenu
+): ElectronApplicationMenuHost {
+    let installedLabels: string[] = [];
+    return {
+        SetApplicationMenu: (template: readonly ElectronApplicationMenuItem[]) => {
+            installedLabels = template
+                .map((item) => item.Label)
+                .filter((label): label is string => typeof label === 'string' && label.length > 0);
+            if (!MenuStatic || !MenuStatic.setApplicationMenu) {
+                return;
+            }
+            const rawTemplate = template.map(mapApplicationMenuItem);
+            const builtMenu = MenuStatic.buildFromTemplate(rawTemplate);
+            MenuStatic.setApplicationMenu(builtMenu);
+        },
+        GetApplicationMenuLabels: () => [...installedLabels],
+    };
+}
+
+function createPlatformTrayIcon(
+    NativeImageStatic?: RawElectronNativeImageStatic,
+    explicitPath?: string
+): string | object {
+    const platform = resolveNodePlatform();
+    const candidatePath = explicitPath ?? ResolveDefaultTrayIconPath(platform);
+    if (NativeImageStatic?.createFromPath && existsSync(candidatePath)) {
+        const img = NativeImageStatic.createFromPath(candidatePath);
+        if (!img.isEmpty?.()) {
+            if (platform === 'darwin') {
+                img.setTemplateImage?.(true);
+            }
+            return img;
+        }
+    }
+    return NativeImageStatic ? NativeImageStatic.createEmpty() : '';
+}
+
+function mapApplicationMenuItem(item: ElectronApplicationMenuItem): object {
+    return {
+        ...(item.Id ? { id: item.Id } : {}),
+        ...(item.Label ? { label: item.Label } : {}),
+        ...(item.Role ? { role: item.Role } : {}),
+        ...(item.Accelerator ? { accelerator: item.Accelerator } : {}),
+        ...(item.Type ? { type: item.Type } : {}),
+        ...(item.Enabled !== undefined ? { enabled: item.Enabled } : {}),
+        ...(item.OnClick ? { click: item.OnClick } : {}),
+        ...(item.Submenu ? { submenu: item.Submenu.map(mapApplicationMenuItem) } : {}),
     };
 }
 
@@ -728,12 +829,16 @@ export function CreateElectronAutoUpdaterHost(rawUpdater?: RawElectronAutoUpdate
 }
 
 /**
- * Registers `app://mj-libs` and `app://mj-shell` offline assets (`tokens.css`,
- * `primitives.css`, bundled `desktop-preview.html`, and `desktop-preview.js`) with SHA-384 SRI digests.
+ * Registers `app://mj-libs` and `app://mj-shell` offline assets (`tokens.css`, `primitives.css`,
+ * compiled Angular desktop renderer in `dist/renderer/`, `offline.html`, `offline.js`, and
+ * legacy `--preview` files) with SHA-384 SRI digests.
  */
 export async function CreateDefaultLocalAssetProtocolHandler(options: {
+    readonly RendererDistDir?: string;
     readonly PreviewHtmlPath?: string;
     readonly PreviewScriptPath?: string;
+    readonly OfflineHtmlPath?: string;
+    readonly OfflineScriptPath?: string;
     readonly UiPrimitivesStylesDir?: string;
 } = {}): Promise<LocalAssetProtocolHandler> {
     const handler = new LocalAssetProtocolHandler({ AssetBaseUrl: DESKTOP_ASSET_BASE_URL });
@@ -749,11 +854,29 @@ export async function CreateDefaultLocalAssetProtocolHandler(options: {
     const previewPath = options.PreviewHtmlPath ?? resolveDefaultPreviewHtmlPath();
     const previewHtml = await readFile(previewPath, 'utf8');
     await handler.RegisterTextAsset('desktop-preview.html', previewHtml, 'text/html; charset=utf-8');
-    await handler.RegisterTextAsset('index.html', previewHtml, 'text/html; charset=utf-8');
 
     const previewScriptPath = options.PreviewScriptPath ?? resolveDefaultPreviewScriptPath();
     const previewScript = await readFile(previewScriptPath, 'utf8');
     await handler.RegisterTextAsset('desktop-preview.js', previewScript, 'application/javascript; charset=utf-8');
+
+    const offlineHtmlPath = options.OfflineHtmlPath ?? resolveDefaultOfflineHtmlPath();
+    if (existsSync(offlineHtmlPath)) {
+        const offlineHtml = await readFile(offlineHtmlPath, 'utf8');
+        await handler.RegisterTextAsset('offline.html', offlineHtml, 'text/html; charset=utf-8');
+    }
+    const offlineScriptPath = options.OfflineScriptPath ?? resolveDefaultOfflineScriptPath();
+    if (existsSync(offlineScriptPath)) {
+        const offlineScript = await readFile(offlineScriptPath, 'utf8');
+        await handler.RegisterTextAsset('offline.js', offlineScript, 'application/javascript; charset=utf-8');
+    }
+
+    const rendererDistDir = options.RendererDistDir ?? ResolveDefaultRendererDistDir();
+    if (existsSync(resolve(rendererDistDir, 'index.html'))) {
+        await handler.RegisterDirectoryAssets(rendererDistDir);
+    } else {
+        // Fallback only when compiled Angular renderer dist/renderer/ has not been built yet (e.g., unit-only CI).
+        await handler.RegisterTextAsset('index.html', previewHtml, 'text/html; charset=utf-8');
+    }
     return handler;
 }
 
@@ -788,8 +911,11 @@ export async function StartDesktopElectronApp(
         AutoUpdaterModule: autoUpdaterMod,
     });
     const assetProtocol = await CreateDefaultLocalAssetProtocolHandler({
+        RendererDistDir: options.RendererDistDir,
         PreviewHtmlPath: options.PreviewHtmlPath,
         PreviewScriptPath: options.PreviewScriptPath,
+        OfflineHtmlPath: options.OfflineHtmlPath,
+        OfflineScriptPath: options.OfflineScriptPath,
         UiPrimitivesStylesDir: options.UiPrimitivesStylesDir,
     });
 
@@ -916,8 +1042,10 @@ function wireDesktopShell(
         DeepLinkRouter: deepLinkRouter,
         TrayController: trayController,
         PinnedWidgetsManager: pinnedWidgetsManager,
+        MenuHost: adapters.MenuHost,
         PreloadScriptPath: preloadPath,
         MainShellUrl: targetUrl,
+        OnOpenExternalUrl: (url) => deepLinkRouter.OpenExternalSafeUrl(url),
     });
     shellRef = appShell;
 
@@ -975,6 +1103,9 @@ function mapBrowserWindowOptions(
         ...(options.MinHeight !== undefined ? { minHeight: options.MinHeight } : {}),
         frame: options.Frame ?? false,
         ...(options.TitleBarStyle ? { titleBarStyle: options.TitleBarStyle } : {}),
+        ...(options.TrafficLightPosition
+            ? { trafficLightPosition: { x: options.TrafficLightPosition.X, y: options.TrafficLightPosition.Y } }
+            : {}),
         transparent: options.Transparent ?? false,
         alwaysOnTop: options.AlwaysOnTop ?? false,
         skipTaskbar: options.SkipTaskbar ?? false,
@@ -1008,20 +1139,40 @@ function mergePreloadAdditionalArguments(
 }
 
 function hardenWebContentsNavigation(
-    webContents: RawElectronWebContents,
+    rawWin: RawElectronBrowserWindow,
     allowedOrigins: ReadonlySet<string>
 ): void {
+    const webContents = rawWin.webContents;
     webContents.setWindowOpenHandler?.(() => ({ action: 'deny' }));
-    webContents.on?.('will-navigate', (event, targetUrl) => {
+    webContents.on?.('will-navigate', (eventRaw: RuntimeValue, targetUrlRaw: RuntimeValue) => {
+        const targetUrl = typeof targetUrlRaw === 'string' ? targetUrlRaw : '';
         try {
             const origin = NormalizeShellOrigin(targetUrl);
             if (!allowedOrigins.has(origin)) {
-                event.preventDefault();
+                invokePreventDefault(eventRaw);
             }
         } catch {
-            event.preventDefault();
+            invokePreventDefault(eventRaw);
         }
     });
+    webContents.on?.('did-fail-load', (_eventRaw: RuntimeValue, errorCodeRaw: RuntimeValue, _desc: RuntimeValue, validatedUrlRaw: RuntimeValue, isMainFrameRaw: RuntimeValue) => {
+        const isMainFrame = isMainFrameRaw !== false;
+        const errorCode = typeof errorCodeRaw === 'number' ? errorCodeRaw : 0;
+        const validatedUrl = typeof validatedUrlRaw === 'string' ? validatedUrlRaw : '';
+        // ERR_ABORTED (-3) is triggered by normal redirects/cancellations; ignore it.
+        if (isMainFrame && errorCode !== -3 && !validatedUrl.startsWith('app://mj-shell/offline.html')) {
+            void rawWin.loadURL(DEFAULT_OFFLINE_SHELL_URL);
+        }
+    });
+}
+
+function invokePreventDefault(eventRaw: RuntimeValue): void {
+    if (typeof eventRaw === 'object' && eventRaw !== null) {
+        const preventDefault = Reflect.get(eventRaw, 'preventDefault');
+        if (typeof preventDefault === 'function') {
+            Reflect.apply(preventDefault, eventRaw, []);
+        }
+    }
 }
 
 function wrapRawBrowserWindow(rawWin: RawElectronBrowserWindow): ElectronBrowserWindow {
@@ -1052,6 +1203,13 @@ function wrapRawBrowserWindow(rawWin: RawElectronBrowserWindow): ElectronBrowser
             rawWin.on(event, listener);
             return () => rawWin.removeListener?.(event, listener);
         },
+        Minimize: rawWin.minimize ? () => rawWin.minimize!() : undefined,
+        Maximize: rawWin.maximize ? () => rawWin.maximize!() : undefined,
+        Unmaximize: rawWin.unmaximize ? () => rawWin.unmaximize!() : undefined,
+        IsMaximized: rawWin.isMaximized ? () => rawWin.isMaximized!() : undefined,
+        IsFullScreen: rawWin.isFullScreen ? () => rawWin.isFullScreen!() : undefined,
+        Reload: rawWin.webContents.reload ? () => rawWin.webContents.reload!() : undefined,
+        ToggleDevTools: rawWin.webContents.toggleDevTools ? () => rawWin.webContents.toggleDevTools!() : undefined,
     };
 }
 
@@ -1148,12 +1306,25 @@ export function ResolveDefaultPreloadScriptPath(): string {
     return resolve(dirname(fileURLToPath(import.meta.url)), '../preload/electron-preload.cjs');
 }
 
+/** Resolves the default compiled Angular desktop renderer output directory (`dist/renderer`). */
+export function ResolveDefaultRendererDistDir(): string {
+    return resolve(dirname(fileURLToPath(import.meta.url)), '../renderer');
+}
+
 function resolveDefaultPreviewHtmlPath(): string {
     return resolve(dirname(fileURLToPath(import.meta.url)), '../../src/renderer/desktop-preview.html');
 }
 
 function resolveDefaultPreviewScriptPath(): string {
     return resolve(dirname(fileURLToPath(import.meta.url)), '../../src/renderer/desktop-preview.js');
+}
+
+function resolveDefaultOfflineHtmlPath(): string {
+    return resolve(dirname(fileURLToPath(import.meta.url)), '../../src/renderer/offline.html');
+}
+
+function resolveDefaultOfflineScriptPath(): string {
+    return resolve(dirname(fileURLToPath(import.meta.url)), '../../src/renderer/offline.js');
 }
 
 async function loadElectronMainModule(): Promise<RawElectronMainModule> {

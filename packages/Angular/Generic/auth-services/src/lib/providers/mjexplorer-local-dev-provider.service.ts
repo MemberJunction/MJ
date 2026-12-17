@@ -62,16 +62,16 @@ export class MJLocalDevProvider extends MJAuthBase {
 
   async initialize(): Promise<void> {
     // Always attempt to mint/refresh from /auth/dev-login on initialize so server restarts
-    // (which rotate the ephemeral in-memory RS256 keypair) never leave a stale token in sessionStorage.
+    // (which rotate the ephemeral in-memory RS256 keypair) never leave a stale token in storage.
     const acquired = await this.acquireDevToken();
     if (acquired) {
-      this.applyToken(acquired.token, acquired.claims);
+      await this.applyToken(acquired.token, acquired.claims);
       return;
     }
 
-    const existing = this.readValidStoredToken();
+    const existing = await this.readValidStoredTokenAsync();
     if (existing) {
-      this.applyToken(existing.token, existing.claims);
+      await this.applyToken(existing.token, existing.claims);
       return;
     }
 
@@ -80,12 +80,12 @@ export class MJLocalDevProvider extends MJAuthBase {
   }
 
   protected async loginInternal(_options?: Record<string, unknown>): Promise<void> {
-    this.clearToken();
+    await this.clearTokenAsync();
     this.token = null;
     this.claims = null;
     const acquired = await this.acquireDevToken();
     if (acquired) {
-      this.applyToken(acquired.token, acquired.claims);
+      await this.applyToken(acquired.token, acquired.claims);
     } else {
       this.updateUserInfo(null);
       this.updateAuthState(false);
@@ -93,7 +93,7 @@ export class MJLocalDevProvider extends MJAuthBase {
   }
 
   protected async logoutInternal(): Promise<void> {
-    this.clearToken();
+    await this.clearTokenAsync();
     this.token = null;
     this.claims = null;
     this.updateUserInfo(null);
@@ -105,13 +105,13 @@ export class MJLocalDevProvider extends MJAuthBase {
   }
 
   protected async extractIdTokenInternal(): Promise<string | null> {
-    const existing = this.readValidStoredToken(60);
+    const existing = await this.readValidStoredTokenAsync(60);
     if (existing) {
       return existing.token;
     }
     const acquired = await this.acquireDevToken();
     if (acquired) {
-      this.applyToken(acquired.token, acquired.claims);
+      await this.applyToken(acquired.token, acquired.claims);
       return acquired.token;
     }
     return null;
@@ -132,7 +132,7 @@ export class MJLocalDevProvider extends MJAuthBase {
   }
 
   protected async extractUserInfoInternal(): Promise<StandardUserInfo | null> {
-    const existing = this.readValidStoredToken();
+    const existing = await this.readValidStoredTokenAsync();
     const claims = existing?.claims ?? this.claims;
     if (!claims) {
       return null;
@@ -152,7 +152,7 @@ export class MJLocalDevProvider extends MJAuthBase {
         },
       };
     }
-    this.applyToken(acquired.token, acquired.claims);
+    await this.applyToken(acquired.token, acquired.claims);
     return {
       success: true,
       token: {
@@ -255,21 +255,38 @@ export class MJLocalDevProvider extends MJAuthBase {
         return null;
       }
 
-      try {
-        if (typeof sessionStorage !== 'undefined') {
-          sessionStorage.setItem(MJLocalDevProvider.STORAGE_KEY, data.token);
-        }
-      } catch {
-        // Ignore storage write errors in restricted contexts
-      }
-
       return { token: data.token, claims };
     } catch {
       return null;
     }
   }
 
-  private readValidStoredToken(minRemainingSeconds = 0): { token: string; claims: DecodedLocalDevClaims } | null {
+  private async readValidStoredTokenAsync(minRemainingSeconds = 0): Promise<{ token: string; claims: DecodedLocalDevClaims } | null> {
+    if (this.IsDesktopElectron) {
+      return this.readValidDesktopToken(minRemainingSeconds);
+    }
+    return this.readValidSessionStorageToken(minRemainingSeconds);
+  }
+
+  private async readValidDesktopToken(minRemainingSeconds = 0): Promise<{ token: string; claims: DecodedLocalDevClaims } | null> {
+    try {
+      const session = await this.GetDesktopSession();
+      const stored = session?.IdToken ?? session?.AccessToken;
+      if (!stored) {
+        return null;
+      }
+      const claims = this.decodePayload(stored);
+      if (!claims || this.isExpired(claims, minRemainingSeconds)) {
+        await this.ClearDesktopSession();
+        return null;
+      }
+      return { token: stored, claims };
+    } catch {
+      return null;
+    }
+  }
+
+  private readValidSessionStorageToken(minRemainingSeconds = 0): { token: string; claims: DecodedLocalDevClaims } | null {
     try {
       if (typeof sessionStorage === 'undefined') {
         return null;
@@ -289,7 +306,11 @@ export class MJLocalDevProvider extends MJAuthBase {
     }
   }
 
-  private clearToken(): void {
+  private async clearTokenAsync(): Promise<void> {
+    if (this.IsDesktopElectron) {
+      await this.ClearDesktopSession();
+      return;
+    }
     try {
       if (typeof sessionStorage !== 'undefined') {
         sessionStorage.removeItem(MJLocalDevProvider.STORAGE_KEY);
@@ -299,15 +320,28 @@ export class MJLocalDevProvider extends MJAuthBase {
     }
   }
 
-  private applyToken(token: string, claims: DecodedLocalDevClaims): void {
+  private async applyToken(token: string, claims: DecodedLocalDevClaims): Promise<void> {
     this.token = token;
     this.claims = claims;
-    try {
-      if (typeof sessionStorage !== 'undefined') {
-        sessionStorage.setItem(MJLocalDevProvider.STORAGE_KEY, token);
+    if (this.IsDesktopElectron) {
+      const expiresAtEpochMs = claims.exp ? claims.exp * 1000 : Date.now() + 3_600_000;
+      await this.SaveDesktopSession({
+        AccessToken: token,
+        IdToken: token,
+        ExpiresAtEpochMs: expiresAtEpochMs,
+        Provider: 'oidc',
+        UserId: claims.sub,
+        Email: claims.email,
+        IssuedAtEpochMs: Date.now(),
+      });
+    } else {
+      try {
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.setItem(MJLocalDevProvider.STORAGE_KEY, token);
+        }
+      } catch {
+        // Ignore storage access errors
       }
-    } catch {
-      // Ignore storage access errors
     }
     this.updateUserInfo(this.claimsToUserInfo(claims));
     this.updateAuthState(true);

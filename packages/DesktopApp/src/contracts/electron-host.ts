@@ -135,6 +135,7 @@ export interface ElectronBrowserWindowOptions {
     MinHeight?: number;
     Frame?: boolean;
     TitleBarStyle?: ElectronTitleBarStyle;
+    TrafficLightPosition?: { readonly X: number; readonly Y: number };
     Transparent?: boolean;
     AlwaysOnTop?: boolean;
     AlwaysOnTopLevel?: ElectronAlwaysOnTopLevel;
@@ -163,6 +164,13 @@ export interface ElectronBrowserWindow {
     SetAlwaysOnTop(flag: boolean, level?: ElectronAlwaysOnTopLevel): void;
     Send(channel: string, payload: JsonValue): void;
     On(event: ElectronWindowEventName, listener: () => void): () => void;
+    Minimize?(): void;
+    Maximize?(): void;
+    Unmaximize?(): void;
+    IsMaximized?(): boolean;
+    IsFullScreen?(): boolean;
+    Reload?(): void;
+    ToggleDevTools?(): void;
 }
 
 /** Factory creating native {@link ElectronBrowserWindow} instances. */
@@ -222,6 +230,24 @@ export interface ElectronTrayHost {
     GetBounds?(): DisplayBounds;
     OnClick(listener: (bounds?: DisplayBounds) => void): () => void;
     Destroy(): void;
+}
+
+/** Native OS application menu item descriptor used by {@link ElectronApplicationMenuHost}. */
+export interface ElectronApplicationMenuItem {
+    Id?: string;
+    Label?: string;
+    Role?: string;
+    Accelerator?: string;
+    Type?: 'normal' | 'separator' | 'submenu' | 'checkbox' | 'radio';
+    Enabled?: boolean;
+    Submenu?: readonly ElectronApplicationMenuItem[];
+    OnClick?: () => void;
+}
+
+/** Minimal typed `Electron.Menu.setApplicationMenu` host interface. */
+export interface ElectronApplicationMenuHost {
+    SetApplicationMenu(template: readonly ElectronApplicationMenuItem[]): void;
+    GetApplicationMenuLabels?(): readonly string[];
 }
 
 /** Action button shown inside a native OS notification. */

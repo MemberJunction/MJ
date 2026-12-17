@@ -65,8 +65,14 @@ export const DESKTOP_IPC_CHANNELS = Object.freeze({
     DeepLinkOpenExternal: 'mj:deeplink:open-external',
     DeepLinkReceived: 'mj:deeplink:received',
     ShellNavigate: 'mj:shell:navigate',
+    ShellNavigateEvent: 'mj:shell:navigate-event',
     ShellTearOffDashboard: 'mj:shell:tear-off-dashboard',
     ShellRecordOpenRequested: 'mj:shell:record-open-requested',
+    WindowMinimize: 'mj:window:minimize',
+    WindowToggleMaximize: 'mj:window:toggle-maximize',
+    WindowClose: 'mj:window:close',
+    WindowGetState: 'mj:window:get-state',
+    WindowOpenNew: 'mj:window:open-new',
     WidgetPinDesktop: 'mj:widget:pin-desktop',
     WidgetUnpinDesktop: 'mj:widget:unpin-desktop',
     WidgetEmitIntent: 'mj:widget:emit-intent',
@@ -131,7 +137,7 @@ export interface DesktopPreloadDeepLinksBridge {
     Subscribe(listener: (url: string) => void): () => void;
 }
 
-/** Shell navigation, tear-off, and widget intent bridge exposed on `window.mjDesktopBridge.Shell`. */
+/** Shell navigation, tear-off, window control, and widget intent bridge exposed on `window.mjDesktopBridge.Shell`. */
 export interface DesktopPreloadShellBridge {
     Navigate(route: 'chat' | 'dashboards' | 'explorer', params?: JsonObject): Promise<void>;
     TearOffDashboard(dashboardId: string): Promise<void>;
@@ -139,6 +145,12 @@ export interface DesktopPreloadShellBridge {
     PinDesktopWidget(placementPayload: JsonObject): Promise<void>;
     UnpinDesktopWidget(placementId: string): Promise<void>;
     EmitWidgetIntent(intentName: string, payload: JsonObject): Promise<void>;
+    OnNavigate(listener: (payload: JsonObject) => void): () => void;
+    MinimizeWindow(): Promise<void>;
+    ToggleMaximizeWindow(): Promise<boolean>;
+    CloseWindow(): Promise<void>;
+    GetWindowState(): Promise<JsonObject>;
+    OpenNewWindow(): Promise<void>;
 }
 
 /** Frozen, context-isolated bridge API exposed to trusted desktop shell renderers. */
@@ -478,6 +490,31 @@ export function CreateFrozenDesktopPreloadBridge(
                 IntentName: intentName,
                 Payload: payload,
             });
+        },
+        OnNavigate: (listener: (payload: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ShellNavigateEvent, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
+        MinimizeWindow: async () => {
+            await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.WindowMinimize);
+        },
+        ToggleMaximizeWindow: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.WindowToggleMaximize);
+            return res === true;
+        },
+        CloseWindow: async () => {
+            await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.WindowClose);
+        },
+        GetWindowState: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.WindowGetState);
+            return isPlainJsonObject(res)
+                ? res
+                : { IsMaximized: false, IsFullScreen: false, Platform: platform };
+        },
+        OpenNewWindow: async () => {
+            await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.WindowOpenNew);
         },
     });
 

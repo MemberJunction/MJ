@@ -73,6 +73,11 @@ export const DESKTOP_INVOKE_IPC_CHANNELS: readonly DesktopIpcChannel[] = Object.
     DESKTOP_IPC_CHANNELS.ShellNavigate,
     DESKTOP_IPC_CHANNELS.ShellTearOffDashboard,
     DESKTOP_IPC_CHANNELS.ShellRecordOpenRequested,
+    DESKTOP_IPC_CHANNELS.WindowMinimize,
+    DESKTOP_IPC_CHANNELS.WindowToggleMaximize,
+    DESKTOP_IPC_CHANNELS.WindowClose,
+    DESKTOP_IPC_CHANNELS.WindowGetState,
+    DESKTOP_IPC_CHANNELS.WindowOpenNew,
     DESKTOP_IPC_CHANNELS.WidgetPinDesktop,
     DESKTOP_IPC_CHANNELS.WidgetUnpinDesktop,
     DESKTOP_IPC_CHANNELS.WidgetEmitIntent,
@@ -87,6 +92,7 @@ export const DESKTOP_EVENT_IPC_CHANNELS: readonly DesktopIpcChannel[] = Object.f
     DESKTOP_IPC_CHANNELS.UpdateStateChanged,
     DESKTOP_IPC_CHANNELS.NotifyActionClicked,
     DESKTOP_IPC_CHANNELS.DeepLinkReceived,
+    DESKTOP_IPC_CHANNELS.ShellNavigateEvent,
     DESKTOP_IPC_CHANNELS.NotetakerStateChanged,
 ]);
 
@@ -267,6 +273,32 @@ function buildInvokeHandlerMap(options: DesktopIpcRouterOptions): Map<DesktopIpc
     });
     handlers.set(DESKTOP_IPC_CHANNELS.ShellRecordOpenRequested, async (payload) => {
         await options.AppShell.OpenRecord(parseOpenRecordRequest(payload));
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.WindowMinimize, (payload) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.WindowMinimize);
+        options.AppShell.MinimizeMainWindow();
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.WindowToggleMaximize, (payload) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.WindowToggleMaximize);
+        return options.AppShell.ToggleMaximizeMainWindow();
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.WindowClose, (payload) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.WindowClose);
+        options.AppShell.CloseMainWindow();
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.WindowGetState, (payload) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.WindowGetState);
+        const state = options.AppShell.GetMainWindowState();
+        return {
+            IsMaximized: state.IsMaximized,
+            IsFullScreen: state.IsFullScreen,
+            Platform: state.Platform,
+        };
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.WindowOpenNew, async (payload) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.WindowOpenNew);
+        const win = await options.AppShell.OpenAdditionalWindow();
+        return win.Id;
     });
 
     handlers.set(DESKTOP_IPC_CHANNELS.WidgetPinDesktop, async (payload) => {
@@ -556,6 +588,7 @@ function parseNavigationState(payload: RuntimeValue): DesktopNavigationState {
         EntityName: expectOptionalString(source, 'EntityName', 'EntityName'),
         RecordKey: expectOptionalString(source, 'RecordKey', 'RecordKey'),
         ApprovalId: expectOptionalString(source, 'ApprovalId', 'ApprovalId'),
+        AppSlug: expectOptionalString(source, 'AppSlug', 'AppSlug'),
         VoiceSessionActive: expectOptionalBoolean(source, 'VoiceSessionActive', 'VoiceSessionActive'),
     };
 }

@@ -12572,25 +12572,166 @@ importers:
 
   packages/DesktopApp:
     dependencies:
+      '@angular/animations':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))
+      '@angular/cdk':
+        specifier: 21.2.14
+        version: 21.2.14(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(@angular/platform-browser@21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(rxjs@7.8.2)
+      '@angular/common':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2)
+      '@angular/compiler':
+        specifier: 21.2.22
+        version: 21.2.22
+      '@angular/core':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)
+      '@angular/forms':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(@angular/platform-browser@21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(rxjs@7.8.2)
+      '@angular/localize':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/compiler-cli@21.2.22(@angular/compiler@21.2.22)(typescript@5.9.3))(@angular/compiler@21.2.22)
+      '@angular/platform-browser':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))
+      '@angular/platform-browser-dynamic':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/compiler@21.2.22)(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(@angular/platform-browser@21.2.22(@angular/animations@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)))
+      '@fortawesome/fontawesome-free':
+        specifier: 6.7.2
+        version: 6.7.2
+      '@memberjunction/ai-agent-client':
+        specifier: 6.3.0-edge.5
+        version: link:../AI/AgentsClient
+      '@memberjunction/ai-core-plus':
+        specifier: 6.3.0-edge.5
+        version: link:../AI/CorePlus
+      '@memberjunction/ai-engine-base':
+        specifier: 6.3.0-edge.5
+        version: link:../AI/BaseAIEngine
+      '@memberjunction/ai-realtime-client':
+        specifier: 6.3.0-edge.5
+        version: link:../AI/RealtimeClient
+      '@memberjunction/ai-vectors-memory':
+        specifier: 6.3.0-edge.5
+        version: link:../AI/Vectors/Memory
+      '@memberjunction/conversations-runtime':
+        specifier: 6.3.0-edge.5
+        version: link:../ConversationsRuntime
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.5
+        version: link:../MJCore
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.5
+        version: link:../MJCoreEntities
+      '@memberjunction/dashboards-core':
+        specifier: 6.3.0-edge.5
+        version: link:../UI/dashboards-core
       '@memberjunction/global':
         specifier: 6.3.0-edge.5
         version: link:../MJGlobal
+      '@memberjunction/graphql-dataprovider':
+        specifier: 6.3.0-edge.5
+        version: link:../GraphQLDataProvider
       '@memberjunction/interactive-component-types':
         specifier: 6.3.0-edge.5
         version: link:../InteractiveComponents
+      '@memberjunction/livekit-room-core':
+        specifier: 6.3.0-edge.5
+        version: link:../LiveKitRoomCore
+      '@memberjunction/mj-livekit-core':
+        specifier: 6.3.0-edge.5
+        version: link:../MJLiveKitCore
+      '@memberjunction/ng-agent-client':
+        specifier: 6.3.0-edge.5
+        version: link:../Angular/Generic/agent-client
+      '@memberjunction/ng-artifacts':
+        specifier: 6.3.0-edge.5
+        version: link:../Angular/Generic/artifacts
+      '@memberjunction/ng-auth-services':
+        specifier: 6.3.0-edge.5
+        version: link:../Angular/Generic/auth-services
+      '@memberjunction/ng-base-types':
+        specifier: 6.3.0-edge.5
+        version: link:../Angular/Generic/base-types
+      '@memberjunction/ng-conversations':
+        specifier: 6.3.0-edge.5
+        version: link:../Angular/Generic/conversations
+      '@memberjunction/ng-dashboard-viewer':
+        specifier: 6.3.0-edge.5
+        version: link:../Angular/Generic/dashboard-viewer
+      '@memberjunction/ng-entity-viewer':
+        specifier: 6.3.0-edge.5
+        version: link:../Angular/Generic/entity-viewer
+      '@memberjunction/ng-explorer-core':
+        specifier: 6.3.0-edge.5
+        version: link:../Angular/Explorer/explorer-core
+      '@memberjunction/ng-mj-livekit-room':
+        specifier: 6.3.0-edge.5
+        version: link:../Angular/Generic/mj-livekit-room
+      '@memberjunction/ng-notifications':
+        specifier: 6.3.0-edge.5
+        version: link:../Angular/Generic/notifications
+      '@memberjunction/ng-shared-generic':
+        specifier: 6.3.0-edge.5
+        version: link:../Angular/Generic/shared
+      '@memberjunction/ng-ui-components':
+        specifier: 6.3.0-edge.5
+        version: link:../Angular/Generic/ui-components
       '@memberjunction/react-runtime':
         specifier: 6.3.0-edge.5
         version: link:../React/runtime
+      '@memberjunction/realtime-runtime':
+        specifier: 6.3.0-edge.5
+        version: link:../RealtimeRuntime
+      '@memberjunction/theme-engine':
+        specifier: 6.3.0-edge.5
+        version: link:../ThemeEngine
       '@memberjunction/ui-primitives-core':
         specifier: 6.3.0-edge.5
         version: link:../UI/primitives-core
+      '@memberjunction/viewing-core':
+        specifier: 6.3.0-edge.5
+        version: link:../UI/viewing-core
+      ag-grid-angular:
+        specifier: ^35.0.1
+        version: 35.0.1(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))
+      ag-grid-community:
+        specifier: ^35.0.1
+        version: 35.0.1
+      golden-layout:
+        specifier: ^2.6.0
+        version: 2.6.0
+      rxjs:
+        specifier: ^7.8.2
+        version: 7.8.2
+      tslib:
+        specifier: ^2.8.1
+        version: 2.8.1
+      zone.js:
+        specifier: ^0.16.0
+        version: 0.16.0
     devDependencies:
+      '@angular-devkit/build-angular':
+        specifier: 21.2.23
+        version: 21.2.23(1139b1f1ad04c64c163c3f402691d59d)
+      '@angular/cli':
+        specifier: 21.2.23
+        version: 21.2.23(@types/node@24.10.11)(chokidar@5.0.0)
+      '@angular/compiler-cli':
+        specifier: 21.2.22
+        version: 21.2.22(@angular/compiler@21.2.22)(typescript@5.9.3)
       '@types/node':
         specifier: 24.10.11
         version: 24.10.11
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
+      sass:
+        specifier: ^1.97.3
+        version: 1.97.3
       typescript:
         specifier: ~5.9.0
         version: 5.9.3

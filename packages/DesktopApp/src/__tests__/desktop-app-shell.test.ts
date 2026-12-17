@@ -15,6 +15,7 @@ import {
     SafeHasOwnProperty,
 } from '../renderer/desktop-shell-host.js';
 import {
+    FakeApplicationMenuHost,
     FakeAutoUpdaterHost,
     FakeBrowserWindowFactory,
     FakeElectronAppHost,
@@ -61,6 +62,7 @@ describe('DesktopAppShell orchestration, shortcuts, tear-offs & repository compl
         const safeStorage = new FakeSafeStorageHost(true);
         const autoUpdater = new FakeAutoUpdaterHost();
         const trayHost = new FakeTrayHost();
+        const menuHost = new FakeApplicationMenuHost();
         const notificationFactory = new FakeNotificationFactory();
         const shellExternal = new FakeShellExternalHost();
 
@@ -117,6 +119,7 @@ describe('DesktopAppShell orchestration, shortcuts, tear-offs & repository compl
             DeepLinkRouter: deepLinkRouter,
             TrayController: trayController,
             PinnedWidgetsManager: pinnedWidgetsManager,
+            MenuHost: menuHost,
         });
         shellRef = shell;
 
@@ -125,6 +128,14 @@ describe('DesktopAppShell orchestration, shortcuts, tear-offs & repository compl
         expect(shortcutManager.DisplayLabel).toBe('Option+Space');
         expect(shortcutManager.IsRegistered).toBe(true);
         expect(shell.MainWindow).toBeTruthy();
+        expect(menuHost.GetApplicationMenuLabels()).toEqual([
+            'MemberJunction',
+            'File',
+            'Edit',
+            'View',
+            'Window',
+            'Help',
+        ]);
 
         // Trigger Option+Space global shortcut -> creates & shows floating Quick Summon Chat + Voice window
         shortcutHost.Trigger('Alt+Space');
@@ -133,11 +144,17 @@ describe('DesktopAppShell orchestration, shortcuts, tear-offs & repository compl
         expect(shell.QuickSummonWindow?.IsVisible()).toBe(true);
         expect(shell.CurrentNavigation.VoiceSessionActive).toBe(true);
 
-        // Tear off a Card Grid Dashboard window (and verify duplicate tear-off focuses existing)
+        // Tear off a Card Grid Dashboard window (and verify duplicate tear-off focuses existing + hash route)
         const dashWin1 = await shell.TearOffDashboard('dash-revenue', { Title: 'Revenue Ops' });
         const dashWin2 = await shell.TearOffDashboard('dash-revenue');
         expect(dashWin1).toBe(dashWin2);
         expect(shell.OpenDashboardWindows.size).toBe(1);
+        expect((dashWin1 as { LoadedUrls?: string[] }).LoadedUrls?.[0]).toContain('#/tearoff/dashboard/dash-revenue');
+
+        // Deep link mj://app/northstar-ops routes cleanly
+        await deepLinkRouter.HandleIncomingUrl('mj://app/northstar-ops');
+        expect(shell.CurrentNavigation.Route).toBe('explorer');
+        expect(shell.CurrentNavigation.AppSlug).toBe('northstar-ops');
 
         // Route RecordOpenRequested from Pinned Widget -> focuses main shell on Explorer record
         await shell.OpenRecord({

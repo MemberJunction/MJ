@@ -12,10 +12,13 @@ import {
     BuildElectronHostAdapters,
     CreateElectronAutoUpdaterHost,
     CreateElectronIpcMainHost,
+    DEFAULT_DESKTOP_SHELL_URL,
+    DEFAULT_OFFLINE_SHELL_URL,
     DEFAULT_PREVIEW_SHELL_URL,
     IsExecutedAsElectronMainEntry,
     ParseDesktopLaunchArgs,
     ResolveDefaultPreloadScriptPath,
+    ResolveDefaultTrayIconPath,
     StartDesktopElectronApp,
     type RawElectronAutoUpdater,
     type RawElectronIpcMain,
@@ -540,7 +543,12 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
     });
 
     it('parses CLI flags, binds Electron*Host adapters, enforces ipcMain sender origin, and captures PNG smoke screenshot', async () => {
+        // Default launch loads the real bundled Angular renderer (app://mj-shell/index.html)
         expect(ParseDesktopLaunchArgs([])).toEqual({
+            PreviewMode: false,
+            TargetUrl: DEFAULT_DESKTOP_SHELL_URL,
+        });
+        expect(ParseDesktopLaunchArgs(['--preview'])).toEqual({
             PreviewMode: true,
             TargetUrl: DEFAULT_PREVIEW_SHELL_URL,
         });
@@ -549,6 +557,14 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
             TargetUrl: 'https://explorer.memberjunction.org/',
         });
         expect(() => ParseDesktopLaunchArgs(['--url=javascript:alert(1)'])).toThrow(DesktopSecurityError);
+
+        // Verify real generated PNG tray icon assets exist for macOS template + Windows/Linux
+        const macTrayPath = ResolveDefaultTrayIconPath('darwin');
+        const winTrayPath = ResolveDefaultTrayIconPath('win32');
+        expect(existsSync(macTrayPath)).toBe(true);
+        expect(existsSync(winTrayPath)).toBe(true);
+        expect(readFileSync(macTrayPath).subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+        expect(readFileSync(winTrayPath).subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
 
         const tmpDir = mkdtempSync(join(tmpdir(), 'mj-desktop-e2e-'));
         tempDirs.push(tmpDir);
@@ -732,6 +748,11 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         expect(jsResp.status).toBe(200);
         expect(jsResp.headers.get('Content-Type')).toContain('javascript');
         expect(jsResp.headers.get('X-MJ-SRI-Verified')).toMatch(/^sha384-/);
+
+        const offlineResp = await appHandler!(new Request(DEFAULT_OFFLINE_SHELL_URL));
+        expect(offlineResp.status).toBe(200);
+        expect(offlineResp.headers.get('Content-Type')).toContain('text/html');
+        expect(offlineResp.headers.get('Content-Security-Policy')).toBe(DEFAULT_SHELL_CONTENT_SECURITY_POLICY);
 
         // Verify --url dev origin propagates unified allowlist into webPreferences.additionalArguments and ipcMain
         capturedWindowOptions.length = 0;

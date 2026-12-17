@@ -23,6 +23,7 @@ import type {
     DesktopPlatform,
     DisplayBounds,
     ElectronAppHost,
+    ElectronApplicationMenuHost,
     ElectronBrowserWindow,
     ElectronBrowserWindowFactory,
     ElectronGlobalShortcutHost,
@@ -31,6 +32,7 @@ import type {
     ElectronTitleBarStyle,
 } from '../contracts/electron-host.js';
 import { BuildPreloadWebPreferences } from '../preload/desktop-preload-bridge.js';
+import { InstallDesktopApplicationMenu } from './desktop-menu.js';
 import type { LocalAssetProtocolHandler } from './local-asset-protocol.js';
 import type { DesktopDeepLinkRouter, DesktopNotificationManager, ParsedMjDeepLink } from './notifications-and-deeplinks.js';
 import type { DesktopTrayController, PinnedDesktopWidgetsManager } from './tray-and-pinned-widgets.js';
@@ -55,6 +57,7 @@ export interface DesktopNavigationState {
     EntityName?: string;
     RecordKey?: string;
     ApprovalId?: string;
+    AppSlug?: string;
     VoiceSessionActive?: boolean;
 }
 
@@ -131,11 +134,13 @@ export interface DesktopAppShellOptions {
     readonly DeepLinkRouter?: DesktopDeepLinkRouter;
     readonly TrayController?: DesktopTrayController;
     readonly PinnedWidgetsManager?: PinnedDesktopWidgetsManager;
+    readonly MenuHost?: ElectronApplicationMenuHost;
     readonly PreloadScriptPath?: string;
     readonly MainShellUrl?: string;
     readonly QuickSummonUrl?: string;
     readonly OnNavigationChanged?: (state: DesktopNavigationState) => void;
     readonly OnRecordOpened?: (request: WidgetOpenRecordRequest) => void;
+    readonly OnOpenExternalUrl?: (url: string) => Promise<boolean> | void;
 }
 
 /**
@@ -152,6 +157,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     private readonly quickSummonUrl: string;
     private readonly onNavigationChanged?: (state: DesktopNavigationState) => void;
     private readonly onRecordOpened?: (request: WidgetOpenRecordRequest) => void;
+    private readonly onOpenExternalUrl?: (url: string) => Promise<boolean> | void;
 
     private readonly authAdapter?: KeychainAuthAdapter;
     private readonly updateAdapter?: ElectronUpdateHostAdapter;
@@ -160,10 +166,12 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     private readonly deepLinkRouter?: DesktopDeepLinkRouter;
     private readonly trayController?: DesktopTrayController;
     private readonly pinnedWidgetsManager?: PinnedDesktopWidgetsManager;
+    private readonly menuHost?: ElectronApplicationMenuHost;
 
     private mainWindow: ElectronBrowserWindow | null = null;
     private quickSummonWindow: ElectronBrowserWindow | null = null;
     private readonly tornOffDashboards = new Map<string, ElectronBrowserWindow>();
+    private readonly secondaryWindows = new Set<ElectronBrowserWindow>();
     private readonly appUnsubscribers: Array<() => void> = [];
 
     private navigationState: DesktopNavigationState = { Route: 'chat' };
@@ -182,11 +190,13 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         this.deepLinkRouter = options.DeepLinkRouter;
         this.trayController = options.TrayController;
         this.pinnedWidgetsManager = options.PinnedWidgetsManager;
+        this.menuHost = options.MenuHost;
         this.preloadScriptPath = options.PreloadScriptPath;
         this.mainShellUrl = options.MainShellUrl ?? 'app://mj-shell/index.html';
         this.quickSummonUrl = options.QuickSummonUrl ?? 'app://mj-shell/quick-summon.html';
         this.onNavigationChanged = options.OnNavigationChanged;
         this.onRecordOpened = options.OnRecordOpened;
+        this.onOpenExternalUrl = options.OnOpenExternalUrl;
     }
 
     /** Returns the current main-window navigation state (`chat`, `dashboards`, or `explorer`). */
@@ -238,6 +248,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         this.shortcutManager?.Register();
         this.deepLinkRouter?.Register();
         this.trayController?.Initialize();
+        this.installNativeApplicationMenu();
         await this.pinnedWidgetsManager?.RestorePinnedWidgets();
 
         if (this.authAdapter) {
@@ -260,8 +271,8 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         const x = bounds?.X ?? Math.round(primaryWorkArea.X + (primaryWorkArea.Width - width) / 2);
         const y = bounds?.Y ?? Math.round(primaryWorkArea.Y + (primaryWorkArea.Height - height) / 2);
 
-        const titleBarStyle: ElectronTitleBarStyle =
-            this.appHost.GetPlatform() === 'darwin' ? 'hiddenInset' : 'hidden';
+        const isMac = this.appHost.GetPlatform() === 'darwin';
+        const titleBarStyle: ElectronTitleBarStyle = isMac ? 'hiddenInset' : 'hidden';
 
         const win = this.windowFactory.CreateWindow({
             Title: 'MemberJunction',
@@ -273,6 +284,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             MinHeight: DEFAULT_MAIN_WINDOW_MIN_HEIGHT,
             Frame: false,
             TitleBarStyle: titleBarStyle,
+            ...(isMac ? { TrafficLightPosition: { X: 14, Y: 12 } } : {}),
             Show: true,
             WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
         });
@@ -334,8 +346,73 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     public async NavigateMain(nextState: DesktopNavigationState): Promise<void> {
         const win = await this.EnsureMainWindow();
         this.navigationState = { ...nextState };
-        win.Send('mj:shell:navigate', serializeNavigationState(this.navigationState));
+        const serialized = serializeNavigationState(this.navigationState);
+        win.Send('mj:shell:navigate', serialized);
+        win.Send('mj:shell:navigate-event', serialized);
         this.onNavigationChanged?.(this.CurrentNavigation);
+    }
+
+    /** Spawns an additional independent MemberJunction Desktop workspace window (`Cmd/Ctrl+N`). */
+    public async OpenAdditionalWindow(): Promise<ElectronBrowserWindow> {
+        const primary = this.screenHost.GetPrimaryDisplay().WorkArea;
+        const offset = (this.secondaryWindows.size + 1) * 28;
+        const isMac = this.appHost.GetPlatform() === 'darwin';
+        const win = this.windowFactory.CreateWindow({
+            Title: 'MemberJunction',
+            Width: DEFAULT_MAIN_WINDOW_WIDTH,
+            Height: DEFAULT_MAIN_WINDOW_HEIGHT,
+            X: Math.round(primary.X + (primary.Width - DEFAULT_MAIN_WINDOW_WIDTH) / 2 + offset),
+            Y: Math.round(primary.Y + (primary.Height - DEFAULT_MAIN_WINDOW_HEIGHT) / 2 + offset),
+            MinWidth: DEFAULT_MAIN_WINDOW_MIN_WIDTH,
+            MinHeight: DEFAULT_MAIN_WINDOW_MIN_HEIGHT,
+            Frame: false,
+            TitleBarStyle: isMac ? 'hiddenInset' : 'hidden',
+            ...(isMac ? { TrafficLightPosition: { X: 14, Y: 12 } } : {}),
+            Show: true,
+            WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
+        });
+        win.On('closed', () => {
+            this.secondaryWindows.delete(win);
+        });
+        await win.LoadURL(this.mainShellUrl);
+        win.Show();
+        win.Focus();
+        this.secondaryWindows.add(win);
+        return win;
+    }
+
+    /** Minimizes the primary desktop window (used by Windows/Linux custom chrome controls). */
+    public MinimizeMainWindow(): void {
+        this.MainWindow?.Minimize?.();
+    }
+
+    /** Toggles maximize/restore on the primary desktop window and returns the resulting state. */
+    public ToggleMaximizeMainWindow(): boolean {
+        const win = this.MainWindow;
+        if (!win) {
+            return false;
+        }
+        if (win.IsMaximized?.()) {
+            win.Unmaximize?.();
+            return false;
+        }
+        win.Maximize?.();
+        return true;
+    }
+
+    /** Closes the primary desktop window. */
+    public CloseMainWindow(): void {
+        this.MainWindow?.Close();
+    }
+
+    /** Returns the current maximize/fullscreen/platform state of the primary desktop window. */
+    public GetMainWindowState(): { IsMaximized: boolean; IsFullScreen: boolean; Platform: DesktopPlatform } {
+        const win = this.MainWindow;
+        return {
+            IsMaximized: win?.IsMaximized?.() ?? false,
+            IsFullScreen: win?.IsFullScreen?.() ?? false,
+            Platform: this.appHost.GetPlatform(),
+        };
     }
 
     /**
@@ -363,6 +440,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         const x = options.Bounds?.X ?? Math.round(primary.X + (primary.Width - width) / 2);
         const y = options.Bounds?.Y ?? Math.round(primary.Y + (primary.Height - height) / 2);
 
+        const isMac = this.appHost.GetPlatform() === 'darwin';
         const win = this.windowFactory.CreateWindow({
             Title: options.Title ?? `Dashboard · ${trimmedId}`,
             Width: width,
@@ -370,14 +448,15 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             X: x,
             Y: y,
             Frame: false,
-            TitleBarStyle: this.appHost.GetPlatform() === 'darwin' ? 'hiddenInset' : 'hidden',
+            TitleBarStyle: isMac ? 'hiddenInset' : 'hidden',
+            ...(isMac ? { TrafficLightPosition: { X: 14, Y: 12 } } : {}),
             Show: true,
             WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
         });
         win.On('closed', () => {
             this.tornOffDashboards.delete(trimmedId);
         });
-        await win.LoadURL(`${this.mainShellUrl}?surface=dashboard&dashboardId=${encodeURIComponent(trimmedId)}&tearOff=true`);
+        await win.LoadURL(`${this.mainShellUrl}#/tearoff/dashboard/${encodeURIComponent(trimmedId)}`);
         win.Show();
         win.Focus();
         this.tornOffDashboards.set(trimmedId, win);
@@ -415,6 +494,12 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
                 await this.OpenRecord({
                     entityName: link.EntityName,
                     primaryKey: [{ fieldName: 'ID', value: link.RecordId }],
+                });
+                return;
+            case 'app':
+                await this.NavigateMain({
+                    Route: 'explorer',
+                    AppSlug: link.AppSlug,
                 });
                 return;
             case 'approval':
@@ -519,6 +604,12 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             }
         }
         this.tornOffDashboards.clear();
+        for (const win of this.secondaryWindows) {
+            if (!win.IsDestroyed()) {
+                win.Destroy();
+            }
+        }
+        this.secondaryWindows.clear();
         if (this.quickSummonWindow && !this.quickSummonWindow.IsDestroyed()) {
             this.quickSummonWindow.Destroy();
         }
@@ -529,6 +620,34 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         this.mainWindow = null;
         this.notificationManager?.ClearBadgeCount();
         this.initialized = false;
+    }
+
+    private installNativeApplicationMenu(): void {
+        if (!this.menuHost) {
+            return;
+        }
+        InstallDesktopApplicationMenu(this.menuHost, {
+            Platform: this.appHost.GetPlatform(),
+            OnNewWindow: () => {
+                void this.OpenAdditionalWindow();
+            },
+            OnQuickSummon: () => {
+                void this.ToggleQuickSummon(true);
+            },
+            OnNavigateRoute: (route) => {
+                void this.NavigateMain({ Route: route });
+            },
+            OnTearOffActiveDashboard: () => {
+                const targetId = this.navigationState.DashboardId ?? 'home';
+                void this.TearOffDashboard(targetId);
+            },
+            OnCheckForUpdates: () => {
+                void this.updateAdapter?.CheckForUpdates();
+            },
+            OnOpenDocs: () => {
+                void this.onOpenExternalUrl?.('https://docs.memberjunction.org');
+            },
+        });
     }
 }
 
@@ -548,6 +667,9 @@ function serializeNavigationState(state: DesktopNavigationState): JsonObject {
     }
     if (state.ApprovalId !== undefined) {
         obj.ApprovalId = state.ApprovalId;
+    }
+    if (state.AppSlug !== undefined) {
+        obj.AppSlug = state.AppSlug;
     }
     if (state.VoiceSessionActive !== undefined) {
         obj.VoiceSessionActive = state.VoiceSessionActive;
