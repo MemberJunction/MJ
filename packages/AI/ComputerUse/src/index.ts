@@ -22,6 +22,8 @@ export * from './browser/HeadlessBrowserEngine.js';
 export * from './browser/NavigationGuard.js';
 export * from './browser/selector-resolution.js';
 export * from './browser/connect-endpoint.js';
+export * from './desktop/DesktopControlBackend.js';
+export * from './desktop/DesktopControlBrowserAdapter.js';
 export {
     ELEMENTATPOINTPROBE,
     INTERACTIVITYPROBE,

@@ -227,6 +227,7 @@ async function probeBridgeInPage(page) {
         const winState = await bridge.Shell.GetWindowState();
         const allPerms = await bridge.Media.GetAllPermissions();
         const companionState = await bridge.Companion.GetState();
+        const controlState = await bridge.Control.GetState();
         return {
             origin: window.location.origin,
             href: window.location.href,
@@ -239,6 +240,7 @@ async function probeBridgeInPage(page) {
             shellFrozen: Object.isFrozen(bridge.Shell),
             mediaFrozen: Object.isFrozen(bridge.Media),
             companionFrozen: Object.isFrozen(bridge.Companion),
+            controlFrozen: Object.isFrozen(bridge.Control),
             channelsFrozen: Object.isFrozen(bridge.AllowedChannels),
             bridgeVersion: bridge.BridgeVersion,
             platform: bridge.Platform,
@@ -251,6 +253,7 @@ async function probeBridgeInPage(page) {
             ipcWindowPlatform: winState?.Platform ?? null,
             ipcMediaPermissions: allPerms,
             ipcCompanionHasMiniBar: typeof companionState?.MiniBar === 'object' && companionState.MiniBar !== null,
+            ipcControlDefaultOff: controlState?.OverlayState === 'off' && controlState?.ActiveLease === null,
         };
     });
 }
@@ -271,6 +274,7 @@ function assertBridgeProbe(probe, expectedOrigin, scenarioName) {
         ['shellFrozen', probe.shellFrozen],
         ['mediaFrozen', probe.mediaFrozen],
         ['companionFrozen', probe.companionFrozen],
+        ['controlFrozen', probe.controlFrozen],
         ['channelsFrozen', probe.channelsFrozen],
     ];
     for (const [name, passed] of frozenChecks) {
@@ -311,6 +315,10 @@ async function runVerification() {
     const trayPopoverPath = resolve(screenshotsDir, '1c-tray-popover.png');
     const miniBarPath = resolve(screenshotsDir, '1c-realtime-minibar.png');
     const screenPickerPath = resolve(screenshotsDir, '1c-screen-picker.png');
+    const controlConsentModalPath = resolve(screenshotsDir, '1d-control-consent-modal.png');
+    const controlHudActivePath = resolve(screenshotsDir, '1d-control-hud-active.png');
+    const controlHudPausedPath = resolve(screenshotsDir, '1d-control-hud-paused.png');
+    const controlBorderPath = resolve(screenshotsDir, '1d-control-border-overlay.png');
 
     // Scenario 1: Default real bundled Angular 21 renderer (app://mj-shell/index.html)
     const angularAppReport = await launchAndInspectElectron({
@@ -549,6 +557,85 @@ async function runVerification() {
             assertBridgeProbe(widgetProbe, 'app://mj-shell', 'pinned-widget');
             await page.evaluate(() => window.mjDesktopBridge.Shell.UnpinDesktopWidget('ops-kpi'));
 
+            // Slice 1D: Real Opt-In Agent Desktop Control Consent Modal, Border Overlay & Pause/Stop HUD
+            await page.evaluate(() =>
+                window.mjDesktopBridge.Control.RequestLease({
+                    RequestId: 'e2e-ctrl-1',
+                    SessionId: 'northstar-support-session',
+                    RequesterName: 'Northstar Ops Assistant',
+                    RequesterKind: 'agent',
+                    RequestedLevel: 'ActWithApproval',
+                    RequestedDurationMs: 5 * 60 * 1000,
+                    Reason: 'Assist Alex Rivera with configuring Acme Member Hub renewal settings.',
+                })
+            );
+            await page.waitForSelector('[data-testid="desktop-control-consent-modal"]', { timeout: LAUNCH_TIMEOUT_MS });
+            await page.waitForTimeout(300);
+            await page.screenshot({ path: controlConsentModalPath, animations: 'disabled' });
+
+            // Approve lease via real Allow button -> spawns real Border Overlay + Floating Pause/Stop HUD windows
+            const spawnedControlWindows = [];
+            const onControlWindow = (win) => {
+                spawnedControlWindows.push(win);
+            };
+            electronApp.on('window', onControlWindow);
+            await page.click('[data-testid="control-consent-allow-btn"]');
+
+            const waitForControlSurface = async (urlSuffix) => {
+                const deadline = Date.now() + LAUNCH_TIMEOUT_MS;
+                while (Date.now() < deadline) {
+                    const match = spawnedControlWindows.find((w) => w.url().includes(urlSuffix));
+                    if (match) {
+                        return match;
+                    }
+                    await page.waitForTimeout(100);
+                }
+                throw new Error(`[desktop-control] Timed out waiting for real Electron window "${urlSuffix}"`);
+            };
+
+            const borderPage = await waitForControlSurface('control-border.html');
+            const hudPage = await waitForControlSurface('control-hud.html');
+            electronApp.off('window', onControlWindow);
+
+            attachWindowCollectors(borderPage, 'control-border');
+            attachWindowCollectors(hudPage, 'control-hud');
+            await borderPage.waitForLoadState('load', { timeout: LAUNCH_TIMEOUT_MS });
+            await borderPage.waitForSelector('[data-testid="desktop-control-border-overlay"]', { timeout: LAUNCH_TIMEOUT_MS });
+            await hudPage.waitForLoadState('load', { timeout: LAUNCH_TIMEOUT_MS });
+            await hudPage.waitForSelector('[data-testid="desktop-control-hud"]', { timeout: LAUNCH_TIMEOUT_MS });
+            await hudPage.waitForTimeout(350);
+
+            const hudProbe = await probeBridgeInPage(hudPage);
+            assertBridgeProbe(hudProbe, 'app://mj-shell', 'control-hud');
+            const borderOverlayAttr = await borderPage.getAttribute('[data-testid="desktop-control-border-overlay"]', 'data-overlay-state');
+            if (borderOverlayAttr !== 'controlling') {
+                throw new Error(`[control-border] Expected data-overlay-state="controlling", got "${borderOverlayAttr}"`);
+            }
+            await borderPage.screenshot({ path: controlBorderPath, animations: 'disabled' });
+            await hudPage.screenshot({ path: controlHudActivePath, animations: 'disabled' });
+
+            // Pause via real HUD Pause button -> verify amber paused state & capture screenshot
+            await hudPage.click('[data-testid="control-hud-pause-btn"]');
+            await hudPage.waitForSelector('[data-testid="control-hud-resume-btn"]', { timeout: 10_000 });
+            await hudPage.waitForTimeout(250);
+            const pausedBorderAttr = await borderPage.getAttribute('[data-testid="desktop-control-border-overlay"]', 'data-overlay-state');
+            if (pausedBorderAttr !== 'paused') {
+                throw new Error(`[control-border] Expected data-overlay-state="paused", got "${pausedBorderAttr}"`);
+            }
+            await hudPage.screenshot({ path: controlHudPausedPath, animations: 'disabled' });
+
+            // Stop Now via real HUD Stop button -> verify lease revoked & audit log populated
+            await hudPage.click('[data-testid="control-hud-stop-btn"]');
+            await page.waitForTimeout(250);
+            const postStopState = await page.evaluate(() => window.mjDesktopBridge.Control.GetState());
+            const controlAuditLog = await page.evaluate(() => window.mjDesktopBridge.Control.GetAuditLog());
+            if (postStopState?.ActiveLease !== null || postStopState?.OverlayState !== 'off') {
+                throw new Error(`[desktop-control] Expected ActiveLease=null & OverlayState="off" after Stop Now, got ${JSON.stringify(postStopState)}`);
+            }
+            if (!Array.isArray(controlAuditLog) || controlAuditLog.length < 3) {
+                throw new Error(`[desktop-control] Expected >= 3 audit entries after Request/Approve/Pause/Stop, got ${JSON.stringify(controlAuditLog)}`);
+            }
+
             if (companionDiagnostics.length > 0) {
                 throw new Error(`Companion window errors/CSP warnings detected:\n${companionDiagnostics.join('\n')}`);
             }
@@ -570,6 +657,10 @@ async function runVerification() {
                     widgetUrl: widgetPage.url(),
                     captureSourceCount: Array.isArray(captureSources) ? captureSources.length : 0,
                     screenPickerVerified,
+                    controlConsentVerified: true,
+                    controlBorderUrl: borderPage.url(),
+                    controlHudUrl: hudPage.url(),
+                    controlAuditCount: controlAuditLog.length,
                 },
                 screenshots: {
                     bootLightPath,
@@ -579,6 +670,10 @@ async function runVerification() {
                     quickSummonPath,
                     trayPopoverPath,
                     miniBarPath,
+                    controlConsentModalPath,
+                    controlHudActivePath,
+                    controlHudPausedPath,
+                    controlBorderPath,
                     ...(screenPickerVerified ? { screenPickerPath } : {}),
                 },
             };

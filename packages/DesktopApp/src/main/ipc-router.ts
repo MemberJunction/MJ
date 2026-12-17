@@ -9,6 +9,14 @@
  */
 
 import {
+    SupportPermissionLadder,
+    type ControlAuditLogEntry,
+    type ControlLease,
+    type ControlLeaseRequest,
+    type ControlLeaseTransitionReason,
+    type SupportPermissionLevel,
+} from '@memberjunction/ai-control-security-core';
+import {
     IsJsonObject,
     IsNonEmptyString,
     IsPlainObject,
@@ -47,6 +55,13 @@ import {
     ValidateIpcChannel,
     type DesktopIpcChannel,
 } from '../preload/desktop-preload-bridge.js';
+import {
+    SerializeControlAuditEntry,
+    SerializeControlLease,
+    SerializeDesktopControlState,
+    type DesktopControlHostManager,
+} from '../control/desktop-control-host-manager.js';
+import type { DesktopControlStateSnapshot } from '../control/desktop-control-contracts.js';
 import type { DesktopAppShell, DesktopNavigationState, QuickSummonSubmitPayload, TearOffDashboardOptions } from './desktop-app-shell.js';
 import {
     SerializeCompanionSummaryState,
@@ -139,6 +154,16 @@ export const DESKTOP_INVOKE_IPC_CHANNELS: readonly DesktopIpcChannel[] = Object.
     DESKTOP_IPC_CHANNELS.CompanionUpdateMiniBarState,
     DESKTOP_IPC_CHANNELS.CompanionMiniBarAction,
     DESKTOP_IPC_CHANNELS.CompanionQuitApp,
+    DESKTOP_IPC_CHANNELS.ControlGetState,
+    DESKTOP_IPC_CHANNELS.ControlRequestLease,
+    DESKTOP_IPC_CHANNELS.ControlRespondConsent,
+    DESKTOP_IPC_CHANNELS.ControlPause,
+    DESKTOP_IPC_CHANNELS.ControlResume,
+    DESKTOP_IPC_CHANNELS.ControlStop,
+    DESKTOP_IPC_CHANNELS.ControlCheckAccessibility,
+    DESKTOP_IPC_CHANNELS.ControlRequestAccessibility,
+    DESKTOP_IPC_CHANNELS.ControlGetAuditLog,
+    DESKTOP_IPC_CHANNELS.ControlSetScreenShareState,
 ]);
 
 /** Allowlisted main-to-renderer event push channels emitted to trusted desktop windows. */
@@ -155,6 +180,9 @@ export const DESKTOP_EVENT_IPC_CHANNELS: readonly DesktopIpcChannel[] = Object.f
     DESKTOP_IPC_CHANNELS.CompanionMiniBarActionEvent,
     DESKTOP_IPC_CHANNELS.CompanionQuickSummonEvent,
     DESKTOP_IPC_CHANNELS.CompanionStateChanged,
+    DESKTOP_IPC_CHANNELS.ControlStateChanged,
+    DESKTOP_IPC_CHANNELS.ControlConsentRequested,
+    DESKTOP_IPC_CHANNELS.ControlAuditEntryEmitted,
 ]);
 
 const INVOKE_CHANNEL_SET: ReadonlySet<string> = new Set(DESKTOP_INVOKE_IPC_CHANNELS);
@@ -171,6 +199,7 @@ export interface DesktopIpcRouterOptions {
     readonly PinnedWidgetsManager: PinnedDesktopWidgetsManager;
     readonly MiniBarController?: DesktopRealtimeMiniBarController;
     readonly MediaPermissionsManager?: DesktopMediaPermissionsManager;
+    readonly ControlManager?: DesktopControlHostManager;
     readonly NotetakerController?: DesktopNotetakerController;
     readonly OnWidgetIntent?: (intentName: string, payload: JsonObject) => Promise<JsonValue | void> | JsonValue | void;
     readonly BroadcastToWindows?: (channel: DesktopIpcChannel, payload: JsonValue) => void;
@@ -197,6 +226,9 @@ export interface DesktopIpcRouterHandle {
     EmitMiniBarStateChanged(state: RealtimeMiniBarState): void;
     EmitMiniBarAction(action: RealtimeMiniBarActionType): void;
     EmitCompanionStateChanged(summary: DesktopCompanionSummaryState): void;
+    EmitControlStateChanged(snapshot: DesktopControlStateSnapshot): void;
+    EmitControlConsentRequested(lease: ControlLease): void;
+    EmitControlAuditEntry(entry: ControlAuditLogEntry): void;
     Dispose(): void;
 }
 
@@ -319,6 +351,33 @@ export function RegisterDesktopIpcHandlers(options: DesktopIpcRouterOptions): De
         }
     };
 
+    const emitControlStateChanged = (snapshot: DesktopControlStateSnapshot): void => {
+        if (!disposed) {
+            broadcast(DESKTOP_IPC_CHANNELS.ControlStateChanged, SerializeDesktopControlState(snapshot));
+        }
+    };
+
+    const emitControlConsentRequested = (lease: ControlLease): void => {
+        if (disposed) {
+            return;
+        }
+        const payload = SerializeControlLease(lease);
+        const mainWin = options.AppShell.MainWindow;
+        if (mainWin && !mainWin.IsDestroyed()) {
+            mainWin.Show();
+            mainWin.Focus();
+            mainWin.Send(DESKTOP_IPC_CHANNELS.ControlConsentRequested, payload);
+            return;
+        }
+        broadcast(DESKTOP_IPC_CHANNELS.ControlConsentRequested, payload);
+    };
+
+    const emitControlAuditEntry = (entry: ControlAuditLogEntry): void => {
+        if (!disposed) {
+            broadcast(DESKTOP_IPC_CHANNELS.ControlAuditEntryEmitted, SerializeControlAuditEntry(entry));
+        }
+    };
+
     const unsubUpdate = options.UpdateAdapter.Subscribe(emitUpdateSnapshot);
 
     return {
@@ -354,6 +413,9 @@ export function RegisterDesktopIpcHandlers(options: DesktopIpcRouterOptions): De
         EmitMiniBarStateChanged: emitMiniBarStateChanged,
         EmitMiniBarAction: emitMiniBarAction,
         EmitCompanionStateChanged: emitCompanionStateChanged,
+        EmitControlStateChanged: emitControlStateChanged,
+        EmitControlConsentRequested: emitControlConsentRequested,
+        EmitControlAuditEntry: emitControlAuditEntry,
         Dispose: (): void => {
             if (disposed) {
                 return;
@@ -510,6 +572,7 @@ function buildInvokeHandlerMap(options: DesktopIpcRouterOptions): Map<DesktopIpc
 
     registerMediaIpcHandlers(handlers, options);
     registerCompanionIpcHandlers(handlers, options);
+    registerControlIpcHandlers(handlers, options);
 
     return handlers;
 }
@@ -650,6 +713,100 @@ function registerCompanionIpcHandlers(
     handlers.set(DESKTOP_IPC_CHANNELS.CompanionQuitApp, (payload) => {
         assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.CompanionQuitApp);
         options.AppShell.QuitApp();
+    });
+}
+
+function registerControlIpcHandlers(
+    handlers: Map<DesktopIpcChannel, DesktopIpcInvokeHandler>,
+    options: DesktopIpcRouterOptions
+): void {
+    handlers.set(DESKTOP_IPC_CHANNELS.ControlGetState, (payload) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.ControlGetState);
+        if (!options.ControlManager) {
+            return {
+                Platform: 'linux',
+                OverlayState: 'off',
+                AccessibilityGranted: false,
+                KillSwitchAccelerator: 'CommandOrControl+Alt+Escape',
+                ScreenShareActive: false,
+                MdmDesktopControlPermitted: false,
+                MdmPermissionCeiling: 'Disabled',
+                MdmMaxLeaseDurationMs: null,
+                PendingLease: null,
+                ActiveLease: null,
+                RemainingMs: 0,
+                PendingAuditCount: 0,
+            };
+        }
+        return SerializeDesktopControlState(options.ControlManager.GetStateSnapshot());
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.ControlRequestLease, async (payload) => {
+        if (!options.ControlManager) {
+            throw new DesktopSecurityError('DesktopControlHostManager is not configured on this desktop shell.');
+        }
+        const request = parseControlLeaseRequestPayload(payload);
+        const lease = await options.ControlManager.RequestControlLease(request);
+        return SerializeControlLease(lease);
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.ControlRespondConsent, async (payload) => {
+        if (!options.ControlManager) {
+            throw new DesktopSecurityError('DesktopControlHostManager is not configured on this desktop shell.');
+        }
+        const parsed = parseControlConsentResponsePayload(payload);
+        const result = await options.ControlManager.RespondToConsentRequest(parsed.RequestId, parsed.Approved, {
+            ...(parsed.ApprovedLevel ? { ApprovedLevel: parsed.ApprovedLevel } : {}),
+            ...(parsed.DurationMs !== undefined ? { DurationMs: parsed.DurationMs } : {}),
+        });
+        return result ? SerializeControlLease(result) : null;
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.ControlPause, async (payload) => {
+        if (!options.ControlManager) {
+            throw new DesktopSecurityError('DesktopControlHostManager is not configured on this desktop shell.');
+        }
+        const reason = parseOptionalControlTransitionReason(payload, 'user-paused');
+        const snap = await options.ControlManager.PauseControl(reason);
+        return SerializeDesktopControlState(snap);
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.ControlResume, async (payload) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.ControlResume);
+        if (!options.ControlManager) {
+            throw new DesktopSecurityError('DesktopControlHostManager is not configured on this desktop shell.');
+        }
+        const snap = await options.ControlManager.ResumeControl();
+        return SerializeDesktopControlState(snap);
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.ControlStop, async (payload) => {
+        if (!options.ControlManager) {
+            throw new DesktopSecurityError('DesktopControlHostManager is not configured on this desktop shell.');
+        }
+        const reason = parseOptionalControlTransitionReason(payload, 'user-stop');
+        const snap = await options.ControlManager.EmergencyStop(reason);
+        return SerializeDesktopControlState(snap);
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.ControlCheckAccessibility, async (payload) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.ControlCheckAccessibility);
+        return options.ControlManager ? options.ControlManager.CheckAccessibilityPermission() : false;
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.ControlRequestAccessibility, async (payload) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.ControlRequestAccessibility);
+        return options.ControlManager ? options.ControlManager.RequestAccessibilityPermission() : false;
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.ControlGetAuditLog, (payload) => {
+        assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.ControlGetAuditLog);
+        if (!options.ControlManager) {
+            return [];
+        }
+        return options.ControlManager.GetAuditLog().map(SerializeControlAuditEntry);
+    });
+    handlers.set(DESKTOP_IPC_CHANNELS.ControlSetScreenShareState, async (payload) => {
+        if (!options.ControlManager) {
+            throw new DesktopSecurityError('DesktopControlHostManager is not configured on this desktop shell.');
+        }
+        if (!IsPlainObject(payload) || typeof Reflect.get(payload, 'Active') !== 'boolean') {
+            throw new DesktopSecurityError('Invalid IPC payload: ControlSetScreenShareState requires boolean "Active".');
+        }
+        const snap = await options.ControlManager.SetScreenShareActive(Boolean(Reflect.get(payload, 'Active')));
+        return SerializeDesktopControlState(snap);
     });
 }
 
@@ -1455,4 +1612,88 @@ function parseCompanionRecentItems(raw: RuntimeValue, label: string): CompanionR
 /** Ensures every JSON array field helper remains strongly typed if needed by callers. */
 export function EnsureJsonArray(values: readonly JsonValue[]): JsonArray {
     return [...values];
+}
+
+function parseControlLeaseRequestPayload(payload: RuntimeValue): ControlLeaseRequest {
+    if (!IsPlainObject(payload)) {
+        throw new DesktopSecurityError('Invalid IPC payload: ControlRequestLease requires an object.');
+    }
+    const requestId = expectNonEmptyString(Reflect.get(payload, 'RequestId'), 'RequestId');
+    const sessionId = expectNonEmptyString(Reflect.get(payload, 'SessionId'), 'SessionId');
+    const requesterName = expectNonEmptyString(Reflect.get(payload, 'RequesterName'), 'RequesterName');
+    const requesterId = expectOptionalString(payload, 'RequesterId', 'RequesterId');
+    const kindRaw = Reflect.get(payload, 'RequesterKind');
+    const requesterKind: 'agent' | 'operator' = kindRaw === 'operator' ? 'operator' : 'agent';
+    const levelRaw = Reflect.get(payload, 'RequestedLevel');
+    if (!SupportPermissionLadder.IsValidLevel(levelRaw)) {
+        throw new DesktopSecurityError('Invalid IPC payload: "RequestedLevel" must be a valid SupportPermissionLevel.');
+    }
+    const durationRaw = Reflect.get(payload, 'RequestedDurationMs');
+    const requestedDurationMs =
+        typeof durationRaw === 'number' && Number.isFinite(durationRaw) && durationRaw > 0 ? durationRaw : undefined;
+    const reason = expectOptionalString(payload, 'Reason', 'Reason');
+    return {
+        RequestId: requestId,
+        SessionId: sessionId,
+        RequesterName: requesterName,
+        ...(requesterId ? { RequesterId: requesterId } : {}),
+        RequesterKind: requesterKind,
+        RequestedLevel: levelRaw,
+        ...(requestedDurationMs !== undefined ? { RequestedDurationMs: requestedDurationMs } : {}),
+        ...(reason ? { Reason: reason } : {}),
+    };
+}
+
+function parseControlConsentResponsePayload(payload: RuntimeValue): {
+    readonly RequestId: string;
+    readonly Approved: boolean;
+    readonly ApprovedLevel?: SupportPermissionLevel;
+    readonly DurationMs?: number;
+} {
+    if (!IsPlainObject(payload)) {
+        throw new DesktopSecurityError('Invalid IPC payload: ControlRespondConsent requires an object.');
+    }
+    const requestId = expectNonEmptyString(Reflect.get(payload, 'RequestId'), 'RequestId');
+    const approvedRaw = Reflect.get(payload, 'Approved');
+    if (typeof approvedRaw !== 'boolean') {
+        throw new DesktopSecurityError('Invalid IPC payload: "Approved" must be a boolean.');
+    }
+    const levelRaw = Reflect.get(payload, 'ApprovedLevel');
+    let approvedLevel: SupportPermissionLevel | undefined;
+    if (levelRaw !== undefined && levelRaw !== null) {
+        if (!SupportPermissionLadder.IsValidLevel(levelRaw)) {
+            throw new DesktopSecurityError('Invalid IPC payload: "ApprovedLevel" must be a valid SupportPermissionLevel.');
+        }
+        approvedLevel = levelRaw;
+    }
+    const durationRaw = Reflect.get(payload, 'DurationMs');
+    const durationMs =
+        typeof durationRaw === 'number' && Number.isFinite(durationRaw) && durationRaw > 0 ? durationRaw : undefined;
+    return {
+        RequestId: requestId,
+        Approved: approvedRaw,
+        ...(approvedLevel ? { ApprovedLevel: approvedLevel } : {}),
+        ...(durationMs !== undefined ? { DurationMs: durationMs } : {}),
+    };
+}
+
+function parseOptionalControlTransitionReason(
+    payload: RuntimeValue,
+    fallback: ControlLeaseTransitionReason
+): ControlLeaseTransitionReason {
+    if (payload === undefined || payload === null) {
+        return fallback;
+    }
+    const raw = IsPlainObject(payload) ? Reflect.get(payload, 'Reason') : payload;
+    if (
+        raw === 'user-paused' ||
+        raw === 'user-stop' ||
+        raw === 'kill-switch' ||
+        raw === 'mouse-takeover' ||
+        raw === 'session-ended' ||
+        raw === 'permission-revoked'
+    ) {
+        return raw;
+    }
+    return fallback;
 }

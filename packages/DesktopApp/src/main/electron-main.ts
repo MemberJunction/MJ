@@ -73,6 +73,8 @@ import {
 import { DesktopAppShell, DesktopShortcutManager } from './desktop-app-shell.js';
 import { DesktopRealtimeMiniBarController } from './desktop-companion-windows.js';
 import { DesktopMediaPermissionsManager } from './desktop-media-permissions.js';
+import { DesktopControlHostManager } from '../control/desktop-control-host-manager.js';
+import { CreatePlatformDesktopInputBackend } from '../control/native-input-backends.js';
 import { RegisterDesktopIpcHandlers, type DesktopIpcRouterHandle } from './ipc-router.js';
 import {
     APP_LIBS_HOST,
@@ -161,6 +163,8 @@ export interface RawElectronBrowserWindow {
     // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
     setAlwaysOnTop(flag: boolean, level?: string): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
+    setIgnoreMouseEvents?(ignore: boolean, options?: { forward?: boolean }): void;
+    // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
     minimize?(): void;
     // case-violation-ok-legacy-back-compat: mirrors Electron BrowserWindow API
     maximize?(): void;
@@ -229,6 +233,8 @@ export interface RawElectronScreen {
     getPrimaryDisplay(): RawElectronDisplay;
     // case-violation-ok-legacy-back-compat: mirrors Electron screen API
     getDisplayMatching(rect: { x: number; y: number; width: number; height: number }): RawElectronDisplay;
+    // case-violation-ok-legacy-back-compat: mirrors Electron screen API
+    getCursorScreenPoint?(): { x: number; y: number };
 }
 
 /** Minimal raw Electron `protocol` surface. */
@@ -377,6 +383,8 @@ export interface RawElectronSystemPreferences {
     getMediaAccessStatus?(mediaType: DesktopMediaPermissionKind): string;
     // case-violation-ok-legacy-back-compat: mirrors Electron systemPreferences API
     askForMediaAccess?(mediaType: 'microphone' | 'camera'): Promise<boolean>;
+    // case-violation-ok-legacy-back-compat: mirrors Electron systemPreferences API
+    isTrustedAccessibilityClient?(prompt: boolean): boolean;
 }
 
 /** Minimal raw Electron `Session` instance surface. */
@@ -673,6 +681,10 @@ export function CreateElectronScreenHost(rawScreen: RawElectronScreen): Electron
                     height: Math.max(1, Math.round(bounds.Height)),
                 })
             ),
+        GetCursorScreenPoint: () => {
+            const pt = rawScreen.getCursorScreenPoint?.();
+            return pt ? { X: pt.x, Y: pt.y } : { X: 0, Y: 0 };
+        },
     };
 }
 
@@ -987,6 +999,15 @@ export function CreateElectronSystemPreferencesHost(
             }
             return rawSysPrefs.askForMediaAccess(kind);
         },
+        IsTrustedAccessibilityClient: (prompt: boolean): boolean => {
+            if (platform !== 'darwin') {
+                return true;
+            }
+            if (!rawSysPrefs?.isTrustedAccessibilityClient) {
+                return false;
+            }
+            return rawSysPrefs.isTrustedAccessibilityClient(prompt) === true;
+        },
     };
 }
 
@@ -1247,13 +1268,15 @@ export async function CreateDefaultLocalAssetProtocolHandler(options: {
 
 const COMPANION_SURFACE_DOCUMENTS: ReadonlyArray<{
     readonly FileName: string;
-    readonly SurfaceName: 'quick-summon' | 'tray' | 'mini-bar' | 'widget';
+    readonly SurfaceName: 'quick-summon' | 'tray' | 'mini-bar' | 'widget' | 'control-border' | 'control-hud';
     readonly Title: string;
 }> = [
     { FileName: 'quick-summon.html', SurfaceName: 'quick-summon', Title: 'MemberJunction Quick Summon' },
     { FileName: 'tray.html', SurfaceName: 'tray', Title: 'MemberJunction Companion' },
     { FileName: 'mini-bar.html', SurfaceName: 'mini-bar', Title: 'MemberJunction Realtime Mini-Bar' },
     { FileName: 'widget.html', SurfaceName: 'widget', Title: 'MemberJunction Desktop Widget' },
+    { FileName: 'control-border.html', SurfaceName: 'control-border', Title: 'MemberJunction Desktop Control Indicator' },
+    { FileName: 'control-hud.html', SurfaceName: 'control-hud', Title: 'MemberJunction Desktop Control HUD' },
 ];
 
 async function registerCompanionSurfaceHtmlDocuments(
@@ -1347,6 +1370,7 @@ export async function StartDesktopElectronApp(
         PinnedWidgetsManager: shell.PinnedWidgetsManager,
         MiniBarController: shell.MiniBarController,
         MediaPermissionsManager: shell.MediaPermissionsManager,
+        ControlManager: shell.ControlManager,
     });
     shell.SetRouterHandle(ipcRouter);
     await shell.AppShell.Start();
@@ -1358,10 +1382,11 @@ export async function StartDesktopElectronApp(
         await writeFile(launchOptions.CaptureScreenshotPath, pngBytes);
         screenshotWrittenPath = launchOptions.CaptureScreenshotPath;
         ipcRouter.Dispose();
+        shell.ControlManager.Dispose();
         shell.AppShell.Dispose();
         adapters.AppHost.Quit();
     } else {
-        wireAppLifecycleCleanup(adapters.AppHost, ipcRouter, shell.AppShell);
+        wireAppLifecycleCleanup(adapters.AppHost, ipcRouter, shell.AppShell, shell.ControlManager);
     }
 
     return {
@@ -1373,6 +1398,7 @@ export async function StartDesktopElectronApp(
         ...(screenshotWrittenPath ? { ScreenshotWrittenPath: screenshotWrittenPath } : {}),
         Dispose: () => {
             ipcRouter.Dispose();
+            shell.ControlManager.Dispose();
             shell.AppShell.Dispose();
         },
     };
@@ -1395,14 +1421,41 @@ function wireDesktopShell(
     PinnedWidgetsManager: PinnedDesktopWidgetsManager;
     MiniBarController: DesktopRealtimeMiniBarController;
     MediaPermissionsManager: DesktopMediaPermissionsManager;
+    ControlManager: DesktopControlHostManager;
     SetRouterHandle: (handle: DesktopIpcRouterHandle) => void;
 } {
     const authAdapter = new KeychainAuthAdapter({ SafeStorage: adapters.SafeStorageHost, StateStore: stateStore });
     let shellRef: DesktopAppShell | null = null;
     let routerRef: DesktopIpcRouterHandle | null = null;
 
+    const platform = adapters.AppHost.GetPlatform();
+    const controlBackend = CreatePlatformDesktopInputBackend({
+        Platform: platform,
+        SystemPreferencesHost: adapters.SystemPreferencesHost,
+        ScreenHost: adapters.ScreenHost,
+    });
+    const controlManager = new DesktopControlHostManager({
+        Platform: platform,
+        InputBackend: controlBackend,
+        WindowFactory: adapters.WindowFactory,
+        ScreenHost: adapters.ScreenHost,
+        GlobalShortcutHost: adapters.GlobalShortcutHost,
+        StateStore: stateStore,
+        PreloadScriptPath: preloadPath,
+        OnStateChanged: (snapshot) => {
+            routerRef?.EmitControlStateChanged(snapshot);
+            if (miniBarController.CurrentState.Active) {
+                void miniBarController.UpdateState({
+                    DesktopControlActive: snapshot.ActiveLease?.Status === 'active',
+                });
+            }
+        },
+        OnConsentRequested: (lease) => routerRef?.EmitControlConsentRequested(lease),
+        OnAuditEntry: (entry) => routerRef?.EmitControlAuditEntry(entry),
+    });
+
     const mediaPermissionsManager = new DesktopMediaPermissionsManager({
-        Platform: adapters.AppHost.GetPlatform(),
+        Platform: platform,
         AllowedOrigins: allowedOrigins,
         SessionPermissionsHost: adapters.SessionPermissionsHost,
         DesktopCapturerHost: adapters.DesktopCapturerHost,
@@ -1420,6 +1473,21 @@ function wireDesktopShell(
         OnAction: async (action) => {
             if (action === 'toggle-screen-share') {
                 await shellRef?.EnsureMainWindow();
+            } else if (action === 'toggle-desktop-control') {
+                const snap = controlManager.GetStateSnapshot();
+                if (snap.ActiveLease) {
+                    await controlManager.EmergencyStop('user-stop');
+                } else {
+                    const currentBar = miniBarController.CurrentState;
+                    await controlManager.RequestControlLease({
+                        RequestId: `minibar-ctrl-${Date.now()}`,
+                        SessionId: currentBar.RoomName ?? 'desktop-realtime-session',
+                        RequesterName: currentBar.AgentName ?? 'MemberJunction Agent',
+                        RequesterKind: 'agent',
+                        RequestedLevel: 'ActWithApproval',
+                        Reason: 'Requested from Realtime Mini-Bar desktop control toggle.',
+                    });
+                }
             }
             routerRef?.EmitMiniBarAction(action);
         },
@@ -1516,6 +1584,7 @@ function wireDesktopShell(
         PinnedWidgetsManager: pinnedWidgetsManager,
         MiniBarController: miniBarController,
         MediaPermissionsManager: mediaPermissionsManager,
+        ControlManager: controlManager,
         SetRouterHandle: (handle) => {
             routerRef = handle;
         },
@@ -1525,7 +1594,8 @@ function wireDesktopShell(
 function wireAppLifecycleCleanup(
     appHost: ElectronAppHost,
     ipcRouter: DesktopIpcRouterHandle,
-    appShell: DesktopAppShell
+    appShell: DesktopAppShell,
+    controlManager?: DesktopControlHostManager
 ): void {
     appHost.On('window-all-closed', () => {
         if (appHost.GetPlatform() !== 'darwin') {
@@ -1534,6 +1604,7 @@ function wireAppLifecycleCleanup(
     });
     appHost.On('will-quit', () => {
         ipcRouter.Dispose();
+        controlManager?.Dispose();
         appShell.Dispose();
     });
 }
@@ -1569,6 +1640,8 @@ function mapBrowserWindowOptions(
         alwaysOnTop: options.AlwaysOnTop ?? false,
         skipTaskbar: options.SkipTaskbar ?? false,
         resizable: options.Resizable ?? true,
+        ...(options.Focusable !== undefined ? { focusable: options.Focusable } : {}),
+        ...(options.HasShadow !== undefined ? { hasShadow: options.HasShadow } : {}),
         show: options.Show ?? true,
         webPreferences: {
             contextIsolation: options.WebPreferences.ContextIsolation,
@@ -1657,6 +1730,13 @@ function wrapRawBrowserWindow(rawWin: RawElectronBrowserWindow): ElectronBrowser
                 height: Math.max(1, Math.round(bounds.Height)),
             }),
         SetAlwaysOnTop: (flag, level) => rawWin.setAlwaysOnTop(flag, level),
+        SetIgnoreMouseEvents: rawWin.setIgnoreMouseEvents
+            ? (ignore, opts) =>
+                  rawWin.setIgnoreMouseEvents!(
+                      ignore,
+                      opts?.Forward !== undefined ? { forward: opts.Forward } : undefined
+                  )
+            : undefined,
         Send: (channel: string, payload: JsonValue) => rawWin.webContents.send(channel, payload),
         On: (event: ElectronWindowEventName, listener: () => void) => {
             rawWin.on(event, listener);

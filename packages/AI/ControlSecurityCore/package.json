@@ -1,0 +1,49 @@
+{
+  "name": "@memberjunction/ai-control-security-core",
+  "version": "6.3.0-edge.5",
+  "description": "Framework-agnostic L0 control security runtime for MemberJunction browser and OS desktop control: 5-tier SupportPermissionLadder, MDM ControlPolicyCascade, time-boxed ControlLeaseManager, SensitiveTargetGuard, and redacted audit logging.",
+  "type": "module",
+  "mjUILayer": "runtime",
+  "sideEffects": false,
+  "license": "BUSL-1.1",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "/dist",
+    "README.md"
+  ],
+  "scripts": {
+    "clean": "rimraf dist",
+    "build": "tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "memberjunction",
+    "ai",
+    "control-security",
+    "permission-ladder",
+    "mdm",
+    "desktop-control",
+    "runtime",
+    "l0"
+  ],
+  "author": "MemberJunction.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "rimraf": "^5.0.10",
+    "typescript": "5.9.3",
+    "vitest": "^4.0.18"
+  }
+}
