@@ -1,10 +1,18 @@
-import { Injectable } from '@angular/core';
+import { Injectable, Optional } from '@angular/core';
 import { IMetadataProvider, LogError, Metadata, StartupManager } from '@memberjunction/core';
 import { UserInfoEngine, MJUserNotificationEntity } from '@memberjunction/core-entities';
 import { DisplaySimpleNotificationRequestData, MJEventType, MJGlobal, GetGlobalObjectStore, NormalizeUUID } from '@memberjunction/global';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
+import {
+  IsJsonObject,
+  IsOSNotificationDeepLink,
+  JsonObject,
+  OSNotificationDeepLink,
+  OSNotificationPayload,
+} from '@memberjunction/interactive-component-types';
 import { BehaviorSubject, merge, Observable, Subject, Subscription } from 'rxjs';
 import { map, shareReplay } from 'rxjs/operators';
+import { OSNotificationService } from './os-notification.service';
 
 /**
  * This injectable service is also available as a singleton MJNotificationService.Instance globally within an Angular application/library process space. It is responsible for displaying notifications to the user and also is able to manage the User Notifications entity
@@ -165,12 +173,24 @@ export class MJNotificationService {
    */
   private static readonly PUSH_DEDUPE_TTL_MS = 10_000;
 
-  constructor() {
+  /**
+   * Optional OS-level notification service wired automatically by Angular DI (or set manually).
+   * When present, incoming server notification pushes are also forwarded to OS-level notifications
+   * whenever the browser tab/window is hidden or unfocused.
+   */
+  public OSNotifications: OSNotificationService | null = null;
+
+  constructor(@Optional() osNotifications?: OSNotificationService) {
     const g = GetGlobalObjectStore()!;
     if (g[MJNotificationService._globalStoreKey]) {
-      return g[MJNotificationService._globalStoreKey] as MJNotificationService;
+      const existing = g[MJNotificationService._globalStoreKey] as MJNotificationService;
+      if (osNotifications && !existing.OSNotifications) {
+        existing.OSNotifications = osNotifications;
+      }
+      return existing;
     }
     g[MJNotificationService._globalStoreKey] = this;
+    this.OSNotifications = osNotifications ?? null;
 
     MJGlobal.Instance.GetEventListener(true).subscribe( (event) => {
       switch (event.event) {
@@ -270,6 +290,11 @@ export class MJNotificationService {
         if (!suppress) {
           this.displayPushNotificationToast(statusObj, notificationId);
         }
+
+        // Dispatch an OS-level notification when the tab/window is hidden or unfocused.
+        // OSNotificationService enforces unfocused-only gating so focused tabs never get
+        // duplicate in-app toast + OS banner spam.
+        this.dispatchOSNotificationForPush(statusObj, notificationId, suppress);
       }
       return;
     }
@@ -335,6 +360,74 @@ export class MJNotificationService {
       context: conversationId ? { conversationId } : undefined,
       onClick
     });
+  }
+
+  private dispatchOSNotificationForPush(
+    statusObj: Record<string, unknown>,
+    notificationId: string | null,
+    suppressToast: boolean
+  ): void {
+    const osService = this.OSNotifications;
+    if (!osService) {
+      return;
+    }
+    if (suppressToast && !osService.IsWindowUnfocused()) {
+      return;
+    }
+    const payload = this.buildOSNotificationPayloadFromPush(statusObj, notificationId);
+    void osService.Dispatch(payload);
+  }
+
+  private buildOSNotificationPayloadFromPush(
+    statusObj: Record<string, unknown>,
+    notificationId: string | null
+  ): OSNotificationPayload {
+    const resourceConfig = this.readObjectField(statusObj, 'resourceConfiguration');
+    const title = this.readStringField(statusObj, 'title') ?? 'New Notification';
+    const body = this.readStringField(statusObj, 'message') ?? '';
+    const conversationId = this.readStringField(statusObj, 'conversationId')
+      ?? this.readStringField(resourceConfig, 'conversationId');
+    const messageId = this.readStringField(statusObj, 'messageId')
+      ?? this.readStringField(resourceConfig, 'messageId');
+    const routineId = this.readStringField(statusObj, 'routineId')
+      ?? this.readStringField(resourceConfig, 'routineId');
+    const viewId = this.readStringField(statusObj, 'viewId')
+      ?? this.readStringField(resourceConfig, 'viewId');
+    const resourceTypeId = this.readStringField(statusObj, 'resourceTypeId');
+    const resourceRecordId = this.readStringField(statusObj, 'resourceRecordId');
+
+    const data: JsonObject = {};
+    if (notificationId) data['notificationId'] = notificationId;
+    if (conversationId) data['conversationId'] = conversationId;
+    if (messageId) data['messageId'] = messageId;
+    if (routineId) data['routineId'] = routineId;
+    if (viewId) data['viewId'] = viewId;
+    if (resourceConfig && IsJsonObject(resourceConfig)) {
+      data['resourceConfiguration'] = resourceConfig;
+    }
+
+    const candidateDeepLink: OSNotificationDeepLink = {
+      ...(resourceTypeId ? { ResourceTypeId: resourceTypeId } : {}),
+      ...(resourceRecordId ? { ResourceRecordId: resourceRecordId } : {}),
+      ...(Object.keys(data).length > 0 ? { Config: data } : {}),
+    };
+    const deepLink = Object.keys(candidateDeepLink).length > 0 && IsOSNotificationDeepLink(candidateDeepLink)
+      ? candidateDeepLink
+      : undefined;
+
+    const id = notificationId ?? `push-${Date.now()}`;
+    const tag = notificationId
+      ? `notification:${NormalizeUUID(notificationId)}`
+      : (conversationId ? `conversation:${NormalizeUUID(conversationId)}` : id);
+
+    return {
+      Id: id,
+      Title: title,
+      Body: body,
+      Tag: tag,
+      ...(Object.keys(data).length > 0 ? { Data: data } : {}),
+      ...(deepLink ? { DeepLink: deepLink } : {}),
+    };
   }
 
   private resolvePushNotificationIconClass(resourceType: string): string {

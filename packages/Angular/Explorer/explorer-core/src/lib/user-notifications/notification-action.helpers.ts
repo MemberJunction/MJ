@@ -6,6 +6,11 @@ import {
   UserInfoEngine,
 } from '@memberjunction/core-entities';
 import { SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import {
+  IsOSNotificationDeepLink,
+  OSNotificationClickEvent,
+  OSNotificationDeepLink,
+} from '@memberjunction/interactive-component-types';
 import { ApplicationManager, NavItem } from '@memberjunction/ng-base-application';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { NavigationService, SharedService } from '@memberjunction/ng-shared';
@@ -349,6 +354,167 @@ export async function HandlePushNotificationToastClick(
       await deps.NavigationService.OpenNavItemByName('My Routines', { routine: routineId }, routinesApp.ID);
       return true;
     }
+  }
+
+  return false;
+}
+
+/**
+ * Navigates to the destination described by an {@link OSNotificationClickEvent} emitted by
+ * `OSNotificationService` (from a Browser Web Notification, Service Worker notification, or
+ * Electron native notification click).
+ *
+ * Resolution order:
+ * 1. Structured push metadata in `DeepLink.Config` / `Payload.Data` via {@link HandlePushNotificationToastClick}.
+ * 2. Direct entity record (`DeepLink.EntityName` + `DeepLink.ResourceRecordId`).
+ * 3. Resource type + record (`DeepLink.ResourceTypeId` + `DeepLink.ResourceRecordId`).
+ * 4. Structured `mj://` deep-link URL (`mj://chat/:id`, `mj://dashboard/:id`, `mj://record/:entity/:id`).
+ */
+export async function NavigateToOSNotificationDeepLink(
+  event: OSNotificationClickEvent,
+  deps: NotificationNavigationDeps
+): Promise<boolean> {
+  const deepLink = event.DeepLink ?? event.Payload.DeepLink;
+  if (deepLink && !IsOSNotificationDeepLink(deepLink)) {
+    return false;
+  }
+
+  const pushStatusObj = extractPushStatusObject(event, deepLink);
+  if (pushStatusObj && await HandlePushNotificationToastClick(pushStatusObj, deps)) {
+    return true;
+  }
+
+  if (!deepLink) {
+    return false;
+  }
+
+  if (deepLink.EntityName && deepLink.ResourceRecordId) {
+    return openEntityRecordByDeepLink(deepLink.EntityName, deepLink.ResourceRecordId, deps);
+  }
+
+  if (deepLink.ResourceTypeId && deepLink.ResourceRecordId) {
+    return openResourceByDeepLink(deepLink, deps);
+  }
+
+  if (deepLink.Url) {
+    return openStructuredUrlDeepLink(deepLink.Url, deps);
+  }
+
+  return false;
+}
+
+function extractPushStatusObject(
+  event: OSNotificationClickEvent,
+  deepLink: OSNotificationDeepLink | undefined
+): Record<string, unknown> | null {
+  const merged: Record<string, unknown> = {};
+  if (event.Payload.Data) {
+    Object.assign(merged, event.Payload.Data);
+  }
+  if (deepLink?.Config) {
+    Object.assign(merged, deepLink.Config);
+  }
+  const hasKnownKey =
+    typeof merged['notificationId'] === 'string' ||
+    typeof merged['conversationId'] === 'string' ||
+    typeof merged['routineId'] === 'string' ||
+    typeof merged['viewId'] === 'string' ||
+    (typeof merged['resourceConfiguration'] === 'object' && merged['resourceConfiguration'] !== null);
+  return hasKnownKey ? merged : null;
+}
+
+function openEntityRecordByDeepLink(
+  entityName: string,
+  recordId: string,
+  deps: NotificationNavigationDeps
+): boolean {
+  const provider = deps.Provider ?? Metadata.Provider;
+  const entityInfo = provider?.EntityByName(entityName);
+  if (!entityInfo) {
+    return false;
+  }
+  const key = CompositeKey.FromURLSegment(entityInfo, recordId);
+  deps.NavigationService.OpenEntityRecord(entityInfo.Name, key);
+  return true;
+}
+
+function openResourceByDeepLink(
+  deepLink: OSNotificationDeepLink,
+  deps: NotificationNavigationDeps
+): boolean {
+  if (!deepLink.ResourceTypeId || !deepLink.ResourceRecordId) {
+    return false;
+  }
+  const rt = deps.SharedService?.ResourceTypeByID(deepLink.ResourceTypeId);
+  if (!rt) {
+    return false;
+  }
+  const rtName = rt.Name.trim().toLowerCase();
+  if (rtName === 'dashboards') {
+    deps.NavigationService.OpenDashboard(deepLink.ResourceRecordId, 'Dashboard');
+    return true;
+  }
+  if (rtName === 'user views' || rtName === 'mj: user views') {
+    deps.NavigationService.OpenView(deepLink.ResourceRecordId, 'View');
+    return true;
+  }
+  if (rtName === 'records') {
+    const entityName = deepLink.EntityName
+      ?? (typeof deepLink.Config?.['Entity'] === 'string' ? deepLink.Config['Entity'] : undefined);
+    if (entityName) {
+      return openEntityRecordByDeepLink(entityName, deepLink.ResourceRecordId, deps);
+    }
+  }
+  return false;
+}
+
+async function openStructuredUrlDeepLink(
+  rawUrl: string,
+  deps: NotificationNavigationDeps
+): Promise<boolean> {
+  const trimmed = rawUrl.trim();
+  if (!trimmed.toLowerCase().startsWith('mj://')) {
+    return false;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  const kind = parsed.hostname.toLowerCase();
+  const segments = parsed.pathname
+    .split('/')
+    .map((segment) => {
+      try {
+        return decodeURIComponent(segment).trim();
+      } catch {
+        return '';
+      }
+    })
+    .filter((segment) => segment.length > 0 && !segment.includes('..'));
+
+  if (kind === 'chat' && segments.length === 1) {
+    const chatApp = deps.AppManager.GetAppByName('Chat');
+    if (!chatApp) {
+      return false;
+    }
+    await deps.NavigationService.OpenNavItemByName(
+      'Conversations',
+      { conversationId: segments[0] },
+      chatApp.ID,
+      { queryParams: { conversationId: segments[0] } }
+    );
+    return true;
+  }
+
+  if (kind === 'dashboard' && segments.length === 1) {
+    deps.NavigationService.OpenDashboard(segments[0], 'Dashboard');
+    return true;
+  }
+
+  if (kind === 'record' && segments.length === 2) {
+    return openEntityRecordByDeepLink(segments[0], segments[1], deps);
   }
 
   return false;

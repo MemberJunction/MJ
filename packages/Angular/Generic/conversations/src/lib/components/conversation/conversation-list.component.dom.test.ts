@@ -8,7 +8,6 @@ import type { MJConversationEntity } from '@memberjunction/core-entities';
 import { renderComponentFixture, query, queryAll } from '@memberjunction/ng-test-utils';
 import { ConversationListComponent } from './conversation-list.component';
 import { DialogService } from '../../services/dialog.service';
-import { NotificationService } from '../../services/notification.service';
 import { ActiveTasksService } from '../../services/active-tasks.service';
 
 /**
@@ -51,7 +50,6 @@ describe('ConversationListComponent (DOM) — chrome toggles', () => {
       declarations: [ConversationListComponent, StubNotificationBadgeComponent, StubShareDialogComponent],
       providers: [
         { provide: DialogService, useValue: {} },
-        { provide: NotificationService, useValue: {} },
         { provide: ActiveTasksService, useValue: {} },
         { provide: MJDialogService, useValue: {} },
       ],
@@ -185,7 +183,6 @@ describe('ConversationListComponent (DOM) — search escalation', () => {
       declarations: [ConversationListComponent, StubNotificationBadgeComponent, StubShareDialogComponent],
       providers: [
         { provide: DialogService, useValue: {} },
-        { provide: NotificationService, useValue: {} },
         { provide: ActiveTasksService, useValue: {} },
         { provide: MJDialogService, useValue: {} },
       ],
@@ -263,7 +260,6 @@ describe('ConversationListComponent (DOM) — section header style isolation', (
       declarations: [ConversationListComponent, StubNotificationBadgeComponent, StubShareDialogComponent],
       providers: [
         { provide: DialogService, useValue: {} },
-        { provide: NotificationService, useValue: {} },
         { provide: ActiveTasksService, useValue: {} },
         { provide: MJDialogService, useValue: {} },
       ],

@@ -11,6 +11,7 @@ import {
   IsNotificationClickable,
   MarkNotificationAsRead,
   NavigateToNotificationTarget,
+  NavigateToOSNotificationDeepLink,
 } from './notification-action.helpers';
 
 function makeNotification(overrides: Partial<Record<string, unknown>> = {}): MJUserNotificationEntity {
@@ -237,5 +238,84 @@ describe('notification-action.helpers', () => {
       refreshSpy.mockRestore();
       listSpy.mockRestore();
     }
+  });
+
+  it('NavigateToOSNotificationDeepLink routes entity record, dashboard, and mj:// deep links safely', async () => {
+    const openEntityRecord = vi.fn();
+    const openDashboard = vi.fn();
+    const openNavItemByName = vi.fn().mockResolvedValue(undefined);
+    const entityInfo = new EntityInfo({
+      Name: 'Accounts',
+      Status: 'Active',
+      Fields: [{ Name: 'AccountKey', Type: 'uniqueidentifier', IsPrimaryKey: true, Status: 'Active' }],
+    });
+    const deps = {
+      SharedService: { ResourceTypeByID: vi.fn() } as unknown as SharedService,
+      NavigationService: {
+        OpenEntityRecord: openEntityRecord,
+        OpenDashboard: openDashboard,
+        OpenNavItemByName: openNavItemByName,
+      } as unknown as NavigationService,
+      AppManager: {
+        GetAppByName: (name: string) => (name === 'Chat' ? { ID: 'chat-app-1' } : null),
+        GetActiveApp: () => null,
+      } as unknown as ApplicationManager,
+      Provider: {
+        EntityByName: (name: string) => (name === 'Accounts' ? entityInfo : undefined),
+      } as unknown as IMetadataProvider,
+    };
+
+    // Entity deep link uses entity's real primary key column (not hardcoded ID)
+    const entityHandled = await NavigateToOSNotificationDeepLink(
+      {
+        Payload: { Id: 'os-1', Title: 'Account Updated', Body: 'Check details' },
+        DeepLink: { EntityName: 'Accounts', ResourceRecordId: 'acc-99' },
+      },
+      deps
+    );
+    expect(entityHandled).toBe(true);
+    expect(openEntityRecord).toHaveBeenCalledWith(
+      'Accounts',
+      expect.objectContaining({
+        KeyValuePairs: [{ FieldName: 'AccountKey', Value: 'acc-99' }],
+      })
+    );
+
+    // mj://dashboard/:id deep link
+    const dashHandled = await NavigateToOSNotificationDeepLink(
+      {
+        Payload: { Id: 'os-2', Title: 'KPI Alert', Body: 'Threshold crossed' },
+        DeepLink: { Url: 'mj://dashboard/dash-77' },
+      },
+      deps
+    );
+    expect(dashHandled).toBe(true);
+    expect(openDashboard).toHaveBeenCalledWith('dash-77', 'Dashboard');
+
+    // mj://chat/:id deep link
+    const chatHandled = await NavigateToOSNotificationDeepLink(
+      {
+        Payload: { Id: 'os-3', Title: 'Agent Finished', Body: 'Reply ready' },
+        DeepLink: { Url: 'mj://chat/conv-88' },
+      },
+      deps
+    );
+    expect(chatHandled).toBe(true);
+    expect(openNavItemByName).toHaveBeenCalledWith(
+      'Conversations',
+      { conversationId: 'conv-88' },
+      'chat-app-1',
+      { queryParams: { conversationId: 'conv-88' } }
+    );
+
+    // Unsafe javascript: URL rejected fail-closed
+    const unsafeHandled = await NavigateToOSNotificationDeepLink(
+      {
+        Payload: { Id: 'os-4', Title: 'Bad', Body: 'Unsafe' },
+        DeepLink: { Url: 'javascript:alert(1)' },
+      },
+      deps
+    );
+    expect(unsafeHandled).toBe(false);
   });
 });
