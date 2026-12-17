@@ -3,6 +3,7 @@
 "@memberjunction/ng-pages": minor
 "@memberjunction/ng-dashboards": minor
 "@memberjunction/ng-bootstrap": minor
+"@memberjunction/ng-explorer-core": minor
 ---
 
 Web Studio Home widgets, responsive split-test charts and persisted layout preferences.

@@ -125,7 +125,7 @@ const loadNgDashboardsMcpModule = {
   load: () => import('@memberjunction/ng-dashboards/mcp.module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./module (5 entries) ---
+// --- @memberjunction/ng-dashboards → ./module (9 entries) ---
 const loadNgDashboardsModule = {
   chunkId: '@memberjunction/ng-dashboards/module',
   load: () => import('@memberjunction/ng-dashboards/module').then(() => {})
@@ -356,6 +356,10 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::MCPResource': loadNgDashboardsMcpModule,
 
   // @memberjunction/ng-dashboards → ./module
+  'BaseDashboardPart::WebStudioBrandKitsWidget': loadNgDashboardsModule,
+  'BaseDashboardPart::WebStudioPagesWidget': loadNgDashboardsModule,
+  'BaseDashboardPart::WebStudioSplitTestsWidget': loadNgDashboardsModule,
+  'BaseDashboardPart::WebStudioVisitorsWidget': loadNgDashboardsModule,
   'BaseResourceComponent::BrandKitsResource': loadNgDashboardsModule,
   'BaseResourceComponent::DatabaseDesignerDashboard': loadNgDashboardsModule,
   'BaseResourceComponent::PagesResource': loadNgDashboardsModule,
@@ -421,4 +425,4 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
 
 };
 
-export const LAZY_FEATURE_CONFIG_COUNT = 173;
+export const LAZY_FEATURE_CONFIG_COUNT = 177;
