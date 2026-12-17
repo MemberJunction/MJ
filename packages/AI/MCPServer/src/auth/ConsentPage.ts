@@ -24,10 +24,12 @@ const MJ_LOGO_SVG = `<svg class="logo-svg" viewBox="0 0 230 128" xmlns="http://w
  * Renders the consent page HTML.
  *
  * @param consentRequest - The consent request containing user and scope info
+ * @param clientName - Human-readable client name to show instead of the raw client ID
  * @returns HTML string for the consent page
  */
-export function RenderConsentPage(consentRequest: ConsentRequest): string {
+export function RenderConsentPage(consentRequest: ConsentRequest, clientName?: string): string {
   const { user, availableScopes, clientId, requestId } = consentRequest;
+  const displayClientName = clientName || clientId;
   const hierarchicalGroups = GroupScopesHierarchically(availableScopes);
 
   const scopeCheckboxes = renderScopeCheckboxes(hierarchicalGroups, consentRequest.requestedScope);
@@ -53,7 +55,7 @@ export function RenderConsentPage(consentRequest: ConsentRequest): string {
       </div>
 
       <div class="client-info">
-        <p>The application <strong>${escapeHtml(clientId)}</strong> is requesting access to your MemberJunction account.</p>
+        <p>The application <strong>${escapeHtml(displayClientName)}</strong> is requesting access to your MemberJunction account.</p>
       </div>
 
       <form method="POST" action="/oauth/consent" class="consent-form">
@@ -88,8 +90,8 @@ export function RenderConsentPage(consentRequest: ConsentRequest): string {
 }
 
 /** @deprecated Use {@link RenderConsentPage}. */
-export function renderConsentPage(consentRequest: ConsentRequest): string {
-  return RenderConsentPage(consentRequest);
+export function renderConsentPage(consentRequest: ConsentRequest, clientName?: string): string {
+  return RenderConsentPage(consentRequest, clientName);
 }
 
 /**

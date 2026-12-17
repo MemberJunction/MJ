@@ -1,0 +1,878 @@
+[
+  {
+    "fields": {
+      "Name": "Get Meeting Transcript",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
+      "Description": "Retrieves and normalizes a meeting transcript from a registered MJ: Meeting Providers platform (Zoom, Microsoft Teams, Google Meet) or an attached MJ: Files record into MJ: Transcripts, MJ: Transcription Runs, and MJ: Transcript Segments. Prefers per-user OAuth credentials, enforces base-class host/attendee authorization under organization-wide credentials, retries with capped backoff when transcripts are still processing, and deduplicates idempotently.",
+      "DriverClass": "Get Meeting Transcript",
+      "Type": "Custom",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Communication",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-closed-captioning"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "JoinUrl",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Meeting join URL (for example Zoom, Microsoft Teams, or Google Meet) used to classify the provider and extract the external meeting identifier.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0101"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.070Z",
+            "checksum": "b27c59de8400869e31275642dc93d5c13683e8a6c643f9868a71244448d1b382"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MeetingProviderCode",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Meeting Providers code (Zoom, Teams, or GoogleMeet) when JoinUrl is not supplied.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0102"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.088Z",
+            "checksum": "2660780ae87038b5845d841cd22f24daa32d5df0b3696df714bbfe8ed4ddf504"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MeetingProviderID",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional explicit MJ: Meeting Providers ID on input; populated with the resolved provider ID on output (null for attached files).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0103"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.105Z",
+            "checksum": "957122737e5df9a1f5b5680900b5df88c03c6925f24546caa7ff247289b15ab5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExternalMeetingID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional platform-specific meeting identifier (Zoom numeric ID, Teams onlineMeeting ID, or Google Meet conferenceRecord name/code).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0104"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.121Z",
+            "checksum": "d0200558ef78da07e2feea30a0988af042822457ee0dd025827bc1bb0a7e5703"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TranscriptFileID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Files ID for an uploaded or attached transcript file (WebVTT, SRT, JSON, or plain text).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0105"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.137Z",
+            "checksum": "d96bb724f20f43ef636b41fadd173fefa4af171d0835a102ab631eb220d93af0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Title",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional human-readable meeting title to assign to the persisted MJ: Transcripts row.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0106"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.152Z",
+            "checksum": "1c5a1bbfdd8acf10efddcfbca60463f9f9ce4db4be810d6c4f4353cf141f2478"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OrganizerEmail",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional meeting organizer email address (used for Microsoft Graph / Google Workspace org-credential meeting resolution).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0107"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.168Z",
+            "checksum": "96021f81ab54b76ba232362c4d6aceff6de8c93267f8d7e75280c15ddfb309c8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "HostEntityID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional polymorphic host Entity ID paired with HostRecordID to link the persisted transcript to a domain record.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0108"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.182Z",
+            "checksum": "4e2b5a760c830574438e00e26b1d64f3985e5bba3dea371f718a6d0a5e92a23f"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "HostRecordID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional polymorphic host record primary key string paired with HostEntityID.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0109"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.199Z",
+            "checksum": "263db5d96e21388f573e2f8e9f54272b69d4d5a052857a372487678c3fff3eeb"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LanguageCode",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional BCP-47 language code hint (for example en-US).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0110"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.217Z",
+            "checksum": "b86eea8e13874e49dfb7328224baa0aa5352c85b0084235c4c4385f8e79cfd2f"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxRetryAttempts",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional maximum lookup attempts for not-ready transcripts (default 3, capped at 5).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0111"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.234Z",
+            "checksum": "9b3c04c0246da9ecdfe6faf0a00dea6eebd1678bc34307d44073160f15f7a2a2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Status",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Retrieval status (Ready, NotReady, NotConfigured, or UnsupportedProvider).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0112"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.249Z",
+            "checksum": "a787cc8b6019ca2faa5f01da8a1b8d5286a3ee20eabd5ff929f761dcfd519f58"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TranscriptID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the created or deduplicated MJ: Transcripts record.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0113"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.264Z",
+            "checksum": "969c27814b81d13794d9451996208a34bda681a010dffeb2b591a46557efa5e8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TranscriptionRunID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the active MJ: Transcription Runs record.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0114"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.279Z",
+            "checksum": "4ea8c8a2257d991f4259cd4794d1b332658dcca6a244cc0d02acbbc526090667"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExternalTranscriptKey",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Provider-scoped idempotency key persisted on MJ: Transcripts.ExternalTranscriptKey.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0116"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.294Z",
+            "checksum": "334f591429dfb21c3d4fef612b6fc4e8e3d069cbf97e358339586db495b8f400"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CredentialMode",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Credential mode used (UserOAuth, OrgCredential, or LocalFile).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0117"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.309Z",
+            "checksum": "91dbaf09fb78377b175b069ad97f2a3ea25470a96f5fe8fb66b37ac875e53dd1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Deduplicated",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when an existing idempotent MJ: Transcripts record was returned without re-importing.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0118"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.323Z",
+            "checksum": "1a9ab6aa81a5bd7babf76b6a0ee0954e69c18726c5c73379f2bbc65221f95b11"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SegmentCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of normalized MJ: Transcript Segments persisted.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0119"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.339Z",
+            "checksum": "04796db6bcfec79d863d3d52a876b602bc24e884dbcc27be1987a70390508850"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WordCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total word count across persisted segments.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0120"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.354Z",
+            "checksum": "23cc6c2c601e426da6e05baf3537ef23a8caa85b2bd9dd53ad4c6cf4879d96ff"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DurationMs",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total transcript duration in milliseconds when known.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0121"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.368Z",
+            "checksum": "7a246f99568f9784ef9214a31f22fb6a4eac9f780db4ebe3ad125131151768f6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Speakers",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "Description": "Distinct speaker labels detected in the transcript.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0122"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.382Z",
+            "checksum": "eedbcbae3c9623e872014eb0e20a81656424facedc67b6719ac6ad81f8cedac8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PlainText",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Normalized speaker-labeled plain-text transcript.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0123"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.398Z",
+            "checksum": "48bd33be4e820de6b2c7415674f6b174bb9414f34c2f5e6a6f90fb3dcf66546f"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MeetingProviderAccountID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional explicit MJ: Meeting Provider Accounts ID supplying org-wide credentials and default recording storage settings.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "65C4EEB8-9E0B-463D-A671-0F8913635AA2"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.159Z",
+            "checksum": "4b76edd84282a9bd2abdf525cb32081a9c1306a047d76bd374ef65561ee04cfd"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DownloadRecordings",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "DefaultValue": "none",
+            "Description": "Optional recording media selection to archive into MJStorage alongside transcript retrieval: none (default), audio, video, or both.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "47FEB24F-F6BD-4BC0-B69F-3B1C85BE4723"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.171Z",
+            "checksum": "7095b65676a50a509cdf2a702e17dcdd23c1c147e51fc892632301913658b991"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StorageAccountID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional target MJ: File Storage Accounts ID for archived recordings (falls back to MeetingProviderAccount.DefaultStorageAccountID).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8A2DF31E-4BFD-437E-8F47-7207E6F5487D"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.179Z",
+            "checksum": "d38de8053ecf37b517d4e638fa1bb0033f8a65acc5c94ad7a31b85a0bf8148f0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StorageAccountName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional target MJ: File Storage Accounts name (case-insensitive) for archived recordings.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4DBBBFCD-4F1E-4080-B268-545CC76B0B74"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.190Z",
+            "checksum": "84b9c21a766f6a3ea1baa04ca0432debfbc611b015ba868c8117b316cb606a35"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BaseDirectory",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional normalized base folder prefix inside the target MJStorage account (for example meetings/recordings).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3227B76A-E28A-4C0D-ACC1-5049DF344279"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.198Z",
+            "checksum": "34900176bcf2e1424111a922b45dfbf717befb51de834c95710d789665013f9c"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CreateMeetingDirectory",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional shorthand boolean enabling DirectoryMode='per-meeting' when DirectoryMode is not explicitly set.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C6A4AACC-6C6A-407E-AC32-7DE6A083E0DB"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.207Z",
+            "checksum": "51f7bebd4506b06ae1cf60ef1d938e79278733ddeb0170e00a57849f5ef245ec"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DirectoryMode",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional directory organization mode: flat, per-meeting, per-provider, or per-date.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DE06274E-0FDC-4B68-8ECA-185440EEEFCA"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.215Z",
+            "checksum": "388f76241a090dfe5eb87278758fcb893481ca189dc7b9cc3ccd2def7cadb3cf"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SubdirectoryTemplate",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional custom subdirectory template supporting naming tokens such as {{provider}}/{{year}}/{{month}}/{{title}}.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5C1B4D3E-A1D2-47F7-9881-A64381793888"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.224Z",
+            "checksum": "85f4cc9bcdd766e8d1863e1e7e57cedfcf1ea6896b2cc7b4f4809e9327cb3b2f"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FileNameTemplate",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional default file name template for synced recordings (default {{title}}_{{mediaType}}).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D1976132-140F-4E8C-8395-D13E8C49C9E6"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.232Z",
+            "checksum": "192118516fa32eb94c4cf35748a3f38f12ae6cc6ee9ef3ad8d421135b71e8a74"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AudioFileNameTemplate",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional file name template override used specifically for audio recordings.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "7F03C834-531D-4DC7-98B8-4A6F54D703D7"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.243Z",
+            "checksum": "f7d2fc68c77e6a134e4e04790834f546e8a97f877ca6c0cea8bdc869917eb181"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "VideoFileNameTemplate",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional file name template override used specifically for video recordings.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "43EB06C3-EAAE-40C8-82F2-EF31730561AE"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.252Z",
+            "checksum": "d8a7eefa6d00aaf0c38e3960241407109e60cfae44e238e17b048b84aa965516"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AppendDate",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "DefaultValue": "true",
+            "Description": "When true (default), appends _{{date}} to recording file names if the template does not already contain a date token.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E49A6DFF-C1D0-449C-B838-8CDA631426C7"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.261Z",
+            "checksum": "04b410dab0e41a580a3a5ff46db0da080a85b9c76a3e1052da7379686ccb260e"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DateFormat",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "DefaultValue": "YYYY-MM-DD",
+            "Description": "UTC date format used for {{date}} tokens: YYYY-MM-DD (default), YYYYMMDD, or YYYY-MM-DD_HHmmss.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B4587E95-1587-4D12-B9E4-B413133FF595"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.269Z",
+            "checksum": "9fd205a19a58e14c41a9fd79183a572632335454cc4c3507850b959840438cfb"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RegisterMJFile",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "DefaultValue": "true",
+            "Description": "When true (default), registers an MJ: Files record referencing each uploaded recording.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "23511E69-F398-485D-8F38-538E914EB109"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.278Z",
+            "checksum": "e3fd619e6f0ecd1ac357ef259ba3a81790bdc149881138576a665e9f4bd76453"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SkipExisting",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "DefaultValue": "true",
+            "Description": "When true (default), skips uploading a recording if its target storage path already exists.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D81A41E6-D87A-47BB-B660-49FB612F3DA1"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.286Z",
+            "checksum": "0120451af79d6bc9eff5e36c6d0dc2fec1862857dc873bb906852573c87399aa"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxFileSizeBytes",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional maximum permitted file size in bytes per downloaded recording.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D4EE5FBD-F9D4-4AE9-893F-292E772F70F1"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.297Z",
+            "checksum": "17ec332b473d1f65d68aaa222c1511c011b2ab7d1228263ad673bb0a823f1f4f"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SyncedRecordings",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Recording sync result summary (Synced, Skipped, Failed, TotalBytesUploaded, StorageAccountID, BaseDirectory) when DownloadRecordings is not none.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8601146C-167E-4127-AB7E-CDF3F3AD9A71"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.306Z",
+            "checksum": "8eb4d6622bed98bb7bde3d4cb13c4066c14153edd7b65c56d17fe475c9de3138"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SyncedRecordingCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of meeting recordings uploaded into MJStorage when DownloadRecordings is enabled.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "417FAD6B-FD9E-44FA-A45D-F239EB8135FC"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.317Z",
+            "checksum": "ce39b3f3a97d01c1b3f3ab87a3a3732531f5921e554d7598345c781e83cc4436"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TotalBytesUploaded",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Total recording bytes uploaded into MJStorage when DownloadRecordings is enabled.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "65C595FB-727E-4EB7-85C6-99620EEAB798"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:03:46.326Z",
+            "checksum": "bd06996b99c8d43012563dedeefdbc0cd27667554fd8d3700aa6985683ea2161"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Transcript retrieved and persisted (or matched idempotently)."
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0201"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.437Z",
+            "checksum": "3cc244c3577c2fdfa5ad03388d3f5884547f6d9a264c3ab21ccd6a2f991db2d6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_READY",
+            "IsSuccess": false,
+            "Description": "Transcript is still processing on the meeting platform after capped retry attempts."
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0202"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.447Z",
+            "checksum": "23cee2c8c5862c93f7e471c8baf83833eaf841672020be81fa954a55f39f08fa"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_CONFIGURED",
+            "IsSuccess": false,
+            "Description": "Neither a per-user connected account nor an organization-wide credential is configured for the provider."
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0203"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.457Z",
+            "checksum": "056d7cc1346c2ee57a316e14b88ede9b2490abb342bd687e9e5ea7d763ee42a8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNSUPPORTED_PROVIDER",
+            "IsSuccess": false,
+            "Description": "JoinUrl or provider identifier did not map to an active MJ: Meeting Providers driver."
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0204"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.466Z",
+            "checksum": "671de01274e10fe14810d4bd10cc636edad9d83411185a4d043ffdc801f0fcf0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NOT_AUTHORIZED",
+            "IsSuccess": false,
+            "Description": "Caller is not authenticated or failed host/attendee verification under organization-wide credentials."
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0205"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.475Z",
+            "checksum": "f85c8bce829510ca42ca4944829cd7a5211ee55ba5b9e68b185ae810599aa19f"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PARAMS",
+            "IsSuccess": false,
+            "Description": "Required lookup parameters were missing or HostEntityID/HostRecordID were mismatched."
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0206"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.483Z",
+            "checksum": "b1f85dc9d0594a744fdafdfb9786d76630860a32a9b4eef31489b044964c005c"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "OPERATION_FAILED",
+            "IsSuccess": false,
+            "Description": "Provider API or persistence failure while retrieving the transcript."
+          },
+          "primaryKey": {
+            "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0207"
+          },
+          "sync": {
+            "lastModified": "2026-12-05T01:19:14.493Z",
+            "checksum": "fdba4ffdb47efe0784918ac323f85602faecff243ba7774bdff87ce82a41d460"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "A14D7C21-6E8B-4A31-9B12-104E8F2C0001"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:03:45.891Z",
+      "checksum": "2e8941c24bbe4b30ae6202da2a9b1a1aaffcf1fec05ca0db395bcef412727d95"
+    }
+  }
+]

@@ -197,7 +197,7 @@ async function fieldWrites(context: ChildRowWriteContext, stored: MJQueryFieldEn
         const nullabilityChanged = row.IsSaved && (row.IsNullable ?? null) !== (fact.IsNullable ?? null);
         ApplyFieldFacts(row, fact);
         writes.push(...saveIfDirty(row, summary, fieldLabel(row), nullabilityChanged ? ['IsNullable'] : []));
-        if (isEmpty(row.Description)) summary.FieldsWithoutDescription.push(row.Name);
+        if (isEmpty(row.Description) && row.DetectionMethod !== 'Manual') summary.FieldsWithoutDescription.push(row.Name);
     }
     return [...writes, ...deleteRows([...existing.values()], summary, fieldLabel)];
 }
@@ -251,7 +251,7 @@ async function parameterWrites(context: ChildRowWriteContext, stored: MJQueryPar
         else applyParameterAnnotations(row, fact);
         row.Name = fact.Name;
         writes.push(...saveIfDirty(row, summary, parameterLabel(row)));
-        if (isEmpty(row.Description)) summary.ParametersWithoutDescription.push(row.Name);
+        if (isEmpty(row.Description) && row.DetectionMethod !== 'Manual') summary.ParametersWithoutDescription.push(row.Name);
     }
     const leftover = [...existing.values()];
     summary.FlaggedParameters.push(...leftover.filter(row => row.DetectionMethod === 'Manual').map(row => row.Name));

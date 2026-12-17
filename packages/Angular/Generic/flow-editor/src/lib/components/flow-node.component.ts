@@ -27,7 +27,8 @@ export class FlowNodeComponent {
   @Output() RunStepClicked = new EventEmitter<FlowNode>();
 
   get headerColor(): string {  // case-violation-ok-legacy-back-compat: object literals are assigned to this class, so an accessor stub changes what they must supply
-    return this.TypeConfig?.Color ?? '#6B7280';
+    // A node's own accent (a domain step preset's colour) wins over its type's.
+    return this.Node?.IconColor ?? this.TypeConfig?.Color ?? 'var(--mj-text-muted)';
   }
 
   get nodeIcon(): string {  // case-violation-ok-legacy-back-compat: object literals are assigned to this class, so an accessor stub changes what they must supply

@@ -23,6 +23,7 @@ export type GlobalCorsSettings = Partial<CorsConfig>;
 export function CreateGlobalCorsMiddleware(
     settings: GlobalCorsSettings | undefined,
     extensionOwnedRoots: readonly string[] = [],
+    additionalSkippedRoots: readonly string[] = [],
 ): RequestHandler {
     const corsAllowed = settings?.allowedOrigins ?? ['*'];
     const corsWildcard = corsAllowed.includes('*');
@@ -46,7 +47,10 @@ export function CreateGlobalCorsMiddleware(
         maxAge: settings?.maxAge ?? 86400,
         exposedHeaders: ['X-MJ-Trace-ID', 'X-MJ-Diagnostic-Trigger'],
     }) as RequestHandler;
-    return SkipForServerExtensionRoots(globalCors, extensionOwnedRoots);
+    const skippedRoots = additionalSkippedRoots.length > 0
+        ? [...extensionOwnedRoots, ...additionalSkippedRoots]
+        : extensionOwnedRoots;
+    return SkipForServerExtensionRoots(globalCors, skippedRoots);
 }
 
 /**

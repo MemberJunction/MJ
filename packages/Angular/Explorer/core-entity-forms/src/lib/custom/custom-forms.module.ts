@@ -30,6 +30,8 @@ import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { EntityViewerModule } from '@memberjunction/ng-entity-viewer';
 import { MJEntityFormComponentExtended } from "./Entities/entity-form.component";
 import { MJFileFormComponentExtended } from "./Files/file-form.component";
+import { MJContentItemFormComponentExtended } from "./ContentItems/content-item-form.component";
+import { MJContentSourceFormComponentExtended } from "./ContentSources/content-source-form.component";
 import { MJTabStripModule } from "@memberjunction/ng-tabstrip";
 import { MJEntityActionFormComponentExtended } from "./EntityActions/entityaction.form.component";
 import { MJTemplateFormComponentExtended } from "./Templates/templates-form.component";
@@ -142,6 +144,7 @@ import { EntityFormChromeEditorComponent } from "../panels/form-chrome/entity-fo
 import { EntityRelationshipFormRolePanel } from "../panels/form-chrome/entity-relationship-form-role.panel";
 import { EntityCloneConfigEditorComponent } from "../panels/record-clone/entity-clone-config-editor.component";
 import { EntityFieldSecurityPanelComponent } from "../panels/field-security/entity-field-security-panel.component";
+import { EntityPermissionMatrixComponent } from "../panels/entity-permissions/entity-permission-matrix.component";
 import { ClonePlanTreeComponent } from "@memberjunction/ng-record-clone";
 import { ResourcePermissionsModule } from "@memberjunction/ng-resource-permissions";
 import { MLModelFormComponentExtended, LoadMLModelFormComponentExtended } from "./MLModels/ml-model-form.component";
@@ -153,8 +156,12 @@ import { MJRubricScaleFormComponentExtended, RubricScaleLevelsPanel } from "./Ru
 import { MJAIAgentRubricFormComponentExtended, MJRubricBandFormComponentExtended, MJRubricCategoryFormComponentExtended, MJRubricCriterionFormComponentExtended, MJRubricEvaluationScoreFormComponentExtended, MJRubricScaleLevelFormComponentExtended, MJRubricVersionFormComponentExtended, RubricVersionSummaryPanel } from "./Rubrics/record-forms.component";
 import { PSModelDetailComponent } from "./MLModels/ps-model-detail.component";
 import { BrandKitsModule } from "@memberjunction/ng-brand-kits";
+import { PublishAgentAppButtonComponent } from "@memberjunction/ng-messaging-apps";
 import { BrandKitAssetsPanelComponent } from "../panels/brand-kits/brand-kit-assets.panel";
 import { BrandKitGenerationPolicyPanelComponent } from "../panels/brand-kits/brand-kit-generation-policy.panel";
+import { PagesModule } from "@memberjunction/ng-pages";
+import { MJBrandKitFormComponentExtended, LoadMJBrandKitFormComponentExtended } from "./BrandKits/brand-kit-form.component";
+import { MJSplitTestFormComponentExtended, LoadMJSplitTestFormComponentExtended } from "./SplitTests/split-test-form.component";
 
 LoadDiagnosticSenderRegistrationToolbarActions();
 LoadMJAIAgentFormComponentExtended();
@@ -163,6 +170,8 @@ LoadRLSEnforcementBadgePanel();
 LoadAgentRealtimePanel();
 LoadMJListFormComponentExtended();
 LoadGraphOverlayConfigurationPanel();
+LoadMJBrandKitFormComponentExtended();
+LoadMJSplitTestFormComponentExtended();
 
 @NgModule({
     declarations: [
@@ -249,15 +258,22 @@ LoadGraphOverlayConfigurationPanel();
         EntityRelationshipFormRolePanel,
         EntityCloneConfigEditorComponent,
         EntityFieldSecurityPanelComponent,
+        EntityPermissionMatrixComponent,
         MJFileFormComponentExtended,
+        MJContentItemFormComponentExtended,
+        MJContentSourceFormComponentExtended,
         MLModelFormComponentExtended,
         BrandKitAssetsPanelComponent,
         BrandKitGenerationPolicyPanelComponent,
+        MJBrandKitFormComponentExtended,
+        MJSplitTestFormComponentExtended,
     ],
     imports: [
     ArtifactsModule,
         BrandKitsModule,
+        PagesModule,
         CommonModule,
+        PublishAgentAppButtonComponent,
         RubricsModule,
         RubricAuthorPanel,
         RubricDiffPanel,
@@ -343,6 +359,8 @@ LoadGraphOverlayConfigurationPanel();
         ...HIERARCHY_FORM_PANELS,
         MJEntityFormComponentExtended,
         MJFileFormComponentExtended,
+        MJContentItemFormComponentExtended,
+        MJContentSourceFormComponentExtended,
         MJEntityActionFormComponentExtended,
         MJTemplateFormComponentExtended,
         TemplateEditorComponent,
@@ -396,6 +414,8 @@ LoadGraphOverlayConfigurationPanel();
         PSModelDetailComponent,
         BrandKitAssetsPanelComponent,
         BrandKitGenerationPolicyPanelComponent,
+        MJBrandKitFormComponentExtended,
+        MJSplitTestFormComponentExtended,
     ],
     providers: [
         NewAgentDialogService,

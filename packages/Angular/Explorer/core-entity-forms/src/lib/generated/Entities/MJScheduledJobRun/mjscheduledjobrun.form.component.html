@@ -271,6 +271,81 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Graph Scorecard Runs Section -->
+    <mj-collapsible-panel
+        SectionKey="mJGraphScorecardRuns"
+        SectionName="Graph Scorecard Runs"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJGraphScorecardRuns')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Graph Scorecard Runs','ScheduledJobRunID')"
+                [NewRecordValues]="NewRecordValues('MJ: Graph Scorecard Runs','ScheduledJobRunID')"
+                [AllowLoad]="IsSectionExpanded('mJGraphScorecardRuns')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJGraphScorecardRuns', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Graph Metric Trigger Events Section -->
+    <mj-collapsible-panel
+        SectionKey="mJGraphMetricTriggerEvents"
+        SectionName="Graph Metric Trigger Events"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJGraphMetricTriggerEvents')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Graph Metric Trigger Events','ScheduledJobRunID')"
+                [NewRecordValues]="NewRecordValues('MJ: Graph Metric Trigger Events','ScheduledJobRunID')"
+                [AllowLoad]="IsSectionExpanded('mJGraphMetricTriggerEvents')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJGraphMetricTriggerEvents', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Graph Extraction Evaluation Runs Section -->
+    <mj-collapsible-panel
+        SectionKey="mJGraphExtractionEvaluationRuns"
+        SectionName="Graph Extraction Evaluation Runs"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJGraphExtractionEvaluationRuns')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Graph Extraction Evaluation Runs','ScheduledJobRunID')"
+                [NewRecordValues]="NewRecordValues('MJ: Graph Extraction Evaluation Runs','ScheduledJobRunID')"
+                [AllowLoad]="IsSectionExpanded('mJGraphExtractionEvaluationRuns')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJGraphExtractionEvaluationRuns', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

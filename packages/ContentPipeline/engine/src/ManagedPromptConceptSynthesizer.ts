@@ -579,15 +579,19 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
             ConceptTypes: request.ConceptTypes,
             GroundingTargets: request.GroundingTargets,
             EdgeTypeRules: request.EdgeTypeRules,
+            SectionText: request.Section.Text,
+            SectionTextIsChunkText: !(request.Section.MediaChunkRanges && request.Section.MediaChunkRanges.length > 0),
         });
         for (const notice of validated.Notices) {
             LogStatus(`[Graph Concept Extraction] section ${request.Section.SectionID}: ${notice}`);
         }
 
+        const proposingModelID = runResult.modelInfo?.modelId ?? runResult.promptRun?.ModelID ?? null;
         return {
             Concepts: validated.Concepts,
             Edges: validated.Edges,
             PromptRunID: promptRunID,
+            ProposingModelID: proposingModelID,
             CostUSD: costUSD,
             ModelResolved: true,
             RejectedEntryCount: validated.Rejected.length,
@@ -758,6 +762,26 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
     }
 
     /**
+     * Template variables for passes 2+ of a multi-pass extraction (`GraphExtractionPasses`): what earlier passes
+     * found, so the prompt can ask only for what they missed. Empty on the first pass, which leaves the template's
+     * prior-pass block out and the prompt identical to a single-pass run.
+     */
+    protected BuildPriorPassData(
+        request: ExtractSectionConceptsRequest,
+        data: (text: string) => string,
+    ): Record<string, string | number> {
+        const prior = request.PriorPass;
+        if (!prior) {
+            return {};
+        }
+        return {
+            ExtractionPassNumber: prior.PassNumber,
+            ExtractionPassTotal: prior.TotalPasses,
+            PriorPassJson: data(JSON.stringify({ Concepts: prior.Concepts, Edges: prior.Edges })),
+        };
+    }
+
+    /**
      * Builds the strongly-typed {@link AIPromptParams} sent to `AIPromptRunner` for one section.
      * Exposes opaque provenance handles (`CurrentSectionRef`, `CurrentContentItemRef`, and
      * `chunk-0`, `chunk-1`, ... for collapsed timed segments) without leaking internal database IDs
@@ -822,6 +846,7 @@ export class ManagedPromptConceptSynthesizer extends BaseConceptSynthesizer impl
                 ),
             ),
             SectionText: data(sectionTextValue),
+            ...this.BuildPriorPassData(request, data),
         };
 
         if (hasMedia) {

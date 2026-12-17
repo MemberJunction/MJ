@@ -1,0 +1,43 @@
+[
+  {
+    "_comments": [
+      "High-throughput behavioral telemetry stream: disable record-change, access, and view-run auditing; block open GraphQL API creates (ingested via buffered WorkQueue batches / EngagementEventService)."
+    ],
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Engagement Events"
+    },
+    "fields": {
+      "Name": "MJ: Engagement Events",
+      "TrackRecordChanges": false,
+      "AuditRecordAccess": false,
+      "AuditViewRuns": false,
+      "AllowCreateAPI": false
+    }
+  },
+  {
+    "_comments": [
+      "Periodic background-computed split-test statistical snapshots: disable heavy auditing."
+    ],
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Split Test Snapshots"
+    },
+    "fields": {
+      "Name": "MJ: Split Test Snapshots",
+      "TrackRecordChanges": false,
+      "AuditRecordAccess": false,
+      "AuditViewRuns": false
+    }
+  },
+  {
+    "_comments": [
+      "Visitors hold PII/enrichment erased under GDPR ForgetVisitor requests: disable record-change tracking so erased profiles are not retained in RecordChange history."
+    ],
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Visitors"
+    },
+    "fields": {
+      "Name": "MJ: Visitors",
+      "TrackRecordChanges": false
+    }
+  }
+]

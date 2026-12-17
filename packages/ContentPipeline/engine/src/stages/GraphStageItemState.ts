@@ -155,6 +155,7 @@ export async function ResolveGraphMaxRetries(
             ExtraFilter: WhereEqual({ Name: GRAPH_MAX_RETRIES_SETTING_NAME }),
             ResultType: 'simple',
             MaxRows: 1,
+            SkipTotalRowCount: true,
         },
         contextUser,
     );
@@ -277,6 +278,7 @@ export async function LoadGraphItemState(
             ExtraFilter: WhereEqual({ ContentItemID: itemID }),
             ResultType: 'simple',
             IgnoreMaxRows: true,
+            SkipTotalRowCount: true,
         },
         contextUser,
     );
@@ -522,6 +524,7 @@ async function loadSourceConfigSnapshotForItem(
             ExtraFilter: WhereEqual({ ID: itemID }),
             ResultType: 'simple',
             MaxRows: 1,
+            SkipTotalRowCount: true,
         },
         contextUser,
     );
@@ -535,6 +538,7 @@ async function loadSourceConfigSnapshotForItem(
             ExtraFilter: WhereEqual({ ID: itemRes.Results[0].ContentSourceID }),
             ResultType: 'simple',
             MaxRows: 1,
+            SkipTotalRowCount: true,
         },
         contextUser,
     );
@@ -560,6 +564,7 @@ async function loadAttributeEntity(
             ExtraFilter: WhereEqual({ ContentItemID: itemID, Name: attrName }),
             ResultType: 'entity_object',
             MaxRows: 1,
+            SkipTotalRowCount: true,
         },
         contextUser,
     );

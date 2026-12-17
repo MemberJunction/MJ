@@ -37,6 +37,21 @@ describe('RealtimePerceptionChipComponent (DOM)', () => {
     expect(query(f, '.perception-chip')).toBeNull();
   });
 
+  it('keeps Stop sharing independent of the source picker and visibility switches', async () => {
+    const f = render([source({ Kind: 'screen', SourceID: 'capture:screen', Label: 'Shared screen' })]);
+    const stops = capture(f.componentInstance.StopShareRequested);
+    const toggles = capture(f.componentInstance.SourceToggled);
+    expect(query(f, '.perception-chip__stop')).toBeNull();
+    f.componentRef.setInput('Sharing', true);
+    f.detectChanges();
+    expect(text(f, '.perception-chip__stop')).toContain('Stop sharing');
+    await press(f, '.perception-chip__trigger');
+    expect(query(f, '.perception-chip__panel')).not.toBeNull();
+    await press(f, '.perception-chip__stop');
+    expect(stops).toHaveLength(1);
+    expect(toggles).toHaveLength(0);
+  });
+
   it('shows the chip with the source named when one is on', () => {
     const f = render([source()]);
     expect(text(f, '.perception-chip__trigger')).toContain('Agent can see: Whiteboard');

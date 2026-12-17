@@ -5,7 +5,7 @@
  * source goes when it is `Inferred`, has no children and no `Declared` edge, and is not `Approved` in a
  * Canon graph.
  */
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EntityPermissionType, ServerOperationScopeManager, WellKnownUserSource, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
 import * as CoreModule from '@memberjunction/core';
 import {
@@ -24,6 +24,14 @@ const ITEMS = 'e0000000-0000-4000-8000-0000000000c4';
 const KNOWLEDGE_GRAPH = 'g0000000-0000-4000-8000-000000000001';
 const CANON_GRAPH = 'g0000000-0000-4000-8000-000000000002';
 const user = { ID: 'u0000000-0000-4000-8000-000000000001', Name: 'Pipeline', UserRoles: [] } as unknown as UserInfo;
+
+beforeEach(() => {
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(user);
+});
+
+afterEach(() => {
+    vi.restoreAllMocks();
+});
 
 interface EdgeRow {
     ID: string;
@@ -513,7 +521,10 @@ describe('GraphEvidenceRetractor', () => {
         w.edges.push(edge('e-kopen-c1', 'SourcedFrom', [CONCEPTS, 'k-open'], [CHUNKS, 'c1'], 'Inferred', 'Proposed'));
 
         const logErrorSpy = vi.spyOn(CoreModule, 'LogError').mockImplementation(() => undefined);
-        const sysUserSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockRejectedValue(new Error('system user lookup timeout'));
+        const sysUserSpy = vi
+            .spyOn(WellKnownUserSource.Instance, 'GetSystemUser')
+            .mockRejectedValueOnce(new Error('system user lookup timeout'))
+            .mockResolvedValue(user);
 
         let inTx = false;
         let commits = 0;

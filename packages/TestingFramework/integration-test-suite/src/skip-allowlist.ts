@@ -174,6 +174,31 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
         Reason: 'Skips only on PostgreSQL: spConsumeMagicLinkInvite exists only on SQL Server, and the PostgreSQL consume statement lives in MJServer, which this suite does not import.'
     },
     {
+        CheckId: 'nested-transactions.NT9',
+        Gate: 'not-applicable',
+        Reason: 'Skips only on PostgreSQL: asserts the deprecated SQL-Server-only RxJS transactionState$ observable; PostgreSQLDataProvider intentionally has no rxjs dependency.'
+    },
+    {
+        CheckId: 'sqlpipe-extraction-fixtures.EF16',
+        Gate: 'not-applicable',
+        Reason: 'Skips only on PostgreSQL: SQL-Server-only TRY_CAST extraction fixture (Platforms: [sqlserver]).'
+    },
+    {
+        CheckId: 'sqlpipe-extraction-fixtures.EF17',
+        Gate: 'not-applicable',
+        Reason: 'Skips only on PostgreSQL: SQL-Server-only FOR JSON PATH extraction fixture (Platforms: [sqlserver]).'
+    },
+    {
+        CheckId: 'sqlpipe-extraction-fixtures.EF18',
+        Gate: 'not-applicable',
+        Reason: 'Skips only on PostgreSQL: SQL-Server-only STRING_AGG ... WITHIN GROUP / OPTION (RECOMPILE) extraction fixture (Platforms: [sqlserver]).'
+    },
+    {
+        CheckId: 'sqlpipe-extraction-fixtures.EF19',
+        Gate: 'not-applicable',
+        Reason: 'Skips only on PostgreSQL: SQL-Server-only TOP ... PERCENT WITH TIES extraction fixture (Platforms: [sqlserver]).'
+    },
+    {
         CheckId: 'runquery-rendering-client.RRC4',
         Gate: 'not-applicable',
         Reason: 'PostgreSQL-only leg; SQL Server applies the timeout in the driver, so there is nothing to read.'
@@ -227,6 +252,36 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
         Gate: 'credentials',
         Reason: 'Needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) in the process that writes MJ: Credentials.Values — '
             + 'MJAPI for the client bundle, the test process for the server bundle; a lane without one cannot create the encrypted fixture.'
+    },
+    {
+        CheckId: 'messaging-apps.MA2',
+        Gate: 'credentials',
+        Reason: 'Saves a messaging app whose MJ: Credentials row is field-encrypted: needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) '
+            + 'in the test process, which a lane without one does not have.'
+    },
+    {
+        CheckId: 'messaging-apps.MA4',
+        Gate: 'credentials',
+        Reason: 'Saves a messaging app whose MJ: Credentials row is field-encrypted: needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) '
+            + 'in the test process, which a lane without one does not have.'
+    },
+    {
+        CheckId: 'messaging-apps.MA5',
+        Gate: 'credentials',
+        Reason: 'Saves a messaging app whose MJ: Credentials row is field-encrypted: needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) '
+            + 'in the test process, which a lane without one does not have.'
+    },
+    {
+        CheckId: 'messaging-apps.MA6',
+        Gate: 'credentials',
+        Reason: 'Saves a messaging app whose MJ: Credentials row is field-encrypted: needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) '
+            + 'in the test process, which a lane without one does not have.'
+    },
+    {
+        CheckId: 'messaging-apps.MA-Slack',
+        Gate: 'credentials',
+        Reason: 'Saves a Slack app whose MJ: Credentials row is field-encrypted: needs a base encryption key (MJ_BASE_ENCRYPTION_KEY) '
+            + 'in the test process, which a lane without one does not have.'
     },
     {
         CheckId: 'record-change-snapshot.RCS4',

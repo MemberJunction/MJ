@@ -16,6 +16,7 @@ import {
   MJViewToggleComponent,
   MJEmptyStateComponent,
   MJAlertComponent,
+  MJSwitchComponent,
   MJAccordionModule,
   MJDropdownComponent
 } from '@memberjunction/ng-ui-components';
@@ -49,11 +50,11 @@ import { UserManagementComponent } from './user-management/user-management.compo
 import { RoleManagementComponent } from './role-management/role-management.component';
 import { ApplicationManagementComponent } from './application-management/application-management.component';
 import { EntityPermissionsComponent } from './entity-permissions/entity-permissions.component';
+import { SecurityCenterComponent } from './security-center/security-center.component';
 
 // Admin dialog components
 import { RoleDialogComponent } from './role-management/role-dialog/role-dialog.component';
 import { UserDialogComponent } from './user-management/user-dialog/user-dialog.component';
-import { PermissionDialogComponent } from './entity-permissions/permission-dialog/permission-dialog.component';
 import { ApplicationDialogComponent } from './application-management/application-dialog/application-dialog.component';
 
 @NgModule({
@@ -73,10 +74,10 @@ import { ApplicationDialogComponent } from './application-management/application
     RoleManagementComponent,
     ApplicationManagementComponent,
     EntityPermissionsComponent,
+    SecurityCenterComponent,
     // Admin dialog components
     RoleDialogComponent,
     UserDialogComponent,
-    PermissionDialogComponent,
     ApplicationDialogComponent
   ],
   imports: [
@@ -104,6 +105,7 @@ import { ApplicationDialogComponent } from './application-management/application
     MJViewToggleComponent,
     MJEmptyStateComponent,
     MJAlertComponent,
+    MJSwitchComponent,
     MJAccordionModule,
     MJDropdownComponent
   ],
@@ -125,10 +127,10 @@ import { ApplicationDialogComponent } from './application-management/application
     RoleManagementComponent,
     ApplicationManagementComponent,
     EntityPermissionsComponent,
+    SecurityCenterComponent,
     // Admin dialog components
     RoleDialogComponent,
     UserDialogComponent,
-    PermissionDialogComponent,
     ApplicationDialogComponent
   ]
 })

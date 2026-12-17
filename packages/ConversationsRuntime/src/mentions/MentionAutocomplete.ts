@@ -77,6 +77,12 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
   }
 
   private agentsCache: MJAIAgentEntityExtended[] = [];
+  /**
+   * Active, top-level, runnable agents with `IsRestricted === true`. Never offered in unscoped '@'
+   * lists, but surfaced when a host's `MentionSuggestionScope.AllowedAgentIDs` explicitly grants them
+   * (matching `MessageInputComponent.findRoutingRunnableAgent`).
+   */
+  private restrictedAgentsCache: MJAIAgentEntityExtended[] = [];
   private usersCache: UserInfo[] = [];
   private entitiesCache: EntityInfo[] = [];
   private queriesCache: MJQueryEntityExtended[] = [];
@@ -146,7 +152,9 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
       const aiEngine = this.aiEngineFor(provider);
       await aiEngine.Config(false);
 
-      this.agentsCache = await this.loadRunnableAgents(currentUser, provider);
+      const { agents, restrictedAgents } = await this.loadRunnableAgents(currentUser, provider);
+      this.agentsCache = agents;
+      this.restrictedAgentsCache = restrictedAgents;
 
       // Load users from the system (optional - can be expanded later)
       // For now, we'll just use the current user
@@ -191,11 +199,13 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
 
   /**
    * Reads `AIEngineBase.ReadableAgents`, applies eligibility filters, and filters by run permission.
+   * Splits unrestricted agents (offered everywhere) from restricted agents (offered only when a
+   * host's `AllowedAgentIDs` scope explicitly grants them).
    */
   private async loadRunnableAgents(
     currentUser: UserInfo,
     provider?: IMetadataProvider
-  ): Promise<MJAIAgentEntityExtended[]> {
+  ): Promise<{ agents: MJAIAgentEntityExtended[]; restrictedAgents: MJAIAgentEntityExtended[] }> {
     const aiEngine = this.aiEngineFor(provider);
     const allAgents = aiEngine.ReadableAgents; // none for a user with no read on MJ: AI Agents, not a throw (MJ#5240)
 
@@ -207,12 +217,15 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
         !a.ParentID &&
         a.Status === 'Active' &&
         a.InvocationMode !== 'Sub-Agent' &&
-        !a.IsRestricted &&
         a.InstantiationMode !== 'Required'
     );
 
     // Filter by user's 'run' permission — respects open-by-default + explicit permissions
-    return this.filterAgentsByRunPermission(candidateAgents, currentUser);
+    const runnable = await this.filterAgentsByRunPermission(candidateAgents, currentUser);
+    return {
+      agents: runnable.filter(a => !a.IsRestricted),
+      restrictedAgents: runnable.filter(a => Boolean(a.IsRestricted)),
+    };
   }
 
   /**
@@ -323,7 +336,9 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
     }
 
     if (syncAgents) {
-      this.agentsCache = await this.loadRunnableAgents(user, this.provider);
+      const { agents, restrictedAgents } = await this.loadRunnableAgents(user, this.provider);
+      this.agentsCache = agents;
+      this.restrictedAgentsCache = restrictedAgents;
     }
     if (syncSkills) {
       this.skillsCache = await this.filterSkillsByRunPermission(user);
@@ -789,8 +804,59 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
       // Ignore engine lookup errors (e.g. mocked engine without GetAgentByID/ReadableAgents)
     }
 
-    const fromCache = this.agentsCache.find(a => UUIDsEqual(a.ID, agent.BaseAgentID));
+    const fromCache =
+      this.agentsCache.find(a => UUIDsEqual(a.ID, agent.BaseAgentID)) ??
+      this.restrictedAgentsCache.find(a => UUIDsEqual(a.ID, agent.BaseAgentID));
     return fromCache?.Name ?? null;
+  }
+
+  /**
+   * Returns the un-truncated runnable agents eligible for a given `AllowedAgentIDs` scope.
+   * Unrestricted agents come from `agentsCache`; restricted agents come from `restrictedAgentsCache`
+   * ONLY when `allowedAgentIDs` explicitly grants them.
+   */
+  private scopedAgentPool(allowedAgentIDs?: readonly string[] | null): MJAIAgentEntityExtended[] {
+    const candidatePool =
+      allowedAgentIDs != null && this.restrictedAgentsCache.length > 0
+        ? [...this.agentsCache, ...this.restrictedAgentsCache]
+        : this.agentsCache;
+    if (allowedAgentIDs == null) {
+      return candidatePool;
+    }
+    if (allowedAgentIDs.length === 0) {
+      return [];
+    }
+    return candidatePool.filter(agent => allowedAgentIDs.some(id => UUIDsEqual(id, agent.ID)));
+  }
+
+  /**
+   * True when `agent` is a personal derived agent instance owned by `currentUserId`.
+   */
+  private isPersonalAgent(agent: MJAIAgentEntityExtended, currentUserId: string | null): boolean {
+    return Boolean(
+      agent.BaseAgentID != null &&
+        currentUserId != null &&
+        agent.OwnerUserID != null &&
+        UUIDsEqual(agent.OwnerUserID, currentUserId)
+    );
+  }
+
+  /**
+   * Evaluates the full, un-truncated scoped agent set (`agentsCache` + any explicitly allowed
+   * `restrictedAgentsCache` agents) and returns `true` if at least one agent is a personal
+   * derived agent owned by the current user (`isMyAgent`).
+   */
+  public HasMyAgentsInScope(allowedAgentIds?: readonly string[] | null): boolean {
+    const currentUserId = this.resolveCurrentUserId();
+    if (!currentUserId) {
+      return false;
+    }
+    for (const agent of this.scopedAgentPool(allowedAgentIds)) {
+      if (this.isPersonalAgent(agent, currentUserId)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -821,17 +887,8 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
 
     const results: RankedMentionItem[] = [];
 
-    for (const agent of this.agentsCache) {
-      if (allowedAgentIDs != null && !allowedAgentIDs.some(id => UUIDsEqual(id, agent.ID))) {
-        continue;
-      }
-
-      const isMyAgent = Boolean(
-        agent.BaseAgentID != null &&
-          currentUserId != null &&
-          agent.OwnerUserID != null &&
-          UUIDsEqual(agent.OwnerUserID, currentUserId)
-      );
+    for (const agent of this.scopedAgentPool(allowedAgentIDs)) {
+      const isMyAgent = this.isPersonalAgent(agent, currentUserId);
 
       if (populationFilter === 'my-agents' && !isMyAgent) {
         continue;
@@ -1128,7 +1185,9 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
     if (!targetAgentId) {
       return this.skillsCache;
     }
-    const agent = this.agentsCache.find(a => UUIDsEqual(a.ID, targetAgentId));
+    const agent =
+      this.agentsCache.find(a => UUIDsEqual(a.ID, targetAgentId)) ??
+      this.restrictedAgentsCache.find(a => UUIDsEqual(a.ID, targetAgentId));
     if (!agent) {
       return this.skillsCache;
     }

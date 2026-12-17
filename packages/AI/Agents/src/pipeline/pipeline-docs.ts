@@ -13,19 +13,31 @@ const MAX_SOURCES_LISTED = 50;
  * Build the pipeline docs. Returns '' when there are no sources — a pipeline's first stage must be
  * a capability (Action/artifact tool), so with none available pipelines are impossible.
  */
-export function BuildPipelineToolDocs(sourceToolNames: string[]): string {
+export function BuildPipelineToolDocs(
+    sourceToolNames: string[],
+    options?: { nativeTools?: boolean }
+): string {
     if (sourceToolNames.length === 0) {
         return '';
     }
+    const nativeTools = options?.nativeTools === true;
     const operators = GetAllOperators()
         .map((o) => `- **${o.name}** — ${o.description} _(args: ${o.argsHint})_`)
         .join('\n');
+    const wrapExample = (steps: Array<Record<string, unknown>>): string =>
+        JSON.stringify(
+            nativeTools ? { steps } : { nextStep: { type: 'Pipeline', pipeline: { steps } } },
+            null,
+            2
+        );
 
     return [
         '## Agent Pipelines',
         '',
         'Run a multi-step dataflow **server-side** so large intermediate results never enter your context. ' +
-            'Set `nextStep.type` to `"Pipeline"` and provide `nextStep.pipeline.steps` (a flat array); ' +
+            (nativeTools
+                ? 'Call the `run_pipeline` tool with `steps` (a flat array); '
+                : 'Set `nextStep.type` to `"Pipeline"` and provide `nextStep.pipeline.steps` (a flat array); ') +
             '**values flow between stages as structured JSON** ' +
             '(arrays/objects), PowerShell-style — stages bind to fields, you do NOT re-parse text. Only the ' +
             'FINAL stage\'s value is returned to you. Reach for this whenever a step produces a large payload ' +
@@ -72,84 +84,40 @@ export function BuildPipelineToolDocs(sourceToolNames: string[]): string {
         '',
         '### Examples',
         '```json',
-        JSON.stringify(
-            {
-                nextStep: {
-                    type: 'Pipeline',
-                    pipeline: {
-                        steps: [
-                            { tool: sourceToolNames[0], with: {} },
-                            { where: "Status == 'Rejected'" },
-                            { select: ['ID', 'Email'] },
-                            { first: 10 },
-                        ],
-                    },
-                },
-            },
-            null,
-            2,
-        ),
+        wrapExample([
+            { tool: sourceToolNames[0], with: {} },
+            { where: "Status == 'Rejected'" },
+            { select: ['ID', 'Email'] },
+            { first: 10 },
+        ]),
         '```',
         'Batch action chain (intermediates never in context):',
         '```json',
-        JSON.stringify(
-            {
-                nextStep: {
-                    type: 'Pipeline',
-                    pipeline: {
-                        steps: [
-                            { tool: sourceToolNames[0], with: {} },
-                            { where: 'Balance > 0' },
-                            { map: { as: 'row', do: [{ tool: sourceToolNames[0], with: { Note: '{{row.ID}}' } }] } },
-                            { count: true },
-                        ],
-                    },
-                },
-            },
-            null,
-            2,
-        ),
+        wrapExample([
+            { tool: sourceToolNames[0], with: {} },
+            { where: 'Balance > 0' },
+            { map: { as: 'row', do: [{ tool: sourceToolNames[0], with: { Note: '{{row.ID}}' } }] } },
+            { count: true },
+        ]),
         '```',
         'Tabular artifact tool — `get_rows` yields the row objects directly; filter and shape them with no unwrapping:',
         '```json',
-        JSON.stringify(
-            {
-                nextStep: {
-                    type: 'Pipeline',
-                    pipeline: {
-                        steps: [
-                            { tool: 'get_rows', with: { artifactId: 'A', start: 0, count: 500 } },
-                            { where: "Department == 'Engineering' and Status == 'Active'" },
-                            { select: ['EmployeeID', 'Name', 'Region'] },
-                            { distinct: 'Region' },
-                        ],
-                    },
-                },
-            },
-            null,
-            2,
-        ),
+        wrapExample([
+            { tool: 'get_rows', with: { artifactId: 'A', start: 0, count: 500 } },
+            { where: "Department == 'Engineering' and Status == 'Active'" },
+            { select: ['EmployeeID', 'Name', 'Region'] },
+            { distinct: 'Region' },
+        ]),
         '```',
         'Analytical question over a LARGE file — aggregate server-side, return a tiny summary (the raw ' +
             'rows never enter your context, so this works even when the file is too big to read whole):',
         '```json',
-        JSON.stringify(
-            {
-                nextStep: {
-                    type: 'Pipeline',
-                    pipeline: {
-                        steps: [
-                            { tool: 'get_full', with: { artifactId: 'A' } },
-                            { groupBy: { by: 'Category', sum: 'Amount', avg: 'Amount' } },
-                            { sort: '-sum_Amount' },
-                            { first: 10 },
-                        ],
-                    },
-                },
-            },
-            null,
-            2,
-        ),
+        wrapExample([
+            { tool: 'get_full', with: { artifactId: 'A' } },
+            { groupBy: { by: 'Category', sum: 'Amount', avg: 'Amount' } },
+            { sort: '-sum_Amount' },
+            { first: 10 },
+        ]),
         '```',
     ].join('\n');
 }

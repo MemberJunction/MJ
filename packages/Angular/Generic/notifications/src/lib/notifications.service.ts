@@ -17,6 +17,7 @@ import { map, shareReplay } from 'rxjs/operators';
 /** What a rich toast knows about the thing it announces — handed to {@link MJNotificationService.CompletionImageUrlResolver}. */
 export interface MJNotificationContext {
   conversationId?: string | null;
+  messageId?: string | null;
   agentId?: string | null;
   agentName?: string | null;
 }
@@ -152,6 +153,8 @@ export class MJNotificationService {
   private readonly liveRichToasts = new Map<string, { element: HTMLElement; shownAt: number; extend: (hideAfter: number | undefined) => void }>();
   /** Rich toasts held back by `deferMs`, by dedupe key — a same-key call takes their place. */
   private readonly pendingRichToasts = new Map<string, ReturnType<typeof setTimeout>>();
+  /** A delayed completion can arrive after its toast has closed. Retain IDs only, never DOM or message text. */
+  private recentAgentReplies?: Map<string, number>;
   /** Recently processed server push notification IDs (timestamped) to prevent duplicate toasts. */
   private recentPushNotificationIds?: Map<string, number>;
   /** Notification IDs created locally by this tab via CreateNotification(..., displayToUser=true). */
@@ -300,15 +303,20 @@ export class MJNotificationService {
       : undefined;
 
     if (conversationId && resourceType !== 'userroutine') {
-      // An interactive agent finished in a conversation. The client that ran it announces the
-      // same completion from message-input; the shared key + deferMs folds the two into one.
+      // Message input announces this same reply. Defer the push so the client can supply
+      // the current conversation title. Older pushes may have only the conversation ID.
+      const AGENT_COMPLETION_DEFER_MS = 1500; // Gives the client time to supersede the generic server push
+      const AGENT_COMPLETION_DEDUPE_WINDOW_MS = 8000; // Matches the chat client's fallback for legacy events
+      const messageId = this.readStringField(statusObj, 'messageId')
+        ?? this.readStringField(resourceConfig, 'messageId');
       this.CreateRichNotification({
         title: title || 'Finished',
         message: detail,
         hideAfter: 5000,
-        dedupeKey: `agent-completion:${conversationId}`,
-        deferMs: 1500,
-        context: { conversationId },
+        dedupeKey: `agent-completion:${NormalizeUUID(conversationId)}`,
+        dedupeWindowMs: AGENT_COMPLETION_DEDUPE_WINDOW_MS,
+        deferMs: AGENT_COMPLETION_DEFER_MS,
+        context: { conversationId, ...(messageId ? { messageId } : {}) },
         onClick
       });
       return;
@@ -563,13 +571,20 @@ export class MJNotificationService {
    * See {@link MJRichNotificationOptions} for de-duplication.
    */
   public CreateRichNotification(options: MJRichNotificationOptions): void {
-    const key = options.dedupeKey;
+    this.pruneDisconnectedLiveRichToasts();
+    const normalizedOptions = this.normalizeRichNotificationOptions(options);
+    const key = normalizedOptions.dedupeKey;
+    const replyKey = this.agentReplyKey(normalizedOptions);
+    if (replyKey && this.recentAgentReplies) {
+      this.pruneTimestampMap(this.recentAgentReplies, Date.now());
+      if (this.recentAgentReplies.has(replyKey)) return;
+    }
     if (key) {
       const live = this.liveRichToasts.get(key);
       if (live) {
-        if (live.element.isConnected && Date.now() - live.shownAt < (options.dedupeWindowMs ?? 3000)) {
+        if (live.element.isConnected && (replyKey || Date.now() - live.shownAt < (normalizedOptions.dedupeWindowMs ?? 3000))) {
           // Already announced — keep what the reader is looking at, just a little longer.
-          live.extend(options.hideAfter);
+          live.extend(normalizedOptions.hideAfter);
           return;
         }
         this.liveRichToasts.delete(key);
@@ -580,23 +595,96 @@ export class MJNotificationService {
         clearTimeout(pending);
         this.pendingRichToasts.delete(key);
       }
-      if (options.deferMs) {
+      if (normalizedOptions.deferMs) {
         // Deferred (or deferred again): the wait starts over with the latest wording.
         this.pendingRichToasts.set(key, setTimeout(() => {
           this.pendingRichToasts.delete(key);
-          this.showRichToast(options);
-        }, options.deferMs));
+          this.showRichToast(normalizedOptions);
+        }, normalizedOptions.deferMs));
         return;
       }
-    } else if (options.deferMs) {
-      setTimeout(() => this.showRichToast(options), options.deferMs);
+    } else if (normalizedOptions.deferMs) {
+      setTimeout(() => this.showRichToast(normalizedOptions), normalizedOptions.deferMs);
       return;
     }
-    this.showRichToast(options);
+    this.showRichToast(normalizedOptions);
+  }
+
+  /**
+   * Normalizes UUID suffixes in `dedupeKey` (so uppercase SQL Server GUIDs and lowercase
+   * client GUIDs always share one slot) and wires a default click-to-conversation handler
+   * whenever `context.conversationId` is present without an explicit `onClick`.
+   */
+  private normalizeRichNotificationOptions(options: MJRichNotificationOptions): MJRichNotificationOptions {
+    let dedupeKey = options.dedupeKey;
+    if (dedupeKey) {
+      const colonIndex = dedupeKey.indexOf(':');
+      if (colonIndex > 0 && colonIndex < dedupeKey.length - 1) {
+        const prefix = dedupeKey.slice(0, colonIndex + 1);
+        const suffix = dedupeKey.slice(colonIndex + 1);
+        dedupeKey = `${prefix}${NormalizeUUID(suffix)}`;
+      }
+    }
+
+    if (dedupeKey?.startsWith('agent-completion:')) {
+      dedupeKey = this.completionSlot(dedupeKey, this.agentReplyKey(options));
+    }
+
+    let onClick = options.onClick;
+    if (!onClick && options.context?.conversationId && this.OnPushNotificationClick) {
+      const conversationId = options.context.conversationId;
+      const messageId = options.context.messageId ?? undefined;
+      onClick = () => {
+        this.OnPushNotificationClick?.({
+          conversationId,
+          ...(messageId ? { messageId } : {}),
+        });
+      };
+    }
+
+    if (dedupeKey === options.dedupeKey && onClick === options.onClick) {
+      return options;
+    }
+    return {
+      ...options,
+      dedupeKey,
+      onClick,
+    };
+  }
+
+  /** Match older conversation-only events in either order without merging two known replies. */
+  private completionSlot(conversationKey: string, replyId: string | undefined): string {
+    if (this.pendingRichToasts.has(conversationKey) || this.liveRichToasts.has(conversationKey)) {
+      return conversationKey;
+    }
+    const prefix = `${conversationKey}:`;
+    if (replyId) return prefix + replyId;
+
+    for (const key of this.pendingRichToasts.keys()) {
+      if (key.startsWith(prefix)) return key;
+    }
+    for (const key of this.liveRichToasts.keys()) {
+      if (key.startsWith(prefix)) return key;
+    }
+    return conversationKey;
+  }
+
+  /** Chat and the server push both carry the persisted reply ID. Other rich notifications keep their own keys. */
+  private agentReplyKey(options: MJRichNotificationOptions): string | undefined {
+    if (!options.dedupeKey?.startsWith('agent-completion:')) return undefined;
+    const replyId = NormalizeUUID(options.context?.messageId);
+    return replyId || undefined;
   }
 
   private showRichToast(options: MJRichNotificationOptions): void {
     const imageUrl = this.resolveRichImage(options);
+    // Only a displayed toast counts. While a push is deferred, the client may still replace it.
+    const replyKey = this.agentReplyKey(options);
+    if (replyKey) {
+      this.recentAgentReplies ??= new Map();
+      this.pruneTimestampMap(this.recentAgentReplies, Date.now());
+      this.recentAgentReplies.set(replyKey, Date.now());
+    }
     const key = options.dedupeKey;
     const container = this.ensureToastContainer();
     this.ensureToastKeyframes();
@@ -623,11 +711,19 @@ export class MJNotificationService {
       }
     });
 
-    const dismiss = () => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const cleanupLiveEntry = () => {
       if (key && this.liveRichToasts.get(key)?.element === toast) {
         this.liveRichToasts.delete(key);
       }
-      this.dismissToast(toast);
+    };
+    const dismiss = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      cleanupLiveEntry();
+      this.dismissToast(toast, cleanupLiveEntry);
     };
     // Delegated, because the close button does not exist until the fill.
     toast.addEventListener('click', (e) => {
@@ -642,7 +738,6 @@ export class MJNotificationService {
     });
 
     // Auto-hide with hover-pause, the same contract as the simple toast.
-    let timer: ReturnType<typeof setTimeout> | null = null;
     let hideAfter = options.hideAfter;
     const arm = () => {
       if (timer) {
@@ -709,10 +804,30 @@ export class MJNotificationService {
     }
   }
 
-  private dismissToast(toast: HTMLElement): void {
-    if (!toast.isConnected) return;
+  private pruneDisconnectedLiveRichToasts(): void {
+    for (const [entryKey, entry] of this.liveRichToasts.entries()) {
+      if (!entry.element.isConnected) {
+        this.liveRichToasts.delete(entryKey);
+      }
+    }
+  }
+
+  private dismissToast(toast: HTMLElement, onRemoved?: () => void): void {
+    if (!toast.isConnected) {
+      onRemoved?.();
+      return;
+    }
+    let finalized = false;
+    const finalize = () => {
+      if (finalized) return;
+      finalized = true;
+      toast.remove();
+      onRemoved?.();
+    };
     toast.style.animation = 'mj-toast-slide-out 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards';
-    toast.addEventListener('animationend', () => toast.remove(), { once: true });
+    toast.addEventListener('animationend', finalize, { once: true });
+    // Safety fallback if animationend never fires (e.g. prefers-reduced-motion, hidden tab, or JSDOM).
+    setTimeout(finalize, 350);
   }
 
   /** One writer for the toast keyframes — the simple and rich toasts share the same animation. */

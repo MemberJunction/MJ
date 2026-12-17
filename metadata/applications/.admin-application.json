@@ -5,7 +5,7 @@
     "Icon": "fa-solid fa-screwdriver-wrench",
     "DefaultForNewUser": false,
     "Color": "#4caf50",
-    "DefaultSequence": 999,
+    "DefaultSequence": 900,
     "DefaultNavItems": [
       {
         "Label": "Identity & Access",
@@ -40,6 +40,13 @@
         "Icon": "fa-solid fa-gauge-high",
         "ResourceType": "Custom",
         "DriverClass": "AdminLimitsResource",
+        "isDefault": false
+      },
+      {
+        "Label": "Metadata Overrides",
+        "Icon": "fa-solid fa-layer-group",
+        "ResourceType": "Custom",
+        "DriverClass": "AdminMetadataOverridesResource",
         "isDefault": false
       }
     ]
@@ -94,7 +101,7 @@
     "ID": "DBCB423E-F36B-1410-8DAC-00021F8B792E"
   },
   "sync": {
-    "lastModified": "2026-11-24T20:27:50.495Z",
-    "checksum": "3070b9e74e87cdd6f6cd479a2409d21346c1784f8030ca4e9b863c8cc6cf611b"
+    "lastModified": "2026-12-10T03:04:57.371Z",
+    "checksum": "f53efbd438b49156f7f8d87558d162ba6715c92b409953d624eef7d522e66de1"
   }
 }

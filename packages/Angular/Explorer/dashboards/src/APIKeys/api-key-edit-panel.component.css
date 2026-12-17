@@ -163,7 +163,7 @@
 
 .tab-badge.unsaved {
     background: var(--mj-status-error);
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-error);
 }
 
 .slideout-tab:not(.active) .tab-badge {
@@ -423,7 +423,7 @@
 
 .revoke-btn:hover {
     background: var(--mj-status-error);
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-error);
 }
 
 /* Revoke Confirm */
@@ -495,13 +495,13 @@
     border-radius: 8px;
     font-size: 14px;
     font-weight: 600;
-    color: var(--mj-text-inverse);
+    color: var(--mj-status-on-error);
     cursor: pointer;
     transition: all 0.2s ease;
 }
 
 .confirm-revoke-btn:hover:not(:disabled) {
-    background: var(--mj-status-error-text);
+    background: var(--mj-status-error-hover);
 }
 
 .confirm-revoke-btn:disabled {

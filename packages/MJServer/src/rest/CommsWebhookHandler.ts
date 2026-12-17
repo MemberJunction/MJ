@@ -26,9 +26,12 @@ import { createRequire } from 'node:module';
 import express from 'express';
 import BodyParser from 'body-parser';
 import { IEntityDataProvider, IMetadataProvider, LogError, RunInEntityTransaction, RunView, UserInfo } from '@memberjunction/core';
-import { CommunicationEngineBase } from '@memberjunction/communication-types';
+import { CommunicationEngineBase, type ConsentChangeEvent } from '@memberjunction/communication-types';
 import {
+    BuildPrincipalRecordIdSqlFilter,
     ComputeTrackingSignature,
+    NormalizePrincipalRecordID,
+    NotifyConsentBridgesBatch,
     VerifyOpenPixelSignature,
     VerifyTrackingSignature,
 } from '@memberjunction/communication-engine';
@@ -43,11 +46,25 @@ import {
     MJCommunicationSuppressionEntity,
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { CredentialEngine } from '@memberjunction/credentials';
-import { CheckSendGridWebhookTimestamp, VerifySendGridWebhookSignature } from '@memberjunction/communication-sendgrid';
-import { WorkQueueEngine } from '@memberjunction/work-queue-engine';
 import { CommsTrackingEventBuffer, type CommsTrackingEventBufferOptions } from './CommsTrackingEventBuffer.js';
 import { CreateRouteRateLimiter } from './routeRateLimit.js';
+import { CreateCommsInboundHandler } from './CommsInboundHandler.js';
+import {
+    COMMS_ACTIVITY_TOPIC,
+    ClearSendGridWebhookKeyCache,
+    CreateCachedWebhookKeyResolver,
+    PublishCommsActivityPayload,
+    PublishCommsActivityPayloads,
+    ResolveSendGridWebhookVerificationKey,
+    WEBHOOK_KEY_CACHE_TTL_MS,
+    type CachedWebhookKeyResolver,
+    type CommsActivityWorkPayload,
+} from '../comms/CommsWebhookDefaults.js';
+import {
+    CreateCommsWebhookRouter,
+    type CommsWebhookProviderAdapter,
+    type DynamicWebhookProviderResolution,
+} from '../comms/CommsWebhookRouterCore.js';
 import type { RouteRateLimitSettings } from '../routeRateLimitConfigUnits.js';
 import {
     CommsHostSecurityHeaders,
@@ -56,8 +73,15 @@ import {
     RenderCommsPreferenceHostPage,
 } from './CommsPreferenceHostPage.js';
 
-/** Work-queue topic the public `/comms` routes publish activity onto. */
-export const COMMS_ACTIVITY_TOPIC = 'comms.activity';
+export {
+    COMMS_ACTIVITY_TOPIC,
+    ClearSendGridWebhookKeyCache,
+    CreateCachedWebhookKeyResolver,
+    ResolveSendGridWebhookVerificationKey,
+    WEBHOOK_KEY_CACHE_TTL_MS,
+    type CachedWebhookKeyResolver,
+    type CommsActivityWorkPayload,
+};
 
 /** Standard 43-byte 1x1 transparent GIF89a pixel. */
 export const TRANSPARENT_GIF_1X1 = Buffer.from(
@@ -67,59 +91,11 @@ export const TRANSPARENT_GIF_1X1 = Buffer.from(
 
 const UUID_V4_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-/** How long a resolved webhook verification key is reused before the credential is read again. */
-export const WEBHOOK_KEY_CACHE_TTL_MS = 5 * 60_000;
-/** Most credentials whose verification key is held in memory at once. */
-const WEBHOOK_KEY_CACHE_MAX_ENTRIES = 256;
-
 /**
  * How long after a pending double opt-in was recorded its confirmation link still works. Measured
  * from the principal preference's `ConsentAt`, which is when the pending request was made.
  */
 export const CONFIRMATION_TOKEN_TTL_MS = 7 * 24 * 60 * 60_000;
-
-/**
- * Payload of one `comms.activity` work item. A `sendgrid-webhook` item carries the raw webhook
- * batch; the other sources carry one first-party event identified by token.
- */
-export interface CommsActivityWorkPayload {
-    [key: string]: string | number | boolean | null | Record<string, string> | undefined;
-    /** Which route produced the item. */
-    Source: 'sendgrid-webhook' | 'unsubscribe' | 'open-pixel' | 'click-redirect';
-    /** ISO 8601 time the request was received. */
-    OccurredAt: string;
-    /**
-     * `MJ: Credentials` ID from the webhook URL, used by the worker to load the verification key
-     * again.
-     */
-    CredentialID?: string;
-    /**
-     * The webhook's JSON array as received, or one chunk of it when the batch was larger than the
-     * queue payload limit.
-     */
-    RawBody?: string;
-    /**
-     * `true` for a chunk of a split batch. The signature covered the whole body and was verified
-     * before splitting, so the worker does not verify it again.
-     */
-    SignatureVerifiedAtIngress?: boolean;
-    /**
-     * The webhook request's headers, including the signature and timestamp the worker re-verifies.
-     */
-    Headers?: Record<string, string>;
-    /** The event for a first-party item. */
-    EventType?: 'Opened' | 'Clicked' | 'Unsubscribed';
-    /** The log's `TrackingToken`, for opens and clicks. */
-    TrackingToken?: string;
-    /** The log's `UnsubscribeToken`, for unsubscribes. */
-    UnsubscribeToken?: string;
-    /** The link that was clicked. */
-    TargetURL?: string;
-    /** Client IP address of the request. */
-    IPAddress?: string;
-    /** Client user agent of the request. */
-    UserAgent?: string;
-}
 
 /**
  * Sender branding shown by the preference center. Read from the sender's `TemplateContext` JSON;
@@ -260,6 +236,15 @@ export interface CommsWebhookHandlerOptions {
     PreferenceElementSrc?: string;
     /** Optional CSP nonce generator override for deterministic testing. */
     GenerateNonce?: () => string;
+    /** Optional additional pluggable provider adapters for `/comms/webhooks/:provider`. */
+    WebhookProviders?: CommsWebhookProviderAdapter[];
+    /** Optional override for dynamic provider discovery in `/comms/webhooks/:provider`. */
+    ResolveDynamicWebhookProvider?: (
+        providerKey: string,
+        credentialId?: string,
+    ) => Promise<DynamicWebhookProviderResolution | null>;
+    /** Optional public URL resolver override for URL-signed webhook providers behind reverse proxies. */
+    ResolveRequestUrl?: (req: express.Request) => string;
 }
 
 /**
@@ -267,13 +252,17 @@ export interface CommsWebhookHandlerOptions {
  */
 export function CreateCommsWebhookHandler(options: CommsWebhookHandlerOptions = {}): express.Router {
     const router = express.Router();
-    const resolveKey = options.ResolveWebhookKey ?? defaultWebhookKeyResolver;
-    const publishActivity = options.PublishActivity ?? defaultPublishActivity;
+    const resolveKey = options.ResolveWebhookKey ?? ResolveSendGridWebhookVerificationKey;
+    const publishActivity = options.PublishActivity ?? PublishCommsActivityPayload;
     const getHmacSecret = resolveSecretAccessor(options.HmacSecret);
     const nowSeconds = options.NowSeconds ?? (() => Math.floor(Date.now() / 1000));
     const resolvePrefData = options.ResolvePreferenceCenterData ?? defaultResolvePreferenceCenterData;
-    const savePrefChoices = options.SavePreferenceCenterChoices ?? defaultSavePreferenceCenterChoices;
-    const confirmOptIn = options.ConfirmDoubleOptIn ?? defaultConfirmDoubleOptIn;
+    const savePrefChoices: SavePreferenceChoicesFn = options.SavePreferenceCenterChoices
+        ? (input) => options.SavePreferenceCenterChoices!(input)
+        : (input, onPostResponse) => defaultSavePreferenceCenterChoices(input, undefined, onPostResponse);
+    const confirmOptIn: ConfirmOptInFn = options.ConfirmDoubleOptIn
+        ? (input) => options.ConfirmDoubleOptIn!(input)
+        : (input, onPostResponse) => defaultConfirmDoubleOptIn(input, undefined, onPostResponse);
     const resolveUnsubRedirect = options.ResolveUnsubscribeRedirect ?? defaultResolveUnsubscribeRedirect;
     const elementSrc = options.PreferenceElementSrc ?? process.env.MJ_COMMS_PREFERENCE_ELEMENT_SRC;
     const generateNonce = options.GenerateNonce ?? (() => crypto.randomBytes(16).toString('base64'));
@@ -281,14 +270,10 @@ export function CreateCommsWebhookHandler(options: CommsWebhookHandlerOptions = 
     const trackingBuffer =
         options.TrackingEventBuffer ??
         new CommsTrackingEventBuffer<CommsActivityWorkPayload>(
-            options.PublishActivity ? publishEachWith(options.PublishActivity) : publishActivityPayloads,
+            options.PublishActivity ? publishEachWith(options.PublishActivity) : PublishCommsActivityPayloads,
             options.TrackingBuffer,
         );
 
-    const webhookLimiter = CreateRouteRateLimiter(
-        'commsWebhooks',
-        MergeRouteRateLimit(options.RateLimit, options.WebhookRateLimit),
-    );
     const trackingLimiter = CreateRouteRateLimiter(
         'commsTracking',
         MergeRouteRateLimit(options.RateLimit, options.TrackingRateLimit),
@@ -298,19 +283,34 @@ export function CreateCommsWebhookHandler(options: CommsWebhookHandlerOptions = 
         MergeRouteRateLimit(options.RateLimit, options.UnsubscribeRateLimit),
     );
 
+    // Mount fail-closed inbound provider ingress at /comms/inbound/:providerKey/:credentialId
+    router.use(
+        '/inbound',
+        CreateCommsInboundHandler({
+            RateLimit: MergeRouteRateLimit(options.RateLimit, options.WebhookRateLimit),
+            ResolveRequestUrl: options.ResolveRequestUrl,
+        }),
+    );
+
+    // Mount pluggable provider webhooks at /comms/webhooks/:provider(/:credentialId)
+    router.use(
+        '/webhooks',
+        CreateCommsWebhookRouter({
+            ResolveWebhookKey: resolveKey,
+            PublishActivity: publishActivity,
+            NowSeconds: nowSeconds,
+            RateLimit: MergeRouteRateLimit(options.RateLimit, options.WebhookRateLimit),
+            Providers: options.WebhookProviders,
+            ResolveDynamicProvider: options.ResolveDynamicWebhookProvider,
+            ResolveRequestUrl: options.ResolveRequestUrl,
+        }),
+    );
+
     // Every response on these routes is either capability-bearing (tokens in the URL or body) or
     // per-recipient, so none of it may be cached. The element bundle overrides this below.
     router.use((_req, res, next) => {
         res.setHeader('Cache-Control', 'no-store');
         next();
-    });
-
-    const rawBodyParser = BodyParser.raw({ type: '*/*', limit: '10mb' });
-    router.post('/webhooks/sendgrid/:credentialId', webhookLimiter, rawBodyParser, async (req, res) => {
-        await handleSendGridWebhook(req, res, resolveKey, publishActivity, nowSeconds);
-    });
-    router.post('/webhooks/sendgrid', webhookLimiter, rawBodyParser, async (req, res) => {
-        await handleSendGridWebhook(req, res, resolveKey, publishActivity, nowSeconds);
     });
 
     router.get('/unsubscribe', unsubscribeLimiter, async (req, res) => {
@@ -405,122 +405,6 @@ export function MergeRouteRateLimit(
         if (source.maxRequests !== undefined) merged.maxRequests = source.maxRequests;
     }
     return Object.keys(merged).length > 0 ? merged : undefined;
-}
-
-async function handleSendGridWebhook(
-    req: express.Request,
-    res: express.Response,
-    resolveKey: (credentialId?: string) => Promise<string | undefined>,
-    publishActivity: (payload: CommsActivityWorkPayload) => Promise<void>,
-    nowSeconds: () => number,
-): Promise<void> {
-    const rawCredId = req.params.credentialId;
-    const credentialId = Array.isArray(rawCredId) ? rawCredId[0] : rawCredId;
-
-    const rawBodyBuf = extractRawBodyBuffer(req);
-    if (!rawBodyBuf || rawBodyBuf.length === 0) {
-        res.status(400).json({ error: 'Empty webhook body' });
-        return;
-    }
-
-    // Everything that can be checked without the key is checked first, so an unsigned or stale
-    // request never reaches the credential store (each read decrypts and writes an audit row).
-    const signature = getHeaderString(req, 'x-twilio-email-event-webhook-signature');
-    const timestamp = getHeaderString(req, 'x-twilio-email-event-webhook-timestamp');
-    if (!signature || !timestamp) {
-        res.status(401).json({ error: 'Missing SendGrid signature or timestamp header' });
-        return;
-    }
-    const timestampCheck = CheckSendGridWebhookTimestamp(timestamp, nowSeconds());
-    if (!timestampCheck.Valid) {
-        res.status(401).json({ error: timestampCheck.Reason ?? 'Invalid webhook timestamp' });
-        return;
-    }
-
-    let verificationKey: string | undefined;
-    try {
-        verificationKey = await resolveKey(credentialId);
-    } catch (ex) {
-        LogError(`[CommsWebhook] Failed to load SendGrid webhook verification key: ${ex instanceof Error ? ex.message : String(ex)}`);
-        res.status(503).json({ error: 'Failed to load webhook verification key' });
-        return;
-    }
-    if (!verificationKey) {
-        res.status(401).json({ error: 'Webhook verification key not configured' });
-        return;
-    }
-
-    const verification = VerifySendGridWebhookSignature(verificationKey, rawBodyBuf, signature, timestamp, nowSeconds());
-    if (!verification.Valid) {
-        res.status(401).json({ error: verification.Reason ?? 'Invalid webhook signature' });
-        return;
-    }
-
-    const rawBodyText = rawBodyBuf.toString('utf8');
-    let parsedArray: unknown;
-    try {
-        parsedArray = JSON.parse(rawBodyText);
-    } catch {
-        parsedArray = null;
-    }
-    if (!Array.isArray(parsedArray)) {
-        res.status(400).json({ error: 'Expected JSON array payload' });
-        return;
-    }
-
-    const MAX_QUEUE_PAYLOAD_BYTES = 180_000;
-    try {
-        const occurredAt = new Date(nowSeconds() * 1000).toISOString();
-        const headers = normalizeHeaders(req.headers);
-        if (Buffer.byteLength(rawBodyText, 'utf8') <= MAX_QUEUE_PAYLOAD_BYTES) {
-            await publishActivity({
-                Source: 'sendgrid-webhook',
-                OccurredAt: occurredAt,
-                ...(credentialId ? { CredentialID: credentialId } : {}),
-                RawBody: rawBodyText,
-                Headers: headers,
-            });
-        } else {
-            const chunks = chunkWebhookArrayByBytes(parsedArray, MAX_QUEUE_PAYLOAD_BYTES);
-            for (const chunkJson of chunks) {
-                await publishActivity({
-                    Source: 'sendgrid-webhook',
-                    OccurredAt: occurredAt,
-                    ...(credentialId ? { CredentialID: credentialId } : {}),
-                    RawBody: chunkJson,
-                    SignatureVerifiedAtIngress: true,
-                    Headers: headers,
-                });
-            }
-        }
-        res.status(202).json({ accepted: true });
-    } catch (ex) {
-        LogError(`[CommsWebhook] Failed to enqueue SendGrid webhook batch: ${ex instanceof Error ? ex.message : String(ex)}`);
-        res.status(503).json({ error: 'Failed to enqueue webhook batch' });
-    }
-}
-
-function chunkWebhookArrayByBytes(events: unknown[], maxBytes: number): string[] {
-    const chunks: string[] = [];
-    let current: unknown[] = [];
-    let currentBytes = 2; // '[]'
-
-    for (const ev of events) {
-        const serialized = JSON.stringify(ev);
-        const itemBytes = Buffer.byteLength(serialized, 'utf8') + (current.length > 0 ? 1 : 0);
-        if (current.length > 0 && currentBytes + itemBytes > maxBytes) {
-            chunks.push(JSON.stringify(current));
-            current = [ev];
-            currentBytes = 2 + Buffer.byteLength(serialized, 'utf8');
-        } else {
-            current.push(ev);
-            currentBytes += itemBytes;
-        }
-    }
-    if (current.length > 0) {
-        chunks.push(JSON.stringify(current));
-    }
-    return chunks;
 }
 
 async function handleUnsubscribe(
@@ -672,28 +556,6 @@ function isSafeHttpUrl(rawUrl: string): boolean {
     }
 }
 
-function extractRawBodyBuffer(req: express.Request): Buffer | undefined {
-    if (Buffer.isBuffer(req.body)) {
-        return req.body;
-    }
-    const augmented = (req as { rawBody?: Buffer }).rawBody;
-    if (Buffer.isBuffer(augmented)) {
-        return augmented;
-    }
-    if (typeof req.body === 'string') {
-        return Buffer.from(req.body, 'utf8');
-    }
-    return undefined;
-}
-
-function isJsonArrayPayload(rawBody: string): boolean {
-    try {
-        return Array.isArray(JSON.parse(rawBody));
-    } catch {
-        return false;
-    }
-}
-
 function extractUnsubscribeToken(req: express.Request): string | undefined {
     const routeToken = extractRouteToken(req);
     if (routeToken) {
@@ -712,25 +574,6 @@ function extractUnsubscribeToken(req: express.Request): string | undefined {
     return undefined;
 }
 
-function getHeaderString(req: express.Request, name: string): string | undefined {
-    const val = req.headers[name.toLowerCase()];
-    if (typeof val === 'string') return val;
-    if (Array.isArray(val) && val.length > 0) return val[0];
-    return undefined;
-}
-
-function normalizeHeaders(headers: express.Request['headers']): Record<string, string> {
-    const out: Record<string, string> = {};
-    for (const [key, value] of Object.entries(headers)) {
-        if (typeof value === 'string') {
-            out[key] = value;
-        } else if (Array.isArray(value)) {
-            out[key] = value.join(', ');
-        }
-    }
-    return out;
-}
-
 function resolveSecretAccessor(hmacSecret?: string | (() => string | undefined)): () => string | undefined {
     if (typeof hmacSecret === 'function') {
         return hmacSecret;
@@ -739,139 +582,6 @@ function resolveSecretAccessor(hmacSecret?: string | (() => string | undefined))
         return () => hmacSecret;
     }
     return () => process.env.MJ_COMMS_HMAC_SECRET;
-}
-
-/**
- * Loads the SendGrid Event Webhook public key: from the named credential's `webhookVerificationKey`
- * (or `verificationKey` / `publicKey`) value, or from `COMMUNICATION_VENDOR_WEBHOOK_KEY__SENDGRID`
- * when no credential ID is given. Returns `undefined` when the credential is missing or is not a
- * SendGrid credential.
- *
- * A credential's key is cached in memory for {@link WEBHOOK_KEY_CACHE_TTL_MS}, shared by the
- * webhook route and the `comms.activity` worker, so a burst of webhook batches reads (and audits)
- * the credential once rather than once per request.
- */
-export async function ResolveSendGridWebhookVerificationKey(credentialId?: string): Promise<string | undefined> {
-    return defaultWebhookKeyResolver(credentialId);
-}
-
-/**
- * Drops every cached webhook verification key, so the next request reads its credential again.
- * Call after rotating a SendGrid verification key to make the new one take effect immediately.
- */
-export function ClearSendGridWebhookKeyCache(): void {
-    defaultWebhookKeyResolver.Clear();
-}
-
-/** A credential-ID → key lookup with a cache that can be cleared. */
-export type CachedWebhookKeyResolver = ((credentialId?: string) => Promise<string | undefined>) & {
-    /** Drops every cached key. */
-    Clear(): void;
-};
-
-/** One cached verification-key lookup. `Key` is `undefined` for a credential that holds no key. */
-interface CachedWebhookKey {
-    Key: string | undefined;
-    ExpiresAtMs: number;
-}
-
-/**
- * Wraps a credential-ID → key lookup in a bounded, time-limited cache. Only lookups by credential
- * ID are cached (the environment-variable fallback is a free read); a lookup that throws is not.
- * Unknown credential IDs are not cached either, so random IDs cannot fill the cache.
- *
- * @param resolve - The uncached lookup.
- * @param isKnownCredential - Whether the ID names an existing credential (an in-memory check).
- * @param nowMs - Clock override for tests.
- */
-export function CreateCachedWebhookKeyResolver(
-    resolve: (credentialId?: string) => Promise<string | undefined>,
-    isKnownCredential: (credentialId: string) => boolean,
-    nowMs: () => number = () => Date.now(),
-): CachedWebhookKeyResolver {
-    const cache = new Map<string, CachedWebhookKey>();
-    const lookup = async (credentialId?: string): Promise<string | undefined> => {
-        if (!credentialId) {
-            return resolve(credentialId);
-        }
-        const cacheKey = credentialId.toLowerCase();
-        const hit = cache.get(cacheKey);
-        if (hit && hit.ExpiresAtMs > nowMs()) {
-            return hit.Key;
-        }
-        const key = await resolve(credentialId);
-        if (key !== undefined || isKnownCredential(credentialId)) {
-            cache.delete(cacheKey);
-            cache.set(cacheKey, { Key: key, ExpiresAtMs: nowMs() + WEBHOOK_KEY_CACHE_TTL_MS });
-            evictOldestWebhookKeys(cache);
-        }
-        return key;
-    };
-    return Object.assign(lookup, { Clear: () => cache.clear() });
-}
-
-function evictOldestWebhookKeys(cache: Map<string, CachedWebhookKey>): void {
-    while (cache.size > WEBHOOK_KEY_CACHE_MAX_ENTRIES) {
-        const oldest = cache.keys().next();
-        if (oldest.done) return;
-        cache.delete(oldest.value);
-    }
-}
-
-function isKnownCredentialId(credentialId: string): boolean {
-    return Boolean(CredentialEngine.Instance.getCredentialById(credentialId));
-}
-
-const defaultWebhookKeyResolver = CreateCachedWebhookKeyResolver(defaultResolveWebhookKey, isKnownCredentialId);
-
-async function defaultResolveWebhookKey(credentialId?: string): Promise<string | undefined> {
-    if (credentialId) {
-        const systemUser = getSystemUser();
-        if (!systemUser) {
-            return undefined;
-        }
-        await CredentialEngine.Instance.Config(false, systemUser);
-        const cred = CredentialEngine.Instance.getCredentialById(credentialId);
-        if (!cred) {
-            return undefined;
-        }
-        const typeOrName = `${cred.CredentialType ?? ''} ${cred.Name ?? ''}`.toLowerCase();
-        if (!typeOrName.includes('sendgrid')) {
-            return undefined;
-        }
-        const resolved = await CredentialEngine.Instance.GetCredential<{
-            webhookVerificationKey?: string;
-            verificationKey?: string;
-            publicKey?: string;
-        }>(cred.Name, { contextUser: systemUser, subsystem: 'CommsWebhook' });
-        return resolved.values.webhookVerificationKey ?? resolved.values.verificationKey ?? resolved.values.publicKey;
-    }
-    return process.env.COMMUNICATION_VENDOR_WEBHOOK_KEY__SENDGRID;
-}
-
-async function defaultPublishActivity(payload: CommsActivityWorkPayload): Promise<void> {
-    await publishActivityPayloads([payload]);
-}
-
-/** Publishes activity payloads to the work queue in one call. Throws when any of them is rejected. */
-async function publishActivityPayloads(payloads: CommsActivityWorkPayload[]): Promise<void> {
-    if (WorkQueueEngine.Instance.Topics.length === 0) {
-        const systemUser = getSystemUser();
-        if (systemUser) {
-            await WorkQueueEngine.Instance.Config(false, systemUser);
-        }
-    }
-    const results = await WorkQueueEngine.Instance.Publish(
-        COMMS_ACTIVITY_TOPIC,
-        payloads.map((payload) => ({ Payload: payload })),
-    );
-    const rejected = results.filter((r) => r.Status === 'Rejected');
-    if (rejected.length > 0) {
-        const first = rejected[0];
-        throw new Error(
-            `WorkQueue publish rejected ${rejected.length} of ${payloads.length} (${first.Error?.Code ?? 'Unknown'}): ${first.Error?.Message ?? ''}`,
-        );
-    }
 }
 
 /**
@@ -1001,10 +711,39 @@ async function handleGetPreferences(
     );
 }
 
+type PostResponseScheduler = (task: () => Promise<void>) => void;
+type SavePreferenceChoicesFn = (
+    input: SavePreferenceChoicesInput,
+    onPostResponse?: PostResponseScheduler,
+) => Promise<SavePreferenceChoicesResult>;
+type ConfirmOptInFn = (
+    input: ConfirmOptInInput,
+    onPostResponse?: PostResponseScheduler,
+) => Promise<ConfirmOptInResult>;
+
+function schedulePostResponseTasks(
+    res: express.Response,
+    tasks: ReadonlyArray<() => Promise<void>>,
+): void {
+    if (tasks.length === 0) return;
+    const run = (): void => {
+        for (const task of tasks) {
+            void task().catch((ex) => {
+                LogError(`[CommsWebhook] Post-response task failed: ${ex instanceof Error ? ex.message : String(ex)}`);
+            });
+        }
+    };
+    if (res.writableFinished) {
+        setImmediate(run);
+    } else {
+        res.once('finish', run);
+    }
+}
+
 async function handlePostPreferences(
     req: express.Request,
     res: express.Response,
-    savePrefChoices: (input: SavePreferenceChoicesInput) => Promise<SavePreferenceChoicesResult>,
+    savePrefChoices: SavePreferenceChoicesFn,
 ): Promise<void> {
     const token = extractRouteToken(req);
     if (!token) {
@@ -1030,19 +769,26 @@ async function handlePostPreferences(
         return;
     }
 
+    const postResponseTasks: Array<() => Promise<void>> = [];
     try {
-        const result = await savePrefChoices({
-            Token: token,
-            UnsubscribeAll: unsubscribeAll,
-            Preferences: prefs,
-            IPAddress: req.ip,
-            UserAgent: req.get('user-agent'),
-        });
+        const result = await savePrefChoices(
+            {
+                Token: token,
+                UnsubscribeAll: unsubscribeAll,
+                Preferences: prefs,
+                IPAddress: req.ip,
+                UserAgent: req.get('user-agent'),
+            },
+            (task) => {
+                postResponseTasks.push(task);
+            },
+        );
         if (!result.Found) {
             res.status(404).json({ error: 'Preference token not found' });
             return;
         }
         res.setHeader('Cache-Control', 'no-store');
+        schedulePostResponseTasks(res, postResponseTasks);
         res.status(result.Success ? 200 : 400).json(result);
     } catch (ex) {
         LogError(`[CommsWebhook] Failed to save preference choices: ${ex instanceof Error ? ex.message : String(ex)}`);
@@ -1079,7 +825,7 @@ function handleGetConfirm(
 async function handlePostConfirm(
     req: express.Request,
     res: express.Response,
-    confirmOptIn: (input: ConfirmOptInInput) => Promise<ConfirmOptInResult>,
+    confirmOptIn: ConfirmOptInFn,
     generateNonce: () => string,
 ): Promise<void> {
     res.setHeader('Cache-Control', 'no-store');
@@ -1095,12 +841,18 @@ async function handlePostConfirm(
         return;
     }
 
+    const postResponseTasks: Array<() => Promise<void>> = [];
     try {
-        const result = await confirmOptIn({
-            Token: token,
-            IPAddress: req.ip,
-            UserAgent: req.get('user-agent'),
-        });
+        const result = await confirmOptIn(
+            {
+                Token: token,
+                IPAddress: req.ip,
+                UserAgent: req.get('user-agent'),
+            },
+            (task) => {
+                postResponseTasks.push(task);
+            },
+        );
         if (!result.Found) {
             if (prefersJson(req)) {
                 res.status(404).json({ error: 'Confirmation token not found' });
@@ -1143,6 +895,7 @@ async function handlePostConfirm(
             }
             return;
         }
+        schedulePostResponseTasks(res, postResponseTasks);
         if (prefersJson(req)) {
             res.status(200).json(result);
             return;
@@ -1221,11 +974,15 @@ async function resolvePrincipalFromLog(
     systemUser: UserInfo,
     provider?: IMetadataProvider,
 ): Promise<{ EntityID: string; RecordID: string } | null> {
+    const md = getCommsProvider(provider);
     if (log.EntityID && log.RecordID) {
-        return { EntityID: log.EntityID, RecordID: log.RecordID };
+        return {
+            EntityID: log.EntityID,
+            RecordID: NormalizePrincipalRecordID(log.EntityID, log.RecordID, md),
+        };
     }
     if (!log.CommunicationEndpointID) return null;
-    const rv = RunView.FromMetadataProvider(getCommsProvider(provider));
+    const rv = RunView.FromMetadataProvider(md);
     const res = await rv.RunView<MJCommunicationEndpointPrincipalEntity>(
         {
             EntityName: 'MJ: Communication Endpoint Principals',
@@ -1237,7 +994,10 @@ async function resolvePrincipalFromLog(
     );
     // Only attribute principal-level consent when the endpoint maps unambiguously to a single principal.
     if (!res.Success || res.Results.length !== 1) return null;
-    return { EntityID: res.Results[0].EntityID, RecordID: res.Results[0].RecordID };
+    return {
+        EntityID: res.Results[0].EntityID,
+        RecordID: NormalizePrincipalRecordID(res.Results[0].EntityID, res.Results[0].RecordID, md),
+    };
 }
 
 function parseTemplateContext(raw: string | null | undefined): PreferenceCenterTemplateContext {
@@ -1323,10 +1083,11 @@ async function defaultResolvePreferenceCenterData(token: string, provider?: IMet
 
     let principalPrefs: MJCommunicationPrincipalPreferenceEntity[] = [];
     if (principal) {
+        const recordClause = BuildPrincipalRecordIdSqlFilter('RecordID', principal.EntityID, principal.RecordID, md);
         const ppRes = await rv.RunView<MJCommunicationPrincipalPreferenceEntity>(
             {
                 EntityName: 'MJ: Communication Principal Preferences',
-                ExtraFilter: `EntityID='${EscapeSQLString(principal.EntityID)}' AND RecordID='${EscapeSQLString(principal.RecordID)}'`,
+                ExtraFilter: `EntityID='${EscapeSQLString(principal.EntityID)}' AND ${recordClause}`,
                 ResultType: 'entity_object',
             },
             systemUser,
@@ -1353,7 +1114,8 @@ async function defaultResolvePreferenceCenterData(token: string, provider?: IMet
         suppClauses.push(`CommunicationEndpointID='${EscapeSQLString(log.CommunicationEndpointID)}'`);
     }
     if (principal) {
-        suppClauses.push(`(EntityID='${EscapeSQLString(principal.EntityID)}' AND RecordID='${EscapeSQLString(principal.RecordID)}')`);
+        const recordClause = BuildPrincipalRecordIdSqlFilter('RecordID', principal.EntityID, principal.RecordID, md);
+        suppClauses.push(`(EntityID='${EscapeSQLString(principal.EntityID)}' AND ${recordClause})`);
     }
     let hasGlobalUnsubscribe = false;
     let latestUnsubscribeMs = 0;
@@ -1425,16 +1187,18 @@ async function upsertPrincipalPreferenceAndAudit(
     },
     systemUser: UserInfo,
     provider?: IMetadataProvider,
-): Promise<void> {
+): Promise<Date> {
     const md = getCommsProvider(provider);
+    const canonicalRecordId = NormalizePrincipalRecordID(params.EntityID, params.RecordID, md);
     const rv = RunView.FromMetadataProvider(md);
     const senderClause = params.SenderID
         ? `CommunicationSenderID='${EscapeSQLString(params.SenderID)}'`
         : 'CommunicationSenderID IS NULL';
+    const recordClause = BuildPrincipalRecordIdSqlFilter('RecordID', params.EntityID, canonicalRecordId, md);
     const existingRes = await rv.RunView<MJCommunicationPrincipalPreferenceEntity>(
         {
             EntityName: 'MJ: Communication Principal Preferences',
-            ExtraFilter: `EntityID='${EscapeSQLString(params.EntityID)}' AND RecordID='${EscapeSQLString(params.RecordID)}' AND CommunicationPreferenceID='${EscapeSQLString(params.PreferenceID)}' AND ${senderClause}`,
+            ExtraFilter: `EntityID='${EscapeSQLString(params.EntityID)}' AND ${recordClause} AND CommunicationPreferenceID='${EscapeSQLString(params.PreferenceID)}' AND ${senderClause}`,
             MaxRows: 1,
             ResultType: 'entity_object',
         },
@@ -1451,13 +1215,14 @@ async function upsertPrincipalPreferenceAndAudit(
 
     if (!existing) {
         pp.EntityID = params.EntityID;
-        pp.RecordID = params.RecordID;
+        pp.RecordID = canonicalRecordId;
         pp.CommunicationPreferenceID = params.PreferenceID;
         pp.CommunicationSenderID = params.SenderID;
     }
+    const consentAt = new Date();
     pp.State = params.State;
     pp.ConsentSource = 'Preference Center';
-    pp.ConsentAt = new Date();
+    pp.ConsentAt = consentAt;
     pp.CommunicationLogID = params.LogID;
     pp.IPAddress = params.IPAddress ?? null;
     pp.UserAgent = params.UserAgent ?? null;
@@ -1477,6 +1242,7 @@ async function upsertPrincipalPreferenceAndAudit(
     if (!(await audit.Save())) {
         throw new Error(`Failed to save consent audit log: ${audit.LatestResult?.CompleteMessage ?? 'unknown error'}`);
     }
+    return consentAt;
 }
 
 /**
@@ -1489,6 +1255,7 @@ class PreferenceSaveRefusedError extends Error {}
 async function defaultSavePreferenceCenterChoices(
     input: SavePreferenceChoicesInput,
     provider?: IMetadataProvider,
+    onPostResponse?: PostResponseScheduler,
 ): Promise<SavePreferenceChoicesResult> {
     const systemUser = getSystemUser();
     if (!systemUser) {
@@ -1517,7 +1284,16 @@ async function defaultSavePreferenceCenterChoices(
         };
     }
 
-    const context: PreferenceSaveContext = { Input: input, Data: data, Found: found, Principal: principal, SystemUser: systemUser, Provider: md };
+    const bridgeEvents: ConsentChangeEvent[] = [];
+    const context: PreferenceSaveContext = {
+        Input: input,
+        Data: data,
+        Found: found,
+        Principal: principal,
+        SystemUser: systemUser,
+        Provider: md,
+        BridgeEvents: bridgeEvents,
+    };
     try {
         // All-or-nothing: the suppression, every choice and every audit row commit together, so a
         // failure part-way never leaves the recipient half unsubscribed behind a 500.
@@ -1533,6 +1309,15 @@ async function defaultSavePreferenceCenterChoices(
             return { Found: true, Success: false, UnsubscribedAll: false, Preferences: data.Preferences, ErrorMessage: ex.message };
         }
         throw ex;
+    }
+
+    if (bridgeEvents.length > 0) {
+        const notifyTask = () => safeNotifyConsentBridgesBatch(bridgeEvents, systemUser, md);
+        if (onPostResponse) {
+            onPostResponse(notifyTask);
+        } else {
+            await notifyTask();
+        }
     }
 
     const updated = await defaultResolvePreferenceCenterData(input.Token, md);
@@ -1552,23 +1337,25 @@ interface PreferenceSaveContext {
     Principal: { EntityID: string; RecordID: string } | null;
     SystemUser: UserInfo;
     Provider: IMetadataProvider;
+    BridgeEvents: ConsentChangeEvent[];
 }
 
 /** Unsubscribe All: a sender-scoped suppression (once) plus an opt-out of every offered topic. */
 async function saveUnsubscribeAll(ctx: PreferenceSaveContext): Promise<void> {
     const { Found: found, Principal: principal, Provider: md, SystemUser: systemUser } = ctx;
     const senderId = found.sender?.ID ?? null;
+    const unsubAt = new Date();
     if (!(await hasActiveUnsubscribeSuppression(ctx))) {
         const supp = await md.GetEntityObject<MJCommunicationSuppressionEntity>('MJ: Communication Suppressions', systemUser);
         supp.CommunicationEndpointID = found.log.CommunicationEndpointID;
         supp.EntityID = principal?.EntityID ?? null;
-        supp.RecordID = principal?.RecordID ?? null;
+        supp.RecordID = principal ? NormalizePrincipalRecordID(principal.EntityID, principal.RecordID, md) : null;
         supp.CommunicationSenderID = senderId;
         supp.CommunicationPreferenceID = null;
         supp.Reason = 'User Unsubscribe';
         supp.Source = 'Preference Center';
         supp.Status = 'Active';
-        supp.EffectiveAt = new Date();
+        supp.EffectiveAt = unsubAt;
         supp.CommunicationLogID = found.log.ID;
         if (!(await supp.Save())) {
             throw new PreferenceSaveRefusedError(supp.LatestResult?.CompleteMessage || 'Failed to save unsubscribe suppression');
@@ -1577,8 +1364,19 @@ async function saveUnsubscribeAll(ctx: PreferenceSaveContext): Promise<void> {
     }
 
     if (!principal) return;
+    ctx.BridgeEvents.push({
+        Principal: { EntityID: principal.EntityID, RecordID: principal.RecordID },
+        PreferenceID: null,
+        SenderID: senderId,
+        State: 'Opted Out',
+        ConsentAt: unsubAt,
+        Source: 'Preference Center',
+        CommunicationLogID: found.log.ID,
+        IPAddress: ctx.Input.IPAddress ?? null,
+        UserAgent: ctx.Input.UserAgent ?? null,
+    });
     for (const pref of ctx.Data.Preferences) {
-        await upsertPrincipalPreferenceAndAudit(
+        const consentAt = await upsertPrincipalPreferenceAndAudit(
             {
                 EntityID: principal.EntityID,
                 RecordID: principal.RecordID,
@@ -1592,6 +1390,17 @@ async function saveUnsubscribeAll(ctx: PreferenceSaveContext): Promise<void> {
             systemUser,
             md,
         );
+        ctx.BridgeEvents.push({
+            Principal: { EntityID: principal.EntityID, RecordID: principal.RecordID },
+            PreferenceID: pref.ID,
+            SenderID: senderId,
+            State: 'Opted Out',
+            ConsentAt: consentAt,
+            Source: 'Preference Center',
+            CommunicationLogID: found.log.ID,
+            IPAddress: ctx.Input.IPAddress ?? null,
+            UserAgent: ctx.Input.UserAgent ?? null,
+        });
     }
 }
 
@@ -1639,12 +1448,13 @@ async function saveTopicChoices(ctx: PreferenceSaveContext): Promise<void> {
     for (const choice of ctx.Input.Preferences) {
         const key = choice.PreferenceID.toLowerCase();
         if (!visibleIds.has(key) || choice.State === currentByPrefId.get(key)) continue;
-        await upsertPrincipalPreferenceAndAudit(
+        const senderId = ctx.Found.sender?.ID ?? null;
+        const consentAt = await upsertPrincipalPreferenceAndAudit(
             {
                 EntityID: principal.EntityID,
                 RecordID: principal.RecordID,
                 PreferenceID: choice.PreferenceID,
-                SenderID: ctx.Found.sender?.ID ?? null,
+                SenderID: senderId,
                 State: choice.State,
                 LogID: ctx.Found.log.ID,
                 IPAddress: ctx.Input.IPAddress,
@@ -1653,12 +1463,24 @@ async function saveTopicChoices(ctx: PreferenceSaveContext): Promise<void> {
             ctx.SystemUser,
             ctx.Provider,
         );
+        ctx.BridgeEvents.push({
+            Principal: { EntityID: principal.EntityID, RecordID: principal.RecordID },
+            PreferenceID: choice.PreferenceID,
+            SenderID: senderId,
+            State: choice.State,
+            ConsentAt: consentAt,
+            Source: 'Preference Center',
+            CommunicationLogID: ctx.Found.log.ID,
+            IPAddress: ctx.Input.IPAddress ?? null,
+            UserAgent: ctx.Input.UserAgent ?? null,
+        });
     }
 }
 
 async function defaultConfirmDoubleOptIn(
     input: ConfirmOptInInput,
     provider?: IMetadataProvider,
+    onPostResponse?: PostResponseScheduler,
 ): Promise<ConfirmOptInResult> {
     const systemUser = getSystemUser();
     if (!systemUser) {
@@ -1694,7 +1516,7 @@ async function defaultConfirmDoubleOptIn(
     if (IsConfirmationExpired(pref.ConsentAt, new Date())) {
         return { Found: true, Confirmed: false, Expired: true, State: pref.State, ErrorMessage: 'This confirmation link has expired' };
     }
-    return confirmPendingPreference(pref, input, md, systemUser);
+    return confirmPendingPreference(pref, input, md, systemUser, onPostResponse);
 }
 
 /** Whether a pending opt-in recorded at `consentAt` is too old to confirm at `now`. */
@@ -1709,6 +1531,7 @@ async function confirmPendingPreference(
     input: ConfirmOptInInput,
     md: IMetadataProvider,
     systemUser: UserInfo,
+    onPostResponse?: PostResponseScheduler,
 ): Promise<ConfirmOptInResult> {
     const prevValue = JSON.stringify({ State: pref.State, ConfirmedAt: pref.ConfirmedAt });
     const now = new Date();
@@ -1737,7 +1560,45 @@ async function confirmPendingPreference(
         // the caller sees of it.
         return { Found: true, Confirmed: false, ErrorMessage: ex instanceof Error ? ex.message : String(ex) };
     }
+    const confirmEvent: ConsentChangeEvent = {
+        Principal: {
+            EntityID: pref.EntityID,
+            RecordID: NormalizePrincipalRecordID(pref.EntityID, pref.RecordID, md),
+        },
+        PreferenceID: pref.CommunicationPreferenceID,
+        SenderID: pref.CommunicationSenderID ?? null,
+        State: 'Opted In',
+        OptInMethod: 'Double',
+        ConsentAt: now,
+        Source: 'Preference Center',
+        CommunicationLogID: pref.CommunicationLogID ?? null,
+        IPAddress: input.IPAddress ?? null,
+        UserAgent: input.UserAgent ?? null,
+    };
+    const notifyTask = () => safeNotifyConsentBridgesBatch([confirmEvent], systemUser, md);
+    if (onPostResponse) {
+        onPostResponse(notifyTask);
+    } else {
+        await notifyTask();
+    }
     return { Found: true, Confirmed: true, State: 'Opted In', ConfirmedAt: now.toISOString() };
+}
+
+/**
+ * Notifies ClassFactory-registered consent bridges in a single batched pass after a committed
+ * preference or confirmation write. Runs after the HTTP response finishes so slow or hung bridges
+ * never stall public consent routes; bridge errors are logged and never propagate.
+ */
+async function safeNotifyConsentBridgesBatch(
+    events: ReadonlyArray<ConsentChangeEvent>,
+    systemUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<void> {
+    try {
+        await NotifyConsentBridgesBatch(events, systemUser, provider);
+    } catch (ex) {
+        LogError(`[CommsWebhook] NotifyConsentBridgesBatch failed: ${ex instanceof Error ? ex.message : String(ex)}`);
+    }
 }
 
 let cachedElementBundlePath: string | null | undefined;

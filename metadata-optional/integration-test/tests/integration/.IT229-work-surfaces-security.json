@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT229 - Work Surfaces Security, RLS Isolation, Remote Ops and Record Changes Hygiene",
+    "Description": "Proves Chief of Staff Work Surfaces and Observed Work Activity security controls end to end on both SQL Server and PostgreSQL built from migrations (WS1-WS3): owner-only API isolation with zero Developer/Owner read access and F8 zero RecordChange tracking, raw-SQL non-exempt DB role enforcement (Msg 229 / SQLSTATE 42501 on views and routines plus zero PUBLIC routine grants on PG), and live Remote Operations covering R1 admin opt-in notice/audit/sticky opt-out survival and B4 atomic disconnect purge.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All three cross-DB work-surfaces-security checks (WS1-WS3) pass on both SQL Server and PostgreSQL with clean teardown."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "work-surfaces-security"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "F1500229-0000-4000-B000-000000000229"
+  }
+}

@@ -118,9 +118,14 @@ function createMockRedisInstance() {
             const s = sets.get(setKey);
             return Promise.resolve(s ? Array.from(s) : []);
         }),
+        multi() { return this.pipeline(); },
         pipeline: vi.fn(() => {
             const ops: Array<() => unknown> = [];
             const pipe = {
+                pttl: vi.fn((key: string) => {
+                    ops.push(() => !store.has(key) ? -2 : ttls.has(key) ? ttls.get(key)! * 1000 : -1);
+                    return pipe;
+                }),
                 set: vi.fn((key: string, value: string) => {
                     ops.push(() => { store.set(key, value); });
                     return pipe;
@@ -1749,6 +1754,10 @@ describe('RedisLocalStorageProvider', () => {
                     maxUpdatedAt: '2026-10-29T00:00:00.000Z',
                 });
 
+                // Compact updates require a known prior lease. An absent or evicted
+                // key requires full invalidation because a peer may still have it.
+                await pubProvider.SetItem('Users|_|_|-1|0|_|_', JSON.stringify({ results: [{ ID: '1', Name: 'Alice' }] }), 'RunViewCache');
+                publishSpy.mockClear();
                 await pubProvider.SetItem('Users|_|_|-1|0|_|_', fullValue, 'RunViewCache', {
                     pubSubAction: 'row_delta',
                     pubSubData: compactDelta,

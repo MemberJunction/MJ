@@ -23,6 +23,7 @@ import {
     CanUserApproveGraph,
     GRAPH_APPROVE_EDGES_AUTHORIZATION,
     GRAPH_GOVERNANCE_REQUEST_CREATE_OPERATION,
+    GRAPH_PROPOSAL_AUTO_PROMOTION_CLOSE_REQUEST_OPERATION,
     GRAPH_PROPOSAL_SETTLEMENT_OPERATION,
     GRAPH_PROPOSAL_WITHDRAW_OPERATION,
     GraphEngine,
@@ -73,6 +74,20 @@ export function IsInCanonWithdrawScope(requestId: string | null | undefined): bo
         'MJ: AI Agent Requests',
     );
     return Boolean(frame?.targetRecordId && UUIDsEqual(frame.targetRecordId, requestId));
+}
+
+/** True only inside {@link GRAPH_PROPOSAL_AUTO_PROMOTION_CLOSE_REQUEST_OPERATION} scoped to `requestId` and `user` (Finding 590). */
+export function IsInAutoPromotionCloseRequestScope(
+    requestId: string | null | undefined,
+    user: UserInfo | undefined,
+): boolean {
+    if (!requestId || !user) return false;
+    const frame = ServerOperationScopeManager.Instance.GetActiveOperationFrame(
+        [GRAPH_PROPOSAL_AUTO_PROMOTION_CLOSE_REQUEST_OPERATION],
+        'MJ: AI Agent Requests',
+        user,
+    );
+    return Boolean(frame && frame.source === 'ServerEngine' && frame.targetRecordId != null && UUIDsEqual(frame.targetRecordId, requestId));
 }
 
 /** True only inside {@link AGENT_REQUEST_HUMAN_TASK_CLEAR_OPERATION} bound to BOTH `user.ID` and `requestId` (Findings 515 & 530). */

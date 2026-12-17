@@ -1,0 +1,21 @@
+[
+  {
+    "fields": {
+      "Name": "workflow.enroll-worker",
+      "Description": "Processes chunked workflow.enroll deliveries: re-enrollment dedup, enrollment insert, and root task-graph start per subject.",
+      "TopicID": "@lookup:MJ: Work Queue Topics.Name=workflow.enroll",
+      "PartitionMode": "None",
+      "MaxAttempts": 5,
+      "BackoffBaseSeconds": 5,
+      "BackoffMaxSeconds": 300,
+      "LeaseSeconds": 120,
+      "HeartbeatMode": "Auto",
+      "HostType": "MJWorker",
+      "HandlerKey": "workflow.enroll",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "ECE22DBA-D8D5-4BEB-B04D-BBAF73B97D9B"
+    }
+  }
+]

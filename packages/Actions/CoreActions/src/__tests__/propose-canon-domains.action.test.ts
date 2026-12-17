@@ -4,7 +4,7 @@
  * asked to save, by spying on the engine-backed lookups it uses.
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import type { UserInfo } from '@memberjunction/core';
+import { WellKnownUserSource, type UserInfo } from '@memberjunction/core';
 import type { RunActionParams } from '@memberjunction/actions-base';
 import {
     CanonGraphEngine,
@@ -41,6 +41,7 @@ function fakeProvider(saved: Array<Record<string, unknown>>, failOn?: string): R
     let seq = 0;
     return {
         EntityByName: (name: string) => ({ ID: `entity:${name}` }),
+        EntityByID: (id: string) => ({ ID: id, Name: id }),
         RunView: async () => ({
             Success: true,
             Results: [],
@@ -90,6 +91,13 @@ describe('ProposeCanonDomainsAction', () => {
 
     beforeEach(() => {
         vi.restoreAllMocks();
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue({
+            ID: 'u-sys',
+            Name: 'System',
+            Type: 'Owner',
+            IsActive: true,
+            UserRoles: [],
+        } as unknown as UserInfo);
         vi.spyOn(CanonGraphEngine.Instance, 'EnsureConfigured').mockResolvedValue(undefined);
         vi.spyOn(GraphEngine.Instance, 'GetGraph').mockImplementation((name: string) => (name.toLowerCase() === 'mj canon' ? canon : undefined));
         vi.spyOn(GraphEngine.Instance, 'GetGraphForUser').mockImplementation(async (name: string) => (name.toLowerCase() === 'mj canon' ? canon : undefined));
@@ -185,9 +193,33 @@ describe('ProposeCanonDomainsAction', () => {
         expect(params.find((p) => p.Name === 'EdgesCreated')?.Value).toBe(3);
     });
 
-    it('answers NO_PROPOSALS when there is nothing new, and GRAPH_NOT_FOUND for an unknown graph', async () => {
+    it('answers NO_PROPOSALS when there is nothing new, GRAPH_NOT_FOUND for an unknown graph, and fails closed visibly if system user is unavailable (Finding 655)', async () => {
         proposeSpy.mockResolvedValue([]);
         expect((await run([], fakeProvider([]))).ResultCode).toBe('NO_PROPOSALS');
         expect((await run([{ Name: 'GraphName', Value: 'Nope' }], fakeProvider([]))).ResultCode).toBe('GRAPH_NOT_FOUND');
+
+        proposeSpy.mockResolvedValue([proposal]);
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(null);
+        const failClosedSaved: Array<Record<string, unknown>> = [];
+        const failClosed = await run([{ Name: 'DryRun', Value: false }], fakeProvider(failClosedSaved));
+        expect(failClosed.Success).toBe(false);
+        expect(failClosed.ResultCode).toBe('CONFIGURATION_ERROR');
+        expect(failClosed.ConceptsCreated).toBe(0);
+        expect(failClosed.EdgesCreated).toBe(0);
+        expect(failClosedSaved).toHaveLength(0);
+        expect(failClosed.Message).toMatch(/System user is unavailable/i);
+        expect(failClosed.Message).toMatch(/Remedy:/i);
+    });
+
+    it('Finding 713: requires Use (Execute) permission on the target graph', async () => {
+        const getGraphSpy = vi.spyOn(GraphEngine.Instance, 'GetGraphForUser');
+        await run([{ Name: 'DryRun', Value: true }], fakeProvider([]));
+        expect(getGraphSpy).toHaveBeenLastCalledWith('MJ Canon', caller, undefined, expect.anything(), 'Execute');
+
+        getGraphSpy.mockResolvedValueOnce(undefined);
+        const deniedWrite = await run([{ Name: 'DryRun', Value: false }], fakeProvider([]));
+        expect(getGraphSpy).toHaveBeenLastCalledWith('MJ Canon', caller, undefined, expect.anything(), 'Execute');
+        expect(deniedWrite.Success).toBe(false);
+        expect(deniedWrite.ResultCode).toBe('GRAPH_NOT_FOUND');
     });
 });

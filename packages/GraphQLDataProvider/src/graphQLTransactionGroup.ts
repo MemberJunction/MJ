@@ -1,4 +1,4 @@
-import { BaseEntity, BaseEntityResult, DataObjectParams, TransactionGroupBase, TransactionItem, TransactionResult } from "@memberjunction/core";
+import { BaseEntity, BaseEntityResult, DataObjectParams, ReadConstraintViolation, TransactionGroupBase, TransactionItem, TransactionResult } from "@memberjunction/core";
 import { GraphQLDataProvider } from "./graphQLDataProvider";
 import { gql } from "graphql-request";
 import { SafeJSONParse } from "@memberjunction/global";
@@ -182,6 +182,9 @@ export class GraphQLTransactionGroup extends TransactionGroupBase {
         if (serverResult.ConcurrencyConflict) {
             result.ConcurrencyConflict = serverResult.ConcurrencyConflict;
         }
+        // The server's result carries a key refusal's typed violation; rebuilt (not trusted as-is)
+        // so browser code checks `LatestResult.ConstraintViolation` as server code does.
+        result.ConstraintViolation = ReadConstraintViolation(serverResult.ConstraintViolation);
         result.StartedAt = new Date();
         result.EndedAt = new Date();
         entity.RegisterResultHistoryEntry(result);

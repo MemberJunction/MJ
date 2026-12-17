@@ -861,6 +861,14 @@ export class AIPromptParams extends AIModelRunParams {
    * (`http://`, `https://`, `gs://`, `s3://`, `files/...`). Defaults to `false`.
    */
   OmitMediaPayloadsInRunLog?: boolean;
+
+  /**
+   * When `true`, `AIPromptRunner` redacts the persisted `AIPromptRun.Messages`, `Result`,
+   * `ValidationAttempts`, and `ErrorMessage` payloads so secret calibration outputs (such as
+   * D41 blind-sampled Canon AI reviewer verdicts, Finding 772) are never written in plain text
+   * to `MJ: AI Prompt Runs` while still preserving token/cost/latency metrics. Defaults to `false`.
+   */
+  OmitResultAndMessagesInRunLog?: boolean;
 }
 
 /**
@@ -875,7 +883,14 @@ export class AIPromptParams extends AIModelRunParams {
  */
 export type AIPromptExecutionScope = Pick<
   AIPromptParams,
-  'contextUser' | 'provider' | 'configurationId' | 'apiKeys' | 'APIKeyResolver' | 'credentialId' | 'CredentialScope'
+  | 'contextUser'
+  | 'provider'
+  | 'configurationId'
+  | 'apiKeys'
+  | 'APIKeyResolver'
+  | 'credentialId'
+  | 'CredentialScope'
+  | 'OmitResultAndMessagesInRunLog'
 >;
 
 /**
@@ -894,6 +909,7 @@ export function PickPromptExecutionScope(params: AIPromptExecutionScope): AIProm
     APIKeyResolver: params.APIKeyResolver,
     credentialId: params.credentialId,
     CredentialScope: params.CredentialScope,
+    OmitResultAndMessagesInRunLog: params.OmitResultAndMessagesInRunLog,
   } satisfies Record<keyof AIPromptExecutionScope, AIPromptExecutionScope[keyof AIPromptExecutionScope]>;
 }
 

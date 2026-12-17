@@ -29,7 +29,9 @@ import { TagEngineBase } from '@memberjunction/tag-engine-base';
 import { IndexByUUID, RegisterClass, UUIDMap, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
 import { BaseResourceComponent, NavigationService, ActivityService } from '@memberjunction/ng-shared';
 import { MJLeftNavItem, MJLeftNavSection, TabConfig, MJConfirmService } from '@memberjunction/ng-ui-components';
-import { GraphQLDataProvider, GraphQLAIClient } from '@memberjunction/graphql-dataprovider';
+import { GraphQLDataProvider, GraphQLAIClient, type CanonSoleSourceWarningClientResult } from '@memberjunction/graphql-dataprovider';
+import { EvaluateContentSourceCanonDeleteWarning } from '../autotagging/tabs/canon-source-delete-warning.helper';
+import type { CanonSoleSourceConceptItem } from '../../../KnowledgeHub/components/visualize/semantic-graph/canon-review-queue.helpers';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { WordCloudItem } from '@memberjunction/ng-word-cloud';
@@ -406,6 +408,15 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
 
     // ── Global state ──
     public IsLoading = true;
+    /** D43 interactive pre-delete warning state for Content Sources (Findings 599, 1011, 1012, 1017). */
+    public ShowCanonDeleteWarning = false;
+    public PendingDeleteSourceCard: SourceCard | null = null;
+    public PendingDeleteAffectedConcepts: CanonSoleSourceConceptItem[] = [];
+    public PendingDeleteUnreadableCount = 0;
+    public PendingDeleteCheckError: string | null = null;
+    protected CheckCanonSoleSourceHandler:
+        | ((entityName: string, recordId: string) => Promise<CanonSoleSourceWarningClientResult>)
+        | null = null;
 
     // ── Accurate total counts from TotalRowCount (not capped by MaxRows) ──
     private totalContentItemCount = 0;
@@ -1079,6 +1090,7 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
         ]);
         this.loadClassifyPreferences();
         this.applyIncomingConfiguration();
+        this.applyQueryParams(this.GetQueryParams());
         // Restoring a non-default saved tab here changes ActiveTab (and the derived
         // header subtitle) after the first render already checked the default 'tags'.
         // Flush it in its own pass so the bindings don't trip NG0100.
@@ -1383,10 +1395,32 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
         return this.OnNavItemClicked(item);
     }
 
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        const tab = params['tab'] as TabName | undefined;
+        if (tab && IsValidTagsTab(tab) && tab !== this.ActiveTab) {
+            void this.SwitchTab(tab);
+        }
+        if (typeof params['q'] === 'string') {
+            this.TagSearchQuery = params['q'];
+            this.FilterTags();
+        }
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        const tab = params['tab'] as TabName | undefined;
+        if (tab && IsValidTagsTab(tab)) {
+            this.ActiveTab = tab;
+        }
+        if (typeof params['q'] === 'string') {
+            this.TagSearchQuery = params['q'];
+        }
+    }
+
     public async SwitchTab(tab: TabName): Promise<void> {
         if (tab === this.ActiveTab) return;
         this.ActiveTab = tab;
         this.persistClassifyPreferences();
+        this.UpdateQueryParams({ tab: tab !== 'tags' ? tab : null });
         this.emitAgentContext();
         this.cdr.detectChanges();
 
@@ -2202,8 +2236,54 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
     }
 
     public async DeleteSource(card: SourceCard): Promise<void> {
+        const evalRes = await EvaluateContentSourceCanonDeleteWarning({
+            SourceID: card.ID,
+            Provider: this.ProviderToUse,
+            CheckHandler: this.CheckCanonSoleSourceHandler,
+        });
+        if (evalRes.ShouldShowWarningDialog) {
+            this.PendingDeleteSourceCard = card;
+            this.PendingDeleteAffectedConcepts = evalRes.AffectedConcepts;
+            this.PendingDeleteUnreadableCount = evalRes.UnreadableAffectedConceptCount;
+            this.PendingDeleteCheckError = evalRes.CheckError;
+            this.ShowCanonDeleteWarning = true;
+            this.cdr.detectChanges();
+            return;
+        }
         if (!(await this.confirmService.ConfirmDelete({ title: 'Delete Source', message: `Delete source "${card.Name}"?`, detail: 'This action cannot be undone.' }))) return;
+        await this.executeDeleteSource(card);
+    }
 
+    /** Proceeds with Content Source deletion after acknowledging the D43 warning (never blocks deletion). */
+    public async ConfirmCanonWarningDelete(): Promise<void> {
+        const card = this.PendingDeleteSourceCard;
+        this.resetCanonDeleteWarningState();
+        if (card) {
+            await this.executeDeleteSource(card);
+        }
+    }
+
+    /** Cancels Content Source deletion from the D43 warning dialog. */
+    public CancelCanonWarningDelete(): void {
+        this.resetCanonDeleteWarningState();
+    }
+
+    public OnOpenCanonConcept(event: { EntityName: string; RecordID: string }): void {
+        if (this.navigationService && event.EntityName && event.RecordID) {
+            this.navigationService.OpenEntityRecord(event.EntityName, CompositeKey.FromID(event.RecordID)); // first-pk-ok: MJ: Graph Concepts single PK ID
+        }
+    }
+
+    private resetCanonDeleteWarningState(): void {
+        this.ShowCanonDeleteWarning = false;
+        this.PendingDeleteSourceCard = null;
+        this.PendingDeleteAffectedConcepts = [];
+        this.PendingDeleteUnreadableCount = 0;
+        this.PendingDeleteCheckError = null;
+        this.cdr.detectChanges();
+    }
+
+    private async executeDeleteSource(card: SourceCard): Promise<void> {
         try {
             const md = this.ProviderToUse;
             const entity = await md.GetEntityObject<BaseEntity>('MJ: Content Sources');

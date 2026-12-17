@@ -1070,9 +1070,10 @@ describe('Graph access policies', () => {
             provider.HiddenFor[analyst.ID] = [`MJ: Graph Concepts|${P.ConceptPrivate}`, `Documents|${P.DocPrivate}`];
             const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
             try {
-                // Restricted analyst configures GraphEngine FIRST
+                // Restricted analyst configures GraphEngine and loads the graph's concepts FIRST (D38 lazy load)
                 await GraphEngine.Instance.Config(true, analyst, provider as unknown as IMetadataProvider);
-                // Shared cache must STILL contain ConceptPrivate because Config loaded as systemUser
+                await GraphEngine.Instance.EnsureGraphConceptsLoaded(P.GraphKnowledge, analyst, provider as unknown as IMetadataProvider);
+                // Shared cache must STILL contain ConceptPrivate because lazy graph load runs as systemUser
                 expect(GraphEngine.Instance.Concepts.some((c) => c.ID === P.ConceptPrivate)).toBe(true);
                 // Owner/Executive can resolve it, while analyst STILL cannot see it
                 expect(await visibleRecordIds(GraphEngine.Instance, [conceptRef(P.ConceptPrivate)], executive)).toEqual([P.ConceptPrivate]);

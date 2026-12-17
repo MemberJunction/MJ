@@ -63,6 +63,7 @@
         </div>
       }
       <mj-message-input
+        [PreserveRealtimeSessionOnDestroy]="OverlayMode"
         [initialDraft]="initialDraft"
         (initialDraftApplied)="initialDraftApplied.emit()"
         (DraftStateChanged)="DraftStateChanged.emit($event)"
@@ -81,6 +82,9 @@
         [maxAttachments]="maxAttachments"
         [maxAttachmentSizeBytes]="maxAttachmentSizeBytes"
         [acceptedFileTypes]="acceptedFileTypes"
+        [ShowAgentModePicker]="ShowAgentModePicker"
+        [ModePickerTargetAgentId]="ModePickerTargetAgentId"
+        (AgentModePresetChanged)="AgentModePresetChanged.emit($event)"
         (emptyStateSubmit)="onEmptyStateSubmit($event)">
       </mj-message-input>
     </div>

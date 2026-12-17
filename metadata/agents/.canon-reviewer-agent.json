@@ -3,7 +3,7 @@
     "fields": {
       "Name": "Canon Reviewer",
       "CategoryID": "@lookup:MJ: AI Agent Categories.Name=System",
-      "Description": "Owner of Canon governance review and D69 judged-precision human spot-audit requests (MJ: AI Agent Requests). Disabled and restricted until Slice 5.2 adds AI review behaviour.",
+      "Description": "Owner of Canon governance review, Slice 5.2 independent AI review brief generation (via Canon Proposal AI Review prompt), and D69 judged-precision human spot-audit requests (MJ: AI Agent Requests). Remains Disabled and restricted so governance requests stay strictly non-waking.",
       "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
       "Status": "Disabled",
       "InvocationMode": "Sub-Agent",
@@ -20,14 +20,30 @@
       "IconClass": "fa-solid fa-scale-balanced"
     },
     "relatedEntities": {
-      "MJ: AI Agent Prompts": []
+      "MJ: AI Agent Prompts": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "PromptID": "@lookup:MJ: AI Prompts.Name=Canon Proposal AI Review",
+            "ExecutionOrder": 0,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "E8A4F1C3-6B29-4D8E-9C15-7A3F20B4D912"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:04:40.147Z",
+            "checksum": "1764a85e24b63a7d487243cd5959c28ab508caf1fcb44726ba5532d7a5ae9b68"
+          }
+        }
+      ]
     },
     "primaryKey": {
       "ID": "8CC7BB7B-AA0A-4AE7-A9A0-261E4DE2A411"
     },
     "sync": {
-      "lastModified": "2026-12-02T00:02:59.130Z",
-      "checksum": "56e02d66fb13620b87af364bb492f85044506b4dcf7fa21e29d102e01880c3d9"
+      "lastModified": "2026-12-10T03:04:40.069Z",
+      "checksum": "04cd5e4a99ccb326b4907046d5626b7a9930c971f0ffa4f7f53d14e0cb64c18d"
     }
   }
 ]

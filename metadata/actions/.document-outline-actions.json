@@ -1,0 +1,575 @@
+[
+  {
+    "fields": {
+      "Name": "Get Document Outline",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
+      "Description": "Returns the outline of one document (a Content Item): its sections in reading order, numbered, each with its heading path (\"Policies > Retention\"), page range, a short summary when the Section Summary pipeline stage has written one, and the first words of its text. Use it to see what a long document covers and where, then call Read Document Section with a section number or page range to read just that part. Pairs with search: search finds a passage, the outline places it in the document. Reads as the caller, so a document the caller cannot read is reported as ITEM_NOT_FOUND. A document extracted before headings and pages were kept has a flat outline until it is extracted and segmented again.",
+      "DriverClass": "Get Document Outline",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-list-ol",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ContentItemID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the Content Item (the document) whose outline to return.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "FCF36E0E-AF1D-4978-B683-D8BE4253C0CA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IncludePreviews",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Include the first words of each section's text. Default true; set false for a shorter outline.",
+            "IsRequired": false,
+            "DefaultValue": "true"
+          },
+          "primaryKey": {
+            "ID": "05C826DD-C6DC-49C1-8141-1C3428B2CCE8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxSections",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "The most sections to list, 1 to 1000. Default 200. When the document has more, Truncated is true.",
+            "IsRequired": false,
+            "DefaultValue": "200"
+          },
+          "primaryKey": {
+            "ID": "0C054B19-F621-4D4C-963A-4786E6FB6E1D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Outline",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "The sections in reading order: Number, SectionID, Title, HeadingPath, Depth, ParentNumber, StartPage, EndPage, Summary, Preview, ChunkCount.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3482014E-3055-422B-B1DD-D88AA0C9EA9D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DocumentName",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "The document's name.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "23EA9DD3-2B57-4CB7-BC7E-A1FFEA6A30A3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SectionCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "How many sections the document has (all of them, even when the list was cut at MaxSections).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "01CDCCC0-0DDC-47AE-9B3A-5CDD1AE6C140"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PageCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "The highest page number in the document, or null when it has no pages.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "566BAC99-6E04-4992-85F3-68B9EBB77136"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "HasHeadings",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when the document has headings. False means its outline is a single untitled section; read it by page range instead.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "AC01E835-E9E7-4F80-A6BC-5F75D47C9CC8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Truncated",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when the outline was cut at MaxSections.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B4E89D5A-C5A8-42DB-84C9-EA9659E9CF21"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "The outline was returned. The message is the outline as indented text."
+          },
+          "primaryKey": {
+            "ID": "DE3BCB71-E955-4D70-960D-BD5E5CDC9D20"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAMETER",
+            "IsSuccess": false,
+            "Description": "A required parameter is missing: ContentItemID, or (for Read Document Section) both Section and a page range."
+          },
+          "primaryKey": {
+            "ID": "3AF6C9E3-D322-4DAA-9578-0B5118B0F1D5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PARAMETER",
+            "IsSuccess": false,
+            "Description": "ContentItemID is not a valid ID, or EndPage comes before StartPage."
+          },
+          "primaryKey": {
+            "ID": "DDE24FC1-866F-41AC-9E0D-997CDA44B884"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ITEM_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "The Content Item does not exist, has been deleted, or the caller cannot read it. The two are reported the same way on purpose."
+          },
+          "primaryKey": {
+            "ID": "73516553-EDB3-4764-9993-46DD09BE06CD"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NO_CHUNKS",
+            "IsSuccess": false,
+            "Description": "The Content Item has not been segmented yet, or the caller cannot read its chunks."
+          },
+          "primaryKey": {
+            "ID": "FE990876-9A19-410E-B108-E3C83E620068"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "READ_FAILED",
+            "IsSuccess": false,
+            "Description": "A database read failed; the message carries the error."
+          },
+          "primaryKey": {
+            "ID": "1BC68385-1602-4DF4-8819-6B42A709F806"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNEXPECTED_ERROR",
+            "IsSuccess": false,
+            "Description": "Something else went wrong; the message carries the error."
+          },
+          "primaryKey": {
+            "ID": "155F6DE4-C213-40A0-8797-6DA772527152"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "324CF9F4-F3D8-4702-9588-5F2DF81906C9"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Read Document Section",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
+      "Description": "Returns the text of one part of a document (a Content Item): a section, by its number or ID from Get Document Outline, or a page range. Text comes back in reading order, with each chunk's ID and page so the answer can cite them. Long sections stop at MaxCharacters; when that happens Truncated is true and ContinueAfterChunkID says where to pick up, so call again with it to read on. Reads as the caller, so text the caller cannot read is never returned.",
+      "DriverClass": "Read Document Section",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-book-open-reader",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ContentItemID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the Content Item (the document) to read.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "85D74841-2872-4F5B-992D-900616637EC5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Section",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "The section to read: its Number or SectionID from Get Document Outline. Give this or a page range.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "EC6E1DC7-1E1A-4BD7-B814-5E2BC5426247"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "StartPage",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "First page to read, when reading by page range.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A715895C-967A-4480-BCDC-476618217601"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EndPage",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Last page to read, when reading by page range. Defaults to StartPage.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "0E6EF195-969B-465C-9981-0AB2D11F181E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IncludeSubsections",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When reading a section, include its subsections. Default true.",
+            "IsRequired": false,
+            "DefaultValue": "true"
+          },
+          "primaryKey": {
+            "ID": "08085B5C-6E47-46C1-94BB-8EA39957FBEF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxCharacters",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "The most characters to return, 1 to 50000. Default 8000. A section longer than this is returned in parts.",
+            "IsRequired": false,
+            "DefaultValue": "8000"
+          },
+          "primaryKey": {
+            "ID": "B4FE8021-D26D-4E4F-B16F-5231587A5524"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ContinueAfterChunkID",
+            "Type": "Both",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Input: resume after this chunk, passing the value a previous call returned. Output: when Truncated, where the next call should resume.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "814D105C-B460-4D14-AC6E-99633F2EDD2B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Text",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "The text read, chunks joined by blank lines.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F7201021-E816-4B77-828C-A66A8185D90E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SectionNumber",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "The section's number, when reading by section.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CF7AE491-AF18-4CB0-B221-0DDFCDA01A57"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SectionTitle",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "The section's title, when reading by section.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "31C8CCB4-3EE0-4486-879F-A7B74A0066C1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "HeadingPath",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "The section's full heading path, when reading by section.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "AFE0BA89-1D36-4A94-A12F-946858716B9C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "FirstPage",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "The first page the returned text is on, or null when the document has no pages.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "03399C65-6EC5-44A9-9C4C-3FB58FF73568"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LastPage",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "The last page the returned text is on, or null when the document has no pages.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D7AB7AFB-C349-42E9-A5EE-C8FE43796711"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Chunks",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "The chunks returned, for citing: ChunkID, PageNumber, Title.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8E0A7C17-74C9-4A68-A598-2BC0F6EA6C40"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Truncated",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "True when the text stopped at MaxCharacters and there is more to read.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "169A87A8-23EF-4B94-962C-30D7C1AE8997"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "The text was returned. The message is the text, with a note on how to read on when it was cut short."
+          },
+          "primaryKey": {
+            "ID": "60462E43-881C-431A-BCE7-698293897C00"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NO_TEXT",
+            "IsSuccess": true,
+            "Description": "The section or page range has no text, or a previous call already read to its end."
+          },
+          "primaryKey": {
+            "ID": "20E31674-F2D7-4DEF-A875-81247100DFB8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SECTION_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "No section has that number or ID. Call Get Document Outline for the document's sections."
+          },
+          "primaryKey": {
+            "ID": "35AD1A65-CCF8-4A24-8D66-1422D06ECD30"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NO_PAGES",
+            "IsSuccess": false,
+            "Description": "A page range was asked for, but the document has no page numbers. Read it by section instead."
+          },
+          "primaryKey": {
+            "ID": "C3DFC713-81E5-434C-A9C9-9DEF44F3C0B8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAMETER",
+            "IsSuccess": false,
+            "Description": "A required parameter is missing: ContentItemID, or (for Read Document Section) both Section and a page range."
+          },
+          "primaryKey": {
+            "ID": "68B2B997-BD50-4D5A-946B-14BE56BEF6EA"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PARAMETER",
+            "IsSuccess": false,
+            "Description": "ContentItemID is not a valid ID, or EndPage comes before StartPage."
+          },
+          "primaryKey": {
+            "ID": "56DC2151-79EC-4AAA-A584-F2E2FBBF26B6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "ITEM_NOT_FOUND",
+            "IsSuccess": false,
+            "Description": "The Content Item does not exist, has been deleted, or the caller cannot read it. The two are reported the same way on purpose."
+          },
+          "primaryKey": {
+            "ID": "04B339B3-7FCD-4057-9EB5-A02992EDB9A4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "NO_CHUNKS",
+            "IsSuccess": false,
+            "Description": "The Content Item has not been segmented yet, or the caller cannot read its chunks."
+          },
+          "primaryKey": {
+            "ID": "88673B04-ABC9-42CC-9870-86D5E548467C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "READ_FAILED",
+            "IsSuccess": false,
+            "Description": "A database read failed; the message carries the error."
+          },
+          "primaryKey": {
+            "ID": "247200FC-650C-4B67-96D1-48E3F7042B5C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "UNEXPECTED_ERROR",
+            "IsSuccess": false,
+            "Description": "Something else went wrong; the message carries the error."
+          },
+          "primaryKey": {
+            "ID": "2FD52D99-45ED-443E-9F07-E6D1833C0A74"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "C439FA2E-BBBE-48E7-8F92-AAFDF6377ABC"
+    }
+  }
+]

@@ -28,6 +28,9 @@ on:
       # The content detector runs in this workflow (self-test + verify steps), so a
       # PR that changes only the detector must still exercise it here.
       - 'scripts/check-pg-migration-content.mjs'
+      # The R__RefreshMetadata generator and the migrate-only invariants run here too (#6570).
+      - 'scripts/sync-pg-metadata-support-objects.mjs'
+      - 'scripts/pg-migrate-only-invariants.sql'
       # The managed-host job (TLS, the migrate preflight, the extensions a migration needs).
       - 'packages/PostgreSQLDataProvider/src/pgSsl.ts'
       - 'packages/PostgreSQLDataProvider/src/pgCredentials.ts'
@@ -41,7 +44,10 @@ on:
     paths:
       - 'migrations-pg/**'
       - 'packages/SQLConverter/**'
+      - 'packages/CodeGenLib/src/Database/providers/postgresql/**'
       - 'scripts/check-pg-migration-content.mjs'
+      - 'scripts/sync-pg-metadata-support-objects.mjs'
+      - 'scripts/pg-migrate-only-invariants.sql'
   # Nightly: beyond migration parity, run the FUNCTIONAL PG lane (metadata seed + a curated
   # server-transport subset of the deterministic integration tier against the migrated PG DB).
   # PostgreSQL previously shipped on migration-apply + object-count evidence alone — and this
@@ -104,12 +110,41 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v7
 
-      # ─── Step 1: Validate PG migration filenames ─────────────────────
+      # ─── Step 1: Validate PG migration filenames & static content ───
+      # Pure file checks run BEFORE pnpm install and Build MJ CLI + SQLConverter so an invalid
+      # filename or empty/broken .pg.sql counterpart fails in seconds instead of waiting ~5-8 min.
       - name: Validate PG migration filenames
         run: |
           for d in migrations-pg/v*/; do
             ./.github/scripts/validate-migration-filenames.sh "${d%/}"
           done
+
+      # Verify committed PG migration files directly instead of regenerating V*.pg.sql on CI:
+      #   1. Real `mj migrate` (the install path) applies the committed `.pg.sql` files as-is;
+      #      regenerating on CI would test something different from what users run.
+      #   2. Several PG migrations carry hand-fixes that the converter does not produce natively
+      #      (managed-PG boolean rewrites, vwEntityPermissions RoleName alias, Scoped_EntityField_SPs
+      #      hand-port), which regeneration would overwrite.
+      # Converter coverage is preserved by `packages/SQLConverter/src/__tests__/pg-migration-regression.test.ts`.
+      - name: Verify committed PG migration files
+        id: verify_committed
+        run: |
+          PG_FILES=$(ls migrations-pg/v*/*.pg.sql migrations-pg/v*/*.pg-only.sql 2>/dev/null | wc -l)
+          BASELINE=$(ls migrations-pg/v*/B*.pg.sql 2>/dev/null | head -1)
+          echo "Committed PG migration files: $PG_FILES"
+          echo "Baseline file: ${BASELINE:-(none)}"
+          if [ "$PG_FILES" -eq 0 ]; then
+            echo "::notice::No committed PG migration files — skipping apply step. Migration content lives in the companion PR."
+            echo "skip_apply=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip_apply=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Self-test the PG content detector
+        run: node scripts/check-pg-migration-content.mjs --self-test
+
+      - name: Verify PG migration content
+        run: node scripts/check-pg-migration-content.mjs
 
       # ─── Step 2: Build MJCLI + SQLConverter ─────────────────────────
       # MJCLI (`@memberjunction/cli`) is the production migration entry point —
@@ -138,72 +173,13 @@ jobs:
       - name: Build MJ CLI + SQLConverter
         run: npx turbo build --filter=@memberjunction/cli --filter=@memberjunction/sql-converter
 
-      # ─── Step 3: Verify committed PG migration files exist ──────────
-      # Previously this step regenerated all V*.pg.sql from T-SQL via the
-      # converter. We've moved away from regenerate-on-CI for two reasons:
-      #
-      #   1. Real `mj migrate` (the install path) applies the COMMITTED
-      #      .pg.sql files as-is. Regenerating during CI tested something
-      #      different from what users actually run.
-      #   2. Some PG migrations have hand-fixes that the converter doesn't
-      #      produce natively (managed-PG boolean rewrites, the
-      #      vwEntityPermissions RoleName alias fix, the Scoped_EntityField_SPs
-      #      hand-port). Regenerating overwrites those fixes.
-      #
-      # Coverage of the converter is preserved by:
-      #   - packages/SQLConverter/src/__tests__/pg-migration-regression.test.ts
-      #     (107 conversion tests + sequence-dedup + TODO-marker check)
-      #   - The CONTENT check in Step 3b below, for the counterparts that exist.
-      #
-      # Counterpart EXISTENCE is deliberately NOT gated here — see Step 3b's note.
-      #
-      # If the migrations-pg version folders are empty (e.g. on a tooling-only PR before the
-      # migrations PR has merged), this step skips the apply gracefully so the
-      # workflow doesn't block.
-      - name: Verify committed PG migration files
-        id: verify_committed
-        run: |
-          PG_FILES=$(ls migrations-pg/v*/*.pg.sql migrations-pg/v*/*.pg-only.sql 2>/dev/null | wc -l)
-          BASELINE=$(ls migrations-pg/v*/B*.pg.sql 2>/dev/null | head -1)
-          echo "Committed PG migration files: $PG_FILES"
-          echo "Baseline file: ${BASELINE:-(none)}"
-          if [ "$PG_FILES" -eq 0 ]; then
-            echo "::notice::No committed PG migration files — skipping apply step. Migration content lives in the companion PR."
-            echo "skip_apply=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip_apply=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      # ─── Step 3b: Verify PG counterparts have CONTENT, not just existence ──
-      # NOTE ON COUNTERPART EXISTENCE: there is deliberately no gate for it.
-      # Authoring the `.pg.sql` counterpart is BUILD-ENGINEER work performed at
-      # release time, not something a feature PR does — see migrations/CLAUDE.md
-      # ("PostgreSQL counterparts are BUILD-ENGINEER work"). An unconverted
-      # migration between releases is therefore the EXPECTED state, and failing
-      # feature PRs for it only taught engineers to convert against a moving
-      # schema. The former check-pg-migration-parity.mjs gate was removed for
-      # this reason. This step still runs, because a counterpart that DOES exist
-      # and is empty is a real defect at any time.
-      #
-      # Step 3 asserts a .pg.sql counterpart EXISTS. Nothing
-      # asserted it contains anything, and that gap shipped a broken release:
-      # v5.45's Metadata_Sync.pg.sql is 126 bytes against 12,041 lines of T-SQL,
-      # so PG deployments migrating through v5.45 silently received none of that
-      # release's metadata.
-      #
-      # Critically, the apply step below CANNOT catch this. An empty migration
-      # applies perfectly cleanly — there is nothing in it to fail. So this must
-      # be its own gate, and it must run BEFORE the apply, where the failure is
-      # still attributable to conversion rather than to SQL.
-      #
-      # The detector self-tests first (same convention as changes.yml running
-      # check-migration-id-determinism.sh --self-test), so a broken detector
-      # fails loudly instead of silently passing everything.
-      - name: Self-test the PG content detector
-        run: node scripts/check-pg-migration-content.mjs --self-test
-
-      - name: Verify PG migration content
-        run: node scripts/check-pg-migration-content.mjs
+      # ─── Step 2b: R__RefreshMetadata carries CodeGen's current support objects ──
+      # A migrate-only install never runs CodeGen, so R__RefreshMetadata.pg-only.sql installs
+      # CodeGen's metadata support objects (the sync view and routines) before it calls them.
+      # That section is generated from CodeGenLib (built above as an MJCLI dependency); this
+      # fails when metadataSupportObjects.ts changed and the file was not regenerated (#6570).
+      - name: Verify R__RefreshMetadata support objects match CodeGenLib
+        run: node scripts/sync-pg-metadata-support-objects.mjs --check
 
       # ─── Step 4: Bootstrap PG roles ─────────────────────────────────
       # Skyway creates `__mj.flyway_schema_history` itself at startup, so the
@@ -266,6 +242,21 @@ jobs:
           echo "pg_applied=$PG_APPLIED" >> "$GITHUB_OUTPUT"
           echo "Applied $PG_APPLIED migrations via mj migrate"
 
+      # ─── Step 5a: Migrate-only invariants (#6570) ───────────────────
+      # What a database built by `mj migrate` alone must look like: no EntityField parked at
+      # Sequence >= 100000, CodeGen's support objects installed, unique indexes that treat NULLs
+      # as SQL Server does, alternate views with their base view's columns, and a metadata sync
+      # that finds nothing left to change.
+      - name: Verify migrate-only invariants (fresh install)
+        if: steps.verify_committed.outputs.skip_apply != 'true'
+        env:
+          PGHOST: localhost
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: testpass
+          PGDATABASE: mj_pg_ci
+        run: psql -v ON_ERROR_STOP=1 -f scripts/pg-migrate-only-invariants.sql
+
       # ─── Step 5b: Idempotency check (re-apply each V-migration) ─────
       # Skyway prevents re-runs at the framework level via flyway_schema_history,
       # so this step uses raw psql to test a concern Skyway hides: a migration
@@ -303,19 +294,56 @@ jobs:
         run: |
           echo "=== Idempotency check: re-applying each V-migration ==="
 
+          # Run the destructive second-pass re-apply against a template clone of mj_pg_ci so
+          # re-running an older view-rebuilding migration without table DDL (e.g. V202611062330)
+          # cannot revert views on the main database used by Step 6b parity and Step 8 sync/tests.
+          # Note: CREATE DATABASE ... TEMPLATE copies schema and data, not ALTER DATABASE ... SET
+          # settings or database-level grants (no PostgreSQL migration relies on either today).
+          IDEMPOTENCY_DB="mj_pg_ci_idempotency"
+          IDEMPOTENCY_TMPDIR=$(mktemp -d)
+          cleanup() {
+            rm -rf "$IDEMPOTENCY_TMPDIR"
+            PGDATABASE=postgres psql -v ON_ERROR_STOP=0 -c "DROP DATABASE IF EXISTS \"$IDEMPOTENCY_DB\" WITH (FORCE);" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          if ! PGDATABASE=postgres psql -v ON_ERROR_STOP=1 \
+            -c "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = 'mj_pg_ci' AND pid <> pg_backend_pid();" \
+            -c "DROP DATABASE IF EXISTS \"$IDEMPOTENCY_DB\" WITH (FORCE);" \
+            -c "CREATE DATABASE \"$IDEMPOTENCY_DB\" TEMPLATE mj_pg_ci;"; then
+            echo "::error::Failed to create idempotency database copy ($IDEMPOTENCY_DB) from TEMPLATE mj_pg_ci."
+            {
+              echo "## PG Migration Idempotency Report"
+              echo ""
+              echo "**FAILED:** Idempotency copy (\`$IDEMPOTENCY_DB\`) could not be created from template DB; second-pass idempotency checks did not run."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "copy_failed=true" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          export PGDATABASE="$IDEMPOTENCY_DB"
+
           # Source-of-truth for "which migrations did Skyway actually apply" is
           # flyway_schema_history. Pre-baseline files are absent from it, so we
           # iterate just the rows Skyway recorded as success.
-          mapfile -t APPLIED_VERSIONS < <(psql -tA -c "SELECT version FROM __mj.flyway_schema_history WHERE success = TRUE AND type = 'SQL' ORDER BY installed_rank")
+          APPLIED_VERSIONS_RAW=$(psql -v ON_ERROR_STOP=1 -tA -c "SELECT version FROM __mj.flyway_schema_history WHERE success = TRUE AND type = 'SQL' ORDER BY installed_rank")
+          mapfile -t APPLIED_VERSIONS <<< "$APPLIED_VERSIONS_RAW"
+          if [ -z "$APPLIED_VERSIONS_RAW" ] || [ "${#APPLIED_VERSIONS[@]}" -eq 0 ]; then
+            echo "::error::No applied SQL migration versions read from __mj.flyway_schema_history on $IDEMPOTENCY_DB."
+            {
+              echo "## PG Migration Idempotency Report"
+              echo ""
+              echo "**FAILED:** No applied migrations read from \`__mj.flyway_schema_history\` on \`$IDEMPOTENCY_DB\`; idempotency checks did not run."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
 
           # The flyway_schema_history table has no `script` column for the
           # filename, so we resolve filename by matching version prefix.
 
           # Resolve the same Flyway placeholder Skyway resolves at apply time.
           # We use a tmp directory so we don't mutate the working tree.
-          TMPDIR=$(mktemp -d)
           for f in migrations-pg/v*/V*.sql; do
-            sed 's/\${flyway:defaultSchema}/__mj/g' "$f" > "$TMPDIR/$(basename "$f")"
+            sed 's/\${flyway:defaultSchema}/__mj/g' "$f" > "$IDEMPOTENCY_TMPDIR/$(basename "$f")"
           done
 
           TOTAL=0
@@ -325,7 +353,8 @@ jobs:
           NON_IDEMPOTENT_FILES=""
 
           for version in "${APPLIED_VERSIONS[@]}"; do
-            f=$(ls "$TMPDIR"/V"$version"__*.sql 2>/dev/null | head -1)
+            [ -z "$version" ] && continue
+            f=$(ls "$IDEMPOTENCY_TMPDIR"/V"$version"__*.sql 2>/dev/null | head -1)
             [ -z "$f" ] && continue
             FILENAME=$(basename "$f")
 
@@ -352,8 +381,8 @@ jobs:
               NOT_IDEMPOTENT=$((NOT_IDEMPOTENT + 1))
               NON_IDEMPOTENT_FILES="$NON_IDEMPOTENT_FILES\n  $FILENAME"
               echo "::warning::$FILENAME — NOT idempotent (failed on second apply)"
-              # Surface the actual error for triage
-              psql -v ON_ERROR_STOP=1 -f "$f" 2>&1 | tail -3 | sed 's/^/    /'
+              # Surface the actual error for triage without aborting under pipefail
+              psql -v ON_ERROR_STOP=1 -f "$f" 2>&1 | tail -3 | sed 's/^/    /' || true
             fi
           done
 
@@ -430,6 +459,182 @@ jobs:
 
           echo "::notice::Schema verification passed: $TABLES tables, $VIEWS views, $FUNCTIONS functions"
 
+      # ─── Step 6b: Verify PG base-view column parity ─────────────────
+      # PostgreSQL freezes a view's column list at CREATE time, unlike SQL Server's
+      # `SELECT base.*` + `sp_refreshview`. When a migration adds a column to a base
+      # table whose view is app-owned (BaseViewGenerated = 0, e.g. vwEntities /
+      # vwEntityFields) without updating the PG view, or when a view loses virtual /
+      # FK-join columns from __mj."EntityField" (e.g. RootBaseAgentID, StepType_Virtual,
+      # CanonApprovedByUser, OwnerUser, CommunicationPrincipal), the column silently
+      # vanishes from metadata or fails runtime queries with `column "..." does not exist`.
+      # Gate on zero missing base views, base-table columns, EntityField columns
+      # (including virtual fields), and active/deprecated EntityAlternateBaseView columns.
+      # Note: on VirtualEntity = FALSE entities, Step 5's R__RefreshMetadata runs
+      # spDeleteUnneededEntityFields before Step 6b and prunes any EntityField whose column
+      # is absent from BaseView (those omissions are caught on nightly Step 8 mj sync push);
+      # the EntityField branch here catches VirtualEntity = TRUE entities, unprotected fields,
+      # and any post-Step-5 view mutation (such as an un-isolated Step 5b re-run).
+      - name: Verify PG base-view column parity
+        if: steps.verify_committed.outputs.skip_apply != 'true'
+        env:
+          PGHOST: localhost
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: testpass
+          PGDATABASE: mj_pg_ci
+        run: |
+          echo "=== PG Base-View Column Parity Check ==="
+          COUNTS=$(psql -v ON_ERROR_STOP=1 -tA -F '|' <<'SQL'
+            SELECT
+              (SELECT COUNT(*) FROM __mj."Entity" e WHERE e."SchemaName" = '__mj' AND e."Status" <> 'Disabled' AND COALESCE(e."BaseView", '') <> ''),
+              (SELECT COUNT(*) FROM __mj."Entity" e JOIN __mj."EntityField" ef ON ef."EntityID" = e."ID" WHERE e."SchemaName" = '__mj' AND e."Status" <> 'Disabled' AND ef."Status" <> 'Disabled'),
+              (SELECT COUNT(*) FROM __mj."Entity" e JOIN __mj."EntityField" ef ON ef."EntityID" = e."ID" WHERE e."SchemaName" = '__mj' AND e."Status" <> 'Disabled' AND ef."Status" <> 'Disabled' AND ef."IsVirtual" = TRUE),
+              (SELECT COUNT(*) FROM __mj."EntityAlternateBaseView" abv JOIN __mj."Entity" e ON e."ID" = abv."EntityID" WHERE e."SchemaName" = '__mj' AND e."Status" <> 'Disabled' AND abv."Status" <> 'Disabled');
+          SQL
+          )
+          IFS='|' read -r ENTITIES_COUNT FIELDS_COUNT VIRTUAL_FIELDS_COUNT ALT_VIEWS_COUNT <<< "$COUNTS"
+          echo "Comparing $ENTITIES_COUNT __mj entities, $FIELDS_COUNT EntityField rows ($VIRTUAL_FIELDS_COUNT virtual), and $ALT_VIEWS_COUNT alternate base views"
+          if [ "${ENTITIES_COUNT:-0}" -eq 0 ] || [ "${FIELDS_COUNT:-0}" -eq 0 ]; then
+            echo "::error::PG base-view parity check compared zero entities or fields (entities=${ENTITIES_COUNT:-0}, fields=${FIELDS_COUNT:-0})."
+            exit 1
+          fi
+
+          MISSING=$(psql -v ON_ERROR_STOP=1 -tA <<'SQL'
+            SELECT 'MISSING VIEW: ' || e."Name" || ' (expected ' || e."SchemaName" || '.' || e."BaseView" || ')'
+            FROM __mj."Entity" e
+            LEFT JOIN information_schema.views v
+              ON v.table_schema = e."SchemaName" AND v.table_name = e."BaseView"
+            WHERE e."SchemaName" = '__mj'
+              AND e."Status" <> 'Disabled'
+              AND COALESCE(e."BaseView", '') <> ''
+              AND v.table_name IS NULL
+
+            UNION ALL
+
+            SELECT 'BASE TABLE: ' || e."BaseTable" || '.' || tc.column_name || ' (missing from ' || e."BaseView" || ')'
+            FROM __mj."Entity" e
+            JOIN information_schema.columns tc
+              ON tc.table_schema = e."SchemaName" AND tc.table_name = e."BaseTable"
+            JOIN information_schema.views v
+              ON v.table_schema = e."SchemaName" AND v.table_name = e."BaseView"
+            LEFT JOIN information_schema.columns vc
+              ON vc.table_schema = e."SchemaName" AND vc.table_name = e."BaseView" AND vc.column_name = tc.column_name
+            WHERE e."SchemaName" = '__mj'
+              AND e."Status" <> 'Disabled'
+              AND vc.column_name IS NULL
+
+            UNION ALL
+
+            SELECT CASE WHEN ef."IsVirtual" THEN 'VIRTUAL FIELD: ' ELSE 'ENTITY FIELD: ' END
+                   || e."Name" || ' / ' || e."BaseView" || '.' || ef."Name"
+                   || ' (IsVirtual=' || ef."IsVirtual"::text || ', IsComputed=' || ef."IsComputed"::text || ')'
+            FROM __mj."Entity" e
+            JOIN __mj."EntityField" ef
+              ON ef."EntityID" = e."ID"
+            JOIN information_schema.views v
+              ON v.table_schema = e."SchemaName" AND v.table_name = e."BaseView"
+            LEFT JOIN information_schema.columns vc
+              ON vc.table_schema = e."SchemaName" AND vc.table_name = e."BaseView" AND vc.column_name = ef."Name"
+            WHERE e."SchemaName" = '__mj'
+              AND e."Status" <> 'Disabled'
+              AND ef."Status" <> 'Disabled'
+              AND vc.column_name IS NULL
+
+            UNION ALL
+
+            SELECT 'MISSING ALTERNATE VIEW: ' || COALESCE(NULLIF(TRIM(abv."SchemaName"), ''), e."SchemaName") || '.' || abv."ViewName" || ' (for ' || e."Name" || ')'
+            FROM __mj."EntityAlternateBaseView" abv
+            JOIN __mj."Entity" e
+              ON e."ID" = abv."EntityID"
+            LEFT JOIN information_schema.views av
+              ON av.table_schema = COALESCE(NULLIF(TRIM(abv."SchemaName"), ''), e."SchemaName")
+             AND av.table_name = abv."ViewName"
+            WHERE e."SchemaName" = '__mj'
+              AND e."Status" <> 'Disabled'
+              AND abv."Status" <> 'Disabled'
+              AND av.table_name IS NULL
+
+            UNION ALL
+
+            SELECT 'ALTERNATE VIEW: ' || av.table_schema || '.' || abv."ViewName" || '.' || bc.column_name || ' (missing from alternate view of ' || e."BaseView" || ')'
+            FROM __mj."EntityAlternateBaseView" abv
+            JOIN __mj."Entity" e
+              ON e."ID" = abv."EntityID"
+            JOIN information_schema.views av
+              ON av.table_schema = COALESCE(NULLIF(TRIM(abv."SchemaName"), ''), e."SchemaName")
+             AND av.table_name = abv."ViewName"
+            JOIN information_schema.columns bc
+              ON bc.table_schema = e."SchemaName" AND bc.table_name = e."BaseView"
+            LEFT JOIN information_schema.columns ac
+              ON ac.table_schema = av.table_schema AND ac.table_name = abv."ViewName" AND ac.column_name = bc.column_name
+            WHERE e."SchemaName" = '__mj'
+              AND e."Status" <> 'Disabled'
+              AND abv."Status" <> 'Disabled'
+              AND ac.column_name IS NULL
+
+            ORDER BY 1;
+          SQL
+          )
+          if [ -n "$MISSING" ]; then
+            echo "::error::PostgreSQL base-view column parity failed (compared $ENTITIES_COUNT entities, $FIELDS_COUNT fields [$VIRTUAL_FIELDS_COUNT virtual], $ALT_VIEWS_COUNT alternate views):"
+            echo "$MISSING" | sed 's/^/  - /'
+            echo "Update the PG migration to recreate the affected view(s) with CREATE OR REPLACE VIEW including the missing column(s)."
+            exit 1
+          fi
+          echo "::notice::PG base-view column parity passed: compared $ENTITIES_COUNT entities, $FIELDS_COUNT EntityField rows ($VIRTUAL_FIELDS_COUNT virtual), and $ALT_VIEWS_COUNT alternate base views — 0 missing views or columns"
+
+      # ─── Step 6c: Upgrade path (#6570) ──────────────────────────────
+      # Every check above runs on a fresh install, but most installs are upgrades, and an
+      # upgrade can end in a different state: R__RefreshMetadata runs once per release, against
+      # that release's views, so what it did in between is never replayed on a fresh install.
+      # This builds a database from the latest stable release's migrations, upgrades it with
+      # this commit's, and requires the same EntityField rows as the fresh install plus the
+      # same invariants.
+      - name: Verify the upgrade path from the latest stable release
+        if: steps.verify_committed.outputs.skip_apply != 'true'
+        env:
+          DB_PLATFORM: postgresql
+          DB_HOST: localhost
+          DB_PORT: '5432'
+          CODEGEN_DB_USERNAME: postgres
+          CODEGEN_DB_PASSWORD: testpass
+          PGHOST: localhost
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: testpass
+        run: |
+          set -euo pipefail
+          UPGRADE_DB=mj_pg_ci_upgrade
+          FROM_TAG=$(git ls-remote --tags --refs origin 'refs/tags/v*' | awk '{print $2}' | sed 's#refs/tags/##' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          if [ -z "$FROM_TAG" ]; then
+            echo "::error::No stable release tag (vX.Y.Z) found on origin; cannot test the upgrade path."
+            exit 1
+          fi
+          WORK_DIR=$(mktemp -d)
+          git fetch --no-tags --depth=1 origin "refs/tags/$FROM_TAG:refs/tags/$FROM_TAG"
+          git archive "$FROM_TAG" migrations-pg | tar -x -C "$WORK_DIR"
+          PGDATABASE=postgres psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"$UPGRADE_DB\""
+
+          echo "=== $FROM_TAG migrations, then this commit's ==="
+          DB_DATABASE=$UPGRADE_DB node packages/MJCLI/bin/run.js migrate --dir="$WORK_DIR/migrations-pg"
+          DB_DATABASE=$UPGRADE_DB node packages/MJCLI/bin/run.js migrate --dir=migrations-pg
+
+          PGDATABASE=$UPGRADE_DB psql -v ON_ERROR_STOP=1 -f scripts/pg-migrate-only-invariants.sql
+
+          # Every EntityField attribute the schema decides, not just the row list: R__RefreshMetadata and
+          # V202612131200 repair attributes (Sequence, AllowsNull, DefaultValue), and a drift in one of
+          # them on an upgraded install is exactly what #6570 was.
+          FIELDS_SQL='SELECT concat_ws('"'"' | '"'"', e."Name", ef."Name", ef."Sequence", ef."Type", ef."Length", ef."Precision", ef."Scale", ef."AllowsNull", ef."DefaultValue", ef."IsVirtual", ef."IsComputed", ef."IsPrimaryKey", ef."IsUnique", ef."RelatedEntityID", ef."RelatedEntityFieldName") FROM __mj."EntityField" ef JOIN __mj."Entity" e ON e."ID" = ef."EntityID"'
+          PGDATABASE=mj_pg_ci psql -v ON_ERROR_STOP=1 -tA -c "$FIELDS_SQL" | LC_ALL=C sort > "$WORK_DIR/fresh.txt"
+          PGDATABASE=$UPGRADE_DB psql -v ON_ERROR_STOP=1 -tA -c "$FIELDS_SQL" | LC_ALL=C sort > "$WORK_DIR/upgraded.txt"
+          if ! diff "$WORK_DIR/fresh.txt" "$WORK_DIR/upgraded.txt" > "$WORK_DIR/fields.diff"; then
+            echo "::error::An install upgraded from $FROM_TAG has different EntityField metadata than a fresh install (< fresh only, > upgraded only):"
+            cat "$WORK_DIR/fields.diff"
+            exit 1
+          fi
+          echo "::notice::Upgrade from $FROM_TAG: $(wc -l < "$WORK_DIR/fresh.txt") EntityField rows, the same metadata as a fresh install; migrate-only invariants pass"
+
       # ─── Step 7: Parity report ──────────────────────────────────────
       - name: Generate parity report
         if: always()
@@ -439,6 +644,8 @@ jobs:
           PGUSER: postgres
           PGPASSWORD: testpass
           PGDATABASE: mj_pg_ci
+          IDEMPOTENCY_OUTCOME: ${{ steps.idempotency.outcome }}
+          IDEMPOTENCY_COPY_FAILED: ${{ steps.idempotency.outputs.copy_failed }}
         run: |
           echo "## PostgreSQL Migration Parity Report" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
@@ -454,8 +661,14 @@ jobs:
           echo "| Views | $VIEWS |" >> $GITHUB_STEP_SUMMARY
           echo "| Functions | $FUNCTIONS |" >> $GITHUB_STEP_SUMMARY
           echo "| Triggers | $TRIGGERS |" >> $GITHUB_STEP_SUMMARY
+          echo "| Idempotency check | ${IDEMPOTENCY_OUTCOME:-unknown} |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "Generated by \`pg-migrations.yml\` — Phase C of the PG migration architecture." >> $GITHUB_STEP_SUMMARY
+
+          if [ "$IDEMPOTENCY_COPY_FAILED" = "true" ] || { [ "$IDEMPOTENCY_OUTCOME" != "success" ] && [ "$IDEMPOTENCY_OUTCOME" != "skipped" ]; }; then
+            echo "::error::Idempotency step did not complete cleanly (outcome=${IDEMPOTENCY_OUTCOME:-unknown}, copy_failed=${IDEMPOTENCY_COPY_FAILED:-false})."
+            exit 1
+          fi
 
       # ─── Step 8 (NIGHTLY): Functional PG lane — metadata seed + integration subset ──
       # The steps below are REPORT-FIRST (continue-on-error): the PG functional path has

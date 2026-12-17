@@ -759,7 +759,7 @@ export class PredictiveStudioPipelineBuilder {
    * The held reason of a model the build evaluated to Validated without publishing it (auto-publish off): it clears the
    * bar to publish and waits for a person. (The name is the earlier one, when such a model stayed in Draft.)
    */
-  public static readonly KeptInDraftReason = 'Evaluated to Validated through the lifecycle gate — it clears the bar to publish, and is published only when you ask.';
+  public static readonly KeptInDraftReason = 'Evaluated to Validated through the lifecycle gate — it clears the bar to publish. Open Models → Model Registry and click Publish.';
 
   /**
    * The held reason of a model the build evaluated, naming the status the lifecycle gate moved it to (nothing publishes
@@ -769,7 +769,7 @@ export class PredictiveStudioPipelineBuilder {
   public static EvaluatedReason(to: Extract<MJMLModelEntity['Status'], 'Validated' | 'KeepBaseline'>, storedReason: string | null): string {
     if (to === 'Validated') return PredictiveStudioPipelineBuilder.KeptInDraftReason;
     const why = storedReason && storedReason.trim().length > 0 ? ` ${storedReason.trim()}` : '';
-    return `Evaluated to KeepBaseline through the lifecycle gate — the gate kept the simple baseline.${why} It is published only when you ask.`;
+    return `Evaluated to KeepBaseline through the lifecycle gate — the gate kept the simple baseline.${why} Open Models → Model Registry and click Publish to publish it anyway.`;
   }
 
   /**

@@ -167,7 +167,7 @@ describe('FieldSuggestionCardComponent & Notes & suggestions panel (DOM)', () =>
         expect(discussSpy).toHaveBeenCalledOnce();
     });
 
-    it('hides action buttons once Outcome is Accepted/Rejected/Superseded', async () => {
+    it('replaces Accept/Reject with Undo for Accepted suggestions', async () => {
         const targetRecord = makeTargetRecord('2026-12-01');
         const acceptedSuggestion = makeSuggestion({
             Outcome: 'Accepted',
@@ -188,7 +188,33 @@ describe('FieldSuggestionCardComponent & Notes & suggestions panel (DOM)', () =>
         expect(query(fAccepted, '.mj-field-suggestion-card__outcome-pill--accepted')?.textContent?.trim()).toBe(
             'Accepted'
         );
-        expect(query(fAccepted, '.mj-field-suggestion-card__actions')).toBeNull();
+        expect(query(fAccepted, '.mj-field-suggestion-card__btn--accept')).toBeNull();
+        expect(query(fAccepted, '.mj-field-suggestion-card__btn--reject')).toBeNull();
+        expect(query(fAccepted, '.mj-field-suggestion-card__btn--undo')).toBeTruthy();
+    });
+
+    it('hides all action buttons once Outcome is Rejected or Undone', async () => {
+        const targetRecord = makeTargetRecord('2026-12-01');
+        const rejectedSuggestion = makeSuggestion({
+            Outcome: 'Rejected',
+            SuggestedValue: '2026-12-01'
+        });
+
+        const fRejected = renderComponentFixture(FieldSuggestionCardComponent, {
+            imports: [MJButtonDirective, SharedGenericModule],
+            declarations: [FieldSuggestionCardComponent],
+            inputs: {
+                ChildRecord: rejectedSuggestion,
+                TargetRecord: targetRecord,
+                Surface: 'comment-card'
+            }
+        });
+        await settleFixture(fRejected);
+
+        expect(query(fRejected, '.mj-field-suggestion-card__outcome-pill--rejected')?.textContent?.trim()).toBe(
+            'Rejected'
+        );
+        expect(query(fRejected, '.mj-field-suggestion-card__actions')).toBeNull();
     });
 
     it('disables Accept/Reject while keeping Discuss enabled when user lacks field update permission', async () => {

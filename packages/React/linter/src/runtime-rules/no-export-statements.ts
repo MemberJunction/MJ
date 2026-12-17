@@ -1,5 +1,10 @@
 import * as t from '@babel/types';
 import { RegisterClass } from '@memberjunction/global';
+import {
+  IsComponentLanguage,
+  ResolveComponentLanguage,
+  type ComponentSpec,
+} from '@memberjunction/interactive-component-types';
 import { BaseLintRule } from '../lint-rule';
 import { Violation } from '../component-linter';
 import { Traverse, NodePath, CreateViolation, TruncateCode } from '../lint-utils';
@@ -18,8 +23,13 @@ export class NoExportStatementsRule extends BaseLintRule {
   get Name() { return 'no-export-statements'; }
   get AppliesTo(): 'all' | 'child' | 'root' { return 'all'; }
 
-  Test(ast: t.File, componentName: string): Violation[] {
+  Test(ast: t.File, componentName: string, componentSpec?: ComponentSpec): Violation[] {
     const violations: Violation[] = [];
+    const codeLang = componentSpec && typeof componentSpec === 'object'
+      ? Reflect.get(componentSpec, 'codeLanguage')
+      : undefined;
+    const effectiveLang = IsComponentLanguage(codeLang) ? codeLang : ResolveComponentLanguage(componentSpec);
+    const allowUtilityExports = effectiveLang === 'ts';
 
     // Track if we're inside the main function and where it ends
     let mainFunctionEnd = 0;
@@ -53,6 +63,9 @@ export class NoExportStatementsRule extends BaseLintRule {
     // Second pass: check for export statements
     Traverse(ast, {
       ExportNamedDeclaration(path: NodePath<t.ExportNamedDeclaration>) {
+        if (allowUtilityExports && !path.node.source) {
+          return;
+        }
         const line = path.node.loc?.start.line || 0;
         violations.push(
           CreateViolation(
@@ -89,6 +102,9 @@ function MyComponent({ utilities, styles, components }) {
         );
       },
       ExportDefaultDeclaration(path: NodePath<t.ExportDefaultDeclaration>) {
+        if (allowUtilityExports) {
+          return;
+        }
         const line = path.node.loc?.start.line || 0;
         violations.push(
           CreateViolation(

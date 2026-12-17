@@ -346,7 +346,8 @@ export const CanonWave2EffectiveDatesChecks: NamedCheck[] = [
                     cleanups,
                 );
 
-                // D16: expired concept remains Status = 'Approved' in DB (updated in place via BaseEntityEvent; Finding 316)
+                // D16: expired concept remains Status = 'Approved' in DB (D38: load graph concepts lazily on request)
+                await GraphEngine.Instance.EnsureGraphConceptsLoaded(graph.ID, ctx.User, ctx.Provider);
                 const reloadedLegacy = GraphEngine.Instance.Concepts.find((c) => UUIDsEqual(c.ID, legacy.ID));
                 AssertEqual(reloadedLegacy?.Status, 'Approved', 'Expired concept must stay Status=Approved (D16)');
 

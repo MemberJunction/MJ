@@ -51,6 +51,26 @@ describe('WhiteboardSyncCoordinator', () => {
     expect(snapshots[0]).toMatch(/^snapshot-/);
   });
 
+  it('FlushPendingChanges emits an edit still inside the debounce at once, and only once (H6-R2)', () => {
+    board.LocalEdit();
+    expect(coordinator.HasPendingChanges).toBe(true);
+    const flushed = coordinator.FlushPendingChanges();
+    expect(flushed).toMatch(/^snapshot-/);
+    expect(snapshots).toEqual([flushed]);
+    vi.advanceTimersByTime(300);
+    expect(snapshots).toHaveLength(1); // the cancelled debounce never re-emits
+    expect(coordinator.FlushPendingChanges()).toBeNull();
+  });
+
+  it('Dispose flushes an edit made inside the debounce instead of dropping it (H6-R2)', () => {
+    board.LocalEdit();
+    coordinator.Dispose();
+    expect(snapshots).toHaveLength(1);
+    board.LocalEdit(); // after teardown: ignored
+    vi.advanceTimersByTime(300);
+    expect(snapshots).toHaveLength(1);
+  });
+
   it('applies a remote snapshot WITHOUT echoing it back out', async () => {
     coordinator.ApplyRemote('remote-board');
     expect(board.loaded).toBe('remote-board');

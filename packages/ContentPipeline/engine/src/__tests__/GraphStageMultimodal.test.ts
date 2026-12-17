@@ -21,7 +21,7 @@ import { Readable } from 'node:stream';
 import { UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import { ApplicationSettingEngine } from '@memberjunction/core-entities';
 import { CredentialEngine } from '@memberjunction/credentials';
-import { MJGlobal, RegisterClass, UUIDSet } from '@memberjunction/global';
+import { ClassFactory, MJGlobal, RegisterClass, UUIDSet } from '@memberjunction/global';
 import { BaseLLM, ChatResult, ModelUsage, type ChatParams, type ClassifyResult, type FileCapabilities, type SummarizeResult } from '@memberjunction/ai';
 import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
@@ -258,6 +258,22 @@ class TestImageOnlyLLM extends BaseLLM {
 void TestVideoCapableLLM;
 void TestImageOnlyLLM;
 
+/**
+ * Makes the class factory return a stub driver for `BaseLLM` lookups and resolve every other class
+ * normally. The runner resolves other classes through the same factory: prompt-run writes resolve
+ * `WellKnownUserSource` (MJ#7634), and `WellKnownUserSource.Instance` caches what it gets. A blanket
+ * `CreateInstance` stub would cache a fake driver as that singleton, and `vi.restoreAllMocks()` does
+ * not clear the cache, so every later test in the file would fail too.
+ */
+function stubLlmDrivers(makeDriver: (driverKey: string) => object): void {
+    const factory = MJGlobal.Instance.ClassFactory;
+    // The class's own method, not the instance property: after an earlier stub that property is the spy.
+    const realCreateInstance = ClassFactory.prototype.CreateInstance.bind(factory);
+    vi.spyOn(factory, 'CreateInstance').mockImplementation((baseClass, key, ...args) =>
+        baseClass === BaseLLM ? (makeDriver(String(key)) as never) : realCreateInstance(baseClass, key, ...args),
+    );
+}
+
 beforeEach(() => { vi.restoreAllMocks(); ContentMediaLoader.ResetTestNetworkHooks(); lastRealVideoChatParams = null; realVideoChatCalls = 0; realImageOnlyChatCalls = 0; });
 afterEach(() => { ContentMediaLoader.ResetTestNetworkHooks(); });
 
@@ -357,7 +373,7 @@ describe('ManagedPromptConceptSynthesizer — untrusted fence, failover, permane
         );
 
         const calledDrivers: string[] = [];
-        vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation((_base, key) => {
+        stubLlmDrivers((key) => {
             calledDrivers.push(String(key));
             return {
                 GetFileCapabilities: () => (key === 'VideoCapableDriver' ? REAL_RUNNER_VISION_CAPS : null),
@@ -397,7 +413,7 @@ describe('ManagedPromptConceptSynthesizer — untrusted fence, failover, permane
         vi.spyOn(AIPromptRunner, 'InspectDriverFileCapabilities').mockReturnValue(REAL_RUNNER_VISION_CAPS);
 
         const calledDrivers: string[] = [];
-        vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation((_base, key) => {
+        stubLlmDrivers((key) => {
             calledDrivers.push(String(key));
             return {
                 GetFileCapabilities: () =>
@@ -448,7 +464,7 @@ describe('ManagedPromptConceptSynthesizer — untrusted fence, failover, permane
                 data: { choices: [{ message: { role: 'assistant', content: '{"concepts":[],"edges":[]}' } }], usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15, cost: 0.002 } },
             })),
         };
-        vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockReturnValue(stubLlm as never);
+        stubLlmDrivers(() => stubLlm);
         vi.spyOn(AIPromptRunner.prototype as unknown as { ResolveCredentialForExecution: () => Promise<string> }, 'ResolveCredentialForExecution').mockResolvedValue('sk-stub');
         vi.spyOn(AIPromptRunner.prototype as unknown as { HasCredentialsAvailable: () => boolean }, 'HasCredentialsAvailable').mockReturnValue(true);
 
@@ -866,7 +882,7 @@ describe('ContentMediaLoader & GraphStageSectionLoader — limits, streaming sto
                 };
             }),
         };
-        vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockReturnValue(stubLlm as never);
+        stubLlmDrivers(() => stubLlm);
         const extracted = await new ManagedPromptConceptSynthesizer().ExtractSection({ ...baseExtractRequest(sections[0].MediaBlocks, { ...sections[0] }), Provider: { GetEntityObject: async () => makeFakePromptRun('run-timed-153') } as unknown as IMetadataProvider });
         expect(stubLlm.ChatCompletion).toHaveBeenCalledTimes(1);
         expect(promptWrapperText).toContain('chunk-0 [0ms-10000ms]'); expect(promptWrapperText).toContain('chunk-1 [10000ms-20000ms]'); expect(promptWrapperText).toContain('chunk-2 [20000ms-30000ms]');

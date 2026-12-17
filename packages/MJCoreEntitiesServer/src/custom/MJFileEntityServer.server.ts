@@ -34,6 +34,10 @@ type StorageLocationField = 'ProviderID' | 'ProviderKey';
  */
 @RegisterClass(BaseEntity, 'MJ: Files')
 export class MJFileEntityServer extends MJFileEntity {
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     /**
      * Set by trusted server code, before `Save()`, when it re-points an existing row to a storage location it chose
      * itself. A client save leaves this false, so a change to `ProviderID` or `ProviderKey` on an existing row is refused.

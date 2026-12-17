@@ -837,3 +837,12 @@
   font-size: 11px;
   color: var(--mj-text-muted);
 }
+
+.mj-record-comments-inline {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  background: var(--mj-bg-surface);
+}

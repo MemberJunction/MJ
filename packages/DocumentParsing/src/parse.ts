@@ -6,8 +6,10 @@
  */
 
 import pdfParse from 'pdf-parse';
+import { ToPdfParseInput } from './pdf-input.js';
 import mammoth from 'mammoth';
 import ExcelJS from 'exceljs';
+import { IsOle2Document, ParseLegacyDocBytes, ParsePresentationBytes } from './officeLegacy.js';
 
 /** Text extracted from a document, with whatever the format could say about itself. */
 export interface ParsedDocument {
@@ -39,25 +41,9 @@ export interface ParsedSheet {
     Rows: unknown[][];
 }
 
-/**
- * The bytes in the one shape pdf-parse 1.1.4 reads correctly everywhere: a plain `Uint8Array` that
- * owns its whole `ArrayBuffer`.
- *
- * pdf-parse hands its input to pdf.js 1.10, which copies it with `new input.constructor(input)` and
- * later reads the copy's entire underlying `ArrayBuffer`, ignoring its `byteOffset`. Copying a Node
- * `Buffer` can land in Node's shared allocation pool at a nonzero offset, so a `Buffer` input
- * misparses ("bad XRef entry", "Command token too long") depending on the PDF's size and the Node
- * version. A plain `Uint8Array` copies into its own buffer at offset 0.
- */
-function toPdfParseInput(bytes: Uint8Array | Buffer): Buffer {
-    const owned = new Uint8Array(bytes.byteLength);
-    owned.set(bytes);
-    return owned as Buffer;
-}
-
 /** Extract the text of a PDF. A scanned PDF returns empty text rather than throwing. */
 export async function ParsePdf(bytes: Uint8Array | Buffer): Promise<ParsedDocument> {
-    const parsed = await pdfParse(toPdfParseInput(bytes));
+    const parsed = await pdfParse(ToPdfParseInput(bytes));
     const title = typeof parsed.info?.Title === 'string' ? parsed.info.Title.trim() : '';
     return {
         Text: parsed.text?.trim() ?? '',
@@ -68,10 +54,23 @@ export async function ParsePdf(bytes: Uint8Array | Buffer): Promise<ParsedDocume
     };
 }
 
-/** Extract the raw text of a Word document, without its formatting. */
+/** Extract the raw text of a Word document (`.docx` via mammoth, or legacy binary `.doc` via OLE2 piece table). */
 export async function ParseWord(bytes: Uint8Array | Buffer): Promise<ParsedDocument> {
-    const result = await mammoth.extractRawText({ buffer: toBuffer(bytes) });
+    const buf = toBuffer(bytes);
+    if (IsOle2Document(buf)) {
+        return { Text: ParseLegacyDocBytes(buf) };
+    }
+    const result = await mammoth.extractRawText({ buffer: buf });
     return { Text: result.value?.trim() ?? '' };
+}
+
+/** Extract text (and slide count when available) from a PowerPoint presentation (`.pptx` or legacy `.ppt`). */
+export async function ParsePresentation(bytes: Uint8Array | Buffer): Promise<ParsedDocument> {
+    const parsed = ParsePresentationBytes(toBuffer(bytes));
+    return {
+        Text: parsed.Text,
+        ...(parsed.Pages > 0 ? { Pages: parsed.Pages } : {}),
+    };
 }
 
 /** Convert a Word document to HTML, keeping its structure. */

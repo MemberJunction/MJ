@@ -218,6 +218,15 @@ describe('Loop Agent Type system prompt — rendered snapshot', () => {
         expect(withHandoff).toContain("- Use `'Handoff'` when another agent should own the request, and use `'Sub-Agent'` when you need a result back.");
     });
 
+    it('renders Inline Approval Cards guidance when responseForms are enabled and omits it when responseForms docs are disabled', () => {
+        const enabled = renderSystemPrompt({ ...DEFAULT_LOOP_AGENT_PROMPT_PARAMS, includeResponseFormDocs: true });
+        expect(enabled).toContain('### Inline Approval Cards (`variant: "approval"`)');
+        expect(enabled).toContain('ConfirmedApprovalRequestID');
+
+        const disabled = renderSystemPrompt({ ...DEFAULT_LOOP_AGENT_PROMPT_PARAMS, includeResponseFormDocs: false });
+        expect(disabled).not.toContain('### Inline Approval Cards');
+    });
+
     it('includes artifactDirective and Artifact Lifecycle section when _ARTIFACTS_ENABLED is true and omits both when false', () => {
         const enabled = renderSystemPrompt({ ...DEFAULT_LOOP_AGENT_PROMPT_PARAMS }, { _ARTIFACTS_ENABLED: true });
         expect(enabled).toContain('artifactDirective?:');
@@ -309,5 +318,19 @@ describe('Loop Agent Type system prompt — native-only control plane', () => {
         const plain = renderSystemPromptWith(params(), hybrid);
         expect(asked).toBe(plain);
         expect(asked).toContain('LoopAgentResponse');
+    });
+
+    it('in _IMPLICIT mode without NativeOnly, Inline Approval Cards instructs ask_user and omits envelope taskComplete/nextStep Chat keys', () => {
+        const implicit = renderSystemPromptWith(params(), {
+            ...rich,
+            _NATIVE_TOOL_CALLING: true,
+            _NATIVE_CONTROL_FLOW: 'implicit',
+        });
+        const approvalSectionStart = implicit.indexOf('### Inline Approval Cards');
+        const nextSectionStart = implicit.indexOf('## Record links in Chat messages', approvalSectionStart);
+        const approvalSection = implicit.slice(approvalSectionStart, nextSectionStart);
+        expect(approvalSection).toContain('via the `ask_user` tool');
+        expect(approvalSection).not.toContain('"taskComplete": false');
+        expect(approvalSection).not.toContain('"type": "Chat"');
     });
 });

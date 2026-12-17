@@ -27,7 +27,7 @@ import type {
     MJAIAgentRunEntityExtended,
     MJAIAgentRunStepEntityExtended,
 } from '@memberjunction/ai-core-plus';
-import type { ActionResult, MJActionEntityExtended } from '@memberjunction/actions-base';
+import { IsReadOnlyAction, type ActionResult, type MJActionEntityExtended } from '@memberjunction/actions-base';
 import { ActionEngineServer } from '@memberjunction/actions';
 import type { ChatMessage } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
@@ -321,11 +321,14 @@ export class AgentActionsHelper extends BaseAgentActionsHelper {
 
     public override GetEffectiveActionsForValidation(ctx: AgentRunContext, agentId: string): MJActionEntityExtended[] {
         if (ctx.EffectiveCatalogComputed || ctx.EffectiveActions.length > 0) {
-            return ctx.EffectiveActions;
+            return ctx.ActiveToolPolicy === 'read-only'
+                ? ctx.EffectiveActions.filter((a) => IsReadOnlyAction(a))
+                : ctx.EffectiveActions;
         }
         const agentActions = ctx.Hooks.GetEffectiveAgentActions(agentId);
         const allowedActionIds = new UUIDSet(agentActions.map((aa) => aa.ActionID));
-        return ActionEngineServer.Instance.Actions.filter((a) => allowedActionIds.Has(a.ID) && a.Status === 'Active');
+        const active = ActionEngineServer.Instance.Actions.filter((a) => allowedActionIds.Has(a.ID) && a.Status === 'Active');
+        return ctx.ActiveToolPolicy === 'read-only' ? active.filter((a) => IsReadOnlyAction(a)) : active;
     }
 
     public override GetFlowStepActions(_ctx: AgentRunContext, agentId: string): MJActionEntityExtended[] {

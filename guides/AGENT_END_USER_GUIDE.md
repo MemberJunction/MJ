@@ -3,6 +3,7 @@
 Welcome to MemberJunction AI Agents! This guide explains — in plain language — how to work with AI agents day to day, personalize your own agent instances, guide how they communicate and remember your preferences, review plans before they act, and stay in control of long-running background tasks.
 
 > **Canonical Agent Documentation Suite**
+> - **Designing & Authoring Agents:** [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md)
 > - **Administrators & Operators:** [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md)
 > - **Developers & Extension Authors:** [Agent Builder & Extension Guide](AGENT_BUILDER_EXTENSION_GUIDE.md)
 > - **Everyday Users & Personal Instances:** [Agent End-User Guide](AGENT_END_USER_GUIDE.md) *(this guide)*

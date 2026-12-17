@@ -2,11 +2,13 @@ import { Component, Input, Output, EventEmitter, ChangeDetectorRef, OnInit, OnDe
 import { Subject } from 'rxjs';
 import { debounceTime, takeUntil } from 'rxjs/operators';
 import { EntityInfo, IMetadataProvider } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { MJListDetailEntity, MJListEntity, UserInfoEngine } from '@memberjunction/core-entities';
+import { UserScopedCacheKey, UUIDsEqual } from '@memberjunction/global';
 import { GraphQLDataProvider, GraphQLAIClient } from '@memberjunction/graphql-dataprovider';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { IViewRenderer } from '@memberjunction/ng-entity-viewer';
+import { CachedClusterLabelEntry, ClusterLabelCache } from '@memberjunction/viewing-core';
 import { ClusteringService } from '../clustering.service';
 import {
   ClusterConfig,
@@ -14,10 +16,16 @@ import {
   ClusterInfo,
   ClusterInputVector,
   ClusterLabel,
+  ClusterSelectedEvent,
   ClusterVisualizationResult,
   DefaultClusterConfig,
 } from '../clustering.types';
-import { ClusterViewConfig, ToClusterViewConfig } from './cluster-view.types';
+import {
+  ClusterViewConfig,
+  ComputeClusterMembershipFingerprint,
+  ParseClusterLabelCache,
+  ToClusterViewConfig,
+} from './cluster-view.types';
 import { EntityDocumentAvailabilityEngine } from './entity-document-availability.engine';
 
 /**
@@ -51,7 +59,7 @@ import { EntityDocumentAvailabilityEngine } from './entity-document-availability
   selector: 'mj-cluster-view-renderer',
   encapsulation: ViewEncapsulation.None,
   template: `
-    <div class="cluster-view-renderer">
+    <div class="cluster-view-renderer" data-testid="cluster-view-renderer">
       @if (errorMessage) {
         <div class="cluster-view-message cluster-view-error">
           <i class="fa-solid fa-triangle-exclamation"></i>
@@ -63,18 +71,125 @@ import { EntityDocumentAvailabilityEngine } from './entity-document-availability
           <span>No vectors available to cluster for this entity yet.</span>
         </div>
       } @else {
+        <div class="cluster-overlay-bar" data-testid="cluster-overlay-bar">
+          <button
+            mjButton
+            type="button"
+            Size="sm"
+            [Variant]="ActiveConfig.showConvexHulls ? 'primary' : 'outline'"
+            data-testid="cluster-toggle-hulls"
+            (click)="ToggleOverlay('showConvexHulls')">
+            <i class="fa-solid fa-draw-polygon" aria-hidden="true"></i>
+            <span>Hulls</span>
+          </button>
+          <button
+            mjButton
+            type="button"
+            Size="sm"
+            [Variant]="ActiveConfig.showOutlierCallouts ? 'primary' : 'outline'"
+            data-testid="cluster-toggle-outliers"
+            (click)="ToggleOverlay('showOutlierCallouts')">
+            <i class="fa-solid fa-bullseye" aria-hidden="true"></i>
+            <span>Outliers</span>
+          </button>
+          <button
+            mjButton
+            type="button"
+            Size="sm"
+            [Variant]="ActiveConfig.showSemanticLabels ? 'primary' : 'outline'"
+            data-testid="cluster-toggle-labels"
+            (click)="ToggleOverlay('showSemanticLabels')">
+            <i class="fa-solid fa-tag" aria-hidden="true"></i>
+            <span>Labels</span>
+          </button>
+          @if (ActiveConfig.nameClusters && Clusters.length > 0) {
+            <button
+              mjButton
+              type="button"
+              Size="sm"
+              Variant="outline"
+              data-testid="cluster-relabel-btn"
+              [disabled]="IsNamingClusters || isLoading"
+              title="Regenerate semantic cluster labels with AI"
+              (click)="RegenerateLabels()">
+              <i
+                class="fa-solid"
+                [class.fa-spinner]="IsNamingClusters"
+                [class.fa-spin]="IsNamingClusters"
+                [class.fa-wand-magic-sparkles]="!IsNamingClusters"
+                aria-hidden="true"></i>
+              <span>{{ IsNamingClusters ? 'Labeling...' : 'Relabel' }}</span>
+            </button>
+          }
+          @if (SaveListNotice) {
+            <span class="cluster-save-notice" role="status" data-testid="cluster-save-notice">{{ SaveListNotice }}</span>
+          }
+        </div>
+
         <mj-cluster-scatter
           [Points]="points"
           [Clusters]="clusters"
           [ColorBy]="activeConfig.colorBy"
+          [ShowConvexHulls]="ActiveConfig.showConvexHulls"
+          [ShowOutlierCallouts]="ActiveConfig.showOutlierCallouts"
+          [ShowSemanticLabels]="ActiveConfig.showSemanticLabels"
           [EntityName]="entity?.Name ?? null"
           [FieldPriority]="fieldPriority"
           [FieldDisplayNames]="fieldDisplayNames"
           [IsLoading]="isLoading"
           (PointClicked)="onPointClicked($event)"
           (OpenRecordRequested)="onOpenRecordRequested($event)"
+          (ClusterSelected)="OnClusterSelected($event)"
+          (LabelEdited)="OnLabelEdited($event)"
         >
         </mj-cluster-scatter>
+
+        @if (SelectedCluster) {
+          <div class="cluster-drilldown-panel" data-testid="cluster-drilldown-panel">
+            <div class="cluster-drilldown-header">
+              <div class="cluster-drilldown-title">
+                <span class="cluster-drilldown-dot" [style.background]="SelectedCluster.Color"></span>
+                <strong>{{ SelectedCluster.Label }}</strong>
+                <span class="cluster-drilldown-count">({{ SelectedClusterMembers.length }} records)</span>
+              </div>
+              <div class="cluster-drilldown-actions">
+                <button
+                  mjButton
+                  type="button"
+                  Size="sm"
+                  Variant="primary"
+                  data-testid="cluster-save-as-list-btn"
+                  [disabled]="IsSavingClusterList || SelectedClusterMembers.length === 0"
+                  (click)="SaveActiveClusterAsList()">
+                  <i class="fa-solid fa-list-check" aria-hidden="true"></i>
+                  <span>{{ IsSavingClusterList ? 'Saving...' : 'Save Cluster as List' }}</span>
+                </button>
+                <button
+                  mjButton
+                  type="button"
+                  Size="sm"
+                  Variant="icon"
+                  AriaLabel="Close cluster drill-down"
+                  (click)="CloseClusterDrilldown()">
+                  <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+              </div>
+            </div>
+            <div class="cluster-drilldown-list">
+              @for (member of SelectedClusterMembers; track member.VectorKey) {
+                <button
+                  type="button"
+                  class="cluster-drilldown-row"
+                  data-testid="cluster-drilldown-member"
+                  (click)="OnPointClicked(member)"
+                  (dblclick)="OnOpenRecordRequested(member)">
+                  <span class="cluster-drilldown-row-label">{{ member.Label }}</span>
+                  <i class="fa-solid fa-arrow-up-right-from-square cluster-drilldown-row-icon" aria-hidden="true"></i>
+                </button>
+              }
+            </div>
+          </div>
+        }
       }
     </div>
   `,
@@ -108,6 +223,95 @@ import { EntityDocumentAvailabilityEngine } from './entity-document-availability
       .cluster-view-error {
         color: var(--mj-status-error-text);
       }
+      .cluster-overlay-bar {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding: 6px 12px;
+        background: var(--mj-bg-surface-card);
+        border-bottom: 1px solid var(--mj-border-default);
+        flex-shrink: 0;
+      }
+      .cluster-save-notice {
+        margin-left: auto;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--mj-status-success-text);
+        background: var(--mj-status-success-bg);
+        border: 1px solid var(--mj-status-success-border);
+        border-radius: 999px;
+        padding: 2px 10px;
+      }
+      .cluster-drilldown-panel {
+        flex: 0 0 210px;
+        display: flex;
+        flex-direction: column;
+        border-top: 2px solid var(--mj-brand-primary);
+        background: var(--mj-bg-surface);
+        min-height: 0;
+      }
+      .cluster-drilldown-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 12px;
+        background: var(--mj-bg-surface-card);
+        border-bottom: 1px solid var(--mj-border-default);
+      }
+      .cluster-drilldown-title,
+      .cluster-drilldown-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 13px;
+        color: var(--mj-text-primary);
+      }
+      .cluster-drilldown-dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+      }
+      .cluster-drilldown-count {
+        font-size: 12px;
+        color: var(--mj-text-muted);
+      }
+      .cluster-drilldown-list {
+        flex: 1 1 auto;
+        overflow-y: auto;
+        padding: 6px 12px;
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+        gap: 6px;
+      }
+      .cluster-drilldown-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 10px;
+        border-radius: 6px;
+        border: 1px solid var(--mj-border-subtle);
+        background: var(--mj-bg-surface-card);
+        color: var(--mj-text-primary);
+        font-size: 12px;
+        text-align: left;
+        cursor: pointer;
+      }
+      .cluster-drilldown-row:hover {
+        border-color: var(--mj-brand-primary);
+        background: var(--mj-bg-surface-hover);
+      }
+      .cluster-drilldown-row-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .cluster-drilldown-row-icon {
+        font-size: 10px;
+        color: var(--mj-text-muted);
+      }
     `,
   ],
 })
@@ -117,10 +321,36 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
   private _entity: EntityInfo | null = null;
   @Input()
   set entity(value: EntityInfo | null) {
-    const changed = !UUIDsEqual(value?.ID, this._entity?.ID);
+    const idChanged = !UUIDsEqual(value?.ID, this._entity?.ID);
+    const refChanged = value !== this._entity;
     this._entity = value;
-    if (changed) {
-      this.scheduleRecluster();
+    if (this.entityHasFieldLevelSecurity(value)) {
+      this._config = this.stripCachedLabelsIfFls(this._config, value);
+      if (this.ActiveConfig.cachedLabels !== undefined) {
+        const { cachedLabels: _removed, ...rest } = this.ActiveConfig;
+        this.ActiveConfig = rest;
+      }
+    }
+    if (refChanged) {
+      // Invalidate any in-flight clustering/naming run and synchronously clear prior
+      // entity/policy render & selection state so stale labels or drill-downs cannot
+      // linger or be persisted during the 50ms recluster debounce.
+      this.runToken++;
+      this.isLoading = false;
+      this.errorMessage = null;
+      this.SelectedCluster = null;
+      this.SelectedClusterMembers = [];
+      this.Clusters = [];
+      this.Points = [];
+      this.lastFingerprint = null;
+      this.lastClusterResult = null;
+      this.lastEntityDocumentId = '';
+      this.IsNamingClusters = false;
+      this.userEditedLabelsByClusterId.clear();
+      this.cdr.markForCheck();
+      if (idChanged || value !== null) {
+        this.scheduleRecluster();
+      }
     }
   }
   get entity(): EntityInfo | null {
@@ -137,16 +367,40 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
   private _config: Record<string, unknown> = {};
   @Input()
   set config(value: Record<string, unknown>) {
-    const next = ToClusterViewConfig(value ?? {});
-    // Only re-cluster when the clustering-relevant config actually changed. The host re-pushes the
-    // (unchanged) config on unrelated events — notably when a point is clicked / selection changes —
-    // and re-clustering on every push made clicking a point recompute the whole scatter. Comparing
-    // the normalized config keeps clustering stable across those no-op re-pushes.
-    const changed = JSON.stringify(next) !== JSON.stringify(this.ActiveConfig);
-    this._config = value ?? {};
+    const prev = this.ActiveConfig;
+    const sanitizedRaw = this.stripCachedLabelsIfFls(value ?? {}, this._entity);
+    const next = ToClusterViewConfig(sanitizedRaw);
+    // Only re-cluster when clustering-affecting inputs actually changed. Updating cachedLabels,
+    // overlay toggles, or colorBy must NOT trigger a re-cluster loop or recompute UMAP/K-Means.
+    const clusteringChanged = this.hasClusteringInputsChanged(prev, next);
+    this._config = sanitizedRaw;
     this.ActiveConfig = next;
-    if (changed) {
+    if (clusteringChanged) {
       this.scheduleRecluster();
+      return;
+    }
+    if (
+      next.cachedLabels &&
+      this.lastFingerprint &&
+      next.cachedLabels.fingerprint === this.lastFingerprint &&
+      this.Clusters.length > 0 &&
+      !this.entityHasFieldLevelSecurity(this._entity)
+    ) {
+      const cached = this.extractCompleteLabelsFromCache(next.cachedLabels, this.Clusters);
+      if (cached) {
+        this.applyLabelsToClusters(cached);
+        this.cdr.detectChanges();
+        return;
+      }
+    }
+    if (!prev.nameClusters && next.nameClusters && this.lastClusterResult && this._entity && !this.isLoading) {
+      void this.resolveOrFetchClusterLabels(
+        this.runToken,
+        this._entity,
+        this.lastClusterResult,
+        this.lastEntityDocumentId,
+        false
+      );
     }
   }
   get config(): Record<string, unknown> {
@@ -215,7 +469,18 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
     this.FieldDisplayNames = value;
   }
   public isLoading = false;
+  public IsNamingClusters = false;
   public errorMessage: string | null = null;
+  public SelectedCluster: ClusterSelectedEvent | null = null;
+  public SelectedClusterMembers: ClusterPoint[] = [];
+  public IsSavingClusterList = false;
+  public SaveListNotice: string | null = null;
+
+  private lastClusterResult: ClusterVisualizationResult | null = null;
+  private lastEntityDocumentId = '';
+  private lastFingerprint: string | null = null;
+  private isDestroyed = false;
+  private userEditedLabelsByClusterId = new Map<number, string>();
 
   private recluster$ = new Subject<void>();
   private destroy$ = new Subject<void>();
@@ -245,6 +510,8 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
   }
 
   ngOnDestroy(): void {
+    this.isDestroyed = true;
+    this.runToken++;
     this.destroy$.next();
     this.destroy$.complete();
   }
@@ -303,26 +570,45 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
 
       const cfg = this.buildClusterConfig(entity, docID);
       const result = await this.clusteringService.RunClustering(vectors, cfg);
-      if (this.isStale(token)) {
+      if (this.isStale(token) || !this._entity || this._entity !== entity) {
         return;
       }
 
-      this.FieldPriority = this.computeFieldPriority(entity);
+      this.FieldPriority = this.computeFieldPriority(this._entity);
+      const fingerprint = ComputeClusterMembershipFingerprint(
+        this.ActiveConfig.algorithm,
+        this.ActiveConfig.k,
+        docID,
+        result.Points
+      );
+      this.lastClusterResult = result;
+      this.lastEntityDocumentId = docID;
+      this.lastFingerprint = fingerprint;
+      this.userEditedLabelsByClusterId.clear();
+
+      if (this.ActiveConfig.nameClusters) {
+        const cached = this.findCachedLabels(this._entity, fingerprint, result.Clusters);
+        if (cached) {
+          const labeledClusters = this.buildLabeledClusters(result.Clusters, cached);
+          this.applyResult(token, result.Points, labeledClusters);
+          return;
+        }
+      }
+
       this.applyResult(token, result.Points, result.Clusters);
 
-      // Fire LLM cluster naming in the background (non-blocking) when enabled. Clusters render
-      // immediately with provisional names; semantic labels appear when the LLM responds.
+      // Fire LLM cluster naming in the background (non-blocking) when enabled and both caches missed.
       if (this.ActiveConfig.nameClusters) {
-        void this.requestClusterLabelsFromLLM(gqlProvider, token, result);
+        void this.fetchAndPersistClusterLabelsFromLLM(gqlProvider, token, this._entity, result, fingerprint);
       }
     } catch (err) {
       this.applyError(token, err instanceof Error ? err.message : String(err));
     }
   }
 
-  /** True when a newer run has started since `token` was captured — the caller should bail. */
+  /** True when the component was destroyed or a newer run has started since `token` was captured. */
   private isStale(token: number): boolean {
-    return token !== this.runToken;
+    return this.isDestroyed || token !== this.runToken;
   }
 
   /** Apply a successful clustering result to the view (no-op if the run is stale). */
@@ -418,17 +704,25 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
    * ID — so points show real names instead of "Unknown".
    */
   private buildLabel(entity: EntityInfo, metadata: Record<string, string>): string {
-    const nameFields = entity.Fields.filter((f) => f.IsNameField).sort((a, b) => (a.Sequence ?? 9999) - (b.Sequence ?? 9999));
+    const denied = this.getDeniedReadFieldSet(entity);
+    const nameFields = entity.Fields
+      .filter((f) => f.IsNameField && !denied.has(f.Name.trim().toLowerCase()))
+      .sort((a, b) => (a.Sequence ?? 9999) - (b.Sequence ?? 9999));
     if (nameFields.length > 0) {
       const parts = nameFields.map((f) => metadata[f.Name]).filter((v) => v != null && v.trim() !== '');
       if (parts.length > 0) {
         return parts.join(' ');
       }
     }
-    if (entity.NameField && metadata[entity.NameField.Name]) {
+    if (entity.NameField && !denied.has(entity.NameField.Name.trim().toLowerCase()) && metadata[entity.NameField.Name]) {
       return metadata[entity.NameField.Name];
     }
-    return metadata['Name'] || metadata['Title'] || metadata['Description']?.substring(0, 60) || metadata['RecordID'] || 'Unknown';
+    for (const candidate of ['Name', 'Title', 'Description']) {
+      if (!denied.has(candidate.toLowerCase()) && metadata[candidate]) {
+        return candidate === 'Description' ? metadata[candidate].substring(0, 60) : metadata[candidate];
+      }
+    }
+    return metadata['RecordID'] || 'Unknown';
   }
 
   /**
@@ -471,29 +765,404 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
   }
 
   // ================================================================
-  // LLM cluster naming
+  // LLM cluster naming + 2-tier label cache
   // ================================================================
 
+  /** True only when inputs that alter clustering output changed (not overlays or cachedLabels). */
+  private hasClusteringInputsChanged(prev: ClusterViewConfig, next: ClusterViewConfig): boolean {
+    return (
+      prev.algorithm !== next.algorithm ||
+      prev.k !== next.k ||
+      prev.dimensions !== next.dimensions ||
+      prev.maxRecords !== next.maxRecords
+    );
+  }
+
   /**
-   * After clustering completes, send sample records per cluster to the "Cluster Naming" AI
-   * prompt and apply the returned semantic labels to {@link clusters}. Best-effort: failures
-   * are logged and leave the provisional "Cluster N" labels in place. No-op if the run became
-   * stale while the LLM call was in flight.
+   * Manually regenerates semantic cluster labels via LLM, bypassing both Tier-1 (view config)
+   * and Tier-2 (`UserInfoEngine`) caches, and persists the refreshed labels.
    */
-  private async requestClusterLabelsFromLLM(gqlProvider: GraphQLDataProvider, token: number, result: ClusterVisualizationResult): Promise<void> {
-    try {
-      const clusterData = this.buildClusterDataForPrompt(result);
-      if (!clusterData) {
+  public async RegenerateLabels(): Promise<void> {
+    if (this.isDestroyed || !this.lastClusterResult || !this._entity || this.isLoading || this.IsNamingClusters) {
+      return;
+    }
+    this.userEditedLabelsByClusterId.clear();
+    await this.resolveOrFetchClusterLabels(
+      this.runToken,
+      this._entity,
+      this.lastClusterResult,
+      this.lastEntityDocumentId,
+      true
+    );
+  }
+
+  /**
+   * Handles inline legend edits emitted by `<mj-cluster-scatter>`, updating cluster labels
+   * immutably (so hull badges & drill-down stay synced) and persisting `isUserEdited: true`.
+   */
+  public OnLabelEdited(event: { ClusterId: number; OldLabel: string; NewLabel: string }): void {
+    const trimmed = event.NewLabel.trim();
+    if (!trimmed || this.isDestroyed || !this.lastFingerprint || this.Clusters.length === 0) {
+      return;
+    }
+    this.userEditedLabelsByClusterId.set(event.ClusterId, trimmed);
+    this.applyLabelsToClusters([{ ClusterId: event.ClusterId, Label: trimmed, IsUserEdited: true }]);
+    if (this._entity) {
+      const fingerprint = this.lastFingerprint;
+      const priorUserEdited = new Set<number>(
+        (this.ActiveConfig.cachedLabels?.labels ?? [])
+          .filter((l) => l.isUserEdited)
+          .map((l) => l.clusterId)
+      );
+      for (const editedId of this.userEditedLabelsByClusterId.keys()) {
+        priorUserEdited.add(editedId);
+      }
+      const entries: CachedClusterLabelEntry[] = this.Clusters.map((c) => ({
+        clusterId: c.Id,
+        label: c.Label,
+        isUserEdited: priorUserEdited.has(c.Id),
+      }));
+      this.persistCachedLabels(this._entity, {
+        fingerprint,
+        updatedAt: new Date().toISOString(),
+        labels: entries,
+      });
+    }
+    this.cdr.detectChanges();
+  }
+
+  /** True when field-level security applies to `entity` (or the current user has denied read fields). */
+  private entityHasFieldLevelSecurity(entity: EntityInfo | null | undefined): boolean {
+    if (!entity) {
+      return false;
+    }
+    if (entity.FieldLevelSecurityApplies === true) {
+      return true;
+    }
+    return this.getDeniedReadFieldSet(entity).size > 0;
+  }
+
+  /** Normalized lowercase set of read-denied field names for the active provider user. */
+  private getDeniedReadFieldSet(entity: EntityInfo | null | undefined): ReadonlySet<string> {
+    if (!entity) {
+      return new Set<string>();
+    }
+    const user = this.ProviderToUse?.CurrentUser;
+    if (!user || typeof entity.GetDeniedReadFields !== 'function') {
+      return new Set<string>();
+    }
+    return new Set(
+      Array.from(entity.GetDeniedReadFields(user)).map((fieldName) => fieldName.trim().toLowerCase())
+    );
+  }
+
+  /** Deterministic FNV-1a 64-bit hex hash of the user's sorted denied-read field names for FLS cache isolation. */
+  private computeFlsPolicyHash(deniedFields: ReadonlySet<string>): string {
+    const sorted = Array.from(deniedFields).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join('|');
+    let hash = 0xcbf29ce484222325n;
+    const prime = 0x100000001b3n;
+    const mask = 0xffffffffffffffffn;
+    for (let i = 0; i < sorted.length; i++) {
+      hash ^= BigInt(sorted.charCodeAt(i) & 0xff);
+      hash = (hash * prime) & mask;
+    }
+    return hash.toString(16).padStart(16, '0');
+  }
+
+  /** Resolves cached labels (Tier 1 → Tier 2) unless forced, otherwise invokes LLM naming once. */
+  private async resolveOrFetchClusterLabels(
+    token: number,
+    entity: EntityInfo,
+    result: ClusterVisualizationResult,
+    docID: string,
+    forceRefresh: boolean
+  ): Promise<void> {
+    const fingerprint = ComputeClusterMembershipFingerprint(
+      this.ActiveConfig.algorithm,
+      this.ActiveConfig.k,
+      docID,
+      result.Points
+    );
+    this.lastFingerprint = fingerprint;
+
+    if (!forceRefresh) {
+      const cached = this.findCachedLabels(entity, fingerprint, result.Clusters);
+      if (cached) {
+        this.applyLabelsToClusters(cached);
+        this.cdr.detectChanges();
         return;
       }
+    }
 
-      // AIEngineBase is deferred at startup; ensure it's loaded before reading .Prompts.
+    const gqlProvider = this.resolveGraphQLProvider();
+    if (!gqlProvider) {
+      return;
+    }
+    await this.fetchAndPersistClusterLabelsFromLLM(gqlProvider, token, entity, result, fingerprint);
+  }
+
+  /**
+   * Checks Tier-1 (`ActiveConfig.cachedLabels` — skipped fail-closed when FLS applies) then
+   * Tier-2 (`UserInfoEngine`, user+FLS-policy scoped when FLS applies) for a complete label set.
+   */
+  private findCachedLabels(
+    entity: EntityInfo,
+    fingerprint: string,
+    clusters: readonly ClusterInfo[]
+  ): ClusterLabel[] | null {
+    const flsApplies = this.entityHasFieldLevelSecurity(entity);
+
+    // Tier 1: Shared View JSON (ONLY permitted when entity has no field-level security!)
+    if (!flsApplies) {
+      const configCache = this.ActiveConfig.cachedLabels;
+      if (configCache && configCache.fingerprint === fingerprint) {
+        const fromConfig = this.extractCompleteLabelsFromCache(configCache, clusters);
+        if (fromConfig) {
+          return fromConfig;
+        }
+      }
+    }
+
+    // Tier 2: Per-user persisted UserInfoEngine setting (user + FLS policy scoped when FLS applies)
+    const userCache = this.readUserLabelCache(entity, fingerprint);
+    if (userCache && userCache.fingerprint === fingerprint) {
+      const fromUser = this.extractCompleteLabelsFromCache(userCache, clusters);
+      if (fromUser) {
+        return fromUser;
+      }
+    }
+
+    return null;
+  }
+
+  /** Returns labels only when every non-empty cluster in `clusters` is present in `cache`. */
+  private extractCompleteLabelsFromCache(
+    cache: ClusterLabelCache,
+    clusters: readonly ClusterInfo[]
+  ): ClusterLabel[] | null {
+    const nonEmptyClusters = clusters.filter((c) => c.MemberCount > 0);
+    if (nonEmptyClusters.length === 0) {
+      return null;
+    }
+    const entryById = new Map<number, CachedClusterLabelEntry>();
+    for (const entry of cache.labels) {
+      if (entry.label.trim().length > 0) {
+        entryById.set(entry.clusterId, entry);
+      }
+    }
+    for (const cluster of nonEmptyClusters) {
+      if (!entryById.has(cluster.Id)) {
+        return null;
+      }
+    }
+    return nonEmptyClusters.map((cluster) => {
+      const entry = entryById.get(cluster.Id)!;
+      return {
+        ClusterId: entry.clusterId,
+        Label: entry.label.trim(),
+        IsUserEdited: entry.isUserEdited === true,
+      };
+    });
+  }
+
+  private buildUserLabelCacheKey(entity: EntityInfo, fingerprint: string): string | null {
+    return this.buildUserLabelCacheKeyFromSecurity(entity, fingerprint, this.captureFlsSecurityContext(entity));
+  }
+
+  private buildUserLabelCacheKeyFromSecurity(
+    entity: EntityInfo,
+    fingerprint: string,
+    security: { flsApplies: boolean; userId: string | null; flsPolicyHash: string }
+  ): string | null {
+    const normalizedEntityId = entity.ID.trim().toLowerCase();
+    if (!security.flsApplies) {
+      return `mj.cluster.labels.${normalizedEntityId}.${fingerprint}`;
+    }
+    // Fail-closed for FLS entities: require an authenticated user ID and include the exact captured FLS policy hash
+    return UserScopedCacheKey(security.userId, 'mj.cluster.labels', normalizedEntityId, fingerprint, security.flsPolicyHash);
+  }
+
+  private readUserLabelCache(entity: EntityInfo, fingerprint: string): ClusterLabelCache | null {
+    try {
+      const cacheKey = this.buildUserLabelCacheKey(entity, fingerprint);
+      if (!cacheKey) {
+        return null;
+      }
+      const raw = UserInfoEngine.Instance.GetSetting(cacheKey);
+      if (!raw) {
+        return null;
+      }
+      const parsed: unknown = JSON.parse(raw);
+      return ParseClusterLabelCache(parsed) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private writeUserLabelCache(
+    entity: EntityInfo,
+    cache: ClusterLabelCache,
+    security: { flsApplies: boolean; userId: string | null; flsPolicyHash: string }
+  ): void {
+    try {
+      const cacheKey = this.buildUserLabelCacheKeyFromSecurity(entity, cache.fingerprint, security);
+      if (!cacheKey) {
+        return;
+      }
+      UserInfoEngine.Instance.SetSettingDebounced(cacheKey, JSON.stringify(cache));
+    } catch {
+      // Best-effort: UserInfoEngine may not be initialized in isolated test environments.
+    }
+  }
+
+  private persistCachedLabels(
+    entity: EntityInfo,
+    cache: ClusterLabelCache,
+    expectedSecurity?: { flsApplies: boolean; userId: string | null; flsPolicyHash: string }
+  ): void {
+    if (this.isDestroyed || !this._entity || this._entity !== entity) {
+      return;
+    }
+    const currentSecurity = this.captureFlsSecurityContext(this._entity);
+    if (expectedSecurity && !this.isSameFlsSecurityContext(currentSecurity, expectedSecurity)) {
+      return;
+    }
+    const effectiveSecurity = expectedSecurity ?? currentSecurity;
+    this.writeUserLabelCache(entity, cache, effectiveSecurity);
+    // Never write labels into shared UserView config on FLS-protected entities!
+    if (effectiveSecurity.flsApplies) {
+      return;
+    }
+    this.ActiveConfig = { ...this.ActiveConfig, cachedLabels: cache };
+    this._config = { ...this._config, cachedLabels: cache };
+    this.configChanged.emit(this._config);
+  }
+
+  /**
+   * Fetches semantic labels from the "Cluster Naming" AI prompt, applies them immutably while
+   * preserving any manual inline edits made while the prompt was in flight, and persists them
+   * (user-scoped only when FLS applies; never emitting or writing after destroy/stale token).
+   */
+  private async fetchAndPersistClusterLabelsFromLLM(
+    gqlProvider: GraphQLDataProvider,
+    token: number,
+    entity: EntityInfo,
+    result: ClusterVisualizationResult,
+    fingerprint: string
+  ): Promise<void> {
+    this.IsNamingClusters = true;
+    this.cdr.detectChanges();
+    try {
+      const response = await this.requestClusterLabelsFromLLM(gqlProvider, token, entity, result);
+      if (this.isStale(token) || !response || response.labels.length === 0) {
+        return;
+      }
+      if (!this._entity || this._entity !== entity) {
+        return;
+      }
+      const postApplySecurity = this.captureFlsSecurityContext(this._entity);
+      if (!this.isSameFlsSecurityContext(postApplySecurity, response.dispatchSecurity)) {
+        return;
+      }
+      // Preserve any inline manual edits performed while the LLM call was in flight
+      const mergedById = new Map<number, ClusterLabel>();
+      for (const label of response.labels) {
+        mergedById.set(label.ClusterId, label);
+      }
+      for (const [editedId, editedText] of this.userEditedLabelsByClusterId.entries()) {
+        mergedById.set(editedId, {
+          ClusterId: editedId,
+          Label: editedText,
+          IsUserEdited: true,
+        });
+      }
+      const mergedLabels = Array.from(mergedById.values());
+
+      this.applyLabelsToClusters(mergedLabels);
+      const cache: ClusterLabelCache = {
+        fingerprint,
+        updatedAt: new Date().toISOString(),
+        labels: mergedLabels.map((l) => ({
+          clusterId: l.ClusterId,
+          label: l.Label,
+          isUserEdited: l.IsUserEdited,
+        })),
+      };
+      this.persistCachedLabels(entity, cache, response.dispatchSecurity);
+      this.cdr.detectChanges();
+    } finally {
+      if (!this.isStale(token)) {
+        this.IsNamingClusters = false;
+        this.cdr.detectChanges();
+      }
+    }
+  }
+
+  /** Strips `cachedLabels` from outgoing/incoming view config maps on FLS-protected entities. */
+  private stripCachedLabelsIfFls(
+    raw: Record<string, unknown>,
+    entity: EntityInfo | null = this._entity
+  ): Record<string, unknown> {
+    if (!this.entityHasFieldLevelSecurity(entity) || !('cachedLabels' in raw)) {
+      return raw;
+    }
+    const sanitized = { ...raw };
+    delete sanitized['cachedLabels'];
+    return sanitized;
+  }
+
+  /** Captures the active user + FLS policy context to detect mid-flight permission changes across awaits. */
+  private captureFlsSecurityContext(entity: EntityInfo): {
+    flsApplies: boolean;
+    userId: string | null;
+    flsPolicyHash: string;
+  } {
+    const flsApplies = this.entityHasFieldLevelSecurity(entity);
+    const rawId = this.ProviderToUse?.CurrentUser?.ID;
+    const userId = typeof rawId === 'string' && rawId.trim().length > 0 ? rawId.trim().toLowerCase() : null;
+    const flsPolicyHash = this.computeFlsPolicyHash(this.getDeniedReadFieldSet(entity));
+    return { flsApplies, userId, flsPolicyHash };
+  }
+
+  private isSameFlsSecurityContext(
+    a: { flsApplies: boolean; userId: string | null; flsPolicyHash: string },
+    b: { flsApplies: boolean; userId: string | null; flsPolicyHash: string }
+  ): boolean {
+    return a.flsApplies === b.flsApplies && a.userId === b.userId && a.flsPolicyHash === b.flsPolicyHash;
+  }
+
+  /**
+   * Sends FLS-scrubbed sample records per cluster to the "Cluster Naming" AI prompt and returns
+   * the parsed labels along with the captured dispatch FLS security context. Revalidates FLS
+   * context against live `this._entity` after `EnsureLoaded()` and again after `RunAIPrompt()`
+   * so any entity replacement or permission revocation mid-flight aborts fail-closed.
+   */
+  private async requestClusterLabelsFromLLM(
+    gqlProvider: GraphQLDataProvider,
+    token: number,
+    entity: EntityInfo,
+    result: ClusterVisualizationResult
+  ): Promise<{ labels: ClusterLabel[]; dispatchSecurity: { flsApplies: boolean; userId: string | null; flsPolicyHash: string } } | null> {
+    try {
+      // AIEngineBase is deferred at startup; load BEFORE reading FLS-scrubbed prompt data so
+      // permissions revoked during EnsureLoaded() are reflected in the outbound prompt.
       await AIEngineBase.Instance.EnsureLoaded();
+      if (this.isStale(token) || !this._entity || this._entity !== entity) {
+        return null;
+      }
       const promptEntity = AIEngineBase.Instance.Prompts.find((p) => p.Name === 'Cluster Naming');
       if (!promptEntity) {
         console.warn('[ClusterViewRenderer] "Cluster Naming" prompt not found — run metadata sync');
-        return;
+        return null;
       }
+
+      const clusterData = this.buildClusterDataForPrompt(result, this._entity);
+      if (!clusterData) {
+        return null;
+      }
+
+      // Capture security snapshot immediately before dispatching the LLM request
+      const dispatchSecurity = this.captureFlsSecurityContext(this._entity);
 
       const aiClient = new GraphQLAIClient(gqlProvider);
       const promptResult = await aiClient.RunAIPrompt({
@@ -501,28 +1170,46 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
         data: { clusterData },
       });
 
-      if (this.isStale(token) || !promptResult.success || !promptResult.parsedResult) {
-        return;
+      if (this.isStale(token) || !this._entity || this._entity !== entity || !promptResult.success || !promptResult.parsedResult) {
+        return null;
       }
 
-      const labels = promptResult.parsedResult as Array<{ clusterId: number; label: string }>;
-      const clusterLabels: ClusterLabel[] = labels.map((l) => ({
-        ClusterId: l.clusterId,
-        Label: l.label,
-        IsUserEdited: false,
-      }));
-      this.applyLabelsToClusters(clusterLabels);
-      this.cdr.detectChanges();
+      // Revalidate FLS context against live `this._entity` after RunAIPrompt resolves
+      const postSecurity = this.captureFlsSecurityContext(this._entity);
+      if (!this.isSameFlsSecurityContext(postSecurity, dispatchSecurity)) {
+        return null;
+      }
+
+      const rawLabels = promptResult.parsedResult as Array<{ clusterId: number; label: string }>;
+      if (!Array.isArray(rawLabels)) {
+        return null;
+      }
+      const labels = rawLabels
+        .filter((l) => typeof l?.clusterId === 'number' && typeof l?.label === 'string' && l.label.trim().length > 0)
+        .map((l) => ({
+          ClusterId: l.clusterId,
+          Label: l.label.trim(),
+          IsUserEdited: false,
+        }));
+      return { labels, dispatchSecurity };
     } catch (error) {
       console.warn('[ClusterViewRenderer] LLM cluster naming failed:', error);
+      return null;
     }
   }
 
-  /** Build a text block describing sample records per cluster for the LLM naming prompt. */
-  private buildClusterDataForPrompt(result: ClusterVisualizationResult): string | null {
+  /** Build a text block describing FLS-scrubbed sample records per cluster for the LLM naming prompt. */
+  private buildClusterDataForPrompt(result: ClusterVisualizationResult, entity: EntityInfo): string | null {
     if (!result.Clusters || result.Clusters.length === 0) {
       return null;
     }
+
+    const deniedFields = this.getDeniedReadFieldSet(entity);
+    const flsApplies = this.entityHasFieldLevelSecurity(entity);
+    const allowedSampleFields = ['Name', 'Title', 'Description', 'Entity', 'Status', 'Type'].filter(
+      (f) => !deniedFields.has(f.toLowerCase())
+    );
+    const suppressLabelFallback = flsApplies || deniedFields.size > 0;
 
     const lines: string[] = [];
     for (const cluster of result.Clusters) {
@@ -535,11 +1222,12 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
       lines.push(`### Cluster ${cluster.Id} (${clusterPoints.length} records)`);
       for (const point of samples) {
         const meta = (point.Metadata ?? {}) as Record<string, unknown>;
-        const fields = ['Name', 'Title', 'Description', 'Entity', 'Status', 'Type']
+        const fields = allowedSampleFields
           .filter((f) => meta[f])
           .map((f) => `${f}: ${meta[f]}`)
           .join(', ');
-        lines.push(`- ${fields || point.Label}`);
+        const safeFallback = suppressLabelFallback ? `Record ${point.VectorKey}` : point.Label;
+        lines.push(`- ${fields || safeFallback}`);
       }
       lines.push('');
     }
@@ -547,12 +1235,42 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
     return lines.join('\n');
   }
 
-  /** Apply LLM-generated labels onto the live {@link clusters} array by cluster ID. */
-  private applyLabelsToClusters(labels: ClusterLabel[]): void {
+  /** Returns a fresh immutable copy of `clusters` with matching `labels` applied. */
+  private buildLabeledClusters(clusters: readonly ClusterInfo[], labels: readonly ClusterLabel[]): ClusterInfo[] {
+    const byId = new Map<number, string>();
     for (const label of labels) {
-      const cluster = this.Clusters.find((c) => c.Id === label.ClusterId);
-      if (cluster) {
-        cluster.Label = label.Label;
+      const trimmed = label.Label.trim();
+      if (trimmed.length > 0) {
+        byId.set(label.ClusterId, trimmed);
+      }
+    }
+    return clusters.map((cluster) => {
+      const nextLabel = byId.get(cluster.Id);
+      return nextLabel && nextLabel !== cluster.Label ? { ...cluster, Label: nextLabel } : { ...cluster };
+    });
+  }
+
+  /**
+   * Apply semantic labels onto {@link Clusters} using a fresh immutable array reference so
+   * `<mj-cluster-scatter>` triggers `ngOnChanges` and updates SVG convex hull badges
+   * immediately, and sync {@link SelectedCluster} if a drill-down panel is already open.
+   */
+  private applyLabelsToClusters(labels: ClusterLabel[]): void {
+    const byId = new Map<number, string>();
+    for (const label of labels) {
+      const trimmed = label.Label.trim();
+      if (trimmed.length > 0) {
+        byId.set(label.ClusterId, trimmed);
+      }
+    }
+    if (byId.size === 0) {
+      return;
+    }
+    this.Clusters = this.buildLabeledClusters(this.Clusters, labels);
+    if (this.SelectedCluster) {
+      const updatedSelected = byId.get(this.SelectedCluster.ClusterId);
+      if (updatedSelected && updatedSelected !== this.SelectedCluster.Label) {
+        this.SelectedCluster = { ...this.SelectedCluster, Label: updatedSelected };
       }
     }
   }
@@ -577,6 +1295,147 @@ export class ClusterViewRendererComponent extends BaseAngularComponent implement
   /** @deprecated Use {@link OnOpenRecordRequested}. */
   onOpenRecordRequested(point: ClusterPoint): void {
     return this.OnOpenRecordRequested(point);
+  }
+
+  public ToggleOverlay(key: 'showConvexHulls' | 'showOutlierCallouts' | 'showSemanticLabels'): void {
+    const nextValue = !this.ActiveConfig[key];
+    const nextRaw = this.stripCachedLabelsIfFls({ ...this._config, [key]: nextValue }, this._entity);
+    this._config = nextRaw;
+    this.ActiveConfig = ToClusterViewConfig(nextRaw);
+    this.configChanged.emit(this._config);
+    this.cdr.detectChanges();
+  }
+
+  public OnClusterSelected(event: ClusterSelectedEvent): void {
+    this.SelectedCluster = event;
+    this.SelectedClusterMembers = this.Points
+      .filter((p) => p.ClusterId === event.ClusterId)
+      .sort((a, b) => a.Label.localeCompare(b.Label));
+    this.SaveListNotice = null;
+    this.cdr.detectChanges();
+  }
+
+  public CloseClusterDrilldown(): void {
+    this.SelectedCluster = null;
+    this.SelectedClusterMembers = [];
+    this.cdr.detectChanges();
+  }
+
+  /**
+   * Creates a new `MJ: Lists` record and `MJ: List Details` rows for every member in a frozen
+   * snapshot of the currently inspected cluster using `this.ProviderToUse` and strongly-typed
+   * generated entities, checking every detail save and reporting full or partial failures explicitly.
+   */
+  public async SaveActiveClusterAsList(): Promise<boolean> {
+    const selectedCluster = this.SelectedCluster;
+    const entity = this._entity;
+    const membersSnapshot = [...this.SelectedClusterMembers];
+
+    if (!selectedCluster || !entity || membersSnapshot.length === 0 || this.IsSavingClusterList) {
+      return false;
+    }
+    const validRecordIds: string[] = [];
+    let missingRecordIdCount = 0;
+    for (const pt of membersSnapshot) {
+      const recordId = this.extractValidEntityRecordId(pt);
+      if (recordId) {
+        validRecordIds.push(recordId);
+      } else {
+        missingRecordIdCount++;
+      }
+    }
+
+    if (validRecordIds.length === 0) {
+      this.SaveListNotice =
+        'Cannot save cluster as list: cluster members are missing valid entity RecordID metadata.';
+      this.cdr.detectChanges();
+      return false;
+    }
+
+    this.IsSavingClusterList = true;
+    this.SaveListNotice = null;
+    this.cdr.detectChanges();
+
+    try {
+      const provider = this.ProviderToUse;
+      const user = provider.CurrentUser;
+      const listEntity = await provider.GetEntityObject<MJListEntity>('MJ: Lists', user);
+      const listName = `${selectedCluster.Label} (${entity.DisplayName || entity.Name})`.slice(0, 100);
+      listEntity.Name = listName;
+      listEntity.Description = `Saved from Cluster view (${validRecordIds.length} records)`;
+      listEntity.EntityID = entity.ID;
+      if (user?.ID) {
+        listEntity.UserID = user.ID;
+      }
+
+      const listSaved = await listEntity.Save();
+      if (!listSaved) {
+        this.SaveListNotice =
+          listEntity.LatestResult?.CompleteMessage ||
+          listEntity.LatestResult?.Message ||
+          'Could not create list.';
+        return false;
+      }
+
+      let savedCount = 0;
+      let failedCount = missingRecordIdCount;
+      let firstError: string | null =
+        missingRecordIdCount > 0 ? 'One or more cluster members are missing a valid entity RecordID.' : null;
+
+      for (let i = 0; i < validRecordIds.length; i++) {
+        const recordId = validRecordIds[i];
+        const detail = await provider.GetEntityObject<MJListDetailEntity>('MJ: List Details', user);
+        detail.ListID = listEntity.ID;
+        detail.RecordID = recordId;
+        detail.Sequence = i + 1;
+        const detailSaved = await detail.Save();
+        if (detailSaved) {
+          savedCount++;
+        } else {
+          failedCount++;
+          const detailMsg = detail.LatestResult?.CompleteMessage || detail.LatestResult?.Message || null;
+          if (!firstError && detailMsg) {
+            firstError = detailMsg;
+          }
+        }
+      }
+
+      if (savedCount === 0) {
+        this.SaveListNotice = firstError
+          ? `Failed to save cluster members to list "${listName}": ${firstError}`
+          : `Failed to save any of the ${membersSnapshot.length} cluster members to list "${listName}".`;
+        return false;
+      }
+
+      if (failedCount > 0) {
+        this.SaveListNotice = firstError
+          ? `Partially saved list "${listName}": ${savedCount} saved, ${failedCount} failed (${firstError}).`
+          : `Partially saved list "${listName}": ${savedCount} saved, ${failedCount} failed.`;
+        return false;
+      }
+
+      this.SaveListNotice = `Saved ${savedCount} records to list "${listName}"`;
+      return true;
+    } catch (err) {
+      this.SaveListNotice = err instanceof Error ? err.message : 'Failed to save cluster as list.';
+      return false;
+    } finally {
+      this.IsSavingClusterList = false;
+      this.cdr.detectChanges();
+    }
+  }
+
+  /**
+   * Extracts a valid non-empty entity `RecordID` from a cluster point's metadata.
+   * Never falls back to `point.VectorKey`, which identifies a vector/document entry rather than an entity record.
+   */
+  private extractValidEntityRecordId(point: ClusterPoint): string | null {
+    const meta = (point.Metadata ?? {}) as Record<string, unknown>;
+    const raw = meta['RecordID'];
+    if (typeof raw === 'string' && raw.trim().length > 0) {
+      return raw.trim();
+    }
+    return null;
   }
 
   /**

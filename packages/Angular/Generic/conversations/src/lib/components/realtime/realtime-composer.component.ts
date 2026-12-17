@@ -39,6 +39,9 @@ import { RealtimeSessionService } from '../../services/realtime-session.service'
   styleUrl: './realtime-composer.component.css'
 })
 export class RealtimeComposerComponent {
+  /** The chat floater has its own labelled controls, separate from other compact hosts. */
+  @Input() FloatingCall = false;
+
   /**
    * Whether the typed-input dock is OPEN. A two-way door owned by the user: the strip's
    * Type control (or the T hotkey) opens it; the dock's hide control closes it — typing

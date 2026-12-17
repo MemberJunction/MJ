@@ -979,6 +979,7 @@ describe('Video Studio metadata pin (VS-AGT-1)', () => {
             'MJVideo',
             'MJNarration',
             'UnresolvedNarrationCue',
+            'GEOMETRY_MISMATCH',
             'BindingKey',
             'Date',
             'Math',

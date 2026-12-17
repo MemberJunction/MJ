@@ -1,10 +1,15 @@
 ## Purpose
-Entity-aware data grid that automatically loads MemberJunction entity records via RunView with intelligent adaptive caching. Wraps DataGrid component with automatic data management.
+Entity-aware data viewer (`language: "tsx"`) that automatically loads MemberJunction entity records or saved `MJ: User Views` via `RunView` / `utilities.views.ExecuteView` with intelligent adaptive caching and multi-mode visualization (`grid`, `cards`, `kanban`, `pivot`).
 
-## Data Source
-- **Required**: `entityName` prop (MemberJunction entity name)
-- **Automatic**: Calls `utilities.rv.RunView` internally
-- **Optional**: `extraFilter` (SQL WHERE clause), `orderBy` (SQL ORDER BY clause), `fields` (array of field names)
+## Data Source & Display Modes
+- **Identity Props**: Provide `entityName` and/or a saved view selector (`viewId` or `viewName`); when a saved view is supplied without `entityName`, the target entity and initial columns/filter/sort are resolved automatically from `utilities.views.ExecuteView`.
+- **Viewing Modes (`viewMode`)**:
+  - `'grid'` (default): Wraps `DataGrid` with full adaptive caching, pagination, export, and column sorting.
+  - `'cards'`: Delegates to `RecordCardGrid` using metadata-driven card templates.
+  - `'kanban'`: Delegates to `KanbanBoard` (grouped by `kanbanGroupByField` or auto-detected status/stage field).
+  - `'pivot'`: Delegates to `PivotMatrix` using optional `pivotConfig` (`{ rowFields, columnFields }`).
+- **Composite Filter & Pills**: Accepts `compositeFilter` AST and `showFilterPills={true}` to render `FilterPillBar`, re-executing view filters interactively when pills are removed or cleared.
+- **Optional SQL Overrides**: `extraFilter` (SQL WHERE clause), `orderBy` (SQL ORDER BY clause), `fields` (array of field names or `FieldDefinition` objects).
 
 ## Adaptive Caching Strategy
 

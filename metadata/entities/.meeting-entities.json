@@ -1,0 +1,219 @@
+[
+  {
+    "_comments": [
+      "Disables entity-level caching on MJ: Meetings so host/participant/banned RLS checks are always evaluated fresh per user, and hides PasscodeHash from views, generated forms, and search."
+    ],
+    "fields": {
+      "Name": "MJ: Meetings",
+      "AllowCaching": false,
+      "EnableFieldLevelSecurity": true
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "IncludeInGeneratedForm": false,
+            "DefaultInView": false,
+            "IncludeInUserSearchAPI": false
+          },
+          "relatedEntities": {
+            "MJ: Entity Field Permissions": [
+              {
+                "fields": {
+                  "EntityFieldID": "@parent:ID",
+                  "RoleID": "@lookup:MJ: Roles.Name=System",
+                  "ReadAccess": "Allow",
+                  "UpdateAccess": "Allow",
+                  "CreateAccess": "Allow"
+                },
+                "primaryKey": {
+                  "ID": "@lookup:MJ: Entity Field Permissions.EntityFieldID=@parent:ID&RoleID=@lookup:MJ: Roles.Name=System?create"
+                }
+              },
+              {
+                "fields": {
+                  "EntityFieldID": "@parent:ID",
+                  "RoleID": "@lookup:MJ: Roles.Name=UI",
+                  "ReadAccess": "No Access",
+                  "UpdateAccess": "No Access",
+                  "CreateAccess": "No Access"
+                },
+                "primaryKey": {
+                  "ID": "@lookup:MJ: Entity Field Permissions.EntityFieldID=@parent:ID&RoleID=@lookup:MJ: Roles.Name=UI?create"
+                }
+              },
+              {
+                "fields": {
+                  "EntityFieldID": "@parent:ID",
+                  "RoleID": "@lookup:MJ: Roles.Name=Developer",
+                  "ReadAccess": "No Access",
+                  "UpdateAccess": "No Access",
+                  "CreateAccess": "No Access"
+                },
+                "primaryKey": {
+                  "ID": "@lookup:MJ: Entity Field Permissions.EntityFieldID=@parent:ID&RoleID=@lookup:MJ: Roles.Name=Developer?create"
+                }
+              },
+              {
+                "fields": {
+                  "EntityFieldID": "@parent:ID",
+                  "RoleID": "@lookup:MJ: Roles.Name=Integration",
+                  "ReadAccess": "No Access",
+                  "UpdateAccess": "No Access",
+                  "CreateAccess": "No Access"
+                },
+                "primaryKey": {
+                  "ID": "@lookup:MJ: Entity Field Permissions.EntityFieldID=@parent:ID&RoleID=@lookup:MJ: Roles.Name=Integration?create"
+                }
+              }
+            ]
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Meetings&Name=PasscodeHash"
+          },
+          "sync": {
+            "lastModified": "2026-12-13T10:16:29.758Z",
+            "checksum": "a41419aade29bc702ecf676c457988b364ba499a253018dc6f54fdb368c5b2ca"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Meetings"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:56.071Z",
+      "checksum": "edada45570d772ce143ecce0be41585e166fdc51c4674e710a6b2835e2cc0225"
+    }
+  },
+  {
+    "_comments": [
+      "Disables entity-level caching on MJ: Meeting Participants so moderation, CoHost promotion, and ban status are never served from shared cache."
+    ],
+    "fields": {
+      "Name": "MJ: Meeting Participants",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Meeting Participants"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:56.081Z",
+      "checksum": "9d7e325cfa08e9395d69ff428b5be11c26c3637a9b4bee84b1396fb86d80ce7b"
+    }
+  },
+  {
+    "_comments": [
+      "Disables entity-level caching on MJ: Meeting Waiting Room Entries and binds LobbyMessagesJSON JSONType metadata."
+    ],
+    "fields": {
+      "Name": "MJ: Meeting Waiting Room Entries",
+      "TrackRecordChanges": false,
+      "AllowCaching": false,
+      "EnableFieldLevelSecurity": true
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "IMeetingWaitingRoomLobbyMessage",
+            "JSONTypeIsArray": true,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/IMeetingWaitingRoomLobbyMessage.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Meeting Waiting Room Entries&Name=LobbyMessagesJSON"
+          },
+          "sync": {
+            "lastModified": "2026-12-13T10:14:56.145Z",
+            "checksum": "1adcfbea26149470235ab2b6a77237c27d0dfee81c5a415f1fdf59165bbae055"
+          }
+        },
+        {
+          "fields": {
+            "IncludeInGeneratedForm": false,
+            "DefaultInView": false,
+            "IncludeInUserSearchAPI": false
+          },
+          "relatedEntities": {
+            "MJ: Entity Field Permissions": [
+              {
+                "fields": {
+                  "EntityFieldID": "@parent:ID",
+                  "RoleID": "@lookup:MJ: Roles.Name=System",
+                  "ReadAccess": "Allow",
+                  "UpdateAccess": "Allow",
+                  "CreateAccess": "Allow"
+                },
+                "primaryKey": {
+                  "ID": "@lookup:MJ: Entity Field Permissions.EntityFieldID=@parent:ID&RoleID=@lookup:MJ: Roles.Name=System?create"
+                }
+              },
+              {
+                "fields": {
+                  "EntityFieldID": "@parent:ID",
+                  "RoleID": "@lookup:MJ: Roles.Name=UI",
+                  "ReadAccess": "No Access",
+                  "UpdateAccess": "No Access",
+                  "CreateAccess": "No Access"
+                },
+                "primaryKey": {
+                  "ID": "@lookup:MJ: Entity Field Permissions.EntityFieldID=@parent:ID&RoleID=@lookup:MJ: Roles.Name=UI?create"
+                }
+              },
+              {
+                "fields": {
+                  "EntityFieldID": "@parent:ID",
+                  "RoleID": "@lookup:MJ: Roles.Name=Developer",
+                  "ReadAccess": "No Access",
+                  "UpdateAccess": "No Access",
+                  "CreateAccess": "No Access"
+                },
+                "primaryKey": {
+                  "ID": "@lookup:MJ: Entity Field Permissions.EntityFieldID=@parent:ID&RoleID=@lookup:MJ: Roles.Name=Developer?create"
+                }
+              },
+              {
+                "fields": {
+                  "EntityFieldID": "@parent:ID",
+                  "RoleID": "@lookup:MJ: Roles.Name=Integration",
+                  "ReadAccess": "No Access",
+                  "UpdateAccess": "No Access",
+                  "CreateAccess": "No Access"
+                },
+                "primaryKey": {
+                  "ID": "@lookup:MJ: Entity Field Permissions.EntityFieldID=@parent:ID&RoleID=@lookup:MJ: Roles.Name=Integration?create"
+                }
+              }
+            ]
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Meeting Waiting Room Entries&Name=SessionNonceHash"
+          },
+          "sync": {
+            "lastModified": "2026-12-13T10:16:29.769Z",
+            "checksum": "a41419aade29bc702ecf676c457988b364ba499a253018dc6f54fdb368c5b2ca"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Meeting Waiting Room Entries"
+    },
+    "sync": {
+      "lastModified": "2026-12-13T10:14:56.100Z",
+      "checksum": "430676a89d1a3f2ae153b3adb843a07e4c44d15778c8881fcda1e1d37f2a1320"
+    }
+  },
+  {
+    "_comments": [
+      "Disables entity-level caching on MJ: Meeting Recording Segments so host/participant RLS checks are always evaluated fresh per user."
+    ],
+    "fields": {
+      "Name": "MJ: Meeting Recording Segments",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Meeting Recording Segments"
+    }
+  }
+]

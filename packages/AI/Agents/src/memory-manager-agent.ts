@@ -444,6 +444,8 @@ interface MessageWithRating {
     id: string;
     role: string;
     message: string;
+    externalId?: string | null;
+    sourceTypeId?: string | null;
     createdAt: Date;
     rating: number | null;
     ratingComment: string | null;
@@ -847,6 +849,8 @@ export class MemoryManagerAgent extends BaseAgent {
                         id: string;
                         role: string;
                         message: string;
+                        externalId?: string | null;
+                        sourceTypeId?: string | null;
                         createdAt: string;
                         rating: number | null;
                         ratingComment: string | null;
@@ -855,6 +859,8 @@ export class MemoryManagerAgent extends BaseAgent {
                         id: m.id,
                         role: m.role,
                         message: m.message,
+                        externalId: m.externalId ?? null,
+                        sourceTypeId: m.sourceTypeId ?? null,
                         createdAt: new Date(m.createdAt),
                         rating: m.rating,
                         ratingComment: m.ratingComment

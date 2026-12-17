@@ -15,6 +15,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Agent Decision Logs"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:02:58.635Z",
+      "checksum": "be38bb47243052adc73a3cedd4701162db534055c413ddc838611076f0ba96a7"
     }
   }
 ]

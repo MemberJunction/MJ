@@ -30,6 +30,7 @@ export * from './TokenEndpointErrors'
 export * from './KeyedSerialTaskQueue'
 export * from './hashing/canonicalize'
 export * from './hashing/content-hash'
+export * from './public'
 
 // NOTE: TelemetryManager has moved to @memberjunction/core
 // Import from there instead of here

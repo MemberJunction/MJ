@@ -319,6 +319,59 @@ export interface ElectronShellExternalHost {
     OpenExternal(url: string): Promise<boolean>;
 }
 
+/** Platform-native OS loopback capture backend used by {@link ElectronAudioCaptureHost}. */
+export type ElectronAudioCapturePlatformBackend =
+    | 'macos-core-audio-tap'
+    | 'windows-wasapi-loopback'
+    | 'linux-pipewire-monitor';
+
+/** Captured audio channel emitted by dual-track desktop capture. */
+export type DesktopAudioCaptureTrack = 'Mic' | 'System' | 'Mixed';
+
+/** Emitted when a 48 kHz `MJOPUS1` shard has been sealed on a desktop capture track. */
+export interface DesktopAudioShardEvent {
+    readonly SessionId: string;
+    readonly Track: DesktopAudioCaptureTrack;
+    readonly ShardIndex: number;
+    readonly StartSample: number;
+    readonly SampleCount: number;
+    readonly ShardBytes: Uint8Array;
+    readonly RecordedAt: Date;
+}
+
+/** Live audio input level sample (`0..1`) for the OS menu bar / tray level meter. */
+export interface DesktopAudioLevelEvent {
+    readonly Track: DesktopAudioCaptureTrack;
+    readonly Level: number;
+}
+
+/** Options supplied to {@link ElectronAudioCaptureHost.StartCapture}. */
+export interface ElectronAudioCaptureStartOptions {
+    readonly SessionId: string;
+    readonly CaptureMic: boolean;
+    readonly CaptureSystemLoopback: boolean;
+    readonly OnShard: (event: DesktopAudioShardEvent) => Promise<void> | void;
+    readonly OnLevel?: (event: DesktopAudioLevelEvent) => void;
+    readonly OnError?: (error: Error) => void;
+}
+
+/**
+ * Strongly typed OS-native dual-track audio capture host behind the Electron main process:
+ * - macOS: Core Audio Process Tap / ScreenCaptureKit audio
+ * - Windows: WASAPI loopback
+ * - Linux: PipeWire / PulseAudio monitor
+ *
+ * Keeps `@memberjunction/desktop-app` 100% headless CI testable with zero native binary coupling.
+ */
+export interface ElectronAudioCaptureHost {
+    readonly Backend: ElectronAudioCapturePlatformBackend;
+    CheckPermissions(): Promise<{ MicGranted: boolean; SystemAudioGranted: boolean }>;
+    StartCapture(options: ElectronAudioCaptureStartOptions): Promise<void>;
+    PauseCapture(): Promise<void>;
+    ResumeCapture(): Promise<void>;
+    StopCapture(): Promise<void>;
+}
+
 /** Persistent key-value store abstraction used in Electron main process (zero browser storage). */
 export interface DesktopStateStore {
     ReadItem(key: string): Promise<string | null>;

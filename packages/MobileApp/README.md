@@ -305,7 +305,7 @@ through the same `MJGlobal.ClassFactory` — against `BaseMobileResource` instea
 `BaseResourceComponent`. An application already running on the web appears here without a
 parallel mobile definition. See
 [`guides/MOBILE_APP_HOSTING_GUIDE.md`](../../guides/MOBILE_APP_HOSTING_GUIDE.md) and the worked
-example in [`src/sample-app/`](src/sample-app/).
+example in [`src/sample-app/`](src/sample-app/) and its optional application metadata in [`metadata-optional/mobile-app-sample/`](../../metadata-optional/mobile-app-sample/).
 
 Orchestration is shared, not reimplemented:
 

@@ -805,6 +805,39 @@ describe('SearchEngine.filterByPermissions (safety net)', () => {
             expect((mockRunViewFn.mock.calls[0][0] as RunViewParams).ExtraFilter).toBe("(ID IN ('entity-1')) AND (Region='West')");
         });
 
+        it('rewrites base-table-qualified RLS predicates to BaseView when the provider supports RewriteRowFilterForTargetRelation', async () => {
+            const artEntity = {
+                ...makeEntity({
+                    Name: 'MJ: Artifacts',
+                    CanRead: true,
+                    Exempt: false,
+                    RlsClause: '([Artifact].[DelegateEntityID] IS NOT NULL AND [Artifact].[DelegateRecordUUID] IS NOT NULL)',
+                }),
+                SchemaName: '__mj',
+                BaseTable: 'Artifact',
+                BaseView: 'vwArtifacts',
+            };
+            const rewriteSpy = vi.fn((clause: string, _e: EntityInfo, targetView: string) =>
+                clause.replace(/\[Artifact\]\./g, `[${targetView}].`),
+            );
+            const providerSpy = vi.spyOn(engine as unknown as { ProviderToUse: IMetadataProvider }, 'ProviderToUse', 'get').mockReturnValue({
+                EntityByName: (name: string) => (name === 'MJ: Artifacts' ? artEntity : undefined),
+                RewriteRowFilterForTargetRelation: rewriteSpy,
+            } as unknown as IMetadataProvider);
+            mockRunViewFn.mockResolvedValueOnce({ Success: true, Results: [{ ID: 'art-1' }] });
+
+            try {
+                await engine.TestFilterByPermissions([entityLaneHit('art-1', 'MJ: Artifacts')], user);
+                expect(rewriteSpy).toHaveBeenCalledTimes(1);
+                const sentFilter = String((mockRunViewFn.mock.calls[0][0] as RunViewParams).ExtraFilter);
+                expect(sentFilter).toContain('[vwArtifacts].[DelegateEntityID]');
+                expect(sentFilter).toContain('[vwArtifacts].[DelegateRecordUUID]');
+                expect(sentFilter).not.toContain('[Artifact].');
+            } finally {
+                providerSpy.mockRestore();
+            }
+        });
+
         // A content item promoted to its origin record names a row its provider never read: the provider read the
         // content item. A stale document can name an origin that no longer exists (a ghost hit), so trust is cleared.
         describe('a hit promoted from a content item to its origin record is verified, whichever provider found it', () => {

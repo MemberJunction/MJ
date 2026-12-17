@@ -1,0 +1,154 @@
+{
+  "TestId": "B8412ADB-D63B-4D11-ADB7-30567AEB80AC",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "a51e7379",
+  "RecordedAt": "2026-12-02T08:23:28.353Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "We are already in the Communication app. 'Logs' is not directly visible in the top bar, so it must be under the 'More 5' menu (element [5]). I will click 'More navigation items' to reveal 'Logs'.",
+      "UrlBefore": "http://localhost:4200/app/communication",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 596,
+            "YMin": 13,
+            "XMax": 713,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication"
+      }
+    },
+    {
+      "Instruction": "The 'More' menu is open and 'Logs' (element [6]) is visible. I will click 'Logs' to navigate to the Logs section.",
+      "UrlBefore": "http://localhost:4200/app/communication",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Logs",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 565,
+            "YMin": 60,
+            "XMax": 779,
+            "YMax": 98
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/communication/Logs"
+      }
+    },
+    {
+      "Instruction": "We are on the Logs page and the table is loaded with 6 rows. I will click the 'Filters' button (element [13]) to open the filter controls.",
+      "UrlBefore": "http://localhost:4200/app/communication/Logs",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-communication-logs-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1154,
+            "YMin": 145,
+            "XMax": 1256,
+            "YMax": 179
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/Logs"
+      }
+    },
+    {
+      "Instruction": "The Filters popover is open with Status options: All, Sent, Failed, Pending. I will click 'Failed' (element [16]) to filter the logs table.",
+      "UrlBefore": "http://localhost:4200/app/communication/Logs",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Failed",
+          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/div[1]/mj-filter-chip[3]/button[1]",
+          "Scope": "dialog:Filters",
+          "BoundingBox": {
+            "XMin": 1062,
+            "YMin": 246,
+            "XMax": 1140,
+            "YMax": 274
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/Logs"
+      }
+    },
+    {
+      "Instruction": "The 'Failed' filter narrowed the table to 1 row. Now I will click 'Reset filters' (element [19]) to clear the filter and confirm the fuller list returns.",
+      "UrlBefore": "http://localhost:4200/app/communication/Logs",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Reset filters",
+          "Selector": "xpath=/html/body[1]/div[1]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[2]/button[1]",
+          "Scope": "dialog:Filters",
+          "BoundingBox": {
+            "XMin": 1125,
+            "YMin": 305,
+            "XMax": 1239,
+            "YMax": 334
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/communication/Logs"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/communication/Logs",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

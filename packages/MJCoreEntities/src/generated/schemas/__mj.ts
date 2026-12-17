@@ -1,10 +1,23 @@
 import { z } from "zod";
 
+/**
+ * Keep a regular ZodObject while deferring field construction. Memoize the
+ * shape because Zod can invoke its factory again on every .shape access.
+ */
+function deferredEntitySchema<Fields extends z.ZodRawShape>(build: () => ReturnType<typeof z.object<Fields>>) {
+  type Schema = ReturnType<typeof build>;
+  // Hosts without Zod 3's late.object keep ordinary eager construction.
+  const lazyCreate = (z.ZodObject as typeof z.ZodObject & { lazycreate?: (shape: () => Fields) => Schema }).lazycreate;
+  let fields: Fields | undefined;
+  return lazyCreate ? lazyCreate(() => fields ??= build().shape) : build();
+}
+
 
 /**
  * zod schema definition for the entity MJ: AI Actions
  */
-export const MJAIActionSchema = z.object({
+export const MJAIActionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -48,6 +61,7 @@ export const MJAIActionSchema = z.object({
         * * Field Name: DefaultModel
         * * Display Name: Default Model
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJAIActionEntityType = z.infer<typeof MJAIActionSchema>;
@@ -55,7 +69,8 @@ export type MJAIActionEntityType = z.infer<typeof MJAIActionSchema>;
 /**
  * zod schema definition for the entity MJ: AI Agent Actions
  */
-export const MJAIAgentActionSchema = z.object({
+export const MJAIAgentActionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -158,6 +173,7 @@ export const MJAIAgentActionSchema = z.object({
         * * Field Name: CompactPrompt
         * * Display Name: Compact Prompt
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAIAgentActionEntityType = z.infer<typeof MJAIAgentActionSchema>;
@@ -165,7 +181,8 @@ export type MJAIAgentActionEntityType = z.infer<typeof MJAIAgentActionSchema>;
 /**
  * zod schema definition for the entity MJ: AI Agent Artifact Types
  */
-export const MJAIAgentArtifactTypeSchema = z.object({
+export const MJAIAgentArtifactTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -206,6 +223,7 @@ export const MJAIAgentArtifactTypeSchema = z.object({
         * * Field Name: ArtifactType
         * * Display Name: Artifact Type
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAIAgentArtifactTypeEntityType = z.infer<typeof MJAIAgentArtifactTypeSchema>;
@@ -213,7 +231,8 @@ export type MJAIAgentArtifactTypeEntityType = z.infer<typeof MJAIAgentArtifactTy
 /**
  * zod schema definition for the entity MJ: AI Agent Categories
  */
-export const MJAIAgentCategorySchema = z.object({
+export const MJAIAgentCategorySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -302,6 +321,7 @@ export const MJAIAgentCategorySchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJAIAgentCategoryEntityType = z.infer<typeof MJAIAgentCategorySchema>;
@@ -309,7 +329,8 @@ export type MJAIAgentCategoryEntityType = z.infer<typeof MJAIAgentCategorySchema
 /**
  * zod schema definition for the entity MJ: AI Agent Channels
  */
-export const MJAIAgentChannelSchema = z.object({
+export const MJAIAgentChannelSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -379,6 +400,7 @@ export const MJAIAgentChannelSchema = z.object({
         * * SQL Data Type: nvarchar(MAX)
         * * JSON Type: MJAIAgentChannelEntity_IChannelUIConfig
         * * Description: Channel-definition-level presentation/chrome config JSON (shape = IChannelUIConfig): tab DisplayName, GroupName, Color (prefer a design-token name), Icon, SortOrder. Distinct from ConfigSchema, which validates per-session AIAgentSessionChannel.Config state-of-record. Null = host defaults.`),
+  });
 });
 
 export type MJAIAgentChannelEntityType = z.infer<typeof MJAIAgentChannelSchema>;
@@ -386,7 +408,8 @@ export type MJAIAgentChannelEntityType = z.infer<typeof MJAIAgentChannelSchema>;
 /**
  * zod schema definition for the entity MJ: AI Agent Client Tools
  */
-export const MJAIAgentClientToolSchema = z.object({
+export const MJAIAgentClientToolSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -432,6 +455,7 @@ export const MJAIAgentClientToolSchema = z.object({
         * * Field Name: ClientToolDefinition
         * * Display Name: Tool Name
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJAIAgentClientToolEntityType = z.infer<typeof MJAIAgentClientToolSchema>;
@@ -439,7 +463,8 @@ export type MJAIAgentClientToolEntityType = z.infer<typeof MJAIAgentClientToolSc
 /**
  * zod schema definition for the entity MJ: AI Agent Co Agents
  */
-export const MJAIAgentCoAgentSchema = z.object({
+export const MJAIAgentCoAgentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -526,6 +551,7 @@ export const MJAIAgentCoAgentSchema = z.object({
         * * Field Name: TargetAgentType
         * * Display Name: Target Agent Type Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAIAgentCoAgentEntityType = z.infer<typeof MJAIAgentCoAgentSchema>;
@@ -533,7 +559,8 @@ export type MJAIAgentCoAgentEntityType = z.infer<typeof MJAIAgentCoAgentSchema>;
 /**
  * zod schema definition for the entity MJ: AI Agent Configurations
  */
-export const MJAIAgentConfigurationSchema = z.object({
+export const MJAIAgentConfigurationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -608,6 +635,7 @@ export const MJAIAgentConfigurationSchema = z.object({
         * * Field Name: AIConfiguration
         * * Display Name: AI Configuration
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAIAgentConfigurationEntityType = z.infer<typeof MJAIAgentConfigurationSchema>;
@@ -615,7 +643,8 @@ export type MJAIAgentConfigurationEntityType = z.infer<typeof MJAIAgentConfigura
 /**
  * zod schema definition for the entity MJ: AI Agent Context Items
  */
-export const MJAIAgentContextItemSchema = z.object({
+export const MJAIAgentContextItemSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -768,6 +797,7 @@ export const MJAIAgentContextItemSchema = z.object({
         * * Field Name: ItemEntity
         * * Display Name: Item Entity Text
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAIAgentContextItemEntityType = z.infer<typeof MJAIAgentContextItemSchema>;
@@ -775,7 +805,8 @@ export type MJAIAgentContextItemEntityType = z.infer<typeof MJAIAgentContextItem
 /**
  * zod schema definition for the entity MJ: AI Agent Credentials
  */
-export const MJAIAgentCredentialSchema = z.object({
+export const MJAIAgentCredentialSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -840,6 +871,7 @@ export const MJAIAgentCredentialSchema = z.object({
         * * Field Name: Credential
         * * Display Name: Credential Name
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJAIAgentCredentialEntityType = z.infer<typeof MJAIAgentCredentialSchema>;
@@ -847,7 +879,8 @@ export type MJAIAgentCredentialEntityType = z.infer<typeof MJAIAgentCredentialSc
 /**
  * zod schema definition for the entity MJ: AI Agent Data Sources
  */
-export const MJAIAgentDataSourceSchema = z.object({
+export const MJAIAgentDataSourceSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -990,6 +1023,7 @@ export const MJAIAgentDataSourceSchema = z.object({
         * * Field Name: Agent
         * * Display Name: Agent
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAIAgentDataSourceEntityType = z.infer<typeof MJAIAgentDataSourceSchema>;
@@ -997,7 +1031,8 @@ export type MJAIAgentDataSourceEntityType = z.infer<typeof MJAIAgentDataSourceSc
 /**
  * zod schema definition for the entity MJ: AI Agent Examples
  */
-export const MJAIAgentExampleSchema = z.object({
+export const MJAIAgentExampleSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -1180,6 +1215,7 @@ export const MJAIAgentExampleSchema = z.object({
         * * Field Name: PrimaryScopeEntity
         * * Display Name: Primary Scope Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAIAgentExampleEntityType = z.infer<typeof MJAIAgentExampleSchema>;
@@ -1187,7 +1223,8 @@ export type MJAIAgentExampleEntityType = z.infer<typeof MJAIAgentExampleSchema>;
 /**
  * zod schema definition for the entity MJ: AI Agent Harnesses
  */
-export const MJAIAgentHarnessSchema = z.object({
+export const MJAIAgentHarnessSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -1262,6 +1299,7 @@ export const MJAIAgentHarnessSchema = z.object({
         * * Field Name: AIModel
         * * Display Name: AI Model
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJAIAgentHarnessEntityType = z.infer<typeof MJAIAgentHarnessSchema>;
@@ -1269,7 +1307,8 @@ export type MJAIAgentHarnessEntityType = z.infer<typeof MJAIAgentHarnessSchema>;
 /**
  * zod schema definition for the entity MJ: AI Agent Learning Cycle Proposal Sources
  */
-export const MJAIAgentLearningCycleProposalSourceSchema = z.object({
+export const MJAIAgentLearningCycleProposalSourceSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -1374,6 +1413,7 @@ export const MJAIAgentLearningCycleProposalSourceSchema = z.object({
         * * Field Name: SourceEntity
         * * Display Name: Source Entity Details
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAIAgentLearningCycleProposalSourceEntityType = z.infer<typeof MJAIAgentLearningCycleProposalSourceSchema>;
@@ -1381,7 +1421,8 @@ export type MJAIAgentLearningCycleProposalSourceEntityType = z.infer<typeof MJAI
 /**
  * zod schema definition for the entity MJ: AI Agent Learning Cycle Proposals
  */
-export const MJAIAgentLearningCycleProposalSchema = z.object({
+export const MJAIAgentLearningCycleProposalSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -1422,7 +1463,7 @@ export const MJAIAgentLearningCycleProposalSchema = z.object({
         * * Display Name: Secondary Scopes
         * * SQL Data Type: nvarchar(MAX)
         * * Description: Optional JSON specification matching ScopedPromptPart/AIAgentNote SecondaryScopes isolation filters.`),
-    ProposalType: z.union([z.literal('Add Synonym'), z.literal('Create Canon Concept'), z.literal('Create Graph Edge'), z.literal('Create Note'), z.literal('Deprecate Concept'), z.literal('Draft Skill'), z.literal('Evolve Workflow'), z.literal('Promote To Canon'), z.literal('Promote Workflow'), z.literal('Prompt Revision'), z.literal('Resolve Graph Contradiction'), z.literal('Revise Concept'), z.literal('Supersede Notes'), z.literal('Update Concept Profile')]).describe(`
+    ProposalType: z.union([z.literal('Add Synonym'), z.literal('Create Canon Concept'), z.literal('Create Graph Edge'), z.literal('Create Note'), z.literal('Deprecate Concept'), z.literal('Draft Skill'), z.literal('Evolve Workflow'), z.literal('Promote To Canon'), z.literal('Promote Workflow'), z.literal('Prompt Revision'), z.literal('Ratify Provisional Item'), z.literal('Resolve Graph Contradiction'), z.literal('Revise Concept'), z.literal('Supersede Notes'), z.literal('Update Concept Profile')]).describe(`
         * * Field Name: ProposalType
         * * Display Name: Proposal Type
         * * SQL Data Type: nvarchar(40)
@@ -1438,12 +1479,13 @@ export const MJAIAgentLearningCycleProposalSchema = z.object({
     *   * Promote To Canon
     *   * Promote Workflow
     *   * Prompt Revision
+    *   * Ratify Provisional Item
     *   * Resolve Graph Contradiction
     *   * Revise Concept
     *   * Supersede Notes
     *   * Update Concept Profile
         * * Description: Kind of change proposed (Create Note, Supersede Notes, Promote To Canon, Draft Skill, Create Graph Edge, Create Canon Concept, Promote Workflow, Evolve Workflow, Resolve Graph Contradiction, Prompt Revision).`),
-    SamplerStrategy: z.union([z.literal('Contradiction Resolution'), z.literal('Contradiction Sweep'), z.literal('Cross User Pattern'), z.literal('DBAutoDoc'), z.literal('Distant Note Pair'), z.literal('Document Extraction'), z.literal('Failed Run Cluster'), z.literal('Graph Bridge Walk'), z.literal('Graph Overlay Conflict'), z.literal('Harness Refiner Probe'), z.literal('Resolution By Meaning'), z.literal('Source Retraction'), z.literal('Successful Trajectory'), z.literal('Taxonomy Import'), z.literal('Usage Retrospective'), z.literal('Workflow Telemetry')]).describe(`
+    SamplerStrategy: z.union([z.literal('Contradiction Resolution'), z.literal('Contradiction Sweep'), z.literal('Cross User Pattern'), z.literal('DBAutoDoc'), z.literal('Distant Note Pair'), z.literal('Document Extraction'), z.literal('Failed Run Cluster'), z.literal('Graph Bridge Walk'), z.literal('Graph Overlay Conflict'), z.literal('Harness Refiner Probe'), z.literal('Provisional Expiry'), z.literal('Resolution By Meaning'), z.literal('Source Retraction'), z.literal('Successful Trajectory'), z.literal('Taxonomy Import'), z.literal('Usage Retrospective'), z.literal('Workflow Telemetry')]).describe(`
         * * Field Name: SamplerStrategy
         * * Display Name: Sampler Strategy
         * * SQL Data Type: nvarchar(40)
@@ -1459,6 +1501,7 @@ export const MJAIAgentLearningCycleProposalSchema = z.object({
     *   * Graph Bridge Walk
     *   * Graph Overlay Conflict
     *   * Harness Refiner Probe
+    *   * Provisional Expiry
     *   * Resolution By Meaning
     *   * Source Retraction
     *   * Successful Trajectory
@@ -1785,6 +1828,28 @@ export const MJAIAgentLearningCycleProposalSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    AIReviewAttemptCount: z.number().describe(`
+        * * Field Name: AIReviewAttemptCount
+        * * Display Name: AI Review Attempt Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Number of AI review batch execution attempts recorded for this proposal (resettable by an Owner or Approve steward).`),
+    AIReviewState: z.union([z.literal('Completed'), z.literal('Failed'), z.literal('Pending'), z.literal('Retrying')]).nullable().describe(`
+        * * Field Name: AIReviewState
+        * * Display Name: AI Review State
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Completed
+    *   * Failed
+    *   * Pending
+    *   * Retrying
+        * * Description: Batch AI review execution state (Pending, Retrying, Completed, Failed) tracked independently of ReviewBrief.`),
+    AIReviewLastError: z.string().nullable().describe(`
+        * * Field Name: AIReviewLastError
+        * * Display Name: AI Review Last Error
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Last failure message recorded when AI review batch execution did not complete.`),
     LearningCycle: z.string().nullable().describe(`
         * * Field Name: LearningCycle
         * * Display Name: Learning Cycle Name
@@ -1833,6 +1898,7 @@ export const MJAIAgentLearningCycleProposalSchema = z.object({
         * * Field Name: AppliedEntity
         * * Display Name: Applied Entity Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAIAgentLearningCycleProposalEntityType = z.infer<typeof MJAIAgentLearningCycleProposalSchema>;
@@ -1840,7 +1906,8 @@ export type MJAIAgentLearningCycleProposalEntityType = z.infer<typeof MJAIAgentL
 /**
  * zod schema definition for the entity MJ: AI Agent Learning Cycles
  */
-export const MJAIAgentLearningCycleSchema = z.object({
+export const MJAIAgentLearningCycleSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -1947,6 +2014,7 @@ export const MJAIAgentLearningCycleSchema = z.object({
         * * Field Name: ExecutedByAgentRun
         * * Display Name: Executed By Agent Run
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAIAgentLearningCycleEntityType = z.infer<typeof MJAIAgentLearningCycleSchema>;
@@ -1954,7 +2022,8 @@ export type MJAIAgentLearningCycleEntityType = z.infer<typeof MJAIAgentLearningC
 /**
  * zod schema definition for the entity MJ: AI Agent Modalities
  */
-export const MJAIAgentModalitySchema = z.object({
+export const MJAIAgentModalitySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -2013,6 +2082,7 @@ export const MJAIAgentModalitySchema = z.object({
         * * Field Name: Modality
         * * Display Name: Modality
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJAIAgentModalityEntityType = z.infer<typeof MJAIAgentModalitySchema>;
@@ -2020,7 +2090,8 @@ export type MJAIAgentModalityEntityType = z.infer<typeof MJAIAgentModalitySchema
 /**
  * zod schema definition for the entity MJ: AI Agent Models
  */
-export const MJAIAgentModelSchema = z.object({
+export const MJAIAgentModelSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -2067,6 +2138,7 @@ export const MJAIAgentModelSchema = z.object({
         * * Field Name: Model
         * * Display Name: Model
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJAIAgentModelEntityType = z.infer<typeof MJAIAgentModelSchema>;
@@ -2074,7 +2146,8 @@ export type MJAIAgentModelEntityType = z.infer<typeof MJAIAgentModelSchema>;
 /**
  * zod schema definition for the entity MJ: AI Agent Note Sources
  */
-export const MJAIAgentNoteSourceSchema = z.object({
+export const MJAIAgentNoteSourceSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -2127,6 +2200,7 @@ export const MJAIAgentNoteSourceSchema = z.object({
         * * Field Name: SourceNote
         * * Display Name: Source Note
         * * SQL Data Type: nvarchar(20)`),
+  });
 });
 
 export type MJAIAgentNoteSourceEntityType = z.infer<typeof MJAIAgentNoteSourceSchema>;
@@ -2134,7 +2208,8 @@ export type MJAIAgentNoteSourceEntityType = z.infer<typeof MJAIAgentNoteSourceSc
 /**
  * zod schema definition for the entity MJ: AI Agent Note Types
  */
-export const MJAIAgentNoteTypeSchema = z.object({
+export const MJAIAgentNoteTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -2175,6 +2250,7 @@ export const MJAIAgentNoteTypeSchema = z.object({
     *   * Pending
     *   * Revoked
         * * Description: Status of the note type: Pending (awaiting approval), Active (available for use), or Revoked (deprecated).`),
+  });
 });
 
 export type MJAIAgentNoteTypeEntityType = z.infer<typeof MJAIAgentNoteTypeSchema>;
@@ -2182,7 +2258,8 @@ export type MJAIAgentNoteTypeEntityType = z.infer<typeof MJAIAgentNoteTypeSchema
 /**
  * zod schema definition for the entity MJ: AI Agent Notes
  */
-export const MJAIAgentNoteSchema = z.object({
+export const MJAIAgentNoteSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -2443,6 +2520,7 @@ export const MJAIAgentNoteSchema = z.object({
         * * Field Name: OriginProposal
         * * Display Name: Origin Proposal
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAIAgentNoteEntityType = z.infer<typeof MJAIAgentNoteSchema>;
@@ -2450,7 +2528,8 @@ export type MJAIAgentNoteEntityType = z.infer<typeof MJAIAgentNoteSchema>;
 /**
  * zod schema definition for the entity MJ: AI Agent Permissions
  */
-export const MJAIAgentPermissionSchema = z.object({
+export const MJAIAgentPermissionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -2512,6 +2591,12 @@ export const MJAIAgentPermissionSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    CanInstantiate: z.boolean().describe(`
+        * * Field Name: CanInstantiate
+        * * Display Name: Can Instantiate
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether the granted user or role is permitted to instantiate a derived child agent (BaseAgentID = AgentID) from this agent when InstantiationMode allows instantiation (Required or Optional). Implied by CanEdit and CanDelete; requires CanRun across the inheritance chain.`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
         * * Display Name: Agent
@@ -2524,6 +2609,7 @@ export const MJAIAgentPermissionSchema = z.object({
         * * Field Name: User
         * * Display Name: User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAIAgentPermissionEntityType = z.infer<typeof MJAIAgentPermissionSchema>;
@@ -2531,7 +2617,8 @@ export type MJAIAgentPermissionEntityType = z.infer<typeof MJAIAgentPermissionSc
 /**
  * zod schema definition for the entity MJ: AI Agent Personas
  */
-export const MJAIAgentPersonaSchema = z.object({
+export const MJAIAgentPersonaSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -2589,6 +2676,7 @@ export const MJAIAgentPersonaSchema = z.object({
         * * Field Name: Persona
         * * Display Name: Persona Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAIAgentPersonaEntityType = z.infer<typeof MJAIAgentPersonaSchema>;
@@ -2596,7 +2684,8 @@ export type MJAIAgentPersonaEntityType = z.infer<typeof MJAIAgentPersonaSchema>;
 /**
  * zod schema definition for the entity MJ: AI Agent Prompts
  */
-export const MJAIAgentPromptSchema = z.object({
+export const MJAIAgentPromptSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -2684,14 +2773,82 @@ export const MJAIAgentPromptSchema = z.object({
         * * Field Name: Configuration
         * * Display Name: Configuration
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAIAgentPromptEntityType = z.infer<typeof MJAIAgentPromptSchema>;
 
 /**
+ * zod schema definition for the entity MJ: AI Agent Proposal Blind Reviews
+ */
+export const MJAIAgentProposalBlindReviewSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()
+        * * Description: Primary key of the server-only blind-sample AI review record.`),
+    ProposalID: z.string().describe(`
+        * * Field Name: ProposalID
+        * * Display Name: Proposal ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Learning Cycle Proposals (vwAIAgentLearningCycleProposals.ID)
+        * * Description: Foreign key (1:1 unique) to the blind-sampled AIAgentLearningCycleProposal row.`),
+    AIReviewerDecision: z.union([z.literal('Approve'), z.literal('Needs Revision'), z.literal('Reject')]).describe(`
+        * * Field Name: AIReviewerDecision
+        * * Display Name: AI Reviewer Decision
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Approve
+    *   * Needs Revision
+    *   * Reject
+        * * Description: Withheld AI reviewer decision (Approve, Reject, Needs Revision) copied onto AIAgentLearningCycleProposal upon settlement.`),
+    AIReviewerRationale: z.string().nullable().describe(`
+        * * Field Name: AIReviewerRationale
+        * * Display Name: AI Reviewer Rationale
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Withheld AI reviewer rationale copied onto AIAgentLearningCycleProposal upon settlement.`),
+    AIReviewerConfidence: z.number().nullable().describe(`
+        * * Field Name: AIReviewerConfidence
+        * * Display Name: AI Reviewer Confidence
+        * * SQL Data Type: decimal(5, 4)
+        * * Description: Withheld AI reviewer calibrated confidence score in [0, 1] copied onto AIAgentLearningCycleProposal upon settlement.`),
+    RecommendationJSON: z.string().describe(`
+        * * Field Name: RecommendationJSON
+        * * Display Name: Recommendation JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Serialized CanonReviewBriefRecommendation JSON spliced back into AIAgentLearningCycleProposal.ReviewBrief upon settlement.`),
+    RevealedAt: z.date().nullable().describe(`
+        * * Field Name: RevealedAt
+        * * Display Name: Revealed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when this blind review was revealed and copied onto AIAgentLearningCycleProposal inside the settlement transaction.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Proposal: z.string().nullable().describe(`
+        * * Field Name: Proposal
+        * * Display Name: Proposal
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJAIAgentProposalBlindReviewEntityType = z.infer<typeof MJAIAgentProposalBlindReviewSchema>;
+
+/**
  * zod schema definition for the entity MJ: AI Agent Relationships
  */
-export const MJAIAgentRelationshipSchema = z.object({
+export const MJAIAgentRelationshipSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -2734,12 +2891,12 @@ export const MJAIAgentRelationshipSchema = z.object({
         * * Field Name: SubAgentOutputMapping
         * * Display Name: Sub Agent Output Mapping
         * * SQL Data Type: nvarchar(MAX)
-        * * Description: JSON configuration mapping sub-agent result payload paths to parent agent payload paths. Enables controlled merging of sub-agent results. Format: {"subAgentPath": "parentPath", "*": "captureAllPath"}. If null, sub-agent results are not automatically merged into parent payload.`),
+        * * Description: JSON object mapping the related sub-agent's result paths to parent payload paths, applied when the sub-agent succeeds. Each value is a parent path string, or {"to": "parentPath", "merge": "update" | "replace"}. A string or "update" merges into what the parent holds: objects key by key and arrays position by position, so nothing is removed. "replace" overwrites the value at that path, so items and keys the sub-agent dropped are removed. "*" as the result path means the whole result; "*" as the target applies an object result at the root of the parent payload (with "replace", the parent payload becomes the result). "x[]" appends to the list x and cannot be combined with "replace". If null, the result is not merged into the parent payload.`),
     SubAgentInputMapping: z.string().nullable().describe(`
         * * Field Name: SubAgentInputMapping
         * * Display Name: Sub Agent Input Mapping
         * * SQL Data Type: nvarchar(MAX)
-        * * Description: JSON mapping of parent payload paths to sub-agent initial payload paths. Enables structural data transfer from parent to related sub-agent. Format: {"parentPath": "subAgentPath", "parent.nested": "subAgent.field"}. Example: {"searchQuery": "query", "maxResults": "limit"}. If null, sub-agent starts with empty payload (default behavior).`),
+        * * Description: JSON object mapping parent payload paths to the related sub-agent's starting payload paths: {"parentPath": "subAgentPath", "parent.nested": "subAgent.field"}. "*" as the parent path means the whole parent payload: {"*": "*"} starts the sub-agent with every top-level key of the parent payload, and {"*": "someKey"} puts the whole parent payload under someKey. If null, the sub-agent is started without a payload, and its StartingPayloadValidation is not run.`),
     SubAgentContextPaths: z.string().nullable().describe(`
         * * Field Name: SubAgentContextPaths
         * * Display Name: Sub Agent Context Paths
@@ -2756,12 +2913,12 @@ export const MJAIAgentRelationshipSchema = z.object({
     *   * Bookend
     *   * Latest
     *   * None
-        * * Description: Specifies how conversation messages are passed from parent agent to related sub-agent. Valid values: 'None' (fresh start - only context and task message, default), 'All' (all parent conversation history), 'Latest' (most recent MaxMessages messages), 'Bookend' (first 2 messages + most recent MaxMessages-2 messages with indicator between). Stored on relationship because related sub-agents can have multiple parents with different message passing needs.`),
+        * * Description: How much of the parent's conversation the sub-agent receives: 'None' (only context and the task message, the default), 'All' (all of it), 'Latest' (the most recent MaxMessages messages), 'Bookend' (the first 2 messages, an omission marker, then the most recent MaxMessages-2). While the row is Active, its value applies to every dispatch of this parent and sub-agent pair, including one that runs the sub-agent child-style; it overrides the sub-agent's own MessageMode. A row that is not Active is ignored.`),
     MaxMessages: z.number().nullable().describe(`
         * * Field Name: MaxMessages
         * * Display Name: Max Messages
         * * SQL Data Type: int
-        * * Description: Maximum number of conversation messages to include when MessageMode is 'Latest' or 'Bookend'. NULL means no limit (ignored for 'None' and 'All' modes). Must be greater than 0 if specified. For 'Latest': keeps most recent N messages. For 'Bookend': keeps first 2 + most recent (N-2) messages.`),
+        * * Description: Maximum number of conversation messages passed when MessageMode is 'Latest' or 'Bookend'. NULL means no limit; ignored for 'None' and 'All'. Must be greater than 0 when set. Like MessageMode, it applies to every dispatch of this parent and sub-agent pair while the row is Active.`),
     ChatHandlingOption: z.union([z.literal('Consult'), z.literal('Failed'), z.literal('Retry'), z.literal('Success')]).nullable().describe(`
         * * Field Name: ChatHandlingOption
         * * Display Name: Chat Handling Option
@@ -2791,6 +2948,7 @@ export const MJAIAgentRelationshipSchema = z.object({
         * * Field Name: ConfigurationPreset
         * * Display Name: Configuration Preset
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAIAgentRelationshipEntityType = z.infer<typeof MJAIAgentRelationshipSchema>;
@@ -2798,7 +2956,8 @@ export type MJAIAgentRelationshipEntityType = z.infer<typeof MJAIAgentRelationsh
 /**
  * zod schema definition for the entity MJ: AI Agent Request Types
  */
-export const MJAIAgentRequestTypeSchema = z.object({
+export const MJAIAgentRequestTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -2851,6 +3010,7 @@ export const MJAIAgentRequestTypeSchema = z.object({
         * * SQL Data Type: bit
         * * Default Value: 1
         * * Description: Whether requests of this type require a structured response from the human before the agent can resume. When 0, the agent may proceed with just an acknowledgment.`),
+  });
 });
 
 export type MJAIAgentRequestTypeEntityType = z.infer<typeof MJAIAgentRequestTypeSchema>;
@@ -2858,7 +3018,8 @@ export type MJAIAgentRequestTypeEntityType = z.infer<typeof MJAIAgentRequestType
 /**
  * zod schema definition for the entity MJ: AI Agent Requests
  */
-export const MJAIAgentRequestSchema = z.object({
+export const MJAIAgentRequestSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -3034,6 +3195,7 @@ export const MJAIAgentRequestSchema = z.object({
         * * Field Name: OriginatingTask
         * * Display Name: Originating Task Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAIAgentRequestEntityType = z.infer<typeof MJAIAgentRequestSchema>;
@@ -3041,7 +3203,8 @@ export type MJAIAgentRequestEntityType = z.infer<typeof MJAIAgentRequestSchema>;
 /**
  * zod schema definition for the entity MJ: AI Agent Rhythm Templates
  */
-export const MJAIAgentRhythmTemplateSchema = z.object({
+export const MJAIAgentRhythmTemplateSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -3138,6 +3301,7 @@ export const MJAIAgentRhythmTemplateSchema = z.object({
         * * Field Name: DefaultAgentConfiguration
         * * Display Name: Default Agent Configuration
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAIAgentRhythmTemplateEntityType = z.infer<typeof MJAIAgentRhythmTemplateSchema>;
@@ -3145,7 +3309,8 @@ export type MJAIAgentRhythmTemplateEntityType = z.infer<typeof MJAIAgentRhythmTe
 /**
  * zod schema definition for the entity MJ: AI Agent Rubrics
  */
-export const MJAIAgentRubricSchema = z.object({
+export const MJAIAgentRubricSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -3232,6 +3397,7 @@ export const MJAIAgentRubricSchema = z.object({
         * * Field Name: Rubric
         * * Display Name: Rubric
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAIAgentRubricEntityType = z.infer<typeof MJAIAgentRubricSchema>;
@@ -3239,7 +3405,8 @@ export type MJAIAgentRubricEntityType = z.infer<typeof MJAIAgentRubricSchema>;
 /**
  * zod schema definition for the entity MJ: AI Agent Run Medias
  */
-export const MJAIAgentRunMediaSchema = z.object({
+export const MJAIAgentRunMediaSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -3341,6 +3508,7 @@ export const MJAIAgentRunMediaSchema = z.object({
         * * Field Name: File
         * * Display Name: File
         * * SQL Data Type: nvarchar(500)`),
+  });
 });
 
 export type MJAIAgentRunMediaEntityType = z.infer<typeof MJAIAgentRunMediaSchema>;
@@ -3348,7 +3516,8 @@ export type MJAIAgentRunMediaEntityType = z.infer<typeof MJAIAgentRunMediaSchema
 /**
  * zod schema definition for the entity MJ: AI Agent Run Steps
  */
-export const MJAIAgentRunStepSchema = z.object({
+export const MJAIAgentRunStepSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -3592,6 +3761,7 @@ detailed information about what validation rules failed.`),
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJAIAgentRunStepEntityType = z.infer<typeof MJAIAgentRunStepSchema>;
@@ -3599,7 +3769,8 @@ export type MJAIAgentRunStepEntityType = z.infer<typeof MJAIAgentRunStepSchema>;
 /**
  * zod schema definition for the entity MJ: AI Agent Runs
  */
-export const MJAIAgentRunSchema = z.object({
+export const MJAIAgentRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: Run ID
@@ -3985,6 +4156,7 @@ each time the agent processes a prompt step.`),
         * * Field Name: ParentRunIDChildCount
         * * Display Name: Parent Run ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJAIAgentRunEntityType = z.infer<typeof MJAIAgentRunSchema>;
@@ -3992,7 +4164,8 @@ export type MJAIAgentRunEntityType = z.infer<typeof MJAIAgentRunSchema>;
 /**
  * zod schema definition for the entity MJ: AI Agent Search Scopes
  */
-export const MJAIAgentSearchScopeSchema = z.object({
+export const MJAIAgentSearchScopeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -4094,6 +4267,7 @@ export const MJAIAgentSearchScopeSchema = z.object({
         * * Field Name: QueryTemplate
         * * Display Name: Query Template Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAIAgentSearchScopeEntityType = z.infer<typeof MJAIAgentSearchScopeSchema>;
@@ -4101,7 +4275,8 @@ export type MJAIAgentSearchScopeEntityType = z.infer<typeof MJAIAgentSearchScope
 /**
  * zod schema definition for the entity MJ: AI Agent Session Bridge Participants
  */
-export const MJAIAgentSessionBridgeParticipantSchema = z.object({
+export const MJAIAgentSessionBridgeParticipantSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -4174,6 +4349,7 @@ export const MJAIAgentSessionBridgeParticipantSchema = z.object({
         * * Field Name: User
         * * Display Name: User Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAIAgentSessionBridgeParticipantEntityType = z.infer<typeof MJAIAgentSessionBridgeParticipantSchema>;
@@ -4181,7 +4357,8 @@ export type MJAIAgentSessionBridgeParticipantEntityType = z.infer<typeof MJAIAge
 /**
  * zod schema definition for the entity MJ: AI Agent Session Bridges
  */
-export const MJAIAgentSessionBridgeSchema = z.object({
+export const MJAIAgentSessionBridgeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -4323,6 +4500,7 @@ export const MJAIAgentSessionBridgeSchema = z.object({
         * * Field Name: Provider
         * * Display Name: Provider
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAIAgentSessionBridgeEntityType = z.infer<typeof MJAIAgentSessionBridgeSchema>;
@@ -4330,7 +4508,8 @@ export type MJAIAgentSessionBridgeEntityType = z.infer<typeof MJAIAgentSessionBr
 /**
  * zod schema definition for the entity MJ: AI Agent Session Channels
  */
-export const MJAIAgentSessionChannelSchema = z.object({
+export const MJAIAgentSessionChannelSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -4393,6 +4572,7 @@ export const MJAIAgentSessionChannelSchema = z.object({
         * * Field Name: Channel
         * * Display Name: Channel
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAIAgentSessionChannelEntityType = z.infer<typeof MJAIAgentSessionChannelSchema>;
@@ -4400,7 +4580,8 @@ export type MJAIAgentSessionChannelEntityType = z.infer<typeof MJAIAgentSessionC
 /**
  * zod schema definition for the entity MJ: AI Agent Session Recording Shards
  */
-export const MJAIAgentSessionRecordingShardSchema = z.object({
+export const MJAIAgentSessionRecordingShardSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -4457,6 +4638,7 @@ export const MJAIAgentSessionRecordingShardSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJAIAgentSessionRecordingShardEntityType = z.infer<typeof MJAIAgentSessionRecordingShardSchema>;
@@ -4464,7 +4646,8 @@ export type MJAIAgentSessionRecordingShardEntityType = z.infer<typeof MJAIAgentS
 /**
  * zod schema definition for the entity MJ: AI Agent Sessions
  */
-export const MJAIAgentSessionSchema = z.object({
+export const MJAIAgentSessionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -4629,6 +4812,7 @@ export const MJAIAgentSessionSchema = z.object({
         * * Field Name: LinkedEntity
         * * Display Name: Linked Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAIAgentSessionEntityType = z.infer<typeof MJAIAgentSessionSchema>;
@@ -4636,7 +4820,8 @@ export type MJAIAgentSessionEntityType = z.infer<typeof MJAIAgentSessionSchema>;
 /**
  * zod schema definition for the entity MJ: AI Agent Skills
  */
-export const MJAIAgentSkillSchema = z.object({
+export const MJAIAgentSkillSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -4689,6 +4874,7 @@ export const MJAIAgentSkillSchema = z.object({
         * * Field Name: Skill
         * * Display Name: Skill Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAIAgentSkillEntityType = z.infer<typeof MJAIAgentSkillSchema>;
@@ -4696,7 +4882,8 @@ export type MJAIAgentSkillEntityType = z.infer<typeof MJAIAgentSkillSchema>;
 /**
  * zod schema definition for the entity MJ: AI Agent Step Paths
  */
-export const MJAIAgentStepPathSchema = z.object({
+export const MJAIAgentStepPathSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -4749,6 +4936,7 @@ export const MJAIAgentStepPathSchema = z.object({
         * * Field Name: DestinationStep
         * * Display Name: Destination Step
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAIAgentStepPathEntityType = z.infer<typeof MJAIAgentStepPathSchema>;
@@ -4756,7 +4944,8 @@ export type MJAIAgentStepPathEntityType = z.infer<typeof MJAIAgentStepPathSchema
 /**
  * zod schema definition for the entity MJ: AI Agent Step Types
  */
-export const MJAIAgentStepTypeSchema = z.object({
+export const MJAIAgentStepTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -4843,6 +5032,7 @@ export const MJAIAgentStepTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJAIAgentStepTypeEntityType = z.infer<typeof MJAIAgentStepTypeSchema>;
@@ -4850,7 +5040,8 @@ export type MJAIAgentStepTypeEntityType = z.infer<typeof MJAIAgentStepTypeSchema
 /**
  * zod schema definition for the entity MJ: AI Agent Steps
  */
-export const MJAIAgentStepSchema = z.object({
+export const MJAIAgentStepSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -5019,6 +5210,7 @@ export const MJAIAgentStepSchema = z.object({
         * * Field Name: StepType_Virtual
         * * Display Name: Step Type Virtual
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAIAgentStepEntityType = z.infer<typeof MJAIAgentStepSchema>;
@@ -5026,7 +5218,8 @@ export type MJAIAgentStepEntityType = z.infer<typeof MJAIAgentStepSchema>;
 /**
  * zod schema definition for the entity MJ: AI Agent Suggestions
  */
-export const MJAIAgentSuggestionSchema = z.object({
+export const MJAIAgentSuggestionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -5107,6 +5300,7 @@ export const MJAIAgentSuggestionSchema = z.object({
         * * Field Name: User
         * * Display Name: User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAIAgentSuggestionEntityType = z.infer<typeof MJAIAgentSuggestionSchema>;
@@ -5114,7 +5308,8 @@ export type MJAIAgentSuggestionEntityType = z.infer<typeof MJAIAgentSuggestionSc
 /**
  * zod schema definition for the entity MJ: AI Agent Types
  */
-export const MJAIAgentTypeSchema = z.object({
+export const MJAIAgentTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -5266,6 +5461,7 @@ export const MJAIAgentTypeSchema = z.object({
         * * Field Name: ConversationSummaryPrompt
         * * Display Name: Conversation Summary Prompt
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAIAgentTypeEntityType = z.infer<typeof MJAIAgentTypeSchema>;
@@ -5273,7 +5469,8 @@ export type MJAIAgentTypeEntityType = z.infer<typeof MJAIAgentTypeSchema>;
 /**
  * zod schema definition for the entity MJ: AI Agent User Policies
  */
-export const MJAIAgentUserPolicySchema = z.object({
+export const MJAIAgentUserPolicySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -5489,6 +5686,12 @@ export const MJAIAgentUserPolicySchema = z.object({
         * * SQL Data Type: bit
         * * Default Value: 0
         * * Description: When enabled (1), permits the agent to monitor its dedicated Chief of Staff mailbox for inbound wakes and task suggestions; defaults to 0 (off).`),
+    Settings: z.any().nullable().describe(`
+        * * Field Name: Settings
+        * * Display Name: Settings
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJAIAgentUserPolicyEntity_IAgentUserPolicySettings
+        * * Description: Structured JSON settings bag (IAgentUserPolicySettings) holding agent-specific user policy values shaped by the base agent's AIAgent.Configuration.UserPolicySettingsSchema.`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
         * * Display Name: Agent Name
@@ -5505,6 +5708,7 @@ export const MJAIAgentUserPolicySchema = z.object({
         * * Field Name: HomeConversation
         * * Display Name: Home Conversation
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAIAgentUserPolicyEntityType = z.infer<typeof MJAIAgentUserPolicySchema>;
@@ -5512,7 +5716,8 @@ export type MJAIAgentUserPolicyEntityType = z.infer<typeof MJAIAgentUserPolicySc
 /**
  * zod schema definition for the entity MJ: AI Agent User Policy Communication Channels
  */
-export const MJAIAgentUserPolicyCommunicationChannelSchema = z.object({
+export const MJAIAgentUserPolicyCommunicationChannelSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -5573,6 +5778,7 @@ export const MJAIAgentUserPolicyCommunicationChannelSchema = z.object({
         * * Field Name: CommunicationProvider
         * * Display Name: Communication Provider
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAIAgentUserPolicyCommunicationChannelEntityType = z.infer<typeof MJAIAgentUserPolicyCommunicationChannelSchema>;
@@ -5580,7 +5786,8 @@ export type MJAIAgentUserPolicyCommunicationChannelEntityType = z.infer<typeof M
 /**
  * zod schema definition for the entity MJ: AI Agents
  */
-export const MJAIAgentSchema = z.object({
+export const MJAIAgentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -6259,6 +6466,7 @@ if this limit is exceeded.`),
         * * Field Name: BaseAgentIDChildCount
         * * Display Name: Base Agent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJAIAgentEntityType = z.infer<typeof MJAIAgentSchema>;
@@ -6266,7 +6474,8 @@ export type MJAIAgentEntityType = z.infer<typeof MJAIAgentSchema>;
 /**
  * zod schema definition for the entity MJ: AI Architectures
  */
-export const MJAIArchitectureSchema = z.object({
+export const MJAIArchitectureSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -6342,6 +6551,7 @@ export const MJAIArchitectureSchema = z.object({
         * * Field Name: ParentArchitectureIDChildCount
         * * Display Name: Parent Architecture ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJAIArchitectureEntityType = z.infer<typeof MJAIArchitectureSchema>;
@@ -6349,7 +6559,8 @@ export type MJAIArchitectureEntityType = z.infer<typeof MJAIArchitectureSchema>;
 /**
  * zod schema definition for the entity MJ: AI Bridge Agent Identities
  */
-export const MJAIBridgeAgentIdentitySchema = z.object({
+export const MJAIBridgeAgentIdentitySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -6424,6 +6635,7 @@ export const MJAIBridgeAgentIdentitySchema = z.object({
         * * Field Name: User
         * * Display Name: User Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAIBridgeAgentIdentityEntityType = z.infer<typeof MJAIBridgeAgentIdentitySchema>;
@@ -6431,7 +6643,8 @@ export type MJAIBridgeAgentIdentityEntityType = z.infer<typeof MJAIBridgeAgentId
 /**
  * zod schema definition for the entity MJ: AI Bridge Provider Channels
  */
-export const MJAIBridgeProviderChannelSchema = z.object({
+export const MJAIBridgeProviderChannelSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -6482,6 +6695,7 @@ export const MJAIBridgeProviderChannelSchema = z.object({
         * * Field Name: Channel
         * * Display Name: Channel Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAIBridgeProviderChannelEntityType = z.infer<typeof MJAIBridgeProviderChannelSchema>;
@@ -6489,7 +6703,8 @@ export type MJAIBridgeProviderChannelEntityType = z.infer<typeof MJAIBridgeProvi
 /**
  * zod schema definition for the entity MJ: AI Bridge Providers
  */
-export const MJAIBridgeProviderSchema = z.object({
+export const MJAIBridgeProviderSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -6556,6 +6771,7 @@ export const MJAIBridgeProviderSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJAIBridgeProviderEntityType = z.infer<typeof MJAIBridgeProviderSchema>;
@@ -6563,7 +6779,8 @@ export type MJAIBridgeProviderEntityType = z.infer<typeof MJAIBridgeProviderSche
 /**
  * zod schema definition for the entity MJ: AI Client Tool Definitions
  */
-export const MJAIClientToolDefinitionSchema = z.object({
+export const MJAIClientToolDefinitionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -6615,6 +6832,7 @@ export const MJAIClientToolDefinitionSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJAIClientToolDefinitionEntityType = z.infer<typeof MJAIClientToolDefinitionSchema>;
@@ -6622,7 +6840,8 @@ export type MJAIClientToolDefinitionEntityType = z.infer<typeof MJAIClientToolDe
 /**
  * zod schema definition for the entity MJ: AI Configuration Params
  */
-export const MJAIConfigurationParamSchema = z.object({
+export const MJAIConfigurationParamSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -6675,6 +6894,7 @@ export const MJAIConfigurationParamSchema = z.object({
         * * Field Name: Configuration
         * * Display Name: Configuration
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAIConfigurationParamEntityType = z.infer<typeof MJAIConfigurationParamSchema>;
@@ -6682,7 +6902,8 @@ export type MJAIConfigurationParamEntityType = z.infer<typeof MJAIConfigurationP
 /**
  * zod schema definition for the entity MJ: AI Configurations
  */
-export const MJAIConfigurationSchema = z.object({
+export const MJAIConfigurationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -6791,6 +7012,7 @@ export const MJAIConfigurationSchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJAIConfigurationEntityType = z.infer<typeof MJAIConfigurationSchema>;
@@ -6798,7 +7020,8 @@ export type MJAIConfigurationEntityType = z.infer<typeof MJAIConfigurationSchema
 /**
  * zod schema definition for the entity MJ: AI Credential Bindings
  */
-export const MJAICredentialBindingSchema = z.object({
+export const MJAICredentialBindingSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -6876,6 +7099,7 @@ export const MJAICredentialBindingSchema = z.object({
         * * Field Name: AIPromptModel
         * * Display Name: Prompt Model Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAICredentialBindingEntityType = z.infer<typeof MJAICredentialBindingSchema>;
@@ -6883,7 +7107,8 @@ export type MJAICredentialBindingEntityType = z.infer<typeof MJAICredentialBindi
 /**
  * zod schema definition for the entity MJ: AI Modalities
  */
-export const MJAIModalitySchema = z.object({
+export const MJAIModalitySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -6954,6 +7179,7 @@ export const MJAIModalitySchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJAIModalityEntityType = z.infer<typeof MJAIModalitySchema>;
@@ -6961,7 +7187,8 @@ export type MJAIModalityEntityType = z.infer<typeof MJAIModalitySchema>;
 /**
  * zod schema definition for the entity MJ: AI Model Actions
  */
-export const MJAIModelActionSchema = z.object({
+export const MJAIModelActionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -7001,6 +7228,7 @@ export const MJAIModelActionSchema = z.object({
         * * Field Name: AIAction
         * * Display Name: AIAction
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJAIModelActionEntityType = z.infer<typeof MJAIModelActionSchema>;
@@ -7008,7 +7236,8 @@ export type MJAIModelActionEntityType = z.infer<typeof MJAIModelActionSchema>;
 /**
  * zod schema definition for the entity MJ: AI Model Architectures
  */
-export const MJAIModelArchitectureSchema = z.object({
+export const MJAIModelArchitectureSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -7057,6 +7286,7 @@ export const MJAIModelArchitectureSchema = z.object({
         * * Field Name: Architecture
         * * Display Name: Architecture Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAIModelArchitectureEntityType = z.infer<typeof MJAIModelArchitectureSchema>;
@@ -7064,7 +7294,8 @@ export type MJAIModelArchitectureEntityType = z.infer<typeof MJAIModelArchitectu
 /**
  * zod schema definition for the entity MJ: AI Model Costs
  */
-export const MJAIModelCostSchema = z.object({
+export const MJAIModelCostSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -7179,6 +7410,7 @@ export const MJAIModelCostSchema = z.object({
         * * Field Name: UnitType
         * * Display Name: Unit Type Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAIModelCostEntityType = z.infer<typeof MJAIModelCostSchema>;
@@ -7186,7 +7418,8 @@ export type MJAIModelCostEntityType = z.infer<typeof MJAIModelCostSchema>;
 /**
  * zod schema definition for the entity MJ: AI Model Modalities
  */
-export const MJAIModelModalitySchema = z.object({
+export const MJAIModelModalitySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -7266,6 +7499,7 @@ export const MJAIModelModalitySchema = z.object({
         * * Field Name: Modality
         * * Display Name: Modality
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJAIModelModalityEntityType = z.infer<typeof MJAIModelModalitySchema>;
@@ -7273,7 +7507,8 @@ export type MJAIModelModalityEntityType = z.infer<typeof MJAIModelModalitySchema
 /**
  * zod schema definition for the entity MJ: AI Model Personas
  */
-export const MJAIModelPersonaSchema = z.object({
+export const MJAIModelPersonaSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -7319,6 +7554,7 @@ export const MJAIModelPersonaSchema = z.object({
         * * Field Name: Persona
         * * Display Name: Persona
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAIModelPersonaEntityType = z.infer<typeof MJAIModelPersonaSchema>;
@@ -7326,7 +7562,8 @@ export type MJAIModelPersonaEntityType = z.infer<typeof MJAIModelPersonaSchema>;
 /**
  * zod schema definition for the entity MJ: AI Model Price Types
  */
-export const MJAIModelPriceTypeSchema = z.object({
+export const MJAIModelPriceTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -7352,6 +7589,7 @@ export const MJAIModelPriceTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJAIModelPriceTypeEntityType = z.infer<typeof MJAIModelPriceTypeSchema>;
@@ -7359,7 +7597,8 @@ export type MJAIModelPriceTypeEntityType = z.infer<typeof MJAIModelPriceTypeSche
 /**
  * zod schema definition for the entity MJ: AI Model Price Unit Types
  */
-export const MJAIModelPriceUnitTypeSchema = z.object({
+export const MJAIModelPriceUnitTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -7405,6 +7644,7 @@ export const MJAIModelPriceUnitTypeSchema = z.object({
         * * Field Name: UsageType
         * * Display Name: Usage Type
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJAIModelPriceUnitTypeEntityType = z.infer<typeof MJAIModelPriceUnitTypeSchema>;
@@ -7412,7 +7652,8 @@ export type MJAIModelPriceUnitTypeEntityType = z.infer<typeof MJAIModelPriceUnit
 /**
  * zod schema definition for the entity MJ: AI Model Types
  */
-export const MJAIModelTypeSchema = z.object({
+export const MJAIModelTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -7473,6 +7714,7 @@ export const MJAIModelTypeSchema = z.object({
         * * Field Name: DefaultOutputModality
         * * Display Name: Default Output Modality Name
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJAIModelTypeEntityType = z.infer<typeof MJAIModelTypeSchema>;
@@ -7480,7 +7722,8 @@ export type MJAIModelTypeEntityType = z.infer<typeof MJAIModelTypeSchema>;
 /**
  * zod schema definition for the entity MJ: AI Model Vendors
  */
-export const MJAIModelVendorSchema = z.object({
+export const MJAIModelVendorSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -7601,6 +7844,7 @@ export const MJAIModelVendorSchema = z.object({
         * * Field Name: Type
         * * Display Name: Type
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJAIModelVendorEntityType = z.infer<typeof MJAIModelVendorSchema>;
@@ -7608,7 +7852,8 @@ export type MJAIModelVendorEntityType = z.infer<typeof MJAIModelVendorSchema>;
 /**
  * zod schema definition for the entity MJ: AI Models
  */
-export const MJAIModelSchema = z.object({
+export const MJAIModelSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -7729,6 +7974,7 @@ export const MJAIModelSchema = z.object({
         * * Field Name: SupportsEffortLevel
         * * Display Name: Supports Effort Level
         * * SQL Data Type: bit`),
+  });
 });
 
 export type MJAIModelEntityType = z.infer<typeof MJAIModelSchema>;
@@ -7736,7 +7982,8 @@ export type MJAIModelEntityType = z.infer<typeof MJAIModelSchema>;
 /**
  * zod schema definition for the entity MJ: AI Persona Vendors
  */
-export const MJAIPersonaVendorSchema = z.object({
+export const MJAIPersonaVendorSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -7808,6 +8055,7 @@ export const MJAIPersonaVendorSchema = z.object({
         * * Field Name: Modality
         * * Display Name: Modality Name
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJAIPersonaVendorEntityType = z.infer<typeof MJAIPersonaVendorSchema>;
@@ -7815,7 +8063,8 @@ export type MJAIPersonaVendorEntityType = z.infer<typeof MJAIPersonaVendorSchema
 /**
  * zod schema definition for the entity MJ: AI Personas
  */
-export const MJAIPersonaSchema = z.object({
+export const MJAIPersonaSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -7909,6 +8158,7 @@ export const MJAIPersonaSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJAIPersonaEntityType = z.infer<typeof MJAIPersonaSchema>;
@@ -7916,7 +8166,8 @@ export type MJAIPersonaEntityType = z.infer<typeof MJAIPersonaSchema>;
 /**
  * zod schema definition for the entity MJ: AI Prompt Categories
  */
-export const MJAIPromptCategorySchema = z.object({
+export const MJAIPromptCategorySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -7970,6 +8221,7 @@ export const MJAIPromptCategorySchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJAIPromptCategoryEntityType = z.infer<typeof MJAIPromptCategorySchema>;
@@ -7977,7 +8229,8 @@ export type MJAIPromptCategoryEntityType = z.infer<typeof MJAIPromptCategorySche
 /**
  * zod schema definition for the entity MJ: AI Prompt Models
  */
-export const MJAIPromptModelSchema = z.object({
+export const MJAIPromptModelSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -8095,6 +8348,7 @@ export const MJAIPromptModelSchema = z.object({
         * * Field Name: Configuration
         * * Display Name: Configuration
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAIPromptModelEntityType = z.infer<typeof MJAIPromptModelSchema>;
@@ -8102,7 +8356,8 @@ export type MJAIPromptModelEntityType = z.infer<typeof MJAIPromptModelSchema>;
 /**
  * zod schema definition for the entity MJ: AI Prompt Run Medias
  */
-export const MJAIPromptRunMediaSchema = z.object({
+export const MJAIPromptRunMediaSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -8191,6 +8446,7 @@ export const MJAIPromptRunMediaSchema = z.object({
         * * Field Name: File
         * * Display Name: File
         * * SQL Data Type: nvarchar(500)`),
+  });
 });
 
 export type MJAIPromptRunMediaEntityType = z.infer<typeof MJAIPromptRunMediaSchema>;
@@ -8198,7 +8454,8 @@ export type MJAIPromptRunMediaEntityType = z.infer<typeof MJAIPromptRunMediaSche
 /**
  * zod schema definition for the entity MJ: AI Prompt Runs
  */
-export const MJAIPromptRunSchema = z.object({
+export const MJAIPromptRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -8783,6 +9040,7 @@ export const MJAIPromptRunSchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJAIPromptRunEntityType = z.infer<typeof MJAIPromptRunSchema>;
@@ -8790,7 +9048,8 @@ export type MJAIPromptRunEntityType = z.infer<typeof MJAIPromptRunSchema>;
 /**
  * zod schema definition for the entity MJ: AI Prompt Types
  */
-export const MJAIPromptTypeSchema = z.object({
+export const MJAIPromptTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -8814,6 +9073,7 @@ export const MJAIPromptTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJAIPromptTypeEntityType = z.infer<typeof MJAIPromptTypeSchema>;
@@ -8821,7 +9081,8 @@ export type MJAIPromptTypeEntityType = z.infer<typeof MJAIPromptTypeSchema>;
 /**
  * zod schema definition for the entity MJ: AI Prompts
  */
-export const MJAIPromptSchema = z.object({
+export const MJAIPromptSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -9253,6 +9514,7 @@ export const MJAIPromptSchema = z.object({
         * * Field Name: ResultSelectorPrompt
         * * Display Name: Result Selector Prompt Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAIPromptEntityType = z.infer<typeof MJAIPromptSchema>;
@@ -9260,7 +9522,8 @@ export type MJAIPromptEntityType = z.infer<typeof MJAIPromptSchema>;
 /**
  * zod schema definition for the entity MJ: AI Remote Browser Providers
  */
-export const MJAIRemoteBrowserProviderSchema = z.object({
+export const MJAIRemoteBrowserProviderSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -9338,6 +9601,7 @@ export const MJAIRemoteBrowserProviderSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJAIRemoteBrowserProviderEntityType = z.infer<typeof MJAIRemoteBrowserProviderSchema>;
@@ -9345,7 +9609,8 @@ export type MJAIRemoteBrowserProviderEntityType = z.infer<typeof MJAIRemoteBrows
 /**
  * zod schema definition for the entity MJ: AI Result Cache
  */
-export const MJAIResultCacheSchema = z.object({
+export const MJAIResultCacheSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -9455,6 +9720,7 @@ export const MJAIResultCacheSchema = z.object({
         * * Field Name: PromptRun
         * * Display Name: Prompt Run
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAIResultCacheEntityType = z.infer<typeof MJAIResultCacheSchema>;
@@ -9462,7 +9728,8 @@ export type MJAIResultCacheEntityType = z.infer<typeof MJAIResultCacheSchema>;
 /**
  * zod schema definition for the entity MJ: AI Skill Actions
  */
-export const MJAISkillActionSchema = z.object({
+export const MJAISkillActionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -9515,6 +9782,7 @@ export const MJAISkillActionSchema = z.object({
         * * Field Name: Action
         * * Display Name: Action
         * * SQL Data Type: nvarchar(425)`),
+  });
 });
 
 export type MJAISkillActionEntityType = z.infer<typeof MJAISkillActionSchema>;
@@ -9522,7 +9790,8 @@ export type MJAISkillActionEntityType = z.infer<typeof MJAISkillActionSchema>;
 /**
  * zod schema definition for the entity MJ: AI Skill Permissions
  */
-export const MJAISkillPermissionSchema = z.object({
+export const MJAISkillPermissionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -9597,6 +9866,7 @@ export const MJAISkillPermissionSchema = z.object({
         * * Field Name: User
         * * Display Name: User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAISkillPermissionEntityType = z.infer<typeof MJAISkillPermissionSchema>;
@@ -9604,7 +9874,8 @@ export type MJAISkillPermissionEntityType = z.infer<typeof MJAISkillPermissionSc
 /**
  * zod schema definition for the entity MJ: AI Skill Search Scopes
  */
-export const MJAISkillSearchScopeSchema = z.object({
+export const MJAISkillSearchScopeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -9671,6 +9942,7 @@ export const MJAISkillSearchScopeSchema = z.object({
         * * Field Name: SearchScope
         * * Display Name: Search Scope
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJAISkillSearchScopeEntityType = z.infer<typeof MJAISkillSearchScopeSchema>;
@@ -9678,7 +9950,8 @@ export type MJAISkillSearchScopeEntityType = z.infer<typeof MJAISkillSearchScope
 /**
  * zod schema definition for the entity MJ: AI Skill Sub Agents
  */
-export const MJAISkillSubAgentSchema = z.object({
+export const MJAISkillSubAgentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -9714,6 +9987,7 @@ export const MJAISkillSubAgentSchema = z.object({
         * * Field Name: SubAgent
         * * Display Name: Sub-Agent
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAISkillSubAgentEntityType = z.infer<typeof MJAISkillSubAgentSchema>;
@@ -9721,7 +9995,8 @@ export type MJAISkillSubAgentEntityType = z.infer<typeof MJAISkillSubAgentSchema
 /**
  * zod schema definition for the entity MJ: AI Skills
  */
-export const MJAISkillSchema = z.object({
+export const MJAISkillSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -9847,6 +10122,7 @@ export const MJAISkillSchema = z.object({
         * * Field Name: OriginProposal
         * * Display Name: Origin Proposal
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAISkillEntityType = z.infer<typeof MJAISkillSchema>;
@@ -9854,7 +10130,8 @@ export type MJAISkillEntityType = z.infer<typeof MJAISkillSchema>;
 /**
  * zod schema definition for the entity MJ: AI Usage Types
  */
-export const MJAIUsageTypeSchema = z.object({
+export const MJAIUsageTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -9880,6 +10157,7 @@ export const MJAIUsageTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJAIUsageTypeEntityType = z.infer<typeof MJAIUsageTypeSchema>;
@@ -9887,7 +10165,8 @@ export type MJAIUsageTypeEntityType = z.infer<typeof MJAIUsageTypeSchema>;
 /**
  * zod schema definition for the entity MJ: AI Vendor Type Definitions
  */
-export const MJAIVendorTypeDefinitionSchema = z.object({
+export const MJAIVendorTypeDefinitionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -9912,6 +10191,7 @@ export const MJAIVendorTypeDefinitionSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJAIVendorTypeDefinitionEntityType = z.infer<typeof MJAIVendorTypeDefinitionSchema>;
@@ -9919,7 +10199,8 @@ export type MJAIVendorTypeDefinitionEntityType = z.infer<typeof MJAIVendorTypeDe
 /**
  * zod schema definition for the entity MJ: AI Vendor Types
  */
-export const MJAIVendorTypeSchema = z.object({
+export const MJAIVendorTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -9971,6 +10252,7 @@ export const MJAIVendorTypeSchema = z.object({
         * * Field Name: Type
         * * Display Name: Type
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJAIVendorTypeEntityType = z.infer<typeof MJAIVendorTypeSchema>;
@@ -9978,7 +10260,8 @@ export type MJAIVendorTypeEntityType = z.infer<typeof MJAIVendorTypeSchema>;
 /**
  * zod schema definition for the entity MJ: AI Vendors
  */
-export const MJAIVendorSchema = z.object({
+export const MJAIVendorSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -10020,6 +10303,7 @@ export const MJAIVendorSchema = z.object({
         * * Field Name: CredentialType
         * * Display Name: Credential Type
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAIVendorEntityType = z.infer<typeof MJAIVendorSchema>;
@@ -10027,7 +10311,8 @@ export type MJAIVendorEntityType = z.infer<typeof MJAIVendorSchema>;
 /**
  * zod schema definition for the entity MJ: API Application Scopes
  */
-export const MJAPIApplicationScopeSchema = z.object({
+export const MJAPIApplicationScopeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -10100,6 +10385,7 @@ export const MJAPIApplicationScopeSchema = z.object({
         * * Field Name: RowFilter
         * * Display Name: Row Filter
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAPIApplicationScopeEntityType = z.infer<typeof MJAPIApplicationScopeSchema>;
@@ -10107,7 +10393,8 @@ export type MJAPIApplicationScopeEntityType = z.infer<typeof MJAPIApplicationSco
 /**
  * zod schema definition for the entity MJ: API Applications
  */
-export const MJAPIApplicationSchema = z.object({
+export const MJAPIApplicationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -10139,6 +10426,7 @@ export const MJAPIApplicationSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJAPIApplicationEntityType = z.infer<typeof MJAPIApplicationSchema>;
@@ -10146,7 +10434,8 @@ export type MJAPIApplicationEntityType = z.infer<typeof MJAPIApplicationSchema>;
 /**
  * zod schema definition for the entity MJ: API Key Applications
  */
-export const MJAPIKeyApplicationSchema = z.object({
+export const MJAPIKeyApplicationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -10182,6 +10471,7 @@ export const MJAPIKeyApplicationSchema = z.object({
         * * Field Name: Application
         * * Display Name: Application Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAPIKeyApplicationEntityType = z.infer<typeof MJAPIKeyApplicationSchema>;
@@ -10189,7 +10479,8 @@ export type MJAPIKeyApplicationEntityType = z.infer<typeof MJAPIKeyApplicationSc
 /**
  * zod schema definition for the entity MJ: API Key Scopes
  */
-export const MJAPIKeyScopeSchema = z.object({
+export const MJAPIKeyScopeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -10260,6 +10551,7 @@ export const MJAPIKeyScopeSchema = z.object({
         * * Field Name: RowFilter
         * * Display Name: Row Filter
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAPIKeyScopeEntityType = z.infer<typeof MJAPIKeyScopeSchema>;
@@ -10267,7 +10559,8 @@ export type MJAPIKeyScopeEntityType = z.infer<typeof MJAPIKeyScopeSchema>;
 /**
  * zod schema definition for the entity MJ: API Key Usage Logs
  */
-export const MJAPIKeyUsageLogSchema = z.object({
+export const MJAPIKeyUsageLogSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -10363,6 +10656,7 @@ export const MJAPIKeyUsageLogSchema = z.object({
         * * Field Name: Application
         * * Display Name: Application
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAPIKeyUsageLogEntityType = z.infer<typeof MJAPIKeyUsageLogSchema>;
@@ -10370,7 +10664,8 @@ export type MJAPIKeyUsageLogEntityType = z.infer<typeof MJAPIKeyUsageLogSchema>;
 /**
  * zod schema definition for the entity MJ: API Keys
  */
-export const MJAPIKeySchema = z.object({
+export const MJAPIKeySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -10444,6 +10739,7 @@ export const MJAPIKeySchema = z.object({
         * * Field Name: CreatedByUser
         * * Display Name: Created By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAPIKeyEntityType = z.infer<typeof MJAPIKeySchema>;
@@ -10451,7 +10747,8 @@ export type MJAPIKeyEntityType = z.infer<typeof MJAPIKeySchema>;
 /**
  * zod schema definition for the entity MJ: API Scopes
  */
-export const MJAPIScopeSchema = z.object({
+export const MJAPIScopeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -10533,6 +10830,7 @@ export const MJAPIScopeSchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJAPIScopeEntityType = z.infer<typeof MJAPIScopeSchema>;
@@ -10540,7 +10838,8 @@ export type MJAPIScopeEntityType = z.infer<typeof MJAPIScopeSchema>;
 /**
  * zod schema definition for the entity MJ: Access Control Rules
  */
-export const MJAccessControlRuleSchema = z.object({
+export const MJAccessControlRuleSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -10629,6 +10928,7 @@ export const MJAccessControlRuleSchema = z.object({
         * * Field Name: GrantedByUser
         * * Display Name: Granted By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAccessControlRuleEntityType = z.infer<typeof MJAccessControlRuleSchema>;
@@ -10636,7 +10936,8 @@ export type MJAccessControlRuleEntityType = z.infer<typeof MJAccessControlRuleSc
 /**
  * zod schema definition for the entity MJ: Action Authorizations
  */
-export const MJActionAuthorizationSchema = z.object({
+export const MJActionAuthorizationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -10674,6 +10975,7 @@ export const MJActionAuthorizationSchema = z.object({
         * * Field Name: Authorization
         * * Display Name: Authorization
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJActionAuthorizationEntityType = z.infer<typeof MJActionAuthorizationSchema>;
@@ -10681,7 +10983,8 @@ export type MJActionAuthorizationEntityType = z.infer<typeof MJActionAuthorizati
 /**
  * zod schema definition for the entity MJ: Action Categories
  */
-export const MJActionCategorySchema = z.object({
+export const MJActionCategorySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -10747,6 +11050,7 @@ export const MJActionCategorySchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJActionCategoryEntityType = z.infer<typeof MJActionCategorySchema>;
@@ -10754,7 +11058,8 @@ export type MJActionCategoryEntityType = z.infer<typeof MJActionCategorySchema>;
 /**
  * zod schema definition for the entity MJ: Action Context Types
  */
-export const MJActionContextTypeSchema = z.object({
+export const MJActionContextTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -10780,6 +11085,7 @@ export const MJActionContextTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJActionContextTypeEntityType = z.infer<typeof MJActionContextTypeSchema>;
@@ -10787,7 +11093,8 @@ export type MJActionContextTypeEntityType = z.infer<typeof MJActionContextTypeSc
 /**
  * zod schema definition for the entity MJ: Action Contexts
  */
-export const MJActionContextSchema = z.object({
+export const MJActionContextSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -10832,6 +11139,7 @@ export const MJActionContextSchema = z.object({
         * * Field Name: ContextType
         * * Display Name: Context Type
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJActionContextEntityType = z.infer<typeof MJActionContextSchema>;
@@ -10839,7 +11147,8 @@ export type MJActionContextEntityType = z.infer<typeof MJActionContextSchema>;
 /**
  * zod schema definition for the entity MJ: Action Execution Logs
  */
-export const MJActionExecutionLogSchema = z.object({
+export const MJActionExecutionLogSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -10940,6 +11249,7 @@ export const MJActionExecutionLogSchema = z.object({
         * * Field Name: TargetEntity
         * * Display Name: Target Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJActionExecutionLogEntityType = z.infer<typeof MJActionExecutionLogSchema>;
@@ -10947,7 +11257,8 @@ export type MJActionExecutionLogEntityType = z.infer<typeof MJActionExecutionLog
 /**
  * zod schema definition for the entity MJ: Action Filters
  */
-export const MJActionFilterSchema = z.object({
+export const MJActionFilterSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -10983,6 +11294,7 @@ export const MJActionFilterSchema = z.object({
         * * Display Name: __mj _Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJActionFilterEntityType = z.infer<typeof MJActionFilterSchema>;
@@ -10990,7 +11302,8 @@ export type MJActionFilterEntityType = z.infer<typeof MJActionFilterSchema>;
 /**
  * zod schema definition for the entity MJ: Action Libraries
  */
-export const MJActionLibrarySchema = z.object({
+export const MJActionLibrarySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -11029,6 +11342,7 @@ export const MJActionLibrarySchema = z.object({
         * * Field Name: Library
         * * Display Name: Library
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJActionLibraryEntityType = z.infer<typeof MJActionLibrarySchema>;
@@ -11036,7 +11350,8 @@ export type MJActionLibraryEntityType = z.infer<typeof MJActionLibrarySchema>;
 /**
  * zod schema definition for the entity MJ: Action Params
  */
-export const MJActionParamSchema = z.object({
+export const MJActionParamSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -11134,6 +11449,7 @@ export const MJActionParamSchema = z.object({
         * * Field Name: Action
         * * Display Name: Action
         * * SQL Data Type: nvarchar(425)`),
+  });
 });
 
 export type MJActionParamEntityType = z.infer<typeof MJActionParamSchema>;
@@ -11141,7 +11457,8 @@ export type MJActionParamEntityType = z.infer<typeof MJActionParamSchema>;
 /**
  * zod schema definition for the entity MJ: Action Result Codes
  */
-export const MJActionResultCodeSchema = z.object({
+export const MJActionResultCodeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -11182,6 +11499,7 @@ export const MJActionResultCodeSchema = z.object({
         * * Field Name: Action
         * * Display Name: Action
         * * SQL Data Type: nvarchar(425)`),
+  });
 });
 
 export type MJActionResultCodeEntityType = z.infer<typeof MJActionResultCodeSchema>;
@@ -11189,7 +11507,8 @@ export type MJActionResultCodeEntityType = z.infer<typeof MJActionResultCodeSche
 /**
  * zod schema definition for the entity MJ: Actions
  */
-export const MJActionSchema = z.object({
+export const MJActionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -11410,6 +11729,7 @@ export const MJActionSchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJActionEntityType = z.infer<typeof MJActionSchema>;
@@ -11417,7 +11737,8 @@ export type MJActionEntityType = z.infer<typeof MJActionSchema>;
 /**
  * zod schema definition for the entity MJ: Agent Channel Participants
  */
-export const MJAgentChannelParticipantSchema = z.object({
+export const MJAgentChannelParticipantSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -11489,6 +11810,7 @@ export const MJAgentChannelParticipantSchema = z.object({
         * * Field Name: LastSeenDetail
         * * Display Name: Last Seen Detail
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJAgentChannelParticipantEntityType = z.infer<typeof MJAgentChannelParticipantSchema>;
@@ -11496,7 +11818,8 @@ export type MJAgentChannelParticipantEntityType = z.infer<typeof MJAgentChannelP
 /**
  * zod schema definition for the entity MJ: Agent Channels
  */
-export const MJAgentChannelSchema = z.object({
+export const MJAgentChannelSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -11697,6 +12020,11 @@ export const MJAgentChannelSchema = z.object({
         * * Display Name: Parent ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Conversations (vwConversations.ID)`),
+    LinkedRecordUUID: z.string().nullable().describe(`
+        * * Field Name: LinkedRecordUUID
+        * * Display Name: Linked Record UUID
+        * * SQL Data Type: uniqueidentifier`),
+  });
 });
 
 export type MJAgentChannelEntityType = z.infer<typeof MJAgentChannelSchema>;
@@ -11704,7 +12032,8 @@ export type MJAgentChannelEntityType = z.infer<typeof MJAgentChannelSchema>;
 /**
  * zod schema definition for the entity MJ: Agent Decision Logs
  */
-export const MJAgentDecisionLogSchema = z.object({
+export const MJAgentDecisionLogSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -11812,6 +12141,7 @@ export const MJAgentDecisionLogSchema = z.object({
         * * Field Name: PromptRun
         * * Display Name: Prompt Run Text
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAgentDecisionLogEntityType = z.infer<typeof MJAgentDecisionLogSchema>;
@@ -11819,7 +12149,8 @@ export type MJAgentDecisionLogEntityType = z.infer<typeof MJAgentDecisionLogSche
 /**
  * zod schema definition for the entity MJ: Application Entities
  */
-export const MJApplicationEntitySchema = z.object({
+export const MJApplicationEntitySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * SQL Data Type: uniqueidentifier
@@ -11876,6 +12207,7 @@ export const MJApplicationEntitySchema = z.object({
         * * Field Name: EntityBaseTableCodeName
         * * Display Name: Entity Base Table Code Name
         * * SQL Data Type: nvarchar(MAX)`),
+  });
 });
 
 export type MJApplicationEntityEntityType = z.infer<typeof MJApplicationEntitySchema>;
@@ -11883,7 +12215,8 @@ export type MJApplicationEntityEntityType = z.infer<typeof MJApplicationEntitySc
 /**
  * zod schema definition for the entity MJ: Application Roles
  */
-export const MJApplicationRoleSchema = z.object({
+export const MJApplicationRoleSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -11931,6 +12264,7 @@ export const MJApplicationRoleSchema = z.object({
         * * Field Name: Role
         * * Display Name: Role Name
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJApplicationRoleEntityType = z.infer<typeof MJApplicationRoleSchema>;
@@ -11938,7 +12272,8 @@ export type MJApplicationRoleEntityType = z.infer<typeof MJApplicationRoleSchema
 /**
  * zod schema definition for the entity MJ: Application Settings
  */
-export const MJApplicationSettingSchema = z.object({
+export const MJApplicationSettingSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -11977,6 +12312,7 @@ export const MJApplicationSettingSchema = z.object({
         * * Field Name: Application
         * * Display Name: Application
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJApplicationSettingEntityType = z.infer<typeof MJApplicationSettingSchema>;
@@ -11984,7 +12320,8 @@ export type MJApplicationSettingEntityType = z.infer<typeof MJApplicationSetting
 /**
  * zod schema definition for the entity MJ: Applications
  */
-export const MJApplicationSchema = z.object({
+export const MJApplicationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -12101,6 +12438,7 @@ export const MJApplicationSchema = z.object({
         * * SQL Data Type: nvarchar(MAX)
         * * JSON Type: MJApplicationEntity_IAgentSettings
         * * Description: App-scoped agent configuration JSON (shape = IAgentSettings). Declares the default/lead agent, relevant agents available to conversational and realtime co-agents, app-scoped client tool references, and realtime persona/disclosure overrides that layer into the agent config cascade. Null = no app-level agent config.`),
+  });
 });
 
 export type MJApplicationEntityType = z.infer<typeof MJApplicationSchema>;
@@ -12108,7 +12446,8 @@ export type MJApplicationEntityType = z.infer<typeof MJApplicationSchema>;
 /**
  * zod schema definition for the entity MJ: Archive Configuration Entities
  */
-export const MJArchiveConfigurationEntitySchema = z.object({
+export const MJArchiveConfigurationEntitySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -12202,6 +12541,7 @@ export const MJArchiveConfigurationEntitySchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJArchiveConfigurationEntityEntityType = z.infer<typeof MJArchiveConfigurationEntitySchema>;
@@ -12209,7 +12549,8 @@ export type MJArchiveConfigurationEntityEntityType = z.infer<typeof MJArchiveCon
 /**
  * zod schema definition for the entity MJ: Archive Configurations
  */
-export const MJArchiveConfigurationSchema = z.object({
+export const MJArchiveConfigurationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -12327,6 +12668,7 @@ export const MJArchiveConfigurationSchema = z.object({
         * * Field Name: CreatedByUser
         * * Display Name: Created By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJArchiveConfigurationEntityType = z.infer<typeof MJArchiveConfigurationSchema>;
@@ -12334,7 +12676,8 @@ export type MJArchiveConfigurationEntityType = z.infer<typeof MJArchiveConfigura
 /**
  * zod schema definition for the entity MJ: Archive Run Details
  */
-export const MJArchiveRunDetailSchema = z.object({
+export const MJArchiveRunDetailSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -12417,6 +12760,7 @@ export const MJArchiveRunDetailSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJArchiveRunDetailEntityType = z.infer<typeof MJArchiveRunDetailSchema>;
@@ -12424,7 +12768,8 @@ export type MJArchiveRunDetailEntityType = z.infer<typeof MJArchiveRunDetailSche
 /**
  * zod schema definition for the entity MJ: Archive Runs
  */
-export const MJArchiveRunSchema = z.object({
+export const MJArchiveRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -12529,6 +12874,7 @@ export const MJArchiveRunSchema = z.object({
         * * Field Name: User
         * * Display Name: User Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJArchiveRunEntityType = z.infer<typeof MJArchiveRunSchema>;
@@ -12536,7 +12882,8 @@ export type MJArchiveRunEntityType = z.infer<typeof MJArchiveRunSchema>;
 /**
  * zod schema definition for the entity MJ: Artifact Guest Share Links
  */
-export const MJArtifactGuestShareLinkSchema = z.object({
+export const MJArtifactGuestShareLinkSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -12594,6 +12941,7 @@ export const MJArtifactGuestShareLinkSchema = z.object({
         * * Field Name: CreatedByUser
         * * Display Name: Created By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJArtifactGuestShareLinkEntityType = z.infer<typeof MJArtifactGuestShareLinkSchema>;
@@ -12601,7 +12949,8 @@ export type MJArtifactGuestShareLinkEntityType = z.infer<typeof MJArtifactGuestS
 /**
  * zod schema definition for the entity MJ: Artifact Permissions
  */
-export const MJArtifactPermissionSchema = z.object({
+export const MJArtifactPermissionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -12669,6 +13018,7 @@ export const MJArtifactPermissionSchema = z.object({
         * * Field Name: SharedByUser
         * * Display Name: Shared By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJArtifactPermissionEntityType = z.infer<typeof MJArtifactPermissionSchema>;
@@ -12676,7 +13026,8 @@ export type MJArtifactPermissionEntityType = z.infer<typeof MJArtifactPermission
 /**
  * zod schema definition for the entity MJ: Artifact Types
  */
-export const MJArtifactTypeSchema = z.object({
+export const MJArtifactTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -12800,6 +13151,7 @@ export const MJArtifactTypeSchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJArtifactTypeEntityType = z.infer<typeof MJArtifactTypeSchema>;
@@ -12807,7 +13159,8 @@ export type MJArtifactTypeEntityType = z.infer<typeof MJArtifactTypeSchema>;
 /**
  * zod schema definition for the entity MJ: Artifact Uses
  */
-export const MJArtifactUseSchema = z.object({
+export const MJArtifactUseSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -12860,6 +13213,7 @@ export const MJArtifactUseSchema = z.object({
         * * Field Name: User
         * * Display Name: User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJArtifactUseEntityType = z.infer<typeof MJArtifactUseSchema>;
@@ -12867,7 +13221,8 @@ export type MJArtifactUseEntityType = z.infer<typeof MJArtifactUseSchema>;
 /**
  * zod schema definition for the entity MJ: Artifact Version Attributes
  */
-export const MJArtifactVersionAttributeSchema = z.object({
+export const MJArtifactVersionAttributeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -12919,6 +13274,7 @@ export const MJArtifactVersionAttributeSchema = z.object({
         * * Field Name: ArtifactVersion
         * * Display Name: Artifact Version
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJArtifactVersionAttributeEntityType = z.infer<typeof MJArtifactVersionAttributeSchema>;
@@ -12926,7 +13282,8 @@ export type MJArtifactVersionAttributeEntityType = z.infer<typeof MJArtifactVers
 /**
  * zod schema definition for the entity MJ: Artifact Versions
  */
-export const MJArtifactVersionSchema = z.object({
+export const MJArtifactVersionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -13037,6 +13394,7 @@ export const MJArtifactVersionSchema = z.object({
         * * Field Name: File
         * * Display Name: File
         * * SQL Data Type: nvarchar(500)`),
+  });
 });
 
 export type MJArtifactVersionEntityType = z.infer<typeof MJArtifactVersionSchema>;
@@ -13044,7 +13402,8 @@ export type MJArtifactVersionEntityType = z.infer<typeof MJArtifactVersionSchema
 /**
  * zod schema definition for the entity MJ: Artifact Working States
  */
-export const MJArtifactWorkingStateSchema = z.object({
+export const MJArtifactWorkingStateSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -13085,6 +13444,7 @@ export const MJArtifactWorkingStateSchema = z.object({
         * * Field Name: LastModifiedByUser
         * * Display Name: Last Modified By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJArtifactWorkingStateEntityType = z.infer<typeof MJArtifactWorkingStateSchema>;
@@ -13092,7 +13452,8 @@ export type MJArtifactWorkingStateEntityType = z.infer<typeof MJArtifactWorkingS
 /**
  * zod schema definition for the entity MJ: Artifacts
  */
-export const MJArtifactSchema = z.object({
+export const MJArtifactSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -13160,6 +13521,11 @@ export const MJArtifactSchema = z.object({
         * * Display Name: Delegate Record ID
         * * SQL Data Type: nvarchar(700)
         * * Description: Primary key or composite key string of the record in DelegateEntityID that governs permissions for this artifact. When NULL (along with DelegateEntityID), permissions are evaluated strictly from MJ: Artifact Permissions and artifact ownership.`),
+    DelegateRecordUUID: z.string().nullable().describe(`
+        * * Field Name: DelegateRecordUUID
+        * * Display Name: Delegate Record UUID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: Persisted canonical UUID parsed from DelegateRecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant and containment closure joins.`),
     Environment: z.string().nullable().describe(`
         * * Field Name: Environment
         * * Display Name: Environment
@@ -13176,6 +13542,7 @@ export const MJArtifactSchema = z.object({
         * * Field Name: DelegateEntity
         * * Display Name: Delegate Entity Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJArtifactEntityType = z.infer<typeof MJArtifactSchema>;
@@ -13183,7 +13550,8 @@ export type MJArtifactEntityType = z.infer<typeof MJArtifactSchema>;
 /**
  * zod schema definition for the entity MJ: Audit Log Types
  */
-export const MJAuditLogTypeSchema = z.object({
+export const MJAuditLogTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -13245,6 +13613,7 @@ export const MJAuditLogTypeSchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJAuditLogTypeEntityType = z.infer<typeof MJAuditLogTypeSchema>;
@@ -13252,7 +13621,8 @@ export type MJAuditLogTypeEntityType = z.infer<typeof MJAuditLogTypeSchema>;
 /**
  * zod schema definition for the entity MJ: Audit Logs
  */
-export const MJAuditLogSchema = z.object({
+export const MJAuditLogSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -13327,6 +13697,7 @@ export const MJAuditLogSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJAuditLogEntityType = z.infer<typeof MJAuditLogSchema>;
@@ -13334,7 +13705,8 @@ export type MJAuditLogEntityType = z.infer<typeof MJAuditLogSchema>;
 /**
  * zod schema definition for the entity MJ: Authentication Providers
  */
-export const MJAuthenticationProviderSchema = z.object({
+export const MJAuthenticationProviderSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -13452,6 +13824,7 @@ export const MJAuthenticationProviderSchema = z.object({
         * * Field Name: Credential
         * * Display Name: Credential
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJAuthenticationProviderEntityType = z.infer<typeof MJAuthenticationProviderSchema>;
@@ -13459,7 +13832,8 @@ export type MJAuthenticationProviderEntityType = z.infer<typeof MJAuthentication
 /**
  * zod schema definition for the entity MJ: Authorization Roles
  */
-export const MJAuthorizationRoleSchema = z.object({
+export const MJAuthorizationRoleSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -13503,6 +13877,7 @@ export const MJAuthorizationRoleSchema = z.object({
         * * Field Name: Role
         * * Display Name: Role
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJAuthorizationRoleEntityType = z.infer<typeof MJAuthorizationRoleSchema>;
@@ -13510,7 +13885,8 @@ export type MJAuthorizationRoleEntityType = z.infer<typeof MJAuthorizationRoleSc
 /**
  * zod schema definition for the entity MJ: Authorizations
  */
-export const MJAuthorizationSchema = z.object({
+export const MJAuthorizationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -13575,6 +13951,7 @@ export const MJAuthorizationSchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJAuthorizationEntityType = z.infer<typeof MJAuthorizationSchema>;
@@ -13582,7 +13959,8 @@ export type MJAuthorizationEntityType = z.infer<typeof MJAuthorizationSchema>;
 /**
  * zod schema definition for the entity MJ: Brand Kit Assets
  */
-export const MJBrandKitAssetSchema = z.object({
+export const MJBrandKitAssetSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -13659,6 +14037,12 @@ export const MJBrandKitAssetSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJBrandKitAssetEntity_IBrandKitAssetConfiguration
+        * * Description: JSON (IBrandKitAssetConfiguration): focal point, alt text, color-scheme affinity, responsive variants, and extensible asset settings.`),
     BrandKit: z.string().nullable().describe(`
         * * Field Name: BrandKit
         * * Display Name: Brand Kit
@@ -13667,14 +14051,100 @@ export const MJBrandKitAssetSchema = z.object({
         * * Field Name: File
         * * Display Name: File
         * * SQL Data Type: nvarchar(500)`),
+  });
 });
 
 export type MJBrandKitAssetEntityType = z.infer<typeof MJBrandKitAssetSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Brand Kit Versions
+ */
+export const MJBrandKitVersionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    BrandKitID: z.string().describe(`
+        * * Field Name: BrandKitID
+        * * Display Name: Brand Kit ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Brand Kits (vwBrandKits.ID)
+        * * Description: The brand kit this version belongs to.`),
+    VersionNumber: z.number().describe(`
+        * * Field Name: VersionNumber
+        * * Display Name: Version Number
+        * * SQL Data Type: int
+        * * Description: Monotonically increasing version number within the brand kit, starting at 1.`),
+    Status: z.union([z.literal('Archived'), z.literal('Draft'), z.literal('Published'), z.literal('Superseded')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Draft
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Archived
+    *   * Draft
+    *   * Published
+    *   * Superseded
+        * * Description: Draft (editable), Published (current immutable release), Superseded (replaced by a newer published version), or Archived.`),
+    Configuration: z.any().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJBrandKitVersionEntity_IBrandKitConfiguration
+        * * Description: JSON (IBrandKitConfiguration): Style, TTSVoice, EditorialVoice (copywriting tone distinct from TTS Voice), GenerationPolicy, NeverInvent, CanonConceptRefs, and WebTokens.`),
+    AssetSnapshot: z.any().nullable().describe(`
+        * * Field Name: AssetSnapshot
+        * * Display Name: Asset Snapshot
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: Array<MJBrandKitVersionEntity_IBrandKitAssetSnapshotItem>
+        * * Description: Frozen JSON snapshot of BrandKitAsset entries (IDs, FileIDs, AssetTypes, and public URLs) captured at publish time.`),
+    ChangeSummary: z.string().nullable().describe(`
+        * * Field Name: ChangeSummary
+        * * Display Name: Change Summary
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Human-readable notes describing what changed in this version.`),
+    PublishedAt: z.date().nullable().describe(`
+        * * Field Name: PublishedAt
+        * * Display Name: Published At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when this version was published and locked against mutation.`),
+    PublishedByUserID: z.string().nullable().describe(`
+        * * Field Name: PublishedByUserID
+        * * Display Name: Published By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: User who published this version.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    BrandKit: z.string().nullable().describe(`
+        * * Field Name: BrandKit
+        * * Display Name: Brand Kit
+        * * SQL Data Type: nvarchar(255)`),
+    PublishedByUser: z.string().nullable().describe(`
+        * * Field Name: PublishedByUser
+        * * Display Name: Published By User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJBrandKitVersionEntityType = z.infer<typeof MJBrandKitVersionSchema>;
+
+/**
  * zod schema definition for the entity MJ: Brand Kits
  */
-export const MJBrandKitSchema = z.object({
+export const MJBrandKitSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -13746,18 +14216,129 @@ export const MJBrandKitSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    BrandID: z.string().nullable().describe(`
+        * * Field Name: BrandID
+        * * Display Name: Brand ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Brands (vwBrands.ID)
+        * * Description: Optional parent Brand owning this brand kit. Preserves CompanyID for backward compatibility.`),
+    CurrentPublishedVersionID: z.string().nullable().describe(`
+        * * Field Name: CurrentPublishedVersionID
+        * * Display Name: Current Published Version ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Brand Kit Versions (vwBrandKitVersions.ID)
+        * * Description: Pointer to the current published BrandKitVersion resolved by follow-latest surfaces.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJBrandKitEntity_IBrandKitExtraConfiguration
+        * * Description: JSON (IBrandKitExtraConfiguration): editorial voice, Canon concept references, web tokens, and extensible kit settings alongside legacy Style/Voice/GenerationPolicy/NeverInvent.`),
     Company: z.string().nullable().describe(`
         * * Field Name: Company
         * * Display Name: Company
         * * SQL Data Type: nvarchar(50)`),
+    Brand: z.string().nullable().describe(`
+        * * Field Name: Brand
+        * * Display Name: Brand
+        * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJBrandKitEntityType = z.infer<typeof MJBrandKitSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Brands
+ */
+export const MJBrandSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Display name of the brand.`),
+    Slug: z.string().describe(`
+        * * Field Name: Slug
+        * * Display Name: Slug
+        * * SQL Data Type: nvarchar(120)
+        * * Description: URL-safe unique identifier for the brand.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Overview of the brand, its positioning, and intended audience.`),
+    ParentBrandID: z.string().nullable().describe(`
+        * * Field Name: ParentBrandID
+        * * Display Name: Parent Brand ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Brands (vwBrands.ID)
+        * * Description: Optional parent brand in a hierarchy (for example an organization owning an annual conference or chapter brand).`),
+    EntityID: z.string().nullable().describe(`
+        * * Field Name: EntityID
+        * * Display Name: Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Entity of the backing record (for example MJ: Companies or an organization entity). Paired with RecordID.`),
+    RecordID: z.string().nullable().describe(`
+        * * Field Name: RecordID
+        * * Display Name: Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the backing record in the entity named by EntityID.`),
+    WebsiteURL: z.string().nullable().describe(`
+        * * Field Name: WebsiteURL
+        * * Display Name: Website URL
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Primary public website URL for the brand.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJBrandEntity_IBrandConfiguration
+        * * Description: JSON (IBrandConfiguration): brand-level metadata, social handles, legal/disclosure defaults, and extensible settings.`),
+    Status: z.union([z.literal('Active'), z.literal('Archived'), z.literal('Inactive')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Archived
+    *   * Inactive
+        * * Description: Lifecycle status of the brand: Active, Inactive, or Archived.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    ParentBrand: z.string().nullable().describe(`
+        * * Field Name: ParentBrand
+        * * Display Name: Parent Brand
+        * * SQL Data Type: nvarchar(200)`),
+    Entity: z.string().nullable().describe(`
+        * * Field Name: Entity
+        * * Display Name: Entity
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJBrandEntityType = z.infer<typeof MJBrandSchema>;
+
+/**
  * zod schema definition for the entity MJ: Calendar Event Links
  */
-export const MJCalendarEventLinkSchema = z.object({
+export const MJCalendarEventLinkSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -13837,6 +14418,7 @@ export const MJCalendarEventLinkSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJCalendarEventLinkEntityType = z.infer<typeof MJCalendarEventLinkSchema>;
@@ -13844,7 +14426,8 @@ export type MJCalendarEventLinkEntityType = z.infer<typeof MJCalendarEventLinkSc
 /**
  * zod schema definition for the entity MJ: Calendar Sync States
  */
-export const MJCalendarSyncStateSchema = z.object({
+export const MJCalendarSyncStateSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -13889,6 +14472,7 @@ export const MJCalendarSyncStateSchema = z.object({
         * * Field Name: CommunicationProvider
         * * Display Name: Communication Provider
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJCalendarSyncStateEntityType = z.infer<typeof MJCalendarSyncStateSchema>;
@@ -13896,7 +14480,8 @@ export type MJCalendarSyncStateEntityType = z.infer<typeof MJCalendarSyncStateSc
 /**
  * zod schema definition for the entity MJ: Cluster Analysis
  */
-export const MJClusterAnalysisSchema = z.object({
+export const MJClusterAnalysisSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -13984,6 +14569,7 @@ export const MJClusterAnalysisSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJClusterAnalysisEntityType = z.infer<typeof MJClusterAnalysisSchema>;
@@ -13991,7 +14577,8 @@ export type MJClusterAnalysisEntityType = z.infer<typeof MJClusterAnalysisSchema
 /**
  * zod schema definition for the entity MJ: Cluster Analysis Clusters
  */
-export const MJClusterAnalysisClusterSchema = z.object({
+export const MJClusterAnalysisClusterSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -14044,6 +14631,7 @@ export const MJClusterAnalysisClusterSchema = z.object({
         * * Field Name: ClusterAnalysis
         * * Display Name: Cluster Analysis
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJClusterAnalysisClusterEntityType = z.infer<typeof MJClusterAnalysisClusterSchema>;
@@ -14051,7 +14639,8 @@ export type MJClusterAnalysisClusterEntityType = z.infer<typeof MJClusterAnalysi
 /**
  * zod schema definition for the entity MJ: Collection Artifacts
  */
-export const MJCollectionArtifactSchema = z.object({
+export const MJCollectionArtifactSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -14095,6 +14684,11 @@ export const MJCollectionArtifactSchema = z.object({
         * * SQL Data Type: bit
         * * Default Value: 0
         * * Description: Eager-load hint for a realtime media kit: when 1, the agent is told to show / the client to prefetch this item at session start rather than waiting until it is contextually relevant. Default 0 (lazy — surfaced only when the agent chooses).`),
+    ArtifactID: z.string().nullable().describe(`
+        * * Field Name: ArtifactID
+        * * Display Name: Artifact ID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: Denormalized parent Artifact.ID synchronized from ArtifactVersion.ArtifactID by database triggers to eliminate two-hop joins in Native RLS predicates on Artifact.`),
     Collection: z.string().nullable().describe(`
         * * Field Name: Collection
         * * Display Name: Collection Name
@@ -14103,6 +14697,7 @@ export const MJCollectionArtifactSchema = z.object({
         * * Field Name: ArtifactVersion
         * * Display Name: Artifact Version Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJCollectionArtifactEntityType = z.infer<typeof MJCollectionArtifactSchema>;
@@ -14110,7 +14705,8 @@ export type MJCollectionArtifactEntityType = z.infer<typeof MJCollectionArtifact
 /**
  * zod schema definition for the entity MJ: Collection Permissions
  */
-export const MJCollectionPermissionSchema = z.object({
+export const MJCollectionPermissionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -14178,6 +14774,7 @@ export const MJCollectionPermissionSchema = z.object({
         * * Field Name: SharedByUser
         * * Display Name: Shared By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJCollectionPermissionEntityType = z.infer<typeof MJCollectionPermissionSchema>;
@@ -14185,7 +14782,8 @@ export type MJCollectionPermissionEntityType = z.infer<typeof MJCollectionPermis
 /**
  * zod schema definition for the entity MJ: Collections
  */
-export const MJCollectionSchema = z.object({
+export const MJCollectionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -14275,6 +14873,7 @@ export const MJCollectionSchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJCollectionEntityType = z.infer<typeof MJCollectionSchema>;
@@ -14282,7 +14881,8 @@ export type MJCollectionEntityType = z.infer<typeof MJCollectionSchema>;
 /**
  * zod schema definition for the entity MJ: Comment Types
  */
-export const MJCommentTypeSchema = z.object({
+export const MJCommentTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -14334,6 +14934,7 @@ export const MJCommentTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJCommentTypeEntityType = z.infer<typeof MJCommentTypeSchema>;
@@ -14341,7 +14942,8 @@ export type MJCommentTypeEntityType = z.infer<typeof MJCommentTypeSchema>;
 /**
  * zod schema definition for the entity MJ: Comments
  */
-export const MJCommentSchema = z.object({
+export const MJCommentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -14493,10 +15095,15 @@ export const MJCommentSchema = z.object({
         * * Display Name: Parent ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Conversations (vwConversations.ID)`),
+    LinkedRecordUUID: z.string().nullable().describe(`
+        * * Field Name: LinkedRecordUUID
+        * * Display Name: Linked Record UUID
+        * * SQL Data Type: uniqueidentifier`),
     CommentType: z.string().nullable().describe(`
         * * Field Name: CommentType
         * * Display Name: Comment Type Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJCommentEntityType = z.infer<typeof MJCommentSchema>;
@@ -14504,7 +15111,8 @@ export type MJCommentEntityType = z.infer<typeof MJCommentSchema>;
 /**
  * zod schema definition for the entity MJ: Communication Activities
  */
-export const MJCommunicationActivitySchema = z.object({
+export const MJCommunicationActivitySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -14636,6 +15244,7 @@ export const MJCommunicationActivitySchema = z.object({
         * * Field Name: CommunicationProvider
         * * Display Name: Communication Provider
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJCommunicationActivityEntityType = z.infer<typeof MJCommunicationActivitySchema>;
@@ -14643,7 +15252,8 @@ export type MJCommunicationActivityEntityType = z.infer<typeof MJCommunicationAc
 /**
  * zod schema definition for the entity MJ: Communication Base Message Types
  */
-export const MJCommunicationBaseMessageTypeSchema = z.object({
+export const MJCommunicationBaseMessageTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -14687,6 +15297,7 @@ export const MJCommunicationBaseMessageTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJCommunicationBaseMessageTypeEntityType = z.infer<typeof MJCommunicationBaseMessageTypeSchema>;
@@ -14694,7 +15305,8 @@ export type MJCommunicationBaseMessageTypeEntityType = z.infer<typeof MJCommunic
 /**
  * zod schema definition for the entity MJ: Communication Compliance Regime Jurisdictions
  */
-export const MJCommunicationComplianceRegimeJurisdictionSchema = z.object({
+export const MJCommunicationComplianceRegimeJurisdictionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -14730,6 +15342,7 @@ export const MJCommunicationComplianceRegimeJurisdictionSchema = z.object({
         * * Field Name: Jurisdiction
         * * Display Name: Jurisdiction
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJCommunicationComplianceRegimeJurisdictionEntityType = z.infer<typeof MJCommunicationComplianceRegimeJurisdictionSchema>;
@@ -14737,7 +15350,8 @@ export type MJCommunicationComplianceRegimeJurisdictionEntityType = z.infer<type
 /**
  * zod schema definition for the entity MJ: Communication Compliance Regime Rules
  */
-export const MJCommunicationComplianceRegimeRuleSchema = z.object({
+export const MJCommunicationComplianceRegimeRuleSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -14813,6 +15427,7 @@ export const MJCommunicationComplianceRegimeRuleSchema = z.object({
         * * Field Name: BaseMessageType
         * * Display Name: Base Message Type
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJCommunicationComplianceRegimeRuleEntityType = z.infer<typeof MJCommunicationComplianceRegimeRuleSchema>;
@@ -14820,7 +15435,8 @@ export type MJCommunicationComplianceRegimeRuleEntityType = z.infer<typeof MJCom
 /**
  * zod schema definition for the entity MJ: Communication Compliance Regimes
  */
-export const MJCommunicationComplianceRegimeSchema = z.object({
+export const MJCommunicationComplianceRegimeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -14878,6 +15494,7 @@ export const MJCommunicationComplianceRegimeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJCommunicationComplianceRegimeEntityType = z.infer<typeof MJCommunicationComplianceRegimeSchema>;
@@ -14885,7 +15502,8 @@ export type MJCommunicationComplianceRegimeEntityType = z.infer<typeof MJCommuni
 /**
  * zod schema definition for the entity MJ: Communication Compliance Rule Types
  */
-export const MJCommunicationComplianceRuleTypeSchema = z.object({
+export const MJCommunicationComplianceRuleTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -14931,6 +15549,7 @@ export const MJCommunicationComplianceRuleTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJCommunicationComplianceRuleTypeEntityType = z.infer<typeof MJCommunicationComplianceRuleTypeSchema>;
@@ -14938,7 +15557,8 @@ export type MJCommunicationComplianceRuleTypeEntityType = z.infer<typeof MJCommu
 /**
  * zod schema definition for the entity MJ: Communication Consent Audit Logs
  */
-export const MJCommunicationConsentAuditLogSchema = z.object({
+export const MJCommunicationConsentAuditLogSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -15040,6 +15660,7 @@ export const MJCommunicationConsentAuditLogSchema = z.object({
         * * Field Name: ChangedByUser
         * * Display Name: Changed By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJCommunicationConsentAuditLogEntityType = z.infer<typeof MJCommunicationConsentAuditLogSchema>;
@@ -15047,7 +15668,8 @@ export type MJCommunicationConsentAuditLogEntityType = z.infer<typeof MJCommunic
 /**
  * zod schema definition for the entity MJ: Communication Endpoint Principals
  */
-export const MJCommunicationEndpointPrincipalSchema = z.object({
+export const MJCommunicationEndpointPrincipalSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -15128,6 +15750,7 @@ export const MJCommunicationEndpointPrincipalSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJCommunicationEndpointPrincipalEntityType = z.infer<typeof MJCommunicationEndpointPrincipalSchema>;
@@ -15135,7 +15758,8 @@ export type MJCommunicationEndpointPrincipalEntityType = z.infer<typeof MJCommun
 /**
  * zod schema definition for the entity MJ: Communication Endpoints
  */
-export const MJCommunicationEndpointSchema = z.object({
+export const MJCommunicationEndpointSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -15212,10 +15836,57 @@ export const MJCommunicationEndpointSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    EndpointKind: z.union([z.literal('Agent'), z.literal('Human'), z.literal('Shared'), z.literal('Unknown')]).describe(`
+        * * Field Name: EndpointKind
+        * * Display Name: Endpoint Kind
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Human
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Agent
+    *   * Human
+    *   * Shared
+    *   * Unknown
+        * * Description: Whether this endpoint reaches a Human, an AI Agent, a Shared inbox, or Unknown.`),
+    AgentProtocol: z.union([z.literal('A2A'), z.literal('Email'), z.literal('MCP'), z.literal('Other'), z.literal('SMS'), z.literal('Webhook')]).nullable().describe(`
+        * * Field Name: AgentProtocol
+        * * Display Name: Agent Protocol
+        * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * A2A
+    *   * Email
+    *   * MCP
+    *   * Other
+    *   * SMS
+    *   * Webhook
+        * * Description: Protocol spoken by an Agent endpoint: Email, SMS, A2A, MCP, Webhook, or Other.`),
+    OwnerPrincipalEntityID: z.string().nullable().describe(`
+        * * Field Name: OwnerPrincipalEntityID
+        * * Display Name: Owner Principal Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Entity of the human or organization principal represented by an Agent endpoint (used to inherit owner opt-outs and bounces). Paired with OwnerPrincipalRecordID.`),
+    OwnerPrincipalRecordID: z.string().nullable().describe(`
+        * * Field Name: OwnerPrincipalRecordID
+        * * Display Name: Owner Principal Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the owning principal record in OwnerPrincipalEntityID.`),
+    AgentMetadataJSON: z.any().nullable().describe(`
+        * * Field Name: AgentMetadataJSON
+        * * Display Name: Agent Metadata JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJCommunicationEndpointEntity_ICommunicationAgentEndpointMetadata
+        * * Description: JSON agent capability metadata (agent card URL, supported schemas, authentication hints).`),
     BaseMessageType: z.string().nullable().describe(`
         * * Field Name: BaseMessageType
         * * Display Name: Base Message Type
         * * SQL Data Type: nvarchar(100)`),
+    OwnerPrincipalEntity: z.string().nullable().describe(`
+        * * Field Name: OwnerPrincipalEntity
+        * * Display Name: Owner Principal Entity
+        * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJCommunicationEndpointEntityType = z.infer<typeof MJCommunicationEndpointSchema>;
@@ -15223,7 +15894,8 @@ export type MJCommunicationEndpointEntityType = z.infer<typeof MJCommunicationEn
 /**
  * zod schema definition for the entity MJ: Communication Logs
  */
-export const MJCommunicationLogSchema = z.object({
+export const MJCommunicationLogSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -15409,6 +16081,7 @@ export const MJCommunicationLogSchema = z.object({
         * * Field Name: CommunicationPreference
         * * Display Name: Communication Preference
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJCommunicationLogEntityType = z.infer<typeof MJCommunicationLogSchema>;
@@ -15416,7 +16089,8 @@ export type MJCommunicationLogEntityType = z.infer<typeof MJCommunicationLogSche
 /**
  * zod schema definition for the entity MJ: Communication Preferences
  */
-export const MJCommunicationPreferenceSchema = z.object({
+export const MJCommunicationPreferenceSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -15510,6 +16184,7 @@ export const MJCommunicationPreferenceSchema = z.object({
         * * Field Name: BaseMessageType
         * * Display Name: Base Message Type
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJCommunicationPreferenceEntityType = z.infer<typeof MJCommunicationPreferenceSchema>;
@@ -15517,7 +16192,8 @@ export type MJCommunicationPreferenceEntityType = z.infer<typeof MJCommunication
 /**
  * zod schema definition for the entity MJ: Communication Principal Preferences
  */
-export const MJCommunicationPrincipalPreferenceSchema = z.object({
+export const MJCommunicationPrincipalPreferenceSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -15657,6 +16333,7 @@ export const MJCommunicationPrincipalPreferenceSchema = z.object({
         * * Field Name: ChangedByUser
         * * Display Name: Changed By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJCommunicationPrincipalPreferenceEntityType = z.infer<typeof MJCommunicationPrincipalPreferenceSchema>;
@@ -15664,7 +16341,8 @@ export type MJCommunicationPrincipalPreferenceEntityType = z.infer<typeof MJComm
 /**
  * zod schema definition for the entity MJ: Communication Principals
  */
-export const MJCommunicationPrincipalSchema = z.object({
+export const MJCommunicationPrincipalSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -15726,6 +16404,7 @@ export const MJCommunicationPrincipalSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJCommunicationPrincipalEntityType = z.infer<typeof MJCommunicationPrincipalSchema>;
@@ -15733,7 +16412,8 @@ export type MJCommunicationPrincipalEntityType = z.infer<typeof MJCommunicationP
 /**
  * zod schema definition for the entity MJ: Communication Provider Events
  */
-export const MJCommunicationProviderEventSchema = z.object({
+export const MJCommunicationProviderEventSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -15770,6 +16450,7 @@ export const MJCommunicationProviderEventSchema = z.object({
         * * Field Name: CommunicationProvider
         * * Display Name: Communication Provider
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJCommunicationProviderEventEntityType = z.infer<typeof MJCommunicationProviderEventSchema>;
@@ -15777,7 +16458,8 @@ export type MJCommunicationProviderEventEntityType = z.infer<typeof MJCommunicat
 /**
  * zod schema definition for the entity MJ: Communication Provider Message Types
  */
-export const MJCommunicationProviderMessageTypeSchema = z.object({
+export const MJCommunicationProviderMessageTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -15830,6 +16512,7 @@ export const MJCommunicationProviderMessageTypeSchema = z.object({
         * * Field Name: CommunicationBaseMessageType
         * * Display Name: Communication Base Message Type
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJCommunicationProviderMessageTypeEntityType = z.infer<typeof MJCommunicationProviderMessageTypeSchema>;
@@ -15837,7 +16520,8 @@ export type MJCommunicationProviderMessageTypeEntityType = z.infer<typeof MJComm
 /**
  * zod schema definition for the entity MJ: Communication Providers
  */
-export const MJCommunicationProviderSchema = z.object({
+export const MJCommunicationProviderSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -15972,6 +16656,7 @@ export const MJCommunicationProviderSchema = z.object({
         * * Field Name: DefaultCredential
         * * Display Name: Default Credential
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJCommunicationProviderEntityType = z.infer<typeof MJCommunicationProviderSchema>;
@@ -15979,7 +16664,8 @@ export type MJCommunicationProviderEntityType = z.infer<typeof MJCommunicationPr
 /**
  * zod schema definition for the entity MJ: Communication Run Chunks
  */
-export const MJCommunicationRunChunkSchema = z.object({
+export const MJCommunicationRunChunkSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -16037,6 +16723,7 @@ export const MJCommunicationRunChunkSchema = z.object({
         * * Field Name: CommunicationRun
         * * Display Name: Communication Run
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJCommunicationRunChunkEntityType = z.infer<typeof MJCommunicationRunChunkSchema>;
@@ -16044,7 +16731,8 @@ export type MJCommunicationRunChunkEntityType = z.infer<typeof MJCommunicationRu
 /**
  * zod schema definition for the entity MJ: Communication Runs
  */
-export const MJCommunicationRunSchema = z.object({
+export const MJCommunicationRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -16120,6 +16808,7 @@ export const MJCommunicationRunSchema = z.object({
         * * Field Name: User
         * * Display Name: User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJCommunicationRunEntityType = z.infer<typeof MJCommunicationRunSchema>;
@@ -16127,7 +16816,8 @@ export type MJCommunicationRunEntityType = z.infer<typeof MJCommunicationRunSche
 /**
  * zod schema definition for the entity MJ: Communication Sender Permissions
  */
-export const MJCommunicationSenderPermissionSchema = z.object({
+export const MJCommunicationSenderPermissionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -16189,6 +16879,7 @@ export const MJCommunicationSenderPermissionSchema = z.object({
         * * Field Name: User
         * * Display Name: User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJCommunicationSenderPermissionEntityType = z.infer<typeof MJCommunicationSenderPermissionSchema>;
@@ -16196,7 +16887,8 @@ export type MJCommunicationSenderPermissionEntityType = z.infer<typeof MJCommuni
 /**
  * zod schema definition for the entity MJ: Communication Sender Types
  */
-export const MJCommunicationSenderTypeSchema = z.object({
+export const MJCommunicationSenderTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -16252,6 +16944,7 @@ export const MJCommunicationSenderTypeSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJCommunicationSenderTypeEntityType = z.infer<typeof MJCommunicationSenderTypeSchema>;
@@ -16259,7 +16952,8 @@ export type MJCommunicationSenderTypeEntityType = z.infer<typeof MJCommunication
 /**
  * zod schema definition for the entity MJ: Communication Senders
  */
-export const MJCommunicationSenderSchema = z.object({
+export const MJCommunicationSenderSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -16401,6 +17095,12 @@ export const MJCommunicationSenderSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    BrandKitID: z.string().nullable().describe(`
+        * * Field Name: BrandKitID
+        * * Display Name: Brand Kit ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Brand Kits (vwBrandKits.ID)
+        * * Description: Optional Brand Kit supplying visual tokens, logos, and editorial voice for this sender's TemplateContext.`),
     CommunicationSenderType: z.string().nullable().describe(`
         * * Field Name: CommunicationSenderType
         * * Display Name: Communication Sender Type
@@ -16421,6 +17121,11 @@ export const MJCommunicationSenderSchema = z.object({
         * * Field Name: Credential
         * * Display Name: Credential
         * * SQL Data Type: nvarchar(200)`),
+    BrandKit: z.string().nullable().describe(`
+        * * Field Name: BrandKit
+        * * Display Name: Brand Kit
+        * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJCommunicationSenderEntityType = z.infer<typeof MJCommunicationSenderSchema>;
@@ -16428,7 +17133,8 @@ export type MJCommunicationSenderEntityType = z.infer<typeof MJCommunicationSend
 /**
  * zod schema definition for the entity MJ: Communication Sending Domains
  */
-export const MJCommunicationSendingDomainSchema = z.object({
+export const MJCommunicationSendingDomainSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -16501,6 +17207,7 @@ export const MJCommunicationSendingDomainSchema = z.object({
         * * Field Name: Credential
         * * Display Name: Credential
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJCommunicationSendingDomainEntityType = z.infer<typeof MJCommunicationSendingDomainSchema>;
@@ -16508,7 +17215,8 @@ export type MJCommunicationSendingDomainEntityType = z.infer<typeof MJCommunicat
 /**
  * zod schema definition for the entity MJ: Communication Subscriptions
  */
-export const MJCommunicationSubscriptionSchema = z.object({
+export const MJCommunicationSubscriptionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -16614,14 +17322,123 @@ export const MJCommunicationSubscriptionSchema = z.object({
         * * Field Name: BaseMessageType
         * * Display Name: Base Message Type
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJCommunicationSubscriptionEntityType = z.infer<typeof MJCommunicationSubscriptionSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Communication Suppression Lists
+ */
+export const MJCommunicationSuppressionListSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Unique display name of the managed suppression list.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Purpose and scope notes for this suppression list.`),
+    ListID: z.string().describe(`
+        * * Field Name: ListID
+        * * Display Name: List ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Lists (vwLists.ID)
+        * * Description: Source MJ: Lists record whose members are synchronized into CommunicationSuppression rows.`),
+    Reason: z.union([z.literal('Admin Block'), z.literal('Policy')]).describe(`
+        * * Field Name: Reason
+        * * Display Name: Reason
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Admin Block
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Admin Block
+    *   * Policy
+        * * Description: Suppression reason applied to synced rows: Admin Block or Policy.`),
+    CommunicationSenderID: z.string().nullable().describe(`
+        * * Field Name: CommunicationSenderID
+        * * Display Name: Communication Sender ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Communication Senders (vwCommunicationSenders.ID)
+        * * Description: Optional sender scope for synced suppressions. NULL applies across all senders.`),
+    CommunicationPreferenceID: z.string().nullable().describe(`
+        * * Field Name: CommunicationPreferenceID
+        * * Display Name: Communication Preference ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Communication Preferences (vwCommunicationPreferences.ID)
+        * * Description: Optional preference scope for synced suppressions. NULL applies across all preferences.`),
+    BaseMessageTypeID: z.string().nullable().describe(`
+        * * Field Name: BaseMessageTypeID
+        * * Display Name: Base Message Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Communication Base Message Types (vwCommunicationBaseMessageTypes.ID)
+        * * Description: Optional channel scope (Email, SMS, etc.) for synced suppressions. NULL applies across all channels.`),
+    AutoSync: z.boolean().describe(`
+        * * Field Name: AutoSync
+        * * Display Name: Auto Sync
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: When 1, background sync keeps CommunicationSuppression rows aligned with ListDetail additions and removals.`),
+    LastSyncedAt: z.date().nullable().describe(`
+        * * Field Name: LastSyncedAt
+        * * Display Name: Last Synced At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp of the most recent completed list synchronization.`),
+    Status: z.union([z.literal('Active'), z.literal('Disabled'), z.literal('Paused')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Disabled
+    *   * Paused
+        * * Description: Active, Paused, or Disabled.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    List: z.string().nullable().describe(`
+        * * Field Name: List
+        * * Display Name: List
+        * * SQL Data Type: nvarchar(100)`),
+    CommunicationSender: z.string().nullable().describe(`
+        * * Field Name: CommunicationSender
+        * * Display Name: Communication Sender
+        * * SQL Data Type: nvarchar(200)`),
+    CommunicationPreference: z.string().nullable().describe(`
+        * * Field Name: CommunicationPreference
+        * * Display Name: Communication Preference
+        * * SQL Data Type: nvarchar(200)`),
+    BaseMessageType: z.string().nullable().describe(`
+        * * Field Name: BaseMessageType
+        * * Display Name: Base Message Type
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJCommunicationSuppressionListEntityType = z.infer<typeof MJCommunicationSuppressionListSchema>;
+
+/**
  * zod schema definition for the entity MJ: Communication Suppression Policies
  */
-export const MJCommunicationSuppressionPolicySchema = z.object({
+export const MJCommunicationSuppressionPolicySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -16667,6 +17484,7 @@ export const MJCommunicationSuppressionPolicySchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJCommunicationSuppressionPolicyEntityType = z.infer<typeof MJCommunicationSuppressionPolicySchema>;
@@ -16674,7 +17492,8 @@ export type MJCommunicationSuppressionPolicyEntityType = z.infer<typeof MJCommun
 /**
  * zod schema definition for the entity MJ: Communication Suppressions
  */
-export const MJCommunicationSuppressionSchema = z.object({
+export const MJCommunicationSuppressionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -16818,6 +17637,12 @@ export const MJCommunicationSuppressionSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    CommunicationSuppressionListID: z.string().nullable().describe(`
+        * * Field Name: CommunicationSuppressionListID
+        * * Display Name: Communication Suppression List ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Communication Suppression Lists (vwCommunicationSuppressionLists.ID)
+        * * Description: When set, identifies the managed CommunicationSuppressionList that created this suppression row so list removals revoke only rows owned by that list.`),
     Entity: z.string().nullable().describe(`
         * * Field Name: Entity
         * * Display Name: Entity
@@ -16850,6 +17675,11 @@ export const MJCommunicationSuppressionSchema = z.object({
         * * Field Name: CreatedByUser
         * * Display Name: Created By User
         * * SQL Data Type: nvarchar(100)`),
+    CommunicationSuppressionList: z.string().nullable().describe(`
+        * * Field Name: CommunicationSuppressionList
+        * * Display Name: Communication Suppression List
+        * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJCommunicationSuppressionEntityType = z.infer<typeof MJCommunicationSuppressionSchema>;
@@ -16857,7 +17687,8 @@ export type MJCommunicationSuppressionEntityType = z.infer<typeof MJCommunicatio
 /**
  * zod schema definition for the entity MJ: Companies
  */
-export const MJCompanySchema = z.object({
+export const MJCompanySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * SQL Data Type: uniqueidentifier
@@ -16892,6 +17723,7 @@ export const MJCompanySchema = z.object({
         * * Display Name: __mj _Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJCompanyEntityType = z.infer<typeof MJCompanySchema>;
@@ -16899,7 +17731,8 @@ export type MJCompanyEntityType = z.infer<typeof MJCompanySchema>;
 /**
  * zod schema definition for the entity MJ: Company Integration Entity Maps
  */
-export const MJCompanyIntegrationEntityMapSchema = z.object({
+export const MJCompanyIntegrationEntityMapSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -17009,6 +17842,7 @@ export const MJCompanyIntegrationEntityMapSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJCompanyIntegrationEntityMapEntityType = z.infer<typeof MJCompanyIntegrationEntityMapSchema>;
@@ -17016,7 +17850,8 @@ export type MJCompanyIntegrationEntityMapEntityType = z.infer<typeof MJCompanyIn
 /**
  * zod schema definition for the entity MJ: Company Integration Field Maps
  */
-export const MJCompanyIntegrationFieldMapSchema = z.object({
+export const MJCompanyIntegrationFieldMapSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -17110,6 +17945,7 @@ export const MJCompanyIntegrationFieldMapSchema = z.object({
         * * Field Name: EntityMap
         * * Display Name: Entity Map
         * * SQL Data Type: nvarchar(500)`),
+  });
 });
 
 export type MJCompanyIntegrationFieldMapEntityType = z.infer<typeof MJCompanyIntegrationFieldMapSchema>;
@@ -17117,7 +17953,8 @@ export type MJCompanyIntegrationFieldMapEntityType = z.infer<typeof MJCompanyInt
 /**
  * zod schema definition for the entity MJ: Company Integration Object Fields
  */
-export const MJCompanyIntegrationObjectFieldSchema = z.object({
+export const MJCompanyIntegrationObjectFieldSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -17326,6 +18163,7 @@ export const MJCompanyIntegrationObjectFieldSchema = z.object({
         * * Field Name: IntegrationObjectField
         * * Display Name: Integration Object Field
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJCompanyIntegrationObjectFieldEntityType = z.infer<typeof MJCompanyIntegrationObjectFieldSchema>;
@@ -17333,7 +18171,8 @@ export type MJCompanyIntegrationObjectFieldEntityType = z.infer<typeof MJCompany
 /**
  * zod schema definition for the entity MJ: Company Integration Objects
  */
-export const MJCompanyIntegrationObjectSchema = z.object({
+export const MJCompanyIntegrationObjectSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -17639,6 +18478,7 @@ export const MJCompanyIntegrationObjectSchema = z.object({
         * * Field Name: IntegrationObject
         * * Display Name: Integration Object
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJCompanyIntegrationObjectEntityType = z.infer<typeof MJCompanyIntegrationObjectSchema>;
@@ -17646,7 +18486,8 @@ export type MJCompanyIntegrationObjectEntityType = z.infer<typeof MJCompanyInteg
 /**
  * zod schema definition for the entity MJ: Company Integration Record Maps
  */
-export const MJCompanyIntegrationRecordMapSchema = z.object({
+export const MJCompanyIntegrationRecordMapSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -17700,6 +18541,7 @@ export const MJCompanyIntegrationRecordMapSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJCompanyIntegrationRecordMapEntityType = z.infer<typeof MJCompanyIntegrationRecordMapSchema>;
@@ -17707,7 +18549,8 @@ export type MJCompanyIntegrationRecordMapEntityType = z.infer<typeof MJCompanyIn
 /**
  * zod schema definition for the entity MJ: Company Integration Run API Logs
  */
-export const MJCompanyIntegrationRunAPILogSchema = z.object({
+export const MJCompanyIntegrationRunAPILogSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -17768,6 +18611,7 @@ export const MJCompanyIntegrationRunAPILogSchema = z.object({
         * * Field Name: CompanyIntegrationRun
         * * Display Name: Company Integration Run
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJCompanyIntegrationRunAPILogEntityType = z.infer<typeof MJCompanyIntegrationRunAPILogSchema>;
@@ -17775,7 +18619,8 @@ export type MJCompanyIntegrationRunAPILogEntityType = z.infer<typeof MJCompanyIn
 /**
  * zod schema definition for the entity MJ: Company Integration Run Details
  */
-export const MJCompanyIntegrationRunDetailSchema = z.object({
+export const MJCompanyIntegrationRunDetailSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -17835,6 +18680,7 @@ export const MJCompanyIntegrationRunDetailSchema = z.object({
         * * Field Name: RunEndedAt
         * * Display Name: Run Ended At
         * * SQL Data Type: datetimeoffset`),
+  });
 });
 
 export type MJCompanyIntegrationRunDetailEntityType = z.infer<typeof MJCompanyIntegrationRunDetailSchema>;
@@ -17842,7 +18688,8 @@ export type MJCompanyIntegrationRunDetailEntityType = z.infer<typeof MJCompanyIn
 /**
  * zod schema definition for the entity MJ: Company Integration Runs
  */
-export const MJCompanyIntegrationRunSchema = z.object({
+export const MJCompanyIntegrationRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -17946,6 +18793,12 @@ export const MJCompanyIntegrationRunSchema = z.object({
         * * Display Name: Progress JSON
         * * SQL Data Type: nvarchar(MAX)
         * * Description: JSON progress snapshot written (throttled, at most once per batch) by the owning engine. Readers query this row instead of an in-process map, so progress is visible from any process. Only the owner writes it.`),
+    AnalyticsJSON: z.any().nullable().describe(`
+        * * Field Name: AnalyticsJSON
+        * * Display Name: Analytics JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJCompanyIntegrationRunEntity_IConnectorRunAnalytics
+        * * Description: JSON summary of what the connector did during this run: HTTP call counts and response times, the result of each object, the cause of a failure, and the differences between the declared metadata and what the source returned. Written one time by the integration engine when the run ends. Holds no URL, no record ID, no query text and no record data.`),
     Integration: z.string().describe(`
         * * Field Name: Integration
         * * Display Name: Integration
@@ -17958,6 +18811,7 @@ export const MJCompanyIntegrationRunSchema = z.object({
         * * Field Name: RunByUser
         * * Display Name: Run By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJCompanyIntegrationRunEntityType = z.infer<typeof MJCompanyIntegrationRunSchema>;
@@ -17965,7 +18819,8 @@ export type MJCompanyIntegrationRunEntityType = z.infer<typeof MJCompanyIntegrat
 /**
  * zod schema definition for the entity MJ: Company Integration Sync Watermarks
  */
-export const MJCompanyIntegrationSyncWatermarkSchema = z.object({
+export const MJCompanyIntegrationSyncWatermarkSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -18028,6 +18883,7 @@ export const MJCompanyIntegrationSyncWatermarkSchema = z.object({
         * * Field Name: EntityMap
         * * Display Name: Entity Map Name
         * * SQL Data Type: nvarchar(500)`),
+  });
 });
 
 export type MJCompanyIntegrationSyncWatermarkEntityType = z.infer<typeof MJCompanyIntegrationSyncWatermarkSchema>;
@@ -18035,7 +18891,8 @@ export type MJCompanyIntegrationSyncWatermarkEntityType = z.infer<typeof MJCompa
 /**
  * zod schema definition for the entity MJ: Company Integrations
  */
-export const MJCompanyIntegrationSchema = z.object({
+export const MJCompanyIntegrationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -18198,6 +19055,21 @@ export const MJCompanyIntegrationSchema = z.object({
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Scheduled Jobs (vwScheduledJobs.ID)
         * * Description: Associates this company integration with a scheduled job for automatic sync execution. NULL if no schedule is configured.`),
+    InstanceCode: z.string().nullable().describe(`
+        * * Field Name: InstanceCode
+        * * Display Name: Instance Code
+        * * SQL Data Type: nvarchar(50)
+        * * Description: Optional SQL-safe lowercase slug identifying this connector instance within its Integration (e.g., sidecar, bluecypress, pushingsend). Unique per IntegrationID when set.`),
+    StorageMode: z.union([z.literal('Per Instance'), z.literal('Shared')]).describe(`
+        * * Field Name: StorageMode
+        * * Display Name: Storage Mode
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Shared
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Per Instance
+    *   * Shared
+        * * Description: Controls mirror-table isolation for multi-instance connectors: Shared writes all instances to one schema with __mj_integration_InstanceCode in the composite Soft PK; Per Instance creates a dedicated <integration>_<instanceCode> schema.`),
     Company: z.string().describe(`
         * * Field Name: Company
         * * Display Name: Company Name
@@ -18226,6 +19098,7 @@ export const MJCompanyIntegrationSchema = z.object({
         * * Field Name: LastRunEndedAt
         * * Display Name: Last Run Ended At
         * * SQL Data Type: datetimeoffset`),
+  });
 });
 
 export type MJCompanyIntegrationEntityType = z.infer<typeof MJCompanyIntegrationSchema>;
@@ -18233,7 +19106,8 @@ export type MJCompanyIntegrationEntityType = z.infer<typeof MJCompanyIntegration
 /**
  * zod schema definition for the entity MJ: Component Dependencies
  */
-export const MJComponentDependencySchema = z.object({
+export const MJComponentDependencySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -18270,6 +19144,7 @@ export const MJComponentDependencySchema = z.object({
         * * Field Name: DependencyComponent
         * * Display Name: Dependency Component
         * * SQL Data Type: nvarchar(500)`),
+  });
 });
 
 export type MJComponentDependencyEntityType = z.infer<typeof MJComponentDependencySchema>;
@@ -18277,7 +19152,8 @@ export type MJComponentDependencyEntityType = z.infer<typeof MJComponentDependen
 /**
  * zod schema definition for the entity MJ: Component Libraries
  */
-export const MJComponentLibrarySchema = z.object({
+export const MJComponentLibrarySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -18379,6 +19255,7 @@ export const MJComponentLibrarySchema = z.object({
         * * Display Name: Usage Instructions
         * * SQL Data Type: nvarchar(MAX)
         * * Description: Markdown-formatted usage instructions for AI code generators and agents. Injected into prompts when a component references this library. Covers container requirements, initialization patterns, required config options, and common pitfalls. Distinct from Description which is a high-level summary of what the library does.`),
+  });
 });
 
 export type MJComponentLibraryEntityType = z.infer<typeof MJComponentLibrarySchema>;
@@ -18386,7 +19263,8 @@ export type MJComponentLibraryEntityType = z.infer<typeof MJComponentLibrarySche
 /**
  * zod schema definition for the entity MJ: Component Library Links
  */
-export const MJComponentLibraryLinkSchema = z.object({
+export const MJComponentLibraryLinkSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -18428,6 +19306,7 @@ export const MJComponentLibraryLinkSchema = z.object({
         * * Field Name: Library
         * * Display Name: Library
         * * SQL Data Type: nvarchar(500)`),
+  });
 });
 
 export type MJComponentLibraryLinkEntityType = z.infer<typeof MJComponentLibraryLinkSchema>;
@@ -18435,7 +19314,8 @@ export type MJComponentLibraryLinkEntityType = z.infer<typeof MJComponentLibrary
 /**
  * zod schema definition for the entity MJ: Component Registries
  */
-export const MJComponentRegistrySchema = z.object({
+export const MJComponentRegistrySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -18492,6 +19372,7 @@ export const MJComponentRegistrySchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJComponentRegistryEntityType = z.infer<typeof MJComponentRegistrySchema>;
@@ -18499,7 +19380,8 @@ export type MJComponentRegistryEntityType = z.infer<typeof MJComponentRegistrySc
 /**
  * zod schema definition for the entity MJ: Components
  */
-export const MJComponentSchema = z.object({
+export const MJComponentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -18760,6 +19642,7 @@ export const MJComponentSchema = z.object({
         * * Field Name: Application
         * * Display Name: Application
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJComponentEntityType = z.infer<typeof MJComponentSchema>;
@@ -18767,7 +19650,8 @@ export type MJComponentEntityType = z.infer<typeof MJComponentSchema>;
 /**
  * zod schema definition for the entity MJ: Content File Types
  */
-export const MJContentFileTypeSchema = z.object({
+export const MJContentFileTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -18807,6 +19691,7 @@ export const MJContentFileTypeSchema = z.object({
         * * Display Name: Extractor Key
         * * SQL Data Type: nvarchar(100)
         * * Description: The registered content extractor that reads this file type. Lets a deployment add support for a format by pointing its file type at an extractor, rather than editing the extractor's own list of what it supports.`),
+  });
 });
 
 export type MJContentFileTypeEntityType = z.infer<typeof MJContentFileTypeSchema>;
@@ -18814,7 +19699,8 @@ export type MJContentFileTypeEntityType = z.infer<typeof MJContentFileTypeSchema
 /**
  * zod schema definition for the entity MJ: Content Item Attributes
  */
-export const MJContentItemAttributeSchema = z.object({
+export const MJContentItemAttributeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -18848,6 +19734,7 @@ export const MJContentItemAttributeSchema = z.object({
         * * Field Name: ContentItem
         * * Display Name: Content Item
         * * SQL Data Type: nvarchar(250)`),
+  });
 });
 
 export type MJContentItemAttributeEntityType = z.infer<typeof MJContentItemAttributeSchema>;
@@ -18855,7 +19742,8 @@ export type MJContentItemAttributeEntityType = z.infer<typeof MJContentItemAttri
 /**
  * zod schema definition for the entity MJ: Content Item Chunks
  */
-export const MJContentItemChunkSchema = z.object({
+export const MJContentItemChunkSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -19031,6 +19919,23 @@ export const MJContentItemChunkSchema = z.object({
         * * Display Name: Retry After
         * * SQL Data Type: datetimeoffset
         * * Description: The earliest time a content pipeline stage may pick this chunk up again, after a Retry outcome. Every pipeline Record Process skips the chunk until then. NULL means no wait.`),
+    SummaryStatus: z.union([z.literal('Complete'), z.literal('Failed'), z.literal('Pending'), z.literal('Processing'), z.literal('Skipped')]).nullable().describe(`
+        * * Field Name: SummaryStatus
+        * * Display Name: Summary Status
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Complete
+    *   * Failed
+    *   * Pending
+    *   * Processing
+    *   * Skipped
+        * * Description: Status of the opt-in Section Summary stage for this chunk: Pending, Processing, Complete, Failed or Skipped. NULL means section summarization was not requested for this chunk.`),
+    LastSummarizedAt: z.date().nullable().describe(`
+        * * Field Name: LastSummarizedAt
+        * * Display Name: Last Summarized At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the Section Summary stage last wrote a summary onto this chunk's Description. NULL when no summary has been generated.`),
     ContentItem: z.string().nullable().describe(`
         * * Field Name: ContentItem
         * * Display Name: Content Item Name
@@ -19059,6 +19964,7 @@ export const MJContentItemChunkSchema = z.object({
         * * Field Name: ParentChunkIDChildCount
         * * Display Name: Parent Chunk ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJContentItemChunkEntityType = z.infer<typeof MJContentItemChunkSchema>;
@@ -19066,7 +19972,8 @@ export type MJContentItemChunkEntityType = z.infer<typeof MJContentItemChunkSche
 /**
  * zod schema definition for the entity MJ: Content Item Duplicates
  */
-export const MJContentItemDuplicateSchema = z.object({
+export const MJContentItemDuplicateSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -19153,6 +20060,7 @@ export const MJContentItemDuplicateSchema = z.object({
         * * Field Name: ResolvedByUser
         * * Display Name: Resolved By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJContentItemDuplicateEntityType = z.infer<typeof MJContentItemDuplicateSchema>;
@@ -19160,7 +20068,8 @@ export type MJContentItemDuplicateEntityType = z.infer<typeof MJContentItemDupli
 /**
  * zod schema definition for the entity MJ: Content Item Tags
  */
-export const MJContentItemTagSchema = z.object({
+export const MJContentItemTagSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -19221,6 +20130,7 @@ export const MJContentItemTagSchema = z.object({
         * * Field Name: AIPromptRun
         * * Display Name: AI Prompt Run
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJContentItemTagEntityType = z.infer<typeof MJContentItemTagSchema>;
@@ -19228,7 +20138,8 @@ export type MJContentItemTagEntityType = z.infer<typeof MJContentItemTagSchema>;
 /**
  * zod schema definition for the entity MJ: Content Items
  */
-export const MJContentItemSchema = z.object({
+export const MJContentItemSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -19493,6 +20404,7 @@ export const MJContentItemSchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJContentItemEntityType = z.infer<typeof MJContentItemSchema>;
@@ -19500,7 +20412,8 @@ export type MJContentItemEntityType = z.infer<typeof MJContentItemSchema>;
 /**
  * zod schema definition for the entity MJ: Content Process Run Details
  */
-export const MJContentProcessRunDetailSchema = z.object({
+export const MJContentProcessRunDetailSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -19604,6 +20517,7 @@ export const MJContentProcessRunDetailSchema = z.object({
         * * Field Name: ContentSourceType
         * * Display Name: Source Type Category
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJContentProcessRunDetailEntityType = z.infer<typeof MJContentProcessRunDetailSchema>;
@@ -19611,7 +20525,8 @@ export type MJContentProcessRunDetailEntityType = z.infer<typeof MJContentProces
 /**
  * zod schema definition for the entity MJ: Content Process Run Prompt Runs
  */
-export const MJContentProcessRunPromptRunSchema = z.object({
+export const MJContentProcessRunPromptRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -19652,6 +20567,7 @@ export const MJContentProcessRunPromptRunSchema = z.object({
         * * Field Name: AIPromptRun
         * * Display Name: Prompt Run Label
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJContentProcessRunPromptRunEntityType = z.infer<typeof MJContentProcessRunPromptRunSchema>;
@@ -19659,7 +20575,8 @@ export type MJContentProcessRunPromptRunEntityType = z.infer<typeof MJContentPro
 /**
  * zod schema definition for the entity MJ: Content Process Runs
  */
-export const MJContentProcessRunSchema = z.object({
+export const MJContentProcessRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -19753,6 +20670,7 @@ export const MJContentProcessRunSchema = z.object({
         * * Field Name: StartedByUser
         * * Display Name: Started By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJContentProcessRunEntityType = z.infer<typeof MJContentProcessRunSchema>;
@@ -19760,7 +20678,8 @@ export type MJContentProcessRunEntityType = z.infer<typeof MJContentProcessRunSc
 /**
  * zod schema definition for the entity MJ: Content Source Params
  */
-export const MJContentSourceParamSchema = z.object({
+export const MJContentSourceParamSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -19795,6 +20714,7 @@ export const MJContentSourceParamSchema = z.object({
         * * Field Name: ContentSource
         * * Display Name: Content Source
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJContentSourceParamEntityType = z.infer<typeof MJContentSourceParamSchema>;
@@ -19802,7 +20722,8 @@ export type MJContentSourceParamEntityType = z.infer<typeof MJContentSourceParam
 /**
  * zod schema definition for the entity MJ: Content Source Type Params
  */
-export const MJContentSourceTypeParamSchema = z.object({
+export const MJContentSourceTypeParamSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -19841,6 +20762,7 @@ export const MJContentSourceTypeParamSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJContentSourceTypeParamEntityType = z.infer<typeof MJContentSourceTypeParamSchema>;
@@ -19848,7 +20770,8 @@ export type MJContentSourceTypeParamEntityType = z.infer<typeof MJContentSourceT
 /**
  * zod schema definition for the entity MJ: Content Source Types
  */
-export const MJContentSourceTypeSchema = z.object({
+export const MJContentSourceTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -19883,6 +20806,7 @@ export const MJContentSourceTypeSchema = z.object({
         * * SQL Data Type: nvarchar(MAX)
         * * JSON Type: MJContentSourceTypeEntity_IContentSourceTypeConfiguration
         * * Description: JSON configuration blob for type-level settings. Conforms to the IContentSourceTypeConfiguration interface. Reserved for future type-wide settings shared by all sources of this type.`),
+  });
 });
 
 export type MJContentSourceTypeEntityType = z.infer<typeof MJContentSourceTypeSchema>;
@@ -19890,7 +20814,8 @@ export type MJContentSourceTypeEntityType = z.infer<typeof MJContentSourceTypeSc
 /**
  * zod schema definition for the entity MJ: Content Sources
  */
-export const MJContentSourceSchema = z.object({
+export const MJContentSourceSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -20045,6 +20970,7 @@ export const MJContentSourceSchema = z.object({
         * * Field Name: Graph
         * * Display Name: Graph
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJContentSourceEntityType = z.infer<typeof MJContentSourceSchema>;
@@ -20052,7 +20978,8 @@ export type MJContentSourceEntityType = z.infer<typeof MJContentSourceSchema>;
 /**
  * zod schema definition for the entity MJ: Content Type Attributes
  */
-export const MJContentTypeAttributeSchema = z.object({
+export const MJContentTypeAttributeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -20086,6 +21013,7 @@ export const MJContentTypeAttributeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJContentTypeAttributeEntityType = z.infer<typeof MJContentTypeAttributeSchema>;
@@ -20093,7 +21021,8 @@ export type MJContentTypeAttributeEntityType = z.infer<typeof MJContentTypeAttri
 /**
  * zod schema definition for the entity MJ: Content Types
  */
-export const MJContentTypeSchema = z.object({
+export const MJContentTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -20177,6 +21106,7 @@ export const MJContentTypeSchema = z.object({
         * * Field Name: VectorIndex
         * * Display Name: Vector Index Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJContentTypeEntityType = z.infer<typeof MJContentTypeSchema>;
@@ -20184,7 +21114,8 @@ export type MJContentTypeEntityType = z.infer<typeof MJContentTypeSchema>;
 /**
  * zod schema definition for the entity MJ: Conversation Artifact Permissions
  */
-export const MJConversationArtifactPermissionSchema = z.object({
+export const MJConversationArtifactPermissionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -20225,6 +21156,7 @@ export const MJConversationArtifactPermissionSchema = z.object({
         * * Field Name: ConversationArtifact
         * * Display Name: Conversation Artifact
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJConversationArtifactPermissionEntityType = z.infer<typeof MJConversationArtifactPermissionSchema>;
@@ -20232,7 +21164,8 @@ export type MJConversationArtifactPermissionEntityType = z.infer<typeof MJConver
 /**
  * zod schema definition for the entity MJ: Conversation Artifact Versions
  */
-export const MJConversationArtifactVersionSchema = z.object({
+export const MJConversationArtifactVersionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -20278,6 +21211,7 @@ export const MJConversationArtifactVersionSchema = z.object({
         * * Field Name: ConversationArtifact
         * * Display Name: Conversation Artifact
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJConversationArtifactVersionEntityType = z.infer<typeof MJConversationArtifactVersionSchema>;
@@ -20285,7 +21219,8 @@ export type MJConversationArtifactVersionEntityType = z.infer<typeof MJConversat
 /**
  * zod schema definition for the entity MJ: Conversation Artifacts
  */
-export const MJConversationArtifactSchema = z.object({
+export const MJConversationArtifactSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -20347,6 +21282,7 @@ export const MJConversationArtifactSchema = z.object({
         * * Field Name: ArtifactType
         * * Display Name: Artifact Type
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJConversationArtifactEntityType = z.infer<typeof MJConversationArtifactSchema>;
@@ -20354,7 +21290,8 @@ export type MJConversationArtifactEntityType = z.infer<typeof MJConversationArti
 /**
  * zod schema definition for the entity MJ: Conversation Branches
  */
-export const MJConversationBranchSchema = z.object({
+export const MJConversationBranchSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -20426,6 +21363,7 @@ export const MJConversationBranchSchema = z.object({
         * * Field Name: User
         * * Display Name: User Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJConversationBranchEntityType = z.infer<typeof MJConversationBranchSchema>;
@@ -20433,7 +21371,8 @@ export type MJConversationBranchEntityType = z.infer<typeof MJConversationBranch
 /**
  * zod schema definition for the entity MJ: Conversation Compaction Runs
  */
-export const MJConversationCompactionRunSchema = z.object({
+export const MJConversationCompactionRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -20469,6 +21408,7 @@ export const MJConversationCompactionRunSchema = z.object({
         * * Field Name: PromptRun
         * * Display Name: Prompt Run Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJConversationCompactionRunEntityType = z.infer<typeof MJConversationCompactionRunSchema>;
@@ -20476,7 +21416,8 @@ export type MJConversationCompactionRunEntityType = z.infer<typeof MJConversatio
 /**
  * zod schema definition for the entity MJ: Conversation Detail Artifacts
  */
-export const MJConversationDetailArtifactSchema = z.object({
+export const MJConversationDetailArtifactSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -20522,6 +21463,7 @@ export const MJConversationDetailArtifactSchema = z.object({
         * * Field Name: ArtifactVersion
         * * Display Name: Artifact Version Summary
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJConversationDetailArtifactEntityType = z.infer<typeof MJConversationDetailArtifactSchema>;
@@ -20529,7 +21471,8 @@ export type MJConversationDetailArtifactEntityType = z.infer<typeof MJConversati
 /**
  * zod schema definition for the entity MJ: Conversation Detail Attachments
  */
-export const MJConversationDetailAttachmentSchema = z.object({
+export const MJConversationDetailAttachmentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -20635,6 +21578,7 @@ export const MJConversationDetailAttachmentSchema = z.object({
         * * Field Name: ArtifactVersion
         * * Display Name: Artifact Version Record
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJConversationDetailAttachmentEntityType = z.infer<typeof MJConversationDetailAttachmentSchema>;
@@ -20642,7 +21586,8 @@ export type MJConversationDetailAttachmentEntityType = z.infer<typeof MJConversa
 /**
  * zod schema definition for the entity MJ: Conversation Detail Ratings
  */
-export const MJConversationDetailRatingSchema = z.object({
+export const MJConversationDetailRatingSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -20688,6 +21633,7 @@ export const MJConversationDetailRatingSchema = z.object({
         * * Field Name: User
         * * Display Name: User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJConversationDetailRatingEntityType = z.infer<typeof MJConversationDetailRatingSchema>;
@@ -20695,7 +21641,8 @@ export type MJConversationDetailRatingEntityType = z.infer<typeof MJConversation
 /**
  * zod schema definition for the entity MJ: Conversation Detail Source Types
  */
-export const MJConversationDetailSourceTypeSchema = z.object({
+export const MJConversationDetailSourceTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -20736,6 +21683,7 @@ export const MJConversationDetailSourceTypeSchema = z.object({
         * * Field Name: CommunicationBaseMessageType
         * * Display Name: Communication Base Message Type
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJConversationDetailSourceTypeEntityType = z.infer<typeof MJConversationDetailSourceTypeSchema>;
@@ -20743,7 +21691,8 @@ export type MJConversationDetailSourceTypeEntityType = z.infer<typeof MJConversa
 /**
  * zod schema definition for the entity MJ: Conversation Details
  */
-export const MJConversationDetailSchema = z.object({
+export const MJConversationDetailSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -21025,6 +21974,7 @@ export const MJConversationDetailSchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJConversationDetailEntityType = z.infer<typeof MJConversationDetailSchema>;
@@ -21032,7 +21982,8 @@ export type MJConversationDetailEntityType = z.infer<typeof MJConversationDetail
 /**
  * zod schema definition for the entity MJ: Conversation Skills
  */
-export const MJConversationSkillSchema = z.object({
+export const MJConversationSkillSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -21093,6 +22044,7 @@ export const MJConversationSkillSchema = z.object({
         * * Field Name: ActivatedByRun
         * * Display Name: Activated By Run Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJConversationSkillEntityType = z.infer<typeof MJConversationSkillSchema>;
@@ -21100,7 +22052,8 @@ export type MJConversationSkillEntityType = z.infer<typeof MJConversationSkillSc
 /**
  * zod schema definition for the entity MJ: Conversation Types
  */
-export const MJConversationTypeSchema = z.object({
+export const MJConversationTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -21141,6 +22094,7 @@ export const MJConversationTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJConversationTypeEntityType = z.infer<typeof MJConversationTypeSchema>;
@@ -21148,7 +22102,8 @@ export type MJConversationTypeEntityType = z.infer<typeof MJConversationTypeSche
 /**
  * zod schema definition for the entity MJ: Conversation Widget Instances
  */
-export const MJConversationWidgetInstanceSchema = z.object({
+export const MJConversationWidgetInstanceSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -21279,6 +22234,7 @@ export const MJConversationWidgetInstanceSchema = z.object({
         * * Field Name: GuestRole
         * * Display Name: Guest Role
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJConversationWidgetInstanceEntityType = z.infer<typeof MJConversationWidgetInstanceSchema>;
@@ -21286,7 +22242,8 @@ export type MJConversationWidgetInstanceEntityType = z.infer<typeof MJConversati
 /**
  * zod schema definition for the entity MJ: Conversations
  */
-export const MJConversationSchema = z.object({
+export const MJConversationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -21481,6 +22438,16 @@ export const MJConversationSchema = z.object({
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Conversations (vwConversations.ID)
         * * Description: Optional parent Conversation ID for structural hierarchy (such as private side conversations anchored to a parent conversation). Strictly structural and never grants implicit read or write access to parent, child, or sibling conversations.`),
+    __mj_DeletedAt: z.date().nullable().describe(`
+        * * Field Name: __mj_DeletedAt
+        * * Display Name: Deleted At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when this conversation was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active conversations; non-NULL rows and their children are hidden from reads while retained intact for observability and restore.`),
+    LinkedRecordUUID: z.string().nullable().describe(`
+        * * Field Name: LinkedRecordUUID
+        * * Display Name: Linked Record UUID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: Persisted canonical UUID parsed from LinkedRecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant joins.`),
     User: z.string().nullable().describe(`
         * * Field Name: User
         * * Display Name: User
@@ -21553,6 +22520,7 @@ export const MJConversationSchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJConversationEntityType = z.infer<typeof MJConversationSchema>;
@@ -21560,7 +22528,8 @@ export type MJConversationEntityType = z.infer<typeof MJConversationSchema>;
 /**
  * zod schema definition for the entity MJ: Countries
  */
-export const MJCountrySchema = z.object({
+export const MJCountrySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -21616,6 +22585,7 @@ export const MJCountrySchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJCountryEntityType = z.infer<typeof MJCountrySchema>;
@@ -21623,7 +22593,8 @@ export type MJCountryEntityType = z.infer<typeof MJCountrySchema>;
 /**
  * zod schema definition for the entity MJ: Credential Categories
  */
-export const MJCredentialCategorySchema = z.object({
+export const MJCredentialCategorySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -21684,6 +22655,7 @@ export const MJCredentialCategorySchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJCredentialCategoryEntityType = z.infer<typeof MJCredentialCategorySchema>;
@@ -21691,7 +22663,8 @@ export type MJCredentialCategoryEntityType = z.infer<typeof MJCredentialCategory
 /**
  * zod schema definition for the entity MJ: Credential Types
  */
-export const MJCredentialTypeSchema = z.object({
+export const MJCredentialTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -21745,6 +22718,7 @@ export const MJCredentialTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJCredentialTypeEntityType = z.infer<typeof MJCredentialTypeSchema>;
@@ -21752,7 +22726,8 @@ export type MJCredentialTypeEntityType = z.infer<typeof MJCredentialTypeSchema>;
 /**
  * zod schema definition for the entity MJ: Credentials
  */
-export const MJCredentialSchema = z.object({
+export const MJCredentialSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -21835,6 +22810,7 @@ export const MJCredentialSchema = z.object({
         * * Field Name: Category
         * * Display Name: Category
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJCredentialEntityType = z.infer<typeof MJCredentialSchema>;
@@ -21842,7 +22818,8 @@ export type MJCredentialEntityType = z.infer<typeof MJCredentialSchema>;
 /**
  * zod schema definition for the entity MJ: Dashboard Categories
  */
-export const MJDashboardCategorySchema = z.object({
+export const MJDashboardCategorySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -21904,6 +22881,7 @@ export const MJDashboardCategorySchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJDashboardCategoryEntityType = z.infer<typeof MJDashboardCategorySchema>;
@@ -21911,7 +22889,8 @@ export type MJDashboardCategoryEntityType = z.infer<typeof MJDashboardCategorySc
 /**
  * zod schema definition for the entity MJ: Dashboard Category Links
  */
-export const MJDashboardCategoryLinkSchema = z.object({
+export const MJDashboardCategoryLinkSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -21966,6 +22945,7 @@ export const MJDashboardCategoryLinkSchema = z.object({
         * * Field Name: DashboardCategory
         * * Display Name: Category Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJDashboardCategoryLinkEntityType = z.infer<typeof MJDashboardCategoryLinkSchema>;
@@ -21973,7 +22953,8 @@ export type MJDashboardCategoryLinkEntityType = z.infer<typeof MJDashboardCatego
 /**
  * zod schema definition for the entity MJ: Dashboard Category Permissions
  */
-export const MJDashboardCategoryPermissionSchema = z.object({
+export const MJDashboardCategoryPermissionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -22041,6 +23022,7 @@ export const MJDashboardCategoryPermissionSchema = z.object({
         * * Field Name: SharedByUser
         * * Display Name: Shared By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJDashboardCategoryPermissionEntityType = z.infer<typeof MJDashboardCategoryPermissionSchema>;
@@ -22048,7 +23030,8 @@ export type MJDashboardCategoryPermissionEntityType = z.infer<typeof MJDashboard
 /**
  * zod schema definition for the entity MJ: Dashboard Part Types
  */
-export const MJDashboardPartTypeSchema = z.object({
+export const MJDashboardPartTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -22107,6 +23090,7 @@ export const MJDashboardPartTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJDashboardPartTypeEntityType = z.infer<typeof MJDashboardPartTypeSchema>;
@@ -22114,7 +23098,8 @@ export type MJDashboardPartTypeEntityType = z.infer<typeof MJDashboardPartTypeSc
 /**
  * zod schema definition for the entity MJ: Dashboard Permissions
  */
-export const MJDashboardPermissionSchema = z.object({
+export const MJDashboardPermissionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -22182,6 +23167,7 @@ export const MJDashboardPermissionSchema = z.object({
         * * Field Name: SharedByUser
         * * Display Name: Shared By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJDashboardPermissionEntityType = z.infer<typeof MJDashboardPermissionSchema>;
@@ -22189,7 +23175,8 @@ export type MJDashboardPermissionEntityType = z.infer<typeof MJDashboardPermissi
 /**
  * zod schema definition for the entity MJ: Dashboard User Preferences
  */
-export const MJDashboardUserPreferenceSchema = z.object({
+export const MJDashboardUserPreferenceSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -22249,6 +23236,7 @@ export const MJDashboardUserPreferenceSchema = z.object({
         * * Field Name: Application
         * * Display Name: Application
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJDashboardUserPreferenceEntityType = z.infer<typeof MJDashboardUserPreferenceSchema>;
@@ -22256,7 +23244,8 @@ export type MJDashboardUserPreferenceEntityType = z.infer<typeof MJDashboardUser
 /**
  * zod schema definition for the entity MJ: Dashboard User States
  */
-export const MJDashboardUserStateSchema = z.object({
+export const MJDashboardUserStateSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -22297,6 +23286,7 @@ export const MJDashboardUserStateSchema = z.object({
         * * Field Name: User
         * * Display Name: User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJDashboardUserStateEntityType = z.infer<typeof MJDashboardUserStateSchema>;
@@ -22304,7 +23294,8 @@ export type MJDashboardUserStateEntityType = z.infer<typeof MJDashboardUserState
 /**
  * zod schema definition for the entity MJ: Dashboards
  */
-export const MJDashboardSchema = z.object({
+export const MJDashboardSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -22443,6 +23434,7 @@ export const MJDashboardSchema = z.object({
         * * Field Name: ApprovedByUser
         * * Display Name: Approved By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJDashboardEntityType = z.infer<typeof MJDashboardSchema>;
@@ -22450,7 +23442,8 @@ export type MJDashboardEntityType = z.infer<typeof MJDashboardSchema>;
 /**
  * zod schema definition for the entity MJ: Data Context Items
  */
-export const MJDataContextItemSchema = z.object({
+export const MJDataContextItemSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -22543,6 +23536,7 @@ export const MJDataContextItemSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJDataContextItemEntityType = z.infer<typeof MJDataContextItemSchema>;
@@ -22550,7 +23544,8 @@ export type MJDataContextItemEntityType = z.infer<typeof MJDataContextItemSchema
 /**
  * zod schema definition for the entity MJ: Data Contexts
  */
-export const MJDataContextSchema = z.object({
+export const MJDataContextSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -22588,6 +23583,7 @@ export const MJDataContextSchema = z.object({
         * * Field Name: User
         * * Display Name: User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJDataContextEntityType = z.infer<typeof MJDataContextSchema>;
@@ -22595,7 +23591,8 @@ export type MJDataContextEntityType = z.infer<typeof MJDataContextSchema>;
 /**
  * zod schema definition for the entity MJ: Dataset Items
  */
-export const MJDatasetItemSchema = z.object({
+export const MJDatasetItemSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -22659,6 +23656,7 @@ export const MJDatasetItemSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJDatasetItemEntityType = z.infer<typeof MJDatasetItemSchema>;
@@ -22666,7 +23664,8 @@ export type MJDatasetItemEntityType = z.infer<typeof MJDatasetItemSchema>;
 /**
  * zod schema definition for the entity MJ: Datasets
  */
-export const MJDatasetSchema = z.object({
+export const MJDatasetSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -22690,6 +23689,7 @@ export const MJDatasetSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJDatasetEntityType = z.infer<typeof MJDatasetSchema>;
@@ -22697,7 +23697,8 @@ export type MJDatasetEntityType = z.infer<typeof MJDatasetSchema>;
 /**
  * zod schema definition for the entity MJ: Diagnostic Bundles
  */
-export const MJDiagnosticBundleSchema = z.object({
+export const MJDiagnosticBundleSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -22898,6 +23899,7 @@ export const MJDiagnosticBundleSchema = z.object({
         * * Field Name: Company
         * * Display Name: Company
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJDiagnosticBundleEntityType = z.infer<typeof MJDiagnosticBundleSchema>;
@@ -22905,7 +23907,8 @@ export type MJDiagnosticBundleEntityType = z.infer<typeof MJDiagnosticBundleSche
 /**
  * zod schema definition for the entity MJ: Diagnostic Sender Registrations
  */
-export const MJDiagnosticSenderRegistrationSchema = z.object({
+export const MJDiagnosticSenderRegistrationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -22998,6 +24001,7 @@ export const MJDiagnosticSenderRegistrationSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJDiagnosticSenderRegistrationEntityType = z.infer<typeof MJDiagnosticSenderRegistrationSchema>;
@@ -23005,7 +24009,8 @@ export type MJDiagnosticSenderRegistrationEntityType = z.infer<typeof MJDiagnost
 /**
  * zod schema definition for the entity MJ: Diagnostic Session Chunks
  */
-export const MJDiagnosticSessionChunkSchema = z.object({
+export const MJDiagnosticSessionChunkSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -23087,6 +24092,7 @@ export const MJDiagnosticSessionChunkSchema = z.object({
         * * Field Name: DiagnosticSession
         * * Display Name: Diagnostic Session
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJDiagnosticSessionChunkEntityType = z.infer<typeof MJDiagnosticSessionChunkSchema>;
@@ -23094,7 +24100,8 @@ export type MJDiagnosticSessionChunkEntityType = z.infer<typeof MJDiagnosticSess
 /**
  * zod schema definition for the entity MJ: Diagnostic Sessions
  */
-export const MJDiagnosticSessionSchema = z.object({
+export const MJDiagnosticSessionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -23214,6 +24221,7 @@ export const MJDiagnosticSessionSchema = z.object({
         * * Field Name: Company
         * * Display Name: Company Name
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJDiagnosticSessionEntityType = z.infer<typeof MJDiagnosticSessionSchema>;
@@ -23221,7 +24229,8 @@ export type MJDiagnosticSessionEntityType = z.infer<typeof MJDiagnosticSessionSc
 /**
  * zod schema definition for the entity MJ: Document Sequence Counters
  */
-export const MJDocumentSequenceCounterSchema = z.object({
+export const MJDocumentSequenceCounterSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -23252,6 +24261,7 @@ export const MJDocumentSequenceCounterSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJDocumentSequenceCounterEntityType = z.infer<typeof MJDocumentSequenceCounterSchema>;
@@ -23259,7 +24269,8 @@ export type MJDocumentSequenceCounterEntityType = z.infer<typeof MJDocumentSeque
 /**
  * zod schema definition for the entity MJ: Duplicate Run Detail Matches
  */
-export const MJDuplicateRunDetailMatchSchema = z.object({
+export const MJDuplicateRunDetailMatchSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -23409,6 +24420,7 @@ export const MJDuplicateRunDetailMatchSchema = z.object({
         * * Field Name: AIPromptRun
         * * Display Name: AI Prompt Run Object
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJDuplicateRunDetailMatchEntityType = z.infer<typeof MJDuplicateRunDetailMatchSchema>;
@@ -23416,7 +24428,8 @@ export type MJDuplicateRunDetailMatchEntityType = z.infer<typeof MJDuplicateRunD
 /**
  * zod schema definition for the entity MJ: Duplicate Run Details
  */
-export const MJDuplicateRunDetailSchema = z.object({
+export const MJDuplicateRunDetailSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -23500,6 +24513,7 @@ export const MJDuplicateRunDetailSchema = z.object({
         * * Field Name: DuplicateRun
         * * Display Name: Run Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJDuplicateRunDetailEntityType = z.infer<typeof MJDuplicateRunDetailSchema>;
@@ -23507,7 +24521,8 @@ export type MJDuplicateRunDetailEntityType = z.infer<typeof MJDuplicateRunDetail
 /**
  * zod schema definition for the entity MJ: Duplicate Runs
  */
-export const MJDuplicateRunSchema = z.object({
+export const MJDuplicateRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -23641,6 +24656,7 @@ export const MJDuplicateRunSchema = z.object({
         * * Field Name: EntityDocument
         * * Display Name: Entity Document Name
         * * SQL Data Type: nvarchar(250)`),
+  });
 });
 
 export type MJDuplicateRunEntityType = z.infer<typeof MJDuplicateRunSchema>;
@@ -23648,7 +24664,8 @@ export type MJDuplicateRunEntityType = z.infer<typeof MJDuplicateRunSchema>;
 /**
  * zod schema definition for the entity MJ: Employee Company Integrations
  */
-export const MJEmployeeCompanyIntegrationSchema = z.object({
+export const MJEmployeeCompanyIntegrationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -23693,6 +24710,7 @@ export const MJEmployeeCompanyIntegrationSchema = z.object({
         * * Field Name: CompanyIntegration
         * * Display Name: Integration Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJEmployeeCompanyIntegrationEntityType = z.infer<typeof MJEmployeeCompanyIntegrationSchema>;
@@ -23700,7 +24718,8 @@ export type MJEmployeeCompanyIntegrationEntityType = z.infer<typeof MJEmployeeCo
 /**
  * zod schema definition for the entity MJ: Employee Roles
  */
-export const MJEmployeeRoleSchema = z.object({
+export const MJEmployeeRoleSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -23734,6 +24753,7 @@ export const MJEmployeeRoleSchema = z.object({
         * * Field Name: Role
         * * Display Name: Role Name
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJEmployeeRoleEntityType = z.infer<typeof MJEmployeeRoleSchema>;
@@ -23741,7 +24761,8 @@ export type MJEmployeeRoleEntityType = z.infer<typeof MJEmployeeRoleSchema>;
 /**
  * zod schema definition for the entity MJ: Employee Skills
  */
-export const MJEmployeeSkillSchema = z.object({
+export const MJEmployeeSkillSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -23775,6 +24796,7 @@ export const MJEmployeeSkillSchema = z.object({
         * * Field Name: Skill
         * * Display Name: Skill
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJEmployeeSkillEntityType = z.infer<typeof MJEmployeeSkillSchema>;
@@ -23782,7 +24804,8 @@ export type MJEmployeeSkillEntityType = z.infer<typeof MJEmployeeSkillSchema>;
 /**
  * zod schema definition for the entity MJ: Employees
  */
-export const MJEmployeeSchema = z.object({
+export const MJEmployeeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * SQL Data Type: uniqueidentifier
@@ -23860,6 +24883,7 @@ export const MJEmployeeSchema = z.object({
         * * Field Name: SupervisorEmail
         * * Display Name: Supervisor Email
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJEmployeeEntityType = z.infer<typeof MJEmployeeSchema>;
@@ -23867,7 +24891,8 @@ export type MJEmployeeEntityType = z.infer<typeof MJEmployeeSchema>;
 /**
  * zod schema definition for the entity MJ: Encryption Algorithms
  */
-export const MJEncryptionAlgorithmSchema = z.object({
+export const MJEncryptionAlgorithmSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -23921,6 +24946,7 @@ export const MJEncryptionAlgorithmSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJEncryptionAlgorithmEntityType = z.infer<typeof MJEncryptionAlgorithmSchema>;
@@ -23928,7 +24954,8 @@ export type MJEncryptionAlgorithmEntityType = z.infer<typeof MJEncryptionAlgorit
 /**
  * zod schema definition for the entity MJ: Encryption Key Sources
  */
-export const MJEncryptionKeySourceSchema = z.object({
+export const MJEncryptionKeySourceSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -23987,6 +25014,7 @@ export const MJEncryptionKeySourceSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJEncryptionKeySourceEntityType = z.infer<typeof MJEncryptionKeySourceSchema>;
@@ -23994,7 +25022,8 @@ export type MJEncryptionKeySourceEntityType = z.infer<typeof MJEncryptionKeySour
 /**
  * zod schema definition for the entity MJ: Encryption Keys
  */
-export const MJEncryptionKeySchema = z.object({
+export const MJEncryptionKeySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -24086,14 +25115,201 @@ export const MJEncryptionKeySchema = z.object({
         * * Field Name: EncryptionAlgorithm
         * * Display Name: Encryption Algorithm
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJEncryptionKeyEntityType = z.infer<typeof MJEncryptionKeySchema>;
 
 /**
+ * zod schema definition for the entity MJ: Engagement Events
+ */
+export const MJEngagementEventSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    VisitorID: z.string().nullable().describe(`
+        * * Field Name: VisitorID
+        * * Display Name: Visitor ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Visitors (vwVisitors.ID)
+        * * Description: Anonymous or resolved visitor associated with this event.`),
+    PrincipalEntityID: z.string().nullable().describe(`
+        * * Field Name: PrincipalEntityID
+        * * Display Name: Principal Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Entity of the known principal when resolved at ingestion or backfill time. Paired with PrincipalRecordID.`),
+    PrincipalRecordID: z.string().nullable().describe(`
+        * * Field Name: PrincipalRecordID
+        * * Display Name: Principal Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the known principal record in PrincipalEntityID.`),
+    EventType: z.union([z.literal('Checkout Complete'), z.literal('Checkout Start'), z.literal('Custom'), z.literal('Form Start'), z.literal('Form Submit'), z.literal('Form View'), z.literal('Page CTA'), z.literal('Page View'), z.literal('Split Test Expose'), z.literal('Split Test Goal'), z.literal('Tour Complete'), z.literal('Tour Step'), z.literal('Video Play'), z.literal('Widget Open')]).describe(`
+        * * Field Name: EventType
+        * * Display Name: Event Type
+        * * SQL Data Type: nvarchar(60)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Checkout Complete
+    *   * Checkout Start
+    *   * Custom
+    *   * Form Start
+    *   * Form Submit
+    *   * Form View
+    *   * Page CTA
+    *   * Page View
+    *   * Split Test Expose
+    *   * Split Test Goal
+    *   * Tour Complete
+    *   * Tour Step
+    *   * Video Play
+    *   * Widget Open
+        * * Description: Canonical behavioral event type (Page View, Form Submit, Checkout Complete, Split Test Expose, Split Test Goal, Custom, etc.).`),
+    Channel: z.union([z.literal('Ad'), z.literal('Agent'), z.literal('Email'), z.literal('Other'), z.literal('Product'), z.literal('SMS'), z.literal('Social'), z.literal('Video'), z.literal('Web')]).describe(`
+        * * Field Name: Channel
+        * * Display Name: Channel
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Ad
+    *   * Agent
+    *   * Email
+    *   * Other
+    *   * Product
+    *   * SMS
+    *   * Social
+    *   * Video
+    *   * Web
+        * * Description: Channel where the event occurred: Web, Email, SMS, Social, Video, Ad, Product, Agent, or Other.`),
+    SourceEntityID: z.string().nullable().describe(`
+        * * Field Name: SourceEntityID
+        * * Display Name: Source Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Entity of the source object (for example MJ: Pages, a form, a product, or a campaign). Paired with SourceRecordID.`),
+    SourceRecordID: z.string().nullable().describe(`
+        * * Field Name: SourceRecordID
+        * * Display Name: Source Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the source object in SourceEntityID.`),
+    SplitTestID: z.string().nullable().describe(`
+        * * Field Name: SplitTestID
+        * * Display Name: Split Test ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Tests (vwSplitTests.ID)
+        * * Description: Optional SplitTest associated with this event.`),
+    SplitTestVariantID: z.string().nullable().describe(`
+        * * Field Name: SplitTestVariantID
+        * * Display Name: Split Test Variant ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Test Variants (vwSplitTestVariants.ID)
+        * * Description: Optional SplitTestVariant active when this event occurred.`),
+    CampaignCode: z.string().nullable().describe(`
+        * * Field Name: CampaignCode
+        * * Display Name: Campaign Code
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional campaign attribution code.`),
+    UTMSource: z.string().nullable().describe(`
+        * * Field Name: UTMSource
+        * * Display Name: UTM Source
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Captured utm_source parameter.`),
+    UTMMedium: z.string().nullable().describe(`
+        * * Field Name: UTMMedium
+        * * Display Name: UTM Medium
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Captured utm_medium parameter.`),
+    UTMCampaign: z.string().nullable().describe(`
+        * * Field Name: UTMCampaign
+        * * Display Name: UTM Campaign
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Captured utm_campaign parameter.`),
+    UTMTerm: z.string().nullable().describe(`
+        * * Field Name: UTMTerm
+        * * Display Name: UTM Term
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Captured utm_term parameter.`),
+    UTMContent: z.string().nullable().describe(`
+        * * Field Name: UTMContent
+        * * Display Name: UTM Content
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Captured utm_content parameter.`),
+    ClickID: z.string().nullable().describe(`
+        * * Field Name: ClickID
+        * * Display Name: Click ID
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Captured advertising click identifier (gclid, gbraid, wbraid, fbclid, msclkid, li_fat_id).`),
+    ReferrerHost: z.string().nullable().describe(`
+        * * Field Name: ReferrerHost
+        * * Display Name: Referrer Host
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Hostname of the HTTP referrer.`),
+    PageURL: z.string().nullable().describe(`
+        * * Field Name: PageURL
+        * * Display Name: Page URL
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Sanitized page URL where the event occurred.`),
+    SessionID: z.string().nullable().describe(`
+        * * Field Name: SessionID
+        * * Display Name: Session ID
+        * * SQL Data Type: nvarchar(128)
+        * * Description: Client session identifier grouping events within a single browsing session.`),
+    IsMachineEvent: z.boolean().describe(`
+        * * Field Name: IsMachineEvent
+        * * Display Name: Is Machine Event
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1, indicates a suspected bot, crawler, or mail-scanner hit excluded from split-test stats and bandit updates.`),
+    Properties: z.string().nullable().describe(`
+        * * Field Name: Properties
+        * * Display Name: Properties
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Arbitrary JSON event payload (CTA label, video progress, numeric value, custom properties).`),
+    OccurredAt: z.date().describe(`
+        * * Field Name: OccurredAt
+        * * Display Name: Occurred At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: sysdatetimeoffset()
+        * * Description: Timestamp when the event occurred (leading key of the clustered index).`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    PrincipalEntity: z.string().nullable().describe(`
+        * * Field Name: PrincipalEntity
+        * * Display Name: Principal Entity
+        * * SQL Data Type: nvarchar(255)`),
+    SourceEntity: z.string().nullable().describe(`
+        * * Field Name: SourceEntity
+        * * Display Name: Source Entity
+        * * SQL Data Type: nvarchar(255)`),
+    SplitTest: z.string().nullable().describe(`
+        * * Field Name: SplitTest
+        * * Display Name: Split Test
+        * * SQL Data Type: nvarchar(200)`),
+    SplitTestVariant: z.string().nullable().describe(`
+        * * Field Name: SplitTestVariant
+        * * Display Name: Split Test Variant
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJEngagementEventEntityType = z.infer<typeof MJEngagementEventSchema>;
+
+/**
  * zod schema definition for the entity MJ: Entities
  */
-export const MJEntitySchema = z.object({
+export const MJEntitySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -24552,6 +25768,29 @@ export const MJEntitySchema = z.object({
         * * Display Name: Base Table Code Name
         * * SQL Data Type: nvarchar(MAX)
         * * Description: Programmatic name of the base table plus NameSuffix, without a schema prefix: GetProgrammaticName(BaseTable + NameSuffix). Used to name generated procedures and triggers. Maintained by trigger; read-only.`),
+    AllowMetadataOverrides: z.boolean().describe(`
+        * * Field Name: AllowMetadataOverrides
+        * * Display Name: Allow Metadata Overrides
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Default-OFF opt-in flag indicating whether fields of this entity may be targeted by records in MJ: Metadata Overrides. Even when enabled (1), the server-side hardcoded security backstop denylist always takes precedence.`),
+    RecordAccessModel: z.union([z.literal('Catalog'), z.literal('LegacyRowFilter'), z.literal('RecordGrant')]).describe(`
+        * * Field Name: RecordAccessModel
+        * * Display Name: Record Access Model
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Catalog
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Catalog
+    *   * LegacyRowFilter
+    *   * RecordGrant
+        * * Description: Three-state record access governance classification (Catalog=entity-level permissions only; LegacyRowFilter=uses ReadRLSFilterID without RecordAccessGrant; RecordGrant=governed via __mj.RecordAccessGrant).`),
+    HasContainmentClosure: z.boolean().describe(`
+        * * Field Name: HasContainmentClosure
+        * * Display Name: Has Containment Closure
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1, this entity maintains InheritanceScope=Containment edges in __mj.RecordHierarchyClosure for query-time ancestor inheritance.`),
     ParentEntity: z.string().nullable().describe(`
         * * Field Name: ParentEntity
         * * Display Name: Parent Entity
@@ -24568,6 +25807,7 @@ export const MJEntitySchema = z.object({
         * * Field Name: CanonicalSchemaName
         * * Display Name: Canonical Schema Name
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJEntityEntityType = z.infer<typeof MJEntitySchema>;
@@ -24575,7 +25815,8 @@ export type MJEntityEntityType = z.infer<typeof MJEntitySchema>;
 /**
  * zod schema definition for the entity MJ: Entity AI Actions
  */
-export const MJEntityAIActionSchema = z.object({
+export const MJEntityAIActionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -24676,14 +25917,193 @@ export const MJEntityAIActionSchema = z.object({
         * * Field Name: OutputEntity
         * * Display Name: Output Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJEntityAIActionEntityType = z.infer<typeof MJEntityAIActionSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Entity Access Policies
+ */
+export const MJEntityAccessPolicySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    EntityID: z.string().describe(`
+        * * Field Name: EntityID
+        * * Display Name: Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Unique human-readable policy name within the target entity.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional documentation describing the record-access policy semantics.`),
+    PolicyKind: z.union([z.literal('Company'), z.literal('CustomProjector'), z.literal('Organization'), z.literal('Owner'), z.literal('ParentInherit'), z.literal('TeamJoin')]).describe(`
+        * * Field Name: PolicyKind
+        * * Display Name: Policy Kind
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Company
+    *   * CustomProjector
+    *   * Organization
+    *   * Owner
+    *   * ParentInherit
+    *   * TeamJoin
+        * * Description: Policy evaluation mechanism (Owner, Company, Organization, TeamJoin, ParentInherit, or CustomProjector).`),
+    SourceEntityID: z.string().nullable().describe(`
+        * * Field Name: SourceEntityID
+        * * Display Name: Source Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    TargetRecordField: z.string().describe(`
+        * * Field Name: TargetRecordField
+        * * Display Name: Target Record Field
+        * * SQL Data Type: nvarchar(128)
+        * * Default Value: ID
+        * * Description: Physical non-virtual column on SourceEntityID holding the target Entity record key.`),
+    PrincipalSourceType: z.union([z.literal('Committee'), z.literal('Company'), z.literal('Employee'), z.literal('Forum'), z.literal('OrgSeat'), z.literal('Organization'), z.literal('Person'), z.literal('Public'), z.literal('Queue'), z.literal('Role'), z.literal('Space'), z.literal('User')]).nullable().describe(`
+        * * Field Name: PrincipalSourceType
+        * * Display Name: Principal Source Type
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Committee
+    *   * Company
+    *   * Employee
+    *   * Forum
+    *   * OrgSeat
+    *   * Organization
+    *   * Person
+    *   * Public
+    *   * Queue
+    *   * Role
+    *   * Space
+    *   * User
+        * * Description: Principal category emitted into RecordAccessGrant.PrincipalType by this policy.`),
+    PrincipalIDField: z.string().nullable().describe(`
+        * * Field Name: PrincipalIDField
+        * * Display Name: Principal ID Field
+        * * SQL Data Type: nvarchar(128)
+        * * Description: Physical non-virtual column on SourceEntityID supplying the granted PrincipalID.`),
+    VisibilityField: z.string().nullable().describe(`
+        * * Field Name: VisibilityField
+        * * Display Name: Visibility Field
+        * * SQL Data Type: nvarchar(128)
+        * * Description: Optional physical non-virtual visibility column on SourceEntityID mapped through VisibilityTierMapJSON.`),
+    VisibilityTierMapJSON: z.string().nullable().describe(`
+        * * Field Name: VisibilityTierMapJSON
+        * * Display Name: Visibility Tier Map JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Flat JSON dictionary mapping scalar VisibilityField string values to numeric tiers 0..3.`),
+    DefaultMaxVisibilityTier: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]).describe(`
+        * * Field Name: DefaultMaxVisibilityTier
+        * * Display Name: Default Max Visibility Tier
+        * * SQL Data Type: tinyint
+        * * Default Value: 1
+    * * Value List Type: List
+    * * Possible Values 
+    *   * 0
+    *   * 1
+    *   * 2
+    *   * 3
+        * * Description: Fallback numeric visibility tier (0..3) emitted when VisibilityField is absent or unmapped.`),
+    InheritUpHierarchy: z.boolean().describe(`
+        * * Field Name: InheritUpHierarchy
+        * * Display Name: Inherit Up Hierarchy
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether grants emitted by this policy propagate upward along reporting hierarchies.`),
+    PropagatesToLinked: z.boolean().describe(`
+        * * Field Name: PropagatesToLinked
+        * * Display Name: Propagates To Linked
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether grants emitted by this policy propagate to attached polymorphic Core/Common records.`),
+    CanRead: z.boolean().describe(`
+        * * Field Name: CanRead
+        * * Display Name: Can Read
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Read flag emitted on materialized RecordAccessGrant rows.`),
+    CanUpdate: z.boolean().describe(`
+        * * Field Name: CanUpdate
+        * * Display Name: Can Update
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Update flag emitted on materialized RecordAccessGrant rows.`),
+    CanDelete: z.boolean().describe(`
+        * * Field Name: CanDelete
+        * * Display Name: Can Delete
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Delete flag emitted on materialized RecordAccessGrant rows.`),
+    CanShare: z.boolean().describe(`
+        * * Field Name: CanShare
+        * * Display Name: Can Share
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Share flag emitted on materialized RecordAccessGrant rows.`),
+    ParentEntityField: z.string().nullable().describe(`
+        * * Field Name: ParentEntityField
+        * * Display Name: Parent Entity Field
+        * * SQL Data Type: nvarchar(128)
+        * * Description: Optional parent FK column on EntityID for cross-entity or containment ParentInherit policies.`),
+    ConditionRulesJSON: z.any().nullable().describe(`
+        * * Field Name: ConditionRulesJSON
+        * * Display Name: Condition Rules JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: Array<MJEntityAccessPolicyEntity_IEntityAccessPolicyConditionRule>
+        * * Description: Structured JSON array of IEntityAccessPolicyConditionRule predicates (Field, Op, Values) compiled into SQL triggers without arbitrary SQL strings.`),
+    IsActive: z.boolean().describe(`
+        * * Field Name: IsActive
+        * * Display Name: Is Active
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this declarative access policy is active for trigger compilation and grant reconciliation.`),
+    Sequence: z.number().describe(`
+        * * Field Name: Sequence
+        * * Display Name: Sequence
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Deterministic ordering sequence for compiling multiple policies on the same entity.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Entity: z.string().nullable().describe(`
+        * * Field Name: Entity
+        * * Display Name: Entity
+        * * SQL Data Type: nvarchar(255)`),
+    SourceEntity: z.string().nullable().describe(`
+        * * Field Name: SourceEntity
+        * * Display Name: Source Entity
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJEntityAccessPolicyEntityType = z.infer<typeof MJEntityAccessPolicySchema>;
+
+/**
  * zod schema definition for the entity MJ: Entity Action Filters
  */
-export const MJEntityActionFilterSchema = z.object({
+export const MJEntityActionFilterSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -24729,6 +26149,7 @@ export const MJEntityActionFilterSchema = z.object({
         * * Field Name: ActionFilter
         * * Display Name: Action Filter Name
         * * SQL Data Type: nvarchar(MAX)`),
+  });
 });
 
 export type MJEntityActionFilterEntityType = z.infer<typeof MJEntityActionFilterSchema>;
@@ -24736,7 +26157,8 @@ export type MJEntityActionFilterEntityType = z.infer<typeof MJEntityActionFilter
 /**
  * zod schema definition for the entity MJ: Entity Action Invocation Types
  */
-export const MJEntityActionInvocationTypeSchema = z.object({
+export const MJEntityActionInvocationTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -24768,6 +26190,7 @@ export const MJEntityActionInvocationTypeSchema = z.object({
         * * Display Name: __mj _Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJEntityActionInvocationTypeEntityType = z.infer<typeof MJEntityActionInvocationTypeSchema>;
@@ -24775,7 +26198,8 @@ export type MJEntityActionInvocationTypeEntityType = z.infer<typeof MJEntityActi
 /**
  * zod schema definition for the entity MJ: Entity Action Invocations
  */
-export const MJEntityActionInvocationSchema = z.object({
+export const MJEntityActionInvocationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -24821,6 +26245,7 @@ export const MJEntityActionInvocationSchema = z.object({
         * * Field Name: InvocationType
         * * Display Name: Invocation Type Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJEntityActionInvocationEntityType = z.infer<typeof MJEntityActionInvocationSchema>;
@@ -24828,7 +26253,8 @@ export type MJEntityActionInvocationEntityType = z.infer<typeof MJEntityActionIn
 /**
  * zod schema definition for the entity MJ: Entity Action Params
  */
-export const MJEntityActionParamSchema = z.object({
+export const MJEntityActionParamSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -24885,6 +26311,7 @@ export const MJEntityActionParamSchema = z.object({
         * * Field Name: ActionParam
         * * Display Name: Action Parameter Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJEntityActionParamEntityType = z.infer<typeof MJEntityActionParamSchema>;
@@ -24892,7 +26319,8 @@ export type MJEntityActionParamEntityType = z.infer<typeof MJEntityActionParamSc
 /**
  * zod schema definition for the entity MJ: Entity Actions
  */
-export const MJEntityActionSchema = z.object({
+export const MJEntityActionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     EntityID: z.string().describe(`
         * * Field Name: EntityID
         * * Display Name: Entity
@@ -24979,6 +26407,7 @@ export const MJEntityActionSchema = z.object({
         * * Field Name: ScopeEntity
         * * Display Name: Scope Entity Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJEntityActionEntityType = z.infer<typeof MJEntityActionSchema>;
@@ -24986,7 +26415,8 @@ export type MJEntityActionEntityType = z.infer<typeof MJEntityActionSchema>;
 /**
  * zod schema definition for the entity MJ: Entity Alternate Base Views
  */
-export const MJEntityAlternateBaseViewSchema = z.object({
+export const MJEntityAlternateBaseViewSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -25074,6 +26504,7 @@ export const MJEntityAlternateBaseViewSchema = z.object({
         * * Field Name: Parent
         * * Display Name: Parent Text
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJEntityAlternateBaseViewEntityType = z.infer<typeof MJEntityAlternateBaseViewSchema>;
@@ -25081,7 +26512,8 @@ export type MJEntityAlternateBaseViewEntityType = z.infer<typeof MJEntityAlterna
 /**
  * zod schema definition for the entity MJ: Entity Communication Fields
  */
-export const MJEntityCommunicationFieldSchema = z.object({
+export const MJEntityCommunicationFieldSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -25116,6 +26548,7 @@ export const MJEntityCommunicationFieldSchema = z.object({
         * * Field Name: EntityCommunicationMessageType
         * * Display Name: Message Type Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJEntityCommunicationFieldEntityType = z.infer<typeof MJEntityCommunicationFieldSchema>;
@@ -25123,7 +26556,8 @@ export type MJEntityCommunicationFieldEntityType = z.infer<typeof MJEntityCommun
 /**
  * zod schema definition for the entity MJ: Entity Communication Message Types
  */
-export const MJEntityCommunicationMessageTypeSchema = z.object({
+export const MJEntityCommunicationMessageTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -25173,6 +26607,7 @@ export const MJEntityCommunicationMessageTypeSchema = z.object({
         * * Field Name: CommunicationPrincipal
         * * Display Name: Communication Principal
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJEntityCommunicationMessageTypeEntityType = z.infer<typeof MJEntityCommunicationMessageTypeSchema>;
@@ -25180,7 +26615,8 @@ export type MJEntityCommunicationMessageTypeEntityType = z.infer<typeof MJEntity
 /**
  * zod schema definition for the entity MJ: Entity Document Runs
  */
-export const MJEntityDocumentRunSchema = z.object({
+export const MJEntityDocumentRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -25224,6 +26660,7 @@ export const MJEntityDocumentRunSchema = z.object({
         * * Field Name: EntityDocument
         * * Display Name: Entity Document
         * * SQL Data Type: nvarchar(250)`),
+  });
 });
 
 export type MJEntityDocumentRunEntityType = z.infer<typeof MJEntityDocumentRunSchema>;
@@ -25231,7 +26668,8 @@ export type MJEntityDocumentRunEntityType = z.infer<typeof MJEntityDocumentRunSc
 /**
  * zod schema definition for the entity MJ: Entity Document Settings
  */
-export const MJEntityDocumentSettingSchema = z.object({
+export const MJEntityDocumentSettingSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -25269,6 +26707,7 @@ export const MJEntityDocumentSettingSchema = z.object({
         * * Field Name: EntityDocument
         * * Display Name: Entity Document
         * * SQL Data Type: nvarchar(250)`),
+  });
 });
 
 export type MJEntityDocumentSettingEntityType = z.infer<typeof MJEntityDocumentSettingSchema>;
@@ -25276,7 +26715,8 @@ export type MJEntityDocumentSettingEntityType = z.infer<typeof MJEntityDocumentS
 /**
  * zod schema definition for the entity MJ: Entity Document Types
  */
-export const MJEntityDocumentTypeSchema = z.object({
+export const MJEntityDocumentTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -25300,6 +26740,7 @@ export const MJEntityDocumentTypeSchema = z.object({
         * * Display Name: __mj _Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJEntityDocumentTypeEntityType = z.infer<typeof MJEntityDocumentTypeSchema>;
@@ -25307,7 +26748,8 @@ export type MJEntityDocumentTypeEntityType = z.infer<typeof MJEntityDocumentType
 /**
  * zod schema definition for the entity MJ: Entity Documents
  */
-export const MJEntityDocumentSchema = z.object({
+export const MJEntityDocumentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -25462,6 +26904,7 @@ export const MJEntityDocumentSchema = z.object({
         * * Field Name: ReasoningAgent
         * * Display Name: Reasoning Agent Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJEntityDocumentEntityType = z.infer<typeof MJEntityDocumentSchema>;
@@ -25469,7 +26912,8 @@ export type MJEntityDocumentEntityType = z.infer<typeof MJEntityDocumentSchema>;
 /**
  * zod schema definition for the entity MJ: Entity Field Permissions
  */
-export const MJEntityFieldPermissionSchema = z.object({
+export const MJEntityFieldPermissionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -25536,6 +26980,7 @@ export const MJEntityFieldPermissionSchema = z.object({
         * * Field Name: Role
         * * Display Name: Role
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJEntityFieldPermissionEntityType = z.infer<typeof MJEntityFieldPermissionSchema>;
@@ -25543,7 +26988,8 @@ export type MJEntityFieldPermissionEntityType = z.infer<typeof MJEntityFieldPerm
 /**
  * zod schema definition for the entity MJ: Entity Field Values
  */
-export const MJEntityFieldValueSchema = z.object({
+export const MJEntityFieldValueSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -25606,6 +27052,7 @@ export const MJEntityFieldValueSchema = z.object({
         * * Field Name: EntityID
         * * Display Name: Entity ID
         * * SQL Data Type: uniqueidentifier`),
+  });
 });
 
 export type MJEntityFieldValueEntityType = z.infer<typeof MJEntityFieldValueSchema>;
@@ -25613,7 +27060,8 @@ export type MJEntityFieldValueEntityType = z.infer<typeof MJEntityFieldValueSche
 /**
  * zod schema definition for the entity MJ: Entity Fields
  */
-export const MJEntityFieldSchema = z.object({
+export const MJEntityFieldSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -26109,6 +27557,7 @@ export const MJEntityFieldSchema = z.object({
         * * Field Name: RelatedEntityClassName
         * * Display Name: Related Entity Class Name
         * * SQL Data Type: nvarchar(MAX)`),
+  });
 });
 
 export type MJEntityFieldEntityType = z.infer<typeof MJEntityFieldSchema>;
@@ -26116,7 +27565,8 @@ export type MJEntityFieldEntityType = z.infer<typeof MJEntityFieldSchema>;
 /**
  * zod schema definition for the entity MJ: Entity Form Contributions
  */
-export const MJEntityFormContributionSchema = z.object({
+export const MJEntityFormContributionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -26323,6 +27773,7 @@ export const MJEntityFormContributionSchema = z.object({
         * * Field Name: Role
         * * Display Name: Role
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJEntityFormContributionEntityType = z.infer<typeof MJEntityFormContributionSchema>;
@@ -26330,7 +27781,8 @@ export type MJEntityFormContributionEntityType = z.infer<typeof MJEntityFormCont
 /**
  * zod schema definition for the entity MJ: Entity Form Overrides
  */
-export const MJEntityFormOverrideSchema = z.object({
+export const MJEntityFormOverrideSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -26429,6 +27881,7 @@ export const MJEntityFormOverrideSchema = z.object({
         * * Field Name: Role
         * * Display Name: Role Name
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJEntityFormOverrideEntityType = z.infer<typeof MJEntityFormOverrideSchema>;
@@ -26436,7 +27889,8 @@ export type MJEntityFormOverrideEntityType = z.infer<typeof MJEntityFormOverride
 /**
  * zod schema definition for the entity MJ: Entity Index Fields
  */
-export const MJEntityIndexFieldSchema = z.object({
+export const MJEntityIndexFieldSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -26502,6 +27956,7 @@ export const MJEntityIndexFieldSchema = z.object({
         * * Field Name: EntityField
         * * Display Name: Entity Field
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJEntityIndexFieldEntityType = z.infer<typeof MJEntityIndexFieldSchema>;
@@ -26509,7 +27964,8 @@ export type MJEntityIndexFieldEntityType = z.infer<typeof MJEntityIndexFieldSche
 /**
  * zod schema definition for the entity MJ: Entity Indices
  */
-export const MJEntityIndexSchema = z.object({
+export const MJEntityIndexSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -26619,6 +28075,7 @@ export const MJEntityIndexSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJEntityIndexEntityType = z.infer<typeof MJEntityIndexSchema>;
@@ -26626,7 +28083,8 @@ export type MJEntityIndexEntityType = z.infer<typeof MJEntityIndexSchema>;
 /**
  * zod schema definition for the entity MJ: Entity Organic Key Related Entities
  */
-export const MJEntityOrganicKeyRelatedEntitySchema = z.object({
+export const MJEntityOrganicKeyRelatedEntitySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -26716,6 +28174,7 @@ export const MJEntityOrganicKeyRelatedEntitySchema = z.object({
         * * Field Name: RelatedEntity
         * * Display Name: Related Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJEntityOrganicKeyRelatedEntityEntityType = z.infer<typeof MJEntityOrganicKeyRelatedEntitySchema>;
@@ -26723,7 +28182,8 @@ export type MJEntityOrganicKeyRelatedEntityEntityType = z.infer<typeof MJEntityO
 /**
  * zod schema definition for the entity MJ: Entity Organic Keys
  */
-export const MJEntityOrganicKeySchema = z.object({
+export const MJEntityOrganicKeySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -26812,6 +28272,7 @@ export const MJEntityOrganicKeySchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJEntityOrganicKeyEntityType = z.infer<typeof MJEntityOrganicKeySchema>;
@@ -26819,7 +28280,8 @@ export type MJEntityOrganicKeyEntityType = z.infer<typeof MJEntityOrganicKeySche
 /**
  * zod schema definition for the entity MJ: Entity Permissions
  */
-export const MJEntityPermissionSchema = z.object({
+export const MJEntityPermissionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -26927,6 +28389,7 @@ export const MJEntityPermissionSchema = z.object({
         * * Field Name: DeleteRLSFilter
         * * Display Name: Delete Filter
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJEntityPermissionEntityType = z.infer<typeof MJEntityPermissionSchema>;
@@ -26934,7 +28397,8 @@ export type MJEntityPermissionEntityType = z.infer<typeof MJEntityPermissionSche
 /**
  * zod schema definition for the entity MJ: Entity Record Documents
  */
-export const MJEntityRecordDocumentSchema = z.object({
+export const MJEntityRecordDocumentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -27007,6 +28471,7 @@ export const MJEntityRecordDocumentSchema = z.object({
         * * Field Name: VectorIndex
         * * Display Name: Vector Index
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJEntityRecordDocumentEntityType = z.infer<typeof MJEntityRecordDocumentSchema>;
@@ -27014,7 +28479,8 @@ export type MJEntityRecordDocumentEntityType = z.infer<typeof MJEntityRecordDocu
 /**
  * zod schema definition for the entity MJ: Entity Relationship Display Components
  */
-export const MJEntityRelationshipDisplayComponentSchema = z.object({
+export const MJEntityRelationshipDisplayComponentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -27048,6 +28514,7 @@ export const MJEntityRelationshipDisplayComponentSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJEntityRelationshipDisplayComponentEntityType = z.infer<typeof MJEntityRelationshipDisplayComponentSchema>;
@@ -27055,7 +28522,8 @@ export type MJEntityRelationshipDisplayComponentEntityType = z.infer<typeof MJEn
 /**
  * zod schema definition for the entity MJ: Entity Relationships
  */
-export const MJEntityRelationshipSchema = z.object({
+export const MJEntityRelationshipSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -27255,6 +28723,7 @@ export const MJEntityRelationshipSchema = z.object({
         * * Field Name: DisplayUserViewName
         * * Display Name: Display User View Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJEntityRelationshipEntityType = z.infer<typeof MJEntityRelationshipSchema>;
@@ -27262,7 +28731,8 @@ export type MJEntityRelationshipEntityType = z.infer<typeof MJEntityRelationship
 /**
  * zod schema definition for the entity MJ: Entity Settings
  */
-export const MJEntitySettingSchema = z.object({
+export const MJEntitySettingSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -27300,6 +28770,7 @@ export const MJEntitySettingSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJEntitySettingEntityType = z.infer<typeof MJEntitySettingSchema>;
@@ -27307,7 +28778,8 @@ export type MJEntitySettingEntityType = z.infer<typeof MJEntitySettingSchema>;
 /**
  * zod schema definition for the entity MJ: Entity Unique Keys
  */
-export const MJEntityUniqueKeySchema = z.object({
+export const MJEntityUniqueKeySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -27348,6 +28820,7 @@ export const MJEntityUniqueKeySchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJEntityUniqueKeyEntityType = z.infer<typeof MJEntityUniqueKeySchema>;
@@ -27355,7 +28828,8 @@ export type MJEntityUniqueKeyEntityType = z.infer<typeof MJEntityUniqueKeySchema
 /**
  * zod schema definition for the entity MJ: Environments
  */
-export const MJEnvironmentSchema = z.object({
+export const MJEnvironmentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -27392,6 +28866,7 @@ export const MJEnvironmentSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJEnvironmentEntityType = z.infer<typeof MJEnvironmentSchema>;
@@ -27399,7 +28874,8 @@ export type MJEnvironmentEntityType = z.infer<typeof MJEnvironmentSchema>;
 /**
  * zod schema definition for the entity MJ: Error Logs
  */
-export const MJErrorLogSchema = z.object({
+export const MJErrorLogSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -27463,6 +28939,7 @@ export const MJErrorLogSchema = z.object({
         * * Field Name: CompanyIntegrationRunDetail
         * * Display Name: Company Integration Run Detail
         * * SQL Data Type: nvarchar(450)`),
+  });
 });
 
 export type MJErrorLogEntityType = z.infer<typeof MJErrorLogSchema>;
@@ -27470,7 +28947,8 @@ export type MJErrorLogEntityType = z.infer<typeof MJErrorLogSchema>;
 /**
  * zod schema definition for the entity MJ: Experiment Session Iterations
  */
-export const MJExperimentSessionIterationSchema = z.object({
+export const MJExperimentSessionIterationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -27550,6 +29028,7 @@ export const MJExperimentSessionIterationSchema = z.object({
         * * Field Name: AIAgentRun
         * * Display Name: AI Agent Run Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJExperimentSessionIterationEntityType = z.infer<typeof MJExperimentSessionIterationSchema>;
@@ -27557,7 +29036,8 @@ export type MJExperimentSessionIterationEntityType = z.infer<typeof MJExperiment
 /**
  * zod schema definition for the entity MJ: Experiment Sessions
  */
-export const MJExperimentSessionSchema = z.object({
+export const MJExperimentSessionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -27632,6 +29112,7 @@ export const MJExperimentSessionSchema = z.object({
         * * Field Name: AgentRun
         * * Display Name: Agent Run Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJExperimentSessionEntityType = z.infer<typeof MJExperimentSessionSchema>;
@@ -27639,7 +29120,8 @@ export type MJExperimentSessionEntityType = z.infer<typeof MJExperimentSessionSc
 /**
  * zod schema definition for the entity MJ: Experiments
  */
-export const MJExperimentSchema = z.object({
+export const MJExperimentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -27695,6 +29177,7 @@ export const MJExperimentSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJExperimentEntityType = z.infer<typeof MJExperimentSchema>;
@@ -27702,7 +29185,8 @@ export type MJExperimentEntityType = z.infer<typeof MJExperimentSchema>;
 /**
  * zod schema definition for the entity MJ: Explorer Navigation Items
  */
-export const MJExplorerNavigationItemSchema = z.object({
+export const MJExplorerNavigationItemSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -27767,6 +29251,7 @@ export const MJExplorerNavigationItemSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJExplorerNavigationItemEntityType = z.infer<typeof MJExplorerNavigationItemSchema>;
@@ -27774,7 +29259,8 @@ export type MJExplorerNavigationItemEntityType = z.infer<typeof MJExplorerNaviga
 /**
  * zod schema definition for the entity MJ: External Data Source Types
  */
-export const MJExternalDataSourceTypeSchema = z.object({
+export const MJExternalDataSourceTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -27880,6 +29366,7 @@ export const MJExternalDataSourceTypeSchema = z.object({
         * * Field Name: RequiredCredentialType
         * * Display Name: Required Credential Type
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJExternalDataSourceTypeEntityType = z.infer<typeof MJExternalDataSourceTypeSchema>;
@@ -27887,7 +29374,8 @@ export type MJExternalDataSourceTypeEntityType = z.infer<typeof MJExternalDataSo
 /**
  * zod schema definition for the entity MJ: External Data Sources
  */
-export const MJExternalDataSourceSchema = z.object({
+export const MJExternalDataSourceSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -27973,6 +29461,7 @@ export const MJExternalDataSourceSchema = z.object({
         * * Field Name: Credential
         * * Display Name: Credential
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJExternalDataSourceEntityType = z.infer<typeof MJExternalDataSourceSchema>;
@@ -27980,7 +29469,8 @@ export type MJExternalDataSourceEntityType = z.infer<typeof MJExternalDataSource
 /**
  * zod schema definition for the entity MJ: Feature Pipeline Rederivation Leases
  */
-export const MJFeaturePipelineRederivationLeaseSchema = z.object({
+export const MJFeaturePipelineRederivationLeaseSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -28022,6 +29512,7 @@ export const MJFeaturePipelineRederivationLeaseSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJFeaturePipelineRederivationLeaseEntityType = z.infer<typeof MJFeaturePipelineRederivationLeaseSchema>;
@@ -28029,7 +29520,8 @@ export type MJFeaturePipelineRederivationLeaseEntityType = z.infer<typeof MJFeat
 /**
  * zod schema definition for the entity MJ: Feature Pipeline Types
  */
-export const MJFeaturePipelineTypeSchema = z.object({
+export const MJFeaturePipelineTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -28070,6 +29562,7 @@ export const MJFeaturePipelineTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJFeaturePipelineTypeEntityType = z.infer<typeof MJFeaturePipelineTypeSchema>;
@@ -28077,7 +29570,8 @@ export type MJFeaturePipelineTypeEntityType = z.infer<typeof MJFeaturePipelineTy
 /**
  * zod schema definition for the entity MJ: Feature Pipeline Versions
  */
-export const MJFeaturePipelineVersionSchema = z.object({
+export const MJFeaturePipelineVersionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -28248,6 +29742,7 @@ export const MJFeaturePipelineVersionSchema = z.object({
         * * Field Name: ApprovedByUser
         * * Display Name: Approved By User Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJFeaturePipelineVersionEntityType = z.infer<typeof MJFeaturePipelineVersionSchema>;
@@ -28255,7 +29750,8 @@ export type MJFeaturePipelineVersionEntityType = z.infer<typeof MJFeaturePipelin
 /**
  * zod schema definition for the entity MJ: Feature Value Caches
  */
-export const MJFeatureValueCacheSchema = z.object({
+export const MJFeatureValueCacheSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -28371,6 +29867,7 @@ export const MJFeatureValueCacheSchema = z.object({
         * * Field Name: AIModel
         * * Display Name: AI Model
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJFeatureValueCacheEntityType = z.infer<typeof MJFeatureValueCacheSchema>;
@@ -28378,7 +29875,8 @@ export type MJFeatureValueCacheEntityType = z.infer<typeof MJFeatureValueCacheSc
 /**
  * zod schema definition for the entity MJ: Feature Values
  */
-export const MJFeatureValueSchema = z.object({
+export const MJFeatureValueSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -28622,6 +30120,7 @@ export const MJFeatureValueSchema = z.object({
         * * Field Name: SourceUser
         * * Display Name: Source User Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJFeatureValueEntityType = z.infer<typeof MJFeatureValueSchema>;
@@ -28629,7 +30128,8 @@ export type MJFeatureValueEntityType = z.infer<typeof MJFeatureValueSchema>;
 /**
  * zod schema definition for the entity MJ: Field Suggestions
  */
-export const MJFieldSuggestionSchema = z.object({
+export const MJFieldSuggestionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -28868,6 +30368,10 @@ export const MJFieldSuggestionSchema = z.object({
         * * Display Name: Parent ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Conversations (vwConversations.ID)`),
+    LinkedRecordUUID: z.string().nullable().describe(`
+        * * Field Name: LinkedRecordUUID
+        * * Display Name: Linked Record UUID
+        * * SQL Data Type: uniqueidentifier`),
     AIPromptRun: z.string().nullable().describe(`
         * * Field Name: AIPromptRun
         * * Display Name: AI Prompt Run Details
@@ -28884,6 +30388,7 @@ export const MJFieldSuggestionSchema = z.object({
         * * Field Name: UndoneByUser
         * * Display Name: Undone By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJFieldSuggestionEntityType = z.infer<typeof MJFieldSuggestionSchema>;
@@ -28891,7 +30396,8 @@ export type MJFieldSuggestionEntityType = z.infer<typeof MJFieldSuggestionSchema
 /**
  * zod schema definition for the entity MJ: File Categories
  */
-export const MJFileCategorySchema = z.object({
+export const MJFileCategorySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -28944,6 +30450,7 @@ export const MJFileCategorySchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJFileCategoryEntityType = z.infer<typeof MJFileCategorySchema>;
@@ -28951,7 +30458,8 @@ export type MJFileCategoryEntityType = z.infer<typeof MJFileCategorySchema>;
 /**
  * zod schema definition for the entity MJ: File Entity Record Links
  */
-export const MJFileEntityRecordLinkSchema = z.object({
+export const MJFileEntityRecordLinkSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -28982,6 +30490,11 @@ export const MJFileEntityRecordLinkSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    RecordUUID: z.string().nullable().describe(`
+        * * Field Name: RecordUUID
+        * * Display Name: Record UUID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: Persisted canonical UUID parsed from RecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant joins.`),
     File: z.string().nullable().describe(`
         * * Field Name: File
         * * Display Name: File
@@ -28990,6 +30503,7 @@ export const MJFileEntityRecordLinkSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJFileEntityRecordLinkEntityType = z.infer<typeof MJFileEntityRecordLinkSchema>;
@@ -28997,7 +30511,8 @@ export type MJFileEntityRecordLinkEntityType = z.infer<typeof MJFileEntityRecord
 /**
  * zod schema definition for the entity MJ: File Storage Account Permissions
  */
-export const MJFileStorageAccountPermissionSchema = z.object({
+export const MJFileStorageAccountPermissionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -29066,6 +30581,7 @@ export const MJFileStorageAccountPermissionSchema = z.object({
         * * Field Name: Role
         * * Display Name: Role Name
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJFileStorageAccountPermissionEntityType = z.infer<typeof MJFileStorageAccountPermissionSchema>;
@@ -29073,7 +30589,8 @@ export type MJFileStorageAccountPermissionEntityType = z.infer<typeof MJFileStor
 /**
  * zod schema definition for the entity MJ: File Storage Accounts
  */
-export const MJFileStorageAccountSchema = z.object({
+export const MJFileStorageAccountSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -29126,6 +30643,7 @@ export const MJFileStorageAccountSchema = z.object({
         * * Field Name: Credential
         * * Display Name: Credential Name
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJFileStorageAccountEntityType = z.infer<typeof MJFileStorageAccountSchema>;
@@ -29133,7 +30651,8 @@ export type MJFileStorageAccountEntityType = z.infer<typeof MJFileStorageAccount
 /**
  * zod schema definition for the entity MJ: File Storage Providers
  */
-export const MJFileStorageProviderSchema = z.object({
+export const MJFileStorageProviderSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -29197,6 +30716,7 @@ export const MJFileStorageProviderSchema = z.object({
         * * SQL Data Type: bit
         * * Default Value: 0
         * * Description: If true, this provider requires OAuth authentication. Enterprise OAuth integration via Credential Engine is planned but not yet implemented.`),
+  });
 });
 
 export type MJFileStorageProviderEntityType = z.infer<typeof MJFileStorageProviderSchema>;
@@ -29204,7 +30724,8 @@ export type MJFileStorageProviderEntityType = z.infer<typeof MJFileStorageProvid
 /**
  * zod schema definition for the entity MJ: Files
  */
-export const MJFileSchema = z.object({
+export const MJFileSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -29262,6 +30783,7 @@ export const MJFileSchema = z.object({
         * * Field Name: Provider
         * * Display Name: Provider
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJFileEntityType = z.infer<typeof MJFileSchema>;
@@ -29269,7 +30791,8 @@ export type MJFileEntityType = z.infer<typeof MJFileSchema>;
 /**
  * zod schema definition for the entity MJ: Form Chrome Rules
  */
-export const MJFormChromeRuleSchema = z.object({
+export const MJFormChromeRuleSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -29345,6 +30868,7 @@ export const MJFormChromeRuleSchema = z.object({
         * * Field Name: RelatedEntity
         * * Display Name: Related Entity Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJFormChromeRuleEntityType = z.infer<typeof MJFormChromeRuleSchema>;
@@ -29352,7 +30876,8 @@ export type MJFormChromeRuleEntityType = z.infer<typeof MJFormChromeRuleSchema>;
 /**
  * zod schema definition for the entity MJ: Generated Code Categories
  */
-export const MJGeneratedCodeCategorySchema = z.object({
+export const MJGeneratedCodeCategorySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -29406,6 +30931,7 @@ export const MJGeneratedCodeCategorySchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJGeneratedCodeCategoryEntityType = z.infer<typeof MJGeneratedCodeCategorySchema>;
@@ -29413,7 +30939,8 @@ export type MJGeneratedCodeCategoryEntityType = z.infer<typeof MJGeneratedCodeCa
 /**
  * zod schema definition for the entity MJ: Generated Codes
  */
-export const MJGeneratedCodeSchema = z.object({
+export const MJGeneratedCodeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -29515,6 +31042,7 @@ export const MJGeneratedCodeSchema = z.object({
         * * Field Name: LinkedEntity
         * * Display Name: Linked Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJGeneratedCodeEntityType = z.infer<typeof MJGeneratedCodeSchema>;
@@ -29522,7 +31050,8 @@ export type MJGeneratedCodeEntityType = z.infer<typeof MJGeneratedCodeSchema>;
 /**
  * zod schema definition for the entity MJ: Graph Authority Tiers
  */
-export const MJGraphAuthorityTierSchema = z.object({
+export const MJGraphAuthorityTierSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -29569,6 +31098,7 @@ export const MJGraphAuthorityTierSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJGraphAuthorityTierEntityType = z.infer<typeof MJGraphAuthorityTierSchema>;
@@ -29576,7 +31106,8 @@ export type MJGraphAuthorityTierEntityType = z.infer<typeof MJGraphAuthorityTier
 /**
  * zod schema definition for the entity MJ: Graph Concept Types
  */
-export const MJGraphConceptTypeSchema = z.object({
+export const MJGraphConceptTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -29623,6 +31154,7 @@ export const MJGraphConceptTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJGraphConceptTypeEntityType = z.infer<typeof MJGraphConceptTypeSchema>;
@@ -29630,7 +31162,8 @@ export type MJGraphConceptTypeEntityType = z.infer<typeof MJGraphConceptTypeSche
 /**
  * zod schema definition for the entity MJ: Graph Concepts
  */
-export const MJGraphConceptSchema = z.object({
+export const MJGraphConceptSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -29763,14 +31296,123 @@ export const MJGraphConceptSchema = z.object({
         * * Field Name: ApprovedByUser
         * * Display Name: Approved By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJGraphConceptEntityType = z.infer<typeof MJGraphConceptSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Graph Contradiction Sweep Verdicts
+ */
+export const MJGraphContradictionSweepVerdictSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()
+        * * Description: Primary key UUID of the contradiction sweep pair verdict record.`),
+    GraphID: z.string().describe(`
+        * * Field Name: GraphID
+        * * Display Name: Graph ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
+        * * Description: Semantic graph owning both evaluated concepts; cascades on graph deletion.`),
+    ConceptAID: z.string().describe(`
+        * * Field Name: ConceptAID
+        * * Display Name: Concept AID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)
+        * * Description: Canonical first concept UUID of the ordered pair (lexicographically smaller normalized UUID than ConceptBID).`),
+    ConceptBID: z.string().describe(`
+        * * Field Name: ConceptBID
+        * * Display Name: Concept BID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)
+        * * Description: Canonical second concept UUID of the ordered pair (lexicographically larger normalized UUID than ConceptAID).`),
+    ConceptAFingerprint: z.string().describe(`
+        * * Field Name: ConceptAFingerprint
+        * * Display Name: Concept A Fingerprint
+        * * SQL Data Type: varchar(64)
+        * * Description: SHA-256 hex digest of ConceptAID's judge-visible fields when this verdict was evaluated.`),
+    ConceptBFingerprint: z.string().describe(`
+        * * Field Name: ConceptBFingerprint
+        * * Display Name: Concept B Fingerprint
+        * * SQL Data Type: varchar(64)
+        * * Description: SHA-256 hex digest of ConceptBID's judge-visible fields when this verdict was evaluated.`),
+    Verdict: z.union([z.literal('Consistent'), z.literal('Contradicts'), z.literal('Unrelated')]).describe(`
+        * * Field Name: Verdict
+        * * Display Name: Verdict
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Consistent
+    *   * Contradicts
+    *   * Unrelated
+        * * Description: Judge classification for this pair: Contradicts, Consistent, or Unrelated.`),
+    Confidence: z.number().describe(`
+        * * Field Name: Confidence
+        * * Display Name: Confidence
+        * * SQL Data Type: decimal(5, 4)
+        * * Description: Judge confidence score in [0, 1] recorded with the verdict.`),
+    AIConfigurationID: z.string().nullable().describe(`
+        * * Field Name: AIConfigurationID
+        * * Display Name: AI Configuration ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Configurations (vwAIConfigurations.ID)
+        * * Description: Optional link to the MJ: AI Configurations record active when this verdict was judged (ON DELETE SET NULL), so a stronger-tier sweep re-evaluates pairs previously judged under a cheaper configuration.`),
+    PromptRunID: z.string().nullable().describe(`
+        * * Field Name: PromptRunID
+        * * Display Name: Prompt Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Prompt Runs (vwAIPromptRuns.ID)
+        * * Description: Optional link to the MJ: AI Prompt Runs record for the judge call that produced this verdict (ON DELETE SET NULL).`),
+    LastEvaluatedAt: z.date().describe(`
+        * * Field Name: LastEvaluatedAt
+        * * Display Name: Last Evaluated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()
+        * * Description: UTC timestamp when this pair verdict was last evaluated by the contradiction sweep judge.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Graph: z.string().nullable().describe(`
+        * * Field Name: Graph
+        * * Display Name: Graph
+        * * SQL Data Type: nvarchar(255)`),
+    ConceptA: z.string().nullable().describe(`
+        * * Field Name: ConceptA
+        * * Display Name: Concept A
+        * * SQL Data Type: nvarchar(255)`),
+    ConceptB: z.string().nullable().describe(`
+        * * Field Name: ConceptB
+        * * Display Name: Concept B
+        * * SQL Data Type: nvarchar(255)`),
+    AIConfiguration: z.string().nullable().describe(`
+        * * Field Name: AIConfiguration
+        * * Display Name: AI Configuration
+        * * SQL Data Type: nvarchar(100)`),
+    PromptRun: z.string().nullable().describe(`
+        * * Field Name: PromptRun
+        * * Display Name: Prompt Run
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJGraphContradictionSweepVerdictEntityType = z.infer<typeof MJGraphContradictionSweepVerdictSchema>;
+
+/**
  * zod schema definition for the entity MJ: Graph Decision Classes
  */
-export const MJGraphDecisionClassSchema = z.object({
+export const MJGraphDecisionClassSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -29827,6 +31469,7 @@ export const MJGraphDecisionClassSchema = z.object({
         * * Field Name: LastChangedByUser
         * * Display Name: Last Changed By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJGraphDecisionClassEntityType = z.infer<typeof MJGraphDecisionClassSchema>;
@@ -29834,7 +31477,8 @@ export type MJGraphDecisionClassEntityType = z.infer<typeof MJGraphDecisionClass
 /**
  * zod schema definition for the entity MJ: Graph Edge Providers
  */
-export const MJGraphEdgeProviderSchema = z.object({
+export const MJGraphEdgeProviderSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -29891,6 +31535,7 @@ export const MJGraphEdgeProviderSchema = z.object({
         * * Field Name: Graph
         * * Display Name: Graph
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJGraphEdgeProviderEntityType = z.infer<typeof MJGraphEdgeProviderSchema>;
@@ -29898,7 +31543,8 @@ export type MJGraphEdgeProviderEntityType = z.infer<typeof MJGraphEdgeProviderSc
 /**
  * zod schema definition for the entity MJ: Graph Edge Type Endpoints
  */
-export const MJGraphEdgeTypeEndpointSchema = z.object({
+export const MJGraphEdgeTypeEndpointSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -29941,6 +31587,7 @@ export const MJGraphEdgeTypeEndpointSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJGraphEdgeTypeEndpointEntityType = z.infer<typeof MJGraphEdgeTypeEndpointSchema>;
@@ -29948,7 +31595,8 @@ export type MJGraphEdgeTypeEndpointEntityType = z.infer<typeof MJGraphEdgeTypeEn
 /**
  * zod schema definition for the entity MJ: Graph Edge Types
  */
-export const MJGraphEdgeTypeSchema = z.object({
+export const MJGraphEdgeTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -30006,6 +31654,7 @@ export const MJGraphEdgeTypeSchema = z.object({
         * * Field Name: Graph
         * * Display Name: Graph
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJGraphEdgeTypeEntityType = z.infer<typeof MJGraphEdgeTypeSchema>;
@@ -30013,7 +31662,8 @@ export type MJGraphEdgeTypeEntityType = z.infer<typeof MJGraphEdgeTypeSchema>;
 /**
  * zod schema definition for the entity MJ: Graph Edges
  */
-export const MJGraphEdgeSchema = z.object({
+export const MJGraphEdgeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -30153,14 +31803,411 @@ export const MJGraphEdgeSchema = z.object({
         * * Field Name: ApprovedByUser
         * * Display Name: Approved By User Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJGraphEdgeEntityType = z.infer<typeof MJGraphEdgeSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Graph Extraction Evaluation Items
+ */
+export const MJGraphExtractionEvaluationItemSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()
+        * * Description: Primary key UUID of the evaluation item outcome row; generated automatically by the database default.`),
+    EvaluationRunID: z.string().describe(`
+        * * Field Name: EvaluationRunID
+        * * Display Name: Evaluation Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graph Extraction Evaluation Runs (vwGraphExtractionEvaluationRuns.ID)
+        * * Description: Parent GraphExtractionEvaluationRun record; written by the system evaluation runner and cascades on run deletion.`),
+    DocumentKey: z.string().describe(`
+        * * Field Name: DocumentKey
+        * * Display Name: Document Key
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Path or corpus document key identifying the document containing this evaluated item; written by the system evaluation runner from the corpus manifest.`),
+    Domain: z.string().nullable().describe(`
+        * * Field Name: Domain
+        * * Display Name: Domain
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Business domain label of the corpus document; written by the system evaluation runner from the corpus manifest.`),
+    ItemKind: z.union([z.literal('Gold Concept'), z.literal('Gold Edge'), z.literal('Predicted Concept'), z.literal('Predicted Edge')]).describe(`
+        * * Field Name: ItemKind
+        * * Display Name: Item Kind
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Gold Concept
+    *   * Gold Edge
+    *   * Predicted Concept
+    *   * Predicted Edge
+        * * Description: Kind of item evaluated (Gold Concept, Gold Edge, Predicted Concept, or Predicted Edge); written by the system evaluation runner.`),
+    ItemName: z.string().describe(`
+        * * Field Name: ItemName
+        * * Display Name: Item Name
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Canonical name of the concept or source endpoint of the edge being evaluated; written by the system evaluation runner from the gold manifest or extractor output.`),
+    ItemType: z.string().describe(`
+        * * Field Name: ItemType
+        * * Display Name: Item Type
+        * * SQL Data Type: nvarchar(100)
+        * * Description: ConceptType name (for Concept items) or EdgeType name (for Edge items); written by the system evaluation runner from the gold manifest or extractor output.`),
+    TargetItemName: z.string().nullable().describe(`
+        * * Field Name: TargetItemName
+        * * Display Name: Target Item Name
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Target endpoint canonical name when ItemKind is Gold Edge or Predicted Edge (NULL for Concept items); written by the system evaluation runner.`),
+    Outcome: z.union([z.literal('Found'), z.literal('Judged Supported'), z.literal('Judged Unsupported'), z.literal('Missed'), z.literal('Name Matched Type Differs')]).describe(`
+        * * Field Name: Outcome
+        * * Display Name: Outcome
+        * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Found
+    *   * Judged Supported
+    *   * Judged Unsupported
+    *   * Missed
+    *   * Name Matched Type Differs
+        * * Description: Evaluation outcome computed by the system scorer or cross-vendor LLM judge: Found, Missed, or Name Matched Type Differs for gold items; Judged Supported or Judged Unsupported for D49 predicted items.`),
+    MatchedName: z.string().nullable().describe(`
+        * * Field Name: MatchedName
+        * * Display Name: Matched Name
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Predicted surface name that matched this gold item when Outcome is Found or Name Matched Type Differs (NULL otherwise); written by the system scorer.`),
+    MatchedType: z.string().nullable().describe(`
+        * * Field Name: MatchedType
+        * * Display Name: Matched Type
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Predicted ConceptType or EdgeType that matched this gold item when Outcome is Found or Name Matched Type Differs (NULL otherwise); written by the system scorer.`),
+    HumanVerdict: z.union([z.literal('Supported'), z.literal('Uncertain'), z.literal('Unsupported')]).nullable().describe(`
+        * * Field Name: HumanVerdict
+        * * Display Name: Human Verdict
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Supported
+    *   * Uncertain
+    *   * Unsupported
+        * * Description: Optional D69 human reviewer verdict (Supported, Unsupported, or Uncertain) for sampled predicted items; written by a human reviewer via the D69 audit settlement workflow (NULL until reviewed).`),
+    PromptRunID: z.string().nullable().describe(`
+        * * Field Name: PromptRunID
+        * * Display Name: Prompt Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Prompt Runs (vwAIPromptRuns.ID)
+        * * Description: Optional link to the MJ: AI Prompt Runs record that extracted or judged this item (sole prompt-run reference on items; all executed model, vendor, token, cost, and timing facts live on MJ: AI Prompt Runs under A68). Written by the system evaluation runner (NULL for Replay runs or unlinked gold items; ON DELETE SET NULL).`),
+    Details: z.string().nullable().describe(`
+        * * Field Name: Details
+        * * Display Name: Details
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional structured JSON diagnostic payload written by the system evaluation runner containing equivalence-resolution notes, judge rationale, and mismatch details.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    PromptRun: z.string().nullable().describe(`
+        * * Field Name: PromptRun
+        * * Display Name: Prompt Run
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJGraphExtractionEvaluationItemEntityType = z.infer<typeof MJGraphExtractionEvaluationItemSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Graph Extraction Evaluation Runs
+ */
+export const MJGraphExtractionEvaluationRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()
+        * * Description: Primary key UUID of the extraction evaluation run; generated automatically by the database default.`),
+    CorpusName: z.string().describe(`
+        * * Field Name: CorpusName
+        * * Display Name: Corpus Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Name of the gold-set evaluation corpus scored in this run; written by the system evaluation runner from the resolved corpus manifest.`),
+    CorpusVersion: z.string().describe(`
+        * * Field Name: CorpusVersion
+        * * Display Name: Corpus Version
+        * * SQL Data Type: nvarchar(50)
+        * * Description: Version identifier of the gold-set evaluation corpus; written by the system evaluation runner from the resolved corpus manifest.`),
+    ScorerVersion: z.string().describe(`
+        * * Field Name: ScorerVersion
+        * * Display Name: Scorer Version
+        * * SQL Data Type: nvarchar(50)
+        * * Description: Version identifier of the gold-set scorer (for example 1.4.1 under D73) used to compute scores; written by the system evaluation runner from the scorer version constant.`),
+    ExtractorName: z.string().describe(`
+        * * Field Name: ExtractorName
+        * * Display Name: Extractor Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Identifier of the extraction pipeline evaluated in this run; written by the system evaluation runner from the pipeline configuration.`),
+    Tier: z.union([z.literal('Draft'), z.literal('Replay'), z.literal('Strong')]).describe(`
+        * * Field Name: Tier
+        * * Display Name: Tier
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Strong
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Draft
+    *   * Replay
+    *   * Strong
+        * * Description: Extraction evaluation tier (Strong, Draft, or Replay under D57/D59); written by the system evaluation runner from the requested run mode.`),
+    CountsTowardQuality: z.boolean().describe(`
+        * * Field Name: CountsTowardQuality
+        * * Display Name: Counts Toward Quality
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this run counts toward Canon quality scorecards; written by the system evaluation runner and constrained to 0 (false) whenever Tier is Replay (D59).`),
+    GraphID: z.string().nullable().describe(`
+        * * Field Name: GraphID
+        * * Display Name: Graph ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
+        * * Description: Optional target MJ: Graphs record evaluated by this run; NULL only for corpus-level runs tied to no graph (restricted to graph administrators under A56). Written by the system evaluation runner from the authorized target graph and cascades on graph delete (A59) so graph-scoped runs never turn into corpus runs.`),
+    AIConfigurationID: z.string().nullable().describe(`
+        * * Field Name: AIConfigurationID
+        * * Display Name: AI Configuration ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Configurations (vwAIConfigurations.ID)
+        * * Description: Requested MJ: AI Configurations record (Strong or Draft tier) that this run was asked to use — requested configuration only, not what executed at runtime (executed model and vendor per call live on MJ: AI Prompt Runs). Retained for Replay runs that make no model calls; populated exclusively by the evaluation runner code when creating the run row from the resolved configuration and never passed as a free caller value (A68).`),
+    PromptID: z.string().nullable().describe(`
+        * * Field Name: PromptID
+        * * Display Name: Prompt ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Prompts (vwAIPrompts.ID)
+        * * Description: Requested MJ: AI Prompts record for concept and edge extraction that this run was asked to use — requested configuration only, not what executed at runtime. Retained for Replay runs that make no model calls; populated exclusively by the evaluation runner code when creating the run row from the resolved managed prompt and never passed as a free caller value (A68).`),
+    PromptHash: z.string().describe(`
+        * * Field Name: PromptHash
+        * * Display Name: Prompt Hash
+        * * SQL Data Type: nvarchar(64)
+        * * Description: SHA-256 hex digest of the loaded extraction prompt template text representing the requested prompt revision — requested configuration only and retained for Replay runs that make no model calls. Computed exclusively by the evaluation runner code from the loaded template text when creating the run row and never passed as a free caller value (A68).`),
+    EffortLevel: z.number().nullable().describe(`
+        * * Field Name: EffortLevel
+        * * Display Name: Effort Level
+        * * SQL Data Type: int
+        * * Description: Optional requested reasoning effort level that this run was asked to pass to the extraction prompt — requested configuration only, not executed runtime state. Retained for Replay runs that make no model calls; populated exclusively by the evaluation runner code when creating the run row from the resolved prompt and configuration and never passed as a free caller value (A68).`),
+    ScheduledJobRunID: z.string().nullable().describe(`
+        * * Field Name: ScheduledJobRunID
+        * * Display Name: Scheduled Job Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Scheduled Job Runs (vwScheduledJobRuns.ID)
+        * * Description: Optional MJ: Scheduled Job Runs record that triggered this evaluation; written by the system scheduled job runner (NULL for manual or CLI runs).`),
+    AuditRequestID: z.string().nullable().describe(`
+        * * Field Name: AuditRequestID
+        * * Display Name: Audit Request ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Requests (vwAIAgentRequests.ID)
+        * * Description: Optional D69 MJ: AI Agent Requests record raised for human verification of the judged precision sample; written by the system evaluation runner when opening the audit request.`),
+    Status: z.union([z.literal('Cancelled'), z.literal('Completed'), z.literal('Failed'), z.literal('Running'), z.literal('Timeout')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Running
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancelled
+    *   * Completed
+    *   * Failed
+    *   * Running
+    *   * Timeout
+        * * Description: Execution lifecycle status (Running, Completed, Failed, Cancelled, or Timeout); initialized to Running and transitioned exclusively by the system evaluation runner.`),
+    StartedAt: z.date().describe(`
+        * * Field Name: StartedAt
+        * * Display Name: Started At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()
+        * * Description: UTC timestamp when the evaluation run started; written by the system evaluation runner (or database UTC default) on row creation.`),
+    CompletedAt: z.date().nullable().describe(`
+        * * Field Name: CompletedAt
+        * * Display Name: Completed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when the evaluation run reached a terminal status (NULL while Running); written by the system evaluation runner on completion, failure, cancellation, or timeout.`),
+    DocumentCount: z.number().describe(`
+        * * Field Name: DocumentCount
+        * * Display Name: Document Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Number of corpus documents evaluated in this run; computed by the system evaluation runner as the count of processed corpus documents.`),
+    ModelCallCount: z.number().describe(`
+        * * Field Name: ModelCallCount
+        * * Display Name: Model Call Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Total number of model calls executed during this run; computed exclusively by the evaluation runner from the run's MJ: AI Prompt Runs records at completion and on failure and never set by hand (A68).`),
+    TotalCostUSD: z.number().nullable().describe(`
+        * * Field Name: TotalCostUSD
+        * * Display Name: Total Cost USD
+        * * SQL Data Type: decimal(19, 8)
+        * * Description: Total recorded USD spend across all model calls in this run (DECIMAL(19,8) matching MJ cost precision); computed exclusively by the evaluation runner by summing Cost across the run's MJ: AI Prompt Runs records at completion and on failure (NULL if no calls ran or cost is unavailable) and never set by hand (A68).`),
+    CostUnknown: z.boolean().describe(`
+        * * Field Name: CostUnknown
+        * * Display Name: Cost Unknown
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: True when one or more model calls lacked finite USD cost reporting (A2); computed exclusively by the evaluation runner from the run's MJ: AI Prompt Runs records at completion and on failure and never set by hand (A68).`),
+    GoldConceptCount: z.number().describe(`
+        * * Field Name: GoldConceptCount
+        * * Display Name: Gold Concept Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Total gold-labeled concepts across the evaluated corpus; computed by the system evaluation runner as the count of Gold Concept items scored in this run.`),
+    PredictedConceptCount: z.number().describe(`
+        * * Field Name: PredictedConceptCount
+        * * Display Name: Predicted Concept Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Total concepts predicted by the extractor across the evaluated corpus; computed by the system evaluation runner from the extractor outputs scored in this run.`),
+    MatchedConceptCount: z.number().describe(`
+        * * Field Name: MatchedConceptCount
+        * * Display Name: Matched Concept Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Number of gold concepts strictly matched by both canonical name and concept type; computed by the system evaluation runner as the count of Gold Concept rows with Outcome = Found.`),
+    ConceptPrecision: z.number().describe(`
+        * * Field Name: ConceptPrecision
+        * * Display Name: Concept Precision
+        * * SQL Data Type: decimal(5, 4)
+        * * Default Value: 0
+        * * Description: Micro-averaged strict concept precision in [0, 1]; computed by the system evaluation runner as MatchedConceptCount / PredictedConceptCount (0 when PredictedConceptCount = 0).`),
+    ConceptRecall: z.number().describe(`
+        * * Field Name: ConceptRecall
+        * * Display Name: Concept Recall
+        * * SQL Data Type: decimal(5, 4)
+        * * Default Value: 0
+        * * Description: Micro-averaged strict concept recall in [0, 1] (headline D50 recall metric); computed by the system evaluation runner as MatchedConceptCount / GoldConceptCount (0 when GoldConceptCount = 0).`),
+    ConceptF1: z.number().describe(`
+        * * Field Name: ConceptF1
+        * * Display Name: Concept F1
+        * * SQL Data Type: decimal(5, 4)
+        * * Default Value: 0
+        * * Description: Micro-averaged strict concept F1 score in [0, 1]; computed by the system evaluation runner as the harmonic mean of ConceptPrecision and ConceptRecall (0 when both are 0).`),
+    GoldEdgeCount: z.number().describe(`
+        * * Field Name: GoldEdgeCount
+        * * Display Name: Gold Edge Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Total gold-labeled semantic edges across the evaluated corpus; computed by the system evaluation runner as the count of Gold Edge items scored in this run.`),
+    PredictedEdgeCount: z.number().describe(`
+        * * Field Name: PredictedEdgeCount
+        * * Display Name: Predicted Edge Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Total semantic edges predicted by the extractor across the evaluated corpus; computed by the system evaluation runner from the extractor outputs scored in this run.`),
+    MatchedEdgeCount: z.number().describe(`
+        * * Field Name: MatchedEdgeCount
+        * * Display Name: Matched Edge Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Number of gold edges strictly matched in source, edge type, and target; computed by the system evaluation runner as the count of Gold Edge rows with Outcome = Found.`),
+    EdgePrecision: z.number().describe(`
+        * * Field Name: EdgePrecision
+        * * Display Name: Edge Precision
+        * * SQL Data Type: decimal(5, 4)
+        * * Default Value: 0
+        * * Description: Micro-averaged strict edge precision in [0, 1]; computed by the system evaluation runner as MatchedEdgeCount / PredictedEdgeCount (0 when PredictedEdgeCount = 0).`),
+    EdgeRecall: z.number().describe(`
+        * * Field Name: EdgeRecall
+        * * Display Name: Edge Recall
+        * * SQL Data Type: decimal(5, 4)
+        * * Default Value: 0
+        * * Description: Micro-averaged strict edge recall in [0, 1] (headline D50 edge recall metric); computed by the system evaluation runner as MatchedEdgeCount / GoldEdgeCount (0 when GoldEdgeCount = 0).`),
+    EdgeF1: z.number().describe(`
+        * * Field Name: EdgeF1
+        * * Display Name: Edge F1
+        * * SQL Data Type: decimal(5, 4)
+        * * Default Value: 0
+        * * Description: Micro-averaged strict edge F1 score in [0, 1]; computed by the system evaluation runner as the harmonic mean of EdgePrecision and EdgeRecall (0 when both are 0).`),
+    NameMatchedTypeDiffersCount: z.number().describe(`
+        * * Field Name: NameMatchedTypeDiffersCount
+        * * Display Name: Name Matched Type Differs Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Non-gating D73 count of unmatched gold concepts whose normalized name matched a predicted concept with a different ConceptType; computed by the system evaluation runner as the count of Gold Concept rows with Outcome = Name Matched Type Differs.`),
+    JudgedSampleSize: z.number().nullable().describe(`
+        * * Field Name: JudgedSampleSize
+        * * Display Name: Judged Sample Size
+        * * SQL Data Type: int
+        * * Description: Number of predicted concepts and edges sampled for cross-vendor judged precision (D49); computed by the system evaluation runner as the count of Predicted Concept and Predicted Edge rows judged in this run (NULL when judged precision did not run).`),
+    JudgedPrecision: z.number().nullable().describe(`
+        * * Field Name: JudgedPrecision
+        * * Display Name: Judged Precision
+        * * SQL Data Type: decimal(5, 4)
+        * * Description: Cross-vendor LLM judged precision score in [0, 1] (D49); computed by the system evaluation runner as the fraction of sampled predicted items with Outcome = Judged Supported (NULL when judged precision did not run).`),
+    HumanJudgedPrecision: z.number().nullable().describe(`
+        * * Field Name: HumanJudgedPrecision
+        * * Display Name: Human Judged Precision
+        * * SQL Data Type: decimal(5, 4)
+        * * Description: Human-verified judged precision score in [0, 1] (D69); computed by the system audit settlement handler from GraphExtractionEvaluationItem.HumanVerdict as Supported / (Supported + Unsupported) excluding Uncertain (NULL until human review completes).`),
+    HumanJudgeAgreement: z.number().nullable().describe(`
+        * * Field Name: HumanJudgeAgreement
+        * * Display Name: Human Judge Agreement
+        * * SQL Data Type: decimal(5, 4)
+        * * Description: Fraction in [0, 1] of sampled predicted items with decisive HumanVerdict (Supported or Unsupported) agreeing with the cross-vendor LLM judge Outcome (D69); computed by the system audit settlement handler from GraphExtractionEvaluationItem rows (NULL until human review completes).`),
+    JudgedHumanVerified: z.boolean().describe(`
+        * * Field Name: JudgedHumanVerified
+        * * Display Name: Judged Human Verified
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: True once a human reviewer has answered the D69 audit request for the judged precision sample; initialized to 0 (false) by the evaluation runner and set to 1 (true) by the system audit settlement handler upon human verdict submission.`),
+    Details: z.string().nullable().describe(`
+        * * Field Name: Details
+        * * Display Name: Details
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Structured JSON run details written by the system evaluation runner; MUST record the ID of every MJ: AI Prompt Runs record made during the run (including calls that yielded zero items so no model call is lost under A68), along with per-domain breakdowns, macro metrics, scorer options, and run provenance.`),
+    ErrorMessage: z.string().nullable().describe(`
+        * * Field Name: ErrorMessage
+        * * Display Name: Error Message
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Error diagnostic message written by the system evaluation runner when Status is Failed, Cancelled, or Timeout (NULL when Running or Completed).`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Graph: z.string().nullable().describe(`
+        * * Field Name: Graph
+        * * Display Name: Graph
+        * * SQL Data Type: nvarchar(255)`),
+    AIConfiguration: z.string().nullable().describe(`
+        * * Field Name: AIConfiguration
+        * * Display Name: AI Configuration
+        * * SQL Data Type: nvarchar(100)`),
+    Prompt: z.string().nullable().describe(`
+        * * Field Name: Prompt
+        * * Display Name: Prompt
+        * * SQL Data Type: nvarchar(255)`),
+    ScheduledJobRun: z.string().nullable().describe(`
+        * * Field Name: ScheduledJobRun
+        * * Display Name: Scheduled Job Run
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJGraphExtractionEvaluationRunEntityType = z.infer<typeof MJGraphExtractionEvaluationRunSchema>;
+
+/**
  * zod schema definition for the entity MJ: Graph Links
  */
-export const MJGraphLinkSchema = z.object({
+export const MJGraphLinkSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -30229,14 +32276,333 @@ export const MJGraphLinkSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJGraphLinkEntityType = z.infer<typeof MJGraphLinkSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Graph Metric Trigger Events
+ */
+export const MJGraphMetricTriggerEventSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()
+        * * Description: Primary key UUID of the metric trigger event; generated automatically by the database default.`),
+    MetricTriggerID: z.string().describe(`
+        * * Field Name: MetricTriggerID
+        * * Display Name: Metric Trigger ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graph Metric Triggers (vwGraphMetricTriggers.ID)
+        * * Description: Parent GraphMetricTrigger definition that raised this event (derives the monitored GraphConceptID); written by the system trigger sweep runner and cascades on trigger deletion.`),
+    GraphID: z.string().describe(`
+        * * Field Name: GraphID
+        * * Display Name: Graph ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
+        * * Description: Semantic graph owning this trigger event for graph-scoped visibility filtering (A56); derived exclusively by the Slice 8.2 server Save guard from MetricTriggerID and never accepted from the client (A61).`),
+    QueryID: z.string().nullable().describe(`
+        * * Field Name: QueryID
+        * * Display Name: Query ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Queries (vwQueries.ID)
+        * * Description: Approved measuring MJ: Queries record executed for this evaluation (ON DELETE SET NULL); written by the system trigger sweep runner (NULL if no measuring query could be resolved).`),
+    ScheduledJobRunID: z.string().nullable().describe(`
+        * * Field Name: ScheduledJobRunID
+        * * Display Name: Scheduled Job Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Scheduled Job Runs (vwScheduledJobRuns.ID)
+        * * Description: Optional MJ: Scheduled Job Runs record during which this event was raised; written by the system trigger sweep runner (NULL for manual invocations).`),
+    EventType: z.union([z.literal('Breached'), z.literal('Error'), z.literal('Recovered')]).describe(`
+        * * Field Name: EventType
+        * * Display Name: Event Type
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Breached
+    *   * Error
+    *   * Recovered
+        * * Description: Kind of trigger transition recorded (Breached, Recovered, or Error); computed and written by the system trigger sweep runner by comparing MeasuredValue against the trigger bounds and prior open breach state.`),
+    MeasuredValue: z.number().nullable().describe(`
+        * * Field Name: MeasuredValue
+        * * Display Name: Measured Value
+        * * SQL Data Type: decimal(28, 6)
+        * * Description: Numeric value (DECIMAL(28,6)) extracted from ValueFieldName in the measuring query result when this event occurred (NULL on Error); written by the system trigger sweep runner.`),
+    ThresholdValue: z.number().describe(`
+        * * Field Name: ThresholdValue
+        * * Display Name: Threshold Value
+        * * SQL Data Type: decimal(28, 6)
+        * * Description: Point-in-time snapshot of GraphMetricTrigger.ThresholdValue (DECIMAL(28,6)) at evaluation time; copied by the system trigger sweep runner from the parent trigger so later edits preserve historical auditability.`),
+    UpperThresholdValue: z.number().nullable().describe(`
+        * * Field Name: UpperThresholdValue
+        * * Display Name: Upper Threshold Value
+        * * SQL Data Type: decimal(28, 6)
+        * * Description: Point-in-time snapshot of GraphMetricTrigger.UpperThresholdValue (DECIMAL(28,6)) at evaluation time for range operators (NULL otherwise); copied by the system trigger sweep runner from the parent trigger.`),
+    ComparisonOperator: z.union([z.literal('Equal'), z.literal('Greater Than'), z.literal('Greater Than Or Equal'), z.literal('Inside Range'), z.literal('Less Than'), z.literal('Less Than Or Equal'), z.literal('Not Equal'), z.literal('Outside Range')]).describe(`
+        * * Field Name: ComparisonOperator
+        * * Display Name: Comparison Operator
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Equal
+    *   * Greater Than
+    *   * Greater Than Or Equal
+    *   * Inside Range
+    *   * Less Than
+    *   * Less Than Or Equal
+    *   * Not Equal
+    *   * Outside Range
+        * * Description: Point-in-time snapshot of GraphMetricTrigger.ComparisonOperator evaluated when this event fired; copied by the system trigger sweep runner from the parent trigger.`),
+    Severity: z.union([z.literal('Critical'), z.literal('Info'), z.literal('Warning')]).describe(`
+        * * Field Name: Severity
+        * * Display Name: Severity
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Critical
+    *   * Info
+    *   * Warning
+        * * Description: Point-in-time snapshot of GraphMetricTrigger.Severity (Info, Warning, or Critical) when this event fired; copied by the system trigger sweep runner from the parent trigger.`),
+    Status: z.union([z.literal('Acknowledged'), z.literal('Open'), z.literal('Resolved')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Open
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Acknowledged
+    *   * Open
+    *   * Resolved
+        * * Description: Triage lifecycle status of this event (Open, Acknowledged, or Resolved); initialized by the system trigger sweep runner (non-Breached events must be Resolved under S13) and transitioned to Acknowledged or Resolved via the Slice 8.2 Remote Operation on behalf of a human reviewer or automatically on Recovery (A60).`),
+    AcknowledgedByUserID: z.string().nullable().describe(`
+        * * Field Name: AcknowledgedByUserID
+        * * Display Name: Acknowledged By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Optional MJ: Users record identifying the person who acknowledged or resolved this event; stamped server-side by the Slice 8.2 Remote Operation from the authenticated caller (NULL until human acknowledgement under A60).`),
+    AcknowledgedAt: z.date().nullable().describe(`
+        * * Field Name: AcknowledgedAt
+        * * Display Name: Acknowledged At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Optional UTC timestamp when this event was acknowledged; stamped server-side by the Slice 8.2 Remote Operation at acknowledgement time (NULL until acknowledged under A60).`),
+    Details: z.string().nullable().describe(`
+        * * Field Name: Details
+        * * Display Name: Details
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Structured JSON diagnostic payload written by the system trigger sweep runner containing query execution metadata, invoked action result, notification dispatch status, or evaluation error message.`),
+    TriggeredAt: z.date().describe(`
+        * * Field Name: TriggeredAt
+        * * Display Name: Triggered At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()
+        * * Description: UTC timestamp when the threshold crossing or error event was raised; written by the system trigger sweep runner (or database UTC default) at event creation.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    MetricTrigger: z.string().nullable().describe(`
+        * * Field Name: MetricTrigger
+        * * Display Name: Metric Trigger
+        * * SQL Data Type: nvarchar(255)`),
+    Graph: z.string().nullable().describe(`
+        * * Field Name: Graph
+        * * Display Name: Graph
+        * * SQL Data Type: nvarchar(255)`),
+    Query: z.string().nullable().describe(`
+        * * Field Name: Query
+        * * Display Name: Query
+        * * SQL Data Type: nvarchar(255)`),
+    ScheduledJobRun: z.string().nullable().describe(`
+        * * Field Name: ScheduledJobRun
+        * * Display Name: Scheduled Job Run
+        * * SQL Data Type: nvarchar(200)`),
+    AcknowledgedByUser: z.string().nullable().describe(`
+        * * Field Name: AcknowledgedByUser
+        * * Display Name: Acknowledged By User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJGraphMetricTriggerEventEntityType = z.infer<typeof MJGraphMetricTriggerEventSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Graph Metric Triggers
+ */
+export const MJGraphMetricTriggerSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()
+        * * Description: Primary key UUID of the metric trigger definition; generated automatically by the database default.`),
+    GraphID: z.string().describe(`
+        * * Field Name: GraphID
+        * * Display Name: Graph ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
+        * * Description: Semantic graph owning this trigger (A56); deleting the graph cascades its triggers. Derived exclusively by the Slice 8.2 server Save guard from GraphConceptID (never accepted from the client, refusing cross-graph concept references under A61).`),
+    GraphConceptID: z.string().describe(`
+        * * Field Name: GraphConceptID
+        * * Display Name: Graph Concept ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graph Concepts (vwGraphConcepts.ID)
+        * * Description: Metric MJ: Graph Concepts record monitored by this trigger; selected by the person configuring the trigger and validated by the server Save guard. Deleting the concept cascades its triggers so evidence retraction never blocks on trigger FKs.`),
+    QueryID: z.string().nullable().describe(`
+        * * Field Name: QueryID
+        * * Display Name: Query ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Queries (vwQueries.ID)
+        * * Description: Optional explicit measuring MJ: Queries record selected by the person configuring the trigger; when NULL (including after a linked Query is deleted), the scheduled sweep resolves the concept's approved Measures edge query (or records an Error event if none exists).`),
+    RunAsUserID: z.string().describe(`
+        * * Field Name: RunAsUserID
+        * * Display Name: Run As User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Required MJ: Users principal whose permissions govern executing the measuring query during scheduled sweeps (S10); configured by the steward or administrator creating the trigger and validated by server authorization.`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Unique display name of this trigger within the monitored metric concept; authored by the person configuring the trigger.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional human-readable description of the business condition this trigger watches; authored by the person configuring the trigger.`),
+    ValueFieldName: z.string().describe(`
+        * * Field Name: ValueFieldName
+        * * Display Name: Value Field Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Name of the numeric result column returned by the measuring query to compare against the threshold; configured by the person creating the trigger.`),
+    ComparisonOperator: z.union([z.literal('Equal'), z.literal('Greater Than'), z.literal('Greater Than Or Equal'), z.literal('Inside Range'), z.literal('Less Than'), z.literal('Less Than Or Equal'), z.literal('Not Equal'), z.literal('Outside Range')]).describe(`
+        * * Field Name: ComparisonOperator
+        * * Display Name: Comparison Operator
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Equal
+    *   * Greater Than
+    *   * Greater Than Or Equal
+    *   * Inside Range
+    *   * Less Than
+    *   * Less Than Or Equal
+    *   * Not Equal
+    *   * Outside Range
+        * * Description: Comparison operator applied between the measured value and threshold bounds (Greater Than, Greater Than Or Equal, Less Than, Less Than Or Equal, Equal, Not Equal, Outside Range, or Inside Range); configured by the person creating the trigger.`),
+    ThresholdValue: z.number().describe(`
+        * * Field Name: ThresholdValue
+        * * Display Name: Threshold Value
+        * * SQL Data Type: decimal(28, 6)
+        * * Description: Primary (or lower-bound, for range operators) numeric threshold value (DECIMAL(28,6)); configured by the person creating the trigger.`),
+    UpperThresholdValue: z.number().nullable().describe(`
+        * * Field Name: UpperThresholdValue
+        * * Display Name: Upper Threshold Value
+        * * SQL Data Type: decimal(28, 6)
+        * * Description: Upper-bound numeric threshold (DECIMAL(28,6)) required for Outside Range and Inside Range operators and NULL otherwise; configured by the person creating the trigger.`),
+    Severity: z.union([z.literal('Critical'), z.literal('Info'), z.literal('Warning')]).describe(`
+        * * Field Name: Severity
+        * * Display Name: Severity
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Warning
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Critical
+    *   * Info
+    *   * Warning
+        * * Description: Severity level stamped on raised events (Info, Warning, or Critical; default Warning); configured by the person creating the trigger.`),
+    CooldownMinutes: z.number().describe(`
+        * * Field Name: CooldownMinutes
+        * * Display Name: Cooldown Minutes
+        * * SQL Data Type: int
+        * * Default Value: 60
+        * * Description: Minimum minutes (>= 0, default 60; 0 disables throttling) between consecutive breach notifications for this trigger; configured by the person creating the trigger.`),
+    IsActive: z.boolean().describe(`
+        * * Field Name: IsActive
+        * * Display Name: Is Active
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this trigger is evaluated on scheduled sweeps (default 1 / true); toggled by the steward or administrator managing the trigger.`),
+    ActionID: z.string().nullable().describe(`
+        * * Field Name: ActionID
+        * * Display Name: Action ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Actions (vwActions.ID)
+        * * Description: Optional MJ: Actions record invoked by the system sweep runner when a breach event fires; selected by the person configuring the trigger.`),
+    NotifyUserID: z.string().nullable().describe(`
+        * * Field Name: NotifyUserID
+        * * Display Name: Notify User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Optional MJ: Users recipient notified by the system sweep runner when a breach event fires; selected by the person configuring the trigger.`),
+    NotifyRoleID: z.string().nullable().describe(`
+        * * Field Name: NotifyRoleID
+        * * Display Name: Notify Role ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Roles (vwRoles.ID)
+        * * Description: Optional MJ: Roles recipient group notified by the system sweep runner when a breach event fires; selected by the person configuring the trigger.`),
+    QueryParameters: z.string().nullable().describe(`
+        * * Field Name: QueryParameters
+        * * Display Name: Query Parameters
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON object of named parameters passed to the measuring query during evaluation; configured by the person creating the trigger.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Graph: z.string().nullable().describe(`
+        * * Field Name: Graph
+        * * Display Name: Graph
+        * * SQL Data Type: nvarchar(255)`),
+    GraphConcept: z.string().nullable().describe(`
+        * * Field Name: GraphConcept
+        * * Display Name: Graph Concept
+        * * SQL Data Type: nvarchar(255)`),
+    Query: z.string().nullable().describe(`
+        * * Field Name: Query
+        * * Display Name: Query
+        * * SQL Data Type: nvarchar(255)`),
+    RunAsUser: z.string().nullable().describe(`
+        * * Field Name: RunAsUser
+        * * Display Name: Run As User
+        * * SQL Data Type: nvarchar(100)`),
+    Action: z.string().nullable().describe(`
+        * * Field Name: Action
+        * * Display Name: Action
+        * * SQL Data Type: nvarchar(425)`),
+    NotifyUser: z.string().nullable().describe(`
+        * * Field Name: NotifyUser
+        * * Display Name: Notify User
+        * * SQL Data Type: nvarchar(100)`),
+    NotifyRole: z.string().nullable().describe(`
+        * * Field Name: NotifyRole
+        * * Display Name: Notify Role
+        * * SQL Data Type: nvarchar(50)`),
+  });
+});
+
+export type MJGraphMetricTriggerEntityType = z.infer<typeof MJGraphMetricTriggerSchema>;
+
+/**
  * zod schema definition for the entity MJ: Graph Permissions
  */
-export const MJGraphPermissionSchema = z.object({
+export const MJGraphPermissionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -30290,14 +32656,256 @@ export const MJGraphPermissionSchema = z.object({
         * * Field Name: Role
         * * Display Name: Role Name
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJGraphPermissionEntityType = z.infer<typeof MJGraphPermissionSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Graph Scorecard Measures
+ */
+export const MJGraphScorecardMeasureSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()
+        * * Description: Primary key UUID of the scorecard measure row; generated automatically by the database default.`),
+    ScorecardRunID: z.string().describe(`
+        * * Field Name: ScorecardRunID
+        * * Display Name: Scorecard Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graph Scorecard Runs (vwGraphScorecardRuns.ID)
+        * * Description: Parent GraphScorecardRun record; written by the system scorecard runner and cascades on run deletion.`),
+    MeasureName: z.string().describe(`
+        * * Field Name: MeasureName
+        * * Display Name: Measure Name
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Canonical name of the D50, D51, or D47 measure recorded in this row; written by the system scorecard runner from the measure definition catalog.`),
+    MeasureGroup: z.string().describe(`
+        * * Field Name: MeasureGroup
+        * * Display Name: Measure Group
+        * * SQL Data Type: nvarchar(100)
+        * * Default Value: Overall
+        * * Description: Slice or group label for this measure (for example a D51 question group or impact tier; defaults to Overall); written by the system scorecard runner.`),
+    Unit: z.string().nullable().describe(`
+        * * Field Name: Unit
+        * * Display Name: Unit
+        * * SQL Data Type: nvarchar(50)
+        * * Description: Optional display unit for MeasuredValue and TargetValue (for example Ratio, Count, Minutes, Milliseconds, Tokens, or USD); written by the system scorecard runner from the measure specification.`),
+    MeasuredValue: z.number().nullable().describe(`
+        * * Field Name: MeasuredValue
+        * * Display Name: Measured Value
+        * * SQL Data Type: decimal(28, 6)
+        * * Description: Observed numeric value for this measure (DECIMAL(28,6); NULL if not measurable on this run); computed by the system scorecard runner from the underlying evaluation runs, proposal audit records, retrieval logs, or latency telemetry for MeasureName.`),
+    TargetValue: z.number().nullable().describe(`
+        * * Field Name: TargetValue
+        * * Display Name: Target Value
+        * * SQL Data Type: decimal(28, 6)
+        * * Description: Optional target threshold value defined for this measure under D50 (DECIMAL(28,6)); written by the system scorecard runner from the measure specification.`),
+    TargetOperator: z.union([z.literal('Equal'), z.literal('Greater Than'), z.literal('Greater Than Or Equal'), z.literal('Less Than'), z.literal('Less Than Or Equal')]).nullable().describe(`
+        * * Field Name: TargetOperator
+        * * Display Name: Target Operator
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Equal
+    *   * Greater Than
+    *   * Greater Than Or Equal
+    *   * Less Than
+    *   * Less Than Or Equal
+        * * Description: Comparison operator (Greater Than, Greater Than Or Equal, Less Than, Less Than Or Equal, or Equal) used to evaluate MeasuredValue against TargetValue; written by the system scorecard runner from the measure specification.`),
+    TargetMet: z.boolean().nullable().describe(`
+        * * Field Name: TargetMet
+        * * Display Name: Target Met
+        * * SQL Data Type: bit
+        * * Description: Whether MeasuredValue satisfied TargetValue under TargetOperator (NULL when no target or measurement exists); computed by the system scorecard runner by comparing MeasuredValue against TargetValue using TargetOperator.`),
+    HoldsMerge: z.boolean().describe(`
+        * * Field Name: HoldsMerge
+        * * Display Name: Holds Merge
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: True when failing this measure blocks the D50 merge gate; written by the system scorecard runner from the D50 gate configuration.`),
+    SampleSize: z.number().nullable().describe(`
+        * * Field Name: SampleSize
+        * * Display Name: Sample Size
+        * * SQL Data Type: int
+        * * Description: Optional sample count underlying MeasuredValue (for example number of questions, items, or decisions evaluated); computed by the system scorecard runner as the denominator size of the aggregation.`),
+    Details: z.string().nullable().describe(`
+        * * Field Name: Details
+        * * Display Name: Details
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional structured JSON breakdown or diagnostic notes written by the system scorecard runner explaining the inputs and sub-counts behind MeasuredValue.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+  });
+});
+
+export type MJGraphScorecardMeasureEntityType = z.infer<typeof MJGraphScorecardMeasureSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Graph Scorecard Runs
+ */
+export const MJGraphScorecardRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()
+        * * Description: Primary key UUID of the Canon health scorecard run; generated automatically by the database default.`),
+    GraphID: z.string().describe(`
+        * * Field Name: GraphID
+        * * Display Name: Graph ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graphs (vwGraphs.ID)
+        * * Description: Required target MJ: Graphs record evaluated by this scorecard run (A56); written by the system scorecard runner for the authorized target graph and cascades on graph deletion.`),
+    ScheduledJobRunID: z.string().nullable().describe(`
+        * * Field Name: ScheduledJobRunID
+        * * Display Name: Scheduled Job Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Scheduled Job Runs (vwScheduledJobRuns.ID)
+        * * Description: Optional MJ: Scheduled Job Runs record that executed this scorecard; written by the system scheduled job runner (NULL for on-demand runs).`),
+    ExtractionEvaluationRunID: z.string().nullable().describe(`
+        * * Field Name: ExtractionEvaluationRunID
+        * * Display Name: Extraction Evaluation Run ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Graph Extraction Evaluation Runs (vwGraphExtractionEvaluationRuns.ID)
+        * * Description: Optional latest GraphExtractionEvaluationRun linked into this scorecard report for run-over-run extraction quality comparison (no-action FK under A59 so Graph deletion keeps a single cascade path); written by the system scorecard runner.`),
+    Status: z.union([z.literal('Cancelled'), z.literal('Completed'), z.literal('Failed'), z.literal('Running'), z.literal('Timeout')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Running
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancelled
+    *   * Completed
+    *   * Failed
+    *   * Running
+    *   * Timeout
+        * * Description: Run lifecycle status (Running, Completed, Failed, Cancelled, or Timeout); initialized to Running and transitioned exclusively by the system scorecard runner.`),
+    OverallHealth: z.union([z.literal('Green'), z.literal('Red'), z.literal('Yellow')]).nullable().describe(`
+        * * Field Name: OverallHealth
+        * * Display Name: Overall Health
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Green
+    *   * Red
+    *   * Yellow
+        * * Description: Overall triage verdict for this scorecard (Green, Yellow, or Red; NULL until completed); computed by the system scorecard runner from the run's operational counts and child GraphScorecardMeasure target results.`),
+    WindowDays: z.number().describe(`
+        * * Field Name: WindowDays
+        * * Display Name: Window Days
+        * * SQL Data Type: int
+        * * Default Value: 30
+        * * Description: Trailing window length in days (>= 1, default 30) evaluated for usage, rejections, and gap alerts; written by the system scorecard runner from the requested run window or Knowledge Hub setting.`),
+    StartedAt: z.date().describe(`
+        * * Field Name: StartedAt
+        * * Display Name: Started At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()
+        * * Description: UTC timestamp when scorecard generation started; written by the system scorecard runner (or database UTC default) on row creation.`),
+    CompletedAt: z.date().nullable().describe(`
+        * * Field Name: CompletedAt
+        * * Display Name: Completed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when scorecard generation reached a terminal status (NULL while Running); written by the system scorecard runner.`),
+    StaleApprovalCount: z.number().describe(`
+        * * Field Name: StaleApprovalCount
+        * * Display Name: Stale Approval Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Count of Canon concepts and edges in GraphID whose approval fingerprint is currently Stale; computed by the system scorecard runner by querying MJ: Graph Concepts and MJ: Graph Edges.`),
+    UnusedMemberCount: z.number().describe(`
+        * * Field Name: UnusedMemberCount
+        * * Display Name: Unused Member Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Count of Approved Canon concepts and edges in GraphID with zero recorded retrieval or citation usage during the trailing WindowDays; computed by the system scorecard runner from graph member and usage telemetry tables.`),
+    RejectedProposalCount: z.number().describe(`
+        * * Field Name: RejectedProposalCount
+        * * Display Name: Rejected Proposal Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Count of Canon proposals scoped to GraphID rejected for contract or review failure during the trailing WindowDays; computed by the system scorecard runner from MJ: AI Agent Learning Cycle Proposals.`),
+    OpenContradictionCount: z.number().describe(`
+        * * Field Name: OpenContradictionCount
+        * * Display Name: Open Contradiction Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Count of open Proposed Contradicts edges in GraphID awaiting human steward resolution; computed by the system scorecard runner from MJ: Graph Edges.`),
+    GapAlertCount: z.number().describe(`
+        * * Field Name: GapAlertCount
+        * * Display Name: Gap Alert Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Count of NO_MATCH and AMBIGUOUS_CONCEPT gap alerts recorded for GraphID during the trailing WindowDays; computed by the system scorecard runner from Canon gap alert telemetry.`),
+    NearDuplicateGroupCount: z.number().describe(`
+        * * Field Name: NearDuplicateGroupCount
+        * * Display Name: Near Duplicate Group Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Count of candidate near-duplicate concept clusters surfaced for GraphID by MJ clustering (D67); computed by the system scorecard runner from the clustering analysis.`),
+    PolicyReversalCount: z.number().describe(`
+        * * Field Name: PolicyReversalCount
+        * * Display Name: Policy Reversal Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Count of policy-approved proposals in GraphID later reversed by human review during the trailing WindowDays (D50 target: 0); computed by the system scorecard runner from proposal settlement and blind-review reversal records.`),
+    ReportJSON: z.string().nullable().describe(`
+        * * Field Name: ReportJSON
+        * * Display Name: Report JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Narrative JSON findings written by the system scorecard runner (triage notes, near-duplicate cluster details, and per-proposer summaries); typed D50/D51/D47 numeric measures are stored in child GraphScorecardMeasure rows.`),
+    SummaryMarkdown: z.string().nullable().describe(`
+        * * Field Name: SummaryMarkdown
+        * * Display Name: Summary Markdown
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Human-readable markdown executive summary of the scorecard report; generated by the system scorecard runner from the computed operational counts and GraphScorecardMeasure rows.`),
+    ErrorMessage: z.string().nullable().describe(`
+        * * Field Name: ErrorMessage
+        * * Display Name: Error Message
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Error diagnostic message written by the system scorecard runner when Status is Failed, Cancelled, or Timeout (NULL when Running or Completed).`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Graph: z.string().nullable().describe(`
+        * * Field Name: Graph
+        * * Display Name: Graph
+        * * SQL Data Type: nvarchar(255)`),
+    ScheduledJobRun: z.string().nullable().describe(`
+        * * Field Name: ScheduledJobRun
+        * * Display Name: Scheduled Job Run
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJGraphScorecardRunEntityType = z.infer<typeof MJGraphScorecardRunSchema>;
+
+/**
  * zod schema definition for the entity MJ: Graph Types
  */
-export const MJGraphTypeSchema = z.object({
+export const MJGraphTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -30382,6 +32990,7 @@ export const MJGraphTypeSchema = z.object({
         * * Field Name: DefaultAuthorityTier
         * * Display Name: Default Authority Tier
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJGraphTypeEntityType = z.infer<typeof MJGraphTypeSchema>;
@@ -30389,7 +32998,8 @@ export type MJGraphTypeEntityType = z.infer<typeof MJGraphTypeSchema>;
 /**
  * zod schema definition for the entity MJ: Graphs
  */
-export const MJGraphSchema = z.object({
+export const MJGraphSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -30457,10 +33067,26 @@ export const MJGraphSchema = z.object({
         * * SQL Data Type: bit
         * * Default Value: 0
         * * Description: When 1, permits concepts approved by policy or AI reviewer to publish to readers who cannot see underlying sources; off by default.`),
+    ScopeEntityID: z.string().nullable().describe(`
+        * * Field Name: ScopeEntityID
+        * * Display Name: Scope Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Optional entity scoping this semantic graph (for example MJ: Brands or MJ: Companies). NULL means organization-wide.`),
+    ScopeRecordID: z.string().nullable().describe(`
+        * * Field Name: ScopeRecordID
+        * * Display Name: Scope Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the scoping record in ScopeEntityID. NULL means organization-wide.`),
     GraphType: z.string().nullable().describe(`
         * * Field Name: GraphType
         * * Display Name: Graph Type
         * * SQL Data Type: nvarchar(100)`),
+    ScopeEntity: z.string().nullable().describe(`
+        * * Field Name: ScopeEntity
+        * * Display Name: Scope Entity
+        * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJGraphEntityType = z.infer<typeof MJGraphSchema>;
@@ -30468,7 +33094,8 @@ export type MJGraphEntityType = z.infer<typeof MJGraphSchema>;
 /**
  * zod schema definition for the entity MJ: Identity Claim Types
  */
-export const MJIdentityClaimTypeSchema = z.object({
+export const MJIdentityClaimTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -30516,6 +33143,7 @@ export const MJIdentityClaimTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJIdentityClaimTypeEntityType = z.infer<typeof MJIdentityClaimTypeSchema>;
@@ -30523,7 +33151,8 @@ export type MJIdentityClaimTypeEntityType = z.infer<typeof MJIdentityClaimTypeSc
 /**
  * zod schema definition for the entity MJ: Identity Claims
  */
-export const MJIdentityClaimSchema = z.object({
+export const MJIdentityClaimSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -30617,6 +33246,7 @@ export const MJIdentityClaimSchema = z.object({
         * * Field Name: ClaimedByUser
         * * Display Name: Claimed By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJIdentityClaimEntityType = z.infer<typeof MJIdentityClaimSchema>;
@@ -30624,7 +33254,8 @@ export type MJIdentityClaimEntityType = z.infer<typeof MJIdentityClaimSchema>;
 /**
  * zod schema definition for the entity MJ: Instance Configurations
  */
-export const MJInstanceConfigurationSchema = z.object({
+export const MJInstanceConfigurationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -30683,6 +33314,7 @@ export const MJInstanceConfigurationSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJInstanceConfigurationEntityType = z.infer<typeof MJInstanceConfigurationSchema>;
@@ -30690,7 +33322,8 @@ export type MJInstanceConfigurationEntityType = z.infer<typeof MJInstanceConfigu
 /**
  * zod schema definition for the entity MJ: Integration Object Fields
  */
-export const MJIntegrationObjectFieldSchema = z.object({
+export const MJIntegrationObjectFieldSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -30846,6 +33479,7 @@ export const MJIntegrationObjectFieldSchema = z.object({
         * * Field Name: RelatedIntegrationObject
         * * Display Name: Related Integration Object Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJIntegrationObjectFieldEntityType = z.infer<typeof MJIntegrationObjectFieldSchema>;
@@ -30853,7 +33487,8 @@ export type MJIntegrationObjectFieldEntityType = z.infer<typeof MJIntegrationObj
 /**
  * zod schema definition for the entity MJ: Integration Objects
  */
-export const MJIntegrationObjectSchema = z.object({
+export const MJIntegrationObjectSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -31134,6 +33769,7 @@ export const MJIntegrationObjectSchema = z.object({
         * * Field Name: Integration
         * * Display Name: Integration
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJIntegrationObjectEntityType = z.infer<typeof MJIntegrationObjectSchema>;
@@ -31141,7 +33777,8 @@ export type MJIntegrationObjectEntityType = z.infer<typeof MJIntegrationObjectSc
 /**
  * zod schema definition for the entity MJ: Integration Source Types
  */
-export const MJIntegrationSourceTypeSchema = z.object({
+export const MJIntegrationSourceTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -31187,6 +33824,7 @@ export const MJIntegrationSourceTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJIntegrationSourceTypeEntityType = z.infer<typeof MJIntegrationSourceTypeSchema>;
@@ -31194,7 +33832,8 @@ export type MJIntegrationSourceTypeEntityType = z.infer<typeof MJIntegrationSour
 /**
  * zod schema definition for the entity MJ: Integration URL Formats
  */
-export const MJIntegrationURLFormatSchema = z.object({
+export const MJIntegrationURLFormatSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * SQL Data Type: uniqueidentifier
@@ -31240,6 +33879,7 @@ export const MJIntegrationURLFormatSchema = z.object({
         * * Field Name: FullURLFormat
         * * Display Name: Full URLFormat
         * * SQL Data Type: nvarchar(1000)`),
+  });
 });
 
 export type MJIntegrationURLFormatEntityType = z.infer<typeof MJIntegrationURLFormatSchema>;
@@ -31247,7 +33887,8 @@ export type MJIntegrationURLFormatEntityType = z.infer<typeof MJIntegrationURLFo
 /**
  * zod schema definition for the entity MJ: Integrations
  */
-export const MJIntegrationSchema = z.object({
+export const MJIntegrationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     Name: z.string().describe(`
         * * Field Name: Name
         * * Display Name: Name
@@ -31318,6 +33959,7 @@ export const MJIntegrationSchema = z.object({
         * * Field Name: CredentialType
         * * Display Name: Credential Type Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJIntegrationEntityType = z.infer<typeof MJIntegrationSchema>;
@@ -31325,7 +33967,8 @@ export type MJIntegrationEntityType = z.infer<typeof MJIntegrationSchema>;
 /**
  * zod schema definition for the entity MJ: Interaction Events
  */
-export const MJInteractionEventSchema = z.object({
+export const MJInteractionEventSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -31398,6 +34041,7 @@ export const MJInteractionEventSchema = z.object({
         * * Field Name: ActorAgent
         * * Display Name: Actor Agent
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJInteractionEventEntityType = z.infer<typeof MJInteractionEventSchema>;
@@ -31405,7 +34049,8 @@ export type MJInteractionEventEntityType = z.infer<typeof MJInteractionEventSche
 /**
  * zod schema definition for the entity MJ: Interaction Links
  */
-export const MJInteractionLinkSchema = z.object({
+export const MJInteractionLinkSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -31451,6 +34096,7 @@ export const MJInteractionLinkSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJInteractionLinkEntityType = z.infer<typeof MJInteractionLinkSchema>;
@@ -31458,7 +34104,8 @@ export type MJInteractionLinkEntityType = z.infer<typeof MJInteractionLinkSchema
 /**
  * zod schema definition for the entity MJ: Interaction Offers
  */
-export const MJInteractionOfferSchema = z.object({
+export const MJInteractionOfferSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -31553,6 +34200,7 @@ export const MJInteractionOfferSchema = z.object({
         * * Field Name: OfferedByAgent
         * * Display Name: Offered By Agent
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJInteractionOfferEntityType = z.infer<typeof MJInteractionOfferSchema>;
@@ -31560,7 +34208,8 @@ export type MJInteractionOfferEntityType = z.infer<typeof MJInteractionOfferSche
 /**
  * zod schema definition for the entity MJ: Interactions
  */
-export const MJInteractionSchema = z.object({
+export const MJInteractionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -31672,6 +34321,7 @@ export const MJInteractionSchema = z.object({
         * * Field Name: PhoneNumber
         * * Display Name: Phone Number
         * * SQL Data Type: nvarchar(20)`),
+  });
 });
 
 export type MJInteractionEntityType = z.infer<typeof MJInteractionSchema>;
@@ -31679,7 +34329,8 @@ export type MJInteractionEntityType = z.infer<typeof MJInteractionSchema>;
 /**
  * zod schema definition for the entity MJ: Jurisdiction Members
  */
-export const MJJurisdictionMemberSchema = z.object({
+export const MJJurisdictionMemberSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -31715,6 +34366,7 @@ export const MJJurisdictionMemberSchema = z.object({
         * * Field Name: MemberJurisdiction
         * * Display Name: Member Jurisdiction
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJJurisdictionMemberEntityType = z.infer<typeof MJJurisdictionMemberSchema>;
@@ -31722,7 +34374,8 @@ export type MJJurisdictionMemberEntityType = z.infer<typeof MJJurisdictionMember
 /**
  * zod schema definition for the entity MJ: Jurisdictions
  */
-export const MJJurisdictionSchema = z.object({
+export const MJJurisdictionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -31783,6 +34436,7 @@ export const MJJurisdictionSchema = z.object({
         * * Field Name: Country
         * * Display Name: Country
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJJurisdictionEntityType = z.infer<typeof MJJurisdictionSchema>;
@@ -31790,7 +34444,8 @@ export type MJJurisdictionEntityType = z.infer<typeof MJJurisdictionSchema>;
 /**
  * zod schema definition for the entity MJ: Knowledge Hub Saved Searches
  */
-export const MJKnowledgeHubSavedSearchSchema = z.object({
+export const MJKnowledgeHubSavedSearchSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -31843,6 +34498,7 @@ export const MJKnowledgeHubSavedSearchSchema = z.object({
         * * Field Name: User
         * * Display Name: User Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJKnowledgeHubSavedSearchEntityType = z.infer<typeof MJKnowledgeHubSavedSearchSchema>;
@@ -31850,7 +34506,8 @@ export type MJKnowledgeHubSavedSearchEntityType = z.infer<typeof MJKnowledgeHubS
 /**
  * zod schema definition for the entity MJ: Latest Feature Values
  */
-export const MJvwLatestFeatureValuesSchema = z.object({
+export const MJvwLatestFeatureValuesSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -31946,6 +34603,7 @@ export const MJvwLatestFeatureValuesSchema = z.object({
         * * Display Name: Confidence
         * * SQL Data Type: float(53)
         * * Description: Optional confidence score associated with this computed feature value.`),
+  });
 });
 
 export type MJvwLatestFeatureValuesEntityType = z.infer<typeof MJvwLatestFeatureValuesSchema>;
@@ -31953,7 +34611,8 @@ export type MJvwLatestFeatureValuesEntityType = z.infer<typeof MJvwLatestFeature
 /**
  * zod schema definition for the entity MJ: Libraries
  */
-export const MJLibrarySchema = z.object({
+export const MJLibrarySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -31998,6 +34657,7 @@ export const MJLibrarySchema = z.object({
         * * Display Name: __mj _Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJLibraryEntityType = z.infer<typeof MJLibrarySchema>;
@@ -32005,7 +34665,8 @@ export type MJLibraryEntityType = z.infer<typeof MJLibrarySchema>;
 /**
  * zod schema definition for the entity MJ: Library Items
  */
-export const MJLibraryItemSchema = z.object({
+export const MJLibraryItemSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -32047,6 +34708,7 @@ export const MJLibraryItemSchema = z.object({
         * * Field Name: Library
         * * Display Name: Library
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJLibraryItemEntityType = z.infer<typeof MJLibraryItemSchema>;
@@ -32054,7 +34716,8 @@ export type MJLibraryItemEntityType = z.infer<typeof MJLibraryItemSchema>;
 /**
  * zod schema definition for the entity MJ: List Categories
  */
-export const MJListCategorySchema = z.object({
+export const MJListCategorySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -32116,6 +34779,7 @@ export const MJListCategorySchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJListCategoryEntityType = z.infer<typeof MJListCategorySchema>;
@@ -32123,7 +34787,8 @@ export type MJListCategoryEntityType = z.infer<typeof MJListCategorySchema>;
 /**
  * zod schema definition for the entity MJ: List Details
  */
-export const MJListDetailSchema = z.object({
+export const MJListDetailSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * SQL Data Type: uniqueidentifier
@@ -32177,6 +34842,7 @@ export const MJListDetailSchema = z.object({
         * * Field Name: List
         * * Display Name: List
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJListDetailEntityType = z.infer<typeof MJListDetailSchema>;
@@ -32184,7 +34850,8 @@ export type MJListDetailEntityType = z.infer<typeof MJListDetailSchema>;
 /**
  * zod schema definition for the entity MJ: List Invitations
  */
-export const MJListInvitationSchema = z.object({
+export const MJListInvitationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -32257,6 +34924,7 @@ export const MJListInvitationSchema = z.object({
         * * Field Name: CreatedByUser
         * * Display Name: Created By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJListInvitationEntityType = z.infer<typeof MJListInvitationSchema>;
@@ -32264,7 +34932,8 @@ export type MJListInvitationEntityType = z.infer<typeof MJListInvitationSchema>;
 /**
  * zod schema definition for the entity MJ: List Shares
  */
-export const MJListShareSchema = z.object({
+export const MJListShareSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -32320,6 +34989,7 @@ export const MJListShareSchema = z.object({
         * * Field Name: User
         * * Display Name: User Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJListShareEntityType = z.infer<typeof MJListShareSchema>;
@@ -32327,7 +34997,8 @@ export type MJListShareEntityType = z.infer<typeof MJListShareSchema>;
 /**
  * zod schema definition for the entity MJ: Lists
  */
-export const MJListSchema = z.object({
+export const MJListSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -32479,14 +35150,93 @@ export const MJListSchema = z.object({
         * * Field Name: RefreshRoutine
         * * Display Name: Refresh Routine Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJListEntityType = z.infer<typeof MJListSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Live Kit Room Registries
+ */
+export const MJLiveKitRoomRegistrySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    RoomName: z.string().describe(`
+        * * Field Name: RoomName
+        * * Display Name: Room Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Unique normalized LiveKit room name (or well-known extension lease key) coordinated across MJAPI instances.`),
+    HostInstanceID: z.string().nullable().describe(`
+        * * Field Name: HostInstanceID
+        * * Display Name: Host Instance ID
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Identifier of the MJAPI host instance (hostname:port:pid:bootId) currently hosting or last updating this room.`),
+    OwnerUserID: z.string().nullable().describe(`
+        * * Field Name: OwnerUserID
+        * * Display Name: Owner User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Optional MJ: Users ID of the user who created or owns the LiveKit room.`),
+    SessionBridgeCount: z.number().describe(`
+        * * Field Name: SessionBridgeCount
+        * * Display Name: Session Bridge Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Current count of active AI agent session bridges joined to this LiveKit room.`),
+    SipClaimedBy: z.string().nullable().describe(`
+        * * Field Name: SipClaimedBy
+        * * Display Name: Sip Claimed By
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Host instance ID currently holding the optimistic CAS SIP claim or extension watcher lease for this room.`),
+    SipClaimExpiresAt: z.date().nullable().describe(`
+        * * Field Name: SipClaimExpiresAt
+        * * Display Name: Sip Claim Expires At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when the current SIP room claim or extension lease expires and becomes eligible for CAS takeover.`),
+    TurnStateJSON: z.string().nullable().describe(`
+        * * Field Name: TurnStateJSON
+        * * Display Name: Turn State JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON-serialized compact turn-taking snapshot (mj.turn) for cross-instance observability and fallback queries.`),
+    RoomStateJSON: z.string().nullable().describe(`
+        * * Field Name: RoomStateJSON
+        * * Display Name: Room State JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON-serialized room coordination state including processed egress recording outcomes and active bridge metadata.`),
+    UpdatedAt: z.date().describe(`
+        * * Field Name: UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()
+        * * Description: UTC timestamp of the most recent registry lease or state update.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    OwnerUser: z.string().nullable().describe(`
+        * * Field Name: OwnerUser
+        * * Display Name: Owner User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJLiveKitRoomRegistryEntityType = z.infer<typeof MJLiveKitRoomRegistrySchema>;
+
+/**
  * zod schema definition for the entity MJ: MCP Server Connection Permissions
  */
-export const MJMCPServerConnectionPermissionSchema = z.object({
+export const MJMCPServerConnectionPermissionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -32549,6 +35299,7 @@ export const MJMCPServerConnectionPermissionSchema = z.object({
         * * Field Name: Role
         * * Display Name: Role Name
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJMCPServerConnectionPermissionEntityType = z.infer<typeof MJMCPServerConnectionPermissionSchema>;
@@ -32556,7 +35307,8 @@ export type MJMCPServerConnectionPermissionEntityType = z.infer<typeof MJMCPServ
 /**
  * zod schema definition for the entity MJ: MCP Server Connection Tools
  */
-export const MJMCPServerConnectionToolSchema = z.object({
+export const MJMCPServerConnectionToolSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -32606,6 +35358,7 @@ export const MJMCPServerConnectionToolSchema = z.object({
         * * Field Name: MCPServerTool
         * * Display Name: Tool Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJMCPServerConnectionToolEntityType = z.infer<typeof MJMCPServerConnectionToolSchema>;
@@ -32613,7 +35366,8 @@ export type MJMCPServerConnectionToolEntityType = z.infer<typeof MJMCPServerConn
 /**
  * zod schema definition for the entity MJ: MCP Server Connections
  */
-export const MJMCPServerConnectionSchema = z.object({
+export const MJMCPServerConnectionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -32726,6 +35480,7 @@ export const MJMCPServerConnectionSchema = z.object({
         * * Field Name: Company
         * * Display Name: Company
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJMCPServerConnectionEntityType = z.infer<typeof MJMCPServerConnectionSchema>;
@@ -32733,7 +35488,8 @@ export type MJMCPServerConnectionEntityType = z.infer<typeof MJMCPServerConnecti
 /**
  * zod schema definition for the entity MJ: MCP Server Tools
  */
-export const MJMCPServerToolSchema = z.object({
+export const MJMCPServerToolSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -32822,6 +35578,7 @@ export const MJMCPServerToolSchema = z.object({
         * * Field Name: GeneratedActionCategory
         * * Display Name: Generated Action Category
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJMCPServerToolEntityType = z.infer<typeof MJMCPServerToolSchema>;
@@ -32829,7 +35586,8 @@ export type MJMCPServerToolEntityType = z.infer<typeof MJMCPServerToolSchema>;
 /**
  * zod schema definition for the entity MJ: MCP Servers
  */
-export const MJMCPServerSchema = z.object({
+export const MJMCPServerSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -32957,6 +35715,7 @@ export const MJMCPServerSchema = z.object({
         * * Field Name: CredentialType
         * * Display Name: Credential Type
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJMCPServerEntityType = z.infer<typeof MJMCPServerSchema>;
@@ -32964,7 +35723,8 @@ export type MJMCPServerEntityType = z.infer<typeof MJMCPServerSchema>;
 /**
  * zod schema definition for the entity MJ: MCP Tool Execution Logs
  */
-export const MJMCPToolExecutionLogSchema = z.object({
+export const MJMCPToolExecutionLogSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -33053,6 +35813,7 @@ export const MJMCPToolExecutionLogSchema = z.object({
         * * Field Name: User
         * * Display Name: User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJMCPToolExecutionLogEntityType = z.infer<typeof MJMCPToolExecutionLogSchema>;
@@ -33060,7 +35821,8 @@ export type MJMCPToolExecutionLogEntityType = z.infer<typeof MJMCPToolExecutionL
 /**
  * zod schema definition for the entity MJ: MCP Tool Favorites
  */
-export const MJMCPToolFavoriteSchema = z.object({
+export const MJMCPToolFavoriteSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -33096,6 +35858,7 @@ export const MJMCPToolFavoriteSchema = z.object({
         * * Field Name: MCPServerTool
         * * Display Name: Tool Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJMCPToolFavoriteEntityType = z.infer<typeof MJMCPToolFavoriteSchema>;
@@ -33103,7 +35866,8 @@ export type MJMCPToolFavoriteEntityType = z.infer<typeof MJMCPToolFavoriteSchema
 /**
  * zod schema definition for the entity MJ: ML Algorithm Use Case Rankings
  */
-export const MJMLAlgorithmUseCaseRankingSchema = z.object({
+export const MJMLAlgorithmUseCaseRankingSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -33161,6 +35925,7 @@ export const MJMLAlgorithmUseCaseRankingSchema = z.object({
         * * Field Name: MLAlgorithmUseCase
         * * Display Name: ML Algorithm Use Case
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJMLAlgorithmUseCaseRankingEntityType = z.infer<typeof MJMLAlgorithmUseCaseRankingSchema>;
@@ -33168,7 +35933,8 @@ export type MJMLAlgorithmUseCaseRankingEntityType = z.infer<typeof MJMLAlgorithm
 /**
  * zod schema definition for the entity MJ: ML Algorithm Use Cases
  */
-export const MJMLAlgorithmUseCaseSchema = z.object({
+export const MJMLAlgorithmUseCaseSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -33216,6 +35982,7 @@ export const MJMLAlgorithmUseCaseSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJMLAlgorithmUseCaseEntityType = z.infer<typeof MJMLAlgorithmUseCaseSchema>;
@@ -33223,7 +35990,8 @@ export type MJMLAlgorithmUseCaseEntityType = z.infer<typeof MJMLAlgorithmUseCase
 /**
  * zod schema definition for the entity MJ: ML Algorithms
  */
-export const MJMLAlgorithmSchema = z.object({
+export const MJMLAlgorithmSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -33285,6 +36053,7 @@ export const MJMLAlgorithmSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJMLAlgorithmEntityType = z.infer<typeof MJMLAlgorithmSchema>;
@@ -33292,7 +36061,8 @@ export type MJMLAlgorithmEntityType = z.infer<typeof MJMLAlgorithmSchema>;
 /**
  * zod schema definition for the entity MJ: ML Build Approval Claims
  */
-export const MJMLBuildApprovalClaimSchema = z.object({
+export const MJMLBuildApprovalClaimSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -33351,6 +36121,7 @@ export const MJMLBuildApprovalClaimSchema = z.object({
         * * Field Name: ClaimingAgentRun
         * * Display Name: Claiming Agent Run
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJMLBuildApprovalClaimEntityType = z.infer<typeof MJMLBuildApprovalClaimSchema>;
@@ -33358,7 +36129,8 @@ export type MJMLBuildApprovalClaimEntityType = z.infer<typeof MJMLBuildApprovalC
 /**
  * zod schema definition for the entity MJ: ML Evaluation Protocols
  */
-export const MJMLEvaluationProtocolSchema = z.object({
+export const MJMLEvaluationProtocolSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -33524,6 +36296,7 @@ export const MJMLEvaluationProtocolSchema = z.object({
         * * Field Name: LineageRoot
         * * Display Name: Lineage Root
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJMLEvaluationProtocolEntityType = z.infer<typeof MJMLEvaluationProtocolSchema>;
@@ -33531,7 +36304,8 @@ export type MJMLEvaluationProtocolEntityType = z.infer<typeof MJMLEvaluationProt
 /**
  * zod schema definition for the entity MJ: ML Model Publish Records
  */
-export const MJMLModelPublishRecordSchema = z.object({
+export const MJMLModelPublishRecordSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -33664,6 +36438,7 @@ export const MJMLModelPublishRecordSchema = z.object({
         * * Field Name: User
         * * Display Name: User Details
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJMLModelPublishRecordEntityType = z.infer<typeof MJMLModelPublishRecordSchema>;
@@ -33671,7 +36446,8 @@ export type MJMLModelPublishRecordEntityType = z.infer<typeof MJMLModelPublishRe
 /**
  * zod schema definition for the entity MJ: ML Model Scoring Bindings
  */
-export const MJMLModelScoringBindingSchema = z.object({
+export const MJMLModelScoringBindingSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -33777,6 +36553,7 @@ export const MJMLModelScoringBindingSchema = z.object({
         * * Field Name: ViewAuthorization
         * * Display Name: View Authorization Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJMLModelScoringBindingEntityType = z.infer<typeof MJMLModelScoringBindingSchema>;
@@ -33784,7 +36561,8 @@ export type MJMLModelScoringBindingEntityType = z.infer<typeof MJMLModelScoringB
 /**
  * zod schema definition for the entity MJ: ML Models
  */
-export const MJMLModelSchema = z.object({
+export const MJMLModelSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: Model ID
@@ -34007,6 +36785,7 @@ export const MJMLModelSchema = z.object({
         * * Field Name: TrainingSnapshot
         * * Display Name: Training Snapshot Name
         * * SQL Data Type: nvarchar(64)`),
+  });
 });
 
 export type MJMLModelEntityType = z.infer<typeof MJMLModelSchema>;
@@ -34014,7 +36793,8 @@ export type MJMLModelEntityType = z.infer<typeof MJMLModelSchema>;
 /**
  * zod schema definition for the entity MJ: ML Monitoring Results
  */
-export const MJMLMonitoringResultSchema = z.object({
+export const MJMLMonitoringResultSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -34173,6 +36953,7 @@ export const MJMLMonitoringResultSchema = z.object({
         * * Field Name: ScheduledJobRun
         * * Display Name: Scheduled Job Run
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJMLMonitoringResultEntityType = z.infer<typeof MJMLMonitoringResultSchema>;
@@ -34180,7 +36961,8 @@ export type MJMLMonitoringResultEntityType = z.infer<typeof MJMLMonitoringResult
 /**
  * zod schema definition for the entity MJ: ML Output Bindings
  */
-export const MJMLOutputBindingSchema = z.object({
+export const MJMLOutputBindingSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -34238,6 +37020,7 @@ export const MJMLOutputBindingSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJMLOutputBindingEntityType = z.infer<typeof MJMLOutputBindingSchema>;
@@ -34245,7 +37028,8 @@ export type MJMLOutputBindingEntityType = z.infer<typeof MJMLOutputBindingSchema
 /**
  * zod schema definition for the entity MJ: ML Prediction Units
  */
-export const MJMLPredictionUnitSchema = z.object({
+export const MJMLPredictionUnitSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -34352,6 +37136,7 @@ export const MJMLPredictionUnitSchema = z.object({
         * * Field Name: LineageRoot
         * * Display Name: Lineage Root
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJMLPredictionUnitEntityType = z.infer<typeof MJMLPredictionUnitSchema>;
@@ -34359,7 +37144,8 @@ export type MJMLPredictionUnitEntityType = z.infer<typeof MJMLPredictionUnitSche
 /**
  * zod schema definition for the entity MJ: ML Scoring Runs
  */
-export const MJMLScoringRunSchema = z.object({
+export const MJMLScoringRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -34558,6 +37344,7 @@ export const MJMLScoringRunSchema = z.object({
         * * Field Name: ScheduledJobRun
         * * Display Name: Scheduled Job Run Details
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJMLScoringRunEntityType = z.infer<typeof MJMLScoringRunSchema>;
@@ -34565,7 +37352,8 @@ export type MJMLScoringRunEntityType = z.infer<typeof MJMLScoringRunSchema>;
 /**
  * zod schema definition for the entity MJ: ML Search Strategy Comparisons
  */
-export const MJMLSearchStrategyComparisonSchema = z.object({
+export const MJMLSearchStrategyComparisonSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -34633,6 +37421,7 @@ export const MJMLSearchStrategyComparisonSchema = z.object({
         * * Field Name: ComparedByUser
         * * Display Name: Compared By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJMLSearchStrategyComparisonEntityType = z.infer<typeof MJMLSearchStrategyComparisonSchema>;
@@ -34640,7 +37429,8 @@ export type MJMLSearchStrategyComparisonEntityType = z.infer<typeof MJMLSearchSt
 /**
  * zod schema definition for the entity MJ: ML Training Pipelines
  */
-export const MJMLTrainingPipelineSchema = z.object({
+export const MJMLTrainingPipelineSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -34767,6 +37557,7 @@ export const MJMLTrainingPipelineSchema = z.object({
         * * Field Name: EvaluationProtocol
         * * Display Name: Evaluation Protocol Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJMLTrainingPipelineEntityType = z.infer<typeof MJMLTrainingPipelineSchema>;
@@ -34774,7 +37565,8 @@ export type MJMLTrainingPipelineEntityType = z.infer<typeof MJMLTrainingPipeline
 /**
  * zod schema definition for the entity MJ: ML Training Runs
  */
-export const MJMLTrainingRunSchema = z.object({
+export const MJMLTrainingRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -34909,6 +37701,7 @@ export const MJMLTrainingRunSchema = z.object({
         * * Field Name: EvaluationProtocol
         * * Display Name: Evaluation Protocol Details
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJMLTrainingRunEntityType = z.infer<typeof MJMLTrainingRunSchema>;
@@ -34916,7 +37709,8 @@ export type MJMLTrainingRunEntityType = z.infer<typeof MJMLTrainingRunSchema>;
 /**
  * zod schema definition for the entity MJ: ML Training Snapshots
  */
-export const MJMLTrainingSnapshotSchema = z.object({
+export const MJMLTrainingSnapshotSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -35136,6 +37930,7 @@ export const MJMLTrainingSnapshotSchema = z.object({
         * * Field Name: ProvenanceFile
         * * Display Name: Provenance File
         * * SQL Data Type: nvarchar(500)`),
+  });
 });
 
 export type MJMLTrainingSnapshotEntityType = z.infer<typeof MJMLTrainingSnapshotSchema>;
@@ -35143,7 +37938,8 @@ export type MJMLTrainingSnapshotEntityType = z.infer<typeof MJMLTrainingSnapshot
 /**
  * zod schema definition for the entity MJ: Magic Link Invite Allowed Domains
  */
-export const MJMagicLinkInviteAllowedDomainSchema = z.object({
+export const MJMagicLinkInviteAllowedDomainSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -35170,6 +37966,7 @@ export const MJMagicLinkInviteAllowedDomainSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJMagicLinkInviteAllowedDomainEntityType = z.infer<typeof MJMagicLinkInviteAllowedDomainSchema>;
@@ -35177,7 +37974,8 @@ export type MJMagicLinkInviteAllowedDomainEntityType = z.infer<typeof MJMagicLin
 /**
  * zod schema definition for the entity MJ: Magic Link Invite Allowed Paths
  */
-export const MJMagicLinkInviteAllowedPathSchema = z.object({
+export const MJMagicLinkInviteAllowedPathSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -35204,6 +38002,7 @@ export const MJMagicLinkInviteAllowedPathSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJMagicLinkInviteAllowedPathEntityType = z.infer<typeof MJMagicLinkInviteAllowedPathSchema>;
@@ -35211,7 +38010,8 @@ export type MJMagicLinkInviteAllowedPathEntityType = z.infer<typeof MJMagicLinkI
 /**
  * zod schema definition for the entity MJ: Magic Link Invite Applications
  */
-export const MJMagicLinkInviteApplicationSchema = z.object({
+export const MJMagicLinkInviteApplicationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -35243,6 +38043,7 @@ export const MJMagicLinkInviteApplicationSchema = z.object({
         * * Field Name: Application
         * * Display Name: Application
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJMagicLinkInviteApplicationEntityType = z.infer<typeof MJMagicLinkInviteApplicationSchema>;
@@ -35250,7 +38051,8 @@ export type MJMagicLinkInviteApplicationEntityType = z.infer<typeof MJMagicLinkI
 /**
  * zod schema definition for the entity MJ: Magic Link Invite Roles
  */
-export const MJMagicLinkInviteRoleSchema = z.object({
+export const MJMagicLinkInviteRoleSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -35282,6 +38084,7 @@ export const MJMagicLinkInviteRoleSchema = z.object({
         * * Field Name: Role
         * * Display Name: Role
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJMagicLinkInviteRoleEntityType = z.infer<typeof MJMagicLinkInviteRoleSchema>;
@@ -35289,7 +38092,8 @@ export type MJMagicLinkInviteRoleEntityType = z.infer<typeof MJMagicLinkInviteRo
 /**
  * zod schema definition for the entity MJ: Magic Link Invites
  */
-export const MJMagicLinkInviteSchema = z.object({
+export const MJMagicLinkInviteSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -35399,6 +38203,11 @@ export const MJMagicLinkInviteSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    RedirectPathTemplate: z.string().nullable().describe(`
+        * * Field Name: RedirectPathTemplate
+        * * Display Name: Redirect Path Template
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Optional relative redirect path template applied after redemption (for example /embed/{resourceType}/{resourceId}). Validated against origin and path allowlists.`),
     Application: z.string().nullable().describe(`
         * * Field Name: Application
         * * Display Name: Application
@@ -35415,6 +38224,7 @@ export const MJMagicLinkInviteSchema = z.object({
         * * Field Name: ResourceType
         * * Display Name: Resource Type
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJMagicLinkInviteEntityType = z.infer<typeof MJMagicLinkInviteSchema>;
@@ -35422,7 +38232,8 @@ export type MJMagicLinkInviteEntityType = z.infer<typeof MJMagicLinkInviteSchema
 /**
  * zod schema definition for the entity MJ: Magic Link Redemptions
  */
-export const MJMagicLinkRedemptionSchema = z.object({
+export const MJMagicLinkRedemptionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -35490,6 +38301,7 @@ export const MJMagicLinkRedemptionSchema = z.object({
         * * Field Name: ProvisionedUser
         * * Display Name: Provisioned User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJMagicLinkRedemptionEntityType = z.infer<typeof MJMagicLinkRedemptionSchema>;
@@ -35497,7 +38309,8 @@ export type MJMagicLinkRedemptionEntityType = z.infer<typeof MJMagicLinkRedempti
 /**
  * zod schema definition for the entity MJ: Materialized Result Queries
  */
-export const MJMaterializedResultQuerySchema = z.object({
+export const MJMaterializedResultQuerySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -35529,6 +38342,7 @@ export const MJMaterializedResultQuerySchema = z.object({
         * * Field Name: Query
         * * Display Name: Query
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJMaterializedResultQueryEntityType = z.infer<typeof MJMaterializedResultQuerySchema>;
@@ -35536,7 +38350,8 @@ export type MJMaterializedResultQueryEntityType = z.infer<typeof MJMaterializedR
 /**
  * zod schema definition for the entity MJ: Materialized Results
  */
-export const MJMaterializedResultSchema = z.object({
+export const MJMaterializedResultSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -35698,14 +38513,146 @@ export const MJMaterializedResultSchema = z.object({
         * * Field Name: GeneratedEntity
         * * Display Name: Generated Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJMaterializedResultEntityType = z.infer<typeof MJMaterializedResultSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Meeting Chat Messages
+ */
+export const MJMeetingChatMessageSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    MeetingID: z.string().describe(`
+        * * Field Name: MeetingID
+        * * Display Name: Meeting ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Meetings (vwMeetings.ID)
+        * * Description: Parent MJ: Meetings record that this chat message belongs to.`),
+    SenderUserID: z.string().nullable().describe(`
+        * * Field Name: SenderUserID
+        * * Display Name: Sender User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: MJ: Users ID of the authenticated sender when sent by a user (NULL for AI agents or external participants).`),
+    SenderAgentID: z.string().nullable().describe(`
+        * * Field Name: SenderAgentID
+        * * Display Name: Sender Agent ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
+        * * Description: MJ: AI Agents ID when the message was sent by an AI agent participant.`),
+    SenderIdentity: z.string().describe(`
+        * * Field Name: SenderIdentity
+        * * Display Name: Sender Identity
+        * * SQL Data Type: nvarchar(255)
+        * * Description: LiveKit participant identity of the message sender.`),
+    SenderDisplayName: z.string().describe(`
+        * * Field Name: SenderDisplayName
+        * * Display Name: Sender Display Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Display name of the sender at the time the message was sent.`),
+    Scope: z.union([z.literal('DM'), z.literal('Everyone')]).describe(`
+        * * Field Name: Scope
+        * * Display Name: Scope
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Everyone
+    * * Value List Type: List
+    * * Possible Values 
+    *   * DM
+    *   * Everyone
+        * * Description: Message visibility scope: Everyone (all meeting participants) or DM (restricted strictly to sender and recipient).`),
+    RecipientUserID: z.string().nullable().describe(`
+        * * Field Name: RecipientUserID
+        * * Display Name: Recipient User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: MJ: Users ID of the private DM recipient when Scope is DM.`),
+    RecipientIdentity: z.string().nullable().describe(`
+        * * Field Name: RecipientIdentity
+        * * Display Name: Recipient Identity
+        * * SQL Data Type: nvarchar(255)
+        * * Description: LiveKit participant identity of the private DM recipient when Scope is DM.`),
+    ParentMessageID: z.string().nullable().describe(`
+        * * Field Name: ParentMessageID
+        * * Display Name: Parent Message ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Meeting Chat Messages (vwMeetingChatMessages.ID)
+        * * Description: Optional parent MeetingChatMessage ID when this message is a threaded reply.`),
+    Body: z.string().describe(`
+        * * Field Name: Body
+        * * Display Name: Body
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: UTF-8 text body of the chat message.`),
+    AttachmentsJSON: z.any().nullable().describe(`
+        * * Field Name: AttachmentsJSON
+        * * Display Name: Attachments JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: Array<MJMeetingChatMessageEntity_IMeetingChatAttachment>
+        * * Description: JSON array of attached MJ: Files descriptors conforming to IMeetingChatAttachment.`),
+    ReactionsJSON: z.any().nullable().describe(`
+        * * Field Name: ReactionsJSON
+        * * Display Name: Reactions JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: Array<MJMeetingChatMessageEntity_IMeetingChatReaction>
+        * * Description: JSON array of emoji reactions conforming to IMeetingChatReaction.`),
+    SentAt: z.date().describe(`
+        * * Field Name: SentAt
+        * * Display Name: Sent At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()
+        * * Description: UTC timestamp when the message was sent.`),
+    EditedAt: z.date().nullable().describe(`
+        * * Field Name: EditedAt
+        * * Display Name: Edited At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when the message body was last edited, or NULL if never edited.`),
+    IsDeleted: z.boolean().describe(`
+        * * Field Name: IsDeleted
+        * * Display Name: Is Deleted
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Soft-delete flag indicating the message was retracted by its sender or host.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Meeting: z.string().nullable().describe(`
+        * * Field Name: Meeting
+        * * Display Name: Meeting
+        * * SQL Data Type: nvarchar(255)`),
+    SenderUser: z.string().nullable().describe(`
+        * * Field Name: SenderUser
+        * * Display Name: Sender User
+        * * SQL Data Type: nvarchar(100)`),
+    SenderAgent: z.string().nullable().describe(`
+        * * Field Name: SenderAgent
+        * * Display Name: Sender Agent
+        * * SQL Data Type: nvarchar(255)`),
+    RecipientUser: z.string().nullable().describe(`
+        * * Field Name: RecipientUser
+        * * Display Name: Recipient User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJMeetingChatMessageEntityType = z.infer<typeof MJMeetingChatMessageSchema>;
+
+/**
  * zod schema definition for the entity MJ: Meeting Participants
  */
-export const MJMeetingParticipantSchema = z.object({
+export const MJMeetingParticipantSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -35744,7 +38691,7 @@ export const MJMeetingParticipantSchema = z.object({
         * * Display Name: External Phone
         * * SQL Data Type: nvarchar(20)
         * * Description: E.164 phone number an external guest is dialed at or joins from.`),
-    Role: z.union([z.literal('Agent'), z.literal('Attendee'), z.literal('CoHost'), z.literal('Host')]).describe(`
+    Role: z.union([z.literal('Agent'), z.literal('Attendee'), z.literal('CoHost'), z.literal('Guest'), z.literal('Host')]).describe(`
         * * Field Name: Role
         * * Display Name: Role
         * * SQL Data Type: nvarchar(20)
@@ -35754,6 +38701,7 @@ export const MJMeetingParticipantSchema = z.object({
     *   * Agent
     *   * Attendee
     *   * CoHost
+    *   * Guest
     *   * Host
         * * Description: Host, CoHost (same controls as the host), Attendee, or Agent (an AI agent participant).`),
     InviteStatus: z.union([z.literal('Accepted'), z.literal('Declined'), z.literal('Invited'), z.literal('Tentative')]).describe(`
@@ -35788,6 +38736,22 @@ export const MJMeetingParticipantSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    CanShareScreen: z.boolean().describe(`
+        * * Field Name: CanShareScreen
+        * * Display Name: Can Share Screen
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this participant is permitted to publish screen-share tracks.`),
+    PromotedToCoHostAt: z.date().nullable().describe(`
+        * * Field Name: PromotedToCoHostAt
+        * * Display Name: Promoted To Co Host At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the participant was promoted to CoHost by the meeting Host.`),
+    BannedAt: z.date().nullable().describe(`
+        * * Field Name: BannedAt
+        * * Display Name: Banned At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the participant was removed and banned from rejoining this meeting.`),
     Meeting: z.string().nullable().describe(`
         * * Field Name: Meeting
         * * Display Name: Meeting
@@ -35800,14 +38764,450 @@ export const MJMeetingParticipantSchema = z.object({
         * * Field Name: Agent
         * * Display Name: Agent Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJMeetingParticipantEntityType = z.infer<typeof MJMeetingParticipantSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Meeting Provider Accounts
+ */
+export const MJMeetingProviderAccountSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    MeetingProviderID: z.string().describe(`
+        * * Field Name: MeetingProviderID
+        * * Display Name: Meeting Provider ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Meeting Providers (vwMeetingProviders.ID)
+        * * Description: Meeting platform registry entry (MJ: Meeting Providers) that this account belongs to.`),
+    CredentialID: z.string().nullable().describe(`
+        * * Field Name: CredentialID
+        * * Display Name: Credential ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+        * * Description: Optional MJ: Credentials record supplying organization-wide API credentials for this meeting provider account.`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Human-readable display name identifying this meeting provider account.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional description of this meeting provider account, its tenant scope, and intended usage.`),
+    Status: z.union([z.literal('Active'), z.literal('Error'), z.literal('Inactive'), z.literal('Pending')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Error
+    *   * Inactive
+    *   * Pending
+        * * Description: Operational lifecycle status of this meeting provider account (Active, Inactive, Pending, or Error).`),
+    IsDefault: z.boolean().describe(`
+        * * Field Name: IsDefault
+        * * Display Name: Is Default
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Indicates whether this active account is the default account for its MeetingProviderID when callers do not pass an explicit MeetingProviderAccountID.`),
+    DefaultStorageAccountID: z.string().nullable().describe(`
+        * * Field Name: DefaultStorageAccountID
+        * * Display Name: Default Storage Account ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: File Storage Accounts (vwFileStorageAccounts.ID)
+        * * Description: Optional default MJ: File Storage Accounts record where recordings pulled through this meeting provider account are archived.`),
+    DefaultBaseDirectory: z.string().nullable().describe(`
+        * * Field Name: DefaultBaseDirectory
+        * * Display Name: Default Base Directory
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Optional default base directory prefix inside DefaultStorageAccountID used when syncing recordings from this account.`),
+    Configuration: z.string().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON configuration specifying account-level defaults such as media selection, directory mode, naming templates, date format, and max file size.`),
+    LastVerifiedAt: z.date().nullable().describe(`
+        * * Field Name: LastVerifiedAt
+        * * Display Name: Last Verified At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when connectivity and credentials for this meeting provider account were last verified.`),
+    LastErrorMessage: z.string().nullable().describe(`
+        * * Field Name: LastErrorMessage
+        * * Display Name: Last Error Message
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Most recent non-secret error message recorded during verification or meeting/recording operations for this account.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    MeetingProvider: z.string().nullable().describe(`
+        * * Field Name: MeetingProvider
+        * * Display Name: Meeting Provider
+        * * SQL Data Type: nvarchar(100)`),
+    Credential: z.string().nullable().describe(`
+        * * Field Name: Credential
+        * * Display Name: Credential
+        * * SQL Data Type: nvarchar(200)`),
+    DefaultStorageAccount: z.string().nullable().describe(`
+        * * Field Name: DefaultStorageAccount
+        * * Display Name: Default Storage Account
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJMeetingProviderAccountEntityType = z.infer<typeof MJMeetingProviderAccountSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Meeting Providers
+ */
+export const MJMeetingProviderSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Code: z.string().describe(`
+        * * Field Name: Code
+        * * Display Name: Code
+        * * SQL Data Type: nvarchar(50)
+        * * Description: Unique stable code identifying the meeting provider (for example Zoom, Teams, GoogleMeet).`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Human-readable display name of the meeting platform.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional description of the meeting provider, prerequisites, and supported capabilities.`),
+    IconClass: z.string().nullable().describe(`
+        * * Field Name: IconClass
+        * * Display Name: Icon Class
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Font Awesome icon class displayed in UI surfaces for this meeting provider.`),
+    ConnectedAccountProvider: z.union([z.literal('Google'), z.literal('Microsoft 365'), z.literal('Slack'), z.literal('Zoom')]).nullable().describe(`
+        * * Field Name: ConnectedAccountProvider
+        * * Display Name: Connected Account Provider
+        * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Google
+    *   * Microsoft 365
+    *   * Slack
+    *   * Zoom
+        * * Description: Provider key in UserConnectedAccount used to resolve a caller's per-user OAuth connection (for example Microsoft 365 for Teams, Google for Google Meet, Zoom for Zoom).`),
+    UserCredentialTypeID: z.string().nullable().describe(`
+        * * Field Name: UserCredentialTypeID
+        * * Display Name: User Credential Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Credential Types (vwCredentialTypes.ID)
+        * * Description: CredentialType defining the per-user OAuth sign-in schema for this meeting provider.`),
+    OrgCredentialTypeID: z.string().nullable().describe(`
+        * * Field Name: OrgCredentialTypeID
+        * * Display Name: Org Credential Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Credential Types (vwCredentialTypes.ID)
+        * * Description: CredentialType defining the administrator-configured organization-wide credential schema (Zoom Server-to-Server OAuth, Microsoft Graph application permissions, Google Workspace domain-wide delegation).`),
+    OrgCredentialID: z.string().nullable().describe(`
+        * * Field Name: OrgCredentialID
+        * * Display Name: Org Credential ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+        * * Description: Optional MJ: Credentials record supplying the organization-wide credential when configured by an administrator.`),
+    ConfigSchema: z.string().nullable().describe(`
+        * * Field Name: ConfigSchema
+        * * Display Name: Config Schema
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON Schema describing non-secret provider configuration options.`),
+    DefaultConfiguration: z.string().nullable().describe(`
+        * * Field Name: DefaultConfiguration
+        * * Display Name: Default Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Default JSON configuration for this meeting provider.`),
+    TranscriptDriverClass: z.string().nullable().describe(`
+        * * Field Name: TranscriptDriverClass
+        * * Display Name: Transcript Driver Class
+        * * SQL Data Type: nvarchar(255)
+        * * Description: ClassFactory key registered under BaseTranscriptSource for retrieving transcripts from this meeting platform.`),
+    SupportsTranscriptReadyNotification: z.boolean().describe(`
+        * * Field Name: SupportsTranscriptReadyNotification
+        * * Display Name: Supports Transcript Ready Notification
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether this platform supports push notifications when a meeting transcript becomes ready.`),
+    IsActive: z.boolean().describe(`
+        * * Field Name: IsActive
+        * * Display Name: Is Active
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this meeting provider is active and available for use.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    MeetingDriverClass: z.string().nullable().describe(`
+        * * Field Name: MeetingDriverClass
+        * * Display Name: Meeting Driver Class
+        * * SQL Data Type: nvarchar(255)
+        * * Description: ClassFactory key registered under BaseMeetingProvider for creating, updating, and deleting platform meetings without a calendar event (for example ZoomMeetingProvider).`),
+    UserCredentialType: z.string().nullable().describe(`
+        * * Field Name: UserCredentialType
+        * * Display Name: User Credential Type
+        * * SQL Data Type: nvarchar(100)`),
+    OrgCredentialType: z.string().nullable().describe(`
+        * * Field Name: OrgCredentialType
+        * * Display Name: Org Credential Type
+        * * SQL Data Type: nvarchar(100)`),
+    OrgCredential: z.string().nullable().describe(`
+        * * Field Name: OrgCredential
+        * * Display Name: Org Credential
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJMeetingProviderEntityType = z.infer<typeof MJMeetingProviderSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Meeting Recording Segments
+ */
+export const MJMeetingRecordingSegmentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    MeetingID: z.string().describe(`
+        * * Field Name: MeetingID
+        * * Display Name: Meeting ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Meetings (vwMeetings.ID)
+        * * Description: FK to the Meeting that owns this recording segment.`),
+    FileID: z.string().nullable().describe(`
+        * * Field Name: FileID
+        * * Display Name: File ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Files (vwFiles.ID)
+        * * Description: Optional FK to the MJ: Files record created once egress completes and registers the output media.`),
+    EgressID: z.string().describe(`
+        * * Field Name: EgressID
+        * * Display Name: Egress ID
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Unique LiveKit egress identifier used to correlate pause/resume runs and enforce idempotent egress_ended webhook processing.`),
+    SegmentIndex: z.number().describe(`
+        * * Field Name: SegmentIndex
+        * * Display Name: Segment Index
+        * * SQL Data Type: int
+        * * Description: 1-based chronological segment ordinal within the meeting recording playlist.`),
+    RecordingMode: z.union([z.literal('AudioOnly'), z.literal('Composite'), z.literal('PerTrack')]).describe(`
+        * * Field Name: RecordingMode
+        * * Display Name: Recording Mode
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Composite
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AudioOnly
+    *   * Composite
+    *   * PerTrack
+        * * Description: LiveKit egress capture mode: Composite (audio+video), AudioOnly, or PerTrack.`),
+    Status: z.union([z.literal('Failed'), z.literal('Processing'), z.literal('Ready'), z.literal('Recording')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Recording
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Failed
+    *   * Processing
+    *   * Ready
+    *   * Recording
+        * * Description: Lifecycle status of the recording segment: Recording, Processing, Ready, or Failed.`),
+    StartedAt: z.date().describe(`
+        * * Field Name: StartedAt
+        * * Display Name: Started At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: sysdatetimeoffset()
+        * * Description: Timestamp with offset when this recording segment began capturing.`),
+    EndedAt: z.date().nullable().describe(`
+        * * Field Name: EndedAt
+        * * Display Name: Ended At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp with offset when this recording segment finished or failed.`),
+    DurationSeconds: z.number().nullable().describe(`
+        * * Field Name: DurationSeconds
+        * * Display Name: Duration Seconds
+        * * SQL Data Type: int
+        * * Description: Recorded duration of this segment in whole seconds.`),
+    FileSizeBytes: z.number().nullable().describe(`
+        * * Field Name: FileSizeBytes
+        * * Display Name: File Size Bytes
+        * * SQL Data Type: bigint
+        * * Description: Output media file size in bytes as reported by LiveKit egress.`),
+    MimeType: z.string().nullable().describe(`
+        * * Field Name: MimeType
+        * * Display Name: Mime Type
+        * * SQL Data Type: nvarchar(100)
+        * * Description: MIME type of the recorded segment media (e.g., video/mp4 or audio/mp4).`),
+    ErrorMessage: z.string().nullable().describe(`
+        * * Field Name: ErrorMessage
+        * * Display Name: Error Message
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Diagnostic error message populated when Status is Failed.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Meeting: z.string().nullable().describe(`
+        * * Field Name: Meeting
+        * * Display Name: Meeting
+        * * SQL Data Type: nvarchar(255)`),
+    File: z.string().nullable().describe(`
+        * * Field Name: File
+        * * Display Name: File
+        * * SQL Data Type: nvarchar(500)`),
+  });
+});
+
+export type MJMeetingRecordingSegmentEntityType = z.infer<typeof MJMeetingRecordingSegmentSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Meeting Waiting Room Entries
+ */
+export const MJMeetingWaitingRoomEntrySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    MeetingID: z.string().describe(`
+        * * Field Name: MeetingID
+        * * Display Name: Meeting ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Meetings (vwMeetings.ID)
+        * * Description: FK to the Meeting this guest is requesting admission to.`),
+    MeetingParticipantID: z.string().nullable().describe(`
+        * * Field Name: MeetingParticipantID
+        * * Display Name: Meeting Participant ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Meeting Participants (vwMeetingParticipants.ID)
+        * * Description: Optional FK to the MeetingParticipant row linked upon admission or denial.`),
+    GuestDisplayName: z.string().describe(`
+        * * Field Name: GuestDisplayName
+        * * Display Name: Guest Display Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Self-entered or invited display name shown to the Host in the Waiting Room.`),
+    GuestEmail: z.string().nullable().describe(`
+        * * Field Name: GuestEmail
+        * * Display Name: Guest Email
+        * * SQL Data Type: nvarchar(320)
+        * * Description: Optional email address provided by the guest during waiting room entry.`),
+    SessionNonceHash: z.string().describe(`
+        * * Field Name: SessionNonceHash
+        * * Display Name: Session Nonce Hash
+        * * SQL Data Type: nvarchar(128)
+        * * Description: SHA-256 hash of the guest session nonce used to bind polling and lobby chat to the requesting browser session.`),
+    Status: z.union([z.literal('Admitted'), z.literal('Denied'), z.literal('Left'), z.literal('Waiting')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Waiting
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Admitted
+    *   * Denied
+    *   * Left
+    *   * Waiting
+        * * Description: Admission state: Waiting, Admitted, Denied, or Left.`),
+    LobbyMessagesJSON: z.any().nullable().describe(`
+        * * Field Name: LobbyMessagesJSON
+        * * Display Name: Lobby Messages JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: Array<MJMeetingWaitingRoomEntryEntity_IMeetingWaitingRoomLobbyMessage>
+        * * Description: JSON array of pre-admission lobby messages exchanged between Host and Waiting guest.`),
+    RequestedAt: z.date().describe(`
+        * * Field Name: RequestedAt
+        * * Display Name: Requested At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()
+        * * Description: UTC timestamp when the guest requested waiting room admission.`),
+    DecidedAt: z.date().nullable().describe(`
+        * * Field Name: DecidedAt
+        * * Display Name: Decided At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when the Host/CoHost admitted or denied this waiting room entry.`),
+    DecidedByUserID: z.string().nullable().describe(`
+        * * Field Name: DecidedByUserID
+        * * Display Name: Decided By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: FK to User who admitted or denied this waiting room entry.`),
+    DecisionNote: z.string().nullable().describe(`
+        * * Field Name: DecisionNote
+        * * Display Name: Decision Note
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Optional host message attached when denying or admitting the waiting room guest.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Meeting: z.string().nullable().describe(`
+        * * Field Name: Meeting
+        * * Display Name: Meeting
+        * * SQL Data Type: nvarchar(255)`),
+    MeetingParticipant: z.string().nullable().describe(`
+        * * Field Name: MeetingParticipant
+        * * Display Name: Meeting Participant
+        * * SQL Data Type: nvarchar(255)`),
+    DecidedByUser: z.string().nullable().describe(`
+        * * Field Name: DecidedByUser
+        * * Display Name: Decided By User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJMeetingWaitingRoomEntryEntityType = z.infer<typeof MJMeetingWaitingRoomEntrySchema>;
+
+/**
  * zod schema definition for the entity MJ: Meetings
  */
-export const MJMeetingSchema = z.object({
+export const MJMeetingSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -35910,6 +39310,90 @@ export const MJMeetingSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    ChatPolicy: z.union([z.literal('Disabled'), z.literal('Everyone'), z.literal('HostOnly')]).describe(`
+        * * Field Name: ChatPolicy
+        * * Display Name: Chat Policy
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Everyone
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Disabled
+    *   * Everyone
+    *   * HostOnly
+        * * Description: In-meeting chat posting policy: Everyone (all participants can send), HostOnly (only host/co-hosts can send), or Disabled (chat read-only/disabled).`),
+    TranscriptID: z.string().nullable().describe(`
+        * * Field Name: TranscriptID
+        * * Display Name: Transcript ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Transcripts (vwTranscripts.ID)
+        * * Description: Optional MJ: Transcripts row holding the normalized, speaker-attributed live captions transcript for this meeting.`),
+    CaptionsFileID: z.string().nullable().describe(`
+        * * Field Name: CaptionsFileID
+        * * Display Name: Captions File ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Files (vwFiles.ID)
+        * * Description: Optional MJ: Files row holding the WebVTT (.vtt) live captions sidecar file generated for this meeting.`),
+    JoinCode: z.string().nullable().describe(`
+        * * Field Name: JoinCode
+        * * Display Name: Join Code
+        * * SQL Data Type: nvarchar(16)
+        * * Description: Short collision-safe alphanumeric join code used in /meet/:code URLs and passcode-protected guest entry.`),
+    AccessPolicy: z.union([z.literal('AuthenticatedOnly'), z.literal('InvitedOnly'), z.literal('MagicLink'), z.literal('Open'), z.literal('Passcode')]).describe(`
+        * * Field Name: AccessPolicy
+        * * Display Name: Access Policy
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: AuthenticatedOnly
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AuthenticatedOnly
+    *   * InvitedOnly
+    *   * MagicLink
+    *   * Open
+    *   * Passcode
+        * * Description: Access policy governing who can join: AuthenticatedOnly, InvitedOnly, Passcode, MagicLink, or Open.`),
+    WaitingRoomEnabled: z.boolean().describe(`
+        * * Field Name: WaitingRoomEnabled
+        * * Display Name: Waiting Room Enabled
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1, guests and non-host entrants must wait in MeetingWaitingRoomEntry until explicitly admitted.`),
+    PasscodeHash: z.string().nullable().describe(`
+        * * Field Name: PasscodeHash
+        * * Display Name: Passcode Hash
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Salted scrypt hash of optional meeting passcode. Never returned to GraphQL or client callers.`),
+    ScreenSharePolicy: z.union([z.literal('Disabled'), z.literal('Everyone'), z.literal('HostOnly')]).describe(`
+        * * Field Name: ScreenSharePolicy
+        * * Display Name: Screen Share Policy
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Everyone
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Disabled
+    *   * Everyone
+    *   * HostOnly
+        * * Description: Policy governing participant screen sharing: Everyone, HostOnly, or Disabled.`),
+    LockState: z.union([z.literal('Locked'), z.literal('Unlocked')]).describe(`
+        * * Field Name: LockState
+        * * Display Name: Lock State
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Unlocked
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Locked
+    *   * Unlocked
+        * * Description: Live room lock state controlled by Host/CoHost: Unlocked or Locked.`),
+    SourceEntityID: z.string().nullable().describe(`
+        * * Field Name: SourceEntityID
+        * * Display Name: Source Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Optional FK to Entity identifying the origin domain entity for polymorphic provenance links.`),
+    SourceRecordID: z.string().nullable().describe(`
+        * * Field Name: SourceRecordID
+        * * Display Name: Source Record ID
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Optional record primary key within SourceEntityID for polymorphic provenance links.`),
     HostUser: z.string().nullable().describe(`
         * * Field Name: HostUser
         * * Display Name: Host User
@@ -35922,14 +39406,369 @@ export const MJMeetingSchema = z.object({
         * * Field Name: Conversation
         * * Display Name: Conversation
         * * SQL Data Type: nvarchar(255)`),
+    Transcript: z.string().nullable().describe(`
+        * * Field Name: Transcript
+        * * Display Name: Transcript
+        * * SQL Data Type: nvarchar(255)`),
+    CaptionsFile: z.string().nullable().describe(`
+        * * Field Name: CaptionsFile
+        * * Display Name: Captions File
+        * * SQL Data Type: nvarchar(500)`),
+    SourceEntity: z.string().nullable().describe(`
+        * * Field Name: SourceEntity
+        * * Display Name: Source Entity
+        * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJMeetingEntityType = z.infer<typeof MJMeetingSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Messaging App Agents
+ */
+export const MJMessagingAppAgentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    MessagingAppID: z.string().describe(`
+        * * Field Name: MessagingAppID
+        * * Display Name: Messaging App ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Messaging Apps (vwMessagingApps.ID)
+        * * Description: The messaging app to which the agent is assigned.`),
+    AgentID: z.string().describe(`
+        * * Field Name: AgentID
+        * * Display Name: Agent ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
+        * * Description: The AI agent served by the messaging app.`),
+    IsDefault: z.boolean().describe(`
+        * * Field Name: IsDefault
+        * * Display Name: Is Default
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Marks the single default agent when a messaging app serves more than one assigned agent.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    MessagingApp: z.string().nullable().describe(`
+        * * Field Name: MessagingApp
+        * * Display Name: Messaging App
+        * * SQL Data Type: nvarchar(255)`),
+    Agent: z.string().nullable().describe(`
+        * * Field Name: Agent
+        * * Display Name: Agent
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJMessagingAppAgentEntityType = z.infer<typeof MJMessagingAppAgentSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Messaging App User Conversations
+ */
+export const MJMessagingAppUserConversationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    MessagingAppID: z.string().describe(`
+        * * Field Name: MessagingAppID
+        * * Display Name: Messaging App ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Messaging Apps (vwMessagingApps.ID)
+        * * Description: The MessagingApp that owns this 1:1 direct message conversation.`),
+    UserID: z.string().describe(`
+        * * Field Name: UserID
+        * * Display Name: User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: The MemberJunction user who has a 1:1 direct message conversation with this MessagingApp.`),
+    PlatformUserID: z.string().nullable().describe(`
+        * * Field Name: PlatformUserID
+        * * Display Name: Platform User ID
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Platform user identifier observed on a verified activity from a trusted tenant (for example Microsoft Entra AAD object ID or Slack user ID), stored for proactive DM delivery.`),
+    ConversationReference: z.string().describe(`
+        * * Field Name: ConversationReference
+        * * Display Name: Conversation Reference
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON conversation reference payload required by the messaging platform SDK (for example a Bot Framework ConversationReference) to proactively message the user.`),
+    Status: z.union([z.literal('Active'), z.literal('Blocked'), z.literal('Inactive')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Blocked
+    *   * Inactive
+        * * Description: Delivery state of this DM conversation reference: Active (deliverable), Inactive (app removed or paused), or Blocked (user blocked app messages).`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    MessagingApp: z.string().nullable().describe(`
+        * * Field Name: MessagingApp
+        * * Display Name: Messaging App
+        * * SQL Data Type: nvarchar(255)`),
+    User: z.string().nullable().describe(`
+        * * Field Name: User
+        * * Display Name: User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJMessagingAppUserConversationEntityType = z.infer<typeof MJMessagingAppUserConversationSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Messaging Apps
+ */
+export const MJMessagingAppSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Display name of the messaging app in MJ, for example MJ Teams or Sage.`),
+    CommunicationProviderID: z.string().describe(`
+        * * Field Name: CommunicationProviderID
+        * * Display Name: Communication Provider
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Communication Providers (vwCommunicationProviders.ID)
+        * * Description: Communication provider of this app (such as Microsoft Teams or Slack), filtered to providers supporting the Messaging base message type.`),
+    ExternalAppID: z.string().describe(`
+        * * Field Name: ExternalAppID
+        * * Display Name: External App ID
+        * * SQL Data Type: nvarchar(100)
+        * * Description: External platform app identifier: Microsoft Azure App ID (GUID) for Teams, or Slack App ID (A...) for Slack. Unique per provider.`),
+    CredentialID: z.string().describe(`
+        * * Field Name: CredentialID
+        * * Display Name: Credential
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+        * * Description: Encrypted credential holding this app's authentication secrets. No secrets are stored directly on MessagingApp.`),
+    WebhookPath: z.string().nullable().describe(`
+        * * Field Name: WebhookPath
+        * * Display Name: Webhook Path
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Webhook URL path slug, for example sage in /webhook/teams/sage. Required for non-default apps; may be NULL only for the provider's default app (which also handles the provider root path). Unique per provider when set.`),
+    RoutingMode: z.union([z.literal('All Agents'), z.literal('Assigned Agents')]).describe(`
+        * * Field Name: RoutingMode
+        * * Display Name: Routing Mode
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: All Agents
+    * * Value List Type: List
+    * * Possible Values 
+    *   * All Agents
+    *   * Assigned Agents
+        * * Description: Whether this app routes to All Agents the sender can access or only to Assigned Agents listed in MessagingAppAgent.`),
+    IsDefault: z.boolean().describe(`
+        * * Field Name: IsDefault
+        * * Display Name: Is Default
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Marks at most one default app per provider for proactive user notification direct messages and default platform actions.`),
+    Status: z.union([z.literal('Active'), z.literal('Disabled')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Disabled
+        * * Description: Active apps run in MJAPI. Disabled apps do not run and their webhook endpoints return 404.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJMessagingAppEntity_IMessagingAppConfiguration
+        * * Description: JSON (IMessagingAppConfiguration): provider-specific manifest and runtime settings such as Teams app version, display text, scopes, file export switch, or Slack Socket Mode.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    CommunicationProvider: z.string().nullable().describe(`
+        * * Field Name: CommunicationProvider
+        * * Display Name: Communication Provider Name
+        * * SQL Data Type: nvarchar(255)`),
+    Credential: z.string().nullable().describe(`
+        * * Field Name: Credential
+        * * Display Name: Credential Name
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJMessagingAppEntityType = z.infer<typeof MJMessagingAppSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Metadata Overrides
+ */
+export const MJMetadataOverrideSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    ParentID: z.string().nullable().describe(`
+        * * Field Name: ParentID
+        * * Display Name: Parent ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Metadata Overrides (vwMetadataOverrides.ID)`),
+    ApplicationID: z.string().nullable().describe(`
+        * * Field Name: ApplicationID
+        * * Display Name: Application ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Applications (vwApplications.ID)`),
+    EntityID: z.string().nullable().describe(`
+        * * Field Name: EntityID
+        * * Display Name: Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    EntityName: z.string().describe(`
+        * * Field Name: EntityName
+        * * Display Name: Entity Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Human-readable name of the targeted entity, kept in sync by MJMetadataOverrideEntityServer so triage context survives if the entity is retired and EntityID becomes NULL.`),
+    RecordID: z.string().describe(`
+        * * Field Name: RecordID
+        * * Display Name: Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Canonical primary key of the targeted record encoded with CompositeKey.ToRecordID() (e.g., ID|<uuid> or Field1|Val1||Field2|Val2).`),
+    FieldName: z.string().describe(`
+        * * Field Name: FieldName
+        * * Display Name: Field Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Canonical EntityField.Name of the column being overridden on the target record.`),
+    OverrideValue: z.string().nullable().describe(`
+        * * Field Name: OverrideValue
+        * * Display Name: Override Value
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Serialized effective override value to apply to the target column (NULL represents SQL NULL).`),
+    StoredCoreValue: z.string().nullable().describe(`
+        * * Field Name: StoredCoreValue
+        * * Display Name: Stored Core Value
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Last known upstream baseline value captured at creation or baseline acceptance (Core DB value for root overrides; parent OverrideValue for child overrides; NULL represents SQL NULL).`),
+    Status: z.union([z.literal('Active'), z.literal('Conflict'), z.literal('CoreChanged'), z.literal('Disabled'), z.literal('Invalid'), z.literal('Orphaned')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Conflict
+    *   * CoreChanged
+    *   * Disabled
+    *   * Invalid
+    *   * Orphaned
+        * * Description: Lifecycle status of the override: Active, CoreChanged (upstream value drifted), Orphaned (target entity/record retired or disallowed), Disabled, Invalid (failed target validation), or Conflict (unchained competing sibling overrides).`),
+    ValidationErrorMessage: z.string().nullable().describe(`
+        * * Field Name: ValidationErrorMessage
+        * * Display Name: Validation Error Message
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Structured diagnostic details populated when Status is Invalid, Orphaned, or Conflict (including competing sibling IDs and precedence winner); cleared when resolved back to Active.`),
+    Reason: z.string().nullable().describe(`
+        * * Field Name: Reason
+        * * Display Name: Reason
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Administrator or Open App author justification for this override, surfaced in inline form badges, admin dashboard, and drift/conflict alerts.`),
+    LastAppliedAt: z.date().nullable().describe(`
+        * * Field Name: LastAppliedAt
+        * * Display Name: Last Applied At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when OverrideValue was last verified or applied onto the target record.`),
+    LastCoreChangeDetectedAt: z.date().nullable().describe(`
+        * * Field Name: LastCoreChangeDetectedAt
+        * * Display Name: Last Core Change Detected At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when upstream drift (CoreChanged), sibling conflict (Conflict), validation failure (Invalid), or target retirement (Orphaned) was detected.`),
+    LastCoreChangeNotifiedAt: z.date().nullable().describe(`
+        * * Field Name: LastCoreChangeNotifiedAt
+        * * Display Name: Last Core Change Notified At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC deduplication timestamp recording when administrators were last notified about the current drift, conflict, or error state.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_CreatedByUserID: z.string().nullable().describe(`
+        * * Field Name: __mj_CreatedByUserID
+        * * Display Name: Created By User
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Default Value: TRY_CAST(nullif(CONVERT([nvarchar](36),session_context(N'mj.user_id')),N'') AS [uniqueidentifier])`),
+    __mj_UpdatedByUserID: z.string().nullable().describe(`
+        * * Field Name: __mj_UpdatedByUserID
+        * * Display Name: Updated By User
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Default Value: TRY_CAST(nullif(CONVERT([nvarchar](36),session_context(N'mj.user_id')),N'') AS [uniqueidentifier])`),
+    Application: z.string().nullable().describe(`
+        * * Field Name: Application
+        * * Display Name: Application
+        * * SQL Data Type: nvarchar(100)`),
+    Entity: z.string().nullable().describe(`
+        * * Field Name: Entity
+        * * Display Name: Entity
+        * * SQL Data Type: nvarchar(255)`),
+    __mj_CreatedByUser: z.string().nullable().describe(`
+        * * Field Name: __mj_CreatedByUser
+        * * Display Name: Mj Created By User
+        * * SQL Data Type: nvarchar(100)`),
+    __mj_UpdatedByUser: z.string().nullable().describe(`
+        * * Field Name: __mj_UpdatedByUser
+        * * Display Name: Mj Updated By User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJMetadataOverrideEntityType = z.infer<typeof MJMetadataOverrideSchema>;
+
+/**
  * zod schema definition for the entity MJ: Notetaker Notes
  */
-export const MJNotetakerNoteSchema = z.object({
+export const MJNotetakerNoteSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -36026,6 +39865,7 @@ export const MJNotetakerNoteSchema = z.object({
         * * Field Name: Artifact
         * * Display Name: Artifact Details
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJNotetakerNoteEntityType = z.infer<typeof MJNotetakerNoteSchema>;
@@ -36033,7 +39873,8 @@ export type MJNotetakerNoteEntityType = z.infer<typeof MJNotetakerNoteSchema>;
 /**
  * zod schema definition for the entity MJ: Notetaker Recording Shards
  */
-export const MJNotetakerRecordingShardSchema = z.object({
+export const MJNotetakerRecordingShardSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -36111,6 +39952,7 @@ export const MJNotetakerRecordingShardSchema = z.object({
         * * Field Name: NotetakerSession
         * * Display Name: Notetaker Session
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJNotetakerRecordingShardEntityType = z.infer<typeof MJNotetakerRecordingShardSchema>;
@@ -36118,7 +39960,8 @@ export type MJNotetakerRecordingShardEntityType = z.infer<typeof MJNotetakerReco
 /**
  * zod schema definition for the entity MJ: Notetaker Session Participants
  */
-export const MJNotetakerSessionParticipantSchema = z.object({
+export const MJNotetakerSessionParticipantSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -36202,6 +40045,7 @@ export const MJNotetakerSessionParticipantSchema = z.object({
         * * Field Name: ParticipantEntity
         * * Display Name: Participant Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJNotetakerSessionParticipantEntityType = z.infer<typeof MJNotetakerSessionParticipantSchema>;
@@ -36209,7 +40053,8 @@ export type MJNotetakerSessionParticipantEntityType = z.infer<typeof MJNotetaker
 /**
  * zod schema definition for the entity MJ: Notetaker Sessions
  */
-export const MJNotetakerSessionSchema = z.object({
+export const MJNotetakerSessionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -36402,6 +40247,12 @@ export const MJNotetakerSessionSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    LiveAgentSessionID: z.string().nullable().describe(`
+        * * Field Name: LiveAgentSessionID
+        * * Display Name: Live Agent Session ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Sessions (vwAIAgentSessions.ID)
+        * * Description: Optional reference to the silent read-only Live Call Agent session (AIAgentSession) attached to this Notetaker capture session for live cards and post-call note citations.`),
     OwnerUser: z.string().nullable().describe(`
         * * Field Name: OwnerUser
         * * Display Name: Owner User
@@ -36426,6 +40277,7 @@ export const MJNotetakerSessionSchema = z.object({
         * * Field Name: AudioFile
         * * Display Name: Audio File
         * * SQL Data Type: nvarchar(500)`),
+  });
 });
 
 export type MJNotetakerSessionEntityType = z.infer<typeof MJNotetakerSessionSchema>;
@@ -36433,7 +40285,8 @@ export type MJNotetakerSessionEntityType = z.infer<typeof MJNotetakerSessionSche
 /**
  * zod schema definition for the entity MJ: Notetaker Templates
  */
-export const MJNotetakerTemplateSchema = z.object({
+export const MJNotetakerTemplateSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -36518,6 +40371,7 @@ export const MJNotetakerTemplateSchema = z.object({
         * * Field Name: NotetakerType
         * * Display Name: Notetaker Type
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJNotetakerTemplateEntityType = z.infer<typeof MJNotetakerTemplateSchema>;
@@ -36525,7 +40379,8 @@ export type MJNotetakerTemplateEntityType = z.infer<typeof MJNotetakerTemplateSc
 /**
  * zod schema definition for the entity MJ: Notetaker Types
  */
-export const MJNotetakerTypeSchema = z.object({
+export const MJNotetakerTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -36608,6 +40463,7 @@ export const MJNotetakerTypeSchema = z.object({
         * * Field Name: LiveAssistPrompt
         * * Display Name: Live Assist Prompt
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJNotetakerTypeEntityType = z.infer<typeof MJNotetakerTypeSchema>;
@@ -36615,7 +40471,8 @@ export type MJNotetakerTypeEntityType = z.infer<typeof MJNotetakerTypeSchema>;
 /**
  * zod schema definition for the entity MJ: Number Pools
  */
-export const MJNumberPoolSchema = z.object({
+export const MJNumberPoolSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -36657,6 +40514,7 @@ export const MJNumberPoolSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJNumberPoolEntityType = z.infer<typeof MJNumberPoolSchema>;
@@ -36664,7 +40522,8 @@ export type MJNumberPoolEntityType = z.infer<typeof MJNumberPoolSchema>;
 /**
  * zod schema definition for the entity MJ: O Auth Auth Server Metadata Caches
  */
-export const MJOAuthAuthServerMetadataCacheSchema = z.object({
+export const MJOAuthAuthServerMetadataCacheSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -36742,6 +40601,7 @@ export const MJOAuthAuthServerMetadataCacheSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJOAuthAuthServerMetadataCacheEntityType = z.infer<typeof MJOAuthAuthServerMetadataCacheSchema>;
@@ -36749,7 +40609,8 @@ export type MJOAuthAuthServerMetadataCacheEntityType = z.infer<typeof MJOAuthAut
 /**
  * zod schema definition for the entity MJ: O Auth Authorization States
  */
-export const MJOAuthAuthorizationStateSchema = z.object({
+export const MJOAuthAuthorizationStateSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -36848,6 +40709,7 @@ export const MJOAuthAuthorizationStateSchema = z.object({
         * * Field Name: User
         * * Display Name: User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJOAuthAuthorizationStateEntityType = z.infer<typeof MJOAuthAuthorizationStateSchema>;
@@ -36855,7 +40717,8 @@ export type MJOAuthAuthorizationStateEntityType = z.infer<typeof MJOAuthAuthoriz
 /**
  * zod schema definition for the entity MJ: O Auth Client Registrations
  */
-export const MJOAuthClientRegistrationSchema = z.object({
+export const MJOAuthClientRegistrationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -36952,6 +40815,7 @@ export const MJOAuthClientRegistrationSchema = z.object({
         * * Field Name: MCPServer
         * * Display Name: MCP Server
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJOAuthClientRegistrationEntityType = z.infer<typeof MJOAuthClientRegistrationSchema>;
@@ -36959,7 +40823,8 @@ export type MJOAuthClientRegistrationEntityType = z.infer<typeof MJOAuthClientRe
 /**
  * zod schema definition for the entity MJ: O Auth Tokens
  */
-export const MJOAuthTokenSchema = z.object({
+export const MJOAuthTokenSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -37022,6 +40887,7 @@ export const MJOAuthTokenSchema = z.object({
         * * Field Name: Credential
         * * Display Name: Credential
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJOAuthTokenEntityType = z.infer<typeof MJOAuthTokenSchema>;
@@ -37029,7 +40895,8 @@ export type MJOAuthTokenEntityType = z.infer<typeof MJOAuthTokenSchema>;
 /**
  * zod schema definition for the entity MJ: Open App Dependencies
  */
-export const MJOpenAppDependencySchema = z.object({
+export const MJOpenAppDependencySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -37089,6 +40956,7 @@ export const MJOpenAppDependencySchema = z.object({
         * * Field Name: DependsOnApp
         * * Display Name: Depends On App
         * * SQL Data Type: nvarchar(64)`),
+  });
 });
 
 export type MJOpenAppDependencyEntityType = z.infer<typeof MJOpenAppDependencySchema>;
@@ -37096,7 +40964,8 @@ export type MJOpenAppDependencyEntityType = z.infer<typeof MJOpenAppDependencySc
 /**
  * zod schema definition for the entity MJ: Open App Install Histories
  */
-export const MJOpenAppInstallHistorySchema = z.object({
+export const MJOpenAppInstallHistorySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -37199,6 +41068,7 @@ export const MJOpenAppInstallHistorySchema = z.object({
         * * Field Name: ExecutedByUser
         * * Display Name: Executed By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJOpenAppInstallHistoryEntityType = z.infer<typeof MJOpenAppInstallHistorySchema>;
@@ -37206,7 +41076,8 @@ export type MJOpenAppInstallHistoryEntityType = z.infer<typeof MJOpenAppInstallH
 /**
  * zod schema definition for the entity MJ: Open Apps
  */
-export const MJOpenAppSchema = z.object({
+export const MJOpenAppSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -37349,6 +41220,7 @@ export const MJOpenAppSchema = z.object({
         * * Field Name: InstalledByUser
         * * Display Name: Installed By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJOpenAppEntityType = z.infer<typeof MJOpenAppSchema>;
@@ -37356,7 +41228,8 @@ export type MJOpenAppEntityType = z.infer<typeof MJOpenAppSchema>;
 /**
  * zod schema definition for the entity MJ: Output Delivery Types
  */
-export const MJOutputDeliveryTypeSchema = z.object({
+export const MJOutputDeliveryTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -37380,6 +41253,7 @@ export const MJOutputDeliveryTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJOutputDeliveryTypeEntityType = z.infer<typeof MJOutputDeliveryTypeSchema>;
@@ -37387,7 +41261,8 @@ export type MJOutputDeliveryTypeEntityType = z.infer<typeof MJOutputDeliveryType
 /**
  * zod schema definition for the entity MJ: Output Format Types
  */
-export const MJOutputFormatTypeSchema = z.object({
+export const MJOutputFormatTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -37416,14 +41291,467 @@ export const MJOutputFormatTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJOutputFormatTypeEntityType = z.infer<typeof MJOutputFormatTypeSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Page Domains
+ */
+export const MJPageDomainSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Hostname: z.string().describe(`
+        * * Field Name: Hostname
+        * * Display Name: Hostname
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Lowercase fully qualified domain name (for example events.example.org). Unique across the instance.`),
+    BrandID: z.string().nullable().describe(`
+        * * Field Name: BrandID
+        * * Display Name: Brand ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Brands (vwBrands.ID)
+        * * Description: Optional Brand that owns this custom domain.`),
+    VerificationToken: z.string().nullable().describe(`
+        * * Field Name: VerificationToken
+        * * Display Name: Verification Token
+        * * SQL Data Type: nvarchar(128)
+        * * Description: Opaque TXT/CNAME verification token used to prove DNS control.`),
+    Status: z.union([z.literal('Active'), z.literal('Disabled'), z.literal('Pending'), z.literal('Verified')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Pending
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Disabled
+    *   * Pending
+    *   * Verified
+        * * Description: Domain provisioning state: Pending, Verified, Active, or Disabled.`),
+    SSLMode: z.union([z.literal('Platform Managed'), z.literal('Reverse Proxy')]).describe(`
+        * * Field Name: SSLMode
+        * * Display Name: SSL Mode
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Reverse Proxy
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Platform Managed
+    *   * Reverse Proxy
+        * * Description: How TLS certificates are terminated: Platform Managed (for example Cloudflare for SaaS) or Reverse Proxy (self-hosted).`),
+    DefaultPageID: z.string().nullable().describe(`
+        * * Field Name: DefaultPageID
+        * * Display Name: Default Page ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Pages (vwPages.ID)
+        * * Description: Optional Page served at the root path (/) of this custom domain.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJPageDomainEntity_IPageDomainConfiguration
+        * * Description: JSON (IPageDomainConfiguration): custom response headers, CDN/TLS provider metadata, redirects, and extensible domain settings.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Brand: z.string().nullable().describe(`
+        * * Field Name: Brand
+        * * Display Name: Brand
+        * * SQL Data Type: nvarchar(200)`),
+    DefaultPage: z.string().nullable().describe(`
+        * * Field Name: DefaultPage
+        * * Display Name: Default Page
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJPageDomainEntityType = z.infer<typeof MJPageDomainSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Page Versions
+ */
+export const MJPageVersionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    PageID: z.string().describe(`
+        * * Field Name: PageID
+        * * Display Name: Page ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Pages (vwPages.ID)
+        * * Description: Parent Page record.`),
+    VersionNumber: z.number().describe(`
+        * * Field Name: VersionNumber
+        * * Display Name: Version Number
+        * * SQL Data Type: int
+        * * Description: Monotonically increasing version number within the page, starting at 1.`),
+    Status: z.union([z.literal('Archived'), z.literal('Draft'), z.literal('Published'), z.literal('Superseded')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Draft
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Archived
+    *   * Draft
+    *   * Published
+    *   * Superseded
+        * * Description: Draft, Published, Superseded, or Archived.`),
+    PinnedBrandKitVersionID: z.string().nullable().describe(`
+        * * Field Name: PinnedBrandKitVersionID
+        * * Display Name: Pinned Brand Kit Version ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Brand Kit Versions (vwBrandKitVersions.ID)
+        * * Description: Pinned BrandKitVersion locked at publish time so subsequent brand kit edits do not alter published pages.`),
+    Title: z.string().nullable().describe(`
+        * * Field Name: Title
+        * * Display Name: Title
+        * * SQL Data Type: nvarchar(300)
+        * * Description: HTML document title and OpenGraph og:title.`),
+    MetaDescription: z.string().nullable().describe(`
+        * * Field Name: MetaDescription
+        * * Display Name: Meta Description
+        * * SQL Data Type: nvarchar(500)
+        * * Description: HTML meta description and OpenGraph og:description.`),
+    OGImageFileID: z.string().nullable().describe(`
+        * * Field Name: OGImageFileID
+        * * Display Name: OG Image File ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Files (vwFiles.ID)
+        * * Description: Optional MJ: Files reference rendered as the OpenGraph social preview image (og:image).`),
+    SpecJSON: z.any().describe(`
+        * * Field Name: SpecJSON
+        * * Display Name: Spec JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJPageVersionEntity_IPageSpec
+        * * Description: JSON (IPageSpec): component-AST specification validated against the extensible block registry, including optional per-variant overrides for Split Tests.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJPageVersionEntity_IPageVersionConfiguration
+        * * Description: JSON (IPageVersionConfiguration): cache TTL, custom CSP/island hints, structured data overrides, and extensible version settings.`),
+    PublishedAt: z.date().nullable().describe(`
+        * * Field Name: PublishedAt
+        * * Display Name: Published At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when this page version was published.`),
+    PublishedByUserID: z.string().nullable().describe(`
+        * * Field Name: PublishedByUserID
+        * * Display Name: Published By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: User who published this page version.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Page: z.string().nullable().describe(`
+        * * Field Name: Page
+        * * Display Name: Page
+        * * SQL Data Type: nvarchar(200)`),
+    OGImageFile: z.string().nullable().describe(`
+        * * Field Name: OGImageFile
+        * * Display Name: OG Image File
+        * * SQL Data Type: nvarchar(500)`),
+    PublishedByUser: z.string().nullable().describe(`
+        * * Field Name: PublishedByUser
+        * * Display Name: Published By User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJPageVersionEntityType = z.infer<typeof MJPageVersionSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Page Widget Types
+ */
+export const MJPageWidgetTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Code: z.string().describe(`
+        * * Field Name: Code
+        * * Display Name: Code
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Canonical kebab-case block type code registered in BlockRegistry (for example event-registration).`),
+    DisplayName: z.string().describe(`
+        * * Field Name: DisplayName
+        * * Display Name: Display Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Human-friendly name shown in the Web Studio block palette and inspector.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional description of what the widget renders and when authors or AI agents should use it.`),
+    Category: z.union([z.literal('content'), z.literal('conversion'), z.literal('embed'), z.literal('layout'), z.literal('navigation')]).describe(`
+        * * Field Name: Category
+        * * Display Name: Category
+        * * SQL Data Type: nvarchar(50)
+        * * Default Value: embed
+    * * Value List Type: List
+    * * Possible Values 
+    *   * content
+    *   * conversion
+    *   * embed
+    *   * layout
+    *   * navigation
+        * * Description: Palette category grouping: layout, content, conversion, embed, or navigation.`),
+    Icon: z.string().nullable().describe(`
+        * * Field Name: Icon
+        * * Display Name: Icon
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional Font Awesome icon class (for example fa-solid fa-calendar-check) rendered in the block palette.`),
+    IslandKind: z.union([z.literal('checkout'), z.literal('custom'), z.literal('form'), z.literal('widget')]).describe(`
+        * * Field Name: IslandKind
+        * * Display Name: Island Kind
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: custom
+    * * Value List Type: List
+    * * Possible Values 
+    *   * checkout
+    *   * custom
+    *   * form
+    *   * widget
+        * * Description: Island hydration category emitted on mj-page-island: form, checkout, widget, or custom.`),
+    IslandScriptPath: z.string().nullable().describe(`
+        * * Field Name: IslandScriptPath
+        * * Display Name: Island Script Path
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Relative path or allowlisted origin URL of the ES module script that hydrates this widget island.`),
+    CustomElementTag: z.string().nullable().describe(`
+        * * Field Name: CustomElementTag
+        * * Display Name: Custom Element Tag
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Optional custom element tag name (for example mj-event-registration) mounted inside the island.`),
+    PropsSchemaJSON: z.string().nullable().describe(`
+        * * Field Name: PropsSchemaJSON
+        * * Display Name: Props Schema JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON object mapping prop names to BlockPropSchema definitions used for validation, sanitization, and fallback editor forms.`),
+    DefaultPropsJSON: z.string().nullable().describe(`
+        * * Field Name: DefaultPropsJSON
+        * * Display Name: Default Props JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON object of default prop values applied when adding a new instance of this widget block.`),
+    ConfigDriverClass: z.string().nullable().describe(`
+        * * Field Name: ConfigDriverClass
+        * * Display Name: Config Driver Class
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional MJ ClassFactory registration key for a custom BasePageWidgetConfigComponent inspector UI in Web Studio.`),
+    ConversionEventType: z.string().nullable().describe(`
+        * * Field Name: ConversionEventType
+        * * Display Name: Conversion Event Type
+        * * SQL Data Type: nvarchar(50)
+        * * Description: Optional default conversion engagement event type emitted by this widget (for example Form Submit, Checkout Start, or Widget Open).`),
+    Aliases: z.string().nullable().describe(`
+        * * Field Name: Aliases
+        * * Display Name: Aliases
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Optional comma-separated alternate type names resolved to this widget in BlockRegistry.`),
+    PackageName: z.string().nullable().describe(`
+        * * Field Name: PackageName
+        * * Display Name: Package Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional npm package or Open App identifier that owns this widget type.`),
+    Status: z.union([z.literal('Active'), z.literal('Deprecated')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Deprecated
+        * * Description: Lifecycle status of the widget type: Active or Deprecated.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+  });
+});
+
+export type MJPageWidgetTypeEntityType = z.infer<typeof MJPageWidgetTypeSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Pages
+ */
+export const MJPageSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Internal display name of the page.`),
+    Slug: z.string().describe(`
+        * * Field Name: Slug
+        * * Display Name: Slug
+        * * SQL Data Type: nvarchar(128)
+        * * Description: URL path slug, unique within PageDomainID (or globally across default-domain pages when PageDomainID is NULL).`),
+    PageDomainID: z.string().nullable().describe(`
+        * * Field Name: PageDomainID
+        * * Display Name: Page Domain ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Page Domains (vwPageDomains.ID)
+        * * Description: Optional custom domain hosting this page. NULL serves under the instance default host.`),
+    ParentPageID: z.string().nullable().describe(`
+        * * Field Name: ParentPageID
+        * * Display Name: Parent Page ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Pages (vwPages.ID)
+        * * Description: Optional parent page enabling multi-page microsites and hierarchical navigation without requiring a schema rewrite.`),
+    PageKind: z.union([z.literal('Content'), z.literal('Conversion'), z.literal('Custom'), z.literal('Event'), z.literal('Landing'), z.literal('Microsite')]).describe(`
+        * * Field Name: PageKind
+        * * Display Name: Page Kind
+        * * SQL Data Type: nvarchar(40)
+        * * Default Value: Conversion
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Content
+    *   * Conversion
+    *   * Custom
+    *   * Event
+    *   * Landing
+    *   * Microsite
+        * * Description: Page category: Conversion, Microsite, Landing, Event, Content, or Custom.`),
+    BrandID: z.string().nullable().describe(`
+        * * Field Name: BrandID
+        * * Display Name: Brand ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Brands (vwBrands.ID)
+        * * Description: Optional Brand owning this page.`),
+    BrandKitID: z.string().nullable().describe(`
+        * * Field Name: BrandKitID
+        * * Display Name: Brand Kit ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Brand Kits (vwBrandKits.ID)
+        * * Description: Optional Brand Kit supplying styling tokens for draft previews (published versions pin PinnedBrandKitVersionID).`),
+    Status: z.union([z.literal('Archived'), z.literal('Draft'), z.literal('Paused'), z.literal('Published')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Draft
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Archived
+    *   * Draft
+    *   * Paused
+    *   * Published
+        * * Description: Lifecycle status: Draft, Published, Paused, or Archived.`),
+    CurrentPublishedVersionID: z.string().nullable().describe(`
+        * * Field Name: CurrentPublishedVersionID
+        * * Display Name: Current Published Version ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Page Versions (vwPageVersions.ID)
+        * * Description: Pointer to the live published PageVersion served to public visitors.`),
+    SplitTestID: z.string().nullable().describe(`
+        * * Field Name: SplitTestID
+        * * Display Name: Split Test ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Tests (vwSplitTests.ID)
+        * * Description: Optional active SplitTest evaluated server-side before rendering this page.`),
+    PageGoal: z.union([z.literal('CTA Click'), z.literal('Checkout Complete'), z.literal('Custom'), z.literal('Form Submit')]).describe(`
+        * * Field Name: PageGoal
+        * * Display Name: Page Goal
+        * * SQL Data Type: nvarchar(40)
+        * * Default Value: Form Submit
+    * * Value List Type: List
+    * * Possible Values 
+    *   * CTA Click
+    *   * Checkout Complete
+    *   * Custom
+    *   * Form Submit
+        * * Description: Primary conversion objective: Form Submit, Checkout Complete, CTA Click, or Custom.`),
+    RobotsPolicy: z.union([z.literal('Index, Follow'), z.literal('Index, Nofollow'), z.literal('Noindex, Follow'), z.literal('Noindex, Nofollow')]).describe(`
+        * * Field Name: RobotsPolicy
+        * * Display Name: Robots Policy
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Index, Follow
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Index, Follow
+    *   * Index, Nofollow
+    *   * Noindex, Follow
+    *   * Noindex, Nofollow
+        * * Description: Search-engine indexing directive emitted as meta robots: Index, Follow; Noindex, Nofollow; Index, Nofollow; or Noindex, Follow.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJPageEntity_IPageConfiguration
+        * * Description: JSON (IPageConfiguration): tracking/beacon settings, consent mode, cookie allowlist, navigation chrome, and extensible page options.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    ParentPage: z.string().nullable().describe(`
+        * * Field Name: ParentPage
+        * * Display Name: Parent Page
+        * * SQL Data Type: nvarchar(200)`),
+    Brand: z.string().nullable().describe(`
+        * * Field Name: Brand
+        * * Display Name: Brand
+        * * SQL Data Type: nvarchar(200)`),
+    BrandKit: z.string().nullable().describe(`
+        * * Field Name: BrandKit
+        * * Display Name: Brand Kit
+        * * SQL Data Type: nvarchar(255)`),
+    SplitTest: z.string().nullable().describe(`
+        * * Field Name: SplitTest
+        * * Display Name: Split Test
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJPageEntityType = z.infer<typeof MJPageSchema>;
+
+/**
  * zod schema definition for the entity MJ: Permission Domains
  */
-export const MJPermissionDomainSchema = z.object({
+export const MJPermissionDomainSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -37499,6 +41827,7 @@ export const MJPermissionDomainSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJPermissionDomainEntityType = z.infer<typeof MJPermissionDomainSchema>;
@@ -37506,7 +41835,8 @@ export type MJPermissionDomainEntityType = z.infer<typeof MJPermissionDomainSche
 /**
  * zod schema definition for the entity MJ: Phone Numbers
  */
-export const MJPhoneNumberSchema = z.object({
+export const MJPhoneNumberSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -37578,14 +41908,124 @@ export const MJPhoneNumberSchema = z.object({
         * * Field Name: NumberPool
         * * Display Name: Number Pool
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJPhoneNumberEntityType = z.infer<typeof MJPhoneNumberSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Principal Group Members
+ */
+export const MJPrincipalGroupMemberSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    PrincipalType: z.union([z.literal('Collection'), z.literal('Committee'), z.literal('Company'), z.literal('Custom'), z.literal('Forum'), z.literal('OrgSeat'), z.literal('Organization'), z.literal('Person'), z.literal('Queue'), z.literal('Space')]).describe(`
+        * * Field Name: PrincipalType
+        * * Display Name: Principal Type
+        * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Collection
+    *   * Committee
+    *   * Company
+    *   * Custom
+    *   * Forum
+    *   * OrgSeat
+    *   * Organization
+    *   * Person
+    *   * Queue
+    *   * Space
+        * * Description: Category of target principal represented by PrincipalID (Company, Organization, Person, Space, Committee, OrgSeat, Queue, Forum, Collection, or Custom).`),
+    PrincipalID: z.string().describe(`
+        * * Field Name: PrincipalID
+        * * Display Name: Principal ID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: UUID identifier of the granted principal container or person record.`),
+    PrincipalHierarchyEntityID: z.string().nullable().describe(`
+        * * Field Name: PrincipalHierarchyEntityID
+        * * Display Name: Principal Hierarchy Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    PrincipalHierarchyScope: z.union([z.literal('Containment'), z.literal('Default'), z.literal('Membership'), z.literal('Reporting')]).nullable().describe(`
+        * * Field Name: PrincipalHierarchyScope
+        * * Display Name: Principal Hierarchy Scope
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Containment
+    *   * Default
+    *   * Membership
+    *   * Reporting
+        * * Description: InheritanceScope in RecordHierarchyClosure used when expanding PrincipalHierarchyEntityID (Default, Membership, Reporting, or Containment).`),
+    MemberType: z.union([z.literal('Role'), z.literal('User')]).describe(`
+        * * Field Name: MemberType
+        * * Display Name: Member Type
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Role
+    *   * User
+        * * Description: Type of direct runtime identity holder referenced by MemberID (User or Role).`),
+    MemberID: z.string().describe(`
+        * * Field Name: MemberID
+        * * Display Name: Member ID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: UUID of the MemberJunction User or Role holding this membership.`),
+    TierLevel: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]).describe(`
+        * * Field Name: TierLevel
+        * * Display Name: Tier Level
+        * * SQL Data Type: tinyint
+        * * Default Value: 1
+    * * Value List Type: List
+    * * Possible Values 
+    *   * 0
+    *   * 1
+    *   * 2
+    *   * 3
+        * * Description: Least-privileged visibility tier reached through this membership (0=Private/Owner, 1=Internal/Team, 2=External/Shared, 3=Public).`),
+    SourceEntityID: z.string().nullable().describe(`
+        * * Field Name: SourceEntityID
+        * * Display Name: Source Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    SourceRecordKey: z.string().nullable().describe(`
+        * * Field Name: SourceRecordKey
+        * * Display Name: Source Record Key
+        * * SQL Data Type: nvarchar(250)
+        * * Description: Deterministic string key of the originating source record that projected this membership row.`),
+    IsActive: z.boolean().describe(`
+        * * Field Name: IsActive
+        * * Display Name: Is Active
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this principal membership is currently active and eligible for effective principal expansion.`),
+    ExpiresAt: z.date().nullable().describe(`
+        * * Field Name: ExpiresAt
+        * * Display Name: Expires At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Optional UTC timestamp after which this principal membership automatically stops granting access.`),
+    PrincipalHierarchyEntity: z.string().nullable().describe(`
+        * * Field Name: PrincipalHierarchyEntity
+        * * Display Name: Principal Hierarchy Entity
+        * * SQL Data Type: nvarchar(255)`),
+    SourceEntity: z.string().nullable().describe(`
+        * * Field Name: SourceEntity
+        * * Display Name: Source Entity
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJPrincipalGroupMemberEntityType = z.infer<typeof MJPrincipalGroupMemberSchema>;
+
+/**
  * zod schema definition for the entity MJ: Process Run Details
  */
-export const MJProcessRunDetailSchema = z.object({
+export const MJProcessRunDetailSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -37690,6 +42130,7 @@ export const MJProcessRunDetailSchema = z.object({
         * * Field Name: AIAgentRun
         * * Display Name: AI Agent Run
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJProcessRunDetailEntityType = z.infer<typeof MJProcessRunDetailSchema>;
@@ -37697,7 +42138,8 @@ export type MJProcessRunDetailEntityType = z.infer<typeof MJProcessRunDetailSche
 /**
  * zod schema definition for the entity MJ: Process Runs
  */
-export const MJProcessRunSchema = z.object({
+export const MJProcessRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -37882,6 +42324,7 @@ export const MJProcessRunSchema = z.object({
         * * Field Name: StartedByUser
         * * Display Name: Started By User Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJProcessRunEntityType = z.infer<typeof MJProcessRunSchema>;
@@ -37889,7 +42332,8 @@ export type MJProcessRunEntityType = z.infer<typeof MJProcessRunSchema>;
 /**
  * zod schema definition for the entity MJ: Projects
  */
-export const MJProjectSchema = z.object({
+export const MJProjectSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -37980,14 +42424,133 @@ export const MJProjectSchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJProjectEntityType = z.infer<typeof MJProjectSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Public Endpoints
+ */
+export const MJPublicEndpointSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    PublicKey: z.string().describe(`
+        * * Field Name: PublicKey
+        * * Display Name: Public Key
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Unique publishable key (for example pk_live_<id>) used by public clients to resolve endpoint policy without exposing internal record IDs.`),
+    Slug: z.string().nullable().describe(`
+        * * Field Name: Slug
+        * * Display Name: Slug
+        * * SQL Data Type: nvarchar(128)
+        * * Description: Optional human-friendly URL slug, unique per ResourceType when non-null.`),
+    ResourceType: z.union([z.literal('Checkout'), z.literal('Form'), z.literal('Interview'), z.literal('Other'), z.literal('Page'), z.literal('Widget')]).describe(`
+        * * Field Name: ResourceType
+        * * Display Name: Resource Type
+        * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Checkout
+    *   * Form
+    *   * Interview
+    *   * Other
+    *   * Page
+    *   * Widget
+        * * Description: Kind of public surface: Form, Checkout, Page, Widget, Interview, or Other.`),
+    ResourceTypeDetails: z.string().nullable().describe(`
+        * * Field Name: ResourceTypeDetails
+        * * Display Name: Resource Type Details
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Clarifying label when ResourceType is Other.`),
+    ResourceEntityID: z.string().describe(`
+        * * Field Name: ResourceEntityID
+        * * Display Name: Resource Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Entity of the backing resource record exposed by this endpoint.`),
+    ResourceRecordID: z.string().describe(`
+        * * Field Name: ResourceRecordID
+        * * Display Name: Resource Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the backing resource record in ResourceEntityID.`),
+    Status: z.union([z.literal('Active'), z.literal('Archived'), z.literal('Paused')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Archived
+    *   * Paused
+        * * Description: Active endpoints accept traffic; Paused temporarily refuse requests; Archived are retired.`),
+    AllowAnyOrigin: z.boolean().describe(`
+        * * Field Name: AllowAnyOrigin
+        * * Display Name: Allow Any Origin
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 0 (default, fail-closed), cross-origin requests must match AllowedOrigins; when 1, arbitrary cross-origin requests are explicitly permitted.`),
+    AllowedOrigins: z.string().nullable().describe(`
+        * * Field Name: AllowedOrigins
+        * * Display Name: Allowed Origins
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of allowed cross-origin HTTP origins for CORS validation.`),
+    AllowedFrameDomains: z.string().nullable().describe(`
+        * * Field Name: AllowedFrameDomains
+        * * Display Name: Allowed Frame Domains
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of authorized parent framing domains emitted in the Content-Security-Policy frame-ancestors directive.`),
+    RequireTurnstile: z.boolean().describe(`
+        * * Field Name: RequireTurnstile
+        * * Display Name: Require Turnstile
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1, write requests to this public endpoint require a valid Cloudflare Turnstile verification token.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJPublicEndpointEntity_IPublicEndpointConfiguration
+        * * Description: JSON (IPublicEndpointConfiguration): rate-limit rules, cookie-capture allowlist, honeypot settings, max body bytes, and extensible edge policy options.`),
+    CreatedByUserID: z.string().nullable().describe(`
+        * * Field Name: CreatedByUserID
+        * * Display Name: Created By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: User who created this public endpoint registration.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    ResourceEntity: z.string().nullable().describe(`
+        * * Field Name: ResourceEntity
+        * * Display Name: Resource Entity
+        * * SQL Data Type: nvarchar(255)`),
+    CreatedByUser: z.string().nullable().describe(`
+        * * Field Name: CreatedByUser
+        * * Display Name: Created By User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJPublicEndpointEntityType = z.infer<typeof MJPublicEndpointSchema>;
+
+/**
  * zod schema definition for the entity MJ: Public Links
  */
-export const MJPublicLinkSchema = z.object({
+export const MJPublicLinkSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -38058,6 +42621,7 @@ export const MJPublicLinkSchema = z.object({
         * * Field Name: User
         * * Display Name: User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJPublicLinkEntityType = z.infer<typeof MJPublicLinkSchema>;
@@ -38065,7 +42629,8 @@ export type MJPublicLinkEntityType = z.infer<typeof MJPublicLinkSchema>;
 /**
  * zod schema definition for the entity MJ: Queries
  */
-export const MJQuerySchema = z.object({
+export const MJQuerySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -38298,6 +42863,7 @@ export const MJQuerySchema = z.object({
         * * Field Name: OwnerUser
         * * Display Name: Owner User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJQueryEntityType = z.infer<typeof MJQuerySchema>;
@@ -38305,7 +42871,8 @@ export type MJQueryEntityType = z.infer<typeof MJQuerySchema>;
 /**
  * zod schema definition for the entity MJ: Query Categories
  */
-export const MJQueryCategorySchema = z.object({
+export const MJQueryCategorySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -38389,6 +42956,7 @@ export const MJQueryCategorySchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJQueryCategoryEntityType = z.infer<typeof MJQueryCategorySchema>;
@@ -38396,7 +42964,8 @@ export type MJQueryCategoryEntityType = z.infer<typeof MJQueryCategorySchema>;
 /**
  * zod schema definition for the entity MJ: Query Dependencies
  */
-export const MJQueryDependencySchema = z.object({
+export const MJQueryDependencySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -38457,6 +43026,7 @@ export const MJQueryDependencySchema = z.object({
         * * Field Name: DependsOnQuery
         * * Display Name: Target Query Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJQueryDependencyEntityType = z.infer<typeof MJQueryDependencySchema>;
@@ -38464,7 +43034,8 @@ export type MJQueryDependencyEntityType = z.infer<typeof MJQueryDependencySchema
 /**
  * zod schema definition for the entity MJ: Query Entities
  */
-export const MJQueryEntitySchema = z.object({
+export const MJQueryEntitySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -38527,6 +43098,7 @@ export const MJQueryEntitySchema = z.object({
         * * Field Name: AlternateBaseView
         * * Display Name: Alternate Base View Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJQueryEntityEntityType = z.infer<typeof MJQueryEntitySchema>;
@@ -38534,7 +43106,8 @@ export type MJQueryEntityEntityType = z.infer<typeof MJQueryEntitySchema>;
 /**
  * zod schema definition for the entity MJ: Query Fields
  */
-export const MJQueryFieldSchema = z.object({
+export const MJQueryFieldSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -38661,6 +43234,7 @@ export const MJQueryFieldSchema = z.object({
         * * Field Name: SourceEntityField
         * * Display Name: Source Entity Field
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJQueryFieldEntityType = z.infer<typeof MJQueryFieldSchema>;
@@ -38668,7 +43242,8 @@ export type MJQueryFieldEntityType = z.infer<typeof MJQueryFieldSchema>;
 /**
  * zod schema definition for the entity MJ: Query Parameters
  */
-export const MJQueryParameterSchema = z.object({
+export const MJQueryParameterSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -38758,6 +43333,7 @@ export const MJQueryParameterSchema = z.object({
         * * Field Name: Query
         * * Display Name: Query
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJQueryParameterEntityType = z.infer<typeof MJQueryParameterSchema>;
@@ -38765,7 +43341,8 @@ export type MJQueryParameterEntityType = z.infer<typeof MJQueryParameterSchema>;
 /**
  * zod schema definition for the entity MJ: Query Permissions
  */
-export const MJQueryPermissionSchema = z.object({
+export const MJQueryPermissionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -38799,6 +43376,7 @@ export const MJQueryPermissionSchema = z.object({
         * * Field Name: Role
         * * Display Name: Role
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJQueryPermissionEntityType = z.infer<typeof MJQueryPermissionSchema>;
@@ -38806,7 +43384,8 @@ export type MJQueryPermissionEntityType = z.infer<typeof MJQueryPermissionSchema
 /**
  * zod schema definition for the entity MJ: Query SQLs
  */
-export const MJQuerySQLSchema = z.object({
+export const MJQuerySQLSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -38847,6 +43426,7 @@ export const MJQuerySQLSchema = z.object({
         * * Field Name: SQLDialect
         * * Display Name: Dialect Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJQuerySQLEntityType = z.infer<typeof MJQuerySQLSchema>;
@@ -38854,7 +43434,8 @@ export type MJQuerySQLEntityType = z.infer<typeof MJQuerySQLSchema>;
 /**
  * zod schema definition for the entity MJ: Queue Tasks
  */
-export const MJQueueTaskSchema = z.object({
+export const MJQueueTaskSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -38921,6 +43502,7 @@ export const MJQueueTaskSchema = z.object({
         * * Field Name: Queue
         * * Display Name: Queue
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJQueueTaskEntityType = z.infer<typeof MJQueueTaskSchema>;
@@ -38928,7 +43510,8 @@ export type MJQueueTaskEntityType = z.infer<typeof MJQueueTaskSchema>;
 /**
  * zod schema definition for the entity MJ: Queue Types
  */
-export const MJQueueTypeSchema = z.object({
+export const MJQueueTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -38968,6 +43551,7 @@ export const MJQueueTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJQueueTypeEntityType = z.infer<typeof MJQueueTypeSchema>;
@@ -38975,7 +43559,8 @@ export type MJQueueTypeEntityType = z.infer<typeof MJQueueTypeSchema>;
 /**
  * zod schema definition for the entity MJ: Queues
  */
-export const MJQueueSchema = z.object({
+export const MJQueueSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -39075,6 +43660,7 @@ export const MJQueueSchema = z.object({
         * * Field Name: QueueType
         * * Display Name: Queue Type
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJQueueEntityType = z.infer<typeof MJQueueSchema>;
@@ -39082,7 +43668,8 @@ export type MJQueueEntityType = z.infer<typeof MJQueueSchema>;
 /**
  * zod schema definition for the entity MJ: RSU Pending Works
  */
-export const MJRSUPendingWorkSchema = z.object({
+export const MJRSUPendingWorkSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -39133,6 +43720,7 @@ export const MJRSUPendingWorkSchema = z.object({
         * * Field Name: CompanyIntegration
         * * Display Name: Company Integration
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJRSUPendingWorkEntityType = z.infer<typeof MJRSUPendingWorkSchema>;
@@ -39140,7 +43728,8 @@ export type MJRSUPendingWorkEntityType = z.infer<typeof MJRSUPendingWorkSchema>;
 /**
  * zod schema definition for the entity MJ: Recommendation Items
  */
-export const MJRecommendationItemSchema = z.object({
+export const MJRecommendationItemSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -39184,6 +43773,7 @@ export const MJRecommendationItemSchema = z.object({
         * * Field Name: DestinationEntity
         * * Display Name: Destination Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJRecommendationItemEntityType = z.infer<typeof MJRecommendationItemSchema>;
@@ -39191,7 +43781,8 @@ export type MJRecommendationItemEntityType = z.infer<typeof MJRecommendationItem
 /**
  * zod schema definition for the entity MJ: Recommendation Providers
  */
-export const MJRecommendationProviderSchema = z.object({
+export const MJRecommendationProviderSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -39215,6 +43806,7 @@ export const MJRecommendationProviderSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJRecommendationProviderEntityType = z.infer<typeof MJRecommendationProviderSchema>;
@@ -39222,7 +43814,8 @@ export type MJRecommendationProviderEntityType = z.infer<typeof MJRecommendation
 /**
  * zod schema definition for the entity MJ: Recommendation Runs
  */
-export const MJRecommendationRunSchema = z.object({
+export const MJRecommendationRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -39282,6 +43875,7 @@ export const MJRecommendationRunSchema = z.object({
         * * Field Name: RunByUser
         * * Display Name: Run By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJRecommendationRunEntityType = z.infer<typeof MJRecommendationRunSchema>;
@@ -39289,7 +43883,8 @@ export type MJRecommendationRunEntityType = z.infer<typeof MJRecommendationRunSc
 /**
  * zod schema definition for the entity MJ: Recommendations
  */
-export const MJRecommendationSchema = z.object({
+export const MJRecommendationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -39328,14 +43923,162 @@ export const MJRecommendationSchema = z.object({
         * * Field Name: SourceEntity
         * * Display Name: Source Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJRecommendationEntityType = z.infer<typeof MJRecommendationSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Record Access Grants
+ */
+export const MJRecordAccessGrantSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    EntityID: z.string().describe(`
+        * * Field Name: EntityID
+        * * Display Name: Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    RecordUUID: z.string().nullable().describe(`
+        * * Field Name: RecordUUID
+        * * Display Name: Record UUID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: UUID primary key of the protected target record when single-column UUID; NULL for non-UUID or composite keys.`),
+    RecordKey: z.string().describe(`
+        * * Field Name: RecordKey
+        * * Display Name: Record Key
+        * * SQL Data Type: nvarchar(350)
+        * * Description: Canonical normalized target record identifier string (lowercase UUID or deterministic sha256 surrogate for keys over 350 chars).`),
+    PrincipalType: z.union([z.literal('Committee'), z.literal('Company'), z.literal('Employee'), z.literal('Everyone'), z.literal('Forum'), z.literal('OrgSeat'), z.literal('Organization'), z.literal('Person'), z.literal('Public'), z.literal('Queue'), z.literal('Role'), z.literal('Space'), z.literal('User')]).describe(`
+        * * Field Name: PrincipalType
+        * * Display Name: Principal Type
+        * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Committee
+    *   * Company
+    *   * Employee
+    *   * Everyone
+    *   * Forum
+    *   * OrgSeat
+    *   * Organization
+    *   * Person
+    *   * Public
+    *   * Queue
+    *   * Role
+    *   * Space
+    *   * User
+        * * Description: Principal category receiving the grant (named User/Role/Employee/Company/Space/etc., Everyone broadcast, or Public broadcast).`),
+    PrincipalID: z.string().nullable().describe(`
+        * * Field Name: PrincipalID
+        * * Display Name: Principal ID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: UUID identifier of the granted principal; NULL strictly for Everyone and Public broadcast grants.`),
+    CanRead: z.boolean().describe(`
+        * * Field Name: CanRead
+        * * Display Name: Can Read
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this grant permits reading the target record (and participating in linked attachment inheritance when PropagatesToLinked=1).`),
+    CanUpdate: z.boolean().describe(`
+        * * Field Name: CanUpdate
+        * * Display Name: Can Update
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether this grant permits updating the target record.`),
+    CanDelete: z.boolean().describe(`
+        * * Field Name: CanDelete
+        * * Display Name: Can Delete
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether this grant permits deleting the target record.`),
+    CanShare: z.boolean().describe(`
+        * * Field Name: CanShare
+        * * Display Name: Can Share
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether this grant permits sharing or delegating access on the target record.`),
+    MaxVisibilityTier: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]).describe(`
+        * * Field Name: MaxVisibilityTier
+        * * Display Name: Max Visibility Tier
+        * * SQL Data Type: tinyint
+        * * Default Value: 1
+    * * Value List Type: List
+    * * Possible Values 
+    *   * 0
+    *   * 1
+    *   * 2
+    *   * 3
+        * * Description: Least-privileged visibility band admitted by this grant (0=Private, 1=Internal/Team, 2=External/Shared, 3=Public).`),
+    InheritUpHierarchy: z.boolean().describe(`
+        * * Field Name: InheritUpHierarchy
+        * * Display Name: Inherit Up Hierarchy
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1, reporting-chain managers above a matching Employee/Person/User principal (ViaHierarchy=1) inherit this grant.`),
+    PropagatesToLinked: z.boolean().describe(`
+        * * Field Name: PropagatesToLinked
+        * * Display Name: Propagates To Linked
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: When 1, polymorphic attached entities (Activities, Conversations, Comments, Files, Artifacts, Transcripts) inherit access from this grant.`),
+    SourceKind: z.union([z.literal('AccessControlRule'), z.literal('ArtifactPermission'), z.literal('CollectionPermission'), z.literal('Company'), z.literal('Delegate'), z.literal('Organization'), z.literal('Owner'), z.literal('ParentInherit'), z.literal('Projector'), z.literal('ResourcePermission'), z.literal('SpaceItem'), z.literal('Team'), z.literal('Visibility')]).describe(`
+        * * Field Name: SourceKind
+        * * Display Name: Source Kind
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AccessControlRule
+    *   * ArtifactPermission
+    *   * CollectionPermission
+    *   * Company
+    *   * Delegate
+    *   * Organization
+    *   * Owner
+    *   * ParentInherit
+    *   * Projector
+    *   * ResourcePermission
+    *   * SpaceItem
+    *   * Team
+    *   * Visibility
+        * * Description: Provenance category identifying which rule, join, or Core ACL table materialized this grant row.`),
+    SourceEntityID: z.string().nullable().describe(`
+        * * Field Name: SourceEntityID
+        * * Display Name: Source Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    SourceRecordKey: z.string().nullable().describe(`
+        * * Field Name: SourceRecordKey
+        * * Display Name: Source Record Key
+        * * SQL Data Type: nvarchar(250)
+        * * Description: Deterministic string key of the source row that materialized this grant for incremental updates and cleanup.`),
+    ExpiresAt: z.date().nullable().describe(`
+        * * Field Name: ExpiresAt
+        * * Display Name: Expires At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Optional UTC timestamp after which this grant expires automatically in SQL RLS predicates.`),
+    Entity: z.string().nullable().describe(`
+        * * Field Name: Entity
+        * * Display Name: Entity
+        * * SQL Data Type: nvarchar(255)`),
+    SourceEntity: z.string().nullable().describe(`
+        * * Field Name: SourceEntity
+        * * Display Name: Source Entity
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJRecordAccessGrantEntityType = z.infer<typeof MJRecordAccessGrantSchema>;
+
+/**
  * zod schema definition for the entity MJ: Record Artifacts
  */
-export const MJRecordArtifactSchema = z.object({
+export const MJRecordArtifactSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -39397,6 +44140,11 @@ export const MJRecordArtifactSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    RecordUUID: z.string().nullable().describe(`
+        * * Field Name: RecordUUID
+        * * Display Name: Record UUID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: Persisted canonical UUID parsed from RecordID (supporting raw UUIDs and ID|<uuid> composite keys; NULL for non-UUID composite keys) for indexed polymorphic RecordAccessGrant joins.`),
     Entity: z.string().nullable().describe(`
         * * Field Name: Entity
         * * Display Name: Entity
@@ -39413,6 +44161,7 @@ export const MJRecordArtifactSchema = z.object({
         * * Field Name: LinkedByUser
         * * Display Name: Linked By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJRecordArtifactEntityType = z.infer<typeof MJRecordArtifactSchema>;
@@ -39420,7 +44169,8 @@ export type MJRecordArtifactEntityType = z.infer<typeof MJRecordArtifactSchema>;
 /**
  * zod schema definition for the entity MJ: Record Change Replay Runs
  */
-export const MJRecordChangeReplayRunSchema = z.object({
+export const MJRecordChangeReplayRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -39466,6 +44216,7 @@ export const MJRecordChangeReplayRunSchema = z.object({
         * * Field Name: User
         * * Display Name: User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJRecordChangeReplayRunEntityType = z.infer<typeof MJRecordChangeReplayRunSchema>;
@@ -39473,7 +44224,8 @@ export type MJRecordChangeReplayRunEntityType = z.infer<typeof MJRecordChangeRep
 /**
  * zod schema definition for the entity MJ: Record Changes
  */
-export const MJRecordChangeSchema = z.object({
+export const MJRecordChangeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -39619,6 +44371,7 @@ export const MJRecordChangeSchema = z.object({
         * * Field Name: RestoredFrom
         * * Display Name: Restored From
         * * SQL Data Type: nvarchar(750)`),
+  });
 });
 
 export type MJRecordChangeEntityType = z.infer<typeof MJRecordChangeSchema>;
@@ -39626,7 +44379,8 @@ export type MJRecordChangeEntityType = z.infer<typeof MJRecordChangeSchema>;
 /**
  * zod schema definition for the entity MJ: Record Clone Log Items
  */
-export const MJRecordCloneLogItemSchema = z.object({
+export const MJRecordCloneLogItemSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -39714,6 +44468,7 @@ export const MJRecordCloneLogItemSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJRecordCloneLogItemEntityType = z.infer<typeof MJRecordCloneLogItemSchema>;
@@ -39721,7 +44476,8 @@ export type MJRecordCloneLogItemEntityType = z.infer<typeof MJRecordCloneLogItem
 /**
  * zod schema definition for the entity MJ: Record Clone Logs
  */
-export const MJRecordCloneLogSchema = z.object({
+export const MJRecordCloneLogSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -39847,6 +44603,7 @@ export const MJRecordCloneLogSchema = z.object({
         * * Field Name: InitiatedByUser
         * * Display Name: Initiated By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJRecordCloneLogEntityType = z.infer<typeof MJRecordCloneLogSchema>;
@@ -39854,7 +44611,8 @@ export type MJRecordCloneLogEntityType = z.infer<typeof MJRecordCloneLogSchema>;
 /**
  * zod schema definition for the entity MJ: Record Geo Codes
  */
-export const MJRecordGeoCodeSchema = z.object({
+export const MJRecordGeoCodeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -39981,14 +44739,77 @@ export const MJRecordGeoCodeSchema = z.object({
         * * Field Name: StateProvince
         * * Display Name: State Province Name
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJRecordGeoCodeEntityType = z.infer<typeof MJRecordGeoCodeSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Record Hierarchy Closures
+ */
+export const MJRecordHierarchyClosureSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    EntityID: z.string().describe(`
+        * * Field Name: EntityID
+        * * Display Name: Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)`),
+    AncestorUUID: z.string().nullable().describe(`
+        * * Field Name: AncestorUUID
+        * * Display Name: Ancestor UUID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: UUID primary key of the ancestor record when the entity uses a single-column UUID key; NULL for non-UUID keys.`),
+    DescendantUUID: z.string().nullable().describe(`
+        * * Field Name: DescendantUUID
+        * * Display Name: Descendant UUID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: UUID primary key of the descendant record when the entity uses a single-column UUID key; NULL for non-UUID keys.`),
+    AncestorKey: z.string().describe(`
+        * * Field Name: AncestorKey
+        * * Display Name: Ancestor Key
+        * * SQL Data Type: nvarchar(350)
+        * * Description: Canonical normalized key string (lowercase UUID or deterministic sha256 composite surrogate) identifying the ancestor node.`),
+    DescendantKey: z.string().describe(`
+        * * Field Name: DescendantKey
+        * * Display Name: Descendant Key
+        * * SQL Data Type: nvarchar(350)
+        * * Description: Canonical normalized key string (lowercase UUID or deterministic sha256 composite surrogate) identifying the descendant node.`),
+    Depth: z.number().describe(`
+        * * Field Name: Depth
+        * * Display Name: Depth
+        * * SQL Data Type: int
+        * * Description: Edge distance between Ancestor and Descendant (0 for self-rows, 1..32 for strict ancestor edges).`),
+    InheritanceScope: z.union([z.literal('Containment'), z.literal('Default'), z.literal('Membership'), z.literal('Reporting')]).describe(`
+        * * Field Name: InheritanceScope
+        * * Display Name: Inheritance Scope
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Default
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Containment
+    *   * Default
+    *   * Membership
+    *   * Reporting
+        * * Description: Semantic closure partition isolating Reporting, Membership, Containment, and Default trees on the same entity.`),
+    Entity: z.string().nullable().describe(`
+        * * Field Name: Entity
+        * * Display Name: Entity
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJRecordHierarchyClosureEntityType = z.infer<typeof MJRecordHierarchyClosureSchema>;
+
+/**
  * zod schema definition for the entity MJ: Record Links
  */
-export const MJRecordLinkSchema = z.object({
+export const MJRecordLinkSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -40047,6 +44868,7 @@ export const MJRecordLinkSchema = z.object({
         * * Field Name: TargetEntity
         * * Display Name: Target Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJRecordLinkEntityType = z.infer<typeof MJRecordLinkSchema>;
@@ -40054,7 +44876,8 @@ export type MJRecordLinkEntityType = z.infer<typeof MJRecordLinkSchema>;
 /**
  * zod schema definition for the entity MJ: Record Merge Deletion Logs
  */
-export const MJRecordMergeDeletionLogSchema = z.object({
+export const MJRecordMergeDeletionLogSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -40099,6 +44922,7 @@ export const MJRecordMergeDeletionLogSchema = z.object({
         * * Field Name: RecordMergeLog
         * * Display Name: Merge Log Summary
         * * SQL Data Type: nvarchar(450)`),
+  });
 });
 
 export type MJRecordMergeDeletionLogEntityType = z.infer<typeof MJRecordMergeDeletionLogSchema>;
@@ -40106,7 +44930,8 @@ export type MJRecordMergeDeletionLogEntityType = z.infer<typeof MJRecordMergeDel
 /**
  * zod schema definition for the entity MJ: Record Merge Logs
  */
-export const MJRecordMergeLogSchema = z.object({
+export const MJRecordMergeLogSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -40196,6 +45021,7 @@ export const MJRecordMergeLogSchema = z.object({
         * * Field Name: ApprovedByUser
         * * Display Name: Approved By User Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJRecordMergeLogEntityType = z.infer<typeof MJRecordMergeLogSchema>;
@@ -40203,7 +45029,8 @@ export type MJRecordMergeLogEntityType = z.infer<typeof MJRecordMergeLogSchema>;
 /**
  * zod schema definition for the entity MJ: Record Process Categories
  */
-export const MJRecordProcessCategorySchema = z.object({
+export const MJRecordProcessCategorySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -40259,6 +45086,7 @@ export const MJRecordProcessCategorySchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJRecordProcessCategoryEntityType = z.infer<typeof MJRecordProcessCategorySchema>;
@@ -40266,7 +45094,8 @@ export type MJRecordProcessCategoryEntityType = z.infer<typeof MJRecordProcessCa
 /**
  * zod schema definition for the entity MJ: Record Process Watermarks
  */
-export const MJRecordProcessWatermarkSchema = z.object({
+export const MJRecordProcessWatermarkSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -40317,6 +45146,7 @@ export const MJRecordProcessWatermarkSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJRecordProcessWatermarkEntityType = z.infer<typeof MJRecordProcessWatermarkSchema>;
@@ -40324,7 +45154,8 @@ export type MJRecordProcessWatermarkEntityType = z.infer<typeof MJRecordProcessW
 /**
  * zod schema definition for the entity MJ: Record Processes
  */
-export const MJRecordProcessSchema = z.object({
+export const MJRecordProcessSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -40555,6 +45386,7 @@ export const MJRecordProcessSchema = z.object({
         * * Field Name: ScopeList
         * * Display Name: Scope List Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJRecordProcessEntityType = z.infer<typeof MJRecordProcessSchema>;
@@ -40562,7 +45394,8 @@ export type MJRecordProcessEntityType = z.infer<typeof MJRecordProcessSchema>;
 /**
  * zod schema definition for the entity MJ: Remote Operation Categories
  */
-export const MJRemoteOperationCategorySchema = z.object({
+export const MJRemoteOperationCategorySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -40618,6 +45451,7 @@ export const MJRemoteOperationCategorySchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJRemoteOperationCategoryEntityType = z.infer<typeof MJRemoteOperationCategorySchema>;
@@ -40625,7 +45459,8 @@ export type MJRemoteOperationCategoryEntityType = z.infer<typeof MJRemoteOperati
 /**
  * zod schema definition for the entity MJ: Remote Operations
  */
-export const MJRemoteOperationSchema = z.object({
+export const MJRemoteOperationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -40809,6 +45644,7 @@ export const MJRemoteOperationSchema = z.object({
         * * Field Name: CodeApprovedByUser
         * * Display Name: Code Approved By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJRemoteOperationEntityType = z.infer<typeof MJRemoteOperationSchema>;
@@ -40816,7 +45652,8 @@ export type MJRemoteOperationEntityType = z.infer<typeof MJRemoteOperationSchema
 /**
  * zod schema definition for the entity MJ: Resource Links
  */
-export const MJResourceLinkSchema = z.object({
+export const MJResourceLinkSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -40863,6 +45700,7 @@ export const MJResourceLinkSchema = z.object({
         * * Field Name: ResourceType
         * * Display Name: Resource Type
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJResourceLinkEntityType = z.infer<typeof MJResourceLinkSchema>;
@@ -40870,7 +45708,8 @@ export type MJResourceLinkEntityType = z.infer<typeof MJResourceLinkSchema>;
 /**
  * zod schema definition for the entity MJ: Resource Permissions
  */
-export const MJResourcePermissionSchema = z.object({
+export const MJResourcePermissionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -40970,6 +45809,7 @@ export const MJResourcePermissionSchema = z.object({
         * * Field Name: SharedByUser
         * * Display Name: Shared By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJResourcePermissionEntityType = z.infer<typeof MJResourcePermissionSchema>;
@@ -40977,7 +45817,8 @@ export type MJResourcePermissionEntityType = z.infer<typeof MJResourcePermission
 /**
  * zod schema definition for the entity MJ: Resource Types
  */
-export const MJResourceTypeSchema = z.object({
+export const MJResourceTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -41035,6 +45876,7 @@ export const MJResourceTypeSchema = z.object({
         * * Field Name: CategoryEntity
         * * Display Name: Category Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJResourceTypeEntityType = z.infer<typeof MJResourceTypeSchema>;
@@ -41042,7 +45884,8 @@ export type MJResourceTypeEntityType = z.infer<typeof MJResourceTypeSchema>;
 /**
  * zod schema definition for the entity MJ: Roles
  */
-export const MJRoleSchema = z.object({
+export const MJRoleSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * SQL Data Type: uniqueidentifier
@@ -41075,6 +45918,7 @@ export const MJRoleSchema = z.object({
         * * Display Name: __mj _Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJRoleEntityType = z.infer<typeof MJRoleSchema>;
@@ -41082,7 +45926,8 @@ export type MJRoleEntityType = z.infer<typeof MJRoleSchema>;
 /**
  * zod schema definition for the entity MJ: Row Level Security Filters
  */
-export const MJRowLevelSecurityFilterSchema = z.object({
+export const MJRowLevelSecurityFilterSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -41136,6 +45981,7 @@ export const MJRowLevelSecurityFilterSchema = z.object({
         * * Display Name: Enforcement Analyzed At
         * * SQL Data Type: datetimeoffset
         * * Description: UTC timestamp when the deterministic RLS filter classifier last analyzed this filter.`),
+  });
 });
 
 export type MJRowLevelSecurityFilterEntityType = z.infer<typeof MJRowLevelSecurityFilterSchema>;
@@ -41143,7 +45989,8 @@ export type MJRowLevelSecurityFilterEntityType = z.infer<typeof MJRowLevelSecuri
 /**
  * zod schema definition for the entity MJ: Rubric Bands
  */
-export const MJRubricBandSchema = z.object({
+export const MJRubricBandSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -41203,6 +46050,7 @@ export const MJRubricBandSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJRubricBandEntityType = z.infer<typeof MJRubricBandSchema>;
@@ -41210,7 +46058,8 @@ export type MJRubricBandEntityType = z.infer<typeof MJRubricBandSchema>;
 /**
  * zod schema definition for the entity MJ: Rubric Categories
  */
-export const MJRubricCategorySchema = z.object({
+export const MJRubricCategorySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -41265,6 +46114,7 @@ export const MJRubricCategorySchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJRubricCategoryEntityType = z.infer<typeof MJRubricCategorySchema>;
@@ -41272,7 +46122,8 @@ export type MJRubricCategoryEntityType = z.infer<typeof MJRubricCategorySchema>;
 /**
  * zod schema definition for the entity MJ: Rubric Criteria
  */
-export const MJRubricCriterionSchema = z.object({
+export const MJRubricCriterionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -41430,6 +46281,7 @@ export const MJRubricCriterionSchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJRubricCriterionEntityType = z.infer<typeof MJRubricCriterionSchema>;
@@ -41437,7 +46289,8 @@ export type MJRubricCriterionEntityType = z.infer<typeof MJRubricCriterionSchema
 /**
  * zod schema definition for the entity MJ: Rubric Criterion Levels
  */
-export const MJRubricCriterionLevelSchema = z.object({
+export const MJRubricCriterionLevelSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -41482,6 +46335,7 @@ export const MJRubricCriterionLevelSchema = z.object({
         * * Field Name: ScaleLevel
         * * Display Name: Scale Level
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJRubricCriterionLevelEntityType = z.infer<typeof MJRubricCriterionLevelSchema>;
@@ -41489,7 +46343,8 @@ export type MJRubricCriterionLevelEntityType = z.infer<typeof MJRubricCriterionL
 /**
  * zod schema definition for the entity MJ: Rubric Evaluation Scores
  */
-export const MJRubricEvaluationScoreSchema = z.object({
+export const MJRubricEvaluationScoreSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -41664,6 +46519,7 @@ export const MJRubricEvaluationScoreSchema = z.object({
         * * Field Name: CriterionCohortAIMeanScore
         * * Display Name: Criterion Cohort AI Mean Score
         * * SQL Data Type: decimal(9, 6)`),
+  });
 });
 
 export type MJRubricEvaluationScoreEntityType = z.infer<typeof MJRubricEvaluationScoreSchema>;
@@ -41671,7 +46527,8 @@ export type MJRubricEvaluationScoreEntityType = z.infer<typeof MJRubricEvaluatio
 /**
  * zod schema definition for the entity MJ: Rubric Evaluations
  */
-export const MJRubricEvaluationSchema = z.object({
+export const MJRubricEvaluationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -41956,6 +46813,7 @@ export const MJRubricEvaluationSchema = z.object({
         * * Field Name: DeviationFromCohortMean
         * * Display Name: Deviation From Cohort Mean
         * * SQL Data Type: decimal(9, 6)`),
+  });
 });
 
 export type MJRubricEvaluationEntityType = z.infer<typeof MJRubricEvaluationSchema>;
@@ -41963,7 +46821,8 @@ export type MJRubricEvaluationEntityType = z.infer<typeof MJRubricEvaluationSche
 /**
  * zod schema definition for the entity MJ: Rubric Scale Levels
  */
-export const MJRubricScaleLevelSchema = z.object({
+export const MJRubricScaleLevelSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -42014,6 +46873,7 @@ export const MJRubricScaleLevelSchema = z.object({
         * * Field Name: Scale
         * * Display Name: Scale
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJRubricScaleLevelEntityType = z.infer<typeof MJRubricScaleLevelSchema>;
@@ -42021,7 +46881,8 @@ export type MJRubricScaleLevelEntityType = z.infer<typeof MJRubricScaleLevelSche
 /**
  * zod schema definition for the entity MJ: Rubric Scales
  */
-export const MJRubricScaleSchema = z.object({
+export const MJRubricScaleSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -42088,6 +46949,7 @@ export const MJRubricScaleSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJRubricScaleEntityType = z.infer<typeof MJRubricScaleSchema>;
@@ -42095,7 +46957,8 @@ export type MJRubricScaleEntityType = z.infer<typeof MJRubricScaleSchema>;
 /**
  * zod schema definition for the entity MJ: Rubric Versions
  */
-export const MJRubricVersionSchema = z.object({
+export const MJRubricVersionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -42263,6 +47126,7 @@ export const MJRubricVersionSchema = z.object({
         * * Field Name: PublishedByUser
         * * Display Name: Published By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJRubricVersionEntityType = z.infer<typeof MJRubricVersionSchema>;
@@ -42270,7 +47134,8 @@ export type MJRubricVersionEntityType = z.infer<typeof MJRubricVersionSchema>;
 /**
  * zod schema definition for the entity MJ: Rubrics
  */
-export const MJRubricSchema = z.object({
+export const MJRubricSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -42315,6 +47180,7 @@ export const MJRubricSchema = z.object({
         * * Field Name: Category
         * * Display Name: Category
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJRubricEntityType = z.infer<typeof MJRubricSchema>;
@@ -42322,7 +47188,8 @@ export type MJRubricEntityType = z.infer<typeof MJRubricSchema>;
 /**
  * zod schema definition for the entity MJ: SQL Dialects
  */
-export const MJSQLDialectSchema = z.object({
+export const MJSQLDialectSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -42378,6 +47245,7 @@ export const MJSQLDialectSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJSQLDialectEntityType = z.infer<typeof MJSQLDialectSchema>;
@@ -42385,7 +47253,8 @@ export type MJSQLDialectEntityType = z.infer<typeof MJSQLDialectSchema>;
 /**
  * zod schema definition for the entity MJ: Scheduled Job Runs
  */
-export const MJScheduledJobRunSchema = z.object({
+export const MJScheduledJobRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -42464,6 +47333,7 @@ export const MJScheduledJobRunSchema = z.object({
         * * Field Name: ExecutedByUser
         * * Display Name: Executed By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJScheduledJobRunEntityType = z.infer<typeof MJScheduledJobRunSchema>;
@@ -42471,7 +47341,8 @@ export type MJScheduledJobRunEntityType = z.infer<typeof MJScheduledJobRunSchema
 /**
  * zod schema definition for the entity MJ: Scheduled Job Types
  */
-export const MJScheduledJobTypeSchema = z.object({
+export const MJScheduledJobTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -42518,6 +47389,7 @@ export const MJScheduledJobTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJScheduledJobTypeEntityType = z.infer<typeof MJScheduledJobTypeSchema>;
@@ -42525,7 +47397,8 @@ export type MJScheduledJobTypeEntityType = z.infer<typeof MJScheduledJobTypeSche
 /**
  * zod schema definition for the entity MJ: Scheduled Jobs
  */
-export const MJScheduledJobSchema = z.object({
+export const MJScheduledJobSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -42724,6 +47597,7 @@ export const MJScheduledJobSchema = z.object({
         * * Field Name: NotifyUser
         * * Display Name: Notify User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJScheduledJobEntityType = z.infer<typeof MJScheduledJobSchema>;
@@ -42731,7 +47605,8 @@ export type MJScheduledJobEntityType = z.infer<typeof MJScheduledJobSchema>;
 /**
  * zod schema definition for the entity MJ: Schema Info
  */
-export const MJSchemaInfoSchema = z.object({
+export const MJSchemaInfoSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -42785,6 +47660,7 @@ export const MJSchemaInfoSchema = z.object({
         * * Display Name: Canonical Schema Name
         * * SQL Data Type: nvarchar(50)
         * * Description: Case-stable canonical schema name, sourced from the app manifest (mj-app.json schema.name). Used in place of SchemaName when deriving the schema prefix for entity ClassName/CodeName and GraphQL type names, so that PostgreSQL installs — whose physical SchemaName is folded to lowercase — still produce PascalCase prefixes matching the published, hand-cased entity packages. NULL means "no override": the prefix falls back to SchemaName (every existing install, the core __mj schema, and SQL Server, where SchemaName is already canonical).`),
+  });
 });
 
 export type MJSchemaInfoEntityType = z.infer<typeof MJSchemaInfoSchema>;
@@ -42792,7 +47668,8 @@ export type MJSchemaInfoEntityType = z.infer<typeof MJSchemaInfoSchema>;
 /**
  * zod schema definition for the entity MJ: Scoped Notification Configs
  */
-export const MJScopedNotificationConfigSchema = z.object({
+export const MJScopedNotificationConfigSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -42885,6 +47762,15 @@ export const MJScopedNotificationConfigSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    Messaging: z.union([z.literal('Allow'), z.literal('Deny')]).nullable().describe(`
+        * * Field Name: Messaging
+        * * Display Name: Messaging
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Allow
+    *   * Deny
+        * * Description: The Messaging channel (a chat app direct message): Allow, Deny, or NULL to leave it to the next row.`),
     NotificationType: z.string().nullable().describe(`
         * * Field Name: NotificationType
         * * Display Name: Notification Type Name
@@ -42893,14 +47779,107 @@ export const MJScopedNotificationConfigSchema = z.object({
         * * Field Name: PrimaryScopeEntity
         * * Display Name: Primary Scope Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJScopedNotificationConfigEntityType = z.infer<typeof MJScopedNotificationConfigSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Scoped Notification Targets
+ */
+export const MJScopedNotificationTargetSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    NotificationTypeID: z.string().describe(`
+        * * Field Name: NotificationTypeID
+        * * Display Name: Notification Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: User Notification Types (vwUserNotificationTypes.ID)
+        * * Description: The user notification type that triggers delivery to this target.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Why the row exists, for the administrator who finds it.`),
+    PrimaryScopeEntityID: z.string().nullable().describe(`
+        * * Field Name: PrimaryScopeEntityID
+        * * Display Name: Primary Scope Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Optional entity scope (for example MJ: Scheduled Jobs). Null applies to all notifications of this type.`),
+    PrimaryScopeRecordID: z.string().nullable().describe(`
+        * * Field Name: PrimaryScopeRecordID
+        * * Display Name: Primary Scope Record ID
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional record identifier within PrimaryScopeEntityID (for example a specific ScheduledJob ID).`),
+    SecondaryScopes: z.string().nullable().describe(`
+        * * Field Name: SecondaryScopes
+        * * Display Name: Secondary Scopes
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON map of secondary scope dimensions to match (for example {"status":["Failed","Timeout"]}).`),
+    MessagingAppID: z.string().describe(`
+        * * Field Name: MessagingAppID
+        * * Display Name: Messaging App ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Messaging Apps (vwMessagingApps.ID)
+        * * Description: The MessagingApp that delivers notifications to this external target.`),
+    ExternalTargetID: z.string().describe(`
+        * * Field Name: ExternalTargetID
+        * * Display Name: External Target ID
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Platform channel or conversation identifier (for example a Teams channel ID or Slack channel ID).`),
+    DisplayName: z.string().nullable().describe(`
+        * * Field Name: DisplayName
+        * * Display Name: Display Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional human-readable label for this channel target, such as #ops-alerts.`),
+    Status: z.union([z.literal('Active'), z.literal('Archived'), z.literal('Provisional')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Archived
+    *   * Provisional
+        * * Description: Lifecycle state of this target: Active, Provisional, or Archived.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    NotificationType: z.string().nullable().describe(`
+        * * Field Name: NotificationType
+        * * Display Name: Notification Type
+        * * SQL Data Type: nvarchar(100)`),
+    PrimaryScopeEntity: z.string().nullable().describe(`
+        * * Field Name: PrimaryScopeEntity
+        * * Display Name: Primary Scope Entity
+        * * SQL Data Type: nvarchar(255)`),
+    MessagingApp: z.string().nullable().describe(`
+        * * Field Name: MessagingApp
+        * * Display Name: Messaging App
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJScopedNotificationTargetEntityType = z.infer<typeof MJScopedNotificationTargetSchema>;
+
+/**
  * zod schema definition for the entity MJ: Scoped Prompt Configs
  */
-export const MJScopedPromptConfigSchema = z.object({
+export const MJScopedPromptConfigSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -43054,6 +48033,7 @@ export const MJScopedPromptConfigSchema = z.object({
         * * Field Name: Configuration
         * * Display Name: Configuration
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJScopedPromptConfigEntityType = z.infer<typeof MJScopedPromptConfigSchema>;
@@ -43061,7 +48041,8 @@ export type MJScopedPromptConfigEntityType = z.infer<typeof MJScopedPromptConfig
 /**
  * zod schema definition for the entity MJ: Scoped Prompt Parts
  */
-export const MJScopedPromptPartSchema = z.object({
+export const MJScopedPromptPartSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -43165,6 +48146,7 @@ export const MJScopedPromptPartSchema = z.object({
         * * Field Name: PrimaryScopeEntity
         * * Display Name: Primary Scope Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJScopedPromptPartEntityType = z.infer<typeof MJScopedPromptPartSchema>;
@@ -43172,7 +48154,8 @@ export type MJScopedPromptPartEntityType = z.infer<typeof MJScopedPromptPartSche
 /**
  * zod schema definition for the entity MJ: Search Execution Logs
  */
-export const MJSearchExecutionLogSchema = z.object({
+export const MJSearchExecutionLogSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -43284,6 +48267,7 @@ export const MJSearchExecutionLogSchema = z.object({
         * * Field Name: AISkill
         * * Display Name: AI Skill
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJSearchExecutionLogEntityType = z.infer<typeof MJSearchExecutionLogSchema>;
@@ -43291,7 +48275,8 @@ export type MJSearchExecutionLogEntityType = z.infer<typeof MJSearchExecutionLog
 /**
  * zod schema definition for the entity MJ: Search Providers
  */
-export const MJSearchProviderSchema = z.object({
+export const MJSearchProviderSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -43380,6 +48365,7 @@ export const MJSearchProviderSchema = z.object({
         * * Field Name: Credential
         * * Display Name: Credential Name
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJSearchProviderEntityType = z.infer<typeof MJSearchProviderSchema>;
@@ -43387,7 +48373,8 @@ export type MJSearchProviderEntityType = z.infer<typeof MJSearchProviderSchema>;
 /**
  * zod schema definition for the entity MJ: Search Scope Entities
  */
-export const MJSearchScopeEntitySchema = z.object({
+export const MJSearchScopeEntitySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -43436,6 +48423,7 @@ export const MJSearchScopeEntitySchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJSearchScopeEntityEntityType = z.infer<typeof MJSearchScopeEntitySchema>;
@@ -43443,7 +48431,8 @@ export type MJSearchScopeEntityEntityType = z.infer<typeof MJSearchScopeEntitySc
 /**
  * zod schema definition for the entity MJ: Search Scope External Indexes
  */
-export const MJSearchScopeExternalIndexSchema = z.object({
+export const MJSearchScopeExternalIndexSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -43512,6 +48501,7 @@ export const MJSearchScopeExternalIndexSchema = z.object({
         * * Field Name: VectorIndex
         * * Display Name: Vector Index
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJSearchScopeExternalIndexEntityType = z.infer<typeof MJSearchScopeExternalIndexSchema>;
@@ -43519,7 +48509,8 @@ export type MJSearchScopeExternalIndexEntityType = z.infer<typeof MJSearchScopeE
 /**
  * zod schema definition for the entity MJ: Search Scope Graphs
  */
-export const MJSearchScopeGraphSchema = z.object({
+export const MJSearchScopeGraphSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -43564,6 +48555,7 @@ export const MJSearchScopeGraphSchema = z.object({
         * * Field Name: Graph
         * * Display Name: Graph
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJSearchScopeGraphEntityType = z.infer<typeof MJSearchScopeGraphSchema>;
@@ -43571,7 +48563,8 @@ export type MJSearchScopeGraphEntityType = z.infer<typeof MJSearchScopeGraphSche
 /**
  * zod schema definition for the entity MJ: Search Scope Permissions
  */
-export const MJSearchScopePermissionSchema = z.object({
+export const MJSearchScopePermissionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -43644,6 +48637,7 @@ export const MJSearchScopePermissionSchema = z.object({
         * * Field Name: Role
         * * Display Name: Role Name
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJSearchScopePermissionEntityType = z.infer<typeof MJSearchScopePermissionSchema>;
@@ -43651,7 +48645,8 @@ export type MJSearchScopePermissionEntityType = z.infer<typeof MJSearchScopePerm
 /**
  * zod schema definition for the entity MJ: Search Scope Providers
  */
-export const MJSearchScopeProviderSchema = z.object({
+export const MJSearchScopeProviderSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -43711,6 +48706,7 @@ export const MJSearchScopeProviderSchema = z.object({
         * * Field Name: QueryTransformTemplate
         * * Display Name: Query Transform Template Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJSearchScopeProviderEntityType = z.infer<typeof MJSearchScopeProviderSchema>;
@@ -43718,7 +48714,8 @@ export type MJSearchScopeProviderEntityType = z.infer<typeof MJSearchScopeProvid
 /**
  * zod schema definition for the entity MJ: Search Scope Storage Accounts
  */
-export const MJSearchScopeStorageAccountSchema = z.object({
+export const MJSearchScopeStorageAccountSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -43757,6 +48754,7 @@ export const MJSearchScopeStorageAccountSchema = z.object({
         * * Field Name: FileStorageAccount
         * * Display Name: Storage Account Name
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJSearchScopeStorageAccountEntityType = z.infer<typeof MJSearchScopeStorageAccountSchema>;
@@ -43764,7 +48762,8 @@ export type MJSearchScopeStorageAccountEntityType = z.infer<typeof MJSearchScope
 /**
  * zod schema definition for the entity MJ: Search Scope Test Queries
  */
-export const MJSearchScopeTestQuerySchema = z.object({
+export const MJSearchScopeTestQuerySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -43815,6 +48814,7 @@ export const MJSearchScopeTestQuerySchema = z.object({
         * * Field Name: SearchScope
         * * Display Name: Search Scope Name
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJSearchScopeTestQueryEntityType = z.infer<typeof MJSearchScopeTestQuerySchema>;
@@ -43822,7 +48822,8 @@ export type MJSearchScopeTestQueryEntityType = z.infer<typeof MJSearchScopeTestQ
 /**
  * zod schema definition for the entity MJ: Search Scopes
  */
-export const MJSearchScopeSchema = z.object({
+export const MJSearchScopeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -43910,6 +48911,7 @@ export const MJSearchScopeSchema = z.object({
         * * Field Name: OwnerUser
         * * Display Name: Owner User Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJSearchScopeEntityType = z.infer<typeof MJSearchScopeSchema>;
@@ -43917,7 +48919,8 @@ export type MJSearchScopeEntityType = z.infer<typeof MJSearchScopeSchema>;
 /**
  * zod schema definition for the entity MJ: Signature Accounts
  */
-export const MJSignatureAccountSchema = z.object({
+export const MJSignatureAccountSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -43992,6 +48995,7 @@ export const MJSignatureAccountSchema = z.object({
         * * Field Name: Company
         * * Display Name: Company Name
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJSignatureAccountEntityType = z.infer<typeof MJSignatureAccountSchema>;
@@ -43999,7 +49003,8 @@ export type MJSignatureAccountEntityType = z.infer<typeof MJSignatureAccountSche
 /**
  * zod schema definition for the entity MJ: Signature Providers
  */
-export const MJSignatureProviderSchema = z.object({
+export const MJSignatureProviderSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -44060,6 +49065,7 @@ export const MJSignatureProviderSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJSignatureProviderEntityType = z.infer<typeof MJSignatureProviderSchema>;
@@ -44067,7 +49073,8 @@ export type MJSignatureProviderEntityType = z.infer<typeof MJSignatureProviderSc
 /**
  * zod schema definition for the entity MJ: Signature Request Documents
  */
-export const MJSignatureRequestDocumentSchema = z.object({
+export const MJSignatureRequestDocumentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -44131,6 +49138,7 @@ export const MJSignatureRequestDocumentSchema = z.object({
         * * Field Name: ArtifactVersion
         * * Display Name: Artifact Version Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJSignatureRequestDocumentEntityType = z.infer<typeof MJSignatureRequestDocumentSchema>;
@@ -44138,7 +49146,8 @@ export type MJSignatureRequestDocumentEntityType = z.infer<typeof MJSignatureReq
 /**
  * zod schema definition for the entity MJ: Signature Request Logs
  */
-export const MJSignatureRequestLogSchema = z.object({
+export const MJSignatureRequestLogSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -44189,6 +49198,7 @@ export const MJSignatureRequestLogSchema = z.object({
         * * Field Name: SignatureRequest
         * * Display Name: Signature Request Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJSignatureRequestLogEntityType = z.infer<typeof MJSignatureRequestLogSchema>;
@@ -44196,7 +49206,8 @@ export type MJSignatureRequestLogEntityType = z.infer<typeof MJSignatureRequestL
 /**
  * zod schema definition for the entity MJ: Signature Request Recipients
  */
-export const MJSignatureRequestRecipientSchema = z.object({
+export const MJSignatureRequestRecipientSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -44265,6 +49276,7 @@ export const MJSignatureRequestRecipientSchema = z.object({
         * * Field Name: SignatureRequest
         * * Display Name: Signature Request
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJSignatureRequestRecipientEntityType = z.infer<typeof MJSignatureRequestRecipientSchema>;
@@ -44272,7 +49284,8 @@ export type MJSignatureRequestRecipientEntityType = z.infer<typeof MJSignatureRe
 /**
  * zod schema definition for the entity MJ: Signature Requests
  */
-export const MJSignatureRequestSchema = z.object({
+export const MJSignatureRequestSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -44357,6 +49370,7 @@ export const MJSignatureRequestSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJSignatureRequestEntityType = z.infer<typeof MJSignatureRequestSchema>;
@@ -44364,7 +49378,8 @@ export type MJSignatureRequestEntityType = z.infer<typeof MJSignatureRequestSche
 /**
  * zod schema definition for the entity MJ: Skills
  */
-export const MJSkillSchema = z.object({
+export const MJSkillSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * SQL Data Type: uniqueidentifier
@@ -44411,14 +49426,703 @@ export const MJSkillSchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJSkillEntityType = z.infer<typeof MJSkillSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Split Test Assignments
+ */
+export const MJSplitTestAssignmentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    SplitTestID: z.string().describe(`
+        * * Field Name: SplitTestID
+        * * Display Name: Split Test ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Tests (vwSplitTests.ID)
+        * * Description: Split test this assignment belongs to.`),
+    SplitTestVariantID: z.string().describe(`
+        * * Field Name: SplitTestVariantID
+        * * Display Name: Split Test Variant ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Test Variants (vwSplitTestVariants.ID)
+        * * Description: Variant assigned to the subject.`),
+    SplitTestGroupID: z.string().nullable().describe(`
+        * * Field Name: SplitTestGroupID
+        * * Display Name: Split Test Group ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Test Groups (vwSplitTestGroups.ID)
+        * * Description: Denormalized SplitTestGroupID from the parent test for O(1) cross-channel carryover lookups.`),
+    SubjectKind: z.union([z.literal('Principal'), z.literal('User'), z.literal('Visitor')]).describe(`
+        * * Field Name: SubjectKind
+        * * Display Name: Subject Kind
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Principal
+    *   * User
+    *   * Visitor
+        * * Description: Kind of assigned subject: Principal, User, or Visitor.`),
+    EntityID: z.string().nullable().describe(`
+        * * Field Name: EntityID
+        * * Display Name: Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Entity of the assigned principal or user record. Paired with RecordID.`),
+    RecordID: z.string().nullable().describe(`
+        * * Field Name: RecordID
+        * * Display Name: Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the assigned principal or user record in EntityID.`),
+    VisitorID: z.string().nullable().describe(`
+        * * Field Name: VisitorID
+        * * Display Name: Visitor ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Visitors (vwVisitors.ID)
+        * * Description: Assigned anonymous visitor when SubjectKind is Visitor (or preserved after promotion).`),
+    SubjectKey: z.string().describe(`
+        * * Field Name: SubjectKey
+        * * Display Name: Subject Key
+        * * SQL Data Type: nvarchar(512)
+        * * Description: Canonical deduplication key unique per SplitTestID (for example p:<entityId>:<recordId> or v:<visitorId>).`),
+    AssignmentSource: z.union([z.literal('Audience Partition'), z.literal('Bandit'), z.literal('Group Carryover'), z.literal('Hash')]).describe(`
+        * * Field Name: AssignmentSource
+        * * Display Name: Assignment Source
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Audience Partition
+    *   * Bandit
+    *   * Group Carryover
+    *   * Hash
+        * * Description: How the assignment was decided: Audience Partition, Hash, Bandit, or Group Carryover.`),
+    PromotedFromVisitorID: z.string().nullable().describe(`
+        * * Field Name: PromotedFromVisitorID
+        * * Display Name: Promoted From Visitor ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Visitors (vwVisitors.ID)
+        * * Description: Original Visitor ID when an anonymous assignment was carried over to a resolved principal.`),
+    AssignedAt: z.date().describe(`
+        * * Field Name: AssignedAt
+        * * Display Name: Assigned At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: sysdatetimeoffset()
+        * * Description: Timestamp when the subject was assigned to the variant.`),
+    FirstExposedAt: z.date().nullable().describe(`
+        * * Field Name: FirstExposedAt
+        * * Display Name: First Exposed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp of the subject's first confirmed exposure to the assigned variant.`),
+    LastExposedAt: z.date().nullable().describe(`
+        * * Field Name: LastExposedAt
+        * * Display Name: Last Exposed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp of the subject's most recent exposure to the assigned variant.`),
+    ExposureCount: z.number().describe(`
+        * * Field Name: ExposureCount
+        * * Display Name: Exposure Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Total confirmed exposure count for this subject and variant.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    SplitTest: z.string().nullable().describe(`
+        * * Field Name: SplitTest
+        * * Display Name: Split Test
+        * * SQL Data Type: nvarchar(200)`),
+    SplitTestVariant: z.string().nullable().describe(`
+        * * Field Name: SplitTestVariant
+        * * Display Name: Split Test Variant
+        * * SQL Data Type: nvarchar(200)`),
+    SplitTestGroup: z.string().nullable().describe(`
+        * * Field Name: SplitTestGroup
+        * * Display Name: Split Test Group
+        * * SQL Data Type: nvarchar(200)`),
+    Entity: z.string().nullable().describe(`
+        * * Field Name: Entity
+        * * Display Name: Entity
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJSplitTestAssignmentEntityType = z.infer<typeof MJSplitTestAssignmentSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Split Test Goals
+ */
+export const MJSplitTestGoalSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    SplitTestID: z.string().describe(`
+        * * Field Name: SplitTestID
+        * * Display Name: Split Test ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Tests (vwSplitTests.ID)
+        * * Description: Parent split test.`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Unique goal name within the split test.`),
+    GoalRole: z.union([z.literal('Guardrail'), z.literal('Primary'), z.literal('Secondary')]).describe(`
+        * * Field Name: GoalRole
+        * * Display Name: Goal Role
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Primary
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Guardrail
+    *   * Primary
+    *   * Secondary
+        * * Description: Role in decisioning: Primary, Guardrail, or Secondary.`),
+    GoalKind: z.union([z.literal('Comms Activity'), z.literal('Engagement Event'), z.literal('Entity Condition'), z.literal('Manual')]).describe(`
+        * * Field Name: GoalKind
+        * * Display Name: Goal Kind
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Comms Activity
+    *   * Engagement Event
+    *   * Entity Condition
+    *   * Manual
+        * * Description: Signal source: Engagement Event, Comms Activity, Entity Condition, or Manual.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJSplitTestGoalEntity_ISplitTestGoalConfiguration
+        * * Description: JSON (ISplitTestGoalConfiguration): event/activity/entity match rules, numeric value extraction, and extensible goal settings.`),
+    Direction: z.union([z.literal('Maximize'), z.literal('Minimize')]).describe(`
+        * * Field Name: Direction
+        * * Display Name: Direction
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Maximize
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Maximize
+    *   * Minimize
+        * * Description: Optimization direction: Maximize (for example conversion rate) or Minimize (for example unsubscribe or bounce rate).`),
+    GuardrailKillThreshold: z.number().nullable().describe(`
+        * * Field Name: GuardrailKillThreshold
+        * * Display Name: Guardrail Kill Threshold
+        * * SQL Data Type: decimal(9, 4)
+        * * Description: Threshold on a Guardrail goal that automatically triggers the test kill-switch when breached.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    SplitTest: z.string().nullable().describe(`
+        * * Field Name: SplitTest
+        * * Display Name: Split Test
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJSplitTestGoalEntityType = z.infer<typeof MJSplitTestGoalSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Split Test Groups
+ */
+export const MJSplitTestGroupSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Display name of the split test group.`),
+    CohesionKey: z.string().describe(`
+        * * Field Name: CohesionKey
+        * * Display Name: Cohesion Key
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Unique short key carried in HMAC-signed cross-channel carryover tokens (?mj_stg=).`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Description of the coordinated multi-channel experiment.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJSplitTestGroupEntity_ISplitTestGroupConfiguration
+        * * Description: JSON (ISplitTestGroupConfiguration): carryover token TTL, fallback policies, and extensible group settings.`),
+    Status: z.union([z.literal('Active'), z.literal('Archived'), z.literal('Completed')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Archived
+    *   * Completed
+        * * Description: Lifecycle status: Active, Completed, or Archived.`),
+    CreatedByUserID: z.string().nullable().describe(`
+        * * Field Name: CreatedByUserID
+        * * Display Name: Created By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: User who created this split test group.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    CreatedByUser: z.string().nullable().describe(`
+        * * Field Name: CreatedByUser
+        * * Display Name: Created By User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJSplitTestGroupEntityType = z.infer<typeof MJSplitTestGroupSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Split Test Snapshots
+ */
+export const MJSplitTestSnapshotSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    SplitTestID: z.string().describe(`
+        * * Field Name: SplitTestID
+        * * Display Name: Split Test ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Tests (vwSplitTests.ID)
+        * * Description: Parent split test.`),
+    SplitTestVariantID: z.string().describe(`
+        * * Field Name: SplitTestVariantID
+        * * Display Name: Split Test Variant ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Test Variants (vwSplitTestVariants.ID)
+        * * Description: Variant measured in this snapshot.`),
+    SplitTestGoalID: z.string().describe(`
+        * * Field Name: SplitTestGoalID
+        * * Display Name: Split Test Goal ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Test Goals (vwSplitTestGoals.ID)
+        * * Description: Goal measured in this snapshot.`),
+    AssignedCount: z.number().describe(`
+        * * Field Name: AssignedCount
+        * * Display Name: Assigned Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Total unique subjects assigned to the variant as of SnapshotAt.`),
+    ExposedCount: z.number().describe(`
+        * * Field Name: ExposedCount
+        * * Display Name: Exposed Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Total non-machine exposed subjects in the variant as of SnapshotAt.`),
+    ConversionsCount: z.number().describe(`
+        * * Field Name: ConversionsCount
+        * * Display Name: Conversions Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Total attributed conversions for the goal within the attribution window.`),
+    ValueSum: z.number().describe(`
+        * * Field Name: ValueSum
+        * * Display Name: Value Sum
+        * * SQL Data Type: decimal(18, 4)
+        * * Default Value: 0
+        * * Description: Sum of numeric conversion values (for example revenue) when the goal carries a value.`),
+    ConversionRate: z.number().describe(`
+        * * Field Name: ConversionRate
+        * * Display Name: Conversion Rate
+        * * SQL Data Type: decimal(9, 6)
+        * * Default Value: 0
+        * * Description: ConversionsCount divided by ExposedCount (0 when ExposedCount is 0).`),
+    BayesianProbBeatBest: z.number().nullable().describe(`
+        * * Field Name: BayesianProbBeatBest
+        * * Display Name: Bayesian Prob Beat Best
+        * * SQL Data Type: decimal(9, 6)
+        * * Description: Bayesian posterior probability that this variant beats all competing variants.`),
+    FrequentistPValue: z.number().nullable().describe(`
+        * * Field Name: FrequentistPValue
+        * * Display Name: Frequentist P Value
+        * * SQL Data Type: decimal(9, 6)
+        * * Description: Frequentist two-tailed p-value comparing this variant against the control arm.`),
+    CredibleIntervalLow: z.number().nullable().describe(`
+        * * Field Name: CredibleIntervalLow
+        * * Display Name: Credible Interval Low
+        * * SQL Data Type: decimal(9, 6)
+        * * Description: Lower bound of the Bayesian credible interval for conversion rate.`),
+    CredibleIntervalHigh: z.number().nullable().describe(`
+        * * Field Name: CredibleIntervalHigh
+        * * Display Name: Credible Interval High
+        * * SQL Data Type: decimal(9, 6)
+        * * Description: Upper bound of the Bayesian credible interval for conversion rate.`),
+    SnapshotAt: z.date().describe(`
+        * * Field Name: SnapshotAt
+        * * Display Name: Snapshot At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: sysdatetimeoffset()
+        * * Description: Timestamp when this statistical snapshot was computed.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    SplitTest: z.string().nullable().describe(`
+        * * Field Name: SplitTest
+        * * Display Name: Split Test
+        * * SQL Data Type: nvarchar(200)`),
+    SplitTestVariant: z.string().nullable().describe(`
+        * * Field Name: SplitTestVariant
+        * * Display Name: Split Test Variant
+        * * SQL Data Type: nvarchar(200)`),
+    SplitTestGoal: z.string().nullable().describe(`
+        * * Field Name: SplitTestGoal
+        * * Display Name: Split Test Goal
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJSplitTestSnapshotEntityType = z.infer<typeof MJSplitTestSnapshotSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Split Test Variants
+ */
+export const MJSplitTestVariantSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    SplitTestID: z.string().describe(`
+        * * Field Name: SplitTestID
+        * * Display Name: Split Test ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Tests (vwSplitTests.ID)
+        * * Description: Parent split test.`),
+    VariantKey: z.string().describe(`
+        * * Field Name: VariantKey
+        * * Display Name: Variant Key
+        * * SQL Data Type: nvarchar(64)
+        * * Description: Short key unique within the split test (for example control, roi-angle, holdout) and matched across tests in the same SplitTestGroup.`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Display name of the variant.`),
+    IsControl: z.boolean().describe(`
+        * * Field Name: IsControl
+        * * Display Name: Is Control
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1, marks this variant as the baseline control arm.`),
+    IsHoldout: z.boolean().describe(`
+        * * Field Name: IsHoldout
+        * * Display Name: Is Holdout
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1, marks this variant as an unexposed holdout arm (mutually exclusive with IsControl).`),
+    TrafficWeight: z.number().describe(`
+        * * Field Name: TrafficWeight
+        * * Display Name: Traffic Weight
+        * * SQL Data Type: decimal(7, 4)
+        * * Default Value: 0
+        * * Description: Relative or percentage traffic weight assigned to this variant (updated dynamically by bandit snapshots when enabled).`),
+    FixedCount: z.number().nullable().describe(`
+        * * Field Name: FixedCount
+        * * Display Name: Fixed Count
+        * * SQL Data Type: int
+        * * Description: Fixed member quota when the parent split test uses Fixed Count allocation.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJSplitTestVariantEntity_ISplitTestVariantConfiguration
+        * * Description: JSON (ISplitTestVariantConfiguration): surface-specific payload overrides (page block diffs, email subject/template IDs, prompt versions, tour steps) and extensible variant settings.`),
+    TargetListID: z.string().nullable().describe(`
+        * * Field Name: TargetListID
+        * * Display Name: Target List ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Lists (vwLists.ID)
+        * * Description: Materialized MJ: Lists record containing members assigned to this variant during audience partitioning.`),
+    PredictedScore: z.number().nullable().describe(`
+        * * Field Name: PredictedScore
+        * * Display Name: Predicted Score
+        * * SQL Data Type: decimal(9, 6)
+        * * Description: Optional pre-traffic performance forecast supplied by Predictive Studio.`),
+    AlphaPrior: z.number().nullable().describe(`
+        * * Field Name: AlphaPrior
+        * * Display Name: Alpha Prior
+        * * SQL Data Type: decimal(12, 4)
+        * * Description: Optional Beta-distribution alpha prior for informed Bayesian/Thompson Sampling inference.`),
+    BetaPrior: z.number().nullable().describe(`
+        * * Field Name: BetaPrior
+        * * Display Name: Beta Prior
+        * * SQL Data Type: decimal(12, 4)
+        * * Description: Optional Beta-distribution beta prior for informed Bayesian/Thompson Sampling inference.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    SplitTest: z.string().nullable().describe(`
+        * * Field Name: SplitTest
+        * * Display Name: Split Test
+        * * SQL Data Type: nvarchar(200)`),
+    TargetList: z.string().nullable().describe(`
+        * * Field Name: TargetList
+        * * Display Name: Target List
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJSplitTestVariantEntityType = z.infer<typeof MJSplitTestVariantSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Split Tests
+ */
+export const MJSplitTestSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Display name of the split test.`),
+    Slug: z.string().describe(`
+        * * Field Name: Slug
+        * * Display Name: Slug
+        * * SQL Data Type: nvarchar(120)
+        * * Description: Unique URL-safe key used by runtime SDKs and surface adapters to resolve variants.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Hypothesis, scope, and notes for the split test.`),
+    SplitTestGroupID: z.string().nullable().describe(`
+        * * Field Name: SplitTestGroupID
+        * * Display Name: Split Test Group ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Test Groups (vwSplitTestGroups.ID)
+        * * Description: Optional parent SplitTestGroup coordinating consistent variant keys across channels.`),
+    TargetKind: z.union([z.literal('Agent'), z.literal('Checkout'), z.literal('Custom'), z.literal('Email'), z.literal('Page'), z.literal('Prompt'), z.literal('Tour')]).describe(`
+        * * Field Name: TargetKind
+        * * Display Name: Target Kind
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Agent
+    *   * Checkout
+    *   * Custom
+    *   * Email
+    *   * Page
+    *   * Prompt
+    *   * Tour
+        * * Description: Surface type under test: Page, Email, Prompt, Agent, Tour, Checkout, or Custom.`),
+    OwnerEntityID: z.string().nullable().describe(`
+        * * Field Name: OwnerEntityID
+        * * Display Name: Owner Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Optional entity of the owning parent record (for example a marketing program or campaign). Paired with OwnerRecordID.`),
+    OwnerRecordID: z.string().nullable().describe(`
+        * * Field Name: OwnerRecordID
+        * * Display Name: Owner Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the owning parent record in OwnerEntityID.`),
+    AudienceSourceJSON: z.any().nullable().describe(`
+        * * Field Name: AudienceSourceJSON
+        * * Display Name: Audience Source JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJSplitTestEntity_ISplitTestAudienceSource
+        * * Description: JSON AudienceSource specification (List, View, or ad-hoc) for pre-partitioned audience tests. NULL for open anonymous traffic.`),
+    PartitionStrategy: z.union([z.literal('Random'), z.literal('Stratified'), z.literal('Thompson Sampling'), z.literal('Upper Confidence Bound')]).describe(`
+        * * Field Name: PartitionStrategy
+        * * Display Name: Partition Strategy
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Random
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Random
+    *   * Stratified
+    *   * Thompson Sampling
+    *   * Upper Confidence Bound
+        * * Description: Assignment algorithm: Random, Stratified, Thompson Sampling, or Upper Confidence Bound.`),
+    StratifyByFields: z.string().nullable().describe(`
+        * * Field Name: StratifyByFields
+        * * Display Name: Stratify By Fields
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of field names used to balance strata when PartitionStrategy is Stratified.`),
+    AllocationMode: z.union([z.literal('Fixed Count'), z.literal('Percentage')]).describe(`
+        * * Field Name: AllocationMode
+        * * Display Name: Allocation Mode
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Percentage
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Fixed Count
+    *   * Percentage
+        * * Description: Whether variant allocations are expressed as Percentage weights or Fixed Count quotas.`),
+    HoldoutPct: z.number().describe(`
+        * * Field Name: HoldoutPct
+        * * Display Name: Holdout Pct
+        * * SQL Data Type: decimal(5, 2)
+        * * Default Value: 0
+        * * Description: Percentage of audience reserved for an unexposed holdout group (0 to 100).`),
+    HoldoutCount: z.number().nullable().describe(`
+        * * Field Name: HoldoutCount
+        * * Display Name: Holdout Count
+        * * SQL Data Type: int
+        * * Description: Fixed number of records reserved for holdout when AllocationMode is Fixed Count.`),
+    HoldoutListID: z.string().nullable().describe(`
+        * * Field Name: HoldoutListID
+        * * Display Name: Holdout List ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Lists (vwLists.ID)
+        * * Description: Materialized MJ: Lists record containing the partitioned holdout members for downstream send exclusion.`),
+    AttributionWindowHours: z.number().describe(`
+        * * Field Name: AttributionWindowHours
+        * * Display Name: Attribution Window Hours
+        * * SQL Data Type: int
+        * * Default Value: 168
+        * * Description: Hours after exposure during which goal conversions attribute to this split test. Defaults to 168 (7 days).`),
+    MinSampleSizePerVariant: z.number().describe(`
+        * * Field Name: MinSampleSizePerVariant
+        * * Display Name: Min Sample Size Per Variant
+        * * SQL Data Type: int
+        * * Default Value: 100
+        * * Description: Minimum exposed sample size per variant required before declaring winners or shifting bandit weights.`),
+    ConfidenceThreshold: z.number().describe(`
+        * * Field Name: ConfidenceThreshold
+        * * Display Name: Confidence Threshold
+        * * SQL Data Type: decimal(5, 4)
+        * * Default Value: 0.9500
+        * * Description: Statistical confidence threshold required to declare a winner (for example 0.9500).`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJSplitTestEntity_ISplitTestConfiguration
+        * * Description: JSON (ISplitTestConfiguration): bandit tuning parameters, burn-in rules, predictive model hooks, and extensible test settings.`),
+    Status: z.union([z.literal('Completed'), z.literal('Draft'), z.literal('Killed'), z.literal('Paused'), z.literal('Promoted'), z.literal('Running'), z.literal('Scheduled')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Draft
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Completed
+    *   * Draft
+    *   * Killed
+    *   * Paused
+    *   * Promoted
+    *   * Running
+    *   * Scheduled
+        * * Description: Lifecycle status: Draft, Scheduled, Running, Paused, Killed, Completed, or Promoted.`),
+    WinnerVariantID: z.string().nullable().describe(`
+        * * Field Name: WinnerVariantID
+        * * Display Name: Winner Variant ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Test Variants (vwSplitTestVariants.ID)
+        * * Description: Winning variant selected upon completion or promotion.`),
+    KillReason: z.string().nullable().describe(`
+        * * Field Name: KillReason
+        * * Display Name: Kill Reason
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Explanation recorded when a guardrail or operator kills the split test.`),
+    StartedAt: z.date().nullable().describe(`
+        * * Field Name: StartedAt
+        * * Display Name: Started At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the split test began accepting traffic or assignments.`),
+    EndedAt: z.date().nullable().describe(`
+        * * Field Name: EndedAt
+        * * Display Name: Ended At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the split test ended, was killed, or was promoted.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    SplitTestGroup: z.string().nullable().describe(`
+        * * Field Name: SplitTestGroup
+        * * Display Name: Split Test Group
+        * * SQL Data Type: nvarchar(200)`),
+    OwnerEntity: z.string().nullable().describe(`
+        * * Field Name: OwnerEntity
+        * * Display Name: Owner Entity
+        * * SQL Data Type: nvarchar(255)`),
+    HoldoutList: z.string().nullable().describe(`
+        * * Field Name: HoldoutList
+        * * Display Name: Holdout List
+        * * SQL Data Type: nvarchar(100)`),
+    WinnerVariant: z.string().nullable().describe(`
+        * * Field Name: WinnerVariant
+        * * Display Name: Winner Variant
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJSplitTestEntityType = z.infer<typeof MJSplitTestSchema>;
+
+/**
  * zod schema definition for the entity MJ: State Provinces
  */
-export const MJStateProvinceSchema = z.object({
+export const MJStateProvinceSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -44479,6 +50183,7 @@ export const MJStateProvinceSchema = z.object({
         * * Field Name: Country
         * * Display Name: Country Name
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJStateProvinceEntityType = z.infer<typeof MJStateProvinceSchema>;
@@ -44486,7 +50191,8 @@ export type MJStateProvinceEntityType = z.infer<typeof MJStateProvinceSchema>;
 /**
  * zod schema definition for the entity MJ: Tag Audit Logs
  */
-export const MJTagAuditLogSchema = z.object({
+export const MJTagAuditLogSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -44553,6 +50259,7 @@ export const MJTagAuditLogSchema = z.object({
         * * Field Name: RelatedTag
         * * Display Name: Related Tag Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJTagAuditLogEntityType = z.infer<typeof MJTagAuditLogSchema>;
@@ -44560,7 +50267,8 @@ export type MJTagAuditLogEntityType = z.infer<typeof MJTagAuditLogSchema>;
 /**
  * zod schema definition for the entity MJ: Tag Co Occurrences
  */
-export const MJTagCoOccurrenceSchema = z.object({
+export const MJTagCoOccurrenceSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -44606,6 +50314,7 @@ export const MJTagCoOccurrenceSchema = z.object({
         * * Field Name: TagB
         * * Display Name: Tag B
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJTagCoOccurrenceEntityType = z.infer<typeof MJTagCoOccurrenceSchema>;
@@ -44613,7 +50322,8 @@ export type MJTagCoOccurrenceEntityType = z.infer<typeof MJTagCoOccurrenceSchema
 /**
  * zod schema definition for the entity MJ: Tag Scopes
  */
-export const MJTagScopeSchema = z.object({
+export const MJTagScopeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -44654,6 +50364,7 @@ export const MJTagScopeSchema = z.object({
         * * Field Name: ScopeEntity
         * * Display Name: Scope Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJTagScopeEntityType = z.infer<typeof MJTagScopeSchema>;
@@ -44661,7 +50372,8 @@ export type MJTagScopeEntityType = z.infer<typeof MJTagScopeSchema>;
 /**
  * zod schema definition for the entity MJ: Tag Suggestions
  */
-export const MJTagSuggestionSchema = z.object({
+export const MJTagSuggestionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -44779,6 +50491,7 @@ export const MJTagSuggestionSchema = z.object({
         * * Field Name: ReviewedByUser
         * * Display Name: Reviewed By User Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJTagSuggestionEntityType = z.infer<typeof MJTagSuggestionSchema>;
@@ -44786,7 +50499,8 @@ export type MJTagSuggestionEntityType = z.infer<typeof MJTagSuggestionSchema>;
 /**
  * zod schema definition for the entity MJ: Tag Synonyms
  */
-export const MJTagSynonymSchema = z.object({
+export const MJTagSynonymSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -44840,6 +50554,7 @@ export const MJTagSynonymSchema = z.object({
         * * Field Name: Tag
         * * Display Name: Tag Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJTagSynonymEntityType = z.infer<typeof MJTagSynonymSchema>;
@@ -44847,7 +50562,8 @@ export type MJTagSynonymEntityType = z.infer<typeof MJTagSynonymSchema>;
 /**
  * zod schema definition for the entity MJ: Tagged Items
  */
-export const MJTaggedItemSchema = z.object({
+export const MJTaggedItemSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -44892,6 +50608,7 @@ export const MJTaggedItemSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJTaggedItemEntityType = z.infer<typeof MJTaggedItemSchema>;
@@ -44899,7 +50616,8 @@ export type MJTaggedItemEntityType = z.infer<typeof MJTaggedItemSchema>;
 /**
  * zod schema definition for the entity MJ: Tags
  */
-export const MJTagSchema = z.object({
+export const MJTagSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -45038,6 +50756,7 @@ export const MJTagSchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJTagEntityType = z.infer<typeof MJTagSchema>;
@@ -45045,7 +50764,8 @@ export type MJTagEntityType = z.infer<typeof MJTagSchema>;
 /**
  * zod schema definition for the entity MJ: Task Dependencies
  */
-export const MJTaskDependencySchema = z.object({
+export const MJTaskDependencySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -45112,6 +50832,7 @@ export const MJTaskDependencySchema = z.object({
         * * Field Name: DependsOnTask
         * * Display Name: Depends On Task Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJTaskDependencyEntityType = z.infer<typeof MJTaskDependencySchema>;
@@ -45119,7 +50840,8 @@ export type MJTaskDependencyEntityType = z.infer<typeof MJTaskDependencySchema>;
 /**
  * zod schema definition for the entity MJ: Task Types
  */
-export const MJTaskTypeSchema = z.object({
+export const MJTaskTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -45145,6 +50867,7 @@ export const MJTaskTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJTaskTypeEntityType = z.infer<typeof MJTaskTypeSchema>;
@@ -45152,7 +50875,8 @@ export type MJTaskTypeEntityType = z.infer<typeof MJTaskTypeSchema>;
 /**
  * zod schema definition for the entity MJ: Tasks
  */
-export const MJTaskSchema = z.object({
+export const MJTaskSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -45406,14 +51130,293 @@ export const MJTaskSchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJTaskEntityType = z.infer<typeof MJTaskSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Telemetry Audit Logs
+ */
+export const MJTelemetryAuditLogSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    OutboundQueueID: z.string().nullable().describe(`
+        * * Field Name: OutboundQueueID
+        * * Display Name: Outbound Queue ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Telemetry Outbound Queues (vwTelemetryOutboundQueues.ID)
+        * * Description: Queued package this attempt delivered.`),
+    SinkKey: z.string().describe(`
+        * * Field Name: SinkKey
+        * * Display Name: Sink Key
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Key of the sink that made the attempt.`),
+    ConsentTier: z.union([z.literal('HealthAndAggregatedUsage'), z.literal('HealthAndMetadataEvents'), z.literal('HealthOnly')]).describe(`
+        * * Field Name: ConsentTier
+        * * Display Name: Consent Tier
+        * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * HealthAndAggregatedUsage
+    *   * HealthAndMetadataEvents
+    *   * HealthOnly
+        * * Description: Consent tier the package was built for.`),
+    PayloadHash: z.string().describe(`
+        * * Field Name: PayloadHash
+        * * Display Name: Payload Hash
+        * * SQL Data Type: nvarchar(64)
+        * * Description: SHA-256 of the sent document, hex.`),
+    ManifestJSON: z.string().describe(`
+        * * Field Name: ManifestJSON
+        * * Display Name: Manifest JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Section names and row counts of the package.`),
+    DispatchedAt: z.date().describe(`
+        * * Field Name: DispatchedAt
+        * * Display Name: Dispatched At
+        * * SQL Data Type: datetimeoffset
+        * * Description: When the attempt was made.`),
+    StatusCode: z.number().describe(`
+        * * Field Name: StatusCode
+        * * Display Name: Status Code
+        * * SQL Data Type: int
+        * * Description: HTTP status code the receiver returned.`),
+    Success: z.boolean().describe(`
+        * * Field Name: Success
+        * * Display Name: Success
+        * * SQL Data Type: bit
+        * * Description: Whether the receiver accepted the package.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+  });
+});
+
+export type MJTelemetryAuditLogEntityType = z.infer<typeof MJTelemetryAuditLogSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Telemetry Configs
+ */
+export const MJTelemetryConfigSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    InstallID: z.string().describe(`
+        * * Field Name: InstallID
+        * * Display Name: Install ID
+        * * SQL Data Type: uniqueidentifier
+        * * Description: Opaque ID of this install, sent in the x-mj-install-id header.`),
+    ConsentTier: z.union([z.literal('HealthAndAggregatedUsage'), z.literal('HealthAndMetadataEvents'), z.literal('HealthOnly'), z.literal('Off')]).describe(`
+        * * Field Name: ConsentTier
+        * * Display Name: Consent Tier
+        * * SQL Data Type: nvarchar(50)
+        * * Default Value: Off
+    * * Value List Type: List
+    * * Possible Values 
+    *   * HealthAndAggregatedUsage
+    *   * HealthAndMetadataEvents
+    *   * HealthOnly
+    *   * Off
+        * * Description: Consent tier an admin selected. Off sends nothing.`),
+    EndpointURL: z.string().describe(`
+        * * Field Name: EndpointURL
+        * * Display Name: Endpoint URL
+        * * SQL Data Type: nvarchar(500)
+        * * Default Value: https://telemetry.memberjunction.org/v1/package
+        * * Description: Address the product sink sends packages to.`),
+    BatchCadenceMinutes: z.number().describe(`
+        * * Field Name: BatchCadenceMinutes
+        * * Display Name: Batch Cadence Minutes
+        * * SQL Data Type: int
+        * * Default Value: 60
+        * * Description: Minutes between sends.`),
+    SigningKeyCredentialID: z.string().nullable().describe(`
+        * * Field Name: SigningKeyCredentialID
+        * * Display Name: Signing Key Credential
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+        * * Description: MJ: Credentials record that holds the HMAC signing key.`),
+    KeyRegisteredAt: z.date().nullable().describe(`
+        * * Field Name: KeyRegisteredAt
+        * * Display Name: Key Registered At
+        * * SQL Data Type: datetimeoffset
+        * * Description: When the receiver accepted the first package with the key.`),
+    ConsentChangedAt: z.date().nullable().describe(`
+        * * Field Name: ConsentChangedAt
+        * * Display Name: Consent Changed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: When and by whom the consent tier was last changed.`),
+    ConsentChangedByUserID: z.string().nullable().describe(`
+        * * Field Name: ConsentChangedByUserID
+        * * Display Name: Consent Changed By User
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: When and by whom the consent tier was last changed.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    SigningKeyCredential: z.string().nullable().describe(`
+        * * Field Name: SigningKeyCredential
+        * * Display Name: Signing Key Credential Details
+        * * SQL Data Type: nvarchar(200)`),
+    ConsentChangedByUser: z.string().nullable().describe(`
+        * * Field Name: ConsentChangedByUser
+        * * Display Name: Consent Changed By User Details
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJTelemetryConfigEntityType = z.infer<typeof MJTelemetryConfigSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Telemetry Outbound Queues
+ */
+export const MJTelemetryOutboundQueueSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    SinkKey: z.string().describe(`
+        * * Field Name: SinkKey
+        * * Display Name: Sink Key
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Key of the sink that sends this package.`),
+    ConsentTier: z.union([z.literal('HealthAndAggregatedUsage'), z.literal('HealthAndMetadataEvents'), z.literal('HealthOnly')]).describe(`
+        * * Field Name: ConsentTier
+        * * Display Name: Consent Tier
+        * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * HealthAndAggregatedUsage
+    *   * HealthAndMetadataEvents
+    *   * HealthOnly
+        * * Description: Consent tier the package was built for.`),
+    PayloadJSON: z.string().describe(`
+        * * Field Name: PayloadJSON
+        * * Display Name: Payload JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: The exact document sent.`),
+    PayloadHash: z.string().describe(`
+        * * Field Name: PayloadHash
+        * * Display Name: Payload Hash
+        * * SQL Data Type: nvarchar(64)
+        * * Description: SHA-256 of PayloadJSON, hex.`),
+    WindowEnd: z.date().describe(`
+        * * Field Name: WindowEnd
+        * * Display Name: Window End
+        * * SQL Data Type: datetimeoffset
+        * * Description: End of the time window the package covers.`),
+    Status: z.union([z.literal('DeadLetter'), z.literal('Delivered'), z.literal('Pending')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Pending
+    * * Value List Type: List
+    * * Possible Values 
+    *   * DeadLetter
+    *   * Delivered
+    *   * Pending
+        * * Description: Delivery state of the package: Pending, Delivered or DeadLetter.`),
+    AttemptCount: z.number().describe(`
+        * * Field Name: AttemptCount
+        * * Display Name: Attempt Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Number of delivery attempts made.`),
+    NextAttemptAt: z.date().describe(`
+        * * Field Name: NextAttemptAt
+        * * Display Name: Next Attempt At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Earliest time of the next delivery attempt.`),
+    DeliveredAt: z.date().nullable().describe(`
+        * * Field Name: DeliveredAt
+        * * Display Name: Delivered At
+        * * SQL Data Type: datetimeoffset
+        * * Description: When the sink accepted the package.`),
+    LastError: z.string().nullable().describe(`
+        * * Field Name: LastError
+        * * Display Name: Last Error
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Error of the last failed delivery attempt.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+  });
+});
+
+export type MJTelemetryOutboundQueueEntityType = z.infer<typeof MJTelemetryOutboundQueueSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Telemetry Watermarks
+ */
+export const MJTelemetryWatermarkSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    SectionKey: z.string().describe(`
+        * * Field Name: SectionKey
+        * * Display Name: Section Key
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Payload section key, or Core for the health and usage sections.`),
+    LastSentThrough: z.date().describe(`
+        * * Field Name: LastSentThrough
+        * * Display Name: Last Sent Through
+        * * SQL Data Type: datetimeoffset
+        * * Description: Rows before this time have been queued.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+  });
+});
+
+export type MJTelemetryWatermarkEntityType = z.infer<typeof MJTelemetryWatermarkSchema>;
+
+/**
  * zod schema definition for the entity MJ: Template Categories
  */
-export const MJTemplateCategorySchema = z.object({
+export const MJTemplateCategorySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -45477,6 +51480,7 @@ export const MJTemplateCategorySchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJTemplateCategoryEntityType = z.infer<typeof MJTemplateCategorySchema>;
@@ -45484,7 +51488,8 @@ export type MJTemplateCategoryEntityType = z.infer<typeof MJTemplateCategorySche
 /**
  * zod schema definition for the entity MJ: Template Content Types
  */
-export const MJTemplateContentTypeSchema = z.object({
+export const MJTemplateContentTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -45526,6 +51531,7 @@ export const MJTemplateContentTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJTemplateContentTypeEntityType = z.infer<typeof MJTemplateContentTypeSchema>;
@@ -45533,7 +51539,8 @@ export type MJTemplateContentTypeEntityType = z.infer<typeof MJTemplateContentTy
 /**
  * zod schema definition for the entity MJ: Template Contents
  */
-export const MJTemplateContentSchema = z.object({
+export const MJTemplateContentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -45583,6 +51590,7 @@ export const MJTemplateContentSchema = z.object({
         * * Field Name: Type
         * * Display Name: Type
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJTemplateContentEntityType = z.infer<typeof MJTemplateContentSchema>;
@@ -45590,7 +51598,8 @@ export type MJTemplateContentEntityType = z.infer<typeof MJTemplateContentSchema
 /**
  * zod schema definition for the entity MJ: Template Params
  */
-export const MJTemplateParamSchema = z.object({
+export const MJTemplateParamSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -45693,6 +51702,7 @@ export const MJTemplateParamSchema = z.object({
         * * Field Name: TemplateContent
         * * Display Name: Template Content Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJTemplateParamEntityType = z.infer<typeof MJTemplateParamSchema>;
@@ -45700,7 +51710,8 @@ export type MJTemplateParamEntityType = z.infer<typeof MJTemplateParamSchema>;
 /**
  * zod schema definition for the entity MJ: Templates
  */
-export const MJTemplateSchema = z.object({
+export const MJTemplateSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -45765,6 +51776,7 @@ export const MJTemplateSchema = z.object({
         * * Field Name: User
         * * Display Name: User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJTemplateEntityType = z.infer<typeof MJTemplateSchema>;
@@ -45772,7 +51784,8 @@ export type MJTemplateEntityType = z.infer<typeof MJTemplateSchema>;
 /**
  * zod schema definition for the entity MJ: Test Rubrics
  */
-export const MJTestRubricSchema = z.object({
+export const MJTestRubricSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -45834,6 +51847,7 @@ export const MJTestRubricSchema = z.object({
         * * Field Name: Type
         * * Display Name: Type
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJTestRubricEntityType = z.infer<typeof MJTestRubricSchema>;
@@ -45841,7 +51855,8 @@ export type MJTestRubricEntityType = z.infer<typeof MJTestRubricSchema>;
 /**
  * zod schema definition for the entity MJ: Test Run Feedbacks
  */
-export const MJTestRunFeedbackSchema = z.object({
+export const MJTestRunFeedbackSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -45903,6 +51918,7 @@ export const MJTestRunFeedbackSchema = z.object({
         * * Field Name: ReviewerUser
         * * Display Name: Reviewer User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJTestRunFeedbackEntityType = z.infer<typeof MJTestRunFeedbackSchema>;
@@ -45910,7 +51926,8 @@ export type MJTestRunFeedbackEntityType = z.infer<typeof MJTestRunFeedbackSchema
 /**
  * zod schema definition for the entity MJ: Test Run Output Types
  */
-export const MJTestRunOutputTypeSchema = z.object({
+export const MJTestRunOutputTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -45936,6 +51953,7 @@ export const MJTestRunOutputTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJTestRunOutputTypeEntityType = z.infer<typeof MJTestRunOutputTypeSchema>;
@@ -45943,7 +51961,8 @@ export type MJTestRunOutputTypeEntityType = z.infer<typeof MJTestRunOutputTypeSc
 /**
  * zod schema definition for the entity MJ: Test Run Outputs
  */
-export const MJTestRunOutputSchema = z.object({
+export const MJTestRunOutputSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -46035,6 +52054,7 @@ export const MJTestRunOutputSchema = z.object({
         * * Field Name: OutputType
         * * Display Name: Output Type Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJTestRunOutputEntityType = z.infer<typeof MJTestRunOutputSchema>;
@@ -46042,7 +52062,8 @@ export type MJTestRunOutputEntityType = z.infer<typeof MJTestRunOutputSchema>;
 /**
  * zod schema definition for the entity MJ: Test Runs
  */
-export const MJTestRunSchema = z.object({
+export const MJTestRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -46233,6 +52254,7 @@ export const MJTestRunSchema = z.object({
         * * Field Name: TargetLogEntity
         * * Display Name: Target Log Entity Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJTestRunEntityType = z.infer<typeof MJTestRunSchema>;
@@ -46240,7 +52262,8 @@ export type MJTestRunEntityType = z.infer<typeof MJTestRunSchema>;
 /**
  * zod schema definition for the entity MJ: Test Suite Runs
  */
-export const MJTestSuiteRunSchema = z.object({
+export const MJTestSuiteRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -46409,6 +52432,7 @@ export const MJTestSuiteRunSchema = z.object({
         * * Field Name: RunByUser
         * * Display Name: Run By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJTestSuiteRunEntityType = z.infer<typeof MJTestSuiteRunSchema>;
@@ -46416,7 +52440,8 @@ export type MJTestSuiteRunEntityType = z.infer<typeof MJTestSuiteRunSchema>;
 /**
  * zod schema definition for the entity MJ: Test Suite Tests
  */
-export const MJTestSuiteTestSchema = z.object({
+export const MJTestSuiteTestSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -46474,6 +52499,7 @@ export const MJTestSuiteTestSchema = z.object({
         * * Field Name: Test
         * * Display Name: Test
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJTestSuiteTestEntityType = z.infer<typeof MJTestSuiteTestSchema>;
@@ -46481,7 +52507,8 @@ export type MJTestSuiteTestEntityType = z.infer<typeof MJTestSuiteTestSchema>;
 /**
  * zod schema definition for the entity MJ: Test Suites
  */
-export const MJTestSuiteSchema = z.object({
+export const MJTestSuiteSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -46578,6 +52605,7 @@ export const MJTestSuiteSchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJTestSuiteEntityType = z.infer<typeof MJTestSuiteSchema>;
@@ -46585,7 +52613,8 @@ export type MJTestSuiteEntityType = z.infer<typeof MJTestSuiteSchema>;
 /**
  * zod schema definition for the entity MJ: Test Types
  */
-export const MJTestTypeSchema = z.object({
+export const MJTestTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -46632,6 +52661,7 @@ export const MJTestTypeSchema = z.object({
         * * Display Name: Variables Schema
         * * SQL Data Type: nvarchar(MAX)
         * * Description: JSON schema defining the variables available for tests of this type. Contains schemaVersion and array of variable definitions with name, displayName, description, dataType, valueSource, possibleValues, defaultValue, and required fields.`),
+  });
 });
 
 export type MJTestTypeEntityType = z.infer<typeof MJTestTypeSchema>;
@@ -46639,7 +52669,8 @@ export type MJTestTypeEntityType = z.infer<typeof MJTestTypeSchema>;
 /**
  * zod schema definition for the entity MJ: Tests
  */
-export const MJTestSchema = z.object({
+export const MJTestSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -46748,6 +52779,7 @@ export const MJTestSchema = z.object({
         * * Field Name: Rubric
         * * Display Name: Rubric
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJTestEntityType = z.infer<typeof MJTestSchema>;
@@ -46755,7 +52787,8 @@ export type MJTestEntityType = z.infer<typeof MJTestSchema>;
 /**
  * zod schema definition for the entity MJ: Themes
  */
-export const MJThemeSchema = z.object({
+export const MJThemeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -46843,6 +52876,17 @@ export const MJThemeSchema = z.object({
         * * Display Name: Login Screen Draft
         * * SQL Data Type: nvarchar(MAX)
         * * Description: The sign-in page design being edited in Login Studio, as JSON in the same shape as LoginScreen. Never served publicly; publishing copies it to LoginScreen. NULL means no draft.`),
+    BrandKitID: z.string().nullable().describe(`
+        * * Field Name: BrandKitID
+        * * Display Name: Brand Kit ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Brand Kits (vwBrandKits.ID)
+        * * Description: Optional Brand Kit from which this Theme's palette, typography, and logo marks can be imported or synced.`),
+    BrandKit: z.string().nullable().describe(`
+        * * Field Name: BrandKit
+        * * Display Name: Brand Kit
+        * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJThemeEntityType = z.infer<typeof MJThemeSchema>;
@@ -46850,7 +52894,8 @@ export type MJThemeEntityType = z.infer<typeof MJThemeSchema>;
 /**
  * zod schema definition for the entity MJ: Transcript Segments
  */
-export const MJTranscriptSegmentSchema = z.object({
+export const MJTranscriptSegmentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -46966,6 +53011,7 @@ export const MJTranscriptSegmentSchema = z.object({
         * * Field Name: SpeakerEntity
         * * Display Name: Speaker Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJTranscriptSegmentEntityType = z.infer<typeof MJTranscriptSegmentSchema>;
@@ -46973,7 +53019,8 @@ export type MJTranscriptSegmentEntityType = z.infer<typeof MJTranscriptSegmentSc
 /**
  * zod schema definition for the entity MJ: Transcription Runs
  */
-export const MJTranscriptionRunSchema = z.object({
+export const MJTranscriptionRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -47107,6 +53154,7 @@ export const MJTranscriptionRunSchema = z.object({
         * * Field Name: AIPromptRun
         * * Display Name: AI Prompt Run
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJTranscriptionRunEntityType = z.infer<typeof MJTranscriptionRunSchema>;
@@ -47114,7 +53162,8 @@ export type MJTranscriptionRunEntityType = z.infer<typeof MJTranscriptionRunSche
 /**
  * zod schema definition for the entity MJ: Transcripts
  */
-export const MJTranscriptSchema = z.object({
+export const MJTranscriptSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -47226,6 +53275,17 @@ export const MJTranscriptSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    MeetingProviderID: z.string().nullable().describe(`
+        * * Field Name: MeetingProviderID
+        * * Display Name: Meeting Provider ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Meeting Providers (vwMeetingProviders.ID)
+        * * Description: Optional MeetingProvider that produced this transcript (NULL for local notetaker captures and attached files).`),
+    ExternalTranscriptKey: z.string().nullable().describe(`
+        * * Field Name: ExternalTranscriptKey
+        * * Display Name: External Transcript Key
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Server-set provider-unique key identifying the external transcript (unique with MeetingProviderID when both are set for idempotent retrieval).`),
     OwnerUser: z.string().nullable().describe(`
         * * Field Name: OwnerUser
         * * Display Name: Owner User
@@ -47234,6 +53294,11 @@ export const MJTranscriptSchema = z.object({
         * * Field Name: HostEntity
         * * Display Name: Host Entity
         * * SQL Data Type: nvarchar(255)`),
+    MeetingProvider: z.string().nullable().describe(`
+        * * Field Name: MeetingProvider
+        * * Display Name: Meeting Provider
+        * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJTranscriptEntityType = z.infer<typeof MJTranscriptSchema>;
@@ -47241,7 +53306,8 @@ export type MJTranscriptEntityType = z.infer<typeof MJTranscriptSchema>;
 /**
  * zod schema definition for the entity MJ: User Application Entities
  */
-export const MJUserApplicationEntitySchema = z.object({
+export const MJUserApplicationEntitySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * SQL Data Type: uniqueidentifier
@@ -47283,6 +53349,7 @@ export const MJUserApplicationEntitySchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJUserApplicationEntityEntityType = z.infer<typeof MJUserApplicationEntitySchema>;
@@ -47290,7 +53357,8 @@ export type MJUserApplicationEntityEntityType = z.infer<typeof MJUserApplication
 /**
  * zod schema definition for the entity MJ: User Applications
  */
-export const MJUserApplicationSchema = z.object({
+export const MJUserApplicationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * SQL Data Type: uniqueidentifier
@@ -47334,14 +53402,374 @@ export const MJUserApplicationSchema = z.object({
         * * Field Name: Application
         * * Display Name: Application
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJUserApplicationEntityType = z.infer<typeof MJUserApplicationSchema>;
 
 /**
+ * zod schema definition for the entity MJ: User Connected Account Bindings
+ */
+export const MJUserConnectedAccountBindingSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    UserConnectedAccountID: z.string().describe(`
+        * * Field Name: UserConnectedAccountID
+        * * Display Name: User Connected Account ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: User Connected Accounts (vwUserConnectedAccounts.ID)
+        * * Description: Connected account being bound (ON DELETE CASCADE when the connected account is deleted).`),
+    UserID: z.string().describe(`
+        * * Field Name: UserID
+        * * Display Name: User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Denormalized owner UserID matching the parent UserConnectedAccount for owner-only Native DB RLS.`),
+    TargetEntityID: z.string().describe(`
+        * * Field Name: TargetEntityID
+        * * Display Name: Target Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Polymorphic target entity ID (for example MJ: AI Agents or MJ: Applications) that this binding applies to.`),
+    TargetRecordID: z.string().describe(`
+        * * Field Name: TargetRecordID
+        * * Display Name: Target Record ID
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Primary key of the target record in TargetEntityID granted access to the connected account.`),
+    IsEnabled: z.boolean().describe(`
+        * * Field Name: IsEnabled
+        * * Display Name: Is Enabled
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this binding is currently active and permits the target record to use the connected account.`),
+    AllowedScopesJSON: z.string().nullable().describe(`
+        * * Field Name: AllowedScopesJSON
+        * * Display Name: Allowed Scopes JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional JSON array of scope strings narrowing the granted scopes that the target record may exercise on this connected account.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    User: z.string().nullable().describe(`
+        * * Field Name: User
+        * * Display Name: User
+        * * SQL Data Type: nvarchar(100)`),
+    TargetEntity: z.string().nullable().describe(`
+        * * Field Name: TargetEntity
+        * * Display Name: Target Entity
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJUserConnectedAccountBindingEntityType = z.infer<typeof MJUserConnectedAccountBindingSchema>;
+
+/**
+ * zod schema definition for the entity MJ: User Connected Account Tokens
+ */
+export const MJUserConnectedAccountTokenSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    UserConnectedAccountID: z.string().describe(`
+        * * Field Name: UserConnectedAccountID
+        * * Display Name: User Connected Account ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: User Connected Accounts (vwUserConnectedAccounts.ID)
+        * * Description: 1:1 parent UserConnectedAccount record (ON DELETE CASCADE).`),
+    EncryptedTokenJSON: z.string().describe(`
+        * * Field Name: EncryptedTokenJSON
+        * * Display Name: Encrypted Token JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Encrypted JSON payload holding OAuth access/refresh tokens via MJ Base Encryption Key. Never exposed to API clients or any non-System role.`),
+    TokenType: z.string().describe(`
+        * * Field Name: TokenType
+        * * Display Name: Token Type
+        * * SQL Data Type: nvarchar(50)
+        * * Default Value: Bearer
+        * * Description: OAuth token type (for example Bearer).`),
+    RefreshCount: z.number().describe(`
+        * * Field Name: RefreshCount
+        * * Display Name: Refresh Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Total number of times the token has been refreshed.`),
+    LastRefreshedAt: z.date().nullable().describe(`
+        * * Field Name: LastRefreshedAt
+        * * Display Name: Last Refreshed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the token payload was last refreshed.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+  });
+});
+
+export type MJUserConnectedAccountTokenEntityType = z.infer<typeof MJUserConnectedAccountTokenSchema>;
+
+/**
+ * zod schema definition for the entity MJ: User Connected Account Types
+ */
+export const MJUserConnectedAccountTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Human-readable display name of the connected account type (for example Microsoft 365, Google, Slack, Zoom).`),
+    Code: z.string().describe(`
+        * * Field Name: Code
+        * * Display Name: Code
+        * * SQL Data Type: nvarchar(50)
+        * * Description: Unique URL-safe code used in OAuth routes and lookups (for example microsoft365, google, slack, zoom).`),
+    Category: z.union([z.literal('CRM'), z.literal('Communication'), z.literal('Developer Tools'), z.literal('Meetings'), z.literal('Other'), z.literal('Productivity'), z.literal('Project Management')]).describe(`
+        * * Field Name: Category
+        * * Display Name: Category
+        * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * CRM
+    *   * Communication
+    *   * Developer Tools
+    *   * Meetings
+    *   * Other
+    *   * Productivity
+    *   * Project Management
+        * * Description: Logical grouping category shown in the Connected Accounts UI (Productivity, Communication, Meetings, CRM, Developer Tools, Project Management, or Other).`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Plain-English description of what connecting this account type enables for the user.`),
+    IconClass: z.string().nullable().describe(`
+        * * Field Name: IconClass
+        * * Display Name: Icon Class
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Font Awesome icon class displayed on connected account cards.`),
+    LogoURL: z.string().nullable().describe(`
+        * * Field Name: LogoURL
+        * * Display Name: Logo URL
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Optional brand logo image URL for this connected account type.`),
+    AuthFlow: z.union([z.literal('API Key'), z.literal('OAuth2'), z.literal('OAuth2 PKCE'), z.literal('Personal Access Token')]).describe(`
+        * * Field Name: AuthFlow
+        * * Display Name: Auth Flow
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: OAuth2 PKCE
+    * * Value List Type: List
+    * * Possible Values 
+    *   * API Key
+    *   * OAuth2
+    *   * OAuth2 PKCE
+    *   * Personal Access Token
+        * * Description: Authentication mechanism used when a user connects an account of this type (OAuth2 PKCE, OAuth2, API Key, or Personal Access Token).`),
+    OAuthConfigJSON: z.string().nullable().describe(`
+        * * Field Name: OAuthConfigJSON
+        * * Display Name: O Auth Config JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON configuration defining OAuth endpoints, default scopes, extra authorize parameters, token auth method, and profile field mappings.`),
+    FieldSchemaJSON: z.string().nullable().describe(`
+        * * Field Name: FieldSchemaJSON
+        * * Display Name: Field Schema JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON field schema describing user-supplied secret/identity form inputs for API Key and Personal Access Token account types.`),
+    OrgAppCredentialID: z.string().nullable().describe(`
+        * * Field Name: OrgAppCredentialID
+        * * Display Name: Org App Credential ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+        * * Description: Optional MJ: Credentials record supplying the organization-level OAuth client ID, client secret, and tenant ID for this account type.`),
+    DriverClass: z.string().nullable().describe(`
+        * * Field Name: DriverClass
+        * * Display Name: Driver Class
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional ClassFactory driver key for custom connection verification or token refresh logic.`),
+    IsEnabledForOrg: z.boolean().describe(`
+        * * Field Name: IsEnabledForOrg
+        * * Display Name: Is Enabled For Org
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Administrator toggle controlling whether users in this organization may connect accounts of this type (defaults to 0 / disabled).`),
+    AllowMultiplePerUser: z.boolean().describe(`
+        * * Field Name: AllowMultiplePerUser
+        * * Display Name: Allow Multiple Per User
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether a single user may connect multiple distinct external accounts of this type simultaneously.`),
+    Status: z.union([z.literal('Active'), z.literal('Deprecated'), z.literal('Disabled')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Deprecated
+    *   * Disabled
+        * * Description: Lifecycle status of this connected account type (Active, Deprecated, or Disabled).`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    OrgAppCredential: z.string().nullable().describe(`
+        * * Field Name: OrgAppCredential
+        * * Display Name: Org App Credential
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJUserConnectedAccountTypeEntityType = z.infer<typeof MJUserConnectedAccountTypeSchema>;
+
+/**
+ * zod schema definition for the entity MJ: User Connected Accounts
+ */
+export const MJUserConnectedAccountSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    UserID: z.string().describe(`
+        * * Field Name: UserID
+        * * Display Name: User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: MemberJunction user who owns this connected account.`),
+    ExternalAccountID: z.string().nullable().describe(`
+        * * Field Name: ExternalAccountID
+        * * Display Name: External Account ID
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Provider-assigned account or subject identifier.`),
+    ExternalEmail: z.string().nullable().describe(`
+        * * Field Name: ExternalEmail
+        * * Display Name: External Email
+        * * SQL Data Type: nvarchar(320)
+        * * Description: Email address associated with the connected external account.`),
+    DisplayName: z.string().nullable().describe(`
+        * * Field Name: DisplayName
+        * * Display Name: Display Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Human-readable label for the connected external account.`),
+    TenantID: z.string().nullable().describe(`
+        * * Field Name: TenantID
+        * * Display Name: Tenant ID
+        * * SQL Data Type: nvarchar(255)
+        * * Description: External workspace, organization, or tenant identifier (for example Azure AD tenant ID or Slack workspace ID).`),
+    GrantedScopes: z.string().nullable().describe(`
+        * * Field Name: GrantedScopes
+        * * Display Name: Granted Scopes
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Space-delimited or JSON list of OAuth scopes granted by the user.`),
+    Status: z.union([z.literal('Connected'), z.literal('Disconnected'), z.literal('Error'), z.literal('Expired'), z.literal('Revoked')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Connected
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Connected
+    *   * Disconnected
+    *   * Error
+    *   * Expired
+    *   * Revoked
+        * * Description: Current connection lifecycle status (Connected, Expired, Revoked, Error, or Disconnected).`),
+    ConnectedAt: z.date().describe(`
+        * * Field Name: ConnectedAt
+        * * Display Name: Connected At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: sysdatetimeoffset()
+        * * Description: Timestamp when the user completed connecting this account.`),
+    LastRefreshedAt: z.date().nullable().describe(`
+        * * Field Name: LastRefreshedAt
+        * * Display Name: Last Refreshed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp of the most recent OAuth token refresh.`),
+    ExpiresAt: z.date().nullable().describe(`
+        * * Field Name: ExpiresAt
+        * * Display Name: Expires At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Access token expiration timestamp.`),
+    LastError: z.string().nullable().describe(`
+        * * Field Name: LastError
+        * * Display Name: Last Error
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Last non-secret error message recorded during token refresh or verification.`),
+    DisconnectedAt: z.date().nullable().describe(`
+        * * Field Name: DisconnectedAt
+        * * Display Name: Disconnected At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the user disconnected this account.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    TypeID: z.string().describe(`
+        * * Field Name: TypeID
+        * * Display Name: Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: User Connected Account Types (vwUserConnectedAccountTypes.ID)
+        * * Description: Connected account type defining the external service and authentication flow for this connection.`),
+    Label: z.string().nullable().describe(`
+        * * Field Name: Label
+        * * Display Name: Label
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional user-friendly label distinguishing multiple connected accounts of the same type (for example Work Gmail vs Personal Gmail).`),
+    User: z.string().nullable().describe(`
+        * * Field Name: User
+        * * Display Name: User
+        * * SQL Data Type: nvarchar(100)`),
+    Type: z.string().nullable().describe(`
+        * * Field Name: Type
+        * * Display Name: Type
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJUserConnectedAccountEntityType = z.infer<typeof MJUserConnectedAccountSchema>;
+
+/**
  * zod schema definition for the entity MJ: User External Identities
  */
-export const MJUserExternalIdentitySchema = z.object({
+export const MJUserExternalIdentitySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -47387,6 +53815,7 @@ export const MJUserExternalIdentitySchema = z.object({
         * * Field Name: User
         * * Display Name: User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJUserExternalIdentityEntityType = z.infer<typeof MJUserExternalIdentitySchema>;
@@ -47394,7 +53823,8 @@ export type MJUserExternalIdentityEntityType = z.infer<typeof MJUserExternalIden
 /**
  * zod schema definition for the entity MJ: User Favorites
  */
-export const MJUserFavoriteSchema = z.object({
+export const MJUserFavoriteSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * SQL Data Type: uniqueidentifier
@@ -47435,6 +53865,7 @@ export const MJUserFavoriteSchema = z.object({
         * * Field Name: EntityBaseView
         * * Display Name: Entity Base View
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJUserFavoriteEntityType = z.infer<typeof MJUserFavoriteSchema>;
@@ -47442,7 +53873,8 @@ export type MJUserFavoriteEntityType = z.infer<typeof MJUserFavoriteSchema>;
 /**
  * zod schema definition for the entity MJ: User Notification Preferences
  */
-export const MJUserNotificationPreferenceSchema = z.object({
+export const MJUserNotificationPreferenceSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -47488,6 +53920,11 @@ export const MJUserNotificationPreferenceSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    MessagingEnabled: z.boolean().nullable().describe(`
+        * * Field Name: MessagingEnabled
+        * * Display Name: Messaging Enabled
+        * * SQL Data Type: bit
+        * * Description: User preference for chat app direct messages (Messaging channel) (NULL = use default).`),
     User: z.string().nullable().describe(`
         * * Field Name: User
         * * Display Name: User Name
@@ -47496,6 +53933,7 @@ export const MJUserNotificationPreferenceSchema = z.object({
         * * Field Name: NotificationType
         * * Display Name: Notification Type Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJUserNotificationPreferenceEntityType = z.infer<typeof MJUserNotificationPreferenceSchema>;
@@ -47503,7 +53941,8 @@ export type MJUserNotificationPreferenceEntityType = z.infer<typeof MJUserNotifi
 /**
  * zod schema definition for the entity MJ: User Notification Types
  */
-export const MJUserNotificationTypeSchema = z.object({
+export const MJUserNotificationTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -47579,6 +54018,12 @@ export const MJUserNotificationTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    DefaultMessaging: z.boolean().describe(`
+        * * Field Name: DefaultMessaging
+        * * Display Name: Default Messaging
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether chat app direct messages (Messaging channel, such as Microsoft Teams or Slack) are enabled by default for this type.`),
     EmailTemplate: z.string().nullable().describe(`
         * * Field Name: EmailTemplate
         * * Display Name: Email Template Name
@@ -47587,6 +54032,7 @@ export const MJUserNotificationTypeSchema = z.object({
         * * Field Name: SMSTemplate
         * * Display Name: SMS Template Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJUserNotificationTypeEntityType = z.infer<typeof MJUserNotificationTypeSchema>;
@@ -47594,7 +54040,8 @@ export type MJUserNotificationTypeEntityType = z.infer<typeof MJUserNotification
 /**
  * zod schema definition for the entity MJ: User Notifications
  */
-export const MJUserNotificationSchema = z.object({
+export const MJUserNotificationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -47669,6 +54116,7 @@ export const MJUserNotificationSchema = z.object({
         * * Field Name: NotificationType
         * * Display Name: Notification Type
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJUserNotificationEntityType = z.infer<typeof MJUserNotificationSchema>;
@@ -47676,7 +54124,8 @@ export type MJUserNotificationEntityType = z.infer<typeof MJUserNotificationSche
 /**
  * zod schema definition for the entity MJ: User Record Logs
  */
-export const MJUserRecordLogSchema = z.object({
+export const MJUserRecordLogSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -47749,6 +54198,7 @@ export const MJUserRecordLogSchema = z.object({
         * * Field Name: UserSupervisorEmail
         * * Display Name: Supervisor Email
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJUserRecordLogEntityType = z.infer<typeof MJUserRecordLogSchema>;
@@ -47756,7 +54206,8 @@ export type MJUserRecordLogEntityType = z.infer<typeof MJUserRecordLogSchema>;
 /**
  * zod schema definition for the entity MJ: User Roles
  */
-export const MJUserRoleSchema = z.object({
+export const MJUserRoleSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -47790,6 +54241,7 @@ export const MJUserRoleSchema = z.object({
         * * Field Name: Role
         * * Display Name: Role
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJUserRoleEntityType = z.infer<typeof MJUserRoleSchema>;
@@ -47797,7 +54249,8 @@ export type MJUserRoleEntityType = z.infer<typeof MJUserRoleSchema>;
 /**
  * zod schema definition for the entity MJ: User Routine Recipients
  */
-export const MJUserRoutineRecipientSchema = z.object({
+export const MJUserRoutineRecipientSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -47854,6 +54307,7 @@ export const MJUserRoutineRecipientSchema = z.object({
         * * Field Name: User
         * * Display Name: User Name
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJUserRoutineRecipientEntityType = z.infer<typeof MJUserRoutineRecipientSchema>;
@@ -47861,7 +54315,8 @@ export type MJUserRoutineRecipientEntityType = z.infer<typeof MJUserRoutineRecip
 /**
  * zod schema definition for the entity MJ: User Routine Runs
  */
-export const MJUserRoutineRunSchema = z.object({
+export const MJUserRoutineRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -47961,6 +54416,7 @@ export const MJUserRoutineRunSchema = z.object({
         * * Field Name: ActionExecutionLog
         * * Display Name: Action Execution Log Reference
         * * SQL Data Type: nvarchar(425)`),
+  });
 });
 
 export type MJUserRoutineRunEntityType = z.infer<typeof MJUserRoutineRunSchema>;
@@ -47968,7 +54424,8 @@ export type MJUserRoutineRunEntityType = z.infer<typeof MJUserRoutineRunSchema>;
 /**
  * zod schema definition for the entity MJ: User Routines
  */
-export const MJUserRoutineSchema = z.object({
+export const MJUserRoutineSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -48189,6 +54646,7 @@ export const MJUserRoutineSchema = z.object({
         * * Field Name: AgentConfiguration
         * * Display Name: Agent Configuration
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJUserRoutineEntityType = z.infer<typeof MJUserRoutineSchema>;
@@ -48196,7 +54654,8 @@ export type MJUserRoutineEntityType = z.infer<typeof MJUserRoutineSchema>;
 /**
  * zod schema definition for the entity MJ: User Settings
  */
-export const MJUserSettingSchema = z.object({
+export const MJUserSettingSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -48232,6 +54691,7 @@ export const MJUserSettingSchema = z.object({
         * * Field Name: User
         * * Display Name: User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJUserSettingEntityType = z.infer<typeof MJUserSettingSchema>;
@@ -48239,7 +54699,8 @@ export type MJUserSettingEntityType = z.infer<typeof MJUserSettingSchema>;
 /**
  * zod schema definition for the entity MJ: User View Categories
  */
-export const MJUserViewCategorySchema = z.object({
+export const MJUserViewCategorySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -48310,6 +54771,7 @@ export const MJUserViewCategorySchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJUserViewCategoryEntityType = z.infer<typeof MJUserViewCategorySchema>;
@@ -48317,7 +54779,8 @@ export type MJUserViewCategoryEntityType = z.infer<typeof MJUserViewCategorySche
 /**
  * zod schema definition for the entity MJ: User View Run Details
  */
-export const MJUserViewRunDetailSchema = z.object({
+export const MJUserViewRunDetailSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -48355,6 +54818,7 @@ export const MJUserViewRunDetailSchema = z.object({
         * * Field Name: EntityID
         * * Display Name: Entity
         * * SQL Data Type: uniqueidentifier`),
+  });
 });
 
 export type MJUserViewRunDetailEntityType = z.infer<typeof MJUserViewRunDetailSchema>;
@@ -48362,7 +54826,8 @@ export type MJUserViewRunDetailEntityType = z.infer<typeof MJUserViewRunDetailSc
 /**
  * zod schema definition for the entity MJ: User View Runs
  */
-export const MJUserViewRunSchema = z.object({
+export const MJUserViewRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -48401,6 +54866,7 @@ export const MJUserViewRunSchema = z.object({
         * * Field Name: RunByUser
         * * Display Name: Run By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJUserViewRunEntityType = z.infer<typeof MJUserViewRunSchema>;
@@ -48408,7 +54874,8 @@ export type MJUserViewRunEntityType = z.infer<typeof MJUserViewRunSchema>;
 /**
  * zod schema definition for the entity MJ: User Views
  */
-export const MJUserViewSchema = z.object({
+export const MJUserViewSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -48605,14 +55072,147 @@ export const MJUserViewSchema = z.object({
         * * Field Name: EntityBaseView
         * * Display Name: Entity Base View
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJUserViewEntityType = z.infer<typeof MJUserViewSchema>;
 
 /**
+ * zod schema definition for the entity MJ: User Work Surface Preferences
+ */
+export const MJUserWorkSurfacePreferenceSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    UserID: z.string().describe(`
+        * * Field Name: UserID
+        * * Display Name: User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Owning MemberJunction user (immutable after creation).`),
+    WorkSurfaceTypeID: z.string().describe(`
+        * * Field Name: WorkSurfaceTypeID
+        * * Display Name: Work Surface Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Work Surface Types (vwWorkSurfaceTypes.ID)
+        * * Description: Work surface type configured by this preference row (immutable after creation).`),
+    UserConnectedAccountID: z.string().nullable().describe(`
+        * * Field Name: UserConnectedAccountID
+        * * Display Name: User Connected Account ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: User Connected Accounts (vwUserConnectedAccounts.ID)
+        * * Description: Optional UserConnectedAccount owned by UserID backing this surface.`),
+    IsEnabled: z.boolean().describe(`
+        * * Field Name: IsEnabled
+        * * Display Name: Is Enabled
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether the user has opted in to background following on this surface (always starts 0 / off). Turning off deletes subscriptions and recorded activity rows.`),
+    IncludeDirectMessages: z.boolean().describe(`
+        * * Field Name: IncludeDirectMessages
+        * * Display Name: Include Direct Messages
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Separate opt-in toggle for direct messages on chat surfaces (always starts 0 / off).`),
+    SelectedChannelsJSON: z.string().nullable().describe(`
+        * * Field Name: SelectedChannelsJSON
+        * * Display Name: Selected Channels JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of user-selected channels ({id, name}) for chat surfaces.`),
+    ExclusionsJSON: z.string().nullable().describe(`
+        * * Field Name: ExclusionsJSON
+        * * Display Name: Exclusions JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON exclusion rules (senders, domains, channels, folders, labels, sensitivityLabels, excludePrivateEvents) honored strictly before any WorkActivity row is written.`),
+    DailyCostCapUSD: z.number().describe(`
+        * * Field Name: DailyCostCapUSD
+        * * Display Name: Daily Cost Cap USD
+        * * SQL Data Type: decimal(10, 4)
+        * * Default Value: 1.0000
+        * * Description: Per-user daily USD spend ceiling for background summarization and attention passes on this surface.`),
+    DailySpendUSD: z.number().describe(`
+        * * Field Name: DailySpendUSD
+        * * Display Name: Daily Spend USD
+        * * SQL Data Type: decimal(10, 4)
+        * * Default Value: 0.0000
+        * * Description: Server-managed USD spend accumulated on DailySpendDate.`),
+    DailySpendDate: z.date().nullable().describe(`
+        * * Field Name: DailySpendDate
+        * * Display Name: Daily Spend Date
+        * * SQL Data Type: date
+        * * Description: Server-managed UTC calendar date corresponding to DailySpendUSD.`),
+    SyncCursor: z.string().nullable().describe(`
+        * * Field Name: SyncCursor
+        * * Display Name: Sync Cursor
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Server-managed delta token, history ID, or timestamp cursor for incremental change sync.`),
+    SubscriptionID: z.string().nullable().describe(`
+        * * Field Name: SubscriptionID
+        * * Display Name: Subscription ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Communication Subscriptions (vwCommunicationSubscriptions.ID)
+        * * Description: Server-managed CommunicationSubscription record for push change notifications.`),
+    LastSyncedAt: z.date().nullable().describe(`
+        * * Field Name: LastSyncedAt
+        * * Display Name: Last Synced At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Server-managed timestamp of the most recent completed sync pass.`),
+    LastError: z.string().nullable().describe(`
+        * * Field Name: LastError
+        * * Display Name: Last Error
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Server-managed non-secret error message from the most recent failed sync attempt.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    AdminOptedInByUserID: z.string().nullable().describe(`
+        * * Field Name: AdminOptedInByUserID
+        * * Display Name: Admin Opted In By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Server-managed FK to the organization administrator (User.Type = Owner) who enabled this work surface for the user during an enterprise rollout (R1); NULL when self-enabled or disabled.`),
+    AdminOptedInAt: z.date().nullable().describe(`
+        * * Field Name: AdminOptedInAt
+        * * Display Name: Admin Opted In At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Server-managed UTC timestamp when an organization administrator enabled this work surface for the user (R1); displayed in the user-facing notice.`),
+    UserOptedOutAt: z.date().nullable().describe(`
+        * * Field Name: UserOptedOutAt
+        * * Display Name: User Opted Out At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Server-managed UTC timestamp stamped when the owning user explicitly switches this work surface off (R1 sticky opt-out). While non-NULL, administrators cannot re-enable this surface; cleared only when the user re-enables it themselves.`),
+    User: z.string().nullable().describe(`
+        * * Field Name: User
+        * * Display Name: User
+        * * SQL Data Type: nvarchar(100)`),
+    WorkSurfaceType: z.string().nullable().describe(`
+        * * Field Name: WorkSurfaceType
+        * * Display Name: Work Surface Type
+        * * SQL Data Type: nvarchar(100)`),
+    AdminOptedInByUser: z.string().nullable().describe(`
+        * * Field Name: AdminOptedInByUser
+        * * Display Name: Admin Opted In By User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJUserWorkSurfacePreferenceEntityType = z.infer<typeof MJUserWorkSurfacePreferenceSchema>;
+
+/**
  * zod schema definition for the entity MJ: Users
  */
-export const MJUserSchema = z.object({
+export const MJUserSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * SQL Data Type: uniqueidentifier
@@ -48724,6 +55324,7 @@ export const MJUserSchema = z.object({
         * * Field Name: EmployeeSupervisorEmail
         * * Display Name: Employee Supervisor Email
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJUserEntityType = z.infer<typeof MJUserSchema>;
@@ -48731,7 +55332,8 @@ export type MJUserEntityType = z.infer<typeof MJUserSchema>;
 /**
  * zod schema definition for the entity MJ: Vector Databases
  */
-export const MJVectorDatabaseSchema = z.object({
+export const MJVectorDatabaseSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -48780,6 +55382,7 @@ export const MJVectorDatabaseSchema = z.object({
         * * Field Name: Credential
         * * Display Name: Credential Name
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJVectorDatabaseEntityType = z.infer<typeof MJVectorDatabaseSchema>;
@@ -48787,7 +55390,8 @@ export type MJVectorDatabaseEntityType = z.infer<typeof MJVectorDatabaseSchema>;
 /**
  * zod schema definition for the entity MJ: Vector Indexes
  */
-export const MJVectorIndexSchema = z.object({
+export const MJVectorIndexSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -48849,6 +55453,7 @@ export const MJVectorIndexSchema = z.object({
         * * Field Name: EmbeddingModel
         * * Display Name: Embedding Model Name
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJVectorIndexEntityType = z.infer<typeof MJVectorIndexSchema>;
@@ -48856,7 +55461,8 @@ export type MJVectorIndexEntityType = z.infer<typeof MJVectorIndexSchema>;
 /**
  * zod schema definition for the entity MJ: Version Installations
  */
-export const MJVersionInstallationSchema = z.object({
+export const MJVersionInstallationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -48928,6 +55534,7 @@ export const MJVersionInstallationSchema = z.object({
         * * Field Name: CompleteVersion
         * * Display Name: Complete Version
         * * SQL Data Type: nvarchar(302)`),
+  });
 });
 
 export type MJVersionInstallationEntityType = z.infer<typeof MJVersionInstallationSchema>;
@@ -48935,7 +55542,8 @@ export type MJVersionInstallationEntityType = z.infer<typeof MJVersionInstallati
 /**
  * zod schema definition for the entity MJ: Version Label Items
  */
-export const MJVersionLabelItemSchema = z.object({
+export const MJVersionLabelItemSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -48986,6 +55594,7 @@ export const MJVersionLabelItemSchema = z.object({
         * * Field Name: Entity
         * * Display Name: Entity
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJVersionLabelItemEntityType = z.infer<typeof MJVersionLabelItemSchema>;
@@ -48993,7 +55602,8 @@ export type MJVersionLabelItemEntityType = z.infer<typeof MJVersionLabelItemSche
 /**
  * zod schema definition for the entity MJ: Version Label Restores
  */
-export const MJVersionLabelRestoreSchema = z.object({
+export const MJVersionLabelRestoreSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -49086,6 +55696,7 @@ export const MJVersionLabelRestoreSchema = z.object({
         * * Field Name: PreRestoreLabel
         * * Display Name: Pre-Restore Label
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJVersionLabelRestoreEntityType = z.infer<typeof MJVersionLabelRestoreSchema>;
@@ -49093,7 +55704,8 @@ export type MJVersionLabelRestoreEntityType = z.infer<typeof MJVersionLabelResto
 /**
  * zod schema definition for the entity MJ: Version Labels
  */
-export const MJVersionLabelSchema = z.object({
+export const MJVersionLabelSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -49213,6 +55825,7 @@ export const MJVersionLabelSchema = z.object({
         * * Field Name: ParentIDChildCount
         * * Display Name: Parent ID Child Count
         * * SQL Data Type: int`),
+  });
 });
 
 export type MJVersionLabelEntityType = z.infer<typeof MJVersionLabelSchema>;
@@ -49220,7 +55833,8 @@ export type MJVersionLabelEntityType = z.infer<typeof MJVersionLabelSchema>;
 /**
  * zod schema definition for the entity MJ: Video Archetypes
  */
-export const MJVideoArchetypeSchema = z.object({
+export const MJVideoArchetypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -49328,6 +55942,7 @@ export const MJVideoArchetypeSchema = z.object({
         * * Field Name: Company
         * * Display Name: Company
         * * SQL Data Type: nvarchar(50)`),
+  });
 });
 
 export type MJVideoArchetypeEntityType = z.infer<typeof MJVideoArchetypeSchema>;
@@ -49335,7 +55950,8 @@ export type MJVideoArchetypeEntityType = z.infer<typeof MJVideoArchetypeSchema>;
 /**
  * zod schema definition for the entity MJ: View Types
  */
-export const MJViewTypeSchema = z.object({
+export const MJViewTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -49399,14 +56015,167 @@ export const MJViewTypeSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJViewTypeEntity_ViewTypeConfiguration
+        * * Description: Optional JSON configuration (ViewTypeConfiguration) declaring property sheet mode (unified or custom), ordered property sheet tabs (standard keys or pluggable DriverClass tabs), default tab, type-settings label/icon, and capability flags (RequiresVisibleColumns, SupportsSorting, SupportsAggregates, SupportsDrillDown).`),
+  });
 });
 
 export type MJViewTypeEntityType = z.infer<typeof MJViewTypeSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Visitors
+ */
+export const MJVisitorSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    VisitorKeyHash: z.string().describe(`
+        * * Field Name: VisitorKeyHash
+        * * Display Name: Visitor Key Hash
+        * * SQL Data Type: nvarchar(64)
+        * * Description: SHA-256 hex digest of the opaque client-side mj_vid visitor cookie token. Raw secrets are never stored in the database.`),
+    MergedIntoVisitorID: z.string().nullable().describe(`
+        * * Field Name: MergedIntoVisitorID
+        * * Display Name: Merged Into Visitor ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Visitors (vwVisitors.ID)
+        * * Description: Canonical Visitor ID this record was merged into when consolidating multiple anonymous sessions or devices.`),
+    PrincipalEntityID: z.string().nullable().describe(`
+        * * Field Name: PrincipalEntityID
+        * * Display Name: Principal Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Entity of the resolved known principal (for example MJ: Users or a CRM person entity). Paired with PrincipalRecordID.`),
+    PrincipalRecordID: z.string().nullable().describe(`
+        * * Field Name: PrincipalRecordID
+        * * Display Name: Principal Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the resolved known principal record in PrincipalEntityID.`),
+    IdentityConfidence: z.union([z.literal('Anonymous'), z.literal('Enrichment Inferred'), z.literal('Self Asserted'), z.literal('Verified')]).describe(`
+        * * Field Name: IdentityConfidence
+        * * Display Name: Identity Confidence
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Anonymous
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Anonymous
+    *   * Enrichment Inferred
+    *   * Self Asserted
+    *   * Verified
+        * * Description: Strength of identity binding: Anonymous, Enrichment Inferred, Self Asserted, or Verified.`),
+    ResolutionSource: z.union([z.literal('Checkout'), z.literal('Enrichment Webhook'), z.literal('Form Submit'), z.literal('Login'), z.literal('Magic Link'), z.literal('Other'), z.literal('Widget Upgrade')]).nullable().describe(`
+        * * Field Name: ResolutionSource
+        * * Display Name: Resolution Source
+        * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Checkout
+    *   * Enrichment Webhook
+    *   * Form Submit
+    *   * Login
+    *   * Magic Link
+    *   * Other
+    *   * Widget Upgrade
+        * * Description: Mechanism that linked this visitor to a principal or enrichment profile: Form Submit, Magic Link, Login, Widget Upgrade, Checkout, Enrichment Webhook, or Other.`),
+    ResolvedAt: z.date().nullable().describe(`
+        * * Field Name: ResolvedAt
+        * * Display Name: Resolved At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when this visitor was first linked to a known principal.`),
+    EnrichmentProfile: z.any().nullable().describe(`
+        * * Field Name: EnrichmentProfile
+        * * Display Name: Enrichment Profile
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJVisitorEntity_IVisitorEnrichmentProfile
+        * * Description: JSON (IVisitorEnrichmentProfile): third-party inferred profile kept isolated from CRM principal tables until explicitly verified or promoted.`),
+    TrackingConsentState: z.union([z.literal('Denied'), z.literal('Granted'), z.literal('Unknown')]).describe(`
+        * * Field Name: TrackingConsentState
+        * * Display Name: Tracking Consent State
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Unknown
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Denied
+    *   * Granted
+    *   * Unknown
+        * * Description: Visitor tracking consent state: Unknown, Granted, or Denied.`),
+    JurisdictionID: z.string().nullable().describe(`
+        * * Field Name: JurisdictionID
+        * * Display Name: Jurisdiction ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Jurisdictions (vwJurisdictions.ID)
+        * * Description: Detected legal jurisdiction governing tracking consent and enrichment rules.`),
+    FirstTouchAttribution: z.any().nullable().describe(`
+        * * Field Name: FirstTouchAttribution
+        * * Display Name: First Touch Attribution
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJVisitorEntity_IVisitorAttributionSnapshot
+        * * Description: Cached JSON snapshot of first-touch UTMs, click IDs, referrer host, and landing URL.`),
+    LastTouchAttribution: z.any().nullable().describe(`
+        * * Field Name: LastTouchAttribution
+        * * Display Name: Last Touch Attribution
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJVisitorEntity_IVisitorAttributionSnapshot
+        * * Description: Cached JSON snapshot of most recent touch UTMs, click IDs, referrer host, and landing URL.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJVisitorEntity_IVisitorConfiguration
+        * * Description: JSON (IVisitorConfiguration): consent preferences, device/locale hints, custom visitor traits, and extensible metadata.`),
+    FirstSeenAt: z.date().describe(`
+        * * Field Name: FirstSeenAt
+        * * Display Name: First Seen At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: sysdatetimeoffset()
+        * * Description: Timestamp of the visitor's earliest recorded interaction.`),
+    LastSeenAt: z.date().describe(`
+        * * Field Name: LastSeenAt
+        * * Display Name: Last Seen At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: sysdatetimeoffset()
+        * * Description: Timestamp of the visitor's most recent recorded interaction.`),
+    IsErased: z.boolean().describe(`
+        * * Field Name: IsErased
+        * * Display Name: Is Erased
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1, this visitor has been erased under a right-to-be-forgotten request and PII/enrichment fields have been cleared.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    PrincipalEntity: z.string().nullable().describe(`
+        * * Field Name: PrincipalEntity
+        * * Display Name: Principal Entity
+        * * SQL Data Type: nvarchar(255)`),
+    Jurisdiction: z.string().nullable().describe(`
+        * * Field Name: Jurisdiction
+        * * Display Name: Jurisdiction
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJVisitorEntityType = z.infer<typeof MJVisitorSchema>;
+
+/**
  * zod schema definition for the entity MJ: Web Search Providers
  */
-export const MJWebSearchProviderSchema = z.object({
+export const MJWebSearchProviderSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -49495,14 +56264,175 @@ export const MJWebSearchProviderSchema = z.object({
         * * Field Name: Credential
         * * Display Name: Credential
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJWebSearchProviderEntityType = z.infer<typeof MJWebSearchProviderSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Work Activities
+ */
+export const MJWorkActivitySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    OwnerUserID: z.string().describe(`
+        * * Field Name: OwnerUserID
+        * * Display Name: Owner User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Owning MemberJunction user (strictly owner-only read; immutable after creation).`),
+    WorkSurfaceTypeID: z.string().describe(`
+        * * Field Name: WorkSurfaceTypeID
+        * * Display Name: Work Surface Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Work Surface Types (vwWorkSurfaceTypes.ID)
+        * * Description: WorkSurfaceType that produced this activity row (immutable after creation).`),
+    UserConnectedAccountID: z.string().nullable().describe(`
+        * * Field Name: UserConnectedAccountID
+        * * Display Name: User Connected Account ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: User Connected Accounts (vwUserConnectedAccounts.ID)
+        * * Description: Optional UserConnectedAccount through which this item was observed (deleted on account disconnect).`),
+    ActivityKind: z.union([z.literal('Approval Request'), z.literal('Calendar Event'), z.literal('Chat Message'), z.literal('Direct Message'), z.literal('Email'), z.literal('Mention'), z.literal('Space Update')]).describe(`
+        * * Field Name: ActivityKind
+        * * Display Name: Activity Kind
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Approval Request
+    *   * Calendar Event
+    *   * Chat Message
+    *   * Direct Message
+    *   * Email
+    *   * Mention
+    *   * Space Update
+        * * Description: Category of observed activity (Email, Calendar Event, Chat Message, Direct Message, Mention, Space Update, or Approval Request).`),
+    ExternalItemKey: z.string().describe(`
+        * * Field Name: ExternalItemKey
+        * * Display Name: External Item Key
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Provider-unique item identifier used for idempotent deduplication (immutable after creation).`),
+    ExternalThreadKey: z.string().nullable().describe(`
+        * * Field Name: ExternalThreadKey
+        * * Display Name: External Thread Key
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Optional provider conversation or thread key grouping related activity items.`),
+    ChannelOrFolderKey: z.string().nullable().describe(`
+        * * Field Name: ChannelOrFolderKey
+        * * Display Name: Channel Or Folder Key
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional channel, folder, calendar, or label key where this item originated.`),
+    SubjectOrTitle: z.string().nullable().describe(`
+        * * Field Name: SubjectOrTitle
+        * * Display Name: Subject Or Title
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Subject line, calendar event title, or short headline of the observed item.`),
+    Summary: z.string().nullable().describe(`
+        * * Field Name: Summary
+        * * Display Name: Summary
+        * * SQL Data Type: nvarchar(2000)
+        * * Description: Short model-written summary of the observed item (raw message bodies are never stored).`),
+    ParticipantsJSON: z.string().nullable().describe(`
+        * * Field Name: ParticipantsJSON
+        * * Display Name: Participants JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of participant objects ({name, address, role}) associated with the observed item.`),
+    OccurredAt: z.date().describe(`
+        * * Field Name: OccurredAt
+        * * Display Name: Occurred At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the observed item occurred on the source surface.`),
+    DeepLinkURL: z.string().nullable().describe(`
+        * * Field Name: DeepLinkURL
+        * * Display Name: Deep Link URL
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: HTTPS deep link back to the source item on the external platform.`),
+    SourceEntityID: z.string().nullable().describe(`
+        * * Field Name: SourceEntityID
+        * * Display Name: Source Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Optional polymorphic source Entity ID when the activity references an internal MJ record.`),
+    SourceRecordID: z.string().nullable().describe(`
+        * * Field Name: SourceRecordID
+        * * Display Name: Source Record ID
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Optional polymorphic source record primary key string paired with SourceEntityID.`),
+    SensitivityLabel: z.string().nullable().describe(`
+        * * Field Name: SensitivityLabel
+        * * Display Name: Sensitivity Label
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional sensitivity or confidentiality label reported by the source platform.`),
+    IsObservedContent: z.boolean().describe(`
+        * * Field Name: IsObservedContent
+        * * Display Name: Is Observed Content
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Always 1 (enforced by CHECK constraint): marks this row as observed untrusted content, never an instruction from the owner.`),
+    AttentionStatus: z.union([z.literal('Dismissed'), z.literal('Pending'), z.literal('Reviewed'), z.literal('Skipped Cap'), z.literal('Surfaced')]).describe(`
+        * * Field Name: AttentionStatus
+        * * Display Name: Attention Status
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Pending
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Dismissed
+    *   * Pending
+    *   * Reviewed
+    *   * Skipped Cap
+    *   * Surfaced
+        * * Description: Attention-pass processing state (Pending, Reviewed, Surfaced, Dismissed, or Skipped Cap).`),
+    SurfacedAt: z.date().nullable().describe(`
+        * * Field Name: SurfacedAt
+        * * Display Name: Surfaced At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the attention pass surfaced this item in the owner's home thread.`),
+    ConversationDetailID: z.string().nullable().describe(`
+        * * Field Name: ConversationDetailID
+        * * Display Name: Conversation Detail ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Conversation Details (vwConversationDetails.ID)
+        * * Description: Optional home-thread ConversationDetail row posted when this activity was surfaced.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    OwnerUser: z.string().nullable().describe(`
+        * * Field Name: OwnerUser
+        * * Display Name: Owner User
+        * * SQL Data Type: nvarchar(100)`),
+    WorkSurfaceType: z.string().nullable().describe(`
+        * * Field Name: WorkSurfaceType
+        * * Display Name: Work Surface Type
+        * * SQL Data Type: nvarchar(100)`),
+    SourceEntity: z.string().nullable().describe(`
+        * * Field Name: SourceEntity
+        * * Display Name: Source Entity
+        * * SQL Data Type: nvarchar(255)`),
+    ConversationDetail: z.string().nullable().describe(`
+        * * Field Name: ConversationDetail
+        * * Display Name: Conversation Detail
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJWorkActivityEntityType = z.infer<typeof MJWorkActivitySchema>;
+
+/**
  * zod schema definition for the entity MJ: Work Queue Deduplications
  */
-export const MJWorkQueueDeduplicationSchema = z.object({
+export const MJWorkQueueDeduplicationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -49551,6 +56481,7 @@ export const MJWorkQueueDeduplicationSchema = z.object({
         * * Field Name: Topic
         * * Display Name: Topic
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJWorkQueueDeduplicationEntityType = z.infer<typeof MJWorkQueueDeduplicationSchema>;
@@ -49558,7 +56489,8 @@ export type MJWorkQueueDeduplicationEntityType = z.infer<typeof MJWorkQueueDedup
 /**
  * zod schema definition for the entity MJ: Work Queue Deliveries
  */
-export const MJWorkQueueDeliverySchema = z.object({
+export const MJWorkQueueDeliverySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -49693,6 +56625,7 @@ export const MJWorkQueueDeliverySchema = z.object({
         * * Field Name: ResolvedByUser
         * * Display Name: Resolved By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJWorkQueueDeliveryEntityType = z.infer<typeof MJWorkQueueDeliverySchema>;
@@ -49700,7 +56633,8 @@ export type MJWorkQueueDeliveryEntityType = z.infer<typeof MJWorkQueueDeliverySc
 /**
  * zod schema definition for the entity MJ: Work Queue Messages
  */
-export const MJWorkQueueMessageSchema = z.object({
+export const MJWorkQueueMessageSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -49769,6 +56703,7 @@ export const MJWorkQueueMessageSchema = z.object({
         * * Field Name: PublishedByUser
         * * Display Name: Published By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJWorkQueueMessageEntityType = z.infer<typeof MJWorkQueueMessageSchema>;
@@ -49776,7 +56711,8 @@ export type MJWorkQueueMessageEntityType = z.infer<typeof MJWorkQueueMessageSche
 /**
  * zod schema definition for the entity MJ: Work Queue Subscriptions
  */
-export const MJWorkQueueSubscriptionSchema = z.object({
+export const MJWorkQueueSubscriptionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -49902,6 +56838,7 @@ export const MJWorkQueueSubscriptionSchema = z.object({
         * * Field Name: Topic
         * * Display Name: Topic
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJWorkQueueSubscriptionEntityType = z.infer<typeof MJWorkQueueSubscriptionSchema>;
@@ -49909,7 +56846,8 @@ export type MJWorkQueueSubscriptionEntityType = z.infer<typeof MJWorkQueueSubscr
 /**
  * zod schema definition for the entity MJ: Work Queue Topics
  */
-export const MJWorkQueueTopicSchema = z.object({
+export const MJWorkQueueTopicSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -49989,6 +56927,7 @@ export const MJWorkQueueTopicSchema = z.object({
         * * Field Name: Transport
         * * Display Name: Transport
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJWorkQueueTopicEntityType = z.infer<typeof MJWorkQueueTopicSchema>;
@@ -49996,7 +56935,8 @@ export type MJWorkQueueTopicEntityType = z.infer<typeof MJWorkQueueTopicSchema>;
 /**
  * zod schema definition for the entity MJ: Work Queue Transports
  */
-export const MJWorkQueueTransportSchema = z.object({
+export const MJWorkQueueTransportSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -50051,14 +56991,274 @@ export const MJWorkQueueTransportSchema = z.object({
         * * Field Name: Credential
         * * Display Name: Credential
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJWorkQueueTransportEntityType = z.infer<typeof MJWorkQueueTransportSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Work Surface Types
+ */
+export const MJWorkSurfaceTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Code: z.string().describe(`
+        * * Field Name: Code
+        * * Display Name: Code
+        * * SQL Data Type: nvarchar(50)
+        * * Description: Stable code identifying the work surface (for example MicrosoftMail, Gmail, MicrosoftCalendar, GoogleCalendar, Slack, TeamsChat).`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Human-readable display name of the work surface.`),
+    Category: z.union([z.literal('Calendar'), z.literal('Chat'), z.literal('Mail'), z.literal('Space')]).describe(`
+        * * Field Name: Category
+        * * Display Name: Category
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Calendar
+    *   * Chat
+    *   * Mail
+    *   * Space
+        * * Description: Broad category of the work surface (Mail, Calendar, Chat, or Space).`),
+    ConnectedAccountProvider: z.union([z.literal('Google'), z.literal('Microsoft 365'), z.literal('Slack'), z.literal('Zoom')]).nullable().describe(`
+        * * Field Name: ConnectedAccountProvider
+        * * Display Name: Connected Account Provider
+        * * SQL Data Type: nvarchar(50)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Google
+    *   * Microsoft 365
+    *   * Slack
+    *   * Zoom
+        * * Description: Matching Provider value in UserConnectedAccount required for this surface (NULL for internal surfaces such as collaboration spaces).`),
+    DriverClass: z.string().describe(`
+        * * Field Name: DriverClass
+        * * Display Name: Driver Class
+        * * SQL Data Type: nvarchar(255)
+        * * Description: ClassFactory key registered under BaseWorkSurfaceSource implementing change listing, item fetch, and webhook verification.`),
+    SupportsChannelSelection: z.boolean().describe(`
+        * * Field Name: SupportsChannelSelection
+        * * Display Name: Supports Channel Selection
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether users choose specific channels to follow on this surface (true for Slack and Teams Chat).`),
+    SupportsDirectMessages: z.boolean().describe(`
+        * * Field Name: SupportsDirectMessages
+        * * Display Name: Supports Direct Messages
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether this surface offers a separate opt-in toggle for direct messages.`),
+    SupportsPushNotifications: z.boolean().describe(`
+        * * Field Name: SupportsPushNotifications
+        * * Display Name: Supports Push Notifications
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Whether this surface supports push change notifications through the inbound communication ingress route.`),
+    IsEnabledForOrg: z.boolean().describe(`
+        * * Field Name: IsEnabledForOrg
+        * * Display Name: Is Enabled For Org
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Administrator availability gate for the organization (default 0 / off). Turning this on makes the surface available for individual opt-in; administrators cannot switch following on for another user.`),
+    DefaultDailyCostCapUSD: z.number().describe(`
+        * * Field Name: DefaultDailyCostCapUSD
+        * * Display Name: Default Daily Cost Cap USD
+        * * SQL Data Type: decimal(10, 4)
+        * * Default Value: 1.0000
+        * * Description: Default per-user daily USD cost cap applied when a user opts in to this surface.`),
+    IconClass: z.string().nullable().describe(`
+        * * Field Name: IconClass
+        * * Display Name: Icon Class
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Font Awesome icon class displayed in UI surfaces.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Optional description of what this work surface observes and its privacy guarantees.`),
+    IsActive: z.boolean().describe(`
+        * * Field Name: IsActive
+        * * Display Name: Is Active
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this work surface definition is active in the registry.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+  });
+});
+
+export type MJWorkSurfaceTypeEntityType = z.infer<typeof MJWorkSurfaceTypeSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Workflow Enrollments
+ */
+export const MJWorkflowEnrollmentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    AgentID: z.string().describe(`
+        * * Field Name: AgentID
+        * * Display Name: Agent ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
+        * * Description: Flow AI Agent defining the workflow.`),
+    RootTaskID: z.string().nullable().describe(`
+        * * Field Name: RootTaskID
+        * * Display Name: Root Task ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Tasks (vwTasks.ID)
+        * * Description: Root Task graph instance executing this subject's workflow run. NULL while queued prior to task creation.`),
+    SubjectEntityID: z.string().describe(`
+        * * Field Name: SubjectEntityID
+        * * Display Name: Subject Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Entity of the enrolled subject record. Paired with SubjectRecordID.`),
+    SubjectRecordID: z.string().describe(`
+        * * Field Name: SubjectRecordID
+        * * Display Name: Subject Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the enrolled subject record in SubjectEntityID.`),
+    EnrollmentSource: z.union([z.literal('API'), z.literal('Event'), z.literal('List'), z.literal('Manual'), z.literal('View')]).describe(`
+        * * Field Name: EnrollmentSource
+        * * Display Name: Enrollment Source
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Manual
+    * * Value List Type: List
+    * * Possible Values 
+    *   * API
+    *   * Event
+    *   * List
+    *   * Manual
+    *   * View
+        * * Description: How the subject entered the workflow: List, View, Event, Manual, or API.`),
+    SourceListID: z.string().nullable().describe(`
+        * * Field Name: SourceListID
+        * * Display Name: Source List ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Lists (vwLists.ID)
+        * * Description: Source MJ: Lists record when EnrollmentSource is List.`),
+    Status: z.union([z.literal('Active'), z.literal('Cancelled'), z.literal('Completed'), z.literal('Exited Goal'), z.literal('Exited Suppressed'), z.literal('Failed'), z.literal('Waiting')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Cancelled
+    *   * Completed
+    *   * Exited Goal
+    *   * Exited Suppressed
+    *   * Failed
+    *   * Waiting
+        * * Description: Enrollment lifecycle state: Active, Waiting, Completed, Exited Goal, Exited Suppressed, Failed, or Cancelled.`),
+    CurrentTaskID: z.string().nullable().describe(`
+        * * Field Name: CurrentTaskID
+        * * Display Name: Current Task ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Tasks (vwTasks.ID)
+        * * Description: Active or waiting child Task row inside the materialized TaskGraph currently executing for this enrollment.`),
+    CurrentStepID: z.string().nullable().describe(`
+        * * Field Name: CurrentStepID
+        * * Display Name: Current Step ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Steps (vwAIAgentSteps.ID)
+        * * Description: Currently executing or waiting workflow step.`),
+    CurrentStepName: z.string().nullable().describe(`
+        * * Field Name: CurrentStepName
+        * * Display Name: Current Step Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Denormalized name of the current step for fast funnel reporting without joining AIAgentStep.`),
+    ReenrollmentKey: z.string().describe(`
+        * * Field Name: ReenrollmentKey
+        * * Display Name: Reenrollment Key
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Deduplication token enforcing Once, Cooldown-window, or Multiple re-enrollment semantics within (AgentID, SubjectEntityID, SubjectRecordID).`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJWorkflowEnrollmentEntity_IWorkflowEnrollmentConfiguration
+        * * Description: JSON (IWorkflowEnrollmentConfiguration): enrollment input overrides, goal-exit rules, re-enrollment metadata, and extensible run settings.`),
+    EnrolledAt: z.date().describe(`
+        * * Field Name: EnrolledAt
+        * * Display Name: Enrolled At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: sysdatetimeoffset()
+        * * Description: Timestamp when the subject was enrolled.`),
+    CompletedAt: z.date().nullable().describe(`
+        * * Field Name: CompletedAt
+        * * Display Name: Completed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the enrollment reached a terminal status.`),
+    ExitReason: z.string().nullable().describe(`
+        * * Field Name: ExitReason
+        * * Display Name: Exit Reason
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Reason recorded when the enrollment exited early, failed, or was cancelled.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Agent: z.string().nullable().describe(`
+        * * Field Name: Agent
+        * * Display Name: Agent
+        * * SQL Data Type: nvarchar(255)`),
+    RootTask: z.string().nullable().describe(`
+        * * Field Name: RootTask
+        * * Display Name: Root Task
+        * * SQL Data Type: nvarchar(255)`),
+    SubjectEntity: z.string().nullable().describe(`
+        * * Field Name: SubjectEntity
+        * * Display Name: Subject Entity
+        * * SQL Data Type: nvarchar(255)`),
+    SourceList: z.string().nullable().describe(`
+        * * Field Name: SourceList
+        * * Display Name: Source List
+        * * SQL Data Type: nvarchar(100)`),
+    CurrentTask: z.string().nullable().describe(`
+        * * Field Name: CurrentTask
+        * * Display Name: Current Task
+        * * SQL Data Type: nvarchar(255)`),
+    CurrentStep: z.string().nullable().describe(`
+        * * Field Name: CurrentStep
+        * * Display Name: Current Step
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJWorkflowEnrollmentEntityType = z.infer<typeof MJWorkflowEnrollmentSchema>;
+
+/**
  * zod schema definition for the entity MJ: Workspace Items
  */
-export const MJWorkspaceItemSchema = z.object({
+export const MJWorkspaceItemSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -50115,6 +57315,7 @@ export const MJWorkspaceItemSchema = z.object({
         * * Field Name: ResourceType
         * * Display Name: Resource Type
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJWorkspaceItemEntityType = z.infer<typeof MJWorkspaceItemSchema>;
@@ -50122,7 +57323,8 @@ export type MJWorkspaceItemEntityType = z.infer<typeof MJWorkspaceItemSchema>;
 /**
  * zod schema definition for the entity MJ: Workspaces
  */
-export const MJWorkspaceSchema = z.object({
+export const MJWorkspaceSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -50160,6 +57362,7 @@ export const MJWorkspaceSchema = z.object({
         * * Field Name: User
         * * Display Name: User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJWorkspaceEntityType = z.infer<typeof MJWorkspaceSchema>;

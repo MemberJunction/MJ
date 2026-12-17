@@ -24,6 +24,7 @@ import { ActionPinConfiguration, HomeAppPinnedItem, HomeAppPinService, Navigatio
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
 import { HOME_PINNED_SHORTCUTS_WIDGET_CLASS, StripMarkdownPreview } from './home-layered-layout';
+import { FindHomeApp } from './home-app-lookup';
 import { DashboardIdOfPin, FindDashboard, ResolvePinResourceType } from './home-pinned-dashboards';
 
 /** Default maximum number of pinned shortcut tiles displayed inside the Home Pinned section. */
@@ -36,7 +37,7 @@ const TITLE_MENU_VERTICAL_GAP_PX = 6; // Visual clearance below Pinned title dro
 const TITLE_MENU_ESTIMATED_WIDTH_PX = 232; // Matches min-width: 224px plus 8px safety buffer for narrow sidebars
 
 /** Approximate height of the Pinned title dropdown menu used to flip above when near viewport bottom. */
-const TITLE_MENU_ESTIMATED_HEIGHT_PX = 290; // Fits 2 actions + 3 layout modes + collapse toggle without viewport clipping
+const TITLE_MENU_ESTIMATED_HEIGHT_PX = 324; // Fits 3 actions + 3 layout modes + collapse toggle without viewport clipping
 
 /** Minimum edge margin in pixels keeping the floating Pinned dropdown menu inside the viewport. */
 const TITLE_MENU_VIEWPORT_MARGIN_PX = 8; // Standard 8px viewport safe inset (--mj-space-2)
@@ -84,7 +85,7 @@ export interface PinnedMenuPositionStyle {
  * to medium 2-column compact cards to a dense horizontal row list in narrow sidebars, paired with a
  * clean clickable `Pinned` title dropdown trigger and opt-in collapse toggle (off by default).
  */
-@RegisterClass(BaseDashboardPart, HOME_PINNED_SHORTCUTS_WIDGET_CLASS)
+@RegisterClass(BaseDashboardPart, 'HomePinnedShortcutsWidget')
 @Component({
     standalone: false,
     selector: 'mj-home-pinned-shortcuts-widget',
@@ -154,6 +155,7 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
     public PinnedExpanded = true;
     public TitleMenuOpen = false;
     public TitleMenuFixedStyle: PinnedMenuPositionStyle | null = null;
+    public EditPinsMode = false;
 
     private rawPins: HomeAppPinnedItem[] = [];
     private selectedFilterKind: 'all' | 'dashboards' | 'other' = 'all';
@@ -202,6 +204,10 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
     public OnEscapeKey(): void {
         if (this.TitleMenuOpen) {
             this.CloseTitleMenu();
+            return;
+        }
+        if (this.EditPinsMode) {
+            this.ToggleEditPinsMode(false);
         }
     }
 
@@ -298,6 +304,22 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
     public OnMenuAddPin(): void {
         this.CloseTitleMenu();
         this.RequestAddPin();
+    }
+
+    public OnMenuToggleEditPins(): void {
+        this.CloseTitleMenu();
+        this.ToggleEditPinsMode(!this.EditPinsMode);
+    }
+
+    public ToggleEditPinsMode(enabled?: boolean): void {
+        const next = enabled !== undefined ? enabled : !this.EditPinsMode;
+        this.EditPinsMode = next && this.TotalPinCount > 0;
+        this.cdr.markForCheck();
+    }
+
+    public OnUnpinShortcut(shortcut: HomePinnedShortcutSummary, event: Event): void {
+        event.stopPropagation();
+        this.pinService?.RemovePin(shortcut.Id);
     }
 
     public OnMenuOpenDashboards(): void {
@@ -437,12 +459,14 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
         if (resourceType === 'Custom') {
             const appName = readString(config['appName']) ?? pin.ApplicationName;
             const navItemName = readString(config['navItemName']);
-            if (!appName) return;
+            if (!appName && !pin.ApplicationID) return;
+            // Seeded pins may store `appName: 'chat'` for the `Chat` app, so match by ID or case-insensitive name.
+            const app = FindHomeApp(this.appManager?.GetAllApps() ?? [], appName, pin.ApplicationID);
             if (this.NavigationRequested.observers.length > 0 && navItemName) {
-                this.RequestOpenNavItem(navItemName, appName);
+                const requestAppName = app?.Name ?? appName;
+                if (requestAppName) this.RequestOpenNavItem(navItemName, requestAppName);
                 return;
             }
-            const app = this.appManager?.GetAllApps().find(a => a.Name === appName);
             if (app && this.navigationService) {
                 void this.navigationService.SwitchToApp(app.ID, navItemName ?? undefined);
             }
@@ -521,6 +545,9 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
         this.TotalPinCount = mapped.length;
         this.DashboardPinCount = dashboardCount;
         this.GroupCount = groups.size;
+        if (this.TotalPinCount === 0 && this.EditPinsMode) {
+            this.EditPinsMode = false;
+        }
 
         const kind = this.FilterKind;
         const filtered = mapped.filter((item) => {

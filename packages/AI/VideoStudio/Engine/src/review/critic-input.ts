@@ -19,6 +19,14 @@ import {
     type VideoGenerationSpec,
 } from '@memberjunction/video-studio-core';
 
+import { GENERATED_ASSET_INTEGRITY_CRITERION_KEY } from '../gates.js';
+import { SpecExpectsAudio } from '../render/bundle.js';
+
+/**
+ * Rubric criterion key for narration / music / cue sync. Not applicable when the film has no audio.
+ */
+export const SOUND_SYNC_CRITERION_KEY = 'sound-is-in-sync-with-the-picture' as const;
+
 const MAX_GRIDS_PER_CALL = 4;
 const CHART_KIT = CreateMJChartKit();
 
@@ -137,7 +145,9 @@ export function BuildBeatsTable(spec: Partial<VideoGenerationSpec>): string {
  * for the Critic prompt (`timelineTable`).
  */
 export function BuildTimelineTable(spec: Partial<VideoGenerationSpec>): string {
-    const narrationLines: NarrationLine[] = spec.Audio?.Narration?.Script ?? [];
+    // Disabled narration is never synthesized, so its script must not be shown as part of the timeline.
+    const narrationLines: NarrationLine[] =
+        spec.Audio?.Narration?.Enabled !== false ? (spec.Audio?.Narration?.Script ?? []) : [];
     const cues: AudioCue[] = spec.Audio?.Cues ?? [];
     const sections: string[] = [];
 
@@ -294,6 +304,59 @@ export function BuildGeneratedAssetsTable(spec: Partial<VideoGenerationSpec>): s
     });
 
     return [header, divider, ...rows].join('\n');
+}
+
+/**
+ * True when the production contains at least one AI-generated asset: an approved asset with
+ * `Provenance: 'Generated'` or with `Generation` metadata (a generated asset that is not marked
+ * `Generated` is exactly what the integrity criterion exists to catch), a fulfilled
+ * `Assets.Generate` request, or a recorded `Output.GenerationProvenance` entry.
+ */
+export function HasGeneratedAssets(spec: Partial<VideoGenerationSpec>): boolean {
+    const approved = Array.isArray(spec.Assets?.Approved) ? spec.Assets.Approved : [];
+    if (approved.some((asset) => asset?.Provenance === 'Generated' || Boolean(asset?.Generation))) {
+        return true;
+    }
+    const requests = Array.isArray(spec.Assets?.Generate) ? spec.Assets.Generate : [];
+    if (requests.some((request) => request?.Status === 'Generated')) {
+        return true;
+    }
+    return (spec.Output?.GenerationProvenance?.Assets?.length ?? 0) > 0;
+}
+
+/**
+ * Resolves the rubric criteria that cannot apply to this production, from the spec alone.
+ * Returns a map from lower-cased criterion key to the reason recorded as the criterion's notes.
+ *
+ * The Critic scores these deterministically instead of trusting the model's level, so a film
+ * with no generated assets can never fail the generated-asset integrity gate, and a silent film
+ * is never marked down on sound sync.
+ */
+export function ResolveInapplicableCriteria(
+    spec: Partial<VideoGenerationSpec>,
+): Map<string, string> {
+    const inapplicable = new Map<string, string>();
+    if (!HasGeneratedAssets(spec)) {
+        inapplicable.set(
+            GENERATED_ASSET_INTEGRITY_CRITERION_KEY,
+            'Not applicable: the production uses no generated assets.',
+        );
+    }
+    if (!SpecExpectsAudio(spec)) {
+        inapplicable.set(
+            SOUND_SYNC_CRITERION_KEY,
+            'Not applicable: the production has no narration, music or sound effects.',
+        );
+    }
+    return inapplicable;
+}
+
+/**
+ * Formats the inapplicable criteria as a bulleted list for the Critic prompt
+ * (`notApplicableCriteria`), or returns `''` when every criterion applies.
+ */
+export function BuildNotApplicableCriteriaText(inapplicable: ReadonlyMap<string, string>): string {
+    return [...inapplicable.entries()].map(([key, reason]) => `- ${key}: ${reason}`).join('\n');
 }
 
 function escapeCell(value: string): string {

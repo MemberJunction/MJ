@@ -39,6 +39,26 @@ function fakePluginBase() {
 vi.mock('@memberjunction/metadata-sync/plugins', () => ({ SyncPushPlugin: fakePluginBase() }));
 vi.mock('@memberjunction/codegen-lib/plugins', () => ({ CodeGenPlugin: fakePluginBase() }));
 
+// The RLS login preflight runs before every non-dry-run push; it is covered in rls-login-guard.test.ts.
+// Here it always passes, so it adds no log lines to the ones these tests pin.
+vi.mock('@memberjunction/metadata-sync', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@memberjunction/metadata-sync')>();
+  return { ...actual, LoadMJConfig: () => ({ dbHost: 'localhost', dbDatabase: 'MJ', dbUsername: 'MJ_CodeGen', dbPassword: 'pw' }) };
+});
+vi.mock('../lib/rls-login-guard.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/rls-login-guard.js')>();
+  return {
+    ...actual,
+    CheckSyncPushLoginRLSExemption: async () => ({
+      HasActivePolicies: true,
+      ActivePolicyCount: 67,
+      IsLoginExempt: true,
+      CurrentLoginName: 'MJ_CodeGen',
+      BypassRoleName: 'mj_rls_bypass',
+    }),
+  };
+});
+
 import { PushAbortedError } from '@memberjunction/metadata-sync';
 import SyncPush from '../commands/sync/push';
 import CodeGen from '../commands/codegen/index';

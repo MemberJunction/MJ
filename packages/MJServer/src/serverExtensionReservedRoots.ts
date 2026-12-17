@@ -21,6 +21,7 @@ export const CORE_STATIC_RESERVED_SERVER_EXTENSION_ROOTS: readonly string[] = [
     '/esignature',
     '/comms',
     '/media',
+    '/livekit',
     '/oauth',
     '/health',
     '/realtime',
@@ -36,6 +37,8 @@ export const CORE_CONSTANT_RESERVED_SERVER_EXTENSION_ROOTS: readonly string[] = 
     '/auth',              // AUTH_CATALOG_MOUNT_PATH
     '/magic-link',        // MAGIC_LINK_MOUNT_PATH
     '/widget',            // WIDGET_MOUNT_PATH
+    '/engagement',        // ENGAGEMENT_BEACON_MOUNT_PATH
+    '/pages',             // PAGES_MOUNT_PATH
 ];
 
 /**

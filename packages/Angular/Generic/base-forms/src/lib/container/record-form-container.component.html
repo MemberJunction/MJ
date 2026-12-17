@@ -39,6 +39,8 @@
   [ShowEmptyFields]="EffectiveShowEmptyFields"
   [WidthMode]="EffectiveWidthMode"
   [HasCustomSectionOrder]="EffectiveHasCustomSectionOrder"
+  [HideEmptySections]="HideEmptySections"
+  [HideableEmptyCount]="TotalHideableEmptyCount"
   [ChromeLayout]="ChromeLayout"
   [Variants]="EffectiveVariants"
   [CurrentVariantID]="EffectiveCurrentVariantID"
@@ -71,6 +73,8 @@
   (WidthModeChange)="OnWidthModeChange($event)"
   (ResetSectionOrderRequested)="OnResetSectionOrder()"
   (ManageSectionsRequested)="OnManageSections()"
+  (HideEmptySectionsChange)="OnHideEmptySectionsChange($event)"
+  (ResetViewRequested)="OnResetViewToDefaults()"
   (TagsPanelToggled)="OnTagsPanelToggled()"
   (CommentsRequest)="OnToggleRecordComments()"
   (LinksRequest)="OnToggleRecordLinks()"
@@ -335,6 +339,18 @@
                  (pointerup)="OnRailResizeEnd()"
                  (pointercancel)="OnRailResizeEnd()"></div>
             <div class="mj-forms-chrome-rail-toolbar">
+              @if (TotalHideableEmptyCount > 0) {
+                @let emptyToggleLabel = HideEmptyToggleLabel(TotalHideableEmptyCount);
+                <button type="button"
+                        class="mj-forms-chrome-rail-hide-empty"
+                        [class.is-hiding]="HideEmptySections"
+                        [attr.aria-pressed]="HideEmptySections"
+                        [title]="emptyToggleLabel"
+                        [attr.aria-label]="emptyToggleLabel"
+                        (click)="OnToggleHideEmptySections($event)">
+                  <i [class]="HideEmptySections ? 'fa-regular fa-eye' : 'fa-regular fa-eye-slash'" aria-hidden="true"></i>
+                </button>
+              }
               <button type="button"
                       class="mj-forms-chrome-rail-pin"
                       [class.is-pinned]="ChromeRailPinned"
@@ -352,15 +368,37 @@
                 <i class="fa-solid fa-angles-left"></i>
               </button>
             </div>
+            @if (HasActiveSearchFilter) {
+              <div class="mj-forms-chrome-rail-filter-chip" role="status">
+                <i class="fa-solid fa-filter mj-forms-chrome-rail-filter-chip-icon" aria-hidden="true"></i>
+                <span class="mj-forms-chrome-rail-filter-chip-text" [title]="EffectiveSearchFilter.trim()">{{ EffectiveSearchFilter.trim() }}</span>
+                <button type="button"
+                        class="mj-forms-chrome-rail-filter-chip-clear"
+                        title="Clear section filter"
+                        aria-label="Clear section filter"
+                        (click)="OnFilterChange('')">
+                  <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+              </div>
+            }
           <!-- Rail items scroll on their own when they outgrow the viewport;
                the pin / collapse toolbar above stays put. -->
           <div class="mj-forms-chrome-rail-items">
+          @if (HasActiveSearchFilter && ChromeFirstClassGroups.length === 0 && ChromeMoreItems.length === 0) {
+            <div class="mj-forms-chrome-rail-empty-state" role="status">
+              <span>No matching sections</span>
+              <button type="button"
+                      class="mj-forms-chrome-rail-empty-clear"
+                      (click)="OnFilterChange('')">Clear</button>
+            </div>
+          }
           @for (group of ChromeFirstClassGroups; track group.Key) {
             <div class="mj-forms-chrome-rail-item"
                  role="button"
                  tabindex="0"
                  [attr.data-rail-key]="group.Key"
                  [class.is-active]="ChromeActiveGroupKey === group.Key"
+                 [class.is-empty]="IsFirstClassGroupKnownEmpty(group)"
                  [attr.aria-current]="ChromeActiveGroupKey === group.Key ? 'page' : null"
                  [class.is-drag-over]="RailDragOverKey === group.Key"
                  [class.has-errors]="ChromeGroupIndicators(group).ErrorCount > 0"
@@ -424,13 +462,13 @@
             <div class="mj-forms-chrome-rail-item is-more-folder"
                  role="button"
                  tabindex="0"
-                 [class.is-expanded]="MoreExpanded"
+                 [class.is-expanded]="EffectiveMoreExpanded"
                  [class.has-errors]="ChromeGroupIndicators(more).ErrorCount > 0"
                  (click)="OnMoreFolderToggle()"
                  (keydown.enter)="OnMoreFolderToggle()"
                  (keydown.space)="$event.preventDefault(); OnMoreFolderToggle()">
               <span class="mj-forms-chrome-rail-handle is-spacer" aria-hidden="true"></span>
-              <i [class]="MoreExpanded ? 'fa-solid fa-folder-open' : 'fa-solid fa-folder'"></i>
+              <i [class]="EffectiveMoreExpanded ? 'fa-solid fa-folder-open' : 'fa-solid fa-folder'"></i>
               <span class="mj-forms-chrome-rail-label"
                     (mouseenter)="OnRailLabelHover($event, more.Title)">{{ more.Title }}</span>
               @let moreIndicators = ChromeGroupIndicators(more);
@@ -455,7 +493,7 @@
                   <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>{{ moreIndicators.WarningCount }}
                 </span>
               }
-              @if (!MoreExpanded) {
+              @if (!EffectiveMoreExpanded) {
                 @let moreRowCount = ChromeMoreRowCount;
                 @if (moreRowCount != null && moreRowCount > 0) {
                   <span class="mj-forms-chrome-rail-count" title="Rows across the sections in More">{{ moreRowCount }}</span>
@@ -470,76 +508,90 @@
                 }
               }
               <i class="fa-solid mj-forms-chrome-rail-more-toggle"
-                 [class.fa-minus]="MoreExpanded"
-                 [class.fa-plus]="!MoreExpanded"
+                 [class.fa-minus]="EffectiveMoreExpanded"
+                 [class.fa-plus]="!EffectiveMoreExpanded"
                  aria-hidden="true"></i>
             </div>
-            @if (MoreExpanded) {
+            @if (EffectiveMoreExpanded) {
+              @let moreRail = OrganizedMoreRail;
               <div class="mj-forms-chrome-rail-more-tree">
-              @for (child of ChromeMoreItems; track child.Key) {
-                <div class="mj-forms-chrome-rail-item is-more-child"
-                     role="button"
-                     tabindex="0"
-                     [class.is-active]="ChromeActiveGroupKey === child.Key"
-                     [attr.aria-current]="ChromeActiveGroupKey === child.Key ? 'page' : null"
-                     [class.is-drag-over]="RailDragOverKey === child.Key"
-                     [class.has-errors]="ChromeGroupIndicators(child).ErrorCount > 0"
-                     [class.is-dirty]="ChromeGroupIndicators(child).DirtyCount > 0"
-                     (click)="OnChromeGroupActivate(child.Key)"
-                     (keydown.enter)="OnChromeGroupActivate(child.Key)"
-                     (keydown.space)="$event.preventDefault(); OnChromeGroupActivate(child.Key)"
-                     (dragover)="OnRailDragOver($event, child.Key)"
-                     (dragleave)="OnRailDragLeave($event, child.Key)"
-                     (drop)="OnRailDrop($event, child.Key)">
-                  @if (ChromeReorderAllowed) {
-                    <span class="mj-forms-chrome-rail-handle"
-                          title="Drag to reorder"
-                          draggable="true"
-                          (dragstart)="OnRailDragStart($event, child.Key)"
-                          (dragend)="OnRailDragEnd()"
-                          (click)="$event.stopPropagation()">
-                      <i class="fa-solid fa-grip-vertical"></i>
-                    </span>
+                @for (sectionGroup of moreRail.Groups; track sectionGroup.Key) {
+                  @if (sectionGroup.HasDividerBefore) {
+                    <div class="mj-forms-chrome-rail-more-divider" role="separator"></div>
                   }
-                  <i [class]="child.Icon"></i>
-                  <span class="mj-forms-chrome-rail-label"
-                        (mouseenter)="OnRailLabelHover($event, child.Title)">{{ child.Title }}</span>
-                  @let childIndicators = ChromeGroupIndicators(child);
-                  @if (childIndicators.DirtyCount > 0) {
-                    <span class="mj-forms-chrome-rail-dirty"
-                          role="img"
-                          [title]="RailDirtyTitle(childIndicators.DirtyCount, child.Title)"
-                          [attr.aria-label]="RailDirtyTitle(childIndicators.DirtyCount, child.Title)"></span>
+                  @if (sectionGroup.Label) {
+                    <div class="mj-forms-chrome-rail-more-group-header">{{ sectionGroup.Label }}</div>
                   }
-                  @if (childIndicators.ErrorCount > 0) {
-                    <span class="mj-forms-chrome-rail-error"
-                          role="img"
-                          [title]="RailErrorTitle(childIndicators.ErrorCount, child.Title)"
-                          [attr.aria-label]="RailErrorTitle(childIndicators.ErrorCount, child.Title)">
-                      <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>{{ childIndicators.ErrorCount }}
-                    </span>
-                  } @else if (childIndicators.WarningCount > 0) {
-                    <span class="mj-forms-chrome-rail-warning"
-                          role="img"
-                          [title]="RailWarningTitle(childIndicators.WarningCount, child.Title)"
-                          [attr.aria-label]="RailWarningTitle(childIndicators.WarningCount, child.Title)">
-                      <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>{{ childIndicators.WarningCount }}
-                    </span>
+                  @for (child of sectionGroup.Items; track child.Key) {
+                    <div class="mj-forms-chrome-rail-item is-more-child"
+                         role="button"
+                         tabindex="0"
+                         [attr.data-rail-key]="child.Key"
+                         [title]="child.Tooltip"
+                         [class.is-active]="ChromeActiveGroupKey === child.Key"
+                         [class.is-empty]="child.IsKnownEmpty"
+                         [class.is-always-more]="child.IsAlwaysMore"
+                         [attr.aria-current]="ChromeActiveGroupKey === child.Key ? 'page' : null"
+                         [class.is-drag-over]="RailDragOverKey === child.Key"
+                         [class.has-errors]="ChromeGroupIndicators(child).ErrorCount > 0"
+                         [class.is-dirty]="ChromeGroupIndicators(child).DirtyCount > 0"
+                         (click)="OnChromeGroupActivate(child.Key)"
+                         (keydown.enter)="OnChromeGroupActivate(child.Key)"
+                         (keydown.space)="$event.preventDefault(); OnChromeGroupActivate(child.Key)"
+                         (dragover)="OnRailDragOver($event, child.Key)"
+                         (dragleave)="OnRailDragLeave($event, child.Key)"
+                         (drop)="OnRailDrop($event, child.Key)">
+                      @if (ChromeReorderAllowed && !child.IsAlwaysMore) {
+                        <span class="mj-forms-chrome-rail-handle"
+                              title="Drag to reorder"
+                              draggable="true"
+                              (dragstart)="OnRailDragStart($event, child.Key)"
+                              (dragend)="OnRailDragEnd()"
+                              (click)="$event.stopPropagation()">
+                          <i class="fa-solid fa-grip-vertical"></i>
+                        </span>
+                      } @else if (ChromeReorderAllowed) {
+                        <span class="mj-forms-chrome-rail-handle is-spacer" aria-hidden="true"></span>
+                      }
+                      <i [class]="child.Icon"></i>
+                      <span class="mj-forms-chrome-rail-label">{{ child.Title }}</span>
+                      @let childIndicators = ChromeGroupIndicators(child);
+                      @if (childIndicators.DirtyCount > 0) {
+                        <span class="mj-forms-chrome-rail-dirty"
+                              role="img"
+                              [title]="RailDirtyTitle(childIndicators.DirtyCount, child.Title)"
+                              [attr.aria-label]="RailDirtyTitle(childIndicators.DirtyCount, child.Title)"></span>
+                      }
+                      @if (childIndicators.ErrorCount > 0) {
+                        <span class="mj-forms-chrome-rail-error"
+                              role="img"
+                              [title]="RailErrorTitle(childIndicators.ErrorCount, child.Title)"
+                              [attr.aria-label]="RailErrorTitle(childIndicators.ErrorCount, child.Title)">
+                          <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>{{ childIndicators.ErrorCount }}
+                        </span>
+                      } @else if (childIndicators.WarningCount > 0) {
+                        <span class="mj-forms-chrome-rail-warning"
+                              role="img"
+                              [title]="RailWarningTitle(childIndicators.WarningCount, child.Title)"
+                              [attr.aria-label]="RailWarningTitle(childIndicators.WarningCount, child.Title)">
+                          <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>{{ childIndicators.WarningCount }}
+                        </span>
+                      }
+                      @let childCount = ChromeGroupRowCount(child);
+                      @if (childCount != null && childCount > 0) {
+                        <span class="mj-forms-chrome-rail-count">{{ childCount }}</span>
+                      }
+                      @if ((childIndicators.CommentCount ?? 0) > 0) {
+                        <span class="mj-forms-chrome-rail-comments"
+                              role="img"
+                              [title]="RailCommentTitle(childIndicators.CommentCount!, child.Title)"
+                              [attr.aria-label]="RailCommentTitle(childIndicators.CommentCount!, child.Title)">
+                          <i class="fa-regular fa-comment-dots" aria-hidden="true"></i>{{ childIndicators.CommentCount }}
+                        </span>
+                      }
+                    </div>
                   }
-                  @let childCount = ChromeGroupRowCount(child);
-                  @if (childCount != null && childCount > 0) {
-                    <span class="mj-forms-chrome-rail-count">{{ childCount }}</span>
-                  }
-                  @if ((childIndicators.CommentCount ?? 0) > 0) {
-                    <span class="mj-forms-chrome-rail-comments"
-                          role="img"
-                          [title]="RailCommentTitle(childIndicators.CommentCount!, child.Title)"
-                          [attr.aria-label]="RailCommentTitle(childIndicators.CommentCount!, child.Title)">
-                      <i class="fa-regular fa-comment-dots" aria-hidden="true"></i>{{ childIndicators.CommentCount }}
-                    </span>
-                  }
-                </div>
-              }
+                }
               </div>
             }
           }
@@ -580,7 +632,10 @@
                 }
                 @if (ChromeMoreFolder; as more) {
                   <div class="mj-forms-section-sheet-heading">{{ more.Title }}</div>
-                  @for (child of ChromeMoreItems; track child.Key) {
+                  @for (child of ChromeMoreItems; track child.Key; let first = $first) {
+                    @if (child.IsAlwaysMore && !first) {
+                      <div class="mj-forms-section-sheet-divider" role="separator"></div>
+                    }
                     <ng-container *ngTemplateOutlet="sectionSheetRow; context: { $implicit: child }"></ng-container>
                   }
                 }
@@ -594,7 +649,9 @@
               <button type="button"
                       class="mj-forms-section-sheet-item"
                       role="listitem"
+                      [title]="SheetRowTitle(group)"
                       [class.is-active]="ChromeActiveGroupKey === group.Key"
+                      [class.is-empty]="IsSheetRowEmpty(group)"
                       [attr.aria-current]="ChromeActiveGroupKey === group.Key ? 'page' : null"
                       (click)="OnSectionSheetSelect(group.Key)">
                 <i [class]="group.Icon" aria-hidden="true"></i>
@@ -641,7 +698,7 @@
         <!--
           Fill-in related grids for DisplayInForm relationships the template
           did not bake and no registered panel claimed. Claimed / extra panels
-          still mount via mj-form-panel-slot. See plans/form-contributions.md.
+          still mount via mj-form-panel-slot. See plans/complete/form-contributions.md.
         -->
         @if (Record && FormComponent) {
           <mj-form-contributions
@@ -850,4 +907,97 @@
     [Mode]="'popover'"
     (Navigate)="OnNavigate($event)">
   </mj-record-comments>
+}
+
+<!-- ============================================
+     DIRECT-EDIT METADATA OVERRIDE PROMPT (Decision 3)
+     Warns when modifying a field managed by a Metadata Override on a standard form
+     ============================================ -->
+@if (PendingDirectEditOverrides.length > 0) {
+  <div
+    class="mj-forms-override-modal-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="mj-direct-edit-override-title"
+    data-testid="direct-edit-override-dialog"
+  >
+    <div class="mj-forms-override-modal">
+      <div class="mj-forms-override-modal__header">
+        <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+        <h3 id="mj-direct-edit-override-title">Managed Metadata Override Detected</h3>
+      </div>
+      <p class="mj-forms-override-modal__body">
+        @if (CanDirectEditUpdateOverride || CanDirectEditRemoveOverride) {
+          This field is managed by a Metadata Override — update the override with this value or remove the override?
+        } @else {
+          This field is managed by a Metadata Override, and your account does not have permission to edit Metadata Overrides.
+          You can still save the record directly, though the Metadata Override may reapply on upgrade until an administrator updates it.
+        }
+      </p>
+      <ul class="mj-forms-override-modal__list">
+        @for (item of PendingDirectEditOverrides; track item.FieldName) {
+          <li>
+            <strong>{{ item.DisplayName }}</strong>
+            <span class="mj-forms-override-modal__status">({{ item.Summary.Status }})</span>
+          </li>
+        }
+      </ul>
+      @if (DirectEditOverrideError) {
+        <div class="mj-forms-override-modal__error" role="alert">{{ DirectEditOverrideError }}</div>
+      }
+      <div class="mj-forms-override-modal__footer">
+        @if (CanDirectEditUpdateOverride || CanDirectEditRemoveOverride) {
+          @if (CanDirectEditUpdateOverride) {
+            <button
+              type="button"
+              mjButton
+              variant="primary"
+              size="sm"
+              [disabled]="IsResolvingDirectEditOverride"
+              data-testid="direct-edit-update-override-btn"
+              (click)="OnResolveDirectEditOverride('update-override')"
+            >
+              Update Override
+            </button>
+          }
+          @if (CanDirectEditRemoveOverride) {
+            <button
+              type="button"
+              mjButton
+              variant="danger"
+              size="sm"
+              [disabled]="IsResolvingDirectEditOverride"
+              data-testid="direct-edit-remove-override-btn"
+              (click)="OnResolveDirectEditOverride('remove-override')"
+            >
+              Remove Override
+            </button>
+          }
+        } @else {
+          <button
+            type="button"
+            mjButton
+            variant="primary"
+            size="sm"
+            [disabled]="IsResolvingDirectEditOverride"
+            data-testid="direct-edit-save-anyway-btn"
+            (click)="OnSaveDirectEditWithoutOverrideChange()"
+          >
+            Save Record Anyway
+          </button>
+        }
+        <button
+          type="button"
+          mjButton
+          variant="outline"
+          size="sm"
+          [disabled]="IsResolvingDirectEditOverride"
+          data-testid="direct-edit-cancel-btn"
+          (click)="OnCancelDirectEditOverride()"
+        >
+          Cancel
+        </button>
+      </div>
+    </div>
+  </div>
 }
