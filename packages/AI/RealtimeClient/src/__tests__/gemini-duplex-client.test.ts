@@ -141,6 +141,7 @@ describe('Gemini Live Duplex 1 browser transport', () => {
         const { client, events, channel } = await connect();
         client.SendContextNote('new surface');
         client.RequestSpokenUpdate('progress please');
+        expect(client.SupportsTextInput).toBe(false);
         expect(client.SendText('typed message')).toBe(false);
         expect(events.errors).toMatchObject([{ Fatal: false }]);
         expect(events.transcripts).toEqual([]);

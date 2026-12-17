@@ -1006,7 +1006,7 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
       this.realtime.VideoSources$.subscribe(sources => { this.VideoSources = sources; this.cdr.markForCheck(); }),
       // The camera and screen share, and which of them the call offers: the composer's Camera and Share follow both.
       this.realtime.Captures$.subscribe(states => this.onCapturesChanged(states)),
-      this.realtime.CaptureOffers$.subscribe(offers => { this.CaptureOffers = offers; this.cdr.markForCheck(); }),
+      this.realtime.CaptureOffers$.subscribe(offers => { this.CaptureOffers = offers; this.recomputeUi(); }),
       // The call's microphone and the ones it can move to: the composer's device menu lists them.
       this.realtime.Microphone$.subscribe(microphone => this.onMicrophoneChanged(microphone)),
       // The panels of the page on screen, which the Share menu offers under "This panel"; a shared one that goes away
@@ -1400,7 +1400,8 @@ export class RealtimeSessionOverlayComponent extends BaseAngularComponent implem
    * inputs layered ON TOP, so a dedicated `@Input()` always wins over its bag entry.
    */
   private get mergedUiInputs(): RealtimeUiInputs {
-    return { ...(this._uiConfigBag ?? {}), ...this._uiInputs };
+    const inputs = { ...(this._uiConfigBag ?? {}), ...this._uiInputs };
+    return this.realtime?.SupportsTextInput === false ? { ...inputs, allowTyping: false } : inputs;
   }
 
   /**

@@ -314,15 +314,51 @@ describe('RealtimeSessionRuntime camera and screen share', () => {
         });
 
         it('reports screen visibility only when the arbiter and user allow it', async () => {
-            const { runtime, start } = build(both());
+            const { runtime, start, host } = build(both());
             await start();
             await runtime.StartCamera();
             expect(runtime.GetSurfaceSnapshot().ScreenShare).toMatchObject({ CanRequest: false, IsSending: false });
             await runtime.StartScreenShare();
+            expect(runtime.GetSurfaceSnapshot().ScreenShare).toMatchObject({ CanRequest: false, IsSending: false });
+            host.Samplers[1].Push('pixels');
             expect(runtime.GetSurfaceSnapshot().ScreenShare).toMatchObject({ CanRequest: false, IsSending: true });
             runtime.SelectVideoSource(REALTIME_CAPTURE_SOURCE_IDS.camera);
             expect(runtime.GetSurfaceSnapshot().ScreenShare).toMatchObject({ CanRequest: false, IsSending: false });
             runtime.SetUserChannelExposure('ScreenShare', 'state');
+            expect(runtime.GetSurfaceSnapshot()).not.toHaveProperty('ScreenShare');
+            await runtime.EndRealtimeSession();
+        });
+
+        it('tracks accepted frames, stalls and recovery without exposing frame content', async () => {
+            const { runtime, start, host, sources } = build(both());
+            await start();
+            vi.useFakeTimers();
+            try {
+                await runtime.StartScreenShare();
+                expect(sources()[0]).toMatchObject({ Delivery: 'waiting', FramesSent: 0 });
+                const sampler = host.Samplers[0];
+                sampler.Push('private-frame');
+                expect(sources()[0]).toMatchObject({ Delivery: 'transmitting', FramesSent: 1 });
+                vi.advanceTimersByTime(6000);
+                expect(runtime.GetSurfaceSnapshot().Media).toMatchObject({ Screen: 'stalled' });
+                expect(runtime.GetSurfaceSnapshot().ScreenShare).toMatchObject({ IsSending: false });
+                sampler.Push('private-frame');
+                expect(sources()[0]).toMatchObject({ Delivery: 'transmitting', FramesSent: 2 });
+                expect(JSON.stringify(runtime.GetSurfaceSnapshot())).not.toContain('private-frame');
+                runtime.SetUserChannelExposure('ScreenShare', 'state');
+                runtime.SetUserChannelExposure('ScreenShare', 'pixels');
+                expect(sources()[0]).toMatchObject({ Delivery: 'waiting' });
+            } finally {
+                vi.useRealTimers();
+                await runtime.EndRealtimeSession();
+            }
+        });
+
+        it('honors a platform probe even when the host implements the picker', async () => {
+            const { runtime, start, offers } = build(both(), host => Object.assign(host, { SupportsCapture: () => false }));
+            await start();
+            expect(offers.at(-1)).toEqual(REALTIME_CAPTURE_OFFERS_NONE);
+            expect(await runtime.StartScreenShare()).toMatchObject({ Failure: 'unsupported' });
             expect(runtime.GetSurfaceSnapshot()).not.toHaveProperty('ScreenShare');
             await runtime.EndRealtimeSession();
         });

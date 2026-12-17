@@ -1,6 +1,7 @@
+import { BoundSurfaceHost } from '../session/bound-surface-host';
 import { BehaviorSubject } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { VideoSourceState } from '@memberjunction/ai-realtime-client';
+import type { SessionVideoSource } from '../session/capture-capabilities';
 import { AppClientToolRegistry, type AppClientToolRegistration } from '../session/app-client-tool-registry';
 import { REALTIME_CAPTURE_SOURCE_IDS, type RealtimeCaptureStates } from '../session/realtime-captures';
 import {
@@ -11,7 +12,7 @@ import { stream } from './capture-test-helpers';
 
 const tool = 'ControlSharedSurface';
 const request = { operation: 'inspect' };
-const source: VideoSourceState = {
+const source: SessionVideoSource = {
     SourceID: REALTIME_CAPTURE_SOURCE_IDS.screen, Label: 'Shared screen', Enabled: true, Active: true, FramesSent: 1,
 };
 const controls = new Set<RealtimeSharedSurfaceControl>();
@@ -26,9 +27,10 @@ function setup(scope: 'tab' | 'window' | 'screen' = 'tab', supported = true) {
         Camera: { Status: 'off' }, Screen: { Status: 'on', Surface: scope, Stream: stream('original') },
     };
     const session = {
+        ActiveToolPolicy: 'full' as 'full' | 'read-only',
         Active$: new BehaviorSubject(true),
         Captures$: new BehaviorSubject(captures),
-        VideoSources$: new BehaviorSubject<readonly VideoSourceState[]>([source]),
+        VideoSources$: new BehaviorSubject<readonly SessionVideoSource[]>([source]),
         CurrentAgentSessionId: 'first',
         RegisterAppClientTools: vi.fn((tools: readonly AppClientToolRegistration[], owner = '') => registry.Register(owner, tools)),
         UnregisterAppClientTools: vi.fn((owner: string) => registry.Unregister(owner)),
@@ -56,6 +58,35 @@ function setup(scope: 'tab' | 'window' | 'screen' = 'tab', supported = true) {
 }
 
 describe('RealtimeSharedSurfaceControl', () => {
+    it('will not grant or keep control under a read-only session policy', async () => {
+        const { session, control, allow, Execute, registry } = setup();
+        const handler = allow();
+        session.ActiveToolPolicy = 'read-only';
+        expect(await handler(request)).toMatchObject({ Success: false });
+        expect(Execute).not.toHaveBeenCalled();
+        expect(control.Allow()).toBe(false);
+        expect(registry.Find(tool)).toBeUndefined();
+    });
+
+    it('binds bridge calls to the original opaque identity and abort signal', async () => {
+        const identity = Symbol('picker selection');
+        const execute = vi.fn(async () => ({ Success: true }));
+        const host = new BoundSurfaceHost({
+            Resolve: () => ({ Identity: identity, Scope: 'window' }),
+            IsCurrent: selected => selected === identity,
+            Execute: execute,
+        });
+        const binding = new AbortController();
+        const grant = new AbortController();
+        const target = host.Bind({ Status: 'on', Surface: 'window' }, vi.fn(), binding.signal);
+        const controller = target?.CreateController(grant.signal);
+        await controller?.Execute({ operation: 'inspect' });
+        expect(execute).toHaveBeenCalledWith(identity, grant.signal, request);
+        binding.abort();
+        expect(await controller?.Execute({ operation: 'inspect' })).toEqual({ Success: false });
+        expect(execute).toHaveBeenCalledOnce();
+    });
+
     it('offers no grant action and exposes exactly one controller per explicit grant', async () => {
         const f = setup();
         expect(f.state()).toMatchObject({ Available: true, Enabled: false });
@@ -151,6 +182,22 @@ describe('RealtimeSharedSurfaceControl', () => {
         },
     );
 
+    it('revokes on a stall, stays revoked after recovery and never sends a note per frame', async () => {
+        const f = setup();
+        const previous = f.allow();
+        f.session.VideoSources$.next([{ ...source, Delivery: 'transmitting', FramesSent: 2 }]);
+        f.session.VideoSources$.next([{ ...source, Delivery: 'transmitting', FramesSent: 3 }]);
+        expect(f.session.SendContextNote).toHaveBeenCalledOnce();
+        f.session.VideoSources$.next([{ ...source, Delivery: 'stalled', FramesSent: 3 }]);
+        expect(f.state()).toMatchObject({ Available: false, Enabled: false });
+        expect(f.registry.Names()).toEqual([]);
+        f.session.VideoSources$.next([{ ...source, Delivery: 'transmitting', FramesSent: 4 }]);
+        expect(f.state()).toMatchObject({ Available: true, Enabled: false });
+        expect(await previous(request)).toMatchObject({ Success: false });
+        expect(f.Execute).not.toHaveBeenCalled();
+        expect(f.session.SendContextNote).toHaveBeenCalledTimes(2);
+    });
+
     it('never transfers a grant to a different call or past hangup', async () => {
         const f = setup();
         const first = f.allow();
@@ -170,7 +217,7 @@ describe('RealtimeSharedSurfaceControl', () => {
         const handler = f.allow();
         const signal = vi.mocked(f.target.CreateController).mock.calls[0][0];
         f.Execute.mockImplementationOnce(() => new Promise(resolve => {
-            signal.addEventListener('abort', () => resolve({ Success: true, Data: { stale: true } }));
+            signal.addEventListener('abort', () => resolve({ Success: true, Data: { Controls: [], Total: 0, NextOffset: null } }));
         }));
         const pending = handler(request);
         expect(f.Execute).toHaveBeenCalledOnce();
@@ -178,6 +225,35 @@ describe('RealtimeSharedSurfaceControl', () => {
         expect(signal.aborted).toBe(true);
         f.allow();
         expect(await pending).toEqual({ Success: false, ErrorMessage: expect.any(String) });
+    });
+
+    it('serializes input, rechecks identity on completion and refuses queued work', async () => {
+        const f = setup();
+        const handler = f.allow();
+        const barrier = Promise.withResolvers<{ Success: boolean }>();
+        f.Execute.mockReturnValueOnce(barrier.promise);
+        const first = handler(request);
+        const next = handler({ operation: 'click', target: 'opaque' });
+        expect(f.Execute).toHaveBeenCalledOnce();
+        vi.mocked(f.target.IsCurrent).mockReturnValue(false);
+        barrier.resolve({ Success: true });
+        expect(await first).toMatchObject({ Success: false });
+        expect(await next).toMatchObject({ Success: false });
+        expect(f.Execute).toHaveBeenCalledOnce();
+        expect(f.registry.Names()).toEqual([]);
+    });
+
+    it('rejects extra authority, redacts failures and audits only operation and outcome', async () => {
+        const f = setup();
+        const audit = vi.fn();
+        f.control.Audit$.subscribe(audit);
+        const handler = f.allow();
+        expect(await handler({ operation: 'inspect', selector: '#sensitive' })).toMatchObject({ Success: false });
+        expect(f.Execute).not.toHaveBeenCalled();
+        f.Execute.mockRejectedValueOnce(new Error('sensitive'));
+        const result = await handler({ operation: 'type', text: 'sensitive', target: 'sensitive' });
+        expect(JSON.stringify([result, audit.mock.calls])).not.toContain('sensitive');
+        expect(audit).toHaveBeenCalledWith({ Operation: 'type', Outcome: 'failed' });
     });
 
     it('disposes listeners and grants permanently', async () => {

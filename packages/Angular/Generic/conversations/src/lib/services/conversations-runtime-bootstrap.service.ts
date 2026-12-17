@@ -150,20 +150,18 @@ export class ConversationsRuntimeBootstrap {
             }
         });
 
-        this.registerBrowserExtensionClientTools(runtime, voice, agentClient);
+        this.registerBrowserExtensionClientTools(runtime, agentClient);
     }
 
     /**
-     * Registers the 5 Browser Extension DOM & Coach-Mark client tools across all 3 execution paths:
+     * Registers the 5 Browser Extension DOM & Coach-Mark client tools for text conversations:
      * 1. `ConversationsRuntime.Instance.Tools` (Conversation Manager / Sage text runs)
      * 2. `AgentClientService` (`@`-mentioned agents and Sage-delegated sub-agents)
-     * 3. `RealtimeSessionService.RegisterAppClientTools` (voice/realtime co-agent runs)
-     * so `<mj-chat-agents-overlay>` and `<mj-conversation-chat-area>` can inspect,
-     * spotlight, click, and fill elements on the active browser tab.
+     * Realtime control requires a verified shared target. Never register active-tab forwarding on voice.
+     * A trusted extension can supply a BoundSurfaceHost via MJ_SHARED_SURFACE_CONTROL_HOST instead.
      */
     private registerBrowserExtensionClientTools(
         runtime: ConversationsRuntime,
-        voice: RealtimeSessionService,
         agentClient?: AgentClientService
     ): void {
         const forwardToActiveTab = (
@@ -346,18 +344,6 @@ export class ConversationsRuntimeBootstrap {
                 });
             }
         }
-
-        voice.RegisterAppClientTools(
-            toolSpecs.map((spec) => ({
-                Name: spec.Name,
-                Description: spec.Description,
-                InputSchema: spec.ParameterSchema,
-                Category: 'Browser Extension',
-                Handler: async (params: Record<string, unknown>) =>
-                    forwardToActiveTab(spec.CommandType, params),
-            })),
-            'browser-extension.tab'
-        );
     }
 
     private injectChatTokens(): void {

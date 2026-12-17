@@ -24,7 +24,7 @@
             <li class="perception-chip__row">
               <span class="perception-chip__label">{{ source.Label }}</span>
               <span class="perception-chip__status"
-                    [class.perception-chip__status--live]="source.Enabled && source.Active">{{ StatusText(source) }}</span>
+                    [class.perception-chip__status--live]="IsTransmitting(source)">{{ StatusText(source) }}</span>
               @if (CanPick && source.Enabled && !source.Active) {
                 <button type="button" mjButton variant="flat" size="sm" class="perception-chip__pick"
                         [attr.aria-label]="PickLabel(source)"

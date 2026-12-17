@@ -1,6 +1,6 @@
 import { Component, EventEmitter, HostListener, Input, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import type { VideoSourceState } from '@memberjunction/ai-realtime-client';
+import { IsVideoTransmitting, type SessionVideoSource as VideoSourceState } from '@memberjunction/realtime-runtime';
 import { MJButtonDirective, MJSwitchComponent } from '@memberjunction/ng-ui-components';
 
 /** Raised when the user switches one of the agent's video sources on or off. */
@@ -64,11 +64,15 @@ export class RealtimePerceptionChipComponent {
     if (enabled.length === 0) {
       return 'Agent view off';
     }
+    const seen = enabled.filter(IsVideoTransmitting);
+    if (!seen.length) {
+      if (enabled.some(source => source.Delivery === 'stalled')) return 'Video stalled';
+      return enabled.some(source => source.Active) ? 'Waiting for video' : 'Agent view off';
+    }
     if (enabled.length === 1) {
       return `Agent can see: ${enabled[0].Label}`;
     }
-    const seen = enabled.filter((s) => s.Active);
-    if (seen.length === 0 || seen.length === enabled.length) {
+    if (seen.length === enabled.length) {
       return `Agent can see ${enabled.length} sources`;
     }
     return seen.length === 1 ? `Agent sees: ${seen[0].Label}` : `Agent sees ${seen.length} of ${enabled.length} sources`;
@@ -113,6 +117,8 @@ export class RealtimePerceptionChipComponent {
   }
 
   /** The row's status text: whether the agent is looking at it right now, and whether by the user's pick. */
+  public readonly IsTransmitting = IsVideoTransmitting;
+
   public StatusText(source: VideoSourceState): string {
     if (!source.Enabled) {
       return 'Off';
@@ -120,6 +126,8 @@ export class RealtimePerceptionChipComponent {
     if (!source.Active) {
       return 'Available';
     }
+    if (source.Delivery === 'stalled') return 'Video stalled';
+    if (!this.IsTransmitting(source)) return 'Waiting for video';
     return source.Picked ? 'Viewing now, your pick' : 'Viewing now';
   }
 
