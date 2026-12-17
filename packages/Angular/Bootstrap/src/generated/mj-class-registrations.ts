@@ -2149,6 +2149,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     WorkQueueDashboardComponent,
     WorkflowRunsResourceComponent,
     WorkflowsDashboardComponent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     WorkflowsResourceComponent,
     ConnectedAccountOAuthConsentCommandHandler,
     DashboardResource,
@@ -2156,19 +2160,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     FileBrowserResource,
     ListDetailResource,
     OmnibarAgentProvider,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     OmnibarCommandProvider,
     OmnibarRecordProvider,
     OmnibarSearchProvider,
     QueryResource,
     SearchResultsResource,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     UserViewResource,
 ];
 

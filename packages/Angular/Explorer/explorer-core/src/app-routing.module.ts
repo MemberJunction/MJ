@@ -482,134 +482,13 @@ export class ResourceResolver implements Resolve<void> {
 
     // Handle app navigation: /app/:appName/:navItemName
     if (route.params['appName'] !== undefined && route.params['navItemName'] !== undefined) {
-      const appName = decodeURIComponent(route.params['appName']);
-      const navItemName = decodeURIComponent(route.params['navItemName']);
-
-      // IMPORTANT: Check if user has access to this app BEFORE proceeding
-      // Use the ApplicationManager's access check which respects UserApplication records
-      const accessResult = this.appManager.CheckAppAccess(appName);
-
-      if (accessResult.status !== 'accessible') {
-        // User doesn't have access - let the shell component handle the error dialog
-        // Don't create any tabs here
-        return;
-      }
-
-      // Find the app in metadata for nav item details
-      const app = applications.find(a =>
-        a.Path.trim().toLowerCase() === appName.trim().toLowerCase()  ||
-        a.Name.trim().toLowerCase() === appName.trim().toLowerCase()
+      this.resolveAppNavItemRoute(
+        decodeURIComponent(route.params['appName']),
+        decodeURIComponent(route.params['navItemName']),
+        route.queryParams,
+        md,
+        applications,
       );
-
-      if (!app) {
-        LogError(`Application ${appName} not found in metadata`);
-        return;
-      }
-
-      // Get nav items from the app's DefaultNavItems JSON
-      let navItems: any[] = [];
-      if (app.DefaultNavItems) {
-        try {
-          navItems = JSON.parse(app.DefaultNavItems);
-        } catch (e) {
-          LogError(`Failed to parse DefaultNavItems for app ${appName}`);
-          console.error(e);
-          return;
-        }
-      }
-
-      // Find the nav item by label (case-insensitive), consulting MOVED_NAV_ITEMS if renamed/moved
-      let targetApp = app;
-      let targetAppName = appName;
-      let movedQueryParams: Record<string, string> | undefined;
-      const directMatch = navItems.find(item =>
-        item.Label?.trim().toLowerCase() === navItemName.trim().toLowerCase()
-      );
-      let navItem = directMatch;
-
-      if (directMatch) {
-        if (!UserHasNavItemAuthorization(directMatch.AuthorizationName, md)) {
-          LogError(`User is not authorized to open nav item ${navItemName} in app ${appName}`);
-          this.sharedService?.CreateSimpleNotification("You don't have access to this area.", 'warning', 4000);
-          return;
-        }
-      } else {
-        const incomingSection = typeof route.queryParams?.['section'] === 'string' ? route.queryParams['section'] : undefined;
-        const moved = FindMovedNavItem(app.Name, navItemName, undefined, incomingSection);
-        if (moved) {
-          const movedApp = applications.find(a =>
-            a.Name.trim().toLowerCase() === moved.ToApplication.trim().toLowerCase() ||
-            a.Path.trim().toLowerCase() === moved.ToApplication.trim().toLowerCase()
-          );
-          if (movedApp && this.appManager.CheckAppAccess(movedApp.Name).status === 'accessible') {
-            let movedNavItems: typeof navItems = [];
-            if (movedApp.DefaultNavItems) {
-              try {
-                movedNavItems = JSON.parse(movedApp.DefaultNavItems);
-              } catch {
-                movedNavItems = [];
-              }
-            }
-            const movedCandidate = movedNavItems.find(item =>
-              item.Label?.trim().toLowerCase() === moved.ToNavItem.trim().toLowerCase()
-            );
-            if (movedCandidate) {
-              if (!UserHasNavItemAuthorization(movedCandidate.AuthorizationName, md)) {
-                LogError(`User is not authorized to open moved nav item ${moved.ToNavItem} in app ${movedApp.Name}`);
-                this.sharedService?.CreateSimpleNotification("You don't have access to this area.", 'warning', 4000);
-                return;
-              }
-              targetApp = movedApp;
-              targetAppName = movedApp.Name;
-              navItem = movedCandidate;
-              movedQueryParams = moved.ToQueryParams;
-            }
-          }
-        }
-      }
-
-      if (!navItem) {
-        LogError(`Nav item ${navItemName} not found in app ${appName}`);
-        return;
-      }
-
-      // Get the resource type from the nav item
-      if (!navItem.ResourceType) {
-        LogError(`Nav item ${navItemName} has no ResourceType defined`);
-        return;
-      }
-
-      // NOTE: Don't set active app here - the shell component handles that
-      // based on the URL to avoid navigation loops
-
-      // Queue tab request via TabService
-      // Build configuration - include DriverClass for Custom resource types
-      const effectiveQueryParams = movedQueryParams
-        ? { ...movedQueryParams, ...(route.queryParams || {}) }
-        : route.queryParams;
-      const config: any = {
-        route: navItem.Route,
-        resourceType: navItem.ResourceType,
-        recordId: navItem.RecordID,
-        appName: targetAppName,
-        appId: targetApp.ID,
-        navItemName: navItem.Label,
-        ...(navItem.Configuration || {}),
-        queryParams: effectiveQueryParams
-      };
-
-      // For Custom resource types, include the DriverClass
-      if (navItem.ResourceType === 'Custom' && navItem.DriverClass) {
-        config.driverClass = navItem.DriverClass;
-      }
-
-      this.tabService.OpenTab({
-        ApplicationId: targetApp.ID,
-        Title: navItem.Label,
-        Configuration: config,
-        IsPinned: false
-      });
-
       return;
     }
 
@@ -780,6 +659,129 @@ export class ResourceResolver implements Resolve<void> {
     }
 
     LogError(`Unable to parse resource route parameters from URL: ${state.url}`);
+  }
+
+  /**
+   * Resolves an `/app/:appName/:navItemName` route, consulting moved nav items when renamed
+   * and enforcing `MJ: Authorizations` before queueing a tab.
+   */
+  private resolveAppNavItemRoute(
+    appName: string,
+    navItemName: string,
+    queryParams: ActivatedRouteSnapshot['queryParams'],
+    md: IMetadataProvider,
+    applications: IMetadataProvider['Applications'],
+  ): void {
+    const accessResult = this.appManager.CheckAppAccess(appName);
+    if (accessResult.status !== 'accessible') {
+      return;
+    }
+
+    const app = applications.find(a =>
+      a.Path.trim().toLowerCase() === appName.trim().toLowerCase() ||
+      a.Name.trim().toLowerCase() === appName.trim().toLowerCase()
+    );
+    if (!app) {
+      LogError(`Application ${appName} not found in metadata`);
+      return;
+    }
+
+    let navItems: Array<{
+      Label?: string;
+      ResourceType?: string;
+      RecordID?: string;
+      Route?: string;
+      DriverClass?: string;
+      AuthorizationName?: string;
+      Configuration?: Record<string, unknown>;
+    }> = [];
+    if (app.DefaultNavItems) {
+      try {
+        navItems = JSON.parse(app.DefaultNavItems);
+      } catch (e) {
+        LogError(`Failed to parse DefaultNavItems for app ${appName}`);
+        console.error(e);
+        return;
+      }
+    }
+
+    let targetApp = app;
+    let targetAppName = appName;
+    let movedQueryParams: Record<string, string> | undefined;
+    let navItem = navItems.find(item =>
+      item.Label?.trim().toLowerCase() === navItemName.trim().toLowerCase()
+    );
+
+    if (!navItem) {
+      const incomingSection = typeof queryParams?.['section'] === 'string' ? queryParams['section'] : undefined;
+      const moved = FindMovedNavItem(app.Name, navItemName, undefined, incomingSection);
+      if (moved) {
+        const movedApp = applications.find(a =>
+          a.Name.trim().toLowerCase() === moved.ToApplication.trim().toLowerCase() ||
+          a.Path.trim().toLowerCase() === moved.ToApplication.trim().toLowerCase()
+        );
+        if (movedApp && this.appManager.CheckAppAccess(movedApp.Name).status === 'accessible') {
+          let movedNavItems: typeof navItems = [];
+          if (movedApp.DefaultNavItems) {
+            try {
+              movedNavItems = JSON.parse(movedApp.DefaultNavItems);
+            } catch {
+              movedNavItems = [];
+            }
+          }
+          const movedCandidate = movedNavItems.find(item =>
+            item.Label?.trim().toLowerCase() === moved.ToNavItem.trim().toLowerCase()
+          );
+          if (movedCandidate) {
+            targetApp = movedApp;
+            targetAppName = movedApp.Name;
+            navItem = movedCandidate;
+            movedQueryParams = moved.ToQueryParams;
+          }
+        }
+      }
+    }
+
+    if (!navItem) {
+      LogError(`Nav item ${navItemName} not found in app ${appName}`);
+      return;
+    }
+
+    if (!UserHasNavItemAuthorization(navItem.AuthorizationName, md)) {
+      LogError(`User is not authorized to open nav item ${navItem.Label ?? navItemName} in app ${targetApp.Name}`);
+      this.sharedService?.CreateSimpleNotification("You don't have access to this area.", 'warning', 4000);
+      return;
+    }
+
+    if (!navItem.ResourceType) {
+      LogError(`Nav item ${navItemName} has no ResourceType defined`);
+      return;
+    }
+
+    const effectiveQueryParams = movedQueryParams
+      ? { ...movedQueryParams, ...(queryParams || {}) }
+      : queryParams;
+    const config: Record<string, unknown> = {
+      route: navItem.Route,
+      resourceType: navItem.ResourceType,
+      recordId: navItem.RecordID,
+      appName: targetAppName,
+      appId: targetApp.ID,
+      navItemName: navItem.Label,
+      ...(navItem.Configuration || {}),
+      queryParams: effectiveQueryParams,
+    };
+
+    if (navItem.ResourceType === 'Custom' && navItem.DriverClass) {
+      config['driverClass'] = navItem.DriverClass;
+    }
+
+    this.tabService.OpenTab({
+      ApplicationId: targetApp.ID,
+      Title: navItem.Label ?? navItemName,
+      Configuration: config,
+      IsPinned: false,
+    });
   }
 
   /** @deprecated Use {@link Resolve}. */
