@@ -4,7 +4,8 @@
  * A training run refused before (or instead of) fitting; the run row records `refusal` and the operation surfaces the
  * sentence.
  */
-import { HoldoutCarve, type TrainingRefusal } from '@memberjunction/predictive-studio-core';
+import { HoldoutCarve, type AssemblyRefusal, type TrainingRefusal } from '@memberjunction/predictive-studio-core';
+import { ProtocolDefaults } from '../protocol/protocol-defaults';
 
 /** A training run refused before (or instead of) fitting. Callers identify it by `Refusal`, never by the message. */
 export class TrainingRefusedError extends Error {
@@ -47,7 +48,7 @@ export class TrainingRefusedError extends Error {
       case 'unsupported-step-kind': return `Refused (unsupported-step-kind): step ${reason.stepId} is a ${reason.stepKind} step, which has no as-of reading.`;
       case 'series-without-key': return `Refused (series-without-key): ${reason.feature} is a lag or rolling window of the unit's own series, but ${reason.entity}'s rows carry no series key (each grain row is its own entity), so every value would be empty; select an earlier period's column with a period offset instead.`;
       case 'invalid-date-in-history': return `Refused (invalid-date-in-history): ${reason.entity}.${reason.field} holds "${reason.value}", written as a timestamp that names no valid instant, so its history cannot be checked; correct the value.`;
-      case 'empty-feature-column': return `Refused (empty-feature-column): ${reason.columns.join(', ')} has no value on any training row; drop it from the plan.`;
+      case 'empty-feature-column': return TrainingRefusedError.EmptyFeatureColumnMessage(reason);
       case 'trainer-failed': return `Refused (trainer-failed): the trainer stopped at stage ${reason.stage} after ${reason.computeSeconds}s: ${reason.message}`;
       case 'lineage-incomplete': return `Refused (lineage-incomplete): the trainer's CodeVersion lacks ${reason.gaps.join(', ')}.`;
       case 'selection-invalid': return `Refused (selection-invalid): ${reason.reason} — ${reason.detail}`;
@@ -61,5 +62,25 @@ export class TrainingRefusedError extends Error {
       case 'sidecar-gate-mismatch': return `Refused (sidecar-gate-mismatch): the trainer decided ${reason.sidecar.branch} (${reason.sidecar.shipped || 'nothing'}) but the engine's transcription decided ${reason.engine.branch} (${reason.engine.shipped || 'nothing'}); the two implementations of the gate disagree and nothing is stored as a decision.`;
       case 'missing-comparison': return `Refused (missing-comparison): the trainer returned no "${reason.comparison}" comparison, so the gate cannot be decided.`;
     }
+  }
+
+  /**
+   * The empty-feature-column sentence. A column empty because every row's record was created after its decision day
+   * is not a bad feature: the records were entered (or back-loaded) after the dates the unit decides on, so as of those
+   * dates nothing was recorded. Dropping it would empty the next one the same way, so the sentence names the repair
+   * that does work: decide each row on a day its records existed (a snapshot unit, or a later decision date).
+   */
+  public static EmptyFeatureColumnMessage(reason: Extract<AssemblyRefusal, { kind: 'empty-feature-column' }>): string {
+    const late = reason.createdAfterDecision ?? [];
+    const other = reason.columns.filter((c) => !late.includes(c));
+    const parts: string[] = [];
+    if (other.length > 0) parts.push(`${other.join(', ')} has no value on any training row; drop it from the plan.`);
+    if (late.length > 0) {
+      parts.push(`${late.join(', ')} has no value on any training row because every row's record was created after the row's decision date, ` +
+        `so nothing was recorded as of that date (the records were entered after the dates the unit decides on). Dropping a feature does not help: ` +
+        `every feature read as of those dates is empty. Decide each row on a day its records existed: ${ProtocolDefaults.SNAPSHOT_REPAIR}, ` +
+        `or date decisions on or after the records' creation.`);
+    }
+    return `Refused (empty-feature-column): ${parts.join(' ')}`;
   }
 }

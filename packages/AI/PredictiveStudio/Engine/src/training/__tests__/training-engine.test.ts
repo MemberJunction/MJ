@@ -31,7 +31,7 @@ import { SnapshotRetrainer } from '../../snapshot/snapshot-retrainer';
 import { InMemoryArtifactStore } from '../artifact-store';
 import { ProtocolRowFixture } from './fixtures/protocol-row';
 import { TrainerResultFixtures } from './fixtures/trainer-result';
-import { AsOfFeatureAssembler } from '../../feature-assembly/as-of/as-of-assembler';
+import { AsOfFeatureAssembler, CREATED_AFTER_DECISION, type AsOfAssembledMatrix } from '../../feature-assembly/as-of/as-of-assembler';
 import type {
   IFeatureDataAccess,
   FetchRowsParams,
@@ -1180,6 +1180,30 @@ describe('TrainingEngine — all-empty feature columns (defect 2)', () => {
     expect(models).toHaveLength(0);
     const results = storedResults(runs[0].ValidationResults);
     expect(results.status === 'refused' ? results.refusal : null).toEqual({ stage: 'assembly', reason: { kind: 'empty-feature-column', columns: ['IPCountry'] } });
+  });
+
+  describe('EmptyFeatureColumnRefusal', () => {
+    const at = '2026-12-15T00:00:00.000Z';
+    const provenance = (column: string, sourceVersion: string) => ({ column, source: 'immutable-field' as const, sourceRef: `Orders.${column}`, sourceVersion, computedAt: at });
+    const matrix = (versions: readonly string[]): AsOfAssembledMatrix => ({
+      Status: 'assembled',
+      Columns: [
+        { Name: 'OrderType', Encoding: 'categorical', SourceColumn: 'OrderType', FeatureName: 'OrderType' },
+        { Name: 'OrderedOn_month', Encoding: 'numeric', SourceColumn: 'OrderedOn', FeatureName: 'OrderedOn' },
+      ],
+      Rows: versions.map((v, i) => ({ RowID: `r${i}`, Values: [null, null], Provenance: [provenance('OrderType', v), provenance('OrderedOn', 'immutable-after-create')] })),
+      ExcludedRowIDs: new Set<string>(), UncoveredFieldsByRow: new Map(), UncoveredRowsExcluded: [], Coverage: [], Preprocessing: [], ColumnProvenance: [], CategoryLevels: new Map(),
+    });
+
+    it('lists a column whose every row was read as created after its decision day', () => {
+      expect(TrainingEngine.EmptyFeatureColumnRefusal(matrix([CREATED_AFTER_DECISION, CREATED_AFTER_DECISION]), ['OrderType', 'OrderedOn_month']))
+        .toEqual({ kind: 'empty-feature-column', columns: ['OrderType', 'OrderedOn_month'], createdAfterDecision: ['OrderType'] });
+    });
+
+    it('leaves createdAfterDecision out when any row was read for another reason', () => {
+      expect(TrainingEngine.EmptyFeatureColumnRefusal(matrix([CREATED_AFTER_DECISION, 'immutable-after-create']), ['OrderType']))
+        .toEqual({ kind: 'empty-feature-column', columns: ['OrderType'] });
+    });
   });
 
   it('trains when a feature column has at least one value', async () => {

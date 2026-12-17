@@ -92,4 +92,17 @@ describe('TrainingRefusedError.DescribeTrainingRefusal — the gate stage', () =
     expect(TrainingRefusedError.DescribeTrainingRefusal({ stage: 'assembly', reason: { kind: 'empty-feature-column', columns: ['IPCountry'] } }))
       .toBe('Refused (empty-feature-column): IPCountry has no value on any training row; drop it from the plan.');
   });
+
+  it('names records created after the decision date, and the repair, when every row of a column was entered after it', () => {
+    const text = TrainingRefusedError.DescribeTrainingRefusal({ stage: 'assembly', reason: { kind: 'empty-feature-column', columns: ['OrderType', 'Origin'], createdAfterDecision: ['OrderType', 'Origin'] } });
+    expect(text).toContain("Refused (empty-feature-column): OrderType, Origin has no value on any training row because every row's record was created after the row's decision date");
+    expect(text).toContain('set TargetDefinition.Unit.DecisionDateColumn to "" and Unit.LabelWindowDays to 0');
+    expect(text).toContain('or date decisions on or after the records\' creation.');
+    expect(text).not.toContain('drop it from the plan');
+  });
+
+  it('keeps the drop-it sentence for the empty columns whose records were not created after the decision date', () => {
+    const text = TrainingRefusedError.DescribeTrainingRefusal({ stage: 'assembly', reason: { kind: 'empty-feature-column', columns: ['IPCountry', 'OrderType'], createdAfterDecision: ['OrderType'] } });
+    expect(text.startsWith('Refused (empty-feature-column): IPCountry has no value on any training row; drop it from the plan. OrderType has no value')).toBe(true);
+  });
 });
