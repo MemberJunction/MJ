@@ -6,6 +6,8 @@ module.exports = {
   output: {
     path: path.resolve(__dirname, 'dist'),
     filename: 'runtime.umd.js',
+    // WebViews inject one script and have no URL from which to load a provider chunk.
+    asyncChunks: false,
     library: 'MJReactRuntime',
     libraryTarget: 'umd',
     globalObject: 'this'
