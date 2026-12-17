@@ -1,13 +1,35 @@
 import { DecimalPipe } from '@angular/common';
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, inject, Input, OnDestroy, OnInit, Output } from '@angular/core';
+import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, EventEmitter, inject, Input, NgZone, OnDestroy, OnInit, Output, ViewChild } from '@angular/core';
 import { IMetadataProvider, LogError } from '@memberjunction/core';
 import { UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
 import { SplitTestAnalytics, SplitTestRow, VariantMetrics } from '../split-test-analytics';
-import { BuildIntervalChart, BuildLineChart, BuildVariantColorIndexMap, FormatPercent, IntervalChartGeometry, LineChartGeometry, SeriesIndexOf } from '../split-test-charts';
+import {
+    BuildIntervalChart,
+    BuildLineChart,
+    BuildVariantColorIndexMap,
+    FormatPercent,
+    INTERVAL_CHART_WIDTH,
+    IntervalChartGeometry,
+    LINE_CHART_WIDTH,
+    LineChartGeometry,
+    SeriesIndexOf,
+} from '../split-test-charts';
 import { LoadSplitTestAnalyticsData } from '../split-test-data';
+
+/** How the line and interval charts share the row: side by side, or one above the other full width. */
+export type SplitTestChartLayout = 'split' | 'stacked';
+
+/** A collapsible card of the widget. */
+export type SplitTestAnalyticsPanel = 'variants' | 'line' | 'interval' | 'guardrails';
+
+/** Every collapsible panel, in render order (collapsed lists are emitted in this order). */
+export const SPLIT_TEST_ANALYTICS_PANELS: ReadonlyArray<SplitTestAnalyticsPanel> = ['variants', 'line', 'interval', 'guardrails'];
+
+/** Per-instance counter so each widget's `aria-controls` ids are unique on the page. */
+let nextSplitTestWidgetInstanceId = 0;
 
 /**
  * `<mj-split-test-analytics>` — Bayesian A/B/n results for one `MJ: Split Tests` record (L2 widget):
@@ -29,6 +51,14 @@ import { LoadSplitTestAnalyticsData } from '../split-test-data';
  * `RefreshToken` bump force a fresh one. `Provider` is a plain field on `BaseAngularComponent`
  * (an accessor override is a TS2610 error), so a provider swap is detected by identity: a result
  * whose provider is no longer `ProviderToUse` is discarded and the widget reloads through the new one.
+ *
+ * Responsive charts: each chart SVG sits in a measured wrapper; a `ResizeObserver` feeds the wrapper's
+ * width into the chart builders so the SVG lays out 1:1 in CSS px (constant text size, bounded height)
+ * at every viewport. The `@ViewChild` setters re-observe whenever a wrapper is re-created (layout
+ * toggle, panel expand). Without `ResizeObserver` (SSR / jsdom) the fixed default widths are used.
+ *
+ * Presentation state is host-ownable: `ChartLayout` / `CollapsedPanels` are inputs, and every user
+ * toggle emits `ChartLayoutChange` / `CollapsedPanelsChange` (two-way bindable) so hosts can persist them.
  */
 @Component({
     standalone: true,
@@ -38,8 +68,9 @@ import { LoadSplitTestAnalyticsData } from '../split-test-data';
     styleUrls: ['./split-test-analytics-widget.component.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class SplitTestAnalyticsWidgetComponent extends BaseAngularComponent implements OnInit, OnDestroy {
+export class SplitTestAnalyticsWidgetComponent extends BaseAngularComponent implements OnInit, AfterViewInit, OnDestroy {
     private readonly cdr = inject(ChangeDetectorRef);
+    private readonly zone = inject(NgZone);
 
     private _test: SplitTestRow | null = null;
     private _analytics: SplitTestAnalytics | null = null;
@@ -63,6 +94,56 @@ export class SplitTestAnalyticsWidgetComponent extends BaseAngularComponent impl
     private initialized = false;
     private destroyed = false;
     private colorIndexByVariant = new UUIDMap<number>();
+
+    /** Measured width (CSS px = SVG units) of the line-chart wrapper; the default until measured. */
+    private lineChartWidth = LINE_CHART_WIDTH;
+    /** Measured width (CSS px = SVG units) of the interval-chart wrapper; the default until measured. */
+    private intervalChartWidth = INTERVAL_CHART_WIDTH;
+    private resizeObserver: ResizeObserver | null = null;
+    private lineChartEl: HTMLElement | null = null;
+    private intervalChartEl: HTMLElement | null = null;
+    private _chartLayout: SplitTestChartLayout = 'split';
+    private _collapsedPanels: ReadonlyArray<SplitTestAnalyticsPanel> = [];
+
+    /** Unique prefix for this instance's panel-body ids (`aria-controls` targets). */
+    public readonly InstanceId = `st-analytics-${++nextSplitTestWidgetInstanceId}`;
+
+    /** Emitted with the new layout whenever the user (or `SetChartLayout`) changes it. */
+    @Output() ChartLayoutChange = new EventEmitter<SplitTestChartLayout>();
+    /** Emitted with the new collapsed-panel list (render order) whenever the user toggles a panel. */
+    @Output() CollapsedPanelsChange = new EventEmitter<SplitTestAnalyticsPanel[]>();
+
+    /** `split` = line and interval charts side by side (stacking in narrow containers); `stacked` = full width, one above the other. */
+    @Input()
+    set ChartLayout(value: SplitTestChartLayout | null) {
+        this._chartLayout = value ?? 'split';
+        this.cdr.markForCheck();
+    }
+    get ChartLayout(): SplitTestChartLayout {
+        return this._chartLayout;
+    }
+
+    /** Panels rendered collapsed (header only). Bind two-way with `CollapsedPanelsChange` to persist. */
+    @Input()
+    set CollapsedPanels(value: ReadonlyArray<SplitTestAnalyticsPanel> | null) {
+        this._collapsedPanels = value ?? [];
+        this.cdr.markForCheck();
+    }
+    get CollapsedPanels(): ReadonlyArray<SplitTestAnalyticsPanel> {
+        return this._collapsedPanels;
+    }
+
+    /** The line-chart wrapper; re-observed whenever it enters or leaves the DOM. */
+    @ViewChild('lineChartContainer')
+    set LineChartContainer(ref: ElementRef<HTMLElement> | undefined) {
+        this.lineChartEl = this.swapObserved(this.lineChartEl, ref?.nativeElement ?? null);
+    }
+
+    /** The interval-chart wrapper; re-observed whenever it enters or leaves the DOM. */
+    @ViewChild('intervalChartContainer')
+    set IntervalChartContainer(ref: ElementRef<HTMLElement> | undefined) {
+        this.intervalChartEl = this.swapObserved(this.intervalChartEl, ref?.nativeElement ?? null);
+    }
 
     /** Show the "Open test" button in the Variants card header. */
     @Input() ShowOpenTestButton = false;
@@ -160,10 +241,91 @@ export class SplitTestAnalyticsWidgetComponent extends BaseAngularComponent impl
         this.reconcile();
     }
 
+    ngAfterViewInit(): void {
+        if (typeof ResizeObserver === 'undefined' || this.destroyed) return;
+        this.resizeObserver = new ResizeObserver((entries) => this.onChartResize(entries));
+        for (const el of [this.lineChartEl, this.intervalChartEl]) {
+            if (el) this.resizeObserver.observe(el);
+        }
+    }
+
     ngOnDestroy(): void {
         this.destroyed = true;
         this.loadGeneration++;
         this.reconcileToken++;
+        this.resizeObserver?.disconnect();
+        this.resizeObserver = null;
+    }
+
+    // ── Layout + collapsible panels ──────────────────────────────────────────────────────────
+
+    /** True when `panel`'s body is collapsed. */
+    public IsPanelCollapsed(panel: SplitTestAnalyticsPanel): boolean {
+        return this._collapsedPanels.includes(panel);
+    }
+
+    /** Flips `panel` and emits the new collapsed list (render order) via `CollapsedPanelsChange`. */
+    public TogglePanel(panel: SplitTestAnalyticsPanel): void {
+        const collapse = !this.IsPanelCollapsed(panel);
+        const next = SPLIT_TEST_ANALYTICS_PANELS.filter((p) => (p === panel ? collapse : this.IsPanelCollapsed(p)));
+        this._collapsedPanels = next;
+        this.CollapsedPanelsChange.emit([...next]);
+        this.cdr.markForCheck();
+    }
+
+    /** The DOM id of `panel`'s collapsible body (its toggle button's `aria-controls` target). */
+    public PanelBodyId(panel: SplitTestAnalyticsPanel): string {
+        return `${this.InstanceId}-${panel}-body`;
+    }
+
+    /** Switches the chart layout; emits `ChartLayoutChange` only when it actually changes. */
+    public SetChartLayout(layout: SplitTestChartLayout): void {
+        if (layout === this._chartLayout) return;
+        this._chartLayout = layout;
+        this.ChartLayoutChange.emit(layout);
+        this.cdr.markForCheck();
+    }
+
+    /** Flips between `split` and `stacked`. */
+    public ToggleChartLayout(): void {
+        this.SetChartLayout(this._chartLayout === 'split' ? 'stacked' : 'split');
+    }
+
+    // ── Chart sizing ─────────────────────────────────────────────────────────────────────────
+
+    /** Moves observation from `previous` to `next` (either may be null); returns `next`. */
+    private swapObserved(previous: HTMLElement | null, next: HTMLElement | null): HTMLElement | null {
+        if (previous === next) return next;
+        if (previous) this.resizeObserver?.unobserve(previous);
+        if (next) this.resizeObserver?.observe(next);
+        return next;
+    }
+
+    /** Applies measured wrapper widths (zero widths and sub-pixel changes ignored) and rebuilds the charts. */
+    private onChartResize(entries: ReadonlyArray<ResizeObserverEntry>): void {
+        if (this.destroyed) return;
+        let changed = false;
+        for (const entry of entries) {
+            if (entry.target === this.lineChartEl) {
+                changed = this.applyMeasuredWidth(entry.contentRect.width, this.lineChartWidth, (w) => (this.lineChartWidth = w)) || changed;
+            } else if (entry.target === this.intervalChartEl) {
+                changed = this.applyMeasuredWidth(entry.contentRect.width, this.intervalChartWidth, (w) => (this.intervalChartWidth = w)) || changed;
+            }
+        }
+        if (!changed) return;
+        this.zone.run(() => {
+            this.rebuildCharts();
+            this.cdr.markForCheck();
+        });
+    }
+
+    /** Stores `measured` (rounded to whole px) via `store` when it is positive and differs from `current` by ≥ 1px. */
+    private applyMeasuredWidth(measured: number, current: number, store: (width: number) => void): boolean {
+        if (!(measured >= 1) || Math.abs(measured - current) < 1) return false;
+        const rounded = Math.round(measured);
+        if (rounded === current) return false;
+        store(rounded);
+        return true;
     }
 
     /** Reloads through `ProviderToUse` when the widget owns loading; otherwise asks the host (`RetryRequested`). */
@@ -314,8 +476,8 @@ export class SplitTestAnalyticsWidgetComponent extends BaseAngularComponent impl
     private rebuildCharts(): void {
         const a = this.EffectiveAnalytics;
         this.colorIndexByVariant = a ? BuildVariantColorIndexMap(a.Variants) : new UUIDMap<number>();
-        this.LineChart = a ? BuildLineChart(a.Series, this.colorIndexByVariant) : null;
-        this.IntervalChart = a ? BuildIntervalChart(a.Variants, this.colorIndexByVariant) : null;
+        this.LineChart = a ? BuildLineChart(a.Series, this.colorIndexByVariant, { Width: this.lineChartWidth }) : null;
+        this.IntervalChart = a ? BuildIntervalChart(a.Variants, this.colorIndexByVariant, { Width: this.intervalChartWidth }) : null;
     }
 }
 

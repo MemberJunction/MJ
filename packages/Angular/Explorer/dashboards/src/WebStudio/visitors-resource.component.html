@@ -56,16 +56,28 @@
           </div>
         </div>
 
-        <div class="vs-main">
+        <div class="vs-main" #vsMain data-testid="vs-main" [class.vs-main--inspector-collapsed]="InspectorCollapsed"
+          [class.vs-main--resizing]="IsResizingInspector" [style.--vs-inspector-width]="InspectorWidthPx + 'px'">
           <section class="vs-card vs-stream-card" data-testid="vs-stream-card">
-            <header class="vs-card-header">
-              <div>
+            <header class="vs-card-header vs-stream-header">
+              <div class="vs-card-heading">
                 <h3 class="vs-card-title">Engagement stream</h3>
                 <p class="vs-card-subtitle">MJ: Engagement Events · click a row to inspect the visitor</p>
               </div>
-              @if (LastRefreshedAt) {
-                <span class="vs-refreshed">Updated {{ LastRefreshedAt | date: 'shortTime' }}</span>
-              }
+              <div class="vs-card-header-actions">
+                @if (LastRefreshedAt) {
+                  <span class="vs-refreshed">Updated {{ LastRefreshedAt | date: 'shortTime' }}</span>
+                }
+                <button mjButton Variant="secondary" Size="sm" data-testid="vs-inspector-toggle"
+                  [attr.aria-controls]="InspectorCollapsed ? null : InspectorElementId"
+                  [attr.aria-expanded]="!InspectorCollapsed" (click)="ToggleInspector()">
+                  @if (InspectorCollapsed) {
+                    <i class="fa-solid fa-table-columns" aria-hidden="true"></i> Show profile
+                  } @else {
+                    <i class="fa-solid fa-up-right-and-down-left-from-center" aria-hidden="true"></i> Hide profile
+                  }
+                </button>
+              </div>
             </header>
             @if (FilteredRows.length > 0) {
               <div class="vs-table-wrap">
@@ -112,7 +124,13 @@
             }
           </section>
 
-          <section class="vs-card vs-inspector" data-testid="vs-inspector">
+          @if (!InspectorCollapsed) {
+          <div class="vs-splitter" data-testid="vs-splitter" role="separator" aria-orientation="vertical" tabindex="0"
+            aria-label="Resize visitor profile panel" [attr.aria-controls]="InspectorElementId"
+            [attr.aria-valuenow]="InspectorWidthPx" [attr.aria-valuemin]="MinInspectorWidthPx" [attr.aria-valuemax]="MaxInspectorWidthPx"
+            (pointerdown)="OnSplitterPointerDown($event)" (keydown)="OnSplitterKeydown($event)" (dblclick)="ResetInspectorWidth()"></div>
+
+          <section class="vs-card vs-inspector" [id]="InspectorElementId" data-testid="vs-inspector">
             <header class="vs-card-header">
               <div>
                 <h3 class="vs-card-title">Visitor profile &amp; consent</h3>
@@ -182,6 +200,7 @@
               <mj-empty-state Size="compact" Icon="fa-solid fa-user" Title="No visitor selected" Message="Click a stream row to inspect that visitor." />
             }
           </section>
+          }
         </div>
       </div>
     }

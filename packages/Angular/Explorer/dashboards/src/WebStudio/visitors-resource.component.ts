@@ -1,8 +1,8 @@
-import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, inject } from '@angular/core';
+import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, ElementRef, OnDestroy, ViewChild, inject } from '@angular/core';
 import { LogError, RunView } from '@memberjunction/core';
 import { MJVisitorEntity, ResourceData } from '@memberjunction/core-entities';
 import { IndexByUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import { interval, takeUntil } from 'rxjs';
 import { AgentToolResult, ValidateEnumParam, ValidateStringParam } from '../shared/agent-tool-validation';
@@ -32,12 +32,33 @@ import {
     VisitorStreamFilters,
 } from './visitors-view-model';
 import { LoadAllWithKeyset, RowsOf } from './web-studio-data';
+import {
+    ClampInspectorWidth,
+    DEFAULT_INSPECTOR_WIDTH_PX,
+    DefaultVisitorsPrefs,
+    HasVisitorFilterParams,
+    INSPECTOR_KEYBOARD_STEP_PX,
+    MAX_INSPECTOR_WIDTH_PX,
+    MIN_INSPECTOR_WIDTH_PX,
+    NormalizeVisitorsPrefs,
+    PrefsRestoreGate,
+    VISITORS_PREFS_KEY,
+    VisitorsPrefs,
+} from './web-studio-prefs';
 
 /** Event fields the stream reads (a `simple` projection — the stream can be large). */
 const EVENT_FIELDS: Array<keyof StreamEventRow> = ['ID', 'VisitorID', 'EventType', 'Channel', 'SourceEntity', 'SourceRecordID', 'SplitTestVariantID', 'IsMachineEvent', 'OccurredAt', 'PageURL', 'UTMSource', 'UTMCampaign'];
 
 /** Traffic filter values. */
 const TRAFFIC_VALUES: readonly TrafficClass[] = ['Human', 'Machine'];
+
+/** Per-instance suffix so two Visitors surfaces never share an inspector element id. */
+let nextInspectorInstance = 0;
+
+/** Stable key of the dropdown filters this surface mirrors to the URL (never the private search text). */
+function filterParamsKey(type: string | null | undefined, identity: string | null | undefined, traffic: string | null | undefined, channel: string | null | undefined): string {
+    return JSON.stringify([type || '', identity || '', traffic || '', channel || '']);
+}
 
 /** Selected-visitor inspector view-model. */
 export interface InspectedVisitor {
@@ -66,7 +87,7 @@ export interface InspectedVisitor {
     styleUrls: ['./visitors-resource.component.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class VisitorsResourceComponent extends BaseResourceComponent implements AfterViewInit {
+export class VisitorsResourceComponent extends BaseResourceComponent implements AfterViewInit, OnDestroy {
     /** Live-stream re-read interval while not paused. */
     public static readonly STREAM_REFRESH_MS = 30_000; // 30s keeps the stream fresh without hammering the API
 
@@ -93,15 +114,59 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
     public SelectedVisitorID: string | null = null;
     public Inspected: InspectedVisitor | null = null;
 
+    /** Width of the profile & consent inspector (right column), set by the splitter. */
+    public InspectorWidthPx = DEFAULT_INSPECTOR_WIDTH_PX;
+    /** When true the inspector is hidden and the stream spans the full width. */
+    public InspectorCollapsed = false;
+    /** True while the splitter is being dragged. */
+    public IsResizingInspector = false;
+    public readonly MinInspectorWidthPx = MIN_INSPECTOR_WIDTH_PX;
+    public readonly MaxInspectorWidthPx = MAX_INSPECTOR_WIDTH_PX;
+    /** Unique per instance — the toggle / splitter `aria-controls` target. */
+    public readonly InspectorElementId = `vs-inspector-${++nextInspectorInstance}`;
+
+    /** The stream · splitter · inspector grid — measured to clamp the inspector to the space available. */
+    @ViewChild('vsMain') private mainRef?: ElementRef<HTMLElement>;
+
+    /** Stages query params delivered before the saved prefs are restored (see {@link PrefsRestoreGate}). */
+    private readonly prefsGate = new PrefsRestoreGate();
+    /** `?visitor=<VisitorID>` awaiting the visitor rows (opaque ID — never a display name). */
+    private requestedVisitorID: string | null = null;
+    /** True once one load has populated `Visitors` — an unknown requested visitor is then dropped. */
+    private dataLoaded = false;
+    /** Key of the dropdown filters this surface last pushed, so their echo keeps the private search text. */
+    private lastPushedFilterKey: string | null = null;
+
     private viewReady = false;
     private loadGeneration = 0;
+    private dragStartX = 0;
+    private dragStartWidthPx = DEFAULT_INSPECTOR_WIDTH_PX;
+    /** The pointer that started the drag — other pointers (a second touch, a pen) are ignored. */
+    private dragPointerId: number | null = null;
+    /** Element holding pointer capture for the drag, when the platform supports it. */
+    private dragCaptureTarget: Element | null = null;
+    private readonly onDragMove = (event: PointerEvent): void => {
+        if (this.isDragPointer(event)) this.dragTo(event.clientX);
+    };
+    private readonly onDragEnd = (event: PointerEvent): void => {
+        if (this.isDragPointer(event)) this.endInspectorDrag(true);
+    };
+    /** Window blur / lost capture: the release may never arrive, so settle the drag now. */
+    private readonly onDragAbort = (): void => this.endInspectorDrag(true);
 
     override async ngOnInit(): Promise<void> {
         super.ngOnInit();
-        this.applyFilterParams(this.GetQueryParams());
+        // Params delivered synchronously by super.ngOnInit() were staged; apply them over the restored prefs.
+        this.restorePrefs(this.prefsGate.Open(this.GetQueryParams()));
         await this.LoadData();
         this.startLiveRefresh();
         this.NotifyLoadComplete();
+    }
+
+    override ngOnDestroy(): void {
+        super.ngOnDestroy();
+        this.endInspectorDrag(false);
+        FlushPendingUserJsonSetting(VISITORS_PREFS_KEY).catch((err) => LogError(`VisitorsResource: flushing prefs failed: ${err}`));
     }
 
     ngAfterViewInit(): void {
@@ -119,20 +184,91 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
     }
 
     protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
-        this.applyFilterParams(params);
+        if (!this.prefsGate.Accept(params)) return;
+        if (this.isOwnFilterEcho(params)) {
+            // Our own dropdown-filter sync coming back: keep the private search text it never carried.
+            this.lastPushedFilterKey = null;
+            this.Filters = { ...this.filtersFromParams(params), SearchText: this.Filters.SearchText };
+        } else {
+            this.applyFilterParams(params);
+        }
+        this.requestVisitor(params['visitor']);
+        this.persistPrefs();
         this.applyFilters();
     }
 
-    /** `?q=&type=&identity=&traffic=&channel=` → filter state. */
+    /**
+     * Restores layout, pause and filter prefs. Filter query params (`?q=&type=&identity=&traffic=&channel=`)
+     * describe a complete filter state, so when any is present the deep link wins over the saved filters.
+     */
+    private restorePrefs(params: Record<string, string>): void {
+        const prefs = ReadUserJsonSetting(VISITORS_PREFS_KEY, DefaultVisitorsPrefs(), NormalizeVisitorsPrefs);
+        this.InspectorWidthPx = prefs.InspectorWidthPx;
+        this.InspectorCollapsed = prefs.InspectorCollapsed;
+        this.IsPaused = prefs.IsPaused;
+        this.requestedVisitorID = params['visitor'] || null;
+        if (HasVisitorFilterParams(params)) {
+            this.applyFilterParams(params);
+            return;
+        }
+        this.Filters = { ...prefs.Filters };
+        if (CountActiveFilters(this.Filters) > 0) this.pushFilterParams();
+    }
+
+    private persistPrefs(): void {
+        if (!this.prefsGate.IsOpen) return; // never serialize a partially initialized state
+        const prefs: VisitorsPrefs = {
+            InspectorWidthPx: this.InspectorWidthPx,
+            InspectorCollapsed: this.InspectorCollapsed,
+            IsPaused: this.IsPaused,
+            Filters: { ...this.Filters },
+        };
+        WriteUserJsonSettingDebounced(VISITORS_PREFS_KEY, prefs);
+    }
+
+    /** `?q=&type=&identity=&traffic=&channel=` → a complete filter state (external navigation). */
     private applyFilterParams(params: Record<string, string>): void {
+        this.Filters = this.filtersFromParams(params);
+    }
+
+    private filtersFromParams(params: Record<string, string>): VisitorStreamFilters {
         const traffic = params['traffic'];
-        this.Filters = {
+        return {
             SearchText: params['q'] ?? '',
             EventType: params['type'] || null,
             IdentityConfidence: params['identity'] || null,
             Traffic: traffic === 'Human' || traffic === 'Machine' ? traffic : null,
             Channel: params['channel'] || null,
         };
+    }
+
+    /**
+     * True when `params` are the echo of this surface's own {@link pushFilterParams}: the same dropdown
+     * filters and no `q` (search text is private and never published, so an echo can't carry one).
+     */
+    private isOwnFilterEcho(params: Record<string, string>): boolean {
+        if (this.lastPushedFilterKey === null || params['q'] != null) return false;
+        return filterParamsKey(params['type'], params['identity'], params['traffic'], params['channel']) === this.lastPushedFilterKey;
+    }
+
+    /** Records `?visitor=` (an opaque ID) and selects it once the visitor rows are loaded. */
+    private requestVisitor(visitorID: string | undefined): void {
+        if (!visitorID) return;
+        this.requestedVisitorID = visitorID;
+        this.selectRequestedVisitor();
+    }
+
+    /**
+     * Selects the requested visitor (matched with `UUIDsEqual`) and reveals the inspector. Waits while
+     * the first load is pending; a request for a visitor that isn't in the loaded rows is dropped.
+     */
+    private selectRequestedVisitor(): void {
+        if (!this.requestedVisitorID || !this.dataLoaded) return;
+        const visitor = FindVisitor(this.Visitors, this.requestedVisitorID);
+        this.requestedVisitorID = null;
+        if (!visitor) return;
+        this.SelectedVisitorID = visitor.ID;
+        this.InspectorCollapsed = false;
     }
 
     // ── View helpers ─────────────────────────────────────────────────────────────────────────
@@ -181,6 +317,7 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
             this.pages = RowsOf<PageLookupRow>(pages, 'MJ: Pages');
             this.variants = RowsOf<VariantLookupRow>(variants, 'MJ: Split Test Variants');
             this.users = RowsOf<UserLookupRow>(users, 'MJ: Users');
+            this.dataLoaded = true;
             this.rebuild();
             this.LastRefreshedAt = new Date();
         } catch (err) {
@@ -201,6 +338,7 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
         this.IdentityItems = IdentityBreakdown(this.Visitors);
         this.ConsentItems = ConsentBreakdown(this.Visitors);
         this.FilterFields = this.buildFilterFields();
+        this.selectRequestedVisitor();
         if (!this.SelectedVisitorID || !FindVisitor(this.Visitors, this.SelectedVisitorID)) {
             this.SelectedVisitorID = DefaultInspectedVisitorID(this.AllRows, this.Visitors);
         }
@@ -257,15 +395,127 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
 
     public ToggleStreamPause(): void {
         this.IsPaused = !this.IsPaused;
+        this.persistPrefs();
         this.publishAgentContext();
         this.cdr.markForCheck();
         if (!this.IsPaused) void this.LoadData();
+    }
+
+    // ── Inspector layout (splitter + collapse) ───────────────────────────────────────────────
+
+    /** Shows or hides the profile & consent inspector; the stream goes full width while hidden. */
+    public ToggleInspector(): void {
+        this.endInspectorDrag(false);
+        this.InspectorCollapsed = !this.InspectorCollapsed;
+        this.persistPrefs();
+        this.cdr.markForCheck();
+    }
+
+    /**
+     * Starts a splitter drag for the initiating pointer only. Pointer capture (where supported) keeps
+     * its events on the splitter; window listeners track it until release, cancel, lost capture or blur.
+     */
+    public OnSplitterPointerDown(event: PointerEvent): void {
+        if (event.button !== 0 || this.InspectorCollapsed) return;
+        event.preventDefault();
+        this.endInspectorDrag(false);
+        this.dragPointerId = event.pointerId ?? null;
+        this.dragStartX = event.clientX;
+        this.dragStartWidthPx = this.InspectorWidthPx;
+        this.IsResizingInspector = true;
+        this.capturePointer(event);
+        window.addEventListener('pointermove', this.onDragMove);
+        window.addEventListener('pointerup', this.onDragEnd);
+        window.addEventListener('pointercancel', this.onDragEnd);
+        window.addEventListener('blur', this.onDragAbort);
+        this.cdr.markForCheck();
+    }
+
+    private capturePointer(event: PointerEvent): void {
+        const target = event.currentTarget instanceof Element ? event.currentTarget : null;
+        if (!target || typeof target.setPointerCapture !== 'function' || this.dragPointerId === null) return;
+        try {
+            target.setPointerCapture(this.dragPointerId);
+            target.addEventListener('lostpointercapture', this.onDragAbort);
+            this.dragCaptureTarget = target;
+        } catch {
+            // The pointer is no longer active (released before capture) — window listeners still settle the drag.
+        }
+    }
+
+    private isDragPointer(event: PointerEvent): boolean {
+        return this.dragPointerId === null || event.pointerId == null || event.pointerId === this.dragPointerId;
+    }
+
+    /** Arrow keys resize (the inspector sits on the right, so ArrowLeft widens it); Home/End jump to the limits. */
+    public OnSplitterKeydown(event: KeyboardEvent): void {
+        const next = this.keyboardTargetWidth(event.key);
+        if (next === null) return;
+        event.preventDefault();
+        this.setInspectorWidth(next);
+        this.persistPrefs();
+    }
+
+    /** Double-click on the splitter restores the default width. */
+    public ResetInspectorWidth(): void {
+        this.setInspectorWidth(DEFAULT_INSPECTOR_WIDTH_PX);
+        this.persistPrefs();
+    }
+
+    private keyboardTargetWidth(key: string): number | null {
+        switch (key) {
+            case 'ArrowLeft': return this.InspectorWidthPx + INSPECTOR_KEYBOARD_STEP_PX;
+            case 'ArrowRight': return this.InspectorWidthPx - INSPECTOR_KEYBOARD_STEP_PX;
+            case 'Home': return MIN_INSPECTOR_WIDTH_PX;
+            case 'End': return MAX_INSPECTOR_WIDTH_PX;
+            default: return null;
+        }
+    }
+
+    /** Dragging left (smaller clientX) widens the right-hand inspector. */
+    private dragTo(clientX: number): void {
+        if (!this.IsResizingInspector) return;
+        this.setInspectorWidth(this.dragStartWidthPx + (this.dragStartX - clientX));
+    }
+
+    /** Clamps to the inspector range and to the width the workspace actually has beside the stream. */
+    private setInspectorWidth(px: number): void {
+        this.InspectorWidthPx = ClampInspectorWidth(px, this.mainRef?.nativeElement.clientWidth ?? null);
+        this.cdr.markForCheck();
+    }
+
+    /** Removes the drag listeners and pointer capture; `persist` saves the settled width (pointer release). */
+    private endInspectorDrag(persist: boolean): void {
+        if (typeof window !== 'undefined') {
+            window.removeEventListener('pointermove', this.onDragMove);
+            window.removeEventListener('pointerup', this.onDragEnd);
+            window.removeEventListener('pointercancel', this.onDragEnd);
+            window.removeEventListener('blur', this.onDragAbort);
+        }
+        this.releasePointerCapture();
+        this.dragPointerId = null;
+        if (!this.IsResizingInspector) return;
+        this.IsResizingInspector = false;
+        if (persist) this.persistPrefs();
+        this.cdr.markForCheck();
+    }
+
+    private releasePointerCapture(): void {
+        const target = this.dragCaptureTarget;
+        if (!target) return;
+        this.dragCaptureTarget = null;
+        // Detach first: releasing capture fires lostpointercapture, which must not re-enter endInspectorDrag.
+        target.removeEventListener('lostpointercapture', this.onDragAbort);
+        if (this.dragPointerId !== null && target.hasPointerCapture?.(this.dragPointerId)) {
+            target.releasePointerCapture(this.dragPointerId);
+        }
     }
 
     // ── Search, filters, selection ───────────────────────────────────────────────────────────
 
     public OnSearch(text: string): void {
         this.Filters = { ...this.Filters, SearchText: text };
+        this.persistPrefs();
         this.applyFilters();
     }
 
@@ -280,17 +530,21 @@ export class VisitorsResourceComponent extends BaseResourceComponent implements 
             Channel: str(values['Channel']),
         };
         this.pushFilterParams();
+        this.persistPrefs();
         this.applyFilters();
     }
 
     public ResetFilters(): void {
         this.Filters = { ...EmptyVisitorFilters(), SearchText: this.Filters.SearchText };
         this.pushFilterParams();
+        this.persistPrefs();
         this.applyFilters();
     }
 
+    /** Mirrors the dropdown filters (never the private search text) to the URL; its echo is recognised. */
     private pushFilterParams(): void {
         const f = this.Filters;
+        this.lastPushedFilterKey = filterParamsKey(f.EventType, f.IdentityConfidence, f.Traffic, f.Channel);
         this.UpdateQueryParams({ type: f.EventType, identity: f.IdentityConfidence, traffic: f.Traffic, channel: f.Channel });
     }
 

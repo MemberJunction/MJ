@@ -1,0 +1,73 @@
+<div class="wsb-widget">
+  <mj-surface class="wsb-kpi-strip" Level="base" Padding="sm" Radius="surface" aria-label="Brand kit metrics">
+    <div class="wsb-kpi-grid">
+      <mj-stat-tile
+        class="wsb-kpi-tile"
+        Label="Active Brand Kits"
+        [Value]="ActiveKitCount"
+        IconName="star"
+        IconTone="info"
+        Size="sm"
+        Level="elevated"
+        Elevation="sm" />
+      <mj-stat-tile
+        class="wsb-kpi-tile"
+        Label="WCAG AA passing"
+        [Value]="PassingAACount"
+        [IconName]="PassingAACount === ActiveKitCount ? 'check' : 'alert-triangle'"
+        [IconTone]="PassingAACount === ActiveKitCount ? 'success' : 'warning'"
+        Size="sm"
+        Level="elevated"
+        Elevation="sm"
+        [BadgeText]="ActiveKitCount > 0 ? PassingAACount + ' of ' + ActiveKitCount : null"
+        [BadgeTone]="PassingAACount === ActiveKitCount ? 'success' : 'warning'"
+        BadgeVariant="subtle" />
+    </div>
+  </mj-surface>
+
+  @if (IsLoading && Kits.length === 0) {
+    <div class="wsb-loading"><mj-loading text="Loading brand kits..." size="small"></mj-loading></div>
+  } @else if (ErrorMessage) {
+    <mj-card class="wsb-empty wsb-error" Level="sunken" Padding="sm" Gap="none" Tone="error">
+      <mj-row Density="sm">
+        <span mjRowLeading aria-hidden="true">
+          <mj-icon Name="alert-triangle" Size="sm" Tone="error" [Decorative]="true" />
+        </span>
+        <span mjRowContent>{{ ErrorMessage }}</span>
+      </mj-row>
+    </mj-card>
+  } @else if (Kits.length > 0) {
+    <mj-card class="wsb-list" Level="base" Padding="xs" Gap="xs">
+      @for (kit of Kits; track kit.ID) {
+        <mj-row class="wsb-row" Density="sm" [Interactive]="true" (AfterSelect)="OnOpenKit(kit)">
+          <span mjRowLeading class="wsb-swatches" aria-hidden="true">
+            @for (swatch of kit.Swatches; track swatch.Name) {
+              <span class="wsb-swatch" [style.background-color]="swatch.Hex" [attr.title]="swatch.Name"></span>
+            }
+          </span>
+          <span mjRowContent class="wsb-row-body">
+            <span class="wsb-row-title">{{ kit.Name }}@if (kit.IsDefault) {<span class="wsb-default"> · Default</span>}</span>
+            <span class="wsb-row-subtitle">
+              {{ kit.PinnedPageCount }} {{ kit.PinnedPageCount === 1 ? 'page' : 'pages' }} ·
+              {{ kit.SplitTestCount }} {{ kit.SplitTestCount === 1 ? 'test' : 'tests' }}
+            </span>
+          </span>
+          <span mjRowTrailing class="wsb-row-trailing">
+            <mj-badge [Tone]="kit.PassesAA ? 'success' : 'error'" Variant="subtle" Size="xs" Pill>
+              {{ kit.PassesAA ? 'AA Pass' : 'AA Fail' }}
+            </mj-badge>
+          </span>
+        </mj-row>
+      }
+    </mj-card>
+  } @else {
+    <mj-card class="wsb-empty" Level="sunken" Padding="md" Gap="none">
+      <mj-row Density="sm">
+        <span mjRowLeading aria-hidden="true">
+          <mj-icon Name="info" Size="sm" Tone="neutral" [Decorative]="true" />
+        </span>
+        <span mjRowContent>No active brand kits.</span>
+      </mj-row>
+    </mj-card>
+  }
+</div>
