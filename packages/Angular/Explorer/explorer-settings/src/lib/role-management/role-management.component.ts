@@ -670,6 +670,10 @@ export class RoleManagementComponent extends BaseDashboard implements OnDestroy 
   public ResetAllFiltersAndSearch(): void {
     this.Filters$.next({ type: 'all', search: '' });
     this.applyFilters();
+    this.persistRolePreferences();
+    if (this.ParentTabId) {
+      this.UpdateQueryParams({ type: null });
+    }
     this.cdr.markForCheck();
   }
 

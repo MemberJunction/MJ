@@ -1,6 +1,6 @@
 <div class="perm-page">
-  <div class="perm-toolbar">
-    <div class="perm-toolbar__left perm-toolbar__left--grow">
+  <mj-page-header-interior AriaLabel="Permission audit filters">
+    <div toolbar class="perm-toolbar__left perm-toolbar__left--grow">
       <span class="perm-select-wrap">
         <select
           id="audit-domain-select"
@@ -52,20 +52,22 @@
           [(ngModel)]="EndDate"
           [disabled]="IsLoading" />
       </label>
+    </div>
 
-      <button mjButton variant="primary" size="sm" (click)="OnRunQuery()" [disabled]="IsLoading">
+    <div actions>
+      <button type="button" mjButton variant="primary" size="sm" (click)="OnRunQuery()" [disabled]="IsLoading">
         @if (IsLoading) {
-          <i class="fa-solid fa-spinner fa-spin"></i> Querying...
+          <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> Querying...
         } @else {
-          <i class="fa-solid fa-magnifying-glass"></i> Query
+          <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Query
         }
       </button>
 
-      <button mjButton variant="secondary" size="sm" (click)="OnResetFilters()" [disabled]="IsLoading">
-        <i class="fa-solid fa-rotate-left"></i> Reset
+      <button type="button" mjButton variant="secondary" size="sm" (click)="OnResetFilters()" [disabled]="IsLoading">
+        <i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Reset
       </button>
     </div>
-  </div>
+  </mj-page-header-interior>
 
   @if (ErrorMessage) {
     <mj-alert Variant="error">{{ ErrorMessage }}</mj-alert>

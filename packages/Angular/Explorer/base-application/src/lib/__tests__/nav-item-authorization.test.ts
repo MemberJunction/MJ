@@ -186,4 +186,21 @@ describe('NavItem AuthorizationName gating', () => {
     app.Provider = makeProvider(makeUser([DEV_ROLE_ID]), authSpecs);
     expect((await app.GetNavItems()).map((i) => i.Label)).toEqual(['Data', 'Ext ERD']);
   });
+
+  it('returns null from CreateDefaultTab when all configured DefaultNavItems are filtered out by authorizations', async () => {
+    const { BaseApplication } = await import('../base-application');
+    const navItems: NavItem[] = [
+      { Label: 'Overview', ResourceType: 'Custom', DriverClass: 'AdminOverview', AuthorizationName: 'Admin: Access', isDefault: true },
+      { Label: 'Analytics', ResourceType: 'Custom', DriverClass: 'AdminAnalytics', AuthorizationName: 'Admin: Analytics' },
+    ];
+    const app = new BaseApplication({
+      ID: 'app-1',
+      Name: 'Admin',
+      DefaultNavItems: JSON.stringify(navItems),
+    });
+    app.Provider = makeProvider(makeUser([VIEWER_ROLE_ID]), authSpecs);
+
+    expect(await app.GetNavItems()).toEqual([]);
+    expect(await app.CreateDefaultTab()).toBeNull();
+  });
 });

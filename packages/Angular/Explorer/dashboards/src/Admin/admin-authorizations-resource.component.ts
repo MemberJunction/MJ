@@ -138,33 +138,34 @@ export class AdminAuthorizationsResourceComponent extends BaseResourceComponent 
         return results;
     }
 
-    /** True when the signed-in user has entity update permission on MJ: Authorizations. */
+    /**
+     * Both MJ: Authorizations and MJ: Authorization Roles enforce Owner-only writes on the server
+     * (MJAuthorizationEntityServer / MJAuthorizationRoleEntityServer). Gate UI mutations to Owners
+     * so non-Owner Developers see read-only controls instead of failing on save.
+     */
     public get CanEditAuthorizations(): boolean {
-        return this.checkEntityPermission('MJ: Authorizations', 'CanUpdate');
+        return this.isCurrentUserOwner();
     }
 
     /** True when the signed-in user can create MJ: Authorization Roles rows. */
     public get CanCreateRoleGrant(): boolean {
-        return this.checkEntityPermission('MJ: Authorization Roles', 'CanCreate');
+        return this.isCurrentUserOwner();
     }
 
     /** True when the signed-in user can update MJ: Authorization Roles rows. */
     public get CanUpdateRoleGrant(): boolean {
-        return this.checkEntityPermission('MJ: Authorization Roles', 'CanUpdate');
+        return this.isCurrentUserOwner();
     }
 
     /** True when the signed-in user can delete MJ: Authorization Roles rows. */
     public get CanDeleteRoleGrant(): boolean {
-        return this.checkEntityPermission('MJ: Authorization Roles', 'CanDelete');
+        return this.isCurrentUserOwner();
     }
 
-    private checkEntityPermission(entityName: string, flag: 'CanCreate' | 'CanUpdate' | 'CanDelete'): boolean {
+    private isCurrentUserOwner(): boolean {
         try {
             const md = this.ProviderToUse ?? Metadata.Provider;
-            const user = md?.CurrentUser;
-            const entityInfo = md?.Entities?.find((e) => e.Name === entityName);
-            if (!user || !entityInfo) return false;
-            return Boolean(entityInfo.GetUserPermisions(user)?.[flag]);
+            return Boolean(md?.CurrentUser?.IsOwner);
         } catch {
             return false;
         }

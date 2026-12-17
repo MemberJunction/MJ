@@ -119,21 +119,54 @@
                         <i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i>
                     </div>
                     <div class="overview-kpi-card__value">
-                        {{ Snapshot ? Snapshot.Sessions.toLocaleString() : '—' }}
+                        @if (Snapshot && !Snapshot.Sources.AuditLogs.Ok) {
+                            Unavailable
+                        } @else if (Snapshot) {
+                            {{ Snapshot.Sessions.toLocaleString() }}@if (Snapshot.Sources.AuditLogs.Truncated) {+}
+                        } @else {
+                            &mdash;
+                        }
                     </div>
-                    <div class="overview-kpi-card__sub">From MJ: Audit Logs</div>
+                    <div class="overview-kpi-card__sub">
+                        @if (Snapshot && !Snapshot.Sources.AuditLogs.Ok) {
+                            Audit logs unavailable
+                        } @else if (Snapshot && Snapshot.Sources.AuditLogs.Truncated) {
+                            Capped at latest {{ Snapshot.Sources.AuditLogs.MaxRows.toLocaleString() }} audit rows
+                        } @else {
+                            From MJ: Audit Logs
+                        }
+                    </div>
                 </button>
 
                 <button type="button" class="overview-kpi-card" (click)="OpenSection('Analytics & Audit', 'ai')">
                     <div class="overview-kpi-card__top">
-                        <span>AI Agent Spend</span>
+                        <span>{{ Snapshot && Snapshot.Sources.PromptRuns.ScopedToViewer ? 'Visible AI Spend' : 'AI Agent Spend' }}</span>
                         <i class="fa-solid fa-microchip" aria-hidden="true"></i>
                     </div>
                     <div class="overview-kpi-card__value">
-                        {{ Snapshot ? ('$' + Snapshot.TotalAISpend.toFixed(2)) : '—' }}
+                        @if (Snapshot && !Snapshot.Sources.PromptRuns.Ok) {
+                            Unavailable
+                        } @else if (Snapshot) {
+                            ${{ Snapshot.TotalAISpend.toFixed(2) }}@if (Snapshot.Sources.PromptRuns.Truncated) {+}
+                        } @else {
+                            &mdash;
+                        }
                     </div>
                     <div class="overview-kpi-card__sub">
-                        USD &middot; {{ Snapshot?.Conversations ?? 0 }} convs
+                        @if (Snapshot && !Snapshot.Sources.PromptRuns.Ok) {
+                            Prompt runs unavailable
+                        } @else if (Snapshot && Snapshot.Sources.PromptRuns.ScopedToViewer) {
+                            Scoped to your readable runs
+                            @if (!Snapshot.Sources.Conversations.Ok) {
+                                &middot; convs unavailable
+                            } @else {
+                                &middot; {{ Snapshot.Conversations }} convs
+                            }
+                        } @else if (Snapshot && !Snapshot.Sources.Conversations.Ok) {
+                            USD &middot; convs unavailable
+                        } @else {
+                            USD &middot; {{ Snapshot?.Conversations ?? 0 }} convs
+                        }
                     </div>
                 </button>
 
@@ -143,10 +176,20 @@
                         <i class="fa-solid fa-triangle-exclamation overview-kpi-card__ico--warn" aria-hidden="true"></i>
                     </div>
                     <div class="overview-kpi-card__value">
-                        {{ Snapshot ? Snapshot.FailedLogins : '—' }}
+                        @if (Snapshot && !Snapshot.Sources.AuditLogs.Ok) {
+                            Unavailable
+                        } @else if (Snapshot) {
+                            {{ Snapshot.FailedLogins }}
+                        } @else {
+                            &mdash;
+                        }
                     </div>
                     <div class="overview-kpi-card__sub">
-                        <span class="overview-kpi-card__warn">{{ Snapshot?.ErrorCount ?? 0 }} errors</span> &middot; Inspect Audit Log
+                        @if (Snapshot && !Snapshot.Sources.Errors.Ok) {
+                            <span class="overview-kpi-card__warn">Errors unavailable</span> &middot; Inspect Audit Log
+                        } @else {
+                            <span class="overview-kpi-card__warn">{{ Snapshot?.ErrorCount ?? 0 }} errors</span> &middot; Inspect Audit Log
+                        }
                     </div>
                 </button>
             </section>

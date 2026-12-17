@@ -22,20 +22,12 @@
           "DisplayOrder": 1
         },
         "primaryKey": {
-          "ID": "A1D0B2E4-7C5F-4A9E-8B31-6E2F9A4C0102"
-        },
-        "sync": {
-          "lastModified": "2026-12-16T00:40:01.767Z",
-          "checksum": "e61e843827ddb9e42b5b48fea8cc19c455c82ff4648e0e388f9b552cca04b854"
+          "ID": "4C1ED9BE-2FD7-4C62-84D4-B9B1D906D2D5"
         }
       }
     ]
   },
   "primaryKey": {
-    "ID": "A1D0B2E4-7C5F-4A9E-8B31-6E2F9A4C0101"
-  },
-  "sync": {
-    "lastModified": "2026-12-16T01:47:58.564Z",
-    "checksum": "cbbff4338f2d350d83750ded2f7e67e3ada0e536a46d0d3ab6226709feb1a961"
+    "ID": "7F453C7A-121C-4EF8-9E42-8DD9A69D9CCE"
   }
 }

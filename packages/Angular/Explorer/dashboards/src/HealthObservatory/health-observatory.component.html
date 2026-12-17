@@ -181,6 +181,168 @@
             </div>
         </div>
         </mj-page-header>
+    } @else {
+        <mj-page-header-interior AriaLabel="Health and telemetry controls">
+            <div meta class="observatory-header-meta">
+                @if (HealthReport) {
+                    <mj-badge
+                        class="status-hero-pill"
+                        [class.status-green]="HealthReport.overallStatus === 'GREEN'"
+                        [class.status-yellow]="HealthReport.overallStatus === 'YELLOW'"
+                        [class.status-red]="HealthReport.overallStatus === 'RED'"
+                        [Tone]="HealthReport.overallStatus === 'GREEN' ? 'success' : (HealthReport.overallStatus === 'RED' ? 'error' : 'warning')"
+                        Variant="subtle"
+                        Size="sm"
+                        Pill
+                        Dot>
+                        {{ HealthReport.overallStatus }}
+                    </mj-badge>
+                    <mj-stat-badge
+                        [Count]="HealthReport.summaryCounts.green"
+                        [Total]="HealthReport.signals.length"
+                        Label="probes passed"
+                    />
+                    <mj-badge class="duration-badge" Tone="neutral" Variant="outline" Size="sm" Pill>
+                        <i class="fa-solid fa-stopwatch" aria-hidden="true"></i>
+                        {{ HealthReport.totalDurationMs.toFixed(1) }}ms
+                    </mj-badge>
+                } @else {
+                    <mj-badge class="status-loading-pill" Tone="info" Variant="subtle" Size="sm" Pill>Evaluating health...</mj-badge>
+                }
+            </div>
+
+            <div actions class="observatory-header-actions">
+                @if (ActiveTab === 'probes') {
+                    <div class="mode-select-group">
+                        <label class="action-label" for="obs-embedded-mode">Mode:</label>
+                        <select
+                            id="obs-embedded-mode"
+                            class="mj-select-input"
+                            [value]="CheckMode"
+                            (change)="OnCheckModeChange($any($event.target).value)"
+                        >
+                            <option value="passive">Passive</option>
+                            <option value="startup">Startup</option>
+                            <option value="readiness">Readiness</option>
+                            <option value="live-test">Live Test</option>
+                        </select>
+                    </div>
+                }
+
+                <div class="refresh-interval-group">
+                    <label class="action-label" for="obs-embedded-auto">Auto:</label>
+                    <select
+                        id="obs-embedded-auto"
+                        class="mj-select-input"
+                        [value]="AutoRefreshIntervalSeconds"
+                        (change)="OnAutoRefreshChange(+$any($event.target).value)"
+                    >
+                        <option [value]="0">Off</option>
+                        <option [value]="10">10s</option>
+                        <option [value]="30">30s</option>
+                        <option [value]="60">60s</option>
+                    </select>
+                </div>
+
+                @if (ActiveTab === 'probes') {
+                    <button
+                        type="button"
+                        mjButton
+                        variant="secondary"
+                        size="sm"
+                        [disabled]="IsExecutingLiveTest"
+                        (click)="RunLiveCrudVerification()"
+                    >
+                        @if (IsExecutingLiveTest) {
+                            <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+                            Verifying CRUD...
+                        } @else {
+                            <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+                            Run Live CRUD
+                        }
+                    </button>
+                }
+
+                <mj-refresh-button
+                    [Loading]="IsLoading || IsRefreshing"
+                    (Clicked)="RefreshAll()"
+                />
+            </div>
+
+            <div toolbar class="observatory-header-toolbar">
+                @if (ActiveTab === 'telemetry' || ActiveTab === 'otel') {
+                    <mj-tab-nav
+                        [Tabs]="EmbeddedTelemetryTabs"
+                        [ActiveKey]="ActiveTab"
+                        AriaLabel="Runtime telemetry views"
+                        (TabChange)="OnEmbeddedTelemetryTabSelect($event)">
+                    </mj-tab-nav>
+                }
+
+                <div class="toolbar-filters">
+                    @if (ActiveTab === 'telemetry') {
+                        <div class="filter-control-item">
+                            <label for="obs-embedded-window">Window:</label>
+                            <select
+                                id="obs-embedded-window"
+                                class="mj-select-input"
+                                [value]="TimeWindow"
+                                (change)="OnTimeWindowChange($any($event.target).value)"
+                            >
+                                <option value="15m">15 Minutes</option>
+                                <option value="1h">1 Hour</option>
+                                <option value="6h">6 Hours</option>
+                                <option value="24h">24 Hours</option>
+                            </select>
+                        </div>
+
+                        <div class="filter-control-item">
+                            <label for="obs-embedded-category">Category:</label>
+                            <select
+                                id="obs-embedded-category"
+                                class="mj-select-input"
+                                [value]="SelectedCategory"
+                                (change)="OnCategoryChange($any($event.target).value)"
+                            >
+                                <option value="All">All Categories</option>
+                                <option value="RunView">RunView</option>
+                                <option value="RunQuery">RunQuery</option>
+                                <option value="AI">AI Tokens</option>
+                                <option value="Cache">Cache</option>
+                                <option value="Engine">Engine</option>
+                                <option value="Server">Server</option>
+                            </select>
+                        </div>
+                    }
+
+                    @if (ActiveTab === 'probes') {
+                        <div class="filter-control-item app-filter-item">
+                            <label for="obs-embedded-app-filter">App Filter:</label>
+                            <input
+                                id="obs-embedded-app-filter"
+                                type="text"
+                                class="mj-text-input"
+                                placeholder="e.g. Core, AI..."
+                                [value]="AppFilter"
+                                (input)="OnAppFilterChange($any($event.target).value)"
+                            />
+                            @if (AppFilter) {
+                                <button
+                                    type="button"
+                                    mjButton
+                                    variant="flat"
+                                    size="sm"
+                                    aria-label="Clear app filter"
+                                    (click)="OnAppFilterChange('')"
+                                >
+                                    Clear
+                                </button>
+                            }
+                        </div>
+                    }
+                </div>
+            </div>
+        </mj-page-header-interior>
     }
 
     <mj-page-body>
@@ -220,34 +382,6 @@
                                 <mj-badge Tone="error" Variant="subtle" Size="sm" Pill>
                                     Verification Failed
                                 </mj-badge>
-                            }
-                            @if (IsEmbeddedInAdmin) {
-                                <button
-                                    type="button"
-                                    mjButton
-                                    variant="primary"
-                                    size="sm"
-                                    [disabled]="IsExecutingLiveTest"
-                                    (click)="RunLiveCrudVerification()">
-                                    @if (IsExecutingLiveTest) {
-                                        <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
-                                        Verifying CRUD...
-                                    } @else {
-                                        <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
-                                        Run Live CRUD
-                                    }
-                                </button>
-                                <button
-                                    type="button"
-                                    mjButton
-                                    variant="secondary"
-                                    size="sm"
-                                    [disabled]="IsLoading || IsRefreshing"
-                                    (click)="RefreshAll()"
-                                    aria-label="Refresh health probes"
-                                    title="Refresh health probes">
-                                    <i class="fa-solid fa-rotate-right" [class.fa-spin]="IsRefreshing" aria-hidden="true"></i>
-                                </button>
                             }
                         </div>
                     </div>

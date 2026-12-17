@@ -438,6 +438,10 @@ export class ApplicationManagementComponent extends BaseDashboard implements OnD
   public ResetAllFiltersAndSearch(): void {
     this.Filters$.next({ status: 'all', search: '' });
     this.applyFilters();
+    this.persistAppPreferences();
+    if (this.ParentTabId) {
+      this.UpdateQueryParams({ status: null });
+    }
     this.cdr.markForCheck();
   }
 

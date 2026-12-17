@@ -4,6 +4,22 @@
     }
 
     @if (Snapshot) {
+        @if (!Snapshot.Sources.AuditLogs.Ok) {
+            <mj-alert Variant="warning">
+                Audit Logs are unavailable for your current roles; login dates and session totals cannot be verified.
+            </mj-alert>
+        }
+        @if (Snapshot.AnySourceTruncated) {
+            <mj-alert Variant="warning">
+                One or more underlying queries reached their row limit; displayed totals reflect the most recent records only.
+            </mj-alert>
+        }
+        @if (Snapshot.Sources.PromptRuns.ScopedToViewer || !Snapshot.Sources.Conversations.Ok) {
+            <mj-alert Variant="info">
+                AI Spend and Conversations columns reflect only records readable by your current roles.
+            </mj-alert>
+        }
+
         <div class="ua-panel-bar">
             <div class="ua-panel-toggles" role="group" aria-label="Visible panels">
                 <button type="button" class="ua-panel-toggle" [class.is-active]="ShowMatrix" [attr.aria-pressed]="ShowMatrix" (click)="ToggleMatrix()">
@@ -97,14 +113,14 @@
                     <table class="ua-table">
                         <thead>
                             <tr>
-                                <th><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'name'" (click)="ToggleSort('name')">User <i class="fa-solid" [class.fa-sort]="SortColumn !== 'name'" [class.fa-sort-up]="SortColumn === 'name' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'name' && SortDirection === 'desc'"></i></button></th>
-                                <th><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'role'" (click)="ToggleSort('role')">Role <i class="fa-solid" [class.fa-sort]="SortColumn !== 'role'" [class.fa-sort-up]="SortColumn === 'role' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'role' && SortDirection === 'desc'"></i></button></th>
-                                <th><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'lastLogin'" (click)="ToggleSort('lastLogin')">Last Login <i class="fa-solid" [class.fa-sort]="SortColumn !== 'lastLogin'" [class.fa-sort-up]="SortColumn === 'lastLogin' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'lastLogin' && SortDirection === 'desc'"></i></button></th>
-                                <th class="num"><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'sessions'" (click)="ToggleSort('sessions')">Sessions <i class="fa-solid" [class.fa-sort]="SortColumn !== 'sessions'" [class.fa-sort-up]="SortColumn === 'sessions' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'sessions' && SortDirection === 'desc'"></i></button></th>
-                                <th class="num"><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'dashboards'" (click)="ToggleSort('dashboards')">Dashboards <i class="fa-solid" [class.fa-sort]="SortColumn !== 'dashboards'" [class.fa-sort-up]="SortColumn === 'dashboards' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'dashboards' && SortDirection === 'desc'"></i></button></th>
-                                <th class="num"><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'collections'" (click)="ToggleSort('collections')">Collections <i class="fa-solid" [class.fa-sort]="SortColumn !== 'collections'" [class.fa-sort-up]="SortColumn === 'collections' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'collections' && SortDirection === 'desc'"></i></button></th>
-                                <th class="num"><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'conversations'" (click)="ToggleSort('conversations')">Conversations <i class="fa-solid" [class.fa-sort]="SortColumn !== 'conversations'" [class.fa-sort-up]="SortColumn === 'conversations' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'conversations' && SortDirection === 'desc'"></i></button></th>
-                                <th class="num"><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'spend'" (click)="ToggleSort('spend')">AI Spend <i class="fa-solid" [class.fa-sort]="SortColumn !== 'spend'" [class.fa-sort-up]="SortColumn === 'spend' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'spend' && SortDirection === 'desc'"></i></button></th>
+                                <th [attr.aria-sort]="SortColumn === 'name' ? (SortDirection === 'asc' ? 'ascending' : 'descending') : 'none'"><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'name'" (click)="ToggleSort('name')">User <i class="fa-solid" [class.fa-sort]="SortColumn !== 'name'" [class.fa-sort-up]="SortColumn === 'name' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'name' && SortDirection === 'desc'" aria-hidden="true"></i></button></th>
+                                <th [attr.aria-sort]="SortColumn === 'role' ? (SortDirection === 'asc' ? 'ascending' : 'descending') : 'none'"><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'role'" (click)="ToggleSort('role')">Role <i class="fa-solid" [class.fa-sort]="SortColumn !== 'role'" [class.fa-sort-up]="SortColumn === 'role' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'role' && SortDirection === 'desc'" aria-hidden="true"></i></button></th>
+                                <th [attr.aria-sort]="SortColumn === 'lastLogin' ? (SortDirection === 'asc' ? 'ascending' : 'descending') : 'none'"><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'lastLogin'" (click)="ToggleSort('lastLogin')">Last Login <i class="fa-solid" [class.fa-sort]="SortColumn !== 'lastLogin'" [class.fa-sort-up]="SortColumn === 'lastLogin' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'lastLogin' && SortDirection === 'desc'" aria-hidden="true"></i></button></th>
+                                <th class="num" [attr.aria-sort]="SortColumn === 'sessions' ? (SortDirection === 'asc' ? 'ascending' : 'descending') : 'none'"><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'sessions'" (click)="ToggleSort('sessions')">Sessions <i class="fa-solid" [class.fa-sort]="SortColumn !== 'sessions'" [class.fa-sort-up]="SortColumn === 'sessions' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'sessions' && SortDirection === 'desc'" aria-hidden="true"></i></button></th>
+                                <th class="num" [attr.aria-sort]="SortColumn === 'dashboards' ? (SortDirection === 'asc' ? 'ascending' : 'descending') : 'none'"><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'dashboards'" (click)="ToggleSort('dashboards')">Dashboards <i class="fa-solid" [class.fa-sort]="SortColumn !== 'dashboards'" [class.fa-sort-up]="SortColumn === 'dashboards' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'dashboards' && SortDirection === 'desc'" aria-hidden="true"></i></button></th>
+                                <th class="num" [attr.aria-sort]="SortColumn === 'collections' ? (SortDirection === 'asc' ? 'ascending' : 'descending') : 'none'"><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'collections'" (click)="ToggleSort('collections')">Collections <i class="fa-solid" [class.fa-sort]="SortColumn !== 'collections'" [class.fa-sort-up]="SortColumn === 'collections' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'collections' && SortDirection === 'desc'" aria-hidden="true"></i></button></th>
+                                <th class="num" [attr.aria-sort]="SortColumn === 'conversations' ? (SortDirection === 'asc' ? 'ascending' : 'descending') : 'none'"><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'conversations'" (click)="ToggleSort('conversations')">Conversations <i class="fa-solid" [class.fa-sort]="SortColumn !== 'conversations'" [class.fa-sort-up]="SortColumn === 'conversations' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'conversations' && SortDirection === 'desc'" aria-hidden="true"></i></button></th>
+                                <th class="num" [attr.aria-sort]="SortColumn === 'spend' ? (SortDirection === 'asc' ? 'ascending' : 'descending') : 'none'"><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'spend'" (click)="ToggleSort('spend')">{{ Snapshot.Sources.PromptRuns.ScopedToViewer ? 'Visible AI Spend' : 'AI Spend' }} <i class="fa-solid" [class.fa-sort]="SortColumn !== 'spend'" [class.fa-sort-up]="SortColumn === 'spend' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'spend' && SortDirection === 'desc'" aria-hidden="true"></i></button></th>
                                 <th class="ua-col-chevron"></th>
                             </tr>
                         </thead>
@@ -125,12 +141,12 @@
                                         </div>
                                     </td>
                                     <td><span class="ua-role-pill">{{ m.Role }}</span></td>
-                                    <td class="ua-muted-cell">{{ FormatDate(m.LastLoginAt) }}</td>
-                                    <td class="num">{{ m.Sessions }}</td>
-                                    <td class="num">{{ m.DashboardsAccessed }}</td>
-                                    <td class="num">{{ m.CollectionsAccessed }}</td>
-                                    <td class="num">{{ m.Conversations }}</td>
-                                    <td class="num ua-spend">${{ m.AISpend.toFixed(2) }}</td>
+                                    <td class="ua-muted-cell">{{ Snapshot.Sources.LastLogins.Ok || Snapshot.Sources.AuditLogs.Ok ? FormatDate(m.LastLoginAt) : 'Unavailable' }}</td>
+                                    <td class="num">{{ Snapshot.Sources.AuditLogs.Ok ? m.Sessions : '—' }}</td>
+                                    <td class="num">{{ Snapshot.Sources.RecordLogs.Ok ? m.DashboardsAccessed : '—' }}</td>
+                                    <td class="num">{{ Snapshot.Sources.RecordLogs.Ok ? m.CollectionsAccessed : '—' }}</td>
+                                    <td class="num">{{ Snapshot.Sources.Conversations.Ok ? m.Conversations : '—' }}</td>
+                                    <td class="num ua-spend">{{ Snapshot.Sources.PromptRuns.Ok ? ('$' + m.AISpend.toFixed(2)) : '—' }}</td>
                                     <td class="ua-col-chevron" (click)="$event.stopPropagation()">
                                         <button
                                             type="button"

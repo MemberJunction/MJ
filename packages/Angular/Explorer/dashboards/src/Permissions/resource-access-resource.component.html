@@ -1,6 +1,6 @@
 <div class="perm-page">
-  <div class="perm-toolbar">
-    <div class="perm-toolbar__left perm-toolbar__left--grow">
+  <mj-page-header-interior AriaLabel="Resource access lookup">
+    <div toolbar class="perm-toolbar__left perm-toolbar__left--grow">
       <span class="perm-select-wrap">
         <select
           id="domain-select"
@@ -44,21 +44,24 @@
             [disabled]="IsLoading" />
         </div>
       </div>
+    </div>
 
+    <div actions>
       <button
+        type="button"
         mjButton
         variant="primary"
         size="sm"
         (click)="OnLookupResource()"
         [disabled]="IsLoading">
         @if (IsLoading) {
-          <i class="fa-solid fa-spinner fa-spin"></i> Looking up...
+          <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> Looking up...
         } @else {
-          <i class="fa-solid fa-magnifying-glass"></i> Lookup
+          <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Lookup
         }
       </button>
     </div>
-  </div>
+  </mj-page-header-interior>
 
   @if (ErrorMessage) {
     <mj-alert Variant="error">{{ ErrorMessage }}</mj-alert>

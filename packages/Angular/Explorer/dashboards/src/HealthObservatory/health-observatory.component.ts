@@ -6,6 +6,7 @@ import {
     ChangeDetectorRef,
     ChangeDetectionStrategy,
 } from '@angular/core';
+import type { TabConfig } from '@memberjunction/ng-ui-components';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseResourceComponent, BaseDashboard, NavigationService } from '@memberjunction/ng-shared';
 import { ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
@@ -76,7 +77,17 @@ export class HealthObservatoryComponent
     // Navigation & Filters
     public IsEmbeddedInAdmin = false;
     public ActiveTab: ObservatoryTab = 'probes';
+    public readonly EmbeddedTelemetryTabs: TabConfig[] = [
+        { key: 'telemetry', icon: 'fa-solid fa-chart-line', label: 'Telemetry & AI Velocity' },
+        { key: 'otel', icon: 'fa-solid fa-satellite-dish', label: 'OpenTelemetry Spine' },
+    ];
     public readonly TimeWindows: readonly TimeWindow[] = ['15m', '1h', '6h', '24h'];
+
+    public OnEmbeddedTelemetryTabSelect(key: string): void {
+        if (key === 'telemetry' || key === 'otel') {
+            this.OnTabChange(key);
+        }
+    }
     public CheckMode: CheckMode = 'passive';
     public TimeWindow: TimeWindow = '1h';
     public SelectedCategory = 'All';

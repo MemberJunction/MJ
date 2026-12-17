@@ -4,15 +4,47 @@
     }
 
     @if (Snapshot; as snap) {
+        @if (!snap.Sources.PromptRuns.Ok || !snap.Sources.Conversations.Ok) {
+            <mj-alert Variant="warning">
+                @if (!snap.Sources.PromptRuns.Ok && !snap.Sources.Conversations.Ok) {
+                    AI Prompt Runs and Conversations are unavailable for your current roles.
+                } @else if (!snap.Sources.Conversations.Ok) {
+                    Conversations data is unavailable for your current roles; conversation counts cannot be displayed.
+                } @else {
+                    AI Prompt Runs data is unavailable for your current roles; spend totals cannot be displayed.
+                }
+            </mj-alert>
+        } @else if (snap.Sources.PromptRuns.ScopedToViewer || snap.Sources.Conversations.ScopedToViewer) {
+            <mj-alert Variant="info">
+                Totals reflect only the AI Prompt Runs and Conversations readable by your current roles (Row-Level Security applies).
+            </mj-alert>
+        }
+        @if (snap.Sources.PromptRuns.Truncated || snap.Sources.Conversations.Truncated) {
+            <mj-alert Variant="warning">
+                Showing the most recent capped rows (up to {{ snap.Sources.PromptRuns.MaxRows.toLocaleString() }} prompt runs / {{ snap.Sources.Conversations.MaxRows.toLocaleString() }} conversations). Totals may be partial for high-volume windows.
+            </mj-alert>
+        }
+
         <section class="ua-card">
             <div class="ua-card__header">
                 <div>
                     <h3 class="ua-card__title">
                         <i class="fa-solid fa-microchip" aria-hidden="true"></i>
-                        Per-User AI Spend &amp; Conversations ({{ MembersBySpend.length }})
+                        {{ snap.Sources.PromptRuns.ScopedToViewer ? 'Visible AI Spend & Conversations' : 'Per-User AI Spend & Conversations' }} ({{ MembersBySpend.length }})
                     </h3>
                     <p class="ua-card__sub">
-                        Paired MJ: Conversations + MJ: AI Prompt Runs &middot; Window total: <strong>${{ snap.TotalAISpend.toFixed(2) }}</strong> across {{ snap.Conversations }} conversations
+                        Paired MJ: Conversations + MJ: AI Prompt Runs &middot;
+                        @if (snap.Sources.PromptRuns.Ok) {
+                            Window total: <strong>${{ snap.TotalAISpend.toFixed(2) }}</strong>
+                        } @else {
+                            Spend: <strong>Unavailable</strong>
+                        }
+                        &middot;
+                        @if (snap.Sources.Conversations.Ok) {
+                            {{ snap.Conversations }} conversations
+                        } @else {
+                            Conversations unavailable
+                        }
                     </p>
                 </div>
                 <div class="ua-banner__actions">

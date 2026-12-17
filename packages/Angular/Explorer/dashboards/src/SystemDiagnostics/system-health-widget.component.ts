@@ -265,10 +265,10 @@ export class SystemHealthWidgetComponent extends BaseDashboardPart {
 
     public OnSignalClick(): void {
         if (this.Panel && this.NavigationRequested.observers.length > 0) {
-            this.RequestOpenNavItem('Monitoring', 'Admin', { section: 'diagnostics' });
+            this.RequestOpenNavItem('System & Dev', 'Admin', { section: 'diagnostics' });
             return;
         }
-        this.navigationService?.OpenNavItemByName('Monitoring', { section: 'diagnostics' });
+        this.navigationService?.OpenNavItemByName('System & Dev', { section: 'diagnostics' });
     }
 
     private rebuildSignals(recentErrors: readonly ErrorLogSummaryRow[]): void {

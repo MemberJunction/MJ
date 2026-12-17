@@ -24,14 +24,16 @@
                         </button>
                     }
                 </div>
-                <button
-                    type="button"
-                    mjButton
-                    variant="secondary"
-                    size="sm"
-                    (click)="OnHeaderExportClick()">
-                    <i class="fa-solid fa-download" aria-hidden="true"></i> Export CSV
-                </button>
+                @if (ActiveSection === 'users') {
+                    <button
+                        type="button"
+                        mjButton
+                        variant="secondary"
+                        size="sm"
+                        (click)="OnHeaderExportClick()">
+                        <i class="fa-solid fa-download" aria-hidden="true"></i> Export CSV
+                    </button>
+                }
             </div>
         }
     </mj-page-header>

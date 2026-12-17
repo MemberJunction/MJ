@@ -195,7 +195,7 @@ describe('SystemHealthWidgetComponent & HealthObservatory Primitives (DOM)', () 
         expect(navEvents.length).toBe(1);
         expect(navEvents[0].request).toMatchObject({
             type: 'OpenNavItem',
-            navItemName: 'Monitoring',
+            navItemName: 'System & Dev',
             appName: 'Admin',
         });
     });

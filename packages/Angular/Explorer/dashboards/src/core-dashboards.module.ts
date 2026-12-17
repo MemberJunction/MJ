@@ -103,8 +103,6 @@ import { TabStripLabComponent } from './DevTools/tab-strip-lab.component';
 import { AdminOverviewResourceComponent, LoadAdminOverviewResource } from './Admin/admin-overview-resource.component';
 import { AdminAnalyticsAuditComponent, LoadAdminAnalyticsAudit } from './Admin/admin-analytics-audit.component';
 import { AdminSystemDevComponent, LoadAdminSystemDev } from './Admin/admin-system-dev.component';
-import { AdminCredentialsHubComponent, LoadAdminCredentialsHubResource } from './Admin/admin-credentials-hub.component';
-import { AdminRuntimeInspectorComponent, LoadAdminRuntimeInspectorResource } from './Admin/admin-runtime-inspector.component';
 import { AdminAuthorizationsResourceComponent, LoadAdminAuthorizationsResource } from './Admin/admin-authorizations-resource.component';
 import { AdminUsageMembersComponent, LoadAdminUsageMembersResource } from './Admin/analytics/admin-usage-members.component';
 import { AdminUsageContentComponent, LoadAdminUsageContentResource } from './Admin/analytics/admin-usage-content.component';
@@ -205,8 +203,6 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     AdminOverviewResourceComponent,
     AdminAnalyticsAuditComponent,
     AdminSystemDevComponent,
-    AdminCredentialsHubComponent,
-    AdminRuntimeInspectorComponent,
     AdminAuthorizationsResourceComponent,
     AdminUsageMembersComponent,
     AdminUsageContentComponent,
@@ -337,8 +333,6 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     AdminOverviewResourceComponent,
     AdminAnalyticsAuditComponent,
     AdminSystemDevComponent,
-    AdminCredentialsHubComponent,
-    AdminRuntimeInspectorComponent,
     AdminAuthorizationsResourceComponent,
     AdminUsageMembersComponent,
     AdminUsageContentComponent,
@@ -360,8 +354,6 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     AdminOverviewResourceComponent,
     AdminAnalyticsAuditComponent,
     AdminSystemDevComponent,
-    AdminCredentialsHubComponent,
-    AdminRuntimeInspectorComponent,
     AdminAuthorizationsResourceComponent,
     AdminUsageMembersComponent,
     AdminUsageContentComponent,
@@ -405,8 +397,6 @@ export class CoreDashboardsModule {
     LoadAdminOverviewResource();
     LoadAdminAnalyticsAudit();
     LoadAdminSystemDev();
-    LoadAdminCredentialsHubResource();
-    LoadAdminRuntimeInspectorResource();
     LoadAdminAuthorizationsResource();
     LoadAdminUsageMembersResource();
     LoadAdminUsageContentResource();

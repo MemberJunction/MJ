@@ -61,8 +61,11 @@
 }
 
 .slide-drawer__resize-handle:hover,
+.slide-drawer__resize-handle:focus-visible,
 .slide-drawer__resize-handle.is-resizing {
   background: color-mix(in srgb, var(--mj-brand-primary) 35%, transparent);
+  outline: none;
+  box-shadow: var(--mj-focus-ring);
 }
 
 @keyframes slideInRight {

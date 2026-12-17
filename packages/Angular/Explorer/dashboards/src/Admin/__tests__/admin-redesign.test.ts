@@ -36,8 +36,8 @@ describe('AdminUsageAnalyticsService.AggregateSnapshot', () => {
                 { ID: 'cv2', UserID: 'u1', __mj_CreatedAt: daysAgo(2) },
             ],
             aiRuns: [
-                { ID: 'pr1', UserID: 'u1', TotalCost: 1.25, __mj_CreatedAt: hoursAgo(5) },
-                { ID: 'pr2', UserID: 'u2', TotalCost: 0.5, __mj_CreatedAt: daysAgo(3) },
+                { ID: 'pr1', UserID: 'u1', Cost: 1.25, TotalCost: 1.25, __mj_CreatedAt: hoursAgo(5) },
+                { ID: 'pr2', UserID: 'u2', Cost: 0.5, TotalCost: 0.5, __mj_CreatedAt: daysAgo(3) },
             ],
             errors: [
                 { ID: 'e1', Category: 'Auth', Message: 'Token expired', __mj_CreatedAt: hoursAgo(1) },
@@ -60,8 +60,8 @@ describe('AdminUsageAnalyticsService.AggregateSnapshot', () => {
         expect(snap.ErrorCount).toBe(2);
         expect(snap.ErrorHotspots[0]).toMatchObject({ Category: 'Auth', Count: 2 });
 
-        expect(snap.TopDashboards[0]).toMatchObject({ Name: 'Executive Pulse', TotalOpens: 7, UniqueUsers: 2 });
-        expect(snap.TopCollections[0]).toMatchObject({ Name: 'Q4 Board Deck', TotalOpens: 3, UniqueUsers: 1 });
+        expect(snap.TopDashboards[0]).toMatchObject({ Name: 'Executive Pulse', TotalOpens: 2, LifetimeOpens: 7, UniqueUsers: 2 });
+        expect(snap.TopCollections[0]).toMatchObject({ Name: 'Q4 Board Deck', TotalOpens: 1, LifetimeOpens: 3, UniqueUsers: 1 });
 
         const elena = snap.Members.find((m) => m.UserID === 'u1')!;
         expect(elena.DashboardsAccessed).toBe(1);
@@ -70,6 +70,115 @@ describe('AdminUsageAnalyticsService.AggregateSnapshot', () => {
         expect(elena.AISpend).toBe(1.25);
         expect(elena.Activity30d).toHaveLength(30);
         expect(elena.Activity30d[29]).toBeGreaterThan(0);
+    });
+
+    it('sums per-run Cost (not TotalCost) so parent + child AI prompt runs are not double-counted', () => {
+        const svc = new AdminUsageAnalyticsService();
+        const now = new Date('2026-12-15T12:00:00.000Z');
+        const snap = svc.AggregateSnapshot({
+            windowDays: 30,
+            now,
+            users: [{ ID: 'u1', Name: 'Elena', Email: 'elena@example.com', IsActive: true }],
+            audits: [],
+            recLogs: [],
+            convs: [],
+            aiRuns: [
+                // Parent run ($1 own + $2 children = $3 TotalCost) plus its 2 children ($1 each)
+                { ID: 'parent', UserID: 'u1', Cost: 1.0, TotalCost: 3.0, __mj_CreatedAt: now.toISOString() },
+                { ID: 'child1', UserID: 'u1', Cost: 1.0, TotalCost: 1.0, __mj_CreatedAt: now.toISOString() },
+                { ID: 'child2', UserID: 'u1', Cost: 1.0, TotalCost: 1.0, __mj_CreatedAt: now.toISOString() },
+            ],
+            errors: [],
+            dashboards: [],
+            collections: [],
+        });
+
+        expect(snap.TotalAISpend).toBe(3);
+        expect(snap.Members[0].AISpend).toBe(3);
+    });
+
+    it('uses separate lastLoginAudits so a user who logged in 10 days ago is not dormant or Never in a 7-day window', () => {
+        const svc = new AdminUsageAnalyticsService();
+        const now = new Date('2026-12-15T12:00:00.000Z');
+        const daysAgo = (d: number) => new Date(now.getTime() - d * 24 * 3600 * 1000).toISOString();
+
+        const snap = svc.AggregateSnapshot({
+            windowDays: 7,
+            now,
+            users: [
+                { ID: 'u1', Name: 'Recent Outside 7d', Email: 'recent@example.com', IsActive: true },
+                { ID: 'u2', Name: 'Truly Dormant', Email: 'old@example.com', IsActive: true },
+            ],
+            audits: [], // No logins in the 7-day window
+            lastLoginAudits: [
+                { ID: 'll1', UserID: 'u1', AuditLogType: 'Session Established', Status: 'Complete', __mj_CreatedAt: daysAgo(10) },
+                { ID: 'll2', UserID: 'u2', AuditLogType: 'Session Established', Status: 'Complete', __mj_CreatedAt: daysAgo(45) },
+            ],
+            recLogs: [],
+            convs: [],
+            aiRuns: [],
+            errors: [],
+            dashboards: [],
+            collections: [],
+        });
+
+        const u1 = snap.Members.find((m) => m.UserID === 'u1')!;
+        const u2 = snap.Members.find((m) => m.UserID === 'u2')!;
+        expect(u1.LastLoginAt).not.toBeNull();
+        expect(u1.DaysSinceLogin).toBe(10);
+        expect(u2.DaysSinceLogin).toBe(45);
+        expect(snap.DormantMembers).toBe(1);
+    });
+
+    it('does not count Diagnostics Session Started/Stopped as user logins or sessions', () => {
+        const svc = new AdminUsageAnalyticsService();
+        const now = new Date('2026-12-15T12:00:00.000Z');
+        const snap = svc.AggregateSnapshot({
+            windowDays: 30,
+            now,
+            users: [{ ID: 'u1', Name: 'Admin', Email: 'admin@example.com', IsActive: true }],
+            audits: [
+                { ID: 'a1', UserID: 'u1', AuditLogType: 'Diagnostics Session Started', Status: 'Complete', __mj_CreatedAt: now.toISOString() },
+                { ID: 'a2', UserID: 'u1', AuditLogType: 'Diagnostics Session Stopped', Status: 'Complete', __mj_CreatedAt: now.toISOString() },
+                { ID: 'a3', UserID: 'u1', AuditLogType: 'Session Established', Status: 'Complete', __mj_CreatedAt: now.toISOString() },
+                { ID: 'a4', UserID: 'u1', AuditLogType: 'Login Failed', Status: 'Complete', __mj_CreatedAt: now.toISOString() },
+            ],
+            recLogs: [],
+            convs: [],
+            aiRuns: [],
+            errors: [],
+            dashboards: [],
+            collections: [],
+        });
+
+        expect(snap.Sessions).toBe(1);
+        expect(snap.FailedLogins).toBe(1);
+    });
+
+    it('preserves failed and truncated source metadata on AdminUsageSnapshot instead of silently reporting zeros', () => {
+        const svc = new AdminUsageAnalyticsService();
+        const now = new Date('2026-12-15T12:00:00.000Z');
+        const snap = svc.AggregateSnapshot({
+            windowDays: 30,
+            now,
+            users: [],
+            audits: [],
+            recLogs: [],
+            convs: [],
+            aiRuns: [],
+            errors: [],
+            dashboards: [],
+            collections: [],
+            sources: {
+                AuditLogs: { Ok: false, Truncated: false, RowCount: 0, MaxRows: 1000, UnavailableReason: 'Permission denied' },
+                PromptRuns: { Ok: true, Truncated: true, RowCount: 2000, MaxRows: 2000, ScopedToViewer: true },
+            },
+        });
+
+        expect(snap.Sources.AuditLogs.Ok).toBe(false);
+        expect(snap.Sources.PromptRuns.Truncated).toBe(true);
+        expect(snap.Sources.PromptRuns.ScopedToViewer).toBe(true);
+        expect(snap.AnySourceTruncated).toBe(true);
     });
 });
 
@@ -135,9 +244,7 @@ describe('Admin redesign metadata & zero-loss structural guards', () => {
 
     it('preserves all production Admin sections across Identity & Access and System & Dev and excludes UI Labs', () => {
         const idSrc = readFileSync(resolve(ADMIN_DIR, 'admin-identity-access.component.ts'), 'utf8');
-        const credSrc = readFileSync(resolve(ADMIN_DIR, 'admin-credentials-hub.component.ts'), 'utf8');
         const sysSrc = readFileSync(resolve(ADMIN_DIR, 'admin-system-dev.component.ts'), 'utf8');
-        const rtSrc = readFileSync(resolve(ADMIN_DIR, 'admin-runtime-inspector.component.ts'), 'utf8');
 
         for (const required of [
             'User Management', 'Role Management', 'Application Management', 'ApplicationRolesResource',
@@ -148,12 +255,6 @@ describe('Admin redesign metadata & zero-loss structural guards', () => {
         ]) {
             expect(idSrc).toContain(required);
         }
-        for (const cred of [
-            'CredentialsOverviewResource', 'CredentialsListResource', 'CredentialsTypesResource',
-            'CredentialsCategoriesResource', 'CredentialsAuditResource',
-        ]) {
-            expect(credSrc).toContain(cred);
-        }
         for (const sys of [
             'HealthObservatoryResource', 'TelemetrySharingResource', 'SQL Logging',
             'AdminLimitsResource', 'AdminMetadataOverridesResource', 'DatabaseDesignerDashboard',
@@ -162,12 +263,6 @@ describe('Admin redesign metadata & zero-loss structural guards', () => {
             'AppStateInspector', 'LayoutInspector',
         ]) {
             expect(sysSrc).toContain(sys);
-        }
-        for (const rt of [
-            'SystemDiagnosticsResource', 'ClassRegistryInspector', 'LazyModuleStatusInspector',
-            'AppStateInspector', 'LayoutInspector',
-        ]) {
-            expect(rtSrc).toContain(rt);
         }
 
         // UI test labs removed from production System & Dev
@@ -206,7 +301,6 @@ describe('Admin redesign metadata & zero-loss structural guards', () => {
     it('uses zero raw color literals and zero browser storage across all new Admin redesign files', () => {
         const rawColorPattern = /#[0-9a-fA-F]{3,8}\b|\b(?:rgb|rgba|hsl|hsla)\s*\(/g;
         const filesToCheck = [
-            'admin-tab-hub.component.css',
             'admin-overview-resource.component.css',
             'admin-authorizations-resource.component.css',
             'analytics/admin-usage-members.component.css',
@@ -223,8 +317,6 @@ describe('Admin redesign metadata & zero-loss structural guards', () => {
             'admin-overview-resource.component.ts',
             'admin-analytics-audit.component.ts',
             'admin-system-dev.component.ts',
-            'admin-credentials-hub.component.ts',
-            'admin-runtime-inspector.component.ts',
             'admin-authorizations-resource.component.ts',
             'services/admin-usage-analytics.service.ts',
         ];

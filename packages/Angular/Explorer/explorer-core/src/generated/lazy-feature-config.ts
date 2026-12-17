@@ -89,7 +89,7 @@ const loadNgDashboardsComponentStudioDashboardsModule = {
   load: () => import('@memberjunction/ng-dashboards/component-studio-dashboards.module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./core-dashboards.module (63 entries) ---
+// --- @memberjunction/ng-dashboards → ./core-dashboards.module (61 entries) ---
 const loadNgDashboardsCoreDashboardsModule = {
   chunkId: '@memberjunction/ng-dashboards/core-dashboards.module',
   load: () => import('@memberjunction/ng-dashboards/core-dashboards.module').then(() => {})
@@ -286,7 +286,6 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::AdminAnalyticsAudit': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminAuditErrorsResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminAuthorizationsResource': loadNgDashboardsCoreDashboardsModule,
-  'BaseResourceComponent::AdminCredentialsHubResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminDataSchema': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminDeveloperTools': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminIdentityAccess': loadNgDashboardsCoreDashboardsModule,
@@ -294,7 +293,6 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::AdminMetadataOverridesResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminMonitoring': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminOverviewResource': loadNgDashboardsCoreDashboardsModule,
-  'BaseResourceComponent::AdminRuntimeInspectorResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminSystemDev': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminUsageAIResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminUsageContentResource': loadNgDashboardsCoreDashboardsModule,
@@ -439,4 +437,4 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
 
 };
 
-export const LAZY_FEATURE_CONFIG_COUNT = 191;
+export const LAZY_FEATURE_CONFIG_COUNT = 189;

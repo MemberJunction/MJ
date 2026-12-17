@@ -280,6 +280,18 @@ describe('ApplicationRolesResourceComponent saving (DOM)', () => {
         ]);
         expect(component.HasUnsavedChanges).toBe(false);
     });
+
+    it('keeps an expanded application visible while editing roles under an active policy filter', async () => {
+        const { fixture, component } = await render(false);
+        active = fixture;
+        component.SetAccessFilter('open');
+        const sales = group(component, 'Sales');
+        component.OnGroupExpandedChange(sales, true);
+        addRole(component, 'Sales', EDITOR_ROLE.ID);
+
+        // Even though Sales now has a role, it remains visible while expanded/edited under 'open' filter.
+        expect(component.FilteredApplicationGroups.some(g => g.ApplicationID === sales.ApplicationID)).toBe(true);
+    });
 });
 
 describe('ApplicationRolesResourceComponent for a non-Owner (DOM)', () => {

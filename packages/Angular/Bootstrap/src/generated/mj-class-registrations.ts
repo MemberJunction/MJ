@@ -935,7 +935,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (164 classes)
+// @memberjunction/ng-dashboards (162 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -949,7 +949,6 @@ import {
     AdminAnalyticsAuditComponent,
     AdminAuditErrorsComponent,
     AdminAuthorizationsResourceComponent,
-    AdminCredentialsHubComponent,
     AdminDataSchemaComponent,
     AdminDevToolsResourceComponent,
     AdminIdentityAccessComponent,
@@ -958,7 +957,6 @@ import {
     AdminMetadataOverridesResourceComponent,
     AdminMonitoringComponent,
     AdminOverviewResourceComponent,
-    AdminRuntimeInspectorComponent,
     AdminRuntimeTelemetryWidgetComponent,
     AdminSecurityWatchlistWidgetComponent,
     AdminSystemDevComponent,
@@ -1988,7 +1986,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AdminAnalyticsAuditComponent,
     AdminAuditErrorsComponent,
     AdminAuthorizationsResourceComponent,
-    AdminCredentialsHubComponent,
     AdminDataSchemaComponent,
     AdminDevToolsResourceComponent,
     AdminIdentityAccessComponent,
@@ -1997,7 +1994,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AdminMetadataOverridesResourceComponent,
     AdminMonitoringComponent,
     AdminOverviewResourceComponent,
-    AdminRuntimeInspectorComponent,
     AdminRuntimeTelemetryWidgetComponent,
     AdminSecurityWatchlistWidgetComponent,
     AdminSystemDevComponent,
@@ -2144,12 +2140,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     DashboardResource,
     EntityRecordResource,
     FileBrowserResource,
+    ListDetailResource,
+    OmnibarAgentProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
-    ListDetailResource,
-    OmnibarAgentProvider,
     OmnibarCommandProvider,
     OmnibarRecordProvider,
     OmnibarSearchProvider,
@@ -2172,7 +2168,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1008;
+export const CLASS_REGISTRATIONS_COUNT = 1006;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

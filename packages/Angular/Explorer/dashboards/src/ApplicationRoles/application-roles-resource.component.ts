@@ -92,8 +92,13 @@ export class ApplicationRolesResourceComponent extends BaseResourceComponent imp
   get FilteredApplicationGroups(): ApplicationGroup[] {
     const q = this.SearchQuery.trim().toLowerCase();
     return this.ApplicationGroups.filter(g => {
-      if (this.AccessFilter === 'restricted' && g.Roles.length === 0) return false;
-      if (this.AccessFilter === 'open' && g.Roles.length > 0) return false;
+      // Keep an expanded or edited application visible while the user is modifying its roles
+      // so adding/removing the last role under a policy filter does not vanish mid-edit.
+      const isActivelyEdited = g.Expanded || g.Roles.some(r => r.IsDirty || r.IsNew);
+      if (!isActivelyEdited) {
+        if (this.AccessFilter === 'restricted' && g.Roles.length === 0) return false;
+        if (this.AccessFilter === 'open' && g.Roles.length > 0) return false;
+      }
       if (q && !g.ApplicationName.toLowerCase().includes(q) && !g.Roles.some(r => r.RoleName.toLowerCase().includes(q))) {
         return false;
       }

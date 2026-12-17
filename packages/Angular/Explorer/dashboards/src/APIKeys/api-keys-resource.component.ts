@@ -858,9 +858,13 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
     }
 
     /**
-     * View scope details - now navigates to scopes tab
+     * View scope details — navigates to the Scopes section in Admin when embedded,
+     * or switches the local tab bar when standalone.
      */
     public OnScopeClick(_stat: ScopeStat): void {
+        if (this.navigateEmbeddedAdminSection('scopes')) {
+            return;
+        }
         this.MainTab = 'scopes';
     }
 
@@ -870,15 +874,36 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
     }
 
     /**
-     * Switch to a main tab. Resets to the overview view when returning to the
-     * Keys tab so the user always lands on the dashboard, not a stale list view.
+     * Switch to a main tab. When embedded inside Admin, delegates to the parent
+     * Admin left-nav section so the rail and URL stay in sync.
      */
     public SwitchTab(tab: MainTab): void {
+        if (this.navigateEmbeddedAdminSection(tab)) {
+            return;
+        }
         this.MainTab = tab;
         if (tab === 'keys') {
             this.CurrentView = 'overview';
         }
         this.publishAgentContext();
+    }
+
+    private navigateEmbeddedAdminSection(tab: MainTab): boolean {
+        if (!this.IsEmbeddedInAdmin) {
+            return false;
+        }
+        const cfg = this.Data?.Configuration as { navigateToSection?: (sectionId: string) => void } | undefined;
+        if (typeof cfg?.navigateToSection !== 'function') {
+            return false;
+        }
+        const sectionByTab: Record<MainTab, string> = {
+            keys: 'api-keys',
+            applications: 'api-keys-applications',
+            scopes: 'api-keys-scopes',
+            usage: 'api-keys-usage',
+        };
+        cfg.navigateToSection(sectionByTab[tab]);
+        return true;
     }
 
     /** @deprecated Use {@link SwitchTab}. */

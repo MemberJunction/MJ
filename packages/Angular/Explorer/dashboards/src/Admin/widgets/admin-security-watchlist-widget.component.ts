@@ -169,15 +169,28 @@ export class AdminSecurityWatchlistWidgetComponent extends BaseDashboardPart imp
             });
         }
 
-        out.push({
-            Id: 'failed-logins',
-            Title: snap.FailedLogins > 0 ? `${snap.FailedLogins} Failed Login${snap.FailedLogins === 1 ? '' : 's'}` : 'Zero Failed Logins',
-            Detail: `Checked MJ: Audit Logs over the last ${snap.WindowDays} days`,
-            Badge: snap.FailedLogins > 0 ? 'FAILED' : 'CLEAR',
-            Tone: snap.FailedLogins > 0 ? 'error' : 'success',
-            TargetNav: 'Analytics & Audit',
-            TargetSection: 'audit',
-        });
+        if (!snap.Sources.AuditLogs.Ok) {
+            out.push({
+                Id: 'failed-logins',
+                Title: 'Audit Log Status Unavailable',
+                Detail: snap.Sources.AuditLogs.UnavailableReason || 'Unable to read MJ: Audit Logs',
+                Badge: 'UNAVAILABLE',
+                Tone: 'warning',
+                TargetNav: 'Analytics & Audit',
+                TargetSection: 'audit',
+            });
+        } else {
+            const capNote = snap.Sources.AuditLogs.Truncated ? ` (capped at latest ${snap.Sources.AuditLogs.MaxRows.toLocaleString()} rows)` : '';
+            out.push({
+                Id: 'failed-logins',
+                Title: snap.FailedLogins > 0 ? `${snap.FailedLogins} Failed Login${snap.FailedLogins === 1 ? '' : 's'}` : 'Zero Failed Logins',
+                Detail: `Checked MJ: Audit Logs over the last ${snap.WindowDays} days${capNote}`,
+                Badge: snap.FailedLogins > 0 ? 'FAILED' : 'CLEAR',
+                Tone: snap.FailedLogins > 0 ? 'error' : 'success',
+                TargetNav: 'Analytics & Audit',
+                TargetSection: 'audit',
+            });
+        }
 
         if (health) {
             out.push({

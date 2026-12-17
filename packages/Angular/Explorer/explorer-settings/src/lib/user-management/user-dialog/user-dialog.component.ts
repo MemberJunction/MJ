@@ -161,16 +161,62 @@ export class UserDialogComponent extends BaseAngularComponent implements OnInit,
     this.cleanupResizeListeners();
   }
 
+  private suppressNextBackdropClick = false;
+
+  public get MinDrawerWidthPx(): number {
+    return UserDialogComponent.MIN_DRAWER_WIDTH_PX;
+  }
+
+  public get MaxDrawerWidthPx(): number {
+    return UserDialogComponent.MAX_DRAWER_WIDTH_PX;
+  }
+
+  public OnBackdropClick(event: MouseEvent): void {
+    if (this.IsResizing || this.suppressNextBackdropClick) {
+      this.suppressNextBackdropClick = false;
+      return;
+    }
+    if (event.target === event.currentTarget) {
+      this.onCancel();
+    }
+  }
+
   public OnResizeStart(event: MouseEvent): void {
     event.preventDefault();
     event.stopPropagation();
     this.IsResizing = true;
+    this.suppressNextBackdropClick = true;
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
     this.ngZone.runOutsideAngular(() => {
       document.addEventListener('mousemove', this.boundResizeMove);
       document.addEventListener('mouseup', this.boundResizeEnd);
     });
+  }
+
+  public OnResizeKeydown(event: KeyboardEvent): void {
+    const step = event.shiftKey ? 48 : 24;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+    const maxW = Math.min(UserDialogComponent.MAX_DRAWER_WIDTH_PX, Math.round(vw * 0.92));
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      this.DrawerWidthPx = Math.min(maxW, this.DrawerWidthPx + step);
+      this.persistDrawerWidth();
+      this.cdr.markForCheck();
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      this.DrawerWidthPx = Math.max(UserDialogComponent.MIN_DRAWER_WIDTH_PX, this.DrawerWidthPx - step);
+      this.persistDrawerWidth();
+      this.cdr.markForCheck();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      this.OnResizeReset();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      this.DrawerWidthPx = maxW;
+      this.persistDrawerWidth();
+      this.cdr.markForCheck();
+    }
   }
 
   public OnResizeReset(): void {
@@ -193,6 +239,10 @@ export class UserDialogComponent extends BaseAngularComponent implements OnInit,
     this.IsResizing = false;
     this.cleanupResizeListeners();
     this.persistDrawerWidth();
+    // Clear the backdrop-click suppression after the browser's synthetic click event fires on mouseup.
+    setTimeout(() => {
+      this.suppressNextBackdropClick = false;
+    }, 0);
     this.ngZone.run(() => this.cdr.markForCheck());
   }
 

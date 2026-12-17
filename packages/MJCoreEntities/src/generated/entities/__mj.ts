@@ -40113,6 +40113,8 @@ export interface MJApplicationEntity_IDefaultNavItem {
     DriverClass?: string | null;
     /** Whether this is the default tab when the app opens */
     isDefault?: boolean;
+    /** Optional MJ: Authorizations name required to display this nav item */
+    AuthorizationName?: string | null;
 }
 
 /**

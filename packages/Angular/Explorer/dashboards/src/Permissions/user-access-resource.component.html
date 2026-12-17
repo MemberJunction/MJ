@@ -1,6 +1,6 @@
 <div class="perm-page">
-  <div class="perm-toolbar">
-    <div class="perm-toolbar__left">
+  <mj-page-header-interior AriaLabel="User access filters">
+    <div toolbar class="perm-toolbar__left">
       <span class="perm-select-wrap">
         <select
           id="user-select"
@@ -23,21 +23,23 @@
           }
         </div>
       }
-    </div>
 
-    <div class="perm-toolbar__right">
       <div class="perm-search">
-        <i class="fa-solid fa-magnifying-glass"></i>
+        <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
         <input
           type="text"
           class="perm-input"
+          aria-label="Filter permissions"
           placeholder="Filter permissions..."
           [value]="SearchFilter"
           (input)="SearchFilter = $any($event.target).value" />
       </div>
+    </div>
+
+    <div actions>
       <mj-refresh-button [Loading]="IsLoadingUsers" [Disabled]="IsLoadingPermissions" (Clicked)="loadUsers()"></mj-refresh-button>
     </div>
-  </div>
+  </mj-page-header-interior>
 
   @if (ErrorMessage) {
     <mj-alert Variant="error">{{ ErrorMessage }}</mj-alert>

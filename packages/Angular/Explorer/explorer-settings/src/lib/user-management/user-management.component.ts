@@ -348,7 +348,6 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
       }
     }
     if (params['userId']) {
-      this.expandedUserIds.clear();
       this.expandedUserIds.add(params['userId']);
     }
   }
@@ -1270,6 +1269,10 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
   public ResetAllFiltersAndSearch(): void {
     this.Filters$.next({ status: 'all', role: '', search: '' });
     this.applyFilters();
+    this.persistUserPreferences();
+    if (this.ParentTabId) {
+      this.UpdateQueryParams({ status: null, role: null });
+    }
     this.cdr.markForCheck();
   }
 

@@ -2,6 +2,9 @@
     @if (ErrorMessage) {
         <mj-alert Variant="error">{{ ErrorMessage }}</mj-alert>
     }
+    @if (!IsLoading && !CanEditAuthorizations) {
+        <mj-alert Variant="info">Only Owners can modify authorizations or role grants. Viewing in read-only mode.</mj-alert>
+    }
 
     <div class="admin-authz__panel-bar">
         <div class="admin-authz__panel-toggles" role="group" aria-label="Visible panels">

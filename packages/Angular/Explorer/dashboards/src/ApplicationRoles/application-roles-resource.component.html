@@ -70,7 +70,7 @@
       @for (group of FilteredApplicationGroups; track TrackByAppId($index, group)) {
         <mj-accordion-panel
           [Expanded]="group.Expanded"
-          (ExpandedChange)="ToggleGroup(group)">
+          (ExpandedChange)="OnGroupExpandedChange(group, $event)">
           <ng-template mjAccordionTitle>
             <div class="ar-accordion-title-row">
               <div class="ar-app-cell">

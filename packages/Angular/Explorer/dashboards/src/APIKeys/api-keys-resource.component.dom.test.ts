@@ -122,4 +122,18 @@ describe('APIKeysResourceComponent health banner (DOM)', () => {
         expect(Query(fixture, '.health-score-ring .circle')).not.toBeNull();
         expect(setAgentContext.mock.calls.at(-1)?.[1]['HealthScore']).toBe(90);
     });
+
+    it('delegates OnScopeClick to Admin navigateToSection when embedded in Admin so the rail does not get stuck', async () => {
+        const { fixture } = await render(NO_KEYS);
+        active = fixture;
+        const navigateToSection = vi.fn();
+        fixture.componentInstance.IsEmbeddedInAdmin = true;
+        fixture.componentInstance.Data = {
+            Configuration: { embeddedInAdmin: true, initialTab: 'keys', navigateToSection },
+        } as never;
+
+        fixture.componentInstance.OnScopeClick({ category: 'Entities', count: 6, color: 'var(--mj-brand-primary)' } as never);
+        expect(navigateToSection).toHaveBeenCalledWith('api-keys-scopes');
+        expect(fixture.componentInstance.MainTab).toBe('keys');
+    });
 });

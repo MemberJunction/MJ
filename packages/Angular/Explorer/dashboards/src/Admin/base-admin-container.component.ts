@@ -501,11 +501,16 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
      * cached), and re-attach the active one if a slower render displaced it.
      */
     private keepOnlyActiveSectionAttached(): void {
-        const activeView = this.cache.get(this.ActiveSection)?.hostView ?? null;
+        const activeRef = this.cache.get(this.ActiveSection) ?? null;
+        const activeView = activeRef?.hostView ?? null;
         for (let i = this.contentHost.length - 1; i >= 0; i--) {
             if (this.contentHost.get(i) !== activeView) {
                 this.contentHost.detach(i);
             }
+        }
+        for (const [id, ref] of this.cache.entries()) {
+            const inst = ref.instance as { EmbeddedSectionActive?: boolean };
+            inst.EmbeddedSectionActive = id === this.ActiveSection;
         }
         if (activeView && this.contentHost.indexOf(activeView) < 0) {
             this.contentHost.insert(activeView);
@@ -517,6 +522,7 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         if (!this.currentSectionId) return;
         const cur = this.cache.get(this.currentSectionId);
         if (!cur) return;
+        (cur.instance as { EmbeddedSectionActive?: boolean }).EmbeddedSectionActive = false;
         const idx = this.contentHost.indexOf(cur.hostView);
         if (idx >= 0) this.contentHost.detach(idx);
     }

@@ -13,7 +13,7 @@ import { LogError } from '@memberjunction/core';
 import { BaseApplication, WorkspaceStateManager, CreateDefaultWorkspaceConfiguration } from '@memberjunction/ng-base-application';
 import type { NavItem, WorkspaceTab } from '@memberjunction/ng-base-application';
 import { NavigationService } from '../navigation.service';
-import { FindMovedNavItem, FindMovedNavItemApp, ResolveMovedNavItem, ResolveRetiredApplication } from '../moved-nav-items';
+import { FindMovedNavItem, FindMovedNavItemApp, MOVED_NAV_ITEMS, ResolveMovedNavItem, ResolveRetiredApplication } from '../moved-nav-items';
 import type { MovedNavItem } from '../moved-nav-items';
 
 vi.mock('@angular/core', async (importOriginal) => {
@@ -571,5 +571,89 @@ describe('NavigationService.WatchMovedNavItemTabs', () => {
     expect(retarget).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(manager.GetTab('tab-dashboards')?.applicationId).toBe(DASHBOARDS.ID));
     watch.unsubscribe();
+  });
+});
+
+describe('Admin redesign moved nav items and retargetTab resource updates', () => {
+  const ADMIN_ID = '11111111-1111-1111-1111-111111111111';
+  const ERD_DASHBOARD_ID = 'F4C9433E-F36B-1410-8DAB-00021F8B792E';
+
+  const ADMIN_APP = application(ADMIN_ID, 'Admin', [
+    { Label: 'Overview', Icon: 'fa-solid fa-gauge', ResourceType: 'Custom', DriverClass: 'AdminOverviewResource', isDefault: true },
+    { Label: 'System & Dev', Icon: 'fa-solid fa-heart-pulse', ResourceType: 'Custom', DriverClass: 'AdminSystemDev' },
+  ]);
+
+  const DATA_EXPLORER_WITH_ERD = application(DATA_EXPLORER.ID, 'Data Explorer', [
+    ...DATA_EXPLORER_NAV_ITEMS,
+    { Label: 'Queries', Icon: 'fa-solid fa-code', ResourceType: 'Custom', DriverClass: 'QueryBrowserResource' },
+    { Label: 'ERD', Icon: 'fa-solid fa-diagram-project', ResourceType: 'Dashboards', RecordID: ERD_DASHBOARD_ID },
+  ]);
+
+  it('retargets a saved Admin Monitoring tab and updates its driverClass to AdminSystemDev', async () => {
+    const { service, manager } = createService([ADMIN_APP, DATA_EXPLORER_WITH_ERD]);
+    loadWorkspace(manager, [{
+      id: 'tab-monitoring',
+      applicationId: ADMIN_ID,
+      title: 'Monitoring',
+      resourceTypeId: '',
+      resourceRecordId: '',
+      isPinned: false,
+      sequence: 0,
+      configuration: {
+        resourceType: 'Custom',
+        driverClass: 'AdminMonitoring',
+        appName: 'Admin',
+        appId: ADMIN_ID,
+        navItemName: 'Monitoring',
+      },
+    }]);
+
+    expect(await service.RetargetMovedNavItemTabs()).toBe(1);
+
+    const updated = manager.GetTab('tab-monitoring');
+    expect(updated?.title).toBe('System & Dev');
+    expect(updated?.configuration['resourceType']).toBe('Custom');
+    expect(updated?.configuration['driverClass']).toBe('AdminSystemDev');
+    expect(updated?.configuration['queryParams']).toEqual({ section: 'observatory' });
+  });
+
+  it('retargets a saved Admin Data & Schema tab to Data Explorer ERD and updates resourceType, recordId, and removes stale driverClass', async () => {
+    const { service, manager } = createService([ADMIN_APP, DATA_EXPLORER_WITH_ERD]);
+    loadWorkspace(manager, [{
+      id: 'tab-data-schema',
+      applicationId: ADMIN_ID,
+      title: 'Data & Schema',
+      resourceTypeId: '',
+      resourceRecordId: '',
+      isPinned: false,
+      sequence: 0,
+      configuration: {
+        resourceType: 'Custom',
+        driverClass: 'AdminDataSchema',
+        appName: 'Admin',
+        appId: ADMIN_ID,
+        navItemName: 'Data & Schema',
+      },
+    }]);
+
+    expect(await service.RetargetMovedNavItemTabs()).toBe(1);
+
+    const updated = manager.GetTab('tab-data-schema');
+    expect(updated?.applicationId).toBe(DATA_EXPLORER.ID);
+    expect(updated?.title).toBe('ERD');
+    expect(updated?.configuration['resourceType']).toBe('Dashboards');
+    expect(updated?.resourceRecordId).toBe(ERD_DASHBOARD_ID);
+    expect(updated?.configuration['driverClass']).toBeUndefined();
+  });
+
+  it('routes old Data & Schema links for database-designer and queries to their respective destinations instead of ERD', async () => {
+    const dbDesigner = await ResolveMovedNavItem('Admin', 'Data & Schema', [ADMIN_APP, DATA_EXPLORER_WITH_ERD], MOVED_NAV_ITEMS, 'database-designer');
+    expect(dbDesigner?.Move.ToApplication).toBe('Admin');
+    expect(dbDesigner?.Move.ToNavItem).toBe('System & Dev');
+    expect(dbDesigner?.Move.ToQueryParams).toEqual({ section: 'database-designer' });
+
+    const queries = await ResolveMovedNavItem('Admin', 'Data & Schema', [ADMIN_APP, DATA_EXPLORER_WITH_ERD], MOVED_NAV_ITEMS, 'queries');
+    expect(queries?.Move.ToApplication).toBe('Data Explorer');
+    expect(queries?.Move.ToNavItem).toBe('Queries');
   });
 });

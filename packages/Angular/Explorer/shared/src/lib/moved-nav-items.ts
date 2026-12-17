@@ -8,6 +8,8 @@ export interface MovedNavItem {
   FromApplicationRetired?: boolean;
   /** Optional legacy URL path slug for `FromApplication` (defaults to kebab-case of `FromApplication`). */
   FromApplicationPath?: string;
+  /** Optional legacy `section` query param on `FromNavItem` for section-specific redirects. */
+  FromSection?: string;
   /** Optional default query parameters to append at the destination (overridden by incoming query params). */
   ToQueryParams?: Record<string, string>;
 }
@@ -33,6 +35,8 @@ export const MOVED_NAV_ITEMS: readonly MovedNavItem[] = [
   { FromApplication: 'Credentials', FromApplicationPath: 'credentials', FromNavItem: 'Categories', ToApplication: 'Admin', ToNavItem: 'Identity & Access', FromApplicationRetired: true, ToQueryParams: { section: 'credentials-categories' } },
   { FromApplication: 'Credentials', FromApplicationPath: 'credentials', FromNavItem: 'Audit Log', ToApplication: 'Admin', ToNavItem: 'Identity & Access', FromApplicationRetired: true, ToQueryParams: { section: 'credentials-audit' } },
   // Admin redesign consolidations (6 tabs -> 4 tabs, ERD moved to Data Explorer)
+  { FromApplication: 'Admin', FromNavItem: 'Data & Schema', FromSection: 'database-designer', ToApplication: 'Admin', ToNavItem: 'System & Dev', ToQueryParams: { section: 'database-designer' } },
+  { FromApplication: 'Admin', FromNavItem: 'Data & Schema', FromSection: 'queries', ToApplication: 'Data Explorer', ToNavItem: 'Queries' },
   { FromApplication: 'Admin', FromNavItem: 'Data & Schema', ToApplication: 'Data Explorer', ToNavItem: 'ERD' },
   { FromApplication: 'Admin', FromNavItem: 'Monitoring', ToApplication: 'Admin', ToNavItem: 'System & Dev', ToQueryParams: { section: 'observatory' } },
   { FromApplication: 'Admin', FromNavItem: 'Developer Tools', ToApplication: 'Admin', ToNavItem: 'System & Dev', ToQueryParams: { section: 'graphql' } },
@@ -66,8 +70,21 @@ function matchesFromApplication(move: MovedNavItem, appNameOrPath: string): bool
 }
 
 /** The move of a nav item, or null. Matches `FromApplication` by name or path slug without regard to case. */
-export function FindMovedNavItem(applicationName: string, navItemName: string, moves: readonly MovedNavItem[] = MOVED_NAV_ITEMS): MovedNavItem | null {
-  return moves.find(m => matchesFromApplication(m, applicationName) && sameName(m.FromNavItem, navItemName)) ?? null;
+export function FindMovedNavItem(
+  applicationName: string,
+  navItemName: string,
+  moves: readonly MovedNavItem[] = MOVED_NAV_ITEMS,
+  section?: string
+): MovedNavItem | null {
+  if (section) {
+    const sectionMatch = moves.find(
+      m => matchesFromApplication(m, applicationName) && sameName(m.FromNavItem, navItemName) && m.FromSection && sameName(m.FromSection, section)
+    );
+    if (sectionMatch) {
+      return sectionMatch;
+    }
+  }
+  return moves.find(m => !m.FromSection && matchesFromApplication(m, applicationName) && sameName(m.FromNavItem, navItemName)) ?? null;
 }
 
 /** Default move for a retired/consolidated application referenced only by app name or path slug. */
@@ -102,9 +119,10 @@ export async function ResolveMovedNavItem<T extends MovedNavItemApp>(
   applicationName: string,
   navItemName: string,
   apps: readonly T[],
-  moves: readonly MovedNavItem[] = MOVED_NAV_ITEMS
+  moves: readonly MovedNavItem[] = MOVED_NAV_ITEMS,
+  section?: string
 ): Promise<ResolvedMovedNavItem<T> | null> {
-  const moved = FindMovedNavItem(applicationName, navItemName, moves);
+  const moved = FindMovedNavItem(applicationName, navItemName, moves, section);
   if (!moved) {
     return null;
   }

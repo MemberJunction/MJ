@@ -39,9 +39,32 @@ export interface TopContentSummary {
     RecordID: string;
     Name: string;
     EntityName: string;
+    /** Number of distinct user-record accesses recorded within the selected time window. */
     TotalOpens: number;
+    /** Cumulative lifetime opens across those user-record rows. */
+    LifetimeOpens: number;
     UniqueUsers: number;
     LatestAt: Date | null;
+}
+
+export interface UsageSourceStatus {
+    Ok: boolean;
+    Truncated: boolean;
+    RowCount: number;
+    MaxRows: number;
+    /** True when the viewer's role permissions restrict this entity via RLS or disallow org-wide reads. */
+    ScopedToViewer?: boolean;
+    UnavailableReason?: string;
+}
+
+export interface AdminUsageSources {
+    Users: UsageSourceStatus;
+    AuditLogs: UsageSourceStatus;
+    LastLogins: UsageSourceStatus;
+    RecordLogs: UsageSourceStatus;
+    Conversations: UsageSourceStatus;
+    PromptRuns: UsageSourceStatus;
+    Errors: UsageSourceStatus;
 }
 
 export interface AuditLogEntry {
@@ -90,6 +113,9 @@ export interface AdminUsageSnapshot {
     TopEntities: Array<{ EntityName: string; TotalOpens: number; UniqueUsers: number }>;
     AuditLogs: AuditLogEntry[];
     ErrorHotspots: ErrorHotspotSummary[];
+    Sources: AdminUsageSources;
+    /** True when at least one underlying query reached its row limit. */
+    AnySourceTruncated: boolean;
 }
 
 interface RawUserRow {
@@ -129,6 +155,9 @@ interface RawConversationRow {
 interface RawPromptRunRow {
     ID: string;
     UserID?: string | null;
+    /** Per-run cost excluding child prompt executions. */
+    Cost?: number | null;
+    /** Deprecated rolled-up cost kept optional only for legacy test fixtures. */
     TotalCost?: number | null;
     __mj_CreatedAt?: string | Date | null;
 }
@@ -166,14 +195,57 @@ function isBuiltInSystemAccount(name: string | null | undefined, email: string |
     );
 }
 
-function isLoginAuditType(typeName: string): boolean {
-    const lower = typeName.toLowerCase();
-    return lower.includes('login') || lower.includes('session');
+function isLoginSuccessAuditType(typeName: string): boolean {
+    const lower = typeName.trim().toLowerCase();
+    return lower === 'session established' || lower === 'user login' || lower === 'login';
+}
+
+function isLoginFailureAuditType(typeName: string): boolean {
+    const lower = typeName.trim().toLowerCase();
+    return lower === 'login failed' || lower === 'user login failed';
 }
 
 function isFailedStatus(status: string): boolean {
-    const lower = status.toLowerCase();
+    const lower = status.trim().toLowerCase();
     return lower === 'failed' || lower === 'error' || lower === 'denied';
+}
+
+function defaultSourceStatus(rowCount: number, maxRows: number): UsageSourceStatus {
+    return { Ok: true, Truncated: rowCount >= maxRows, RowCount: rowCount, MaxRows: maxRows };
+}
+
+/**
+ * Inspects entity metadata to determine whether the signed-in user lacks read access
+ * or only holds Row-Level Security filtered read access on the given entity.
+ */
+function inspectViewerReadScope(
+    md: IMetadataProvider | null | undefined,
+    entityName: string,
+): { canRead: boolean; scopedToViewer: boolean } {
+    try {
+        const user = md?.CurrentUser;
+        const entity = md?.Entities?.find((e) => e.Name === entityName);
+        if (!user || !entity) {
+            return { canRead: true, scopedToViewer: false };
+        }
+        const perms = entity.GetUserPermisions(user);
+        if (!perms?.CanRead) {
+            return { canRead: false, scopedToViewer: true };
+        }
+        const userRoleIds = new Set(
+            (user.UserRoles ?? []).map((ur) => (ur.RoleID ?? '').toLowerCase()).filter(Boolean),
+        );
+        const allowReadPerms = (entity.Permissions ?? []).filter(
+            (p) => p.CanRead && !p.IsDeny && userRoleIds.has((p.RoleID ?? '').toLowerCase()),
+        );
+        if (allowReadPerms.length === 0) {
+            return { canRead: true, scopedToViewer: false };
+        }
+        const hasUnrestrictedRead = allowReadPerms.some((p) => !p.ReadRLSFilterID);
+        return { canRead: true, scopedToViewer: !hasUnrestrictedRead };
+    } catch {
+        return { canRead: true, scopedToViewer: false };
+    }
 }
 
 function computeInitials(name: string): string {
@@ -223,7 +295,10 @@ export class AdminUsageAnalyticsService {
         const cutoff = new Date(now.getTime() - windowDays * 24 * 60 * 60 * 1000);
         const cutoffIso = cutoff.toISOString();
 
-        const [usersRes, auditRes, recLogRes, convRes, aiRes, errRes, dashRes, colRes] = await rv.RunViews([
+        const convScope = inspectViewerReadScope(md, 'MJ: Conversations');
+        const promptRunScope = inspectViewerReadScope(md, 'MJ: AI Prompt Runs');
+
+        const [usersRes, auditRes, lastLoginRes, recLogRes, convRes, aiRes, errRes, dashRes, colRes] = await rv.RunViews([
             {
                 EntityName: 'MJ: Users',
                 Fields: ['ID', 'Name', 'Email', 'Type', 'IsActive'],
@@ -240,6 +315,14 @@ export class AdminUsageAnalyticsService {
                 ResultType: 'simple',
             },
             {
+                EntityName: 'MJ: Audit Logs',
+                Fields: ['ID', 'UserID', 'AuditLogType', 'Status', '__mj_CreatedAt'],
+                ExtraFilter: `AuditLogType IN ('Session Established', 'User Login', 'Login') AND Status = 'Complete'`,
+                OrderBy: '__mj_CreatedAt DESC',
+                MaxRows: 2000,
+                ResultType: 'simple',
+            },
+            {
                 EntityName: 'MJ: User Record Logs',
                 Fields: ['ID', 'UserID', 'Entity', 'RecordID', 'TotalCount', 'LatestAt'],
                 ExtraFilter: `LatestAt >= '${cutoffIso}'`,
@@ -251,13 +334,15 @@ export class AdminUsageAnalyticsService {
                 EntityName: 'MJ: Conversations',
                 Fields: ['ID', 'UserID', '__mj_CreatedAt'],
                 ExtraFilter: `__mj_CreatedAt >= '${cutoffIso}'`,
+                OrderBy: '__mj_CreatedAt DESC',
                 MaxRows: 2000,
                 ResultType: 'simple',
             },
             {
                 EntityName: 'MJ: AI Prompt Runs',
-                Fields: ['ID', 'UserID', 'TotalCost', '__mj_CreatedAt'],
+                Fields: ['ID', 'UserID', 'Cost', '__mj_CreatedAt'],
                 ExtraFilter: `__mj_CreatedAt >= '${cutoffIso}'`,
+                OrderBy: 'RunAt DESC',
                 MaxRows: 2000,
                 ResultType: 'simple',
             },
@@ -283,11 +368,38 @@ export class AdminUsageAnalyticsService {
             },
         ]);
 
+        const buildSource = (
+            res: { Success: boolean; Results?: unknown[]; ErrorMessage?: string },
+            maxRows: number,
+            scope?: { canRead: boolean; scopedToViewer: boolean },
+        ): UsageSourceStatus => {
+            if (scope && !scope.canRead) {
+                return {
+                    Ok: false,
+                    Truncated: false,
+                    RowCount: 0,
+                    MaxRows: maxRows,
+                    ScopedToViewer: true,
+                    UnavailableReason: 'Your current roles do not have read access to this entity.',
+                };
+            }
+            const count = res.Success && Array.isArray(res.Results) ? res.Results.length : 0;
+            return {
+                Ok: res.Success,
+                Truncated: res.Success && count >= maxRows,
+                RowCount: count,
+                MaxRows: maxRows,
+                ScopedToViewer: scope?.scopedToViewer ?? false,
+                UnavailableReason: res.Success ? undefined : (res.ErrorMessage || 'Query failed'),
+            };
+        };
+
         const users = (usersRes.Success ? usersRes.Results : []) as RawUserRow[];
         const audits = (auditRes.Success ? auditRes.Results : []) as RawAuditRow[];
+        const lastLoginAudits = (lastLoginRes.Success ? lastLoginRes.Results : []) as RawAuditRow[];
         const recLogs = (recLogRes.Success ? recLogRes.Results : []) as RawRecordLogRow[];
-        const convs = (convRes.Success ? convRes.Results : []) as RawConversationRow[];
-        const aiRuns = (aiRes.Success ? aiRes.Results : []) as RawPromptRunRow[];
+        const convs = (convScope.canRead && convRes.Success ? convRes.Results : []) as RawConversationRow[];
+        const aiRuns = (promptRunScope.canRead && aiRes.Success ? aiRes.Results : []) as RawPromptRunRow[];
         const errors = (errRes.Success ? errRes.Results : []) as RawErrorLogRow[];
         const dashboards = (dashRes.Success ? dashRes.Results : []) as RawNamedRow[];
         const collections = (colRes.Success ? colRes.Results : []) as RawNamedRow[];
@@ -297,12 +409,22 @@ export class AdminUsageAnalyticsService {
             now,
             users,
             audits,
+            lastLoginAudits,
             recLogs,
             convs,
             aiRuns,
             errors,
             dashboards,
             collections,
+            sources: {
+                Users: buildSource(usersRes, 1000),
+                AuditLogs: buildSource(auditRes, 1000),
+                LastLogins: buildSource(lastLoginRes, 2000),
+                RecordLogs: buildSource(recLogRes, 2000),
+                Conversations: buildSource(convRes, 2000, convScope),
+                PromptRuns: buildSource(aiRes, 2000, promptRunScope),
+                Errors: buildSource(errRes, 500),
+            },
         });
         this.LatestSnapshot$.next(snap);
         return snap;
@@ -314,14 +436,16 @@ export class AdminUsageAnalyticsService {
         now: Date;
         users: RawUserRow[];
         audits: RawAuditRow[];
+        lastLoginAudits?: RawAuditRow[];
         recLogs: RawRecordLogRow[];
         convs: RawConversationRow[];
         aiRuns: RawPromptRunRow[];
         errors: RawErrorLogRow[];
         dashboards: RawNamedRow[];
         collections: RawNamedRow[];
+        sources?: Partial<AdminUsageSources>;
     }): AdminUsageSnapshot {
-        const { windowDays, now, users, audits, recLogs, convs, aiRuns, errors, dashboards, collections } = input;
+        const { windowDays, now, users, audits, lastLoginAudits, recLogs, convs, aiRuns, errors, dashboards, collections } = input;
         const dayMs = 24 * 60 * 60 * 1000;
         const day1Cutoff = now.getTime() - dayMs;
         const day7Cutoff = now.getTime() - 7 * dayMs;
@@ -371,6 +495,19 @@ export class AdminUsageAnalyticsService {
         let failedLogins = 0;
         const auditEntries: AuditLogEntry[] = [];
 
+        for (const a of lastLoginAudits ?? []) {
+            const dt = toDate(a.__mj_CreatedAt);
+            const uid = a.UserID?.toLowerCase() ?? null;
+            const typeName = a.AuditLogType ?? '';
+            const status = a.Status ?? 'Complete';
+            if (uid && dt && isLoginSuccessAuditType(typeName) && !isFailedStatus(status)) {
+                const prev = lastLoginByUser.get(uid);
+                if (!prev || dt.getTime() > prev.getTime()) {
+                    lastLoginByUser.set(uid, dt);
+                }
+            }
+        }
+
         for (const a of audits) {
             const dt = toDate(a.__mj_CreatedAt);
             const typeName = a.AuditLogType ?? 'Event';
@@ -388,23 +525,21 @@ export class AdminUsageAnalyticsService {
                 CreatedAt: dt,
             });
 
-            if (isLoginAuditType(typeName)) {
-                if (isFailedStatus(status)) {
-                    failedLogins++;
-                } else {
-                    totalSessions++;
-                    if (dt) {
-                        const dk = dayKey(dt);
-                        dailySessions.set(dk, (dailySessions.get(dk) ?? 0) + 1);
+            if (isLoginFailureAuditType(typeName) || (isLoginSuccessAuditType(typeName) && isFailedStatus(status))) {
+                failedLogins++;
+            } else if (isLoginSuccessAuditType(typeName)) {
+                totalSessions++;
+                if (dt) {
+                    const dk = dayKey(dt);
+                    dailySessions.set(dk, (dailySessions.get(dk) ?? 0) + 1);
+                }
+                if (uid) {
+                    sessionsByUser.set(uid, (sessionsByUser.get(uid) ?? 0) + 1);
+                    const prev = lastLoginByUser.get(uid);
+                    if (dt && (!prev || dt.getTime() > prev.getTime())) {
+                        lastLoginByUser.set(uid, dt);
                     }
-                    if (uid) {
-                        sessionsByUser.set(uid, (sessionsByUser.get(uid) ?? 0) + 1);
-                        const prev = lastLoginByUser.get(uid);
-                        if (dt && (!prev || dt.getTime() > prev.getTime())) {
-                            lastLoginByUser.set(uid, dt);
-                        }
-                        bumpActivity(uid, dt);
-                    }
+                    bumpActivity(uid, dt);
                 }
             } else if (uid && dt) {
                 bumpActivity(uid, dt);
@@ -413,15 +548,15 @@ export class AdminUsageAnalyticsService {
 
         const dashByUser = new Map<string, Map<string, AccessedContentItem>>();
         const colByUser = new Map<string, Map<string, AccessedContentItem>>();
-        const topDashMap = new Map<string, { name: string; opens: number; users: Set<string>; latest: Date | null }>();
-        const topColMap = new Map<string, { name: string; opens: number; users: Set<string>; latest: Date | null }>();
+        const topDashMap = new Map<string, { name: string; windowOpens: number; lifetimeOpens: number; users: Set<string>; latest: Date | null }>();
+        const topColMap = new Map<string, { name: string; windowOpens: number; lifetimeOpens: number; users: Set<string>; latest: Date | null }>();
         const entityMap = new Map<string, { opens: number; users: Set<string> }>();
 
         for (const r of recLogs) {
             const entity = r.Entity ?? 'Unknown';
             const recId = r.RecordID ?? '';
             const uid = r.UserID?.toLowerCase() ?? '';
-            const count = typeof r.TotalCount === 'number' && r.TotalCount > 0 ? r.TotalCount : 1;
+            const lifetimeCount = typeof r.TotalCount === 'number' && r.TotalCount > 0 ? r.TotalCount : 1;
             const dt = toDate(r.LatestAt);
             if (uid && dt) {
                 bumpActivity(uid, dt);
@@ -432,7 +567,7 @@ export class AdminUsageAnalyticsService {
                 ent = { opens: 0, users: new Set<string>() };
                 entityMap.set(entity, ent);
             }
-            ent.opens += count;
+            ent.opens += 1;
             if (uid) ent.users.add(uid);
 
             const isDashboard = entity === 'MJ: Dashboards' || entity === 'Dashboards';
@@ -446,10 +581,11 @@ export class AdminUsageAnalyticsService {
                 const targetTop = isDashboard ? topDashMap : topColMap;
                 let agg = targetTop.get(lookupKey);
                 if (!agg) {
-                    agg = { name: displayName, opens: 0, users: new Set<string>(), latest: dt };
+                    agg = { name: displayName, windowOpens: 0, lifetimeOpens: 0, users: new Set<string>(), latest: dt };
                     targetTop.set(lookupKey, agg);
                 }
-                agg.opens += count;
+                agg.windowOpens += 1;
+                agg.lifetimeOpens += lifetimeCount;
                 if (uid) agg.users.add(uid);
                 if (dt && (!agg.latest || dt.getTime() > agg.latest.getTime())) {
                     agg.latest = dt;
@@ -468,11 +604,11 @@ export class AdminUsageAnalyticsService {
                             RecordID: recId,
                             Name: displayName,
                             EntityName: entity,
-                            TotalCount: count,
+                            TotalCount: lifetimeCount,
                             LatestAt: dt,
                         });
                     } else {
-                        existing.TotalCount += count;
+                        existing.TotalCount += lifetimeCount;
                         if (dt && (!existing.LatestAt || dt.getTime() > existing.LatestAt.getTime())) {
                             existing.LatestAt = dt;
                         }
@@ -493,11 +629,12 @@ export class AdminUsageAnalyticsService {
         const spendByUser = new Map<string, number>();
         let totalAISpend = 0;
         for (const run of aiRuns) {
-            const cost = typeof run.TotalCost === 'number' && Number.isFinite(run.TotalCost) ? run.TotalCost : 0;
-            totalAISpend += cost;
+            // Sum per-run Cost (excluding children) so parent + child runs are never double-counted.
+            const rawCost = typeof run.Cost === 'number' && Number.isFinite(run.Cost) ? run.Cost : 0;
+            totalAISpend += rawCost;
             const uid = run.UserID?.toLowerCase();
             if (uid) {
-                spendByUser.set(uid, (spendByUser.get(uid) ?? 0) + cost);
+                spendByUser.set(uid, (spendByUser.get(uid) ?? 0) + rawCost);
             }
         }
 
@@ -580,7 +717,7 @@ export class AdminUsageAnalyticsService {
         }
 
         const toTopList = (
-            m: Map<string, { name: string; opens: number; users: Set<string>; latest: Date | null }>,
+            m: Map<string, { name: string; windowOpens: number; lifetimeOpens: number; users: Set<string>; latest: Date | null }>,
             entityName: string,
         ): TopContentSummary[] =>
             Array.from(m.entries())
@@ -588,16 +725,28 @@ export class AdminUsageAnalyticsService {
                     RecordID: id,
                     Name: v.name,
                     EntityName: entityName,
-                    TotalOpens: v.opens,
+                    TotalOpens: v.windowOpens,
+                    LifetimeOpens: v.lifetimeOpens,
                     UniqueUsers: v.users.size,
                     LatestAt: v.latest,
                 }))
-                .sort((a, b) => b.TotalOpens - a.TotalOpens)
+                .sort((a, b) => b.TotalOpens - a.TotalOpens || b.LifetimeOpens - a.LifetimeOpens)
                 .slice(0, 20);
 
         const dormantMembers = members.filter(
             (m) => m.IsActive && !m.IsSystemAccount && (m.DaysSinceLogin === null || m.DaysSinceLogin >= 30),
         ).length;
+
+        const sources: AdminUsageSources = {
+            Users: input.sources?.Users ?? defaultSourceStatus(users.length, 1000),
+            AuditLogs: input.sources?.AuditLogs ?? defaultSourceStatus(audits.length, 1000),
+            LastLogins: input.sources?.LastLogins ?? defaultSourceStatus((lastLoginAudits ?? []).length, 2000),
+            RecordLogs: input.sources?.RecordLogs ?? defaultSourceStatus(recLogs.length, 2000),
+            Conversations: input.sources?.Conversations ?? defaultSourceStatus(convs.length, 2000),
+            PromptRuns: input.sources?.PromptRuns ?? defaultSourceStatus(aiRuns.length, 2000),
+            Errors: input.sources?.Errors ?? defaultSourceStatus(errors.length, 500),
+        };
+        const anySourceTruncated = Object.values(sources).some((s) => s.Truncated);
 
         return {
             WindowDays: windowDays,
@@ -623,6 +772,8 @@ export class AdminUsageAnalyticsService {
                 .slice(0, 15),
             AuditLogs: auditEntries,
             ErrorHotspots: Array.from(errMap.values()).sort((a, b) => b.Count - a.Count),
+            Sources: sources,
+            AnySourceTruncated: anySourceTruncated,
         };
     }
 }
